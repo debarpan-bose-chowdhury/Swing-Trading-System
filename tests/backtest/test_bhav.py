@@ -161,6 +161,20 @@ class ProbeDownloadTests(TreeCase):
         self.assertEqual((out["fetched"], len(out["failed"])), (4, 10))
         self.assertEqual(len(c.calls), 1 + 4 + 10)  # home page, the good days, then exactly the allowed failures
 
+    def test_a_refused_home_page_does_not_stop_the_download(self):
+        bhav.probe(self.cfg, FakeClient(self.cfg, make=self.make))
+        c = FakeClient(self.cfg, make=self.make)
+        home = c.get
+
+        def get(url):
+            if url == self.cfg["bhav"]["client"]["homeUrl"]:
+                raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+            return home(url)
+        c.get = get
+        out = bhav.download(self.cfg, c, self.cal, "2024-01-01", "2024-01-05", sleep=lambda s: None)
+        self.assertGreater(out["fetched"], 0)
+        self.assertFalse(out["aborted"])
+
     def test_unreadable_file_is_never_cached(self):
         bhav.probe(self.cfg, FakeClient(self.cfg, make=self.make))
         c = FakeClient(self.cfg, make=lambda day: "not,a,bhavcopy\n1,2,3\n")

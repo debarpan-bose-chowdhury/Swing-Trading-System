@@ -165,7 +165,10 @@ def download(cfg: dict, client: BhavClient, cal: Calendar, start: str, end: str,
         raise prep.MissingInput("the bhavcopy probe has not passed for both formats: run `python -m backtest.bhav --probe` and fix the mapping first")
     raw = folder(cfg) / "raw"
     raw.mkdir(parents=True, exist_ok=True)
-    client.get(cfg["bhav"]["client"]["homeUrl"])  # session cookies
+    try:
+        client.get(cfg["bhav"]["client"]["homeUrl"])  # session cookies; the archive files usually download without them
+    except Exception as e:
+        log.warning("home page for session cookies refused (%r); trying the archive files anyway", e)
     days = sorted({d.isoformat() for d in cal.days(date.fromisoformat(start), date.fromisoformat(end))} | set(extra_days or []))
     done = {"fetched": 0, "cached": 0, "missing": 0, "failed": [], "aborted": False}
     streak, limit = 0, cfg["bhav"]["client"]["abortAfterFailures"]
