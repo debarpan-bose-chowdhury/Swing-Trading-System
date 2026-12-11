@@ -19,9 +19,9 @@
   "regime": { "index": "^NSEI", "persistenceWeeks": 4, "minRows": 210, "smaFast": 50, "smaSlow": 200, "momentumDays": 63, "momentumThreshold": 0.0, "unknownExtra": 9 },
   "strategies": {
     "BULL": {
-      "LargeCap": { "top_n": 2, "lookback": 126, "stock_trend_ma": 150 },
-      "MidCap": { "top_n": 2, "lookback": 126, "stock_trend_ma": 150 },
-      "SmallCap": { "top_n": 2, "lookback": 126, "stock_trend_ma": 150 }
+      "LargeCap": { "top_n": 4, "lookback": 126, "stock_trend_ma": 150 },
+      "MidCap": { "top_n": 4, "lookback": 126, "stock_trend_ma": 150 },
+      "SmallCap": { "top_n": 4, "lookback": 126, "stock_trend_ma": 150 }
     },
     "TREND": {
       "LargeCap": { "top_n": 4, "lookback": 168, "stock_trend_ma": 150 },

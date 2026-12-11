@@ -18,7 +18,7 @@ from app.analyst import journal, secrets
 from app.analyst.broker import BROKER_SECRETS, EXPECTED, Broker, BrokerError, LoginFailed
 from app.analyst.common import Report, run_stage, tracked_symbol
 from app.market import registry
-from app.market.common import atomic, iso, write_csv
+from app.market.common import atomic, iso, read_json, write_csv
 from app.market.tradingcal import Calendar
 
 FILL_COLS = ["fill_key", "trade_date", "ticker", "broker_symbol", "side", "qty", "price", "fill_time", "order_id", "run_id", "kind"]
@@ -27,13 +27,6 @@ BOOK_COLS = ["ticker", "qty", "avg_price", "entry_date", "entry_source", "last_r
 KIND_RANK = {"SEED": 0, "FILL": 1, "UNKNOWN": 2, "BROKER_AVG": 2, "CORP_ACTION": 2, "ESTIMATED": 2}
 ENTRY_SOURCE = {"FILL": "FILLS", "SEED": "SEED", "UNKNOWN": "UNKNOWN", "BROKER_AVG": "BROKER_AVG"}
 FETCH_ORDER = ("tradebook", "positions", "holdings", "funds")
-
-
-def read_json(path: Path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
 
 
 # --- fills -------------------------------------------------------------------------------------------------------

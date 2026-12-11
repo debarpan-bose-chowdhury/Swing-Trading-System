@@ -98,7 +98,7 @@ class Api(SingleRun):
         ev = api.evaluate_config(self.w, self.w.risk, self.w.analyst, self.a, self.b)
         self.assertEqual(set(ev.hashes), {"config", "data", "code"})
         self.assertEqual(ev.hashes["data"], self.w.data.data_hash())
-        small = api.evaluate_config(self.w, self.w.risk, self.w.analyst, self.a, self.b, capital=300000.0)
+        small = api.evaluate_config(self.w, self.w.risk, self.w.analyst, self.a, self.b, capital=200000.0)
         self.assertNotEqual(small.nav.nav.iloc[0], ev.nav.nav.iloc[0])
         risk = copy.deepcopy(self.w.risk)
         risk["stops"]["atrMultiplier"] = 2.5

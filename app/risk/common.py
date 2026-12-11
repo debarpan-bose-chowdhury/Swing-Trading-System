@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.market.common import IST, Busy, atomic, iso, require_parquet_engine, safe_path, write_csv
+from app.market.common import IST, Busy, atomic, iso, read_json, require_parquet_engine, safe_path, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -40,13 +40,6 @@ TABLES = {  # state/*.csv layouts (all strings on disk): name -> (file, columns)
 
 class Gate(Exception):
     """A run precondition is not met yet; the scheduler's hourly retry tries again (exit 3)."""
-
-
-def read_json(path: Path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
 
 
 def write_json(path: Path, obj) -> None:
@@ -93,6 +86,8 @@ def validate(cfg: dict, stage: str) -> None:
     pcts = [sz["riskPerPositionPct"], sz["cashBufferPct"], sz["noTradeBand"]["relative"], sz["noTradeBand"]["absolutePct"], *sz["nameCapPct"].values()]
     if not all(_num(p, 0, 1, open_lo=True) for p in pcts) or not (_num(sz["minNewOrderInr"], 0, open_lo=True) and _num(sz["minAdjustmentInr"], 0, open_lo=True)):
         raise ValueError("sizing: percentages must be in (0, 1] and minNewOrderInr / minAdjustmentInr greater than 0")
+    if not all(sz.get(k) is None or _num(sz[k], 0, 1, open_lo=True) for k in ("minNewOrderPct", "minAdjustmentPct")):
+        raise ValueError("sizing.minNewOrderPct / minAdjustmentPct must be in (0, 1] when set")
     if not _num(sz["noTradeBand"].get("floorPct", NO_TRADE_FLOOR_PCT), 0, 1):
         raise ValueError("sizing.noTradeBand.floorPct must be in [0, 1]")
     if not set(analyst["composition"]) <= set(sz["nameCapPct"]):
@@ -396,3 +391,9 @@ def save_state(folder: Path, st: dict) -> None:
     for name, (file, _) in TABLES.items():
         write_csv(st[name], folder / file)
     write_json(folder / "ladder_state.json", st["ladder"])
+
+
+def min_order(sz: dict, nav: float, kind: str) -> float:
+    """Smallest order worth placing: min{kind}Inr, capped at min{kind}Pct of NAV when that key is set (kind: NewOrder or Adjustment)."""
+    inr, pct = sz[f"min{kind}Inr"], sz.get(f"min{kind}Pct")
+    return inr if pct is None else min(inr, pct * nav)

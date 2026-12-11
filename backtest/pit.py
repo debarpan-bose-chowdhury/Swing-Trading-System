@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import COLS
+from app.market.common import COLS, newest_dated, read_symbols
 from app.market.store import Store
 
 INDEX_KEY = "NSEI"
@@ -22,11 +22,8 @@ def read_series(store: Store, key: str) -> pd.DataFrame:
 
 def read_universe(storage: Path, buckets: list[str]) -> dict[str, list[str]]:
     """bucket -> symbols of its newest storage file (today's membership; the v1 survivorship-biased universe)."""
-    out = {}
-    for b in buckets:
-        files = sorted(storage.glob(f"{b}_*.csv"), key=lambda f: f.stem.rsplit("_", 1)[1])
-        out[b] = sorted(set(pd.read_csv(files[-1], dtype=str, keep_default_na=False)["Symbol"]) - {""}) if files else []
-    return out
+    found = {b: newest_dated(storage, b) for b in buckets}
+    return {b: read_symbols(f[1]) if f else [] for b, f in found.items()}
 
 
 class PitData:

@@ -12,7 +12,7 @@ import pandas as pd
 from app.analyst import costs, regime
 from app.analyst.ledger import read_fills
 from app.analyst.signals import execution_date
-from app.market.common import IST, iso
+from app.market.common import IST, iso, newest_dated, read_symbols
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import ladder, monitor, nav, shadow, sizer, surveil
@@ -47,11 +47,8 @@ def newest_targets(cfg: dict, asof: str) -> dict | None:
 
 def bucket_symbols(cfg: dict, asof: str) -> dict:
     """bucket -> symbols of its newest storage file dated on or before asof."""
-    out = {}
-    for b in cfg["buckets"]:
-        files = sorted(f for f in Path(cfg["paths"]["upstreamStorage"]).glob(f"{b}_*.csv") if f.stem.rsplit("_", 1)[1] <= asof)
-        out[b] = set(pd.read_csv(files[-1], dtype=str, keep_default_na=False)["Symbol"]) - {""} if files else set()
-    return out
+    found = {b: newest_dated(cfg["paths"]["upstreamStorage"], b, asof) for b in cfg["buckets"]}
+    return {b: set(read_symbols(f[1])) if f else set() for b, f in found.items()}
 
 
 def index_close(cfg: dict, asof: str) -> float | None:

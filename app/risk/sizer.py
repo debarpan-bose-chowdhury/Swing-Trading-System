@@ -6,7 +6,7 @@ import pandas as pd
 
 from app.analyst import costs
 from app.risk import monitor, stops, surveil
-from app.risk.common import NO_TRADE_FLOOR_PCT, Context
+from app.risk.common import NO_TRADE_FLOOR_PCT, Context, min_order
 
 
 def drop_reason(T: dict, bucket: str) -> str:
@@ -72,11 +72,11 @@ def plan_sells(ctx: Context, held: list[dict], st: dict, cands: dict, tgts: list
             continue
         gap, target_w = x["n"] - p["value"], x["n"] / nav
         band = max(sz["noTradeBand"]["relative"] * target_w, sz["noTradeBand"]["absolutePct"], sz["noTradeBand"].get("floorPct", NO_TRADE_FLOOR_PCT))
-        if abs(gap) / nav <= band or abs(gap) < sz["minAdjustmentInr"]:
+        if abs(gap) / nav <= band or abs(gap) < min_order(sz, nav, "Adjustment"):
             continue
         if gap < 0:
             qty = math.floor(-gap / p["close"])
-            if qty >= 1 and qty * p["close"] >= sz["minAdjustmentInr"]:
+            if qty >= 1 and qty * p["close"] >= min_order(sz, nav, "Adjustment"):
                 monitor.add(cands, p["ticker"], "REBALANCE_TRIM", qty, {"targetNotionalInr": round(x["n"], 2)})
         else:
             topups[p["ticker"]] = gap
@@ -120,7 +120,7 @@ def buys(ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tg
         bound = min(limits, key=limits.get)  # TARGET first on a tie
         n = max(0.0, limits[bound])
         qty = math.floor(n / x["close"])
-        floor_n = sz["minNewOrderInr"] if kind == "ENTRY" else sz["minAdjustmentInr"]
+        floor_n = min_order(sz, nav, "NewOrder" if kind == "ENTRY" else "Adjustment")
         if qty == 0 or qty * x["close"] < floor_n:
             blocked.append({"ticker": t, "intent": kind, "reason": bound if bound != "TARGET" else "ZERO_QTY" if qty == 0 else "BELOW_MIN_NOTIONAL"})
             continue

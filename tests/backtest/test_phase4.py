@@ -173,10 +173,10 @@ class SingleRun(World):
         for k in ("objectives", "preTax", "postTax", "trades", "tax"):
             self.assertEqual(rep[k], again[k])  # deterministic
 
-    def test_default_start_is_the_first_known_regime_and_one_lakh_does_not_trade_without_overrides(self):
+    def test_default_start_is_the_first_known_regime_and_the_shipped_config_trades_without_overrides(self):
         self.bt["overrides"]["risk"] = {}
         rep = json.loads(run.single(self.bt, None, self.days[300]).read_text())
-        self.assertEqual(rep["trades"]["fills"], 0)  # minNewOrderInr 25000 is above every position a Rs 1 lakh account sizes
+        self.assertGreater(rep["trades"]["fills"], 0)  # minNewOrderPct caps the 25,000 rupee floor at 3% of NAV
         self.assertGreaterEqual(rep["window"]["start"], self.days[200])
 
     def test_compare_is_refused_until_the_adjustment_is_validated(self):

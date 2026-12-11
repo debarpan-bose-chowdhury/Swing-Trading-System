@@ -13,7 +13,7 @@ import pandas as pd
 
 from app.market.common import iso
 from app.risk import stops, surveil
-from app.risk.common import Context, Portfolio, anniversary, is_date
+from app.risk.common import Context, Portfolio, anniversary, is_date, min_order
 
 PRIORITY = {"STOP": 1, "SURVEILLANCE": 2, "LADDER": 3, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4,
             "DROP_UNKNOWN_REGIME": 4, "DROP_DEFERRED_RELEASED": 4, "REBALANCE_TRIM": 5}
@@ -100,7 +100,7 @@ def reduce_to_cap(ctx: Context, held: list[dict], caps: dict, nav: float, cands:
             excess -= p["value"]
             continue
         trim = math.ceil(excess / p["close"])
-        if trim * p["close"] >= ctx.cfg["sizing"]["minAdjustmentInr"]:
+        if trim * p["close"] >= min_order(ctx.cfg["sizing"], nav, "Adjustment"):
             add(cands, p["ticker"], reason, min(trim, p["qty"]), info)
         else:
             ctx.warn(f"CAP_NOT_REACHED:{excess:.0f}")

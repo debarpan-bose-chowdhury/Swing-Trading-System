@@ -1,10 +1,10 @@
 """Per-bucket stock selection for one rebalance date: liquidity, trend, momentum, and the BEAR composite ranking."""
 
 from datetime import date
-from pathlib import Path
 
 import pandas as pd
 
+from app.market.common import newest_dated, read_symbols
 from app.market.store import Store
 
 BEAR_WINDOWS = {"shortDays": 20, "longDays": 63, "hitDays": 20, "volDays": 20, "ddDays": 63}  # selector.bearScore.windows defaults
@@ -33,15 +33,13 @@ def rows_needed(cfg: dict) -> int:
 
 def bucket_universe(cfg: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
     """Symbols of the newest bucket file dated on or before the rebalance date; fails when it is too old."""
-    files = sorted((f.stem.rsplit("_", 1)[1], f) for f in Path(cfg["paths"]["upstreamStorage"]).glob(f"{bucket}_*.csv"))
-    files = [(day, f) for day, f in files if day <= rebalance]
-    if not files:
+    found = newest_dated(cfg["paths"]["upstreamStorage"], bucket, rebalance)
+    if not found:
         raise ValueError(f"no {bucket} bucket file on or before {rebalance}")
-    day, path = files[-1]
+    day, path = found
     if (date.fromisoformat(rebalance) - date.fromisoformat(day)).days > cfg["selector"]["maxBucketFileAgeDays"]:
         raise ValueError(f"{bucket} bucket file {day} is older than {cfg['selector']['maxBucketFileAgeDays']} days")
-    symbols = pd.read_csv(path, dtype=str, keep_default_na=False)["Symbol"]
-    return day, sorted(set(symbols) - {""})
+    return day, read_symbols(path)
 
 
 def load_panel(store: Store, symbols: list[str], rebalance: str, rows: int) -> tuple[pd.DataFrame, pd.DataFrame, int]:

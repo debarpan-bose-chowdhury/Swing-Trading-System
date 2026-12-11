@@ -37,7 +37,7 @@ import pandas as pd
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector, signals
 from app.market import registry
-from app.market.common import IST, atomic
+from app.market.common import IST, atomic, newest_dated, read_symbols
 from app.market.tradingcal import Calendar
 from app.risk import common as risk_common
 from app.risk.common import iso
@@ -103,11 +103,10 @@ def sample_dates(dates: list[str], recent: int, spread: int) -> list[tuple[str, 
 def newest_universe(cfg: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
     """selector.bucket_universe without the date rule: the newest bucket file, whatever its date. This is the universe the backtest
     (mode today) trades, so a replay on it isolates the selection logic from the universe churn the app's date rule would add."""
-    files = sorted((f.stem.rsplit("_", 1)[1], f) for f in Path(cfg["paths"]["upstreamStorage"]).glob(f"{bucket}_*.csv"))
-    if not files:
+    found = newest_dated(cfg["paths"]["upstreamStorage"], bucket)
+    if not found:
         raise ValueError(f"no {bucket} bucket file in {cfg['paths']['upstreamStorage']}")
-    day, path = files[-1]
-    return day, sorted(set(pd.read_csv(path, dtype=str, keep_default_na=False)["Symbol"]) - {""})
+    return found[0], read_symbols(found[1])
 
 
 def live_replay(acfg: dict, asof: str, app_universe: bool = False) -> dict:

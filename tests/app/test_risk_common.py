@@ -54,7 +54,8 @@ class ShippedConfigTests(unittest.TestCase):
         self.assertEqual((c["sizing"]["riskPerPositionPct"], c["sizing"]["nameCapPct"], c["stops"]["atrMultiplier"], c["heat"]["capPct"]),
                          (0.0125, {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}, 3.5, 0.12))
         self.assertEqual([(lv["drawdownPct"], lv["maxInvestedPct"]) for lv in c["ladder"]["levels"]], [(0.10, 0.75), (0.15, 0.5), (0.20, 0.25), (0.25, 0.0)])
-        self.assertEqual(set(c["exposure"]["regimeCap"].values()), {1.0})
+        self.assertEqual(c["exposure"]["regimeCap"], {"BULL": 1.0, "TREND": 1.0, "WEAK": 1.0, "BEAR": 0.5, "Unknown": 1.0})
+        self.assertEqual((c["sizing"]["minNewOrderPct"], c["sizing"]["minAdjustmentPct"]), (0.03, 0.015))
         self.assertFalse(c["placeholders"])
         self.assertEqual(c["stops"]["clampPct"], {"LargeCap": [0.10, 0.18], "MidCap": [0.14, 0.22], "SmallCap": [0.18, 0.28]})
 
@@ -79,6 +80,7 @@ class ValidationTests(Env):
         self.bad(lambda c: c["sizing"].update(riskPerPositionPct=0), "sizing")
         self.bad(lambda c: c["sizing"].update(cashBufferPct=1.5), "sizing")
         self.bad(lambda c: c["sizing"].update(minNewOrderInr=0), "sizing")
+        self.bad(lambda c: c["sizing"].update(minAdjustmentPct=1.5), "sizing")
         self.bad(lambda c: c["sizing"]["nameCapPct"].update(SmallCap=0), "sizing")
         self.bad(lambda c: c["sizing"]["nameCapPct"].pop("SmallCap"), "nameCapPct needs an entry")  # a bucket of the Analyst's composition
 

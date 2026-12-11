@@ -13,7 +13,7 @@ import pandas as pd
 from app.analyst import costs, regime, selector
 from app.analyst.common import Gate, Report, run_stage, tracked_symbol
 from app.market import registry
-from app.market.common import atomic, iso
+from app.market.common import atomic, iso, read_json
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -22,13 +22,6 @@ EXCLUDED = ("inactive", "noRowOnRebalanceDate", "insufficientHistory", "noPriceD
 TARGETS = re.compile(r"targets_(\d{4}-\d{2}-\d{2})\b")
 # Holdings snapshot row fields. UNVERIFIED until the Angel One probe has been run (Ledger phase).
 HOLDING_SYMBOL, HOLDING_LTP = "tradingsymbol", "ltp"
-
-
-def read_json(path: Path) -> dict | None:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
 
 
 def execution_date(cal: Calendar, rebalance: date) -> date:

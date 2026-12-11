@@ -112,6 +112,8 @@ class TargetsTests(Env):
     def setUp(self):
         super().setUp()
         self.cfg["selector"]["maxMissingShare"] = 0.2  # OLD has no row on the date: 1 of 6
+        for b in self.cfg["strategies"]["BULL"].values():
+            b["top_n"] = 2  # these tests are about the file, not the shipped top_n
         self.small_cap(self.SPECS, inactive=["GONE"])
 
     def test_writes_the_target_file_with_the_agreed_schema(self):
