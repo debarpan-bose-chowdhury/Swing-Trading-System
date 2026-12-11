@@ -12,7 +12,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from app.market.common import atomic
-from backtest import api, config, prep, report, tax, workers, world
+from backtest import api, config, diagnose, prep, report, tax, workers, world, xcheck
 
 
 def check() -> int:
@@ -33,12 +33,15 @@ def check() -> int:
     return 0
 
 
-def evaluate(cfg: dict, w: world.World, start: str | None, end: str | None, haircut: float = 0.0, progress=None) -> dict:
-    """One judge run on a built world; returns the report. haircut: the write-off on a position whose ticker stopped trading."""
+def evaluate(cfg: dict, w: world.World, start: str | None, end: str | None, haircut: float = 0.0, progress=None, keep: list | None = None) -> dict:
+    """One judge run on a built world; returns the report. haircut: the write-off on a position whose ticker stopped trading.
+    keep: when a list, the run's api.EvalResult is appended to it (for the loss report)."""
     start = start or cfg["window"]["start"] or w.first_known_regime()
     end = end or cfg["window"]["end"]
     ev = api.evaluate_config(w, w.risk, w.analyst, start, end, haircut=haircut, progress=progress)
     result, pieces, taxes, post = ev.result, ev.pieces, ev.taxes, ev.post_tax_nav
+    if keep is not None:
+        keep.append(ev)
     meta = {"configHash": world.config_hash(cfg, w.risk, w.analyst), "dataHash": w.data.data_hash(), "codeSha": world.code_sha(),
             "entryViewMismatch": tax.entry_view_mismatch(pieces), "missingHistory": w.data.missing(),
             "tradedNames": _traded_names(w.data, result.fills)}
@@ -59,9 +62,20 @@ def write(cfg: dict, rep: dict, suffix: str = "") -> Path:
     return path
 
 
-def single(cfg: dict, start: str | None, end: str | None, point: dict | None = None) -> Path:
-    """One judge run over [start, end] with the config as it is, written to backtest/data/runs/. Returns the report path."""
-    return write(cfg, evaluate(cfg, world.with_point(world.World.build(cfg), point or {}), start, end, progress=_progress("single")))
+def single(cfg: dict, start: str | None, end: str | None, point: dict | None = None, loss_report: bool = False) -> Path:
+    """One judge run over [start, end] with the config as it is, written to backtest/data/runs/. Returns the report path.
+
+    loss_report: also write <report>_trades.csv (every lot with its reasons and costs) and <report>_losses.txt (the summary tables)."""
+    w, kept = world.with_point(world.World.build(cfg), point or {}), []
+    path = write(cfg, evaluate(cfg, w, start, end, progress=_progress("single"), keep=kept))
+    if loss_report:
+        df, text = diagnose.report(kept[0].result, w.data, w.risk["costs"], cfg["capital"]["inr"])
+        text = f"independent accounting check: {xcheck.account(kept[0].result, w.data, w.risk['costs'], cfg['capital']['inr'])}\n{text}"
+        stem = path.with_suffix("")
+        df.to_csv(f"{stem}_trades.csv", index=False)
+        Path(f"{stem}_losses.txt").write_text(text, encoding="utf-8")
+        print(text)
+    return path
 
 
 def _clock(seconds: float) -> str:
@@ -158,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, help="--compare: parallel processes (default compute.workers in backtest.json, at most one per case; 1 = one after another)")
     parser.add_argument("--no-auto-restart", action="store_true", help="keep the live ladder: a flat-lock is never restarted (default: ladder.autoRestart in backtest.json)")
     parser.add_argument("--universe", choices=["today", "pit"], help="--single: today's names or the point-in-time universe (default: universe.mode in backtest.json)")
+    parser.add_argument("--losses", action="store_true", help="--single: also write the trade-by-trade loss report next to the run file")
     parser.add_argument("--start", help="first simulated day (default: window.start, else the first known regime)")
     parser.add_argument("--end", help="last simulated day (default: window.end, else the end of the data)")
     args = parser.parse_args(argv)
@@ -168,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
             table, paths = compare(_cfg(args), args.start, args.end, world.parse_set(args.set), args.workers)
             print(table + "\n" + "\n".join(f"run: wrote {p}" for p in paths))
             return 0
-        print(f"run: wrote {single(_cfg(args), args.start, args.end, world.parse_set(args.set))}")
+        print(f"run: wrote {single(_cfg(args), args.start, args.end, world.parse_set(args.set), args.losses)}")
         return 0
     except prep.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)

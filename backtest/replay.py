@@ -74,6 +74,7 @@ class Result:
     dividends: list[dict] = field(default_factory=list)
     restarts: list[str] = field(default_factory=list)  # days the simulated owner restarted a flat-locked ladder
     vanished: list[dict] = field(default_factory=list)  # positions closed because the ticker stopped trading
+    reasons: list[str] = field(default_factory=list)  # why each fill happened, row-aligned with fills
 
 
 def _restart_due(lad: dict | None, days: list[str], asof: str, after: int, cfg: dict, history: list[str]) -> bool:
@@ -152,4 +153,5 @@ def simulate(data: PitData, targets: Targets, risk_cfg: dict, start: str, end: s
                 result.signals.append(sig)
     result.nav = pd.DataFrame(rows, columns=nav.NAV_COLS)
     result.fills = pd.DataFrame(book.fills)
+    result.reasons = list(book.reasons)
     return result

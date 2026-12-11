@@ -32,6 +32,7 @@ class Book:
         self.cash = round(cash, 2)
         self.pos: dict[str, dict] = {}  # ticker -> {qty, avg, entry_date}
         self.fills: list[dict] = []  # trade_date, ticker, bucket, side, qty, price, charges
+        self.reasons: list[str] = []  # why each fill happened (the action's reason, VANISH), aligned with fills; kept apart so fills stay as live writes them
         self.last_fill: dict[tuple[str, str], str] = {}
 
     def frame(self) -> pd.DataFrame:
@@ -64,6 +65,7 @@ def execute(book: Book, c: dict, asof: str, signals: list[dict], open_price, car
     cash = book.cash
     held = {t: int(p["qty"]) for t, p in book.pos.items()}
     new: list[dict] = []
+    reasons: list[str] = []
     warnings: list[str] = []
     for sig in signals:
         if sig["asOf"] >= asof or sig["executionDate"] > asof or (date.fromisoformat(asof) - date.fromisoformat(sig["asOf"])).days > carry_over_days:
@@ -94,10 +96,12 @@ def execute(book: Book, c: dict, asof: str, signals: list[dict], open_price, car
             cash += n - charges if side == "SELL" else -(n + charges)
             held[t] = held.get(t, 0) + (qty if side == "BUY" else -qty)
             new.append({"trade_date": asof, "ticker": t, "bucket": a["bucket"], "side": side, "qty": qty, "price": round(price, 4), "charges": charges})
+            reasons.append(a.get("reason", ""))
     for f in sorted(new, key=lambda f: f["side"] != "BUY"):  # ledger.replay processes a day's BUYs before its SELLs
         book._apply(f)
         book.last_fill[(f["ticker"], f["side"])] = asof
     book.fills += new
+    book.reasons += reasons
     book.cash = round(cash, 2)
     return new, list(dict.fromkeys(warnings)), cash
 
@@ -118,6 +122,7 @@ def vanish(book: Book, asof: str, ended, last_close, haircut: float) -> list[dic
         book._apply(f)
         book.last_fill[(t, "SELL")] = asof
         book.fills.append(f)
+        book.reasons.append("VANISH")
         book.cash = round(book.cash + qty * f["price"], 2)
         out.append(f | {"lastClose": last, "haircut": haircut})
     return out

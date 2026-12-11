@@ -1,0 +1,177 @@
+"""Independent checks of the judge, written without the app's decide(), sizer, stops or ladder.
+
+1. account(): rebuilds the NAV of a finished run from its fills alone (cash, then shares at each day's close) and recomputes every fill's
+   charges with a separate implementation of the broker schedule. A gap means the engine's own accounting is wrong.
+2. momentum(): a plain weekly momentum portfolio on the same point-in-time universe, prices and charges. No stops, no ladder, no
+   regime-dependent parameters. It answers "is there anything to earn in this universe with this data?" and gives a yardstick for
+   each layer the real system adds. Positions are held in adjusted shares (AdjClose), so dividends on Yahoo names are reinvested.
+
+CLI, from the repo root: python -m backtest.xcheck [--start D] [--end D] [--universe pit]
+"""
+
+import argparse
+import json
+import sys
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from backtest import config, world
+
+
+def charges(c: dict, side: str, n: float) -> float:
+    """Broker schedule written out again (not app.analyst.costs): brokerage min(flat, pct) floored, exchange + SEBI + IPFT, GST on
+    brokerage and exchange, STT both sides, stamp on buys, DP plus its GST on sells."""
+    b = c["brokerage"]
+    brokerage = min(b["flatInr"], b["pct"] * n)
+    brokerage = max(brokerage, b["minInr"])
+    turnover_fees = n * c["nseTxnPct"] + n * c["sebiPct"] + n * c["ipftPct"]
+    tax = (brokerage + turnover_fees) * c["gstPct"]
+    total = brokerage + turnover_fees + tax + n * c["sttPct"]
+    if side == "BUY":
+        return total + n * c["stampBuyPct"]
+    return total + c["dpSellInr"] + c["dpSellInr"] * c["dpGstPct"]
+
+
+def account(result, data, c: dict, capital: float) -> dict:
+    """Largest daily gap between the run's NAV and one rebuilt from its fills, and the largest charge mismatch per fill."""
+    f = result.fills
+    by_day = {d: g for d, g in f.groupby("trade_date")} if len(f) else {}
+    divs: dict[str, float] = {}
+    for d in result.dividends:
+        divs[d["date"]] = divs.get(d["date"], 0.0) + d["amountInr"]
+    cash, shares, gaps = capital, {}, []
+    worst_charge = 0.0
+    for row in result.nav.itertuples():
+        cash += divs.get(row.date, 0.0)
+        for r in (by_day[row.date].itertuples() if row.date in by_day else ()):
+            n = r.qty * r.price
+            mine = 0.0 if r.charges == 0 and r.side == "SELL" else charges(c, r.side, n)  # a vanish exit carries no charges
+            worst_charge = max(worst_charge, abs(mine - r.charges))
+            cash += n - r.charges if r.side == "SELL" else -(n + r.charges)
+            shares[r.ticker] = shares.get(r.ticker, 0) + (r.qty if r.side == "BUY" else -r.qty)
+        value = 0.0
+        for t, q in shares.items():
+            if q:
+                i = data.cut(t, row.date)
+                value += q * float(data.series[t].Close.iloc[i - 1])
+        gaps.append(abs(cash + value - row.nav))
+    return {"maxNavGapInr": round(max(gaps), 2) if gaps else 0.0, "maxChargeGapInr": round(worst_charge, 4), "days": len(gaps)}
+
+
+@dataclass
+class Spec:
+    """One plain momentum variant. lookback/skip in sessions; keep = hold a name while it ranks within top_n x keep."""
+    name: str
+    top_n: int = 10
+    lookback: int = 252
+    skip: int = 21
+    keep: float = 2.0
+    trend_ma: int = 0  # 0 = no price-above-MA filter
+    regimes: tuple = ()  # () = always invested; else only while the active regime is one of these
+    min_adv_cr: float = 10.0
+    every: int = 1  # rebalance every n-th weekly date (4 = about monthly)
+
+
+def momentum(data, history: pd.DataFrame, comp: dict, c: dict, start: str, end: str, capital: float, s: Spec) -> pd.Series:
+    """NAV per trading day of the plain momentum portfolio (see the module text). Picks on a weekly rebalance date's close, trades
+    at the next session's Open with the bucket's slippage and the full charges."""
+    adj, value = data.panels()
+    opens = pd.DataFrame({k: pd.Series((df.Open * df.AdjClose / df.Close).to_numpy(float), index=pd.DatetimeIndex(df.Date))
+                          for k, df in data.series.items()}).reindex(adj.index)
+    last_day = {k: pd.Timestamp(df.Date.iloc[-1]) for k, df in data.series.items()}
+    mom = adj.shift(s.skip) / adj.shift(s.skip + s.lookback) - 1
+    adv = value.rolling(20, min_periods=20).median() / 1e7
+    trend = adj.rolling(s.trend_ma, min_periods=s.trend_ma).mean() if s.trend_ma else None
+    bps = c["slippageBpsPerSide"]
+    days = adj.index[(adj.index >= start) & (adj.index <= end)]
+    weekly = history[(history.date >= start) & (history.date <= end)].reset_index(drop=True)
+    reb = {pd.Timestamp(d): r for i, (d, r) in enumerate(zip(weekly.date, weekly.active_regime)) if i % s.every == 0}
+    cash, held, bucket_of, pending, out = capital, {}, {}, None, {}
+    for day in days:
+        for t in [t for t in held if last_day[t] < day]:  # the name stopped trading: out at its last close
+            cash += held.pop(t) * float(adj[t].loc[:last_day[t]].iloc[-1])
+        if pending is not None:  # trade at today's Open
+            px = opens.loc[day]
+            close_prev = adj.loc[:day].iloc[-2] if len(adj.loc[:day]) > 1 else adj.loc[day]
+            mark = {t: (px[t] if np.isfinite(px[t]) else close_prev[t]) for t in held}
+            nav_open = cash + sum(q * mark[t] for t, q in held.items())
+            for t in [t for t in held if t not in pending]:
+                if not np.isfinite(px[t]):
+                    continue
+                p = px[t] * (1 - bps.get(bucket_of[t], 0) / 1e4)
+                n = held.pop(t) * p
+                cash += n - charges(c, "SELL", n)
+            for t, (b, w) in pending.items():
+                if t in held or not np.isfinite(px[t]):
+                    continue
+                p = px[t] * (1 + bps.get(b, 0) / 1e4)
+                n = min(w * nav_open, cash / 1.002)
+                if n < 2000:
+                    continue
+                cash -= n + charges(c, "BUY", n)
+                held[t], bucket_of[t] = n / p, b
+            pending = None
+        if day in reb:
+            want = {}
+            if not s.regimes or reb[day] in s.regimes:
+                for b, members in data.members(day.strftime("%Y-%m-%d")).items():
+                    cols = [m for m in members if m in adj.columns]
+                    if not cols or not comp.get(b):
+                        continue
+                    m = mom.loc[day, cols]
+                    ok = m.notna() & (adv.loc[day, cols] >= s.min_adv_cr) & adj.loc[day, cols].notna() & (m > 0)
+                    if trend is not None:
+                        ok &= adj.loc[day, cols] > trend.loc[day, cols]
+                    ranked = m[ok].sort_values(ascending=False)
+                    keep = [t for t in ranked.index[:int(s.top_n * s.keep)] if t in held]
+                    picks = (keep + [t for t in ranked.index if t not in keep])[:s.top_n]
+                    for t in picks:
+                        want[t] = (b, comp[b] / s.top_n)
+            pending = want
+        out[day] = cash + sum(q * float(adj.at[day, t]) if np.isfinite(adj.at[day, t]) else q * float(adj[t].loc[:day].dropna().iloc[-1])
+                              for t, q in held.items())
+    return pd.Series(out)
+
+
+def stats(nav: pd.Series) -> dict:
+    years = (nav.index[-1] - nav.index[0]).days / 365.25
+    dd = nav / nav.cummax() - 1
+    r = nav.pct_change().dropna()
+    return {"total": round(nav.iloc[-1] / nav.iloc[0] - 1, 4), "cagr": round((nav.iloc[-1] / nav.iloc[0]) ** (1 / years) - 1, 4) if years > 0 else None,
+            "maxDD": round(dd.min(), 4), "vol": round(r.std() * 252 ** 0.5, 4), "sharpe": round(r.mean() / r.std() * 252 ** 0.5, 3) if r.std() else None}
+
+
+SPECS = [
+    Spec("12-1 mom, top 10/bucket, hold while top 20"),
+    Spec("12-1 mom, top 10, regime BULL/TREND only", regimes=("BULL", "TREND")),
+    Spec("6m mom no skip, top 4, no keep band (like the live picks)", top_n=4, lookback=126, skip=0, keep=1.0, trend_ma=150),
+    Spec("12-1 mom, top 10, monthly", every=4),
+]
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="backtest.xcheck")
+    p.add_argument("--start")
+    p.add_argument("--end")
+    p.add_argument("--universe", choices=["today", "pit"])
+    a = p.parse_args(argv)
+    cfg = config.load()
+    if a.universe:
+        cfg["universe"]["mode"] = a.universe
+    w = world.World.build(cfg)
+    start = a.start or w.first_known_regime()
+    end = a.end or w.data.index.Date.iloc[-1]
+    c, cap = w.risk["costs"], cfg["capital"]["inr"]
+    bench = pd.Series(w.data.index.Close.to_numpy(float), index=pd.DatetimeIndex(w.data.index.Date)).loc[start:end]
+    rows = {"Nifty 50 (price)": stats(bench)}
+    for s in SPECS:
+        rows[s.name] = stats(momentum(w.data, w.targets.history, w.analyst["composition"], c, start, end, cap, s))
+        print(f"{s.name}: {rows[s.name]}", flush=True)
+    print(json.dumps(rows, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
