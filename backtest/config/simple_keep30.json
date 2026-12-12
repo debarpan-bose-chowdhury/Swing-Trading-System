@@ -1,0 +1,154 @@
+{
+  "_note": "Simple design that holds longer: as simple.json, but a held name stays while it ranks in the top 30 (not 20). Test it with: python -m backtest.run --single --universe pit --overlay backtest/config/simple_keep30.json --losses",
+  "overrides": {
+    "analyst": {
+      "rebalance": {
+        "schedule": "monthly"
+      },
+      "strategies": {
+        "BULL": {
+          "LargeCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "MidCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "SmallCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          }
+        },
+        "TREND": {
+          "LargeCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "MidCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "SmallCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          }
+        },
+        "WEAK": {
+          "LargeCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "MidCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "SmallCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          }
+        },
+        "BEAR": {
+          "LargeCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "MidCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "SmallCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          }
+        }
+      },
+      "selector": {
+        "momentumSkipDays": 21,
+        "volAdjustDays": 126,
+        "keepRank": 30,
+        "bearRanking": false,
+        "minMomentum": -1.0
+      }
+    },
+    "risk": {
+      "sizing": {
+        "riskPerPositionPct": 1.0,
+        "nameCapPct": {
+          "LargeCap": 0.1,
+          "MidCap": 0.1,
+          "SmallCap": 0.1
+        },
+        "minNewOrderInr": 2000,
+        "minAdjustmentInr": 1000,
+        "minNewOrderPct": 0.01,
+        "minAdjustmentPct": 0.005
+      },
+      "stops": {
+        "clampPct": {
+          "LargeCap": [
+            0.9,
+            0.95
+          ],
+          "MidCap": [
+            0.9,
+            0.95
+          ],
+          "SmallCap": [
+            0.9,
+            0.95
+          ]
+        }
+      },
+      "heat": {
+        "capPct": 1.0
+      },
+      "ladder": {
+        "levels": [
+          {
+            "drawdownPct": 0.97,
+            "maxInvestedPct": 1.0
+          },
+          {
+            "drawdownPct": 0.98,
+            "maxInvestedPct": 1.0
+          },
+          {
+            "drawdownPct": 0.99,
+            "maxInvestedPct": 1.0
+          },
+          {
+            "drawdownPct": 0.995,
+            "maxInvestedPct": 0.0
+          }
+        ]
+      },
+      "exposure": {
+        "regimeCap": {
+          "BULL": 1.0,
+          "TREND": 1.0,
+          "WEAK": 1.0,
+          "BEAR": 1.0,
+          "Unknown": 1.0
+        }
+      },
+      "tax": {
+        "deferral": {
+          "requireAboveTrend": false
+        }
+      }
+    }
+  }
+}

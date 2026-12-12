@@ -211,6 +211,24 @@ class SingleRun(World):
         self.assertLessEqual(len(set(buys.trade_date)), len(months) + 1)  # one rebalance a month (plus at most a carried-over fill)
         self.assertEqual(w.analyst["rebalance"]["schedule"], "monthly")
 
+    def test_the_no_small_caps_overlay_buys_no_small_cap(self):
+        bt = world.apply_overlay(self.bt, str(REPO / "backtest/config/simple_no_small.json"))
+        config.validate(bt)
+        kept = []
+        w = world.World.build(bt)
+        run.evaluate(bt, w, self.days[400], self.days[560], keep=kept)
+        buys = kept[0].result.fills.query("side == 'BUY'")
+        self.assertGreater(len(buys), 0)
+        self.assertNotIn("SmallCap", set(buys.bucket))
+        self.assertEqual(w.analyst["composition"]["LargeCap"], 0.6)
+
+    def test_the_keep30_overlay_keeps_held_names_down_to_rank_30(self):
+        bt = world.apply_overlay(self.bt, str(REPO / "backtest/config/simple_keep30.json"))
+        config.validate(bt)
+        w = world.World.build(bt)
+        self.assertEqual(w.analyst["selector"]["keepRank"], 30)
+        self.assertEqual(w.analyst["rebalance"]["schedule"], "monthly")
+
     def test_the_report_counts_vanished_names(self):
         rep = json.loads(run.single(self.bt, self.days[400], self.days[560]).read_text())
         self.assertEqual(set(rep["vanished"]), {"exits", "haircut", "writtenOffInr", "examples"})
