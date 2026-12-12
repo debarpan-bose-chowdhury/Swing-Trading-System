@@ -7,7 +7,6 @@ from app.market.common import safe_path
 from app.risk import shadow
 
 CONFIG_PATH = "backtest/config/backtest.json"
-MIN_PURGE_DAYS = 168  # the longest selector look-back; the one floor for walkforward.purgeDays (params.required_purge imports it)
 
 
 def _is_date(v) -> bool:
@@ -25,8 +24,8 @@ def _num(v, lo: float = 0, hi: float | None = None) -> bool:
 def validate(cfg: dict) -> None:
     """Raises ValueError naming the first violation."""
     w = cfg["window"]
-    if not (all(w[k] is None or _is_date(w[k]) for k in ("start", "end")) and isinstance(w["holdoutYears"], int) and w["holdoutYears"] >= 1):
-        raise ValueError("window: start and end null or ISO dates, holdoutYears an integer of 1 or more")
+    if not all(w[k] is None or _is_date(w[k]) for k in ("start", "end")):
+        raise ValueError("window: start and end null or ISO dates")
     comp = cfg["capital"]["composition"]
     if not _num(cfg["capital"]["inr"], 1) or abs(sum(comp.values()) - 1.0) > 0.001:
         raise ValueError("capital: inr greater than 0 and composition summing to 1.0")
@@ -44,14 +43,6 @@ def validate(cfg: dict) -> None:
     ar = cfg.get("ladder", {}).get("autoRestart", {"enabled": False, "afterSessions": 1})
     if not (isinstance(ar["enabled"], bool) and isinstance(ar["afterSessions"], int) and ar["afterSessions"] >= 1):
         raise ValueError("ladder.autoRestart: enabled true/false and afterSessions an integer of 1 or more")
-    wf = cfg["walkforward"]
-    if wf["type"] not in ("rolling", "anchored") or not all(isinstance(wf[k], int) and wf[k] >= 1 for k in ("trainYears", "testYears", "stepYears")):
-        raise ValueError("walkforward: type rolling or anchored; train, test and step years integers of 1 or more")
-    if not (isinstance(wf["purgeDays"], int) and wf["purgeDays"] >= MIN_PURGE_DAYS):
-        raise ValueError(f"walkforward.purgeDays must be an integer of at least {MIN_PURGE_DAYS}")
-    g = cfg["gate"]
-    if not (_num(g["pboMax"], 0, 1) and _num(g["dsrMin"], 0, 1) and _num(g["oosIsMin"], 0, 1) and _num(g["neighbourhoodShare"], 0, 1) and _num(g["neighbourhoodTolerance"], 0, 1)):
-        raise ValueError("gate: pboMax, dsrMin, oosIsMin, neighbourhoodShare and neighbourhoodTolerance must be in [0, 1]")
     for name, spans in cfg["stress"].items():
         if not spans or not all(len(s) == 2 and _is_date(s[0]) and _is_date(s[1]) and s[0] <= s[1] for s in spans):
             raise ValueError(f"stress.{name}: a list of [start, end] ISO date pairs, start not after end")
@@ -87,8 +78,8 @@ def validate(cfg: dict) -> None:
         raise ValueError("universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, adjust settings in range, haircuts in [0, 1], "
                          "excludePattern a regex, symbolChange.layout null or {fromEnd: {old, new, date}, dateFormat}")
     c = cfg["compute"]
-    if not (isinstance(c["workers"], int) and 1 <= c["workers"] <= 8 and isinstance(c["seed"], int)):
-        raise ValueError("compute: workers an integer from 1 to 8, seed an integer")
+    if not (isinstance(c["workers"], int) and 1 <= c["workers"] <= 8):
+        raise ValueError("compute: workers an integer from 1 to 8")
 
 
 def load(path: str = CONFIG_PATH) -> dict:

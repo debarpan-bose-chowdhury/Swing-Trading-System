@@ -262,8 +262,7 @@ Until the sources are filled Surveillance exits 1 and Run blocks every buy as `N
 
 ### Backtest (personal use, sibling `backtest/`)
 
-Replays the Risk Manager's own `decide()` over NSE history with next-open fills, dividends, a FIFO tax overlay, walk-forward
-windows with a locked holdout, and an overfitting gate. It reads `app/` and `app/data/` and writes only `backtest/data/`
+Replays the Risk Manager's own `decide()` over NSE history with next-open fills, dividends and a FIFO tax overlay. It reads `app/` and `app/data/` and writes only `backtest/data/`
 (git-ignored); it never places orders and is not copied into any image. Design: `doc/Backtest_Engine_TDD.md`; decision
 history and measured results: `doc/Backtest_Implementation_Plan.md`.
 
@@ -271,15 +270,16 @@ history and measured results: `doc/Backtest_Implementation_Plan.md`.
 uv run --project backtest python -m backtest.run --check          # config + app side, no network, no writes
 uv run --project backtest python -m backtest.prep --check         # is the data ready
 uv run --project backtest python -m backtest.prep --dividends     # Yahoo dividends and splits (network)
-uv run --project backtest python -m backtest.run --single --set sizing.minNewOrderInr=3000 --set sizing.minAdjustmentInr=1500   # one judge run (Rs 1 lakh needs lower sizing minimums to trade) -> backtest/data/runs/run_*.json
-uv run --project backtest python -m backtest.run --compare --set sizing.minNewOrderInr=3000 --set sizing.minAdjustmentInr=1500   # today's names vs point-in-time, 0/50/100% write-off of vanished names
+uv run --project backtest python -m backtest.run --single --losses     # one judge run of app/config -> backtest/data/runs/run_*.json (+ loss report)
+uv run --project backtest python -m backtest.run --single --overlay backtest/config/simple.json --losses   # the simple design, app/config unchanged
+uv run --project backtest python -m backtest.run --compare --set risk.sizing.minNewOrderInr=3000   # today's names vs point-in-time, 0/50/100% write-off of vanished names
+uv run --project backtest python -m backtest.ablate                    # switch one layer off at a time (ladder, stops, BEAR cap, heat cap, ...)
 uv run --project backtest pytest -c backtest/pyproject.toml       # offline tests
 ```
 
 Point-in-time universe (needs a machine that can reach NSE): `backtest.bhav --probe`, `--download`, `--build`, then
 `backtest.universe --links`, `--validate-adjust`, `--tune-adjust`, `--build-pit`; set `universe.mode` to `pit` once
-`universe.adjustValidated` is true. Before relying on a result, confirm `backtest/config/params.json` (`confirmed`) and the tax
-table (`tax.confirmed`). Results are labelled in every report (surveillance not modelled, current-rate charges, universe bias).
+`universe.adjustValidated` is true. Before relying on a result, confirm the tax table (`tax.confirmed`). Results are labelled in every report (surveillance not modelled, current-rate charges, universe bias).
 
 ## Container
 

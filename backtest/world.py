@@ -7,12 +7,12 @@ import copy
 import hashlib
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.analyst import common as analyst_common
 from app.risk import common as risk_common
-from backtest import params, prep, surv_proxy
+from backtest import prep, surv_proxy
 from backtest.dividends import Dividends
 from backtest.pit import PitData
 from backtest.targets import Targets
@@ -59,7 +59,6 @@ class World:
     targets: Targets
     dividends: Dividends
     surveillance: object
-    cache: dict = field(default_factory=dict, compare=False, repr=False)  # api.py: targets cache and run hashes
 
     @classmethod
     def build(cls, cfg: dict) -> "World":
@@ -74,20 +73,31 @@ class World:
         return str(h[h.active_regime != "Unknown"].date.iloc[0])
 
 
-def parse_set(items: list[str]) -> dict:
-    """--set key=value pairs (numbers) -> a partial parameter point."""
-    out = {}
+def apply_set(cfg: dict, items: list[str]) -> dict:
+    """--set risk.<path>=value / analyst.<path>=value: an in-memory edit of the live app configs, added to cfg["overrides"].
+
+    The value is read as JSON (numbers, true/false, null, lists, objects), otherwise kept as text. Returns a new backtest config.
+    """
+    out = copy.deepcopy(cfg)
     for item in items:
         key, _, raw = item.partition("=")
-        if not raw:
-            raise ValueError(f"--set expects key=value, got {item!r}")
-        out[key] = int(raw) if raw.lstrip("-").isdigit() else float(raw)
+        target, _, path = key.partition(".")
+        if not raw or target not in ("risk", "analyst") or not path:
+            raise ValueError(f"--set expects risk.<path>=value or analyst.<path>=value, got {item!r}")
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            value = raw
+        node = out["overrides"][target]
+        *parents, leaf = path.split(".")
+        for k in parents:
+            node = node.setdefault(k, {})
+        node[leaf] = value
     return out
 
 
-def with_point(w: World, point: dict) -> World:
-    """The world with a parameter point from params.json applied (identity when the point is empty)."""
-    if not point:
-        return w
-    risk, analyst = params.Schema.load(w.cfg["paths"]["params"], w.risk, w.analyst).apply(point)
-    return World(w.cfg, risk, analyst, w.data, Targets(w.data, analyst), w.dividends, w.surveillance)
+def apply_overlay(cfg: dict, path: str | None) -> dict:
+    """--overlay FILE: deep-merge a partial backtest.json (usually just {"overrides": {...}}) over cfg. Returns a new config."""
+    if not path:
+        return cfg
+    return deep_merge(cfg, json.loads(Path(path).read_text(encoding="utf-8")))

@@ -1,7 +1,9 @@
 """Backtest CLI. Run from the repo root: python -m backtest.run --check
 
 Exit codes as in the app: 0 ok, 1 failed, 2 busy, 3 gate not met (run the upstream stage first).
---check validates the config; --single runs the judge once. Walk-forward, trials and the gate arrive in later phases.
+--check validates the config; --single runs the judge once; --compare runs today's names against the point-in-time universe.
+--overlay FILE deep-merges a partial backtest.json (e.g. backtest/config/simple.json) so a design can be tested without editing
+app/config; --set risk.<path>=value / analyst.<path>=value does the same for one key.
 """
 
 import argparse
@@ -9,10 +11,14 @@ import json
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
 
+import pandas as pd
+
 from app.market.common import atomic
-from backtest import api, config, diagnose, prep, report, tax, workers, world, xcheck
+from backtest import config, diagnose, prep, replay, report, tax, workers, world, xcheck
+from backtest.targets import Targets
 
 
 def check() -> int:
@@ -33,19 +39,43 @@ def check() -> int:
     return 0
 
 
+@dataclass
+class Judged:
+    result: replay.Result
+    pieces: pd.DataFrame  # tax.lots output
+    taxes: dict  # tax.assess output, by financial year
+    post_tax_nav: pd.Series
+
+
+def judge(w: world.World, start: str, end: str | None, risk: dict | None = None, analyst: dict | None = None, haircut: float = 0.0,
+          progress=None) -> Judged:
+    """One run of the app configs (default: the world's own) over [start, end], taxed with backtest.json's schedule.
+
+    haircut: write-off share of a position whose ticker stopped trading (0 = at the last close, 1 = total loss)."""
+    risk, analyst = risk or w.risk, analyst or w.analyst
+    targets = w.targets if analyst == w.analyst else Targets(w.data, analyst)
+    cfg = w.cfg
+    result = replay.simulate(w.data, targets, risk, start, end, cfg["capital"]["inr"], w.surveillance,
+                             carry_over_days=config.carry_over_days(cfg, risk), dividends=w.dividends, vanish_haircut=haircut,
+                             progress=progress, restart_after=config.restart_after(cfg))
+    if result.nav.empty:
+        raise ValueError(f"no simulated days between {start} and {end}")
+    pieces = tax.lots(result.fills)
+    taxes = tax.assess(pieces, cfg["tax"]["schedule"])
+    return Judged(result, pieces, taxes, tax.post_tax_curve(result.nav, taxes))
+
+
 def evaluate(cfg: dict, w: world.World, start: str | None, end: str | None, haircut: float = 0.0, progress=None, keep: list | None = None) -> dict:
-    """One judge run on a built world; returns the report. haircut: the write-off on a position whose ticker stopped trading.
-    keep: when a list, the run's api.EvalResult is appended to it (for the loss report)."""
+    """One judge run on a built world; returns the report. keep: when a list, the Judged run is appended to it (for the loss report)."""
     start = start or cfg["window"]["start"] or w.first_known_regime()
     end = end or cfg["window"]["end"]
-    ev = api.evaluate_config(w, w.risk, w.analyst, start, end, haircut=haircut, progress=progress)
-    result, pieces, taxes, post = ev.result, ev.pieces, ev.taxes, ev.post_tax_nav
+    j = judge(w, start, end, haircut=haircut, progress=progress)
     if keep is not None:
-        keep.append(ev)
+        keep.append(j)
     meta = {"configHash": world.config_hash(cfg, w.risk, w.analyst), "dataHash": w.data.data_hash(), "codeSha": world.code_sha(),
-            "entryViewMismatch": tax.entry_view_mismatch(pieces), "missingHistory": w.data.missing(),
-            "tradedNames": _traded_names(w.data, result.fills)}
-    return report.build(result, taxes, post, w.risk, cfg, bool(cfg["surv"]["proxy"]), meta)
+            "entryViewMismatch": tax.entry_view_mismatch(j.pieces), "missingHistory": w.data.missing(),
+            "tradedNames": _traded_names(w.data, j.result.fills)}
+    return report.build(j.result, j.taxes, j.post_tax_nav, w.risk, cfg, bool(cfg["surv"]["proxy"]), meta)
 
 
 def _traded_names(data, fills) -> dict:
@@ -62,11 +92,11 @@ def write(cfg: dict, rep: dict, suffix: str = "") -> Path:
     return path
 
 
-def single(cfg: dict, start: str | None, end: str | None, point: dict | None = None, loss_report: bool = False) -> Path:
+def single(cfg: dict, start: str | None, end: str | None, loss_report: bool = False) -> Path:
     """One judge run over [start, end] with the config as it is, written to backtest/data/runs/. Returns the report path.
 
     loss_report: also write <report>_trades.csv (every lot with its reasons and costs) and <report>_losses.txt (the summary tables)."""
-    w, kept = world.with_point(world.World.build(cfg), point or {}), []
+    w, kept = world.World.build(cfg), []
     path = write(cfg, evaluate(cfg, w, start, end, progress=_progress("single"), keep=kept))
     if loss_report:
         df, text = diagnose.report(kept[0].result, w.data, w.risk["costs"], cfg["capital"]["inr"])
@@ -101,13 +131,13 @@ _BUILT: dict[str, world.World] = {}  # per process: the worlds already built, ke
 
 
 def _run_case(job: tuple) -> tuple[str, dict, Path]:
-    cfg, point, start, end, label, mode, haircut = job
+    cfg, start, end, label, mode, haircut = job
     cfg = json.loads(json.dumps(cfg))
     cfg["universe"]["mode"] = mode
     if mode not in _BUILT:
         t0 = time.perf_counter()
         print(f"[{label}] building the {mode} world ...", flush=True)
-        _BUILT[mode] = world.with_point(world.World.build(cfg), point)
+        _BUILT[mode] = world.World.build(cfg)
         print(f"[{label}] world ready in {_clock(time.perf_counter() - t0)}", flush=True)
     rep = evaluate(cfg, _BUILT[mode], start, end, haircut, _progress(label))
     path = write(cfg, rep, f"_{mode}" + (f"_h{int(haircut * 100)}" if mode == "pit" else ""))
@@ -115,7 +145,7 @@ def _run_case(job: tuple) -> tuple[str, dict, Path]:
     return label, rep, path
 
 
-def compare(cfg: dict, start: str | None, end: str | None, point: dict | None = None, workers_n: int | None = None) -> tuple[str, list[Path]]:
+def compare(cfg: dict, start: str | None, end: str | None, workers_n: int | None = None) -> tuple[str, list[Path]]:
     """Today's names versus the point-in-time universe, the latter at no write-off and at each universe.vanishHaircuts level.
 
     The cases run in parallel processes (one native thread each) when workers_n > 1; every case prints a progress line per 5%.
@@ -123,7 +153,7 @@ def compare(cfg: dict, start: str | None, end: str | None, point: dict | None = 
     if not cfg["universe"]["adjustValidated"]:
         raise prep.MissingInput("--compare needs universe.adjustValidated true (see --validate-adjust)")
     cases = [("today's names", "today", 0.0)] + [(f"pit write-off {int(h * 100)}%", "pit", h) for h in [0.0, *cfg["universe"]["vanishHaircuts"]]]
-    jobs = [(cfg, point or {}, start, end, label, mode, h) for label, mode, h in cases]
+    jobs = [(cfg, start, end, label, mode, h) for label, mode, h in cases]
     n = min(workers_n or cfg["compute"]["workers"], len(jobs))
     print(f"compare: {len(jobs)} cases on {n} process(es); a progress line is printed per 5% of each case", flush=True)
     got: dict[str, tuple[dict, Path]] = {}
@@ -145,7 +175,7 @@ def compare(cfg: dict, start: str | None, end: str | None, point: dict | None = 
                      f"{r['vanished']['exits']:>7}{r['vanished']['writtenOffInr']:>15,.0f}{len(r['ladder']['restarts']):>9}{r['tradedNames']['count']:>8}{r['tradedNames']['laterStoppedTrading']:>6}")
     if any(r["trades"]["fills"] == 0 for _, r in rows):
         lines.append("WARNING: a case made 0 fills. At Rs 1 lakh the live sizing minimums stop every order, so the figures above are cash. "
-                     "Re-run with e.g. --set sizing.minNewOrderInr=3000 --set sizing.minAdjustmentInr=1500")
+                     "Re-run with e.g. --set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500")
     return "\n".join(lines), paths
 
 
@@ -154,7 +184,8 @@ def _fmt(x) -> str:
 
 
 def _cfg(args) -> dict:
-    cfg = config.load()
+    cfg = world.apply_set(world.apply_overlay(config.load(), args.overlay), args.set)
+    config.validate(cfg)
     if args.no_auto_restart:
         cfg["ladder"] = {"autoRestart": {"enabled": False, "afterSessions": 1}}
     if args.universe:
@@ -168,7 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--single", action="store_true", help="one judge run; writes backtest/data/runs/run_*.json")
     parser.add_argument("--compare", action="store_true", help="today's names versus the point-in-time universe, with 0% / 50% / 100% write-off of vanished names")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                        help="parameter from params.json, e.g. --set sizing.minNewOrderInr=3000 (repeatable); the live config at Rs 1 lakh cannot trade")
+                        help="in-memory edit of a live config key, e.g. --set risk.sizing.minNewOrderInr=3000 or --set analyst.selector.momentumSkipDays=21 (repeatable)")
+    parser.add_argument("--overlay", metavar="FILE", help="deep-merge a partial backtest.json over the config, e.g. backtest/config/simple.json")
     parser.add_argument("--workers", type=int, help="--compare: parallel processes (default compute.workers in backtest.json, at most one per case; 1 = one after another)")
     parser.add_argument("--no-auto-restart", action="store_true", help="keep the live ladder: a flat-lock is never restarted (default: ladder.autoRestart in backtest.json)")
     parser.add_argument("--universe", choices=["today", "pit"], help="--single: today's names or the point-in-time universe (default: universe.mode in backtest.json)")
@@ -180,10 +212,10 @@ def main(argv: list[str] | None = None) -> int:
         return check()
     try:
         if args.compare:
-            table, paths = compare(_cfg(args), args.start, args.end, world.parse_set(args.set), args.workers)
+            table, paths = compare(_cfg(args), args.start, args.end, args.workers)
             print(table + "\n" + "\n".join(f"run: wrote {p}" for p in paths))
             return 0
-        print(f"run: wrote {single(_cfg(args), args.start, args.end, world.parse_set(args.set), args.losses)}")
+        print(f"run: wrote {single(_cfg(args), args.start, args.end, args.losses)}")
         return 0
     except prep.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)

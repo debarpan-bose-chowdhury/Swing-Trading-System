@@ -4,7 +4,6 @@ import json
 import logging
 import re
 import shutil
-import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -98,16 +97,17 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
             symbols = []
         bucket_of.update({s: b for s in symbols})
         excluded = dict.fromkeys(EXCLUDED, 0)
-        picks = []
+        picks, reserve = [], []
         if selecting:
             known = [s for s in symbols if s in reg.index]
             live = [s for s in known if reg.at[s, "status"] == "active"]
             adj, value, no_data = selector.load_panel(store, live, rebalance, rows)
-            picks, counts = selector.select_bucket(adj, value, rebalance, strategy, active, cfg["selector"])
+            ranked, counts = selector.select_bucket(adj, value, rebalance, strategy, active, cfg["selector"])
+            picks, reserve = selector.split(ranked, strategy)
             excluded.update(counts, inactive=len(known) - len(live), noPriceData=len(symbols) - len(known) + no_data)
             if symbols and counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
                 raise Gate(f"{b}: {counts['noRowOnRebalanceDate']}/{len(symbols)} tickers have no row on {rebalance}")
-        buckets[b] = {"strategy": strategy, "universe": len(symbols), "excluded": excluded, "selected": picks}
+        buckets[b] = {"strategy": strategy, "universe": len(symbols), "excluded": excluded, "selected": picks, **({"reserve": reserve} if reserve else {})}
 
     book = holdings["book"] if holdings else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
     held = {r.ticker: r for r in book.itertuples()}
@@ -226,9 +226,11 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
         elif rebalance not in set(history.date):
             raise Gate(f"the {cfg['regime']['index']} series has no row for {rebalance}")
         row = history[history.date == rebalance].iloc[0]
-        reg = registry.load(Path(cfg["paths"]["market"]) / "registry.csv")
-        holdings = None if replay else load_holdings(cfg, now, reg.index)
-        targets = build_targets(cfg, cal, log, report, rebalance, row, now, holdings, reg)
+        targets = None
+        if replay or regime.scheduled(rebalance, cfg["rebalance"]["schedule"]):
+            reg = registry.load(Path(cfg["paths"]["market"]) / "registry.csv")
+            holdings = None if replay else load_holdings(cfg, now, reg.index)
+            targets = build_targets(cfg, cal, log, report, rebalance, row, now, holdings, reg)
     except Gate as g:
         if replay or not is_last_attempt(now, cfg):
             raise
@@ -240,6 +242,10 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
         return
     regime_file = Path(cfg["paths"]["analyst"]) / "regime" / "regime_history.csv"
     atomic(regime_file, lambda tmp: history.to_csv(tmp, index=False))
+    if targets is None:
+        log.info("%s is not a %s rebalance date; regime history updated, no targets", rebalance, cfg["rebalance"]["schedule"])
+        report.quiet = True
+        return
     path = write_targets(cfg, targets, now, args.force)
     report.block["targetsFile"] = f"targets/{path.name}"
     log.info("wrote %s", path)

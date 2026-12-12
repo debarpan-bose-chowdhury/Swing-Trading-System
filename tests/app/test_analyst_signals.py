@@ -7,6 +7,7 @@ import logging
 import os
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime
 from pathlib import Path
 
@@ -205,6 +206,26 @@ class TargetsTests(Env):
         picks = t["buckets"]["SmallCap"]["selected"]
         self.assertEqual({p["ticker"] for p in picks}, {"FAST", "MID", "SLOW"})  # the only qualifiers; top_n is 8
         self.assertTrue(all("score" in p for p in picks))
+
+
+    def test_keep_rank_writes_the_reserve_after_the_selected_names(self):
+        self.cfg["selector"]["keepRank"] = 3
+        self.run_signals()
+        small = self.targets()["buckets"]["SmallCap"]
+        self.assertEqual(([p["ticker"] for p in small["selected"]], [p["ticker"] for p in small["reserve"]]), (["FAST", "MID"], ["SLOW"]))
+        self.assertEqual(small["reserve"][0]["rank"], 3)
+
+    def test_monthly_schedule_writes_targets_only_on_the_last_week_of_the_month(self):
+        self.cfg["rebalance"]["schedule"] = "monthly"  # FRIDAY 2026-09-25 is the last Friday of September
+        self.run_signals()
+        self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
+        (self.analyst / "regime" / "regime_history.csv").unlink()
+        with mock.patch.object(signals.regime, "scheduled", return_value=False):
+            report = self.run_signals()
+        self.assertFalse((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+        self.assertTrue((self.analyst / "regime" / "regime_history.csv").exists())  # the Risk Manager still reads the weekly regime
+        self.assertTrue(report.quiet)
 
 
 class GateTests(Env):

@@ -28,7 +28,12 @@ def rows_needed(cfg: dict) -> int:
     sel = cfg["selector"]
     strategies = [s for per_bucket in cfg["strategies"].values() for s in per_bucket.values()]
     need = max(max(s["stock_trend_ma"] + 5, s["lookback"] + sel["momentumSkipDays"] + 2) for s in strategies)
-    return max(need, bear_rows(sel["bearScore"]), sel["liquidity"]["windowDays"]) + 5
+    return max(need, bear_rows(sel["bearScore"]), sel["liquidity"]["windowDays"], sel.get("volAdjustDays", 0) + 2) + 5
+
+
+def split(picks: list[dict], strategy: dict) -> tuple[list[dict], list[dict]]:
+    """(selected, reserve): the first top_n picks, and the ones ranked below them that select_bucket returned for selector.keepRank."""
+    return picks[:strategy["top_n"]], picks[strategy["top_n"]:]
 
 
 def bucket_universe(cfg: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
@@ -89,43 +94,53 @@ def select_bucket(adj: pd.DataFrame, value: pd.DataFrame, rebalance: str, strate
     """Picks (best first) and exclusion counts for one bucket.
 
     A ticker needs a row on the rebalance date (no forward-fill), the full trend-MA and momentum history, and the
-    liquidity minimum. Candidates have momentum > minMomentum (0) and a price above the trend MA x (1 + trendBuffer); plain momentum ranks them,
-    except in BEAR where the composite score does and the candidate pool is not cut to top_n first.
+    liquidity minimum. Candidates have momentum > minMomentum (0) and a price above the trend MA x (1 + trendBuffer; no trend test when
+    stock_trend_ma is 0). Momentum ranks them, divided by the daily volatility of the last selector.volAdjustDays sessions when that is
+    above 0; in BEAR the composite score ranks them instead unless selector.bearRanking is false.
+    Returns max(top_n, selector.keepRank) picks: the ones past top_n are the reserve a held name may keep its place in (selector.split).
     """
     counts = {"noRowOnRebalanceDate": 0, "insufficientHistory": 0, "illiquid": 0}
     top_n, lookback, ma, skip = strategy["top_n"], strategy["lookback"], strategy["stock_trend_ma"], sel["momentumSkipDays"]
+    vol_days = sel.get("volAdjustDays", 0)
     if top_n == 0 or adj.empty:
         return [], counts
     day = pd.Timestamp(rebalance)
     has_row = adj.loc[day].notna() if day in adj.index else pd.Series(False, index=adj.columns)
     counts["noRowOnRebalanceDate"] = int((~has_row).sum())
     hist = adj.loc[:, has_row]
-    if len(hist) < max(ma + 5, lookback + skip + 2):
+    if len(hist) < max(ma + 5, lookback + skip + 2, vol_days + 2):
         counts["insufficientHistory"] = hist.shape[1]
         return [], counts
 
-    trend = hist.iloc[-ma:].mean(skipna=False)  # NaN unless the whole window is present
+    # NaN unless the whole window is present; with no trend test a zero that every price is above
+    trend = hist.iloc[-ma:].mean(skipna=False) if ma else pd.Series(0.0, index=hist.columns)
     momentum = hist.iloc[-1 - skip] / hist.iloc[-1 - skip - lookback] - 1
+    rank_by = momentum
+    if vol_days:
+        vol = hist.iloc[-1 - vol_days:].pct_change().iloc[1:].std(skipna=False)
+        rank_by = momentum / vol.where(vol > 0)
     liq = sel["liquidity"]
     traded = value[hist.columns].tail(liq["windowDays"])
     adv = getattr(traded, liq["statistic"])() / CRORE
-    complete = trend.notna() & momentum.notna() & (traded.notna().sum() >= liq["windowDays"])
+    complete = trend.notna() & rank_by.notna() & (traded.notna().sum() >= liq["windowDays"])
     liquid = adv >= liq["minAdvCr"]
     counts["insufficientHistory"] = int((~complete).sum())
     counts["illiquid"] = int((complete & ~liquid).sum())
 
     price = hist.iloc[-1]
     ok = complete & liquid & (momentum > sel.get("minMomentum", 0.0)) & (price > trend * (1 + sel.get("trendBuffer", 0.0)))
-    frame = pd.DataFrame({"momentum": momentum, "price": price, "trendMa": trend})[ok]
-    if regime == "BEAR" and not frame.empty:
+    frame = pd.DataFrame({"momentum": momentum, "price": price, "trendMa": trend, "rankBy": rank_by})[ok]
+    if regime == "BEAR" and sel.get("bearRanking", True) and not frame.empty:
         order, unscored = _bear_order(hist[frame.index], sel["bearScore"])
         counts["insufficientHistory"] += unscored
         frame = frame.loc[order.index].assign(score=order)
     else:
-        frame = frame.rename_axis("ticker").reset_index().sort_values(["momentum", "ticker"], ascending=[False, True]).set_index("ticker")
+        frame = frame.rename_axis("ticker").reset_index().sort_values(["rankBy", "ticker"], ascending=[False, True]).set_index("ticker")
     picks = []
-    for rank, (ticker, row) in enumerate(frame.head(top_n).iterrows(), start=1):
+    for rank, (ticker, row) in enumerate(frame.head(max(top_n, sel.get("keepRank", 0))).iterrows(), start=1):
         pick = {"ticker": ticker, "rank": rank, **{k: round(float(row[k]), 6) for k in ("momentum", "price", "trendMa")}}
+        if vol_days:
+            pick["score"] = round(float(row["rankBy"]), 6)
         if "score" in row:
             pick["score"] = round(float(row["score"]), 6)
         picks.append(pick)

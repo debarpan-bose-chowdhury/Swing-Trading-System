@@ -2,6 +2,11 @@
 
 Oct 3, 2026 · @Deba · Status: judge, tax overlay, walk-forward, overfitting gate, bhavcopy layer and point-in-time universe implemented; screener tier and HPO runner not built
 
+> **Dec 12, 2026:** the HPO toolkit (`params.py`, `walkforward.py`, `trials.py`, `overfit.py`, `register.py`, `golden.py`, `bench.py`,
+> `api.py`, `params.json`, `doc/parameter_register.csv`) was removed: no optimiser used it, and a full-history run showed the strategy
+> loses money, so tuning it was premature. `backtest.run` now takes `--overlay FILE` and `--set risk.<path>=V / analyst.<path>=V`.
+> Sections below that describe those modules are history. The simple design under test is `backtest/config/simple.json`.
+
 This is the current description of the sibling `backtest/` package. It replaces the first TDD (`Backtest Engine.docx`) as the reference; `Backtest_Implementation_Plan.md` keeps the decision history, the measured runtimes and the real-data findings. Personal use. It never writes `app/` or `app/data/`, never places orders, and is not copied into any Docker image.
 
 ## Overview

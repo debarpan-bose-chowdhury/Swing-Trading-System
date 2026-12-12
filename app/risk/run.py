@@ -129,6 +129,7 @@ def decide(ctx: Context, pf: Portfolio, flows: pd.DataFrame | None, bench: float
     monitor.exits(ctx, held, caps, value, cands, detail)
     tgts, topups, holds = [], {}, []
     if T:
+        ctx.targets = T = sizer.keep_held(T, {p["ticker"] for p in held})
         tgts = sizer.targets(ctx, value, caps)
         holds, deferred, topups = sizer.plan_sells(ctx, held, st, cands, tgts, value)
     else:
@@ -235,7 +236,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     status = read_json(risk / "risk_status.json") or {}
     ctx = Context(cfg, asof, cal, Store(cfg["paths"]["market"], cutoff=""), log, bucket_symbols(cfg, asof),
                   last_good=(status.get("run") or {}).get("lastGoodAsOf"), surv=surveil.load(cfg, cal, asof),
-                  rebalance=regime.live_rebalance_date(cal, asof_d) == asof_d)
+                  rebalance=regime.live_rebalance_date(cal, asof_d) == asof_d and regime.scheduled(asof_d, cfg["rebalanceSchedule"]))
     try:
         T, notes = check_gate(cfg, cal, asof, now, ctx)
         ctx.targets = T

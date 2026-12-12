@@ -1,0 +1,154 @@
+{
+  "_note": "Simple design: monthly 12-1 month momentum divided by 6-month volatility, 10 names a bucket (50/30/20), a held name stays while it ranks in the top 20, the same rules in every regime, no ATR stops, heat cap, drawdown ladder or BEAR cap. Test it with: python -m backtest.run --single --overlay backtest/config/simple.json --losses. app/config is not changed.",
+  "overrides": {
+    "analyst": {
+      "rebalance": {
+        "schedule": "monthly"
+      },
+      "strategies": {
+        "BULL": {
+          "LargeCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "MidCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "SmallCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          }
+        },
+        "TREND": {
+          "LargeCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "MidCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "SmallCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          }
+        },
+        "WEAK": {
+          "LargeCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "MidCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "SmallCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          }
+        },
+        "BEAR": {
+          "LargeCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "MidCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          },
+          "SmallCap": {
+            "top_n": 10,
+            "lookback": 231,
+            "stock_trend_ma": 0
+          }
+        }
+      },
+      "selector": {
+        "momentumSkipDays": 21,
+        "volAdjustDays": 126,
+        "keepRank": 20,
+        "bearRanking": false,
+        "minMomentum": -1.0
+      }
+    },
+    "risk": {
+      "sizing": {
+        "riskPerPositionPct": 1.0,
+        "nameCapPct": {
+          "LargeCap": 0.1,
+          "MidCap": 0.1,
+          "SmallCap": 0.1
+        },
+        "minNewOrderInr": 2000,
+        "minAdjustmentInr": 1000,
+        "minNewOrderPct": 0.01,
+        "minAdjustmentPct": 0.005
+      },
+      "stops": {
+        "clampPct": {
+          "LargeCap": [
+            0.9,
+            0.95
+          ],
+          "MidCap": [
+            0.9,
+            0.95
+          ],
+          "SmallCap": [
+            0.9,
+            0.95
+          ]
+        }
+      },
+      "heat": {
+        "capPct": 1.0
+      },
+      "ladder": {
+        "levels": [
+          {
+            "drawdownPct": 0.97,
+            "maxInvestedPct": 1.0
+          },
+          {
+            "drawdownPct": 0.98,
+            "maxInvestedPct": 1.0
+          },
+          {
+            "drawdownPct": 0.99,
+            "maxInvestedPct": 1.0
+          },
+          {
+            "drawdownPct": 0.995,
+            "maxInvestedPct": 0.0
+          }
+        ]
+      },
+      "exposure": {
+        "regimeCap": {
+          "BULL": 1.0,
+          "TREND": 1.0,
+          "WEAK": 1.0,
+          "BEAR": 1.0,
+          "Unknown": 1.0
+        }
+      },
+      "tax": {
+        "deferral": {
+          "requireAboveTrend": false
+        }
+      }
+    }
+  }
+}

@@ -10,7 +10,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-from backtest import api, config, report, workers, world
+from backtest import config, report, run, workers, world
 
 FLAT_LADDER = {"levels": [{"drawdownPct": 0.97, "maxInvestedPct": 1.0}, {"drawdownPct": 0.98, "maxInvestedPct": 1.0},
                           {"drawdownPct": 0.99, "maxInvestedPct": 1.0}, {"drawdownPct": 0.995, "maxInvestedPct": 0.0}]}
@@ -46,8 +46,8 @@ def run_variant(name: str, start: str | None, end: str | None) -> tuple[str, dic
     risk, analyst = world.deep_merge(w.risk, risk_over), world.deep_merge(w.analyst, analyst_over)
     start = start or w.first_known_regime()
     t0 = time.perf_counter()
-    ev = api.evaluate_config(w, risk, analyst, start, end)
-    rep = report.build(ev.result, ev.taxes, ev.post_tax_nav, risk, w.cfg, False, {})
+    j = run.judge(w, start, end, risk, analyst)
+    rep = report.build(j.result, j.taxes, j.post_tax_nav, risk, w.cfg, False, {})
     print(f"[{name}] done in {time.perf_counter() - t0:.0f}s", flush=True)
     return name, {"postTaxCagr": rep["objectives"]["postTaxCagr"], "maxDD": rep["objectives"]["maxDrawdown"],
                   "total": rep["postTax"]["totalReturn"], "fills": rep["trades"]["fills"], "costDrag": rep["trades"]["costDrag"],

@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 import pandas as pd
 
-from app.market.common import Report, iso, shift
+from app.market.common import Report, shift
 from app.market.fetcher import Fetcher
 from app.market.store import Store
 from app.market.tradingcal import Calendar

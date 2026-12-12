@@ -64,6 +64,12 @@ def live_rebalance_date(cal: Calendar, today: date) -> date | None:
     return next((d for d in reversed(week) if cal.is_trading_day(d)), None)
 
 
+def scheduled(day: date | str, schedule: str) -> bool:
+    """Is the weekly rebalance date `day` one the portfolio is rebalanced on? weekly: every one; monthly: the last one of its month."""
+    d = date.fromisoformat(day) if isinstance(day, str) else day
+    return schedule == "weekly" or (d + timedelta(days=7)).month != d.month
+
+
 def weekly_state(raw: pd.Series, persistence: int) -> pd.DataFrame:
     """Active / pending regime per rebalance date from the weekly raw regimes.
 

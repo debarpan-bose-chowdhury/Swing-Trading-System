@@ -1,5 +1,5 @@
 {
-  "window": { "start": null, "end": null, "holdoutYears": 2 },
+  "window": { "start": null, "end": null },
   "broker": { "profile": "angelone", "chargesFrom": "app/config/analyst.json" },
   "capital": { "inr": 300000, "composition": { "LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2 } },
   "fill": {
@@ -13,8 +13,6 @@
     { "from": "2024-07-23", "stcgPct": 0.20, "ltcgPct": 0.125, "ltcgExemptionInr": 125000, "cessPct": 0.04 }
   ], "confirmed": true },
   "ladder": { "autoRestart": { "enabled": true, "afterSessions": 126 } },
-  "walkforward": { "type": "rolling", "trainYears": 5, "testYears": 1, "stepYears": 1, "purgeDays": 168 },
-  "gate": { "pboMax": 0.20, "dsrMin": 0.95, "oosIsMin": 0.6, "neighbourhoodShare": 0.8, "neighbourhoodTolerance": 0.20 },
   "stress": {
     "2008 crisis": [["2008-09-01", "2009-03-31"]],
     "2013 taper and 2015-16": [["2013-05-22", "2013-09-30"], ["2015-08-01", "2016-02-29"]],
@@ -63,6 +61,6 @@
     "adjust": { "minMove": 0.30, "niceTolerance": 0.10, "volumeWindow": 10, "volumeTolerance": 0.80, "minPost": 5, "tightTolerance": 0.10, "crashSpike": 4.0 },
     "vanishHaircuts": [0.5, 1.0]
   },
-  "compute": { "workers": 8, "seed": 1 },
-  "paths": { "data": "backtest/data", "appConfig": "app/config", "appData": "app/data", "params": "backtest/config/params.json" }
+  "compute": { "workers": 8 },
+  "paths": { "data": "backtest/data", "appConfig": "app/config", "appData": "app/data" }
 }

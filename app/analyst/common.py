@@ -70,10 +70,10 @@ def validate(cfg: dict) -> None:
             s = per_bucket.get(bucket)
             if s is None:
                 raise ValueError(f"strategies.{regime} is missing bucket {bucket}")
-            if not (_int(s.get("top_n"), 0) and _int(s.get("lookback"), 1) and _int(s.get("stock_trend_ma"), 1)):
-                raise ValueError(f"strategies.{regime}.{bucket}: top_n >= 0 and lookback, stock_trend_ma >= 1 must be integers")
-    if cfg["rebalance"] != {"schedule": "weekly", "execution": "monday_open"}:
-        raise ValueError("rebalance: only weekly and monday_open are supported")
+            if not (_int(s.get("top_n"), 0) and _int(s.get("lookback"), 1) and _int(s.get("stock_trend_ma"), 0)):
+                raise ValueError(f"strategies.{regime}.{bucket}: top_n >= 0, lookback >= 1 and stock_trend_ma >= 0 (0 = no trend test) must be integers")
+    if cfg["rebalance"]["schedule"] not in ("weekly", "monthly") or cfg["rebalance"]["execution"] != "monday_open":
+        raise ValueError("rebalance: schedule weekly or monthly (the last weekly date of each month), execution monday_open")
     if not _num(cfg["capital"]["floatingCapitalInr"]):
         raise ValueError("capital.floatingCapitalInr must be a number of 0 or more")
     sel = cfg["selector"]
@@ -81,6 +81,9 @@ def validate(cfg: dict) -> None:
         raise ValueError("selector.maxStaleTradingDays: only 0 is supported (a ticker needs a row on the rebalance date)")
     if not _int(sel["momentumSkipDays"], 0):
         raise ValueError("selector.momentumSkipDays must be an integer of 0 or more")
+    if not (_int(sel.get("volAdjustDays", 0), 0) and sel.get("volAdjustDays", 0) != 1 and _int(sel.get("keepRank", 0), 0)
+            and isinstance(sel.get("bearRanking", True), bool)):
+        raise ValueError("selector: volAdjustDays 0 (off) or an integer of 2 or more, keepRank an integer of 0 or more, bearRanking true/false")
     if not (_int(sel["liquidity"]["windowDays"], 1) and _num(sel["liquidity"]["minAdvCr"]) and sel["liquidity"]["statistic"] in ("median", "mean")):
         raise ValueError("selector.liquidity: windowDays >= 1, minAdvCr >= 0, statistic median or mean")
     bear = sel["bearScore"]

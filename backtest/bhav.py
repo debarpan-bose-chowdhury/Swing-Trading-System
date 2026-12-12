@@ -392,7 +392,6 @@ def universe_stats(cfg: dict, current: set[str], top_n: int = 150, window: int =
         raise prep.MissingInput("no bhav_<year>.parquet files: run --download then --build")
     df = pd.concat([pd.read_parquet(f, columns=["Ticker", "Date", "Value"]) for f in files], ignore_index=True)
     last = df.groupby("Ticker").Date.max()
-    first = df.groupby("Ticker").Date.min()
     today = df.Date.max()
     alive = set(last[last >= str((pd.Timestamp(today) - pd.Timedelta(days=30)).date())].index)
     dates = np.array(sorted(df.Date.unique()))

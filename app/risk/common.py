@@ -79,6 +79,7 @@ def validate(cfg: dict, stage: str) -> None:
     meta = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
     analyst = json.loads(Path(cfg["paths"]["analystConfig"]).read_text(encoding="utf-8"))
     cfg["buckets"], cfg["costs"] = [b["name"] for b in meta["filter"]["capBuckets"]], analyst["costs"]
+    cfg["rebalanceSchedule"] = analyst["rebalance"]["schedule"]
     buckets = cfg["buckets"]
     if stage == "run" and cfg["placeholders"]:
         raise ValueError("risk.json still has placeholders: true; replace the example values and set it to false")

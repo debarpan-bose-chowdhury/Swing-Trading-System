@@ -121,7 +121,7 @@ def simulate(data: PitData, targets: Targets, risk_cfg: dict, start: str, end: s
             queue = [s for s in queue if (date.fromisoformat(asof) - date.fromisoformat(s["asOf"])).days <= carry]
             _, fill_warnings, cash = fillmod.execute(book, risk_cfg["costs"], asof, queue, lambda t: data.open_price(t, asof), carry)
             d = date.fromisoformat(asof)
-            rebalance = regime.live_rebalance_date(cal, d) == d
+            rebalance = regime.live_rebalance_date(cal, d) == d and regime.scheduled(d, targets.cfg["rebalance"]["schedule"])
             T = targets.build(asof) if rebalance else None
             newest = T or newest
             day_cfg = risk_cfg

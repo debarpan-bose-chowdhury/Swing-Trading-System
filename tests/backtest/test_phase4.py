@@ -184,17 +184,32 @@ class SingleRun(World):
         with self.assertRaisesRegex(prep.MissingInput, "adjustValidated"):
             run.compare(self.bt, None, None)
 
-    def test_a_set_point_makes_the_hundred_thousand_account_trade_and_the_label_follows_the_mode(self):
+    def test_set_edits_a_live_key_in_memory_and_the_label_follows_the_mode(self):
         self.bt["overrides"]["risk"] = {}
-        Path("backtest/config").mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / "backtest/config/params.json", "backtest/config/params.json")
-        pt = world.parse_set(["sizing.minNewOrderInr=3000", "sizing.minAdjustmentInr=1500"])
-        self.assertEqual(pt, {"sizing.minNewOrderInr": 3000, "sizing.minAdjustmentInr": 1500})
-        rep = json.loads(run.single(self.bt, self.days[400], self.days[560], pt).read_text())
+        bt = world.apply_set(self.bt, ["risk.sizing.minNewOrderInr=3000", "risk.sizing.minAdjustmentInr=1500", "analyst.selector.momentumSkipDays=5"])
+        self.assertEqual(bt["overrides"]["risk"], {"sizing": {"minNewOrderInr": 3000, "minAdjustmentInr": 1500}})
+        self.assertEqual(bt["overrides"]["analyst"], {"selector": {"momentumSkipDays": 5}})
+        self.assertEqual(self.bt["overrides"]["risk"], {})  # the input is not changed
+        with self.assertRaises(ValueError):
+            world.apply_set(self.bt, ["sizing.minNewOrderInr=3000"])
+        rep = json.loads(run.single(bt, self.days[400], self.days[560]).read_text())
         self.assertGreater(rep["trades"]["fills"], 5)
         self.assertTrue(any("survivorship" in x for x in rep["labels"]))
         self.assertEqual(report.UNIVERSE_LABELS.keys(), {"today", "pit"})
         self.assertNotIn("survivorship", report.UNIVERSE_LABELS["pit"])
+
+    def test_the_simple_design_overlay_runs_monthly_with_ten_names_a_bucket(self):
+        bt = world.apply_overlay(self.bt, str(REPO / "backtest/config/simple.json"))
+        config.validate(bt)
+        kept = []
+        w = world.World.build(bt)
+        rep = run.evaluate(bt, w, self.days[400], self.days[560], keep=kept)
+        fills = kept[0].result.fills
+        self.assertGreater(rep["trades"]["fills"], 5)
+        buys = fills[fills.side == "BUY"]
+        months = {d[:7] for d in buys.trade_date}
+        self.assertLessEqual(len(set(buys.trade_date)), len(months) + 1)  # one rebalance a month (plus at most a carried-over fill)
+        self.assertEqual(w.analyst["rebalance"]["schedule"], "monthly")
 
     def test_the_report_counts_vanished_names(self):
         rep = json.loads(run.single(self.bt, self.days[400], self.days[560]).read_text())

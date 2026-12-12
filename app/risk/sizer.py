@@ -19,6 +19,20 @@ def drop_reason(T: dict, bucket: str) -> str:
     return "NOT_SELECTED"
 
 
+def keep_held(T: dict, held: set[str]) -> dict:
+    """With a reserve (selector.keepRank), a held name keeps its place while it ranks within selected + reserve; the free places go to
+    the best-ranked names not held, up to top_n. Without a reserve T is returned unchanged."""
+    if not any(e.get("reserve") for e in T["buckets"].values()):
+        return T
+    out = {**T, "buckets": dict(T["buckets"])}
+    for b, e in T["buckets"].items():
+        ranked = e["selected"] + e.get("reserve", [])
+        kept = [p for p in ranked if p["ticker"] in held]
+        new = [p for p in ranked if p["ticker"] not in held][:max(0, e["strategy"]["top_n"] - len(kept))]
+        out["buckets"][b] = {**e, "selected": sorted(kept + new, key=lambda p: p["rank"])}
+    return out
+
+
 def targets(ctx: Context, nav: float, caps: dict) -> list[dict]:
     """Priced target per selected name, in funding order (bucket weight descending, rank ascending).
 

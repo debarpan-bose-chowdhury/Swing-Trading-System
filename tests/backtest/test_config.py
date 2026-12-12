@@ -20,20 +20,12 @@ class ConfigTests(unittest.TestCase):
     def test_shipped_config_is_valid(self):
         config.validate(cfg())
 
-    def test_purge_cannot_be_below_168_days(self):
-        self.bad(lambda c: c["walkforward"].update(purgeDays=167))
-
-    def test_gate_values_are_bounded(self):
-        self.bad(lambda c: c["gate"].update(pboMax=1.5))
-        self.bad(lambda c: c["gate"].update(dsrMin="0.95"))
-
     def test_tax_schedule_must_ascend(self):
         self.bad(lambda c: c["tax"]["schedule"].reverse())
 
     def test_composition_and_window(self):
         self.bad(lambda c: c["capital"]["composition"].update(LargeCap=0.9))
         self.bad(lambda c: c["window"].update(start="2008-13-01"))
-        self.bad(lambda c: c["window"].update(holdoutYears=0))
 
     def test_stress_windows_and_compute(self):
         self.bad(lambda c: c["stress"].update(x=[["2020-02-01", "2019-01-01"]]))
