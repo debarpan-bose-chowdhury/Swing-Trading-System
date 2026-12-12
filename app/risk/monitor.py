@@ -118,7 +118,7 @@ def deferral(ctx: Context, p: dict, row) -> tuple[str, dict]:
     """('HOLD' | 'RELEASE' | 'SELL', info) for a NOT_SELECTED name. row: its deferred_drops row, None for a new DROP.
 
     New deferral needs a known entry date, asOf within windowDays before the 12-month anniversary, an unrealised gain of
-    at least minGainPct and AdjClose above the trend MA. An existing deferral lasts until the anniversary or a trend break.
+    at least minGainPct and AdjClose above its trendDays average (the Risk Manager's own trend test). An existing deferral lasts until the anniversary or a trend break.
     """
     d = ctx.cfg["tax"]["deferral"]
     if not d["enabled"] or not is_date(p["entry_date"]):
@@ -127,8 +127,7 @@ def deferral(ctx: Context, p: dict, row) -> tuple[str, dict]:
     anniv = date.fromisoformat(row["anniversary"]) if row is not None else anniversary(date.fromisoformat(p["entry_date"]))
     gain = p["adj"] / p["avg"] - 1
     info = {"release": iso(anniv), "unrealisedGainPct": round(gain, 4)}
-    window = ctx.windows.get(p["bucket"])
-    ma = trend_ma(ctx, p["ticker"], window) if window else None
+    ma = trend_ma(ctx, p["ticker"], d["trendDays"]) if d["requireAboveTrend"] else None
     trend_ok = not d["requireAboveTrend"] or (ma is not None and p["adj"] > ma)
     if row is not None:
         if asof >= anniv:

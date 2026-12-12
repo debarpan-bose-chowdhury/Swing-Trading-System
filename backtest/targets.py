@@ -71,8 +71,7 @@ class Targets:
                     cols = sorted(c for c in members[b] if c in adj.columns)
                     a = adj.iloc[max(0, n - self.rows):n][cols].dropna(how="all")
                     v = value.iloc[max(0, n - self.rows):n][cols].loc[a.index]
-                ranked, _ = selector.select_bucket(a, v, rebalance, strategy, active, cfg["selector"])
-                picks, reserve = selector.split(ranked, strategy)
+                picks, reserve, _ = selector.pick(a, v, rebalance, strategy, active, cfg["selector"])
             buckets[b] = {"strategy": strategy, "selected": picks, **({"reserve": reserve} if picks and reserve else {})}
         return {"schemaVersion": 1, "status": "ok", "rebalanceDate": rebalance,
                 "regime": {"index": cfg["regime"]["index"], "raw": row.raw_regime, "active": active, "pending": row.pending_regime,

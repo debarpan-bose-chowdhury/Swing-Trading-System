@@ -362,12 +362,13 @@ class DeferralTests(MonitorEnv):
         self.assertEqual(a["reason"], "DROP_NOT_SELECTED")
         self.assertEqual(self.signals()["holds"], [])
 
-    def test_trend_window_comes_from_the_target_file(self):
-        a, = self.friday(closes=[255.0] * (self.n - 5) + [250.0] * 5, ma=3)["actions"]  # MA3 = 250 -> not above
+    def test_trend_window_comes_from_the_risk_config_not_the_strategy(self):
+        self.cfg["tax"]["deferral"]["trendDays"] = 3
+        a, = self.friday(closes=[255.0] * (self.n - 5) + [250.0] * 5, ma=150)["actions"]  # MA3 = 250 -> not above
         self.assertEqual(a["reason"], "DROP_NOT_SELECTED")
-        self.assertEqual(len(self.friday(closes=[240.0] * (self.n - 1) + [250.0], ma=3)["holds"]), 1)  # price above MA3
+        self.assertEqual(len(self.friday(closes=[240.0] * (self.n - 1) + [250.0], ma=150)["holds"]), 1)  # price above MA3
 
-    def test_no_deferral_when_the_bucket_window_is_unknown(self):
+    def test_no_deferral_without_an_allocation(self):
         a, = self.friday(strategy=False)["actions"]  # no strategy -> NO_ALLOCATION anyway
         self.assertEqual(a["reason"], "DROP_NO_ALLOCATION")
 

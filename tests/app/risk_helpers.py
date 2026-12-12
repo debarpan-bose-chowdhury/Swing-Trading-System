@@ -150,11 +150,11 @@ class Env(unittest.TestCase):
     def days_to(self, asof):
         return [d for d in self.days if d <= asof]
 
-    def context(self, asof=None, targets=None, last_good=None, windows=None, rebalance=None) -> Context:
+    def context(self, asof=None, targets=None, last_good=None, rebalance=None) -> Context:
         asof = asof or self.asof
         cal = Calendar(self.cfg["paths"]["calendar"])
         ctx = Context(self.cfg, asof, cal, Store(self.market, cutoff=""), LOG, risk_run.bucket_symbols(self.cfg, asof), last_good=last_good,
-                      targets=targets, windows=windows or {}, surv=__import__("app.risk.surveil", fromlist=["load"]).load(self.cfg, cal, asof),
+                      targets=targets, surv=__import__("app.risk.surveil", fromlist=["load"]).load(self.cfg, cal, asof),
                       rebalance=targets is not None if rebalance is None else rebalance)
         return ctx
 

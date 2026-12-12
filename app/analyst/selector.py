@@ -1,26 +1,15 @@
-"""Per-bucket stock selection for one rebalance date: liquidity, trend, momentum, and the BEAR composite ranking."""
+"""Per-bucket stock selection for one rebalance date: the universe, the price panel, the data/liquidity/trend gate, then the
+regime's ranker (app.analyst.rankers) orders the eligible names."""
 
 from datetime import date
 
 import pandas as pd
 
+from app.analyst import rankers
 from app.market.common import newest_dated, read_symbols
 from app.market.store import Store
 
-BEAR_WINDOWS = {"shortDays": 20, "longDays": 63, "hitDays": 20, "volDays": 20, "ddDays": 63}  # selector.bearScore.windows defaults
-BEAR_ROW_BUFFER = 7  # rows kept beyond the longest BEAR window (70 rows with the defaults)
-BEAR_OPTIONS = ("windows", "confirmThreshold")  # bearScore keys that are not score weights
 CRORE = 1e7
-
-
-def bear_windows(bear: dict) -> dict:
-    """The BEAR score windows in trading days; a missing key keeps its default."""
-    return {**BEAR_WINDOWS, **bear.get("windows", {})}
-
-
-def bear_rows(bear: dict) -> int:
-    """Rows of history the BEAR composite needs per ticker: the longest window plus a buffer (70 by default)."""
-    return max(bear_windows(bear).values()) + BEAR_ROW_BUFFER
 
 
 def rows_needed(cfg: dict) -> int:
@@ -28,12 +17,7 @@ def rows_needed(cfg: dict) -> int:
     sel = cfg["selector"]
     strategies = [s for per_bucket in cfg["strategies"].values() for s in per_bucket.values()]
     need = max(max(s["stock_trend_ma"] + 5, s["lookback"] + sel["momentumSkipDays"] + 2) for s in strategies)
-    return max(need, bear_rows(sel["bearScore"]), sel["liquidity"]["windowDays"], sel.get("volAdjustDays", 0) + 2) + 5
-
-
-def split(picks: list[dict], strategy: dict) -> tuple[list[dict], list[dict]]:
-    """(selected, reserve): the first top_n picks, and the ones ranked below them that select_bucket returned for selector.keepRank."""
-    return picks[:strategy["top_n"]], picks[strategy["top_n"]:]
+    return max(need, rankers.bear_rows(sel["bearScore"]), sel["liquidity"]["windowDays"], sel.get("volAdjustDays", 0) + 2) + 5
 
 
 def bucket_universe(cfg: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
@@ -68,36 +52,14 @@ def load_panel(store: Store, symbols: list[str], rebalance: str, rows: int) -> t
     return pd.DataFrame(adj).sort_index(), pd.DataFrame(value).sort_index(), len(symbols) - len(adj)
 
 
-def _bear_order(hist: pd.DataFrame, bear: dict) -> tuple[pd.Series, int]:
-    """Composite defensive score per ticker, best first (momentum-confirmed names ahead of the rest), plus the
-    number of tickers without the full history (70 rows with the default windows)."""
-    w, weights, rows = bear_windows(bear), {k: v for k, v in bear.items() if k not in BEAR_OPTIONS}, bear_rows(bear)
-    p = hist.tail(rows)
-    if len(p) < rows:
-        return pd.Series(dtype=float), len(hist.columns)
-    scorable = p.columns[p.notna().all()]
-    p = p[scorable]
-    last = p.iloc[-1]
-    short, long = last / p.iloc[-1 - w["shortDays"]] - 1, last / p.iloc[-1 - w["longDays"]] - 1
-    ret = p.pct_change()
-    score = (
-        weights["mom20"] * short + weights["mom63"] * long + weights["hit20"] * (ret.iloc[-w["hitDays"]:] > 0).mean()
-        + weights["vol20"] * ret.iloc[-w["volDays"]:].std(ddof=0) + weights["dd63"] * (last / p.iloc[-1 - w["ddDays"]:].max() - 1)
-    )
-    confirm = bear.get("confirmThreshold", 0.0)
-    frame = pd.DataFrame({"score": score, "tier": ((short > confirm) & (long > confirm)).map({True: 0, False: 1})})
-    frame = frame.rename_axis("ticker").reset_index().sort_values(["tier", "score", "ticker"], ascending=[True, False, True])
-    return frame.set_index("ticker").score, len(hist.columns) - len(scorable)
-
-
 def select_bucket(adj: pd.DataFrame, value: pd.DataFrame, rebalance: str, strategy: dict, regime: str, sel: dict) -> tuple[list[dict], dict]:
     """Picks (best first) and exclusion counts for one bucket.
 
     A ticker needs a row on the rebalance date (no forward-fill), the full trend-MA and momentum history, and the
     liquidity minimum. Candidates have momentum > minMomentum (0) and a price above the trend MA x (1 + trendBuffer; no trend test when
     stock_trend_ma is 0). Momentum ranks them, divided by the daily volatility of the last selector.volAdjustDays sessions when that is
-    above 0; in BEAR the composite score ranks them instead unless selector.bearRanking is false.
-    Returns max(top_n, selector.keepRank) picks: the ones past top_n are the reserve a held name may keep its place in (selector.split).
+    above 0; the regime's ranker (selector.rankers; bearComposite in BEAR by default) may order them otherwise.
+    Returns max(top_n, selector.keepRank) picks: the ones past top_n are the reserve (see pick).
     """
     counts = {"noRowOnRebalanceDate": 0, "insufficientHistory": 0, "illiquid": 0}
     top_n, lookback, ma, skip = strategy["top_n"], strategy["lookback"], strategy["stock_trend_ma"], sel["momentumSkipDays"]
@@ -130,18 +92,19 @@ def select_bucket(adj: pd.DataFrame, value: pd.DataFrame, rebalance: str, strate
     price = hist.iloc[-1]
     ok = complete & liquid & (momentum > sel.get("minMomentum", 0.0)) & (price > trend * (1 + sel.get("trendBuffer", 0.0)))
     frame = pd.DataFrame({"momentum": momentum, "price": price, "trendMa": trend, "rankBy": rank_by})[ok]
-    if regime == "BEAR" and sel.get("bearRanking", True) and not frame.empty:
-        order, unscored = _bear_order(hist[frame.index], sel["bearScore"])
-        counts["insufficientHistory"] += unscored
-        frame = frame.loc[order.index].assign(score=order)
-    else:
-        frame = frame.rename_axis("ticker").reset_index().sort_values(["rankBy", "ticker"], ascending=[False, True]).set_index("ticker")
+    frame, unscored = rankers.RANKERS[rankers.ranker_for(regime, sel)](frame, hist, sel)
+    counts["insufficientHistory"] += unscored
     picks = []
     for rank, (ticker, row) in enumerate(frame.head(max(top_n, sel.get("keepRank", 0))).iterrows(), start=1):
-        pick = {"ticker": ticker, "rank": rank, **{k: round(float(row[k]), 6) for k in ("momentum", "price", "trendMa")}}
-        if vol_days:
-            pick["score"] = round(float(row["rankBy"]), 6)
+        p = {"ticker": ticker, "rank": rank, **{k: round(float(row[k]), 6) for k in ("momentum", "price", "trendMa")}}
         if "score" in row:
-            pick["score"] = round(float(row["score"]), 6)
-        picks.append(pick)
+            p["score"] = round(float(row["score"]), 6)
+        picks.append(p)
     return picks, counts
+
+
+def pick(adj: pd.DataFrame, value: pd.DataFrame, rebalance: str, strategy: dict, regime: str, sel: dict) -> tuple[list[dict], list[dict], dict]:
+    """(selected, reserve, exclusion counts) for one bucket: the first top_n picks, and the ones ranked below them that
+    selector.keepRank keeps as a reserve a held name may stay in."""
+    ranked, counts = select_bucket(adj, value, rebalance, strategy, regime, sel)
+    return ranked[:strategy["top_n"]], ranked[strategy["top_n"]:], counts

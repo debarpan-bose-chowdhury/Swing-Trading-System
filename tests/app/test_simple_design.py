@@ -2,13 +2,14 @@
 
 import copy
 import unittest
+from unittest import mock
 from datetime import date
 
 import numpy as np
 
-from app.analyst import common, regime, selector
+from app.analyst import common, rankers, regime, selector
 from app.risk import sizer
-from tests.app.test_analyst_selector import CFG, STRATEGY, names, pick, rising, sel
+from tests.app.test_analyst_selector import CFG, RD, STRATEGY, names, panel, pick, rising, sel
 
 
 def wobbly(n=320, step=1.0, amp=0.0, seed=0):
@@ -40,23 +41,34 @@ class TrendAndBearTests(unittest.TestCase):
         no_trend = {**STRATEGY, "stock_trend_ma": 0}
         self.assertEqual(set(names(pick(prices, strategy=no_trend, s=sel(minMomentum=-1.0))[0])), {"A", "DIP"})
 
-    def test_bear_ranking_false_ranks_by_momentum_in_bear_too(self):
+    def test_a_momentum_ranker_for_bear_ranks_by_momentum_in_bear_too(self):
         prices = {"A": rising(step=1), "B": rising(step=3), "C": rising(step=2)}
-        self.assertEqual(names(pick(prices, regime="BEAR", s=sel(bearRanking=False))[0]), ["B", "C", "A"])
+        self.assertEqual(names(pick(prices, regime="BEAR", s=sel(rankers={"BEAR": "momentum"}))[0]), ["B", "C", "A"])
+
+
+class RankerTests(unittest.TestCase):
+    def test_a_new_ranker_changes_the_order_and_nothing_else(self):
+        prices = {"A": rising(step=1), "B": rising(step=3), "C": rising(step=2)}
+        by_name = lambda frame, hist, s: (frame.sort_index(), 0)  # noqa: E731
+        with mock.patch.dict(rankers.RANKERS, {"byName": by_name}):
+            self.assertEqual(names(pick(prices, s=sel(rankers={"BULL": "byName"}))[0]), ["A", "B", "C"])
+        self.assertEqual(names(pick(prices)[0]), ["B", "C", "A"])
 
 
 class KeepRankTests(unittest.TestCase):
     PRICES = {k: rising(step=s) for k, s in zip("ABCDEF", (6, 5, 4, 3, 2, 1))}
 
-    def test_select_returns_the_reserve_and_split_cuts_it(self):
-        ranked, _ = pick(self.PRICES, strategy={**STRATEGY, "top_n": 2}, s=sel(keepRank=4))
-        selected, reserve = selector.split(ranked, {"top_n": 2})
+    def reserve_pick(self):
+        adj, value = panel(self.PRICES, 1e7)
+        return selector.pick(adj, value, RD, {**STRATEGY, "top_n": 2}, "BULL", sel(keepRank=4))
+
+    def test_pick_returns_the_selected_names_and_the_reserve(self):
+        selected, reserve, _ = self.reserve_pick()
         self.assertEqual((names(selected), names(reserve)), (["A", "B"], ["C", "D"]))
         self.assertEqual(len(pick(self.PRICES, strategy={**STRATEGY, "top_n": 2})[0]), 2)  # keepRank 0: top_n only
 
     def targets(self):
-        ranked, _ = pick(self.PRICES, strategy={**STRATEGY, "top_n": 2}, s=sel(keepRank=4))
-        selected, reserve = selector.split(ranked, {"top_n": 2})
+        selected, reserve, _ = self.reserve_pick()
         return {"regime": {"active": "BULL"}, "composition": {"SmallCap": 1.0},
                 "buckets": {"SmallCap": {"strategy": {**STRATEGY, "top_n": 2}, "selected": selected, "reserve": reserve}}}
 
@@ -105,10 +117,10 @@ class ValidationTests(unittest.TestCase):
     def test_new_keys(self):
         self.check(lambda c: c["rebalance"].update(schedule="monthly"), True)
         self.check(lambda c: c["rebalance"].update(schedule="daily"), False)
-        self.check(lambda c: c["selector"].update(volAdjustDays=126, keepRank=20, bearRanking=False), True)
+        self.check(lambda c: c["selector"].update(volAdjustDays=126, keepRank=20, rankers={"BEAR": "momentum"}), True)
         self.check(lambda c: c["selector"].update(volAdjustDays=1), False)
         self.check(lambda c: c["selector"].update(keepRank=-1), False)
-        self.check(lambda c: c["selector"].update(bearRanking="no"), False)
+        self.check(lambda c: c["selector"].update(rankers={"BEAR": "noSuchRanker"}), False)
         self.check(lambda c: c["strategies"]["BULL"]["LargeCap"].update(stock_trend_ma=0), True)
 
     def test_rows_needed_covers_the_volatility_window(self):

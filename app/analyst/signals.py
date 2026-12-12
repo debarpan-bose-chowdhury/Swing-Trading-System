@@ -102,8 +102,7 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
             known = [s for s in symbols if s in reg.index]
             live = [s for s in known if reg.at[s, "status"] == "active"]
             adj, value, no_data = selector.load_panel(store, live, rebalance, rows)
-            ranked, counts = selector.select_bucket(adj, value, rebalance, strategy, active, cfg["selector"])
-            picks, reserve = selector.split(ranked, strategy)
+            picks, reserve, counts = selector.pick(adj, value, rebalance, strategy, active, cfg["selector"])
             excluded.update(counts, inactive=len(known) - len(live), noPriceData=len(symbols) - len(known) + no_data)
             if symbols and counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
                 raise Gate(f"{b}: {counts['noRowOnRebalanceDate']}/{len(symbols)} tickers have no row on {rebalance}")

@@ -40,11 +40,6 @@ def read_targets(cfg: dict, name: str) -> dict | None:
     return t if t and t.get("status") == "ok" and t.get("schemaVersion") == 1 else None
 
 
-def newest_targets(cfg: dict, asof: str) -> dict | None:
-    files = sorted(f for f in (Path(cfg["paths"]["analyst"]) / "targets").glob("targets_*.json") if "superseded" not in f.name and f.stem[8:] <= asof)
-    return next((t for f in reversed(files) if (t := read_targets(cfg, f.name))), None)
-
-
 def bucket_symbols(cfg: dict, asof: str) -> dict:
     """bucket -> symbols of its newest storage file dated on or before asof."""
     found = {b: newest_dated(cfg["paths"]["upstreamStorage"], b, asof) for b in cfg["buckets"]}
@@ -254,8 +249,6 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     fills = read_fills(Path(cfg["paths"]["analyst"]) / "ledger" / "fills.csv")
     actual = Portfolio("actual", risk / "state", risk / "nav" / "nav_actual.csv", risk / "signals", book, nav.ledger_cash(cfg, flows, fills, asof))
     cur, regimes = regime_now(cfg, asof, T)
-    if (newest := T or newest_targets(cfg, asof)):
-        ctx.windows = {b: e["strategy"]["stock_trend_ma"] for b, e in newest["buckets"].items() if e.get("strategy")}
     bench = index_close(cfg, asof)
     run_id = f"risk-{now.isoformat(timespec='seconds')}"
 

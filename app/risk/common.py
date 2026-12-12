@@ -128,8 +128,8 @@ def validate(cfg: dict, stage: str) -> None:
             if not isinstance(src, dict) or not str(src.get("url", "")).startswith("https://") or src.get("format") not in ("csv", "json") or not src.get("symbolColumn"):
                 raise ValueError(f"surveillance.sources.{name} is not configured ({PLACEHOLDER}): run `python -m app.risk.probe --check-nse` and fill url, format, symbolColumn")
     tax = cfg["tax"]
-    if not (all(_num(v) for k, v in tax["rates"].items() if k != "asOf") and _int(tax["deferral"]["windowDays"], 1)):
-        raise ValueError("tax: rates must be numbers of 0 or more and deferral.windowDays an integer of 1 or more")
+    if not (all(_num(v) for k, v in tax["rates"].items() if k != "asOf") and _int(tax["deferral"]["windowDays"], 1) and _int(tax["deferral"]["trendDays"], 1)):
+        raise ValueError("tax: rates must be numbers of 0 or more and deferral.windowDays and trendDays integers of 1 or more")
     g = cfg["gate"]
     m = re.fullmatch(r"(\w{3}) \d{2}:\d{2}", g["targetsWaitUntil"])
     if not (_num(g["maxMissingShare"], 0, 1) and _int(g["maxLedgerLagTradingDays"], 0) and m and m.group(1) in WEEKDAYS
@@ -335,7 +335,6 @@ class Context:
     last_good: str | None = None
     rebalance: bool = False  # asOf is the last Monday-Friday trading day of its ISO week
     targets: dict | None = None  # the rebalance-day target file, when it applies
-    windows: dict = field(default_factory=dict)  # bucket -> stock_trend_ma from the newest target file
     regime: dict = field(default_factory=lambda: {"raw": "Unknown", "active": "Unknown"})
     surv: dict | None = None
     warnings: list = field(default_factory=list)

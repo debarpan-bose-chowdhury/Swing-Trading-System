@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
+from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
 from app.market.common import IST, Busy, atomic, iso, require_parquet_engine, safe_path
 from app.market.tradingcal import Calendar
@@ -81,17 +82,19 @@ def validate(cfg: dict) -> None:
         raise ValueError("selector.maxStaleTradingDays: only 0 is supported (a ticker needs a row on the rebalance date)")
     if not _int(sel["momentumSkipDays"], 0):
         raise ValueError("selector.momentumSkipDays must be an integer of 0 or more")
-    if not (_int(sel.get("volAdjustDays", 0), 0) and sel.get("volAdjustDays", 0) != 1 and _int(sel.get("keepRank", 0), 0)
-            and isinstance(sel.get("bearRanking", True), bool)):
-        raise ValueError("selector: volAdjustDays 0 (off) or an integer of 2 or more, keepRank an integer of 0 or more, bearRanking true/false")
+    if not (_int(sel.get("volAdjustDays", 0), 0) and sel.get("volAdjustDays", 0) != 1 and _int(sel.get("keepRank", 0), 0)):
+        raise ValueError("selector: volAdjustDays 0 (off) or an integer of 2 or more, keepRank an integer of 0 or more")
+    named = sel.get("rankers", {})
+    if not (isinstance(named, dict) and set(named) <= set(cfg["strategies"]) | {"Unknown"} and set(named.values()) <= set(rankers.RANKERS)):
+        raise ValueError(f"selector.rankers: regime -> one of {sorted(rankers.RANKERS)}")
     if not (_int(sel["liquidity"]["windowDays"], 1) and _num(sel["liquidity"]["minAdvCr"]) and sel["liquidity"]["statistic"] in ("median", "mean")):
         raise ValueError("selector.liquidity: windowDays >= 1, minAdvCr >= 0, statistic median or mean")
     bear = sel["bearScore"]
-    weights = {k: v for k, v in bear.items() if k not in ("windows", "confirmThreshold")}
+    weights = {k: v for k, v in bear.items() if k not in rankers.BEAR_OPTIONS}
     if set(weights) != {"mom20", "mom63", "hit20", "vol20", "dd63"} or not all(_num(v, -1e9) for v in weights.values()):
         raise ValueError("selector.bearScore needs numeric weights for mom20, mom63, hit20, vol20, dd63")
     windows = bear.get("windows", {})
-    if not (set(windows) <= {"shortDays", "longDays", "hitDays", "volDays", "ddDays"} and all(_int(v, 2) for v in windows.values())):
+    if not (set(windows) <= set(rankers.BEAR_WINDOWS) and all(_int(v, 2) for v in windows.values())):
         raise ValueError("selector.bearScore.windows: only shortDays, longDays, hitDays, volDays, ddDays, integers of 2 or more")
     if not _num(bear.get("confirmThreshold", 0.0), -1):
         raise ValueError("selector.bearScore.confirmThreshold must be a number of -1 or more")

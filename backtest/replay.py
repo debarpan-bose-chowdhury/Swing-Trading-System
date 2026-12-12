@@ -109,7 +109,7 @@ def simulate(data: PitData, targets: Targets, risk_cfg: dict, start: str, end: s
     carry, rows = shadow.carry_over_days(risk_cfg) if carry_over_days is None else carry_over_days, []
     queue: list[dict] = []
     result = Result(pd.DataFrame(), pd.DataFrame())
-    newest, last_good = None, None
+    last_good = None
     days = [d for d in data.index.Date if d >= start and (end is None or d <= end)]
     with in_memory(mem) if reference_dir is None else nullcontext():
         step = max(1, len(days) // 100)
@@ -123,13 +123,11 @@ def simulate(data: PitData, targets: Targets, risk_cfg: dict, start: str, end: s
             d = date.fromisoformat(asof)
             rebalance = regime.live_rebalance_date(cal, d) == d and regime.scheduled(d, targets.cfg["rebalance"]["schedule"])
             T = targets.build(asof) if rebalance else None
-            newest = T or newest
             day_cfg = risk_cfg
             if restart_after is not None and reference_dir is None and _restart_due(mem.state.get("ladder"), days, asof, restart_after, risk_cfg, targets.regimes(asof)[1]):
                 day_cfg = {**risk_cfg, "ladder": {**risk_cfg["ladder"], "restartFrom": asof}}
                 result.restarts.append(asof)
-            ctx = Context(day_cfg, asof, cal, store, LOG, data.members(asof), last_good=last_good, surv=surveillance(asof), rebalance=rebalance, targets=T,
-                          windows={b: e["strategy"]["stock_trend_ma"] for b, e in newest["buckets"].items() if e.get("strategy")} if newest else {})
+            ctx = Context(day_cfg, asof, cal, store, LOG, data.members(asof), last_good=last_good, surv=surveillance(asof), rebalance=rebalance, targets=T)
             now = datetime(d.year, d.month, d.day, 21, 0, tzinfo=IST)
             if reference_dir is None:
                 pf = Portfolio("backtest", NO_PATH, NO_PATH, NO_PATH, book.frame(), cash)

@@ -79,7 +79,7 @@
         "momentumSkipDays": 21,
         "volAdjustDays": 126,
         "keepRank": 20,
-        "bearRanking": false,
+        "rankers": {"BEAR": "momentum"},
         "minMomentum": -1.0
       }
     },

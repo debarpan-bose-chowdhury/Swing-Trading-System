@@ -119,13 +119,11 @@ class FundingTests(Env):
         self.assertEqual(self.blocked([tgt(close=100000.0)]), [("ABC", "ENTRY", "ZERO_QTY")])
 
     def test_below_minimum_notional(self):
-        for k in ("minNewOrderPct", "minAdjustmentPct"):
-            self.cfg["sizing"].pop(k)  # the rupee floor alone
         self.assertEqual(self.blocked([tgt(n=21000.0)]), [("ABC", "ENTRY", "BELOW_MIN_NOTIONAL")])
         self.assertEqual(len(self.buys([tgt(n=25000.0)])[0]), 1)  # exactly the minimum is fine
 
     def test_minimum_is_capped_at_a_share_of_nav(self):
-        # minNewOrderPct 3% of 7 lakh = 21,000, below the 25,000 rupee floor
+        self.cfg["sizing"].update(minNewOrderPct=0.03, minAdjustmentPct=0.015)  # 3% of 7 lakh = 21,000, below the 25,000 rupee floor
         self.assertEqual(len(self.buys([tgt(n=21000.0)])[0]), 1)
         self.assertEqual(self.blocked([tgt(n=20000.0)]), [("ABC", "ENTRY", "BELOW_MIN_NOTIONAL")])
 
@@ -270,7 +268,6 @@ class ResizeTests(Env):
 
     def test_gap_below_the_minimum_adjustment_is_ignored(self):
         self.cfg["sizing"]["minAdjustmentInr"] = 30000
-        self.cfg["sizing"].pop("minAdjustmentPct")  # the rupee floor alone
         _, cands, topups = self.resize(297)  # trade value 18,250 < 30,000
         self.assertEqual((dict(cands), topups), ({}, {}))
 
