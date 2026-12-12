@@ -1,10 +1,12 @@
 """The numpy stop path gives the same numbers as the pandas engine it replaced (kept here verbatim as ref_*)."""
 
 import unittest
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
 
+from app.market.common import COLS
 from app.risk import stops
 
 K, LO, HI, PERIOD = 3.5, 0.18, 0.28, 20
@@ -43,8 +45,11 @@ def ref_first_breach(path: pd.DataFrame, after: str | None, asof: str) -> dict |
 # -------------------------------------------------------------------------------------------------------------------
 
 
-def series(rng: np.random.Generator, n: int, nan: bool = False) -> pd.DataFrame:
-    """n business days with random gaps (skipped days, no NaN rows), a random walk, occasional adjustment factors."""
+def series(rng: np.random.Generator, n: int, nan: tuple[str, ...] = ()) -> pd.DataFrame:
+    """n business days with random gaps (skipped days, no NaN rows), a random walk, occasional adjustment factors.
+
+    `nan` names the columns that get a few NaN cells.
+    """
     pool = pd.bdate_range("2020-01-01", periods=n * 2)
     days = sorted(rng.choice(len(pool), size=n, replace=False))
     close = 100.0 * np.exp(np.cumsum(rng.normal(0, 0.03, n)))
@@ -53,17 +58,29 @@ def series(rng: np.random.Generator, n: int, nan: bool = False) -> pd.DataFrame:
     factor = np.where(rng.uniform(size=n) < 0.7, 1.0, rng.uniform(0.4, 1.0, n))
     df = pd.DataFrame({"Date": [pool[i].date().isoformat() for i in days], "Open": close, "High": high, "Low": low,
                        "Close": close, "AdjClose": close * factor, "Volume": 1000})
-    if nan and n > 3:
-        for col in ("High", "Low", "AdjClose"):
+    if n > 3:
+        for col in nan:
             df.loc[rng.choice(n, size=max(1, n // 50)), col] = np.nan
     return df
 
 
+def as_production(df: pd.DataFrame) -> pd.DataFrame:
+    """The frame the way app.risk.common.history builds it: concat onto the empty pd.DataFrame(columns=COLS) that
+    read_fresh/read_archive return, which leaves every column object dtype."""
+    out = pd.concat([pd.DataFrame(columns=COLS), df.assign(Ticker="X")[COLS]], ignore_index=True)
+    assert all(out[c].dtype == object for c in ("High", "Low", "Close", "AdjClose")), out.dtypes
+    return out
+
+
 def starts(rng: np.random.Generator, df: pd.DataFrame) -> list[str]:
-    """Before the first row, on the first row, inside (a row and a non-row day), on the last row and after it."""
+    """Before the first row, on the first row, inside (a row and a calendar day between two rows), on the last row and
+    after it."""
     d = df.Date.tolist()
     inside = d[int(rng.integers(len(d)))]
-    return ["2019-06-01", d[0], inside, inside[:8] + "00", d[-1], "2099-01-01"]
+    nxt = [(date.fromisoformat(a) + timedelta(days=1)).isoformat() for a in d[:-1]]
+    gaps = [g for g, b in zip(nxt, d[1:], strict=True) if g < b]  # the day after a row that is not itself a row
+    between = [gaps[int(rng.integers(len(gaps)))]] if gaps else []
+    return ["2019-06-01", d[0], inside, *between, d[-1], "2099-01-01"]
 
 
 class NumpyPathEqualsReference(unittest.TestCase):
@@ -75,7 +92,9 @@ class NumpyPathEqualsReference(unittest.TestCase):
         for name, col in (("close", "C"), ("hwm", "hwm"), ("atr", "atr"), ("stop", "stop")):
             self.assertTrue(np.allclose(getattr(got, name), ref[col].to_numpy(float), rtol=0, atol=1e-12, equal_nan=True), name)
             self.assertTrue(np.array_equal(getattr(got, name), ref[col].to_numpy(float), equal_nan=True), name)  # bit-identical
-        if len(ref):
+        if not len(ref):
+            self.assertIsNone(stops.first_breach(got, None, "2099-01-01"))
+        else:
             asof = ref.Date.iloc[-1]
             mid = ref.Date.iloc[len(ref) // 2]
             for after in (None, mid):
@@ -96,10 +115,54 @@ class NumpyPathEqualsReference(unittest.TestCase):
     def test_nan_bars_follow_the_reference_too(self):
         rng = np.random.default_rng(7)
         for _ in range(40):
-            df = series(rng, int(rng.integers(1, 401)), nan=True)
+            df = series(rng, int(rng.integers(1, 401)), nan=("High", "Low", "AdjClose"))
             for start in starts(rng, df):
                 with self.subTest(n=len(df), start=start):
                     self.assert_same(df, start)
+
+    def test_nan_close_cells_follow_the_reference(self):
+        rng = np.random.default_rng(13)
+        for _ in range(40):
+            df = series(rng, int(rng.integers(1, 401)), nan=("Close",))
+            for start in starts(rng, df):
+                with self.subTest(n=len(df), start=start):
+                    self.assert_same(df, start)
+
+    def test_zero_rows_give_an_empty_path_like_the_reference(self):
+        floats = pd.DataFrame({c: pd.Series(dtype=float) for c in COLS}).assign(Ticker=pd.Series(dtype=object), Date=pd.Series(dtype=object))
+        for df in (pd.DataFrame(columns=COLS), floats):
+            with self.subTest(dtypes=str(df.High.dtype)):
+                self.assert_same(df, "2020-01-01")
+                self.assertEqual(len(stops.stop_path(df, "2020-01-01", K, LO, HI, PERIOD).dates), 0)
+
+    def test_object_dtype_frames_equal_reference(self):
+        """Production hands in object-dtype frames (see as_production); NaN-free, they match the reference bit for bit."""
+        rng = np.random.default_rng(17)
+        for _ in range(100):
+            df = as_production(series(rng, int(rng.integers(1, 401))))
+            for start in starts(rng, df):
+                with self.subTest(n=len(df), start=start):
+                    self.assert_same(df, start)
+
+    def test_object_dtype_nan_cells_give_the_float64_result(self):
+        """Intended divergence from the old engine: its np.maximum on object columns skipped NaN, the new path propagates
+        it, so dtype no longer changes the result. Live is unaffected: the ingest validator quarantines NaN numerics."""
+        rng = np.random.default_rng(19)
+        for _ in range(30):
+            raw = series(rng, int(rng.integers(4, 401)), nan=("High", "Low"))
+            obj = as_production(raw)
+            flt = obj.astype(dict.fromkeys(("Open", "High", "Low", "Close", "AdjClose", "Volume"), float))
+            for start in starts(rng, raw):
+                with self.subTest(n=len(raw), start=start):
+                    got = stops.stop_path(obj, start, K, LO, HI, PERIOD)
+                    want = stops.stop_path(flt, start, K, LO, HI, PERIOD)
+                    self.assertTrue(np.array_equal(got.dates, want.dates))
+                    for name in ("close", "hwm", "atr", "stop"):
+                        self.assertTrue(np.array_equal(getattr(got, name), getattr(want, name), equal_nan=True), name)
+                    if len(want.dates):
+                        asof = want.dates[-1]
+                        for after in (None, want.dates[len(want.dates) // 2]):
+                            self.assertEqual(stops.first_breach(got, after, asof), stops.first_breach(want, after, asof))
 
     def test_breach_scan_with_a_breach_on_every_kind_of_day(self):
         rng = np.random.default_rng(11)

@@ -42,12 +42,16 @@ def _cummax(x: np.ndarray) -> np.ndarray:
     return out
 
 
-def _atr(h: np.ndarray, lo: np.ndarray, c: np.ndarray, period: int) -> np.ndarray:
-    """atr() on arrays. The rolling mean stays pandas' own (compensated running sum) so every value is bit-identical."""
+def _atr(h: np.ndarray, low: np.ndarray, c: np.ndarray, period: int) -> np.ndarray:
+    """atr() on arrays. The rolling mean stays pandas' own (compensated running sum) so every value is bit-identical.
+
+    atr() keeps its own copy of the TR formula: on object-dtype frames with NaN cells its np.maximum skips NaN where
+    this one propagates it, and the sizer reads atr().
+    """
     prev = np.empty(len(c))
     prev[:1], prev[1:] = c[:1], c[:-1]
     prev = np.where(np.isnan(prev), c, prev)
-    tr = np.maximum(np.maximum(h - lo, np.abs(h - prev)), np.abs(lo - prev))
+    tr = np.maximum(np.maximum(h - low, np.abs(h - prev)), np.abs(low - prev))
     tr[:1] = np.nan
     return pd.Series(tr).rolling(period).mean().to_numpy()
 
