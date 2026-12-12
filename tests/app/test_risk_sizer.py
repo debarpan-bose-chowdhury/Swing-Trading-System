@@ -108,7 +108,9 @@ class FundingTests(Env):
     def test_entry_quantity_notional_and_detail(self):
         (a,), blocked, fin = self.buys([tgt()])
         self.assertEqual((a["side"], a["kind"], a["qty"], a["notionalInr"], a["reason"], blocked), ("BUY", "ENTRY", 168, 42000.0, "ENTRY", []))
-        self.assertEqual((a["detail"]["limitedBy"], a["detail"]["stopWidthPct"], a["detail"]["stopPriceAtEntry"], a["detail"]["rank"]), ("NAME_CAP", 0.18, 205.0, 1))
+        self.assertEqual(
+            (a["detail"]["limitedBy"], a["detail"]["stopWidthPct"], a["detail"]["stopPriceAtEntry"], a["detail"]["rank"]), ("NAME_CAP", 0.18, 205.0, 1)
+        )
         self.assertAlmostEqual(fin["heatPct"], 0.0108)
 
     def test_quantity_is_rounded_down(self):
@@ -184,7 +186,7 @@ class FundingTests(Env):
         self.surveillance(gsm=["GSM1"], t2t=["T2T1"], asm={"ASM1": 1}, bands={"BND1": 5.0, "BND2": 20.0})
         self.ctx = self.context()
         tg = [tgt(t, rank=i) for i, t in enumerate(["GSM1", "T2T1", "ASM1", "BND1", "BND2", "OK1"], 1)]
-        got = dict((t, r) for t, _, r in self.blocked(tg))
+        got = {t: r for t, _, r in self.blocked(tg)}
         self.assertEqual(got, {"GSM1": "SURVEILLANCE", "T2T1": "SURVEILLANCE", "ASM1": "SURVEILLANCE", "BND1": "SURVEILLANCE"})
         _, blocked, _ = self.buys([tgt("GSM1", n=60000.0)], held=[pos("GSM1", qty=40)], topups={"GSM1": 50000.0})
         self.assertEqual([(b["intent"], b["reason"]) for b in blocked], [("TOPUP", "SURVEILLANCE")])
@@ -224,7 +226,11 @@ class ResizeTests(Env):
         self.book([("MID", qty, 250.0, "2026-01-05")])
         ctx = self.context(targets=self.targets({"MidCap": ["MID"]}, comp={"LargeCap": 0, "MidCap": 1, "SmallCap": 0}))
         st = {"deferred": pd.DataFrame(columns=["ticker", "drop_date", "anniversary", "entry_date"])}
-        held, _ = monitor.holdings(ctx, self.portfolio(cash=nav - qty * 250.0), {**st, "positions": pd.DataFrame(columns=["ticker", "bucket", "track_start", "track_source", "last_seen"]), "cooldown": COOL})
+        held, _ = monitor.holdings(
+            ctx,
+            self.portfolio(cash=nav - qty * 250.0),
+            {**st, "positions": pd.DataFrame(columns=["ticker", "bucket", "track_start", "track_source", "last_seen"]), "cooldown": COOL},
+        )
         tgts = sizer.targets(ctx, nav, self.caps)
         cands = monitor.new_cands()
         _, _, topups = sizer.plan_sells(ctx, held, st, cands, tgts, nav)
@@ -275,7 +281,11 @@ class ResizeTests(Env):
         self.book([("MID", 297, 250.0, "2026-01-05")])
         ctx = self.context(targets=self.targets({"MidCap": ["MID"]}, comp={"LargeCap": 0, "MidCap": 1, "SmallCap": 0}))
         st = {"deferred": pd.DataFrame(columns=["ticker", "drop_date", "anniversary", "entry_date"])}
-        held, _ = monitor.holdings(ctx, self.portfolio(cash=625750.0), {**st, "positions": pd.DataFrame(columns=["ticker", "bucket", "track_start", "track_source", "last_seen"]), "cooldown": COOL})
+        held, _ = monitor.holdings(
+            ctx,
+            self.portfolio(cash=625750.0),
+            {**st, "positions": pd.DataFrame(columns=["ticker", "bucket", "track_start", "track_source", "last_seen"]), "cooldown": COOL},
+        )
         cands = monitor.new_cands()
         monitor.add(cands, "MID", "STOP", 297)
         _, _, topups = sizer.plan_sells(ctx, held, st, cands, sizer.targets(ctx, NAV, self.caps), NAV)

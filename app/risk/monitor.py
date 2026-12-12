@@ -118,7 +118,8 @@ def deferral(ctx: Context, p: dict, row) -> tuple[str, dict]:
     """('HOLD' | 'RELEASE' | 'SELL', info) for a NOT_SELECTED name. row: its deferred_drops row, None for a new DROP.
 
     New deferral needs a known entry date, asOf within windowDays before the 12-month anniversary, an unrealised gain of
-    at least minGainPct and AdjClose above its trendDays average (the Risk Manager's own trend test). An existing deferral lasts until the anniversary or a trend break.
+    at least minGainPct and AdjClose above its trendDays average (the Risk Manager's own trend test).
+    An existing deferral lasts until the anniversary or a trend break.
     """
     d = ctx.cfg["tax"]["deferral"]
     if not d["enabled"] or not is_date(p["entry_date"]):
@@ -175,8 +176,8 @@ def deferrals(ctx: Context, held: list[dict], st: dict, cands: dict, drops: dict
 def resolve(cands: dict, held: dict) -> dict:
     """One SELL per ticker: {ticker: {reason, qty, kind, priority, detail}}; the largest quantity wins."""
     out = {}
-    for t, cs in cands.items():
-        cs = sorted(cs, key=lambda c: PRIORITY[c["reason"]])
+    for t, found in cands.items():
+        cs = sorted(found, key=lambda c: PRIORITY[c["reason"]])
         qty = min(max(c["qty"] for c in cs), held[t]["qty"])
         primary = cs[0]
         also = list(dict.fromkeys(c["reason"] for c in cs[1:] if c["reason"] != primary["reason"]))

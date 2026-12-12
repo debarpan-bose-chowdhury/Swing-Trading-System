@@ -20,10 +20,10 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from app.analyst import regime
 from app.market.common import IST
-from app.market.tradingcal import Calendar
-from app.risk import nav, run as risk_run, shadow
+from app.market.tradingcal import Calendar, scheduled
+from app.risk import nav, shadow
+from app.risk import run as risk_run
 from app.risk.common import TABLES, Context, Portfolio
 from backtest import fills as fillmod
 from backtest.pit import PitData, PitStore
@@ -50,7 +50,11 @@ class Memory:
         return dict(self.state)
 
     def read_nav(self, _path) -> pd.DataFrame:
-        return pd.DataFrame(self.rows, columns=nav.NAV_COLS) if self.rows else pd.DataFrame({c: pd.Series(dtype=float) for c in nav.NAV_COLS}).astype({"date": str, "active_regime": str})
+        return (
+            pd.DataFrame(self.rows, columns=nav.NAV_COLS)
+            if self.rows
+            else pd.DataFrame({c: pd.Series(dtype=float) for c in nav.NAV_COLS}).astype({"date": str, "active_regime": str})
+        )
 
     def commit(self, out: dict) -> None:
         """What save_state / upsert_nav and the next load would give back: tables as text, '' for missing."""
@@ -117,14 +121,18 @@ def simulate(data: PitData, targets: Targets, risk_cfg: dict, start: str, end: s
             store.asof = asof
             if dividends is not None:
                 result.dividends += dividends.credit(book, asof)
-            result.vanished += fillmod.vanish(book, asof, lambda t: (data.last_date(t) or asof) < asof, data.last_close, vanish_haircut)
+            result.vanished += fillmod.vanish(book, asof, lambda t, a=asof: (data.last_date(t) or a) < a, data.last_close, vanish_haircut)
             queue = [s for s in queue if (date.fromisoformat(asof) - date.fromisoformat(s["asOf"])).days <= carry]
-            _, fill_warnings, cash = fillmod.execute(book, risk_cfg["costs"], asof, queue, lambda t: data.open_price(t, asof), carry)
+            _, fill_warnings, cash = fillmod.execute(book, risk_cfg["costs"], asof, queue, lambda t, a=asof: data.open_price(t, a), carry)
             d = date.fromisoformat(asof)
-            rebalance = regime.live_rebalance_date(cal, d) == d and regime.scheduled(d, targets.cfg["rebalance"]["schedule"])
+            rebalance = cal.live_rebalance_date(d) == d and scheduled(d, targets.cfg["rebalance"]["schedule"])
             T = targets.build(asof) if rebalance else None
             day_cfg = risk_cfg
-            if restart_after is not None and reference_dir is None and _restart_due(mem.state.get("ladder"), days, asof, restart_after, risk_cfg, targets.regimes(asof)[1]):
+            if (
+                restart_after is not None
+                and reference_dir is None
+                and _restart_due(mem.state.get("ladder"), days, asof, restart_after, risk_cfg, targets.regimes(asof)[1])
+            ):
                 day_cfg = {**risk_cfg, "ladder": {**risk_cfg["ladder"], "restartFrom": asof}}
                 result.restarts.append(asof)
             ctx = Context(day_cfg, asof, cal, store, LOG, data.members(asof), last_good=last_good, surv=surveillance(asof), rebalance=rebalance, targets=T)

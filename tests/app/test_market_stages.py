@@ -4,7 +4,6 @@ import json
 from datetime import datetime
 from unittest.mock import patch
 
-
 from app.market import archiver, migrator, updator
 from app.market.common import IST, Report
 from app.market.fetcher import Blocked

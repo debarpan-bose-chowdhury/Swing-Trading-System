@@ -410,7 +410,7 @@ class IngestTests(Env):
 
     def test_backfill_keeps_existing_history_when_rolled_back(self):
         self.stored("A", NEW, close=55)
-        df = self.yahoo_has("A.NS", NEW, close=100, High=1.0)
+        self.yahoo_has("A.NS", NEW, close=100, High=1.0)
         self.backfill([self.s])
         self.assertEqual(set(self.store.read_fresh("A").Close), {55.0})
 

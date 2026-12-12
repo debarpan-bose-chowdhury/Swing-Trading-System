@@ -7,9 +7,9 @@ import logging
 import os
 import tempfile
 import unittest
-from unittest import mock
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import pandas as pd
 
@@ -81,7 +81,7 @@ class Env(unittest.TestCase):
             pd.DataFrame({"Symbol": [f"{b[:2].upper()}X"]}).to_csv(storage / f"{b}_{FRIDAY}.csv", index=False)
         pd.DataFrame({"Symbol": list(specs)}).to_csv(storage / f"SmallCap_{FRIDAY}.csv", index=False)
         reg = registry.load(self.market / "registry.csv")
-        registry.refresh(reg, {s: FRIDAY for s in [*specs, "LAX", "MIX"]})
+        registry.refresh(reg, dict.fromkeys([*specs, "LAX", "MIX"], FRIDAY))
         for t in inactive:
             reg.loc[t, "status"] = "inactive"
         registry.save(reg, self.market / "registry.csv")
@@ -221,7 +221,7 @@ class TargetsTests(Env):
         self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
         (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
         (self.analyst / "regime" / "regime_history.csv").unlink()
-        with mock.patch.object(signals.regime, "scheduled", return_value=False):
+        with mock.patch.object(signals, "scheduled", return_value=False):
             report = self.run_signals()
         self.assertFalse((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
         self.assertTrue((self.analyst / "regime" / "regime_history.csv").exists())  # the Risk Manager still reads the weekly regime
@@ -380,7 +380,7 @@ class HelperTests(unittest.TestCase):
 
         cal = Calendar.__new__(Calendar)
         cal.holidays, cal.special = {"2026-09-28"}, {"2026-09-26"}  # Monday holiday, Saturday special session
-        self.assertEqual(signals.execution_date(cal, date(2026, 9, 25)), date(2026, 9, 29))
+        self.assertEqual(cal.execution_date(date(2026, 9, 25)), date(2026, 9, 29))
 
     def test_last_attempt_is_the_one_before_the_retry_window_closes(self):
         self.assertTrue(signals.is_last_attempt(SUNDAY, CFG))

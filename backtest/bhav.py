@@ -110,7 +110,15 @@ def parse(text: str, fmt: dict, keep: list[str], day: str | None = None) -> pd.D
     out = pd.DataFrame({
         "Ticker": df[c["symbol"]].str.strip(), "Date": to_iso(df[fmt["dateColumn"]].str.strip(), fmt["dateFormat"]),
         "Series": df[c["series"]].str.strip(), "Isin": df[c["isin"]].str.strip() if c["isin"] in df.columns else ""})
-    for k, name in (("open", "Open"), ("high", "High"), ("low", "Low"), ("close", "Close"), ("prevClose", "PrevClose"), ("volume", "Volume"), ("value", "Value")):
+    for k, name in (
+        ("open", "Open"),
+        ("high", "High"),
+        ("low", "Low"),
+        ("close", "Close"),
+        ("prevClose", "PrevClose"),
+        ("volume", "Volume"),
+        ("value", "Value"),
+    ):
         out[name] = pd.to_numeric(df[c[k]].str.replace(",", ""), errors="coerce")
     if day is not None and len(out) and set(out.Date) != {day}:
         raise ValueError(f"file for {day} holds dates {sorted(set(out.Date))[:3]}")
@@ -194,7 +202,11 @@ def download(cfg: dict, client: BhavClient, cal: Calendar, start: str, end: str,
             streak += 1
             if streak >= limit:  # a format drift or a block, not a one-off: stop before hammering NSE for thousands of days
                 done["aborted"] = True
-                log.error("%d failures in a row (first: %s); stopping. Fix the cause (see the message above), then re-run: cached days are kept", limit, done["failed"][-limit])
+                log.error(
+                    "%d failures in a row (first: %s); stopping. Fix the cause (see the message above), then re-run: cached days are kept",
+                    limit,
+                    done["failed"][-limit],
+                )
                 return done
         sleep(cfg["bhav"]["client"]["gapSeconds"])
     return done
@@ -205,7 +217,9 @@ def build(cfg: dict) -> dict:
     raw, out = folder(cfg) / "raw", folder(cfg)
     by_year: dict[str, list[pd.DataFrame]] = {}
     for f in sorted(raw.glob("????-??-??.csv")):
-        by_year.setdefault(f.stem[:4], []).append(parse(f.read_text(encoding="utf-8"), cfg["bhav"]["formats"][format_for(cfg, f.stem)], cfg["bhav"]["seriesKeep"], f.stem))
+        by_year.setdefault(f.stem[:4], []).append(
+            parse(f.read_text(encoding="utf-8"), cfg["bhav"]["formats"][format_for(cfg, f.stem)], cfg["bhav"]["seriesKeep"], f.stem)
+        )
     counts = {}
     for year, frames in by_year.items():
         df = pd.concat(frames, ignore_index=True).sort_values(["Ticker", "Date"], ignore_index=True)
@@ -354,7 +368,10 @@ def summarize(cfg: dict, out: pd.DataFrame, top: int = 8, data=None) -> str:
         if g.empty:
             continue
         per_day = g.Date.value_counts()
-        lines.append(f"{kind}: {len(g)} rows; dates with 10+ tickers (whole-market gaps): {counts(per_day[per_day >= 10], top)}; top tickers {counts(g.Ticker.value_counts(), top)}")
+        lines.append(
+            f"{kind}: {len(g)} rows; dates with 10+ tickers (whole-market gaps): {counts(per_day[per_day >= 10], top)}; top tickers "
+            f"{counts(g.Ticker.value_counts(), top)}"
+        )
         if kind == "NO_BHAV_ROW":
             found = pd.Series([",".join(series_of(cfg, d, t, cache)) for t, d in zip(g.Ticker, g.Date, strict=True)]).value_counts()
             lines.append(f"  series the missing ticker-days traded in per the raw files: {counts(found, top)}")
@@ -366,19 +383,28 @@ def summarize(cfg: dict, out: pd.DataFrame, top: int = 8, data=None) -> str:
         a = g.Value.abs()
         lines.append(f"  by size: <1% {int((a < .01).sum())}, 1-2% {int(((a >= .01) & (a < .02)).sum())}, 2-5% {int(((a >= .02) & (a < .05)).sum())}, "
                      f"5-20% {int(((a >= .05) & (a < .2)).sum())}, 20%+ {int((a >= .2).sum())}")
-        lines.append("  largest: " + " | ".join(f"{r.Ticker} {r.Date} {r.Detail}" for r in g.reindex(g.Value.abs().sort_values(ascending=False).index).head(5).itertuples()))
+        lines.append(
+            "  largest: "
+            + " | ".join(f"{r.Ticker} {r.Date} {r.Detail}" for r in g.reindex(g.Value.abs().sort_values(ascending=False).index).head(5).itertuples())
+        )
     g = out[out.Kind == "RATIO_BREAK"]
     if len(g):
         f = g.Value.where(g.Value >= 1, 1 / g.Value)
         nice = f.apply(lambda v: any(abs(v / n - 1) < 0.015 for n in NICE_RATIOS))
-        lines.append(f"RATIO_BREAK: {len(g)}; {int(nice.sum())} look like split/bonus factors, {int((~nice).sum())} do not; most common step sizes {counts(f.round(2).value_counts(), top)}")
+        lines.append(
+            f"RATIO_BREAK: {len(g)}; {int(nice.sum())} look like split/bonus factors, {int((~nice).sum())} do not; most common step sizes "
+            f"{counts(f.round(2).value_counts(), top)}"
+        )
         odd = g[~nice]
         lines.append("  not split-like (first 8): " + " | ".join(f"{r.Ticker} {r.Date} {r.Detail}" for r in odd.head(8).itertuples()))
         if data is not None:
             lines += adjustment_basis(cfg, out, data)
     g = out[out.Kind == "VOLUME_MISMATCH"]
     if len(g):
-        lines.append(f"VOLUME_MISMATCH (report only): {len(g)}; median |difference| {float(g.Value.abs().median()):.2f}; top tickers {counts(g.Ticker.value_counts(), top)}")
+        lines.append(
+            f"VOLUME_MISMATCH (report only): {len(g)}; median |difference| {float(g.Value.abs().median()):.2f}; top tickers "
+            f"{counts(g.Ticker.value_counts(), top)}"
+        )
     return "\n".join(lines)
 
 
@@ -395,8 +421,11 @@ def universe_stats(cfg: dict, current: set[str], top_n: int = 150, window: int =
     today = df.Date.max()
     alive = set(last[last >= str((pd.Timestamp(today) - pd.Timedelta(days=30)).date())].index)
     dates = np.array(sorted(df.Date.unique()))
-    lines = [f"{len(last)} symbols ever traded (series kept: {','.join(cfg['bhav']['seriesKeep'])}); {len(alive)} trade today ({today}); {len(last) - len(alive)} do not",
-             "last trading year of the symbols that stopped: " + str(counts(last[~last.index.isin(alive)].str[:4].value_counts().sort_index()))]
+    lines = [
+        f"{len(last)} symbols ever traded (series kept: {','.join(cfg['bhav']['seriesKeep'])}); {len(alive)} trade today ({today}); "
+        f"{len(last) - len(alive)} do not",
+        "last trading year of the symbols that stopped: " + str(counts(last[~last.index.isin(alive)].str[:4].value_counts().sort_index())),
+    ]
     rows = []
     for year in range(int(dates[0][:4]) + 1, int(today[:4])):
         end = dates[dates <= f"{year}-12-31"][-1]
@@ -406,7 +435,9 @@ def universe_stats(cfg: dict, current: set[str], top_n: int = 150, window: int =
         top = med[med["count"] >= minimum].sort_values("median", ascending=False).head(top_n).index
         gone = [t for t in top if t not in alive]
         rows.append((year, len(top), len(top) - len(gone), sum(t in current for t in top), gone))
-    lines.append(f"top {top_n} by median traded value over {window} sessions at each year end -> still trading today / in today's universe ({len(current)} names):")
+    lines.append(
+        f"top {top_n} by median traded value over {window} sessions at each year end -> still trading today / in today's universe ({len(current)} names):"
+    )
     for year, n, survivors, in_current, gone in rows:
         lines.append(f"  {year}: {n} ranked, {survivors} still trade ({100 * survivors / n:.0f}%), {in_current} are in today's universe; gone e.g. {gone[:5]}")
     lines.append("note: matched by symbol, so a renamed company counts as gone; early files have no ISIN to tell the two apart")

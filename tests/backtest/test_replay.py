@@ -91,7 +91,9 @@ class DividendWiring(Replay):
         base = self.sim()
         buy = base.fills[base.fills.side == "BUY"].iloc[0]
         i = self.days.index(buy.trade_date)
-        ex = next(d for d in self.days[i + 1:i + 4] if not ((base.fills.ticker == buy.ticker) & (base.fills.side == "SELL") & (base.fills.trade_date <= d)).any())
+        ex = next(
+            d for d in self.days[i + 1 : i + 4] if not ((base.fills.ticker == buy.ticker) & (base.fills.side == "SELL") & (base.fills.trade_date <= d)).any()
+        )
         divs = dividends.Dividends(pd.DataFrame({"Ticker": [buy.ticker], "ExDate": [ex], "Amount": [5.0]}))
         paid = self.sim(dividends=divs)
         qty = paid.dividends[0]["qty"]

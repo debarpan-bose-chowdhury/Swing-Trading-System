@@ -118,7 +118,7 @@ class Env(unittest.TestCase):
 
     def set_registry(self, symbols: list[str], **overrides) -> None:
         reg = registry.load(self.market / "registry.csv")
-        registry.refresh(reg, {s: "2026-09-01" for s in symbols})
+        registry.refresh(reg, dict.fromkeys(symbols, "2026-09-01"))
         for col, val in overrides.items():
             reg[col] = val
         registry.save(reg, self.market / "registry.csv")

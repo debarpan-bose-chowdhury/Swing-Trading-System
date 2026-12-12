@@ -72,7 +72,9 @@ def weekly(cfg: dict, cal: Calendar, asof: str, sig: dict, navs: pd.DataFrame, p
     cur = reports[tax.fy(asof)]
     report.lines.append(f"Tax estimate {cur['fy']}: Rs {cur['estimatedTaxInr']:,.0f}; post-tax P/L Rs {cur['postTaxPlInr']:,.0f}")
     if cur["nearTwelveMonth"]:
-        report.lines.append("Near 12 months: " + ", ".join(f"{n['ticker']} ({n['daysToTwelveMonths']} days, {n['unrealisedGainPct']:.0%})" for n in cur["nearTwelveMonth"]))
+        report.lines.append(
+            "Near 12 months: " + ", ".join(f"{n['ticker']} ({n['daysToTwelveMonths']} days, {n['unrealisedGainPct']:.0%})" for n in cur["nearTwelveMonth"])
+        )
 
 
 def read_book(analyst: Path) -> pd.DataFrame:

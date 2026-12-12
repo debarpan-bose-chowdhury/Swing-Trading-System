@@ -1,13 +1,13 @@
-"""Market regime from the index close: daily raw regime, weekly rebalance dates, persistence (active/pending)."""
+"""Market regime from the index close: daily raw regime and its weekly persistence (active/pending). The rebalance
+calendar itself is in app.market.tradingcal."""
 
-from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from app.market.store import Store
-from app.market.tradingcal import Calendar
+from app.market.tradingcal import rebalance_dates
 
 UNKNOWN_EXTRA = 9  # with the default 200-day average the first 209 observations are Unknown (slowest window + 9)
 DEFAULT_WINDOWS = (50, 200, 63)  # fast SMA, slow SMA, momentum days
@@ -48,26 +48,6 @@ def raw_regimes(close: pd.Series, windows: tuple[int, int, int] = DEFAULT_WINDOW
     raw = np.select([above_slow & above_fast & up, above_slow, above_fast], ["BULL", "TREND", "WEAK"], "BEAR").astype(object)
     raw[:max(slow, mom) + unknown_extra] = "Unknown"
     return pd.Series(raw, index=close.index)
-
-
-def rebalance_dates(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
-    """Last Monday-Friday date present in each ISO week (weekend special sessions are ignored)."""
-    days = index[index.weekday < 5]
-    iso = days.isocalendar()
-    return pd.DatetimeIndex(pd.Series(days, index=days).groupby([iso.year.to_numpy(), iso.week.to_numpy()]).max().sort_values())
-
-
-def live_rebalance_date(cal: Calendar, today: date) -> date | None:
-    """Last Monday-Friday NSE trading day of today's ISO week, None when the week has none."""
-    monday = today - timedelta(days=today.weekday())
-    week = [monday + timedelta(days=n) for n in range(5)]
-    return next((d for d in reversed(week) if cal.is_trading_day(d)), None)
-
-
-def scheduled(day: date | str, schedule: str) -> bool:
-    """Is the weekly rebalance date `day` one the portfolio is rebalanced on? weekly: every one; monthly: the last one of its month."""
-    d = date.fromisoformat(day) if isinstance(day, str) else day
-    return schedule == "weekly" or (d + timedelta(days=7)).month != d.month
 
 
 def weekly_state(raw: pd.Series, persistence: int) -> pd.DataFrame:

@@ -97,7 +97,9 @@ def plan_sells(ctx: Context, held: list[dict], st: dict, cands: dict, tgts: list
     return holds, deferred, topups
 
 
-def buys(ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tgts: list[dict], topups: dict, nav: float, cash: float, caps: dict) -> tuple[list, list, dict]:
+def buys(
+    ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tgts: list[dict], topups: dict, nav: float, cash: float, caps: dict
+) -> tuple[list, list, dict]:
     """BUY actions in funding order, blocked intents, and the heat / invested figures after all actions."""
     cfg, c = ctx.cfg, ctx.cfg["costs"]
     sz, surv = cfg["sizing"], ctx.surv or {}

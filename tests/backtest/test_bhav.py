@@ -9,7 +9,7 @@ import pandas as pd
 
 from app.market.tradingcal import Calendar
 from backtest import bhav, prep
-from tests.backtest.helpers import repo_config, TreeCase, bars, weekdays
+from tests.backtest.helpers import TreeCase, bars, repo_config, weekdays
 
 CFG = repo_config()
 
@@ -87,14 +87,30 @@ class ParseTests(TreeCase):
     def test_both_formats_normalise_and_filter_series(self):
         keep = self.cfg["bhav"]["seriesKeep"]
         a = bhav.parse(legacy_text("2008-01-02", [("AAA", "EQ", 100.5, 10), ("BBB", "N3", 50.0, 5)]), self.cfg["bhav"]["formats"]["legacy"], keep, "2008-01-02")
-        self.assertEqual(a.to_dict("records")[0] | {"Isin": ""}, {"Ticker": "AAA", "Date": "2008-01-02", "Series": "EQ", "Open": 100.5, "High": 100.5, "Low": 100.5,
-                                                                   "Close": 100.5, "PrevClose": 100.5, "Volume": 10.0, "Value": 1005.0, "Isin": ""})
+        self.assertEqual(
+            a.to_dict("records")[0] | {"Isin": ""},
+            {
+                "Ticker": "AAA",
+                "Date": "2008-01-02",
+                "Series": "EQ",
+                "Open": 100.5,
+                "High": 100.5,
+                "Low": 100.5,
+                "Close": 100.5,
+                "PrevClose": 100.5,
+                "Volume": 10.0,
+                "Value": 1005.0,
+                "Isin": "",
+            },
+        )
         self.assertEqual(len(a), 1)  # N3 (a debt series) dropped
         u = bhav.parse(udiff_text("2024-07-09", [("AAA", "EQ", 7.0, 3)]), self.cfg["bhav"]["formats"]["udiff"], keep, "2024-07-09")
         self.assertEqual((u.Ticker[0], u.Close[0], u.Volume[0]), ("AAA", 7.0, 3.0))
 
     def test_early_files_without_isin_and_with_a_trailing_comma_parse(self):
-        got = bhav.parse(legacy_2007_text("2007-09-17", [("AAA", "EQ", 100.5, 10), ("BBB", "BE", 5.0, 1)]), self.cfg["bhav"]["formats"]["legacy"], ["EQ"], "2007-09-17")
+        got = bhav.parse(
+            legacy_2007_text("2007-09-17", [("AAA", "EQ", 100.5, 10), ("BBB", "BE", 5.0, 1)]), self.cfg["bhav"]["formats"]["legacy"], ["EQ"], "2007-09-17"
+        )
         self.assertEqual((len(got), got.Ticker[0], got.Close[0], got.Isin[0]), (1, "AAA", 100.5, ""))
 
     def test_missing_columns_are_named_and_a_wrong_date_is_refused(self):
@@ -125,7 +141,12 @@ class ProbeDownloadTests(TreeCase):
         self.assertTrue((Path("backtest/data/bhav/samples/legacy_2015-06-02.csv")).exists())
 
     def test_probe_reports_a_bad_mapping_and_keeps_download_locked(self):
-        c = FakeClient(self.cfg, make=lambda day: legacy_text(day, many(), header="SYM,SERIES,OPEN,HIGH,LOW,CLOSE,PREVCLOSE,TIMESTAMP,ISIN") if day < "2024-07-08" else udiff_text(day, many()))
+        c = FakeClient(
+            self.cfg,
+            make=lambda day: (
+                legacy_text(day, many(), header="SYM,SERIES,OPEN,HIGH,LOW,CLOSE,PREVCLOSE,TIMESTAMP,ISIN") if day < "2024-07-08" else udiff_text(day, many())
+            ),
+        )
         res = bhav.probe(self.cfg, c)
         self.assertFalse(res["legacy"]["ok"])
         self.assertIn("symbol=SYMBOL", res["legacy"]["days"][0]["error"])
@@ -196,7 +217,21 @@ class CrosscheckTests(TreeCase):
     def test_spike_split_gaps_and_volume_are_told_apart(self):
         days = weekdays("2024-01-01", 40)
         raw = np.linspace(100, 120, 40)
-        b = pd.DataFrame({"Ticker": "AAA", "Date": days, "Series": "EQ", "Open": raw, "High": raw, "Low": raw, "Close": raw, "PrevClose": raw, "Volume": 1000.0, "Value": 1.0, "Isin": ""})
+        b = pd.DataFrame(
+            {
+                "Ticker": "AAA",
+                "Date": days,
+                "Series": "EQ",
+                "Open": raw,
+                "High": raw,
+                "Low": raw,
+                "Close": raw,
+                "PrevClose": raw,
+                "Volume": 1000.0,
+                "Value": 1.0,
+                "Isin": "",
+            }
+        )
         y = bars("AAA", days, raw.copy(), volume=1000)
         y.loc[5, "Close"] *= 1.05  # one bad bar
         y.loc[20:, "Close"] = y.loc[20:, "Close"]  # raw
@@ -219,7 +254,21 @@ class CrosscheckTests(TreeCase):
     def test_identical_series_have_no_findings(self):
         days = weekdays("2024-01-01", 30)
         raw = np.linspace(100, 110, 30)
-        b = pd.DataFrame({"Ticker": "AAA", "Date": days, "Series": "EQ", "Open": raw, "High": raw, "Low": raw, "Close": raw, "PrevClose": raw, "Volume": 1000.0, "Value": 1.0, "Isin": ""})
+        b = pd.DataFrame(
+            {
+                "Ticker": "AAA",
+                "Date": days,
+                "Series": "EQ",
+                "Open": raw,
+                "High": raw,
+                "Low": raw,
+                "Close": raw,
+                "PrevClose": raw,
+                "Volume": 1000.0,
+                "Value": 1.0,
+                "Isin": "",
+            }
+        )
         self.assertTrue(bhav.crosscheck({"AAA": bars("AAA", days, raw.copy(), volume=1000)}, b, {"closeTolerance": 0.005, "volumeTolerance": 0.10}).empty)
 
 
@@ -247,11 +296,17 @@ class DateAndSummaryTests(TreeCase):
         raw = Path("backtest/data/bhav/raw")
         raw.mkdir(parents=True)
         (raw / "2020-03-02.csv").write_text(legacy_text("2020-03-02", [("AAA", "BE", 10.0, 5), ("BBB", "EQ", 10.0, 5)]), encoding="utf-8")
-        out = pd.DataFrame([
-            ("AAA", "2020-03-02", "NO_BHAV_ROW", 0.0, ""), ("CCC", "2020-03-02", "NO_BHAV_ROW", 0.0, ""),
-            ("BBB", "2020-04-01", "RATIO_BREAK", 2.0, "yahoo/bhav ratio 1.0000 -> 2.0000"), ("BBB", "2020-05-01", "RATIO_BREAK", 1.37, "yahoo/bhav ratio 1.0000 -> 1.3700"),
-            ("BBB", "2020-06-01", "PRICE_SPIKE", 0.2, "yahoo 12.00 vs bhav 10.00"), ("BBB", "2020-06-02", "VOLUME_MISMATCH", 0.5, "report only")],
-            columns=["Ticker", "Date", "Kind", "Value", "Detail"])
+        out = pd.DataFrame(
+            [
+                ("AAA", "2020-03-02", "NO_BHAV_ROW", 0.0, ""),
+                ("CCC", "2020-03-02", "NO_BHAV_ROW", 0.0, ""),
+                ("BBB", "2020-04-01", "RATIO_BREAK", 2.0, "yahoo/bhav ratio 1.0000 -> 2.0000"),
+                ("BBB", "2020-05-01", "RATIO_BREAK", 1.37, "yahoo/bhav ratio 1.0000 -> 1.3700"),
+                ("BBB", "2020-06-01", "PRICE_SPIKE", 0.2, "yahoo 12.00 vs bhav 10.00"),
+                ("BBB", "2020-06-02", "VOLUME_MISMATCH", 0.5, "report only"),
+            ],
+            columns=["Ticker", "Date", "Kind", "Value", "Detail"],
+        )
         text = bhav.summarize(self.cfg, out)
         self.assertIn("'BE': 1", text)  # AAA traded in series BE that day: the EQ-only filter hid it
         self.assertIn("(symbol absent)", text)  # CCC has no row at all in that day's file
@@ -262,7 +317,21 @@ class DateAndSummaryTests(TreeCase):
     def test_crosscheck_details_carry_the_prices(self):
         days = weekdays("2024-01-01", 20)
         raw = np.linspace(100, 110, 20)
-        b = pd.DataFrame({"Ticker": "AAA", "Date": days, "Series": "EQ", "Open": raw, "High": raw, "Low": raw, "Close": raw, "PrevClose": raw, "Volume": 1000.0, "Value": 1.0, "Isin": ""})
+        b = pd.DataFrame(
+            {
+                "Ticker": "AAA",
+                "Date": days,
+                "Series": "EQ",
+                "Open": raw,
+                "High": raw,
+                "Low": raw,
+                "Close": raw,
+                "PrevClose": raw,
+                "Volume": 1000.0,
+                "Value": 1.0,
+                "Isin": "",
+            }
+        )
         y = bars("AAA", days, raw.copy(), volume=1000)
         y.loc[5, "Close"] *= 1.05
         out = bhav.crosscheck({"AAA": y}, b, {"closeTolerance": 0.005, "volumeTolerance": 0.10})
@@ -327,6 +396,8 @@ class ExtraSessionTests(TreeCase):
         cfg = json.loads(json.dumps(CFG))
         cfg["paths"].update(data="backtest/data", appConfig="app/config")
         bhav.probe(cfg, FakeClient(cfg, make=lambda day: legacy_text(day, many()) if day < "2024-07-08" else udiff_text(day, many())))
-        got = bhav.download(cfg, FakeClient(cfg, make=lambda day: udiff_text(day, many())), cal, "2026-01-30", "2026-02-03", sleep=lambda s: None, extra_days=["2026-02-01"])
+        got = bhav.download(
+            cfg, FakeClient(cfg, make=lambda day: udiff_text(day, many())), cal, "2026-01-30", "2026-02-03", sleep=lambda s: None, extra_days=["2026-02-01"]
+        )
         self.assertTrue(Path("backtest/data/bhav/raw/2026-02-01.csv").exists())
         self.assertEqual(got["fetched"], 4)  # Fri 30th, Sun 1st, Mon 2nd, Tue 3rd

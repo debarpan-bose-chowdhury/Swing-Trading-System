@@ -190,9 +190,9 @@ class ProbeTests(unittest.TestCase):
         return problems, lines
 
     def good(self):
-        h = {f: "1" for f in broker.EXPECTED["holdings"]}
-        p = {f: "1" for f in broker.EXPECTED["positions"]}
-        t = {f: "1" for f in broker.EXPECTED["tradebook"]}
+        h = dict.fromkeys(broker.EXPECTED["holdings"], "1")
+        p = dict.fromkeys(broker.EXPECTED["positions"], "1")
+        t = dict.fromkeys(broker.EXPECTED["tradebook"], "1")
         return [ok([h]), ok([p]), ok([t]), ok({"net": "1.0"})]
 
     def test_lists_field_names_and_types_but_never_values(self):

@@ -37,7 +37,7 @@ class FillParity(unittest.TestCase):
         self.rng = np.random.default_rng(11)
         self.days = [d.date().isoformat() for d in pd.bdate_range("2024-01-01", periods=130)]
         series = {}
-        for b, symbols in BUCKETS.items():
+        for symbols in BUCKETS.values():
             for s in symbols:
                 close = 200 * np.exp(np.cumsum(self.rng.normal(0, 0.02, len(self.days))))
                 openp = close * (1 + self.rng.normal(0, 0.01, len(self.days)))
@@ -78,7 +78,7 @@ class FillParity(unittest.TestCase):
             ctx = Context(self.cfg, day, None, self.store, LOG, {})
             pf = shadow.apply(ctx)
             queue = [s for s in queue if s["asOf"] < day]
-            new, warns, cash = fills.execute(mine, COSTS, day, queue, lambda t: self.data.open_price(t, day), shadow.LOOKBACK_DAYS)
+            new, warns, cash = fills.execute(mine, COSTS, day, queue, lambda t, d=day: self.data.open_price(t, d), shadow.LOOKBACK_DAYS)
             queue = [s for s in queue if (pd.Timestamp(day) - pd.Timestamp(s["asOf"])).days <= shadow.LOOKBACK_DAYS]
 
             live = shadow.read_fills(shadow.root(self.cfg) / "fills.csv")
@@ -113,7 +113,9 @@ class ExecuteBehaviour(unittest.TestCase):
         price = 100.0 * (1 + COSTS["slippageBpsPerSide"]["LargeCap"] / 10000)
         self.assertEqual((new[0]["qty"], new[0]["price"]), (10, round(price, 4)))
         self.assertAlmostEqual(cash, 100000 - (10 * price + costs.buy_charges(COSTS, 10 * price)), places=8)
-        self.assertEqual(b.frame().to_dict("records"), [{"ticker": "AAA", "qty": 10, "avg_price": round(price, 4), "entry_date": "2024-01-03", "entry_source": "FILLS"}])
+        self.assertEqual(
+            b.frame().to_dict("records"), [{"ticker": "AAA", "qty": 10, "avg_price": round(price, 4), "entry_date": "2024-01-03", "entry_source": "FILLS"}]
+        )
 
     def test_signal_not_yet_due_or_already_executed_does_nothing(self):
         b = fills.Book(100000.0)

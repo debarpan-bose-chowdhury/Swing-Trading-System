@@ -75,7 +75,7 @@ def prepared(raw: pd.DataFrame, table: pd.DataFrame, names) -> dict[str, pd.Data
 
 def score_events(tol: dict, rows: dict[str, pd.DataFrame], truth: dict[str, pd.DataFrame]) -> dict:
     """Event-level agreement with Yahoo's splits: matched, missed, extra (derived but not in Yahoo), cuts, and details of the misses."""
-    matched = extra = cuts = n_true = 0
+    matched = cuts = n_true = 0
     missed, extras, cut_list = [], [], []
     for t, g in rows.items():
         if len(g) < 30:
@@ -116,7 +116,8 @@ def explain_miss(g: pd.DataFrame, day: str, tol: dict, yahoo_ratio) -> str:
 
 
 def validate_adjust(cfg: dict, yahoo: dict[str, pd.DataFrame], raw: pd.DataFrame, table: pd.DataFrame, clean_from: str = "2012-01-01") -> str:
-    """Derive adjusted series from the raw bhavcopy for names Yahoo also has, and compare. Dates before clean_from are skipped (Yahoo's 2007-09 closes are noisy)."""
+    """Derive adjusted series from the raw bhavcopy for names Yahoo also has, and compare.
+    Dates before clean_from are skipped (Yahoo's 2007-09 closes are noisy)."""
     tol = cfg["universe"]["adjust"]
     truth, rows = load_truth(cfg), prepared(raw, table, yahoo)
     sc = score_events(tol, rows, truth)
@@ -141,12 +142,15 @@ def validate_adjust(cfg: dict, yahoo: dict[str, pd.DataFrame], raw: pd.DataFrame
             vol_off.append((t, round(float(vr), 2)))
     recall = sc["matched"] / max(sc["yahoo"], 1)
     lines = [
-        f"close within 1% of Yahoo on {100 * within / max(total, 1):.1f}% of {total} ticker-days from {clean_from}; tickers whose median close ratio is off by >2%: {len(off)} {off[:8]}",
+        f"close within 1% of Yahoo on {100 * within / max(total, 1):.1f}% of {total} ticker-days from {clean_from}; tickers whose median close ratio "
+        f"is off by >2%: {len(off)} {off[:8]}",
         f"volume median ratio off by >10%: {len(vol_off)} {vol_off[:8]}",
-        f"splits: Yahoo {sc['yahoo']} in range, matched {sc['matched']} (recall {100 * recall:.0f}%), derived but not in Yahoo {sc['extra']} {sc['extras'][:6]}",
+        f"splits: Yahoo {sc['yahoo']} in range, matched {sc['matched']} (recall {100 * recall:.0f}%), derived but not in Yahoo {sc['extra']} "
+        f"{sc['extras'][:6]}",
         f"large genuine moves kept as they are (volume level unchanged) {moves}; names cut at an unresolved break {sc['cuts']} {sc['cutList'][:6]}",
-        "missed splits, what the tape showed (first 12):"]
-    ratio = {t: dict(zip(g.ExDate, g.Ratio)) for t, g in truth.items()}
+        "missed splits, what the tape showed (first 12):",
+    ]
+    ratio = {t: dict(zip(g.ExDate, g.Ratio, strict=True)) for t, g in truth.items()}
     for t, d in sorted(sc["missed"], key=lambda x: x[1])[:12]:
         lines.append(f"  {t} " + explain_miss(rows[t], d, tol, ratio.get(t, {}).get(d)))
     return "\n".join(lines)
@@ -160,14 +164,19 @@ def tune_adjust(cfg: dict, yahoo: dict[str, pd.DataFrame], raw: pd.DataFrame, ta
     import itertools
     truth, rows = load_truth(cfg), prepared(raw, table, yahoo)
     out = []
-    for vt, vw, nt, tt, cs in itertools.product(GRID["volumeTolerance"], GRID["volumeWindow"], GRID["niceTolerance"], GRID["tightTolerance"], GRID["crashSpike"]):
+    for vt, vw, nt, tt, cs in itertools.product(
+        GRID["volumeTolerance"], GRID["volumeWindow"], GRID["niceTolerance"], GRID["tightTolerance"], GRID["crashSpike"]
+    ):
         tol = {**cfg["universe"]["adjust"], "volumeTolerance": vt, "volumeWindow": vw, "niceTolerance": nt, "tightTolerance": tt, "crashSpike": cs}
         sc = score_events(tol, rows, truth)
         out.append((vt, vw, nt, tt, cs, sc["matched"], sc["yahoo"], sc["extra"], sc["cuts"]))
     t = pd.DataFrame(out, columns=["volumeTol", "volWindow", "niceTol", "tightTol", "crashSpike", "matched", "yahooSplits", "falseEvents", "namesCut"])
     t["recall%"] = (100 * t.matched / t.yahooSplits.clip(lower=1)).round(0)
-    return "recall = share of Yahoo's splits found; falseEvents = found but not in Yahoo (a lower bound on false positives); namesCut = names whose history is cut; tightTol 0 turns the price-only rule off\n" + \
-        t.sort_values(["recall%", "falseEvents"], ascending=[False, True]).to_string(index=False)
+    return (
+        "recall = share of Yahoo's splits found; falseEvents = found but not in Yahoo (a lower bound on false positives); namesCut = names whose "
+        "history is cut; tightTol 0 turns the price-only rule off\n"
+        + t.sort_values(["recall%", "falseEvents"], ascending=[False, True]).to_string(index=False)
+    )
 
 
 def run_build_pit(cfg: dict) -> str:
@@ -175,12 +184,16 @@ def run_build_pit(cfg: dict) -> str:
     data = prep.load_pit({**cfg, "universe": {**cfg["universe"], "mode": "today"}})  # Yahoo's series; the point-in-time layer is what gets built
     r = pituniverse.build(cfg, data.series, list(data.index.Date))
     h = r["holesPerDate"]
-    return "\n".join([
-        f"scope: {r['scope']} names ever in the top {cfg['universe']['scopeTop']} at a month end: {r['fromYahoo']} priced from Yahoo, {r['derived']} derived from the bhavcopy, "
-        f"{r['scopeWithoutUsableSeries']} without a usable series",
-        f"unresolved corporate-action breaks (series cut): {r['cuts']} e.g. {r['cutExamples'][:6]}",
-        f"membership: {r['membershipRows']} rows over {r['rebalanceDates']} rebalance dates",
-        f"holes (top-150 slots held by names with no usable series, skipped): mean {h['mean']} per date, max {h['max']}; by year {h['byYear']}"])
+    return "\n".join(
+        [
+            f"scope: {r['scope']} names ever in the top {cfg['universe']['scopeTop']} at a month end: {r['fromYahoo']} priced from Yahoo, "
+            f"{r['derived']} derived from the bhavcopy, "
+            f"{r['scopeWithoutUsableSeries']} without a usable series",
+            f"unresolved corporate-action breaks (series cut): {r['cuts']} e.g. {r['cutExamples'][:6]}",
+            f"membership: {r['membershipRows']} rows over {r['rebalanceDates']} rebalance dates",
+            f"holes (top-150 slots held by names with no usable series, skipped): mean {h['mean']} per date, max {h['max']}; by year {h['byYear']}",
+        ]
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

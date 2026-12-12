@@ -5,8 +5,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from backtest import pit, pituniverse as pu, prep
-from tests.backtest.helpers import repo_config, TreeCase, bars, weekdays
+from backtest import pit, prep
+from backtest import pituniverse as pu
+from tests.backtest.helpers import TreeCase, bars, repo_config, weekdays
 
 REPO = Path(__file__).resolve().parents[2]
 SIZES = {"LargeCap": 2, "MidCap": 2, "SmallCap": 2}
@@ -58,7 +59,10 @@ class RankingTests(TreeCase):
         pd.testing.assert_frame_equal(a, b)
 
     def test_renamed_symbols_are_one_name_in_the_value_panel(self):
-        rows = pd.DataFrame([("OLD", d, 10.0) for d in self.days[:50]] + [("NEW", d, 20.0) for d in self.days[50:100]] + [("NEW", self.days[10], 99.0)], columns=["Ticker", "Date", "Value"])
+        rows = pd.DataFrame(
+            [("OLD", d, 10.0) for d in self.days[:50]] + [("NEW", d, 20.0) for d in self.days[50:100]] + [("NEW", self.days[10], 99.0)],
+            columns=["Ticker", "Date", "Value"],
+        )
         p = pu.value_panel(rows, {"OLD": "NEW"})
         self.assertEqual(list(p.columns), ["NEW"])
         self.assertEqual((float(p.NEW.iloc[0]), float(p.NEW.iloc[60])), (10.0, 20.0))
@@ -178,7 +182,12 @@ class PitModeEngine(Replay):
         self.assertGreater(len(s1.fills), 0)
 
     def test_only_members_can_be_picked_and_labels_can_change_over_time(self):
-        picks_all = {p["ticker"] for day in Targets(self.data, self.cfg).dates[100:140] for e in Targets(self.data, self.cfg).build(day)["buckets"].values() for p in e["selected"]}
+        picks_all = {
+            p["ticker"]
+            for day in Targets(self.data, self.cfg).dates[100:140]
+            for e in Targets(self.data, self.cfg).build(day)["buckets"].values()
+            for p in e["selected"]
+        }
         drop = sorted(picks_all)[:2]
         mem = self.membership(drop=drop)
         tg = Targets(self.pit_data(mem), self.cfg)

@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+import os
 import tempfile
 import unittest
 import unittest.mock
@@ -9,7 +10,8 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from app.metadata import cleaner, common, data_source, filter as filt, notifier
+from app.metadata import cleaner, common, data_source, notifier
+from app.metadata import filter as filt
 
 TODAY = date(2026, 9, 28)
 LOG = logging.getLogger("test")
@@ -95,9 +97,8 @@ class NseClientTests(unittest.TestCase):
 
     def test_raises_after_max_retries(self):
         c, sleeps = self.client()
-        with patch.object(c.opener, "open", side_effect=OSError("down")) as op:
-            with self.assertRaises(OSError):
-                c.get("http://x")
+        with patch.object(c.opener, "open", side_effect=OSError("down")) as op, self.assertRaises(OSError):
+            c.get("http://x")
         self.assertEqual(op.call_count, 3)
         self.assertEqual(sleeps, [2, 4])
 
@@ -284,9 +285,8 @@ class CleanerTests(TmpCase):
         self.assertEqual(self.names("rawData"), ["2026-09-28.csv"])
 
     def test_latest_chosen_by_filename_date_not_mtime(self):
-        old, new = self.touch("rawData", "2026-01-01.csv"), self.touch("rawData", "2026-09-28.csv")
-        import os
-        os.utime(new, (1, 1))
+        self.touch("rawData", "2026-01-01.csv")
+        os.utime(self.touch("rawData", "2026-09-28.csv"), (1, 1))  # the newest name gets the oldest mtime
         cleaner.run(self.cfg, TODAY, LOG)
         self.assertEqual(self.names("rawData"), ["2026-09-28.csv"])
 

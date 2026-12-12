@@ -15,9 +15,9 @@ import pandas as pd
 
 from app.market.common import COLS, IST
 from app.market.store import Store
+from app.market.tradingcal import Calendar
 from app.risk import run as risk_run
 from app.risk.common import Context, Portfolio, Report, load_config, read_json
-from app.market.tradingcal import Calendar
 
 LOG = logging.getLogger("test.risk")
 CFG = load_config("run")  # read before the tests change the working directory
@@ -109,13 +109,17 @@ class Env(unittest.TestCase):
     def book(self, rows):
         """rows: (ticker, qty, avg_price, entry_date[, entry_source])."""
         (self.analyst / "ledger").mkdir(parents=True, exist_ok=True)
-        df = pd.DataFrame([(r[0], r[1], r[2], r[3], r[4] if len(r) > 4 else ("UNKNOWN" if r[3] == "UNKNOWN" else "FILLS"), "") for r in rows], columns=BOOK_COLS)
+        df = pd.DataFrame(
+            [(r[0], r[1], r[2], r[3], r[4] if len(r) > 4 else ("UNKNOWN" if r[3] == "UNKNOWN" else "FILLS"), "") for r in rows], columns=BOOK_COLS
+        )
         df.to_csv(self.analyst / "ledger/book.csv", index=False)
 
     def fills(self, rows):
         """rows: (trade_date, ticker, side, qty, price[, kind])."""
         cols = ["fill_key", "trade_date", "ticker", "broker_symbol", "side", "qty", "price", "fill_time", "order_id", "run_id", "kind"]
-        df = pd.DataFrame([(f"k{i}", r[0], r[1], r[1], r[2], r[3], r[4], "", "", "r", r[5] if len(r) > 5 else "FILL") for i, r in enumerate(rows)], columns=cols)
+        df = pd.DataFrame(
+            [(f"k{i}", r[0], r[1], r[1], r[2], r[3], r[4], "", "", "r", r[5] if len(r) > 5 else "FILL") for i, r in enumerate(rows)], columns=cols
+        )
         (self.analyst / "ledger").mkdir(parents=True, exist_ok=True)
         df.to_csv(self.analyst / "ledger/fills.csv", index=False)
 

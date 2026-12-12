@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.market.common import COLS, write_csv, atomic
+from app.market.common import COLS, atomic, write_csv
 
 KEYS = ["Ticker", "Date"]
 
@@ -94,7 +94,7 @@ class Store:
             write_parquet(new, final.with_name(final.name + ".pending"), self.compression)
             pending = final.with_name(final.name + ".pending")
             back = pd.read_parquet(pending).assign(Date=lambda d: d.Date.astype(str))
-            if len(back) != len(new) or set(zip(back.Ticker, back.Date)) != set(zip(new.Ticker, new.Date)):
+            if len(back) != len(new) or set(zip(back.Ticker, back.Date, strict=True)) != set(zip(new.Ticker, new.Date, strict=True)):
                 pending.unlink()
                 raise ValueError(f"archive verification failed for {key}")
             pending.replace(final)

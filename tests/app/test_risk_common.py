@@ -37,8 +37,13 @@ class ShippedConfigTests(unittest.TestCase):
 
     def test_check_flag_runs_no_stage_and_writes_nothing(self):
         ran = []
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), patch.object(common, "setup_logging", side_effect=AssertionError("no log")), \
-                patch.object(common, "run_lock", side_effect=AssertionError("no lock")), self.assertRaises(SystemExit) as cm:
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+            patch.object(common, "setup_logging", side_effect=AssertionError("no log")),
+            patch.object(common, "run_lock", side_effect=AssertionError("no lock")),
+            self.assertRaises(SystemExit) as cm,
+        ):
             common.run_stage("run", lambda *a: ran.append(a), argv=["--check"])
         self.assertEqual((cm.exception.code, ran), (0, []))
 
@@ -94,10 +99,18 @@ class ValidationTests(Env):
 
     def test_ladder(self):
         self.bad(lambda c: c["ladder"].update(levels=[]), "ladder.levels")
-        self.bad(lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.2, "maxInvestedPct": 0.5}, {"drawdownPct": 0.1, "maxInvestedPct": 0.2}]), "ladder.levels")  # not ascending
-        self.bad(lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.2}, {"drawdownPct": 0.2, "maxInvestedPct": 0.5}]), "ladder.levels")  # not descending
-        self.bad(lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1 * i, "maxInvestedPct": 0.9 - 0.1 * i} for i in range(1, 8)]), "ladder.levels")  # 7 levels
-        self.bad(lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.0}, {"drawdownPct": 0.2, "maxInvestedPct": 0.0}]), "ladder.levels")  # only the last may be 0
+        self.bad(
+            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.2, "maxInvestedPct": 0.5}, {"drawdownPct": 0.1, "maxInvestedPct": 0.2}]), "ladder.levels"
+        )  # not ascending
+        self.bad(
+            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.2}, {"drawdownPct": 0.2, "maxInvestedPct": 0.5}]), "ladder.levels"
+        )  # not descending
+        self.bad(
+            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1 * i, "maxInvestedPct": 0.9 - 0.1 * i} for i in range(1, 8)]), "ladder.levels"
+        )  # 7 levels
+        self.bad(
+            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.0}, {"drawdownPct": 0.2, "maxInvestedPct": 0.0}]), "ladder.levels"
+        )  # only the last may be 0
         self.bad(lambda c: c["ladder"].update(restartFrom="soon"), "restartFrom")
         self.bad(lambda c: c["ladder"]["reRisk"].update(consecutiveWeeks=0), "reRisk")
         cfg = copy.deepcopy(self.cfg)

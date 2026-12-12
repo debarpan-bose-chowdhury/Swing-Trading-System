@@ -130,8 +130,8 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
     need = [s for s in scope if s not in yahoo_series]
     sub = rows[rows.Ticker.isin(set(need) | {o for s in need for o in preds.get(s, [])})]
     sub = sub.assign(Final=sub.Ticker.map(lambda t: final.get(t, t)))
-    for sym, g in sub.groupby("Final"):
-        g = g.sort_values(["Date", "Ticker"]).drop_duplicates("Date", keep="last")
+    for sym, group in sub.groupby("Final"):
+        g = group.sort_values(["Date", "Ticker"]).drop_duplicates("Date", keep="last")
         series, rep = adjust.adjust_security(g[["Date", "Open", "High", "Low", "Close", "Volume"]], sym, u["adjust"])
         if len(series) >= 30:
             derived[sym] = series
@@ -148,9 +148,21 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
     pd.concat(derived.values(), ignore_index=True).to_parquet(out / SERIES_FILE, index=False) if derived else None
     mem.to_parquet(out / MEMBER_FILE, index=False)
     h = pd.Series(holes)
-    report = {"scope": len(scope), "fromYahoo": len([s for s in scope if s in yahoo_series]), "derived": len(derived), "scopeWithoutUsableSeries": len(set(scope) - set(allseries)),
-              "cuts": len(cuts), "cutExamples": cuts[:15], "rebalanceDates": len(dates), "membershipRows": len(mem),
-              "holesPerDate": {"mean": round(float(h.mean()), 1), "max": int(h.max()), "byYear": {y: round(float(g.mean()), 1) for y, g in h.groupby(h.index.str[:4])}}}
+    report = {
+        "scope": len(scope),
+        "fromYahoo": len([s for s in scope if s in yahoo_series]),
+        "derived": len(derived),
+        "scopeWithoutUsableSeries": len(set(scope) - set(allseries)),
+        "cuts": len(cuts),
+        "cutExamples": cuts[:15],
+        "rebalanceDates": len(dates),
+        "membershipRows": len(mem),
+        "holesPerDate": {
+            "mean": round(float(h.mean()), 1),
+            "max": int(h.max()),
+            "byYear": {y: round(float(g.mean()), 1) for y, g in h.groupby(h.index.str[:4])},
+        },
+    }
     (out / REPORT_FILE).write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     return report
 

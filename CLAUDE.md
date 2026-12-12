@@ -9,6 +9,13 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Stages are run as `python -m app.<package>.<stage>`. Use `--check` first (no network, no writes).
 - Never read, print or commit `.env`. Never place orders: the broker client is read-only.
 - Do not use `--force` without the user asking.
+- Lint: `ruff check` (config in `pyproject.toml`) must pass.
+
+## Layers (a strategy change stays in the first one)
+- Strategy: `app/analyst/rankers.py` (one function per ranking, picked per regime by `selector.rankers` in `analyst.json`) and the strategy table in `analyst.json`.
+- Selection: `app/analyst/selector.py` (universe, data gate, `pick` = ranked names and reserve). Regime: `app/analyst/regime.py` (classification only).
+- Calendar: `app/market/tradingcal.py` (trading days, weekly rebalance date, monthly schedule, execution day), shared by analyst, risk and backtest.
+- Risk: `app/risk/` reads only the targets file and its own `risk.json` (its trend test for tax deferral is `tax.deferral.trendDays`).
 
 ## Commands
 - Tests: `uv run pytest` (offline; network is faked)

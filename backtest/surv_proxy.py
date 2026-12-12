@@ -61,7 +61,7 @@ class Proxy:
     def __call__(self, asof: str) -> dict:
         asm, t2t = self.flagged(asof)
         s = no_surveillance(asof)
-        s["data"]["asm"]["ST"] = {t: 1 for t in asm}
+        s["data"]["asm"]["ST"] = dict.fromkeys(asm, 1)
         s["data"]["t2t"] = t2t
         s["exits"] = s["data"]
         return s
@@ -94,11 +94,18 @@ def load_snapshots(folder: Path) -> dict[str, dict]:
 
 def _score(pred: dict[str, set], actual: dict[str, set], universe: set) -> dict:
     tp = fp = fn = 0
-    for d, a in actual.items():
-        a, p = a & universe, pred.get(d, set())
+    for d, listed in actual.items():
+        a, p = listed & universe, pred.get(d, set())
         tp, fp, fn = tp + len(a & p), fp + len(p - a), fn + len(a - p)
     prec, rec = tp / (tp + fp) if tp + fp else 0.0, tp / (tp + fn) if tp + fn else 0.0
-    return {"tp": tp, "fp": fp, "fn": fn, "precision": round(prec, 3), "recall": round(rec, 3), "f1": round(2 * prec * rec / (prec + rec), 3) if prec + rec else 0.0}
+    return {
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "precision": round(prec, 3),
+        "recall": round(rec, 3),
+        "f1": round(2 * prec * rec / (prec + rec), 3) if prec + rec else 0.0,
+    }
 
 
 def calibrate(data: pit.PitData, snaps: dict[str, dict], grid: dict) -> dict[str, pd.DataFrame]:

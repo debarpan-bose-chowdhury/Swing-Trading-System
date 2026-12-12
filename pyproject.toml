@@ -26,3 +26,15 @@ omit = ["tests/*"]
 [tool.setuptools.packages.find]
 include = ["app*"]
 exclude = ["build*", "*.egg-info*"]
+
+[tool.ruff]
+line-length = 160
+target-version = "py312"
+extend-exclude = ["app/data", "backtest/.venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "C4", "SIM", "UP", "PLW"]
+ignore = ["E731", "SIM108", "SIM117", "C408"]  # house style: named lambdas, multi-line ternaries, nested assertRaises, dict(...) test rows
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "backtest", "tests"]

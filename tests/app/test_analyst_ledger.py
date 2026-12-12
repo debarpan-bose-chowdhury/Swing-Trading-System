@@ -79,7 +79,7 @@ class Env(unittest.TestCase):
         (self.root / "config/seed.csv").write_text("ticker,qty,entry_date,entry_price\n")
         (self.root / "data/market").mkdir(parents=True)
         reg = registry.load(self.root / "data/market/registry.csv")
-        registry.refresh(reg, {s: "2026-09-01" for s in ("AAA", "BBB", "CCC", "BAJAJ-AUTO")})
+        registry.refresh(reg, dict.fromkeys(("AAA", "BBB", "CCC", "BAJAJ-AUTO"), "2026-09-01"))
         registry.save(reg, self.root / "data/market/registry.csv")
         self.analyst = self.root / "data/analyst"
 
@@ -170,7 +170,9 @@ class LedgerRunTests(Env):
         self.assertEqual((book.loc["BBB", "entry_date"], book.loc["BBB", "entry_source"]), (MON, "FILLS"))
         self.assertTrue((self.analyst / "seed.done").exists())
         self.assertEqual(r.status(), "ok")
-        self.assertEqual(sorted(p.name for p in (self.analyst / "snapshots").iterdir()), [f"{n}_{MON}.json" for n in ("funds", "holdings", "positions", "tradebook")])
+        self.assertEqual(
+            sorted(p.name for p in (self.analyst / "snapshots").iterdir()), [f"{n}_{MON}.json" for n in ("funds", "holdings", "positions", "tradebook")]
+        )
         snap = json.loads((self.analyst / f"snapshots/holdings_{MON}.json").read_text())
         self.assertEqual((snap["endpoint"], len(snap["rows"])), ("holdings", 2))
         self.assertTrue(b.logged_out)
@@ -188,7 +190,9 @@ class LedgerRunTests(Env):
         self.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100)]))
         r = self.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 110, "2")], holdings=[hold("AAA-EQ", 6, 100)]))
         j = self.journal().iloc[0]
-        self.assertEqual((j.trade_id, j.qty, j.entry_date, j.entry_price, j.exit_date, j.exit_price), (f"AAA-{TUE}-1", "4", "2026-08-01", "100.0000", TUE, "110.0000"))
+        self.assertEqual(
+            (j.trade_id, j.qty, j.entry_date, j.entry_price, j.exit_date, j.exit_price), (f"AAA-{TUE}-1", "4", "2026-08-01", "100.0000", TUE, "110.0000")
+        )
         self.assertEqual((j.pl, j.pl_pct, j.source, j.entry_source), ("40.00", "10.00", "FILLS", "SEED"))
         self.assertGreater(float(j.est_charges), 0)
         self.assertEqual(float(j.net_pl), round(40 - float(j.est_charges), 2))
@@ -203,7 +207,7 @@ class LedgerRunTests(Env):
         before = (self.fills().copy(), self.journal().copy(), self.book().copy())
         r = self.day(TUE, b(), force=True)
         self.assertEqual((r.block["fillsRecorded"], r.block["journalRowsAdded"]), (0, 0))
-        for old, new in zip(before, (self.fills(), self.journal(), self.book())):
+        for old, new in zip(before, (self.fills(), self.journal(), self.book()), strict=True):
             pd.testing.assert_frame_equal(old.reset_index(drop=True), new.reset_index(drop=True), check_dtype=False)
 
     def test_done_today_and_non_trading_days_do_nothing(self):

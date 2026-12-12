@@ -299,7 +299,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
         lines.append("Holdings not fetched: reconciliation skipped; the next run reconciles by diff")
 
     old = pd.read_csv(analyst / "ledger" / "book.csv", dtype=str, keep_default_na=False) if (analyst / "ledger" / "book.csv").exists() else None
-    carried = dict(zip(old.ticker, old.last_reconciled)) if old is not None and "last_reconciled" in old else {}
+    carried = dict(zip(old.ticker, old.last_reconciled, strict=True)) if old is not None and "last_reconciled" in old else {}
     book["last_reconciled"] = [today if t in reconciled else carried.get(t, "") for t in book.ticker]
     write_csv(book, analyst / "ledger" / "book.csv")
 

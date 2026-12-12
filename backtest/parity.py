@@ -35,13 +35,12 @@ from unittest.mock import patch
 import pandas as pd
 
 from app.analyst import common as analyst_common
-from app.analyst import regime, selector, signals
+from app.analyst import selector, signals
 from app.market import registry
 from app.market.common import IST, atomic, newest_dated, read_symbols
 from app.market.tradingcal import Calendar
 from app.risk import common as risk_common
 from app.risk.common import iso
-from app.risk.run import execution_date
 from backtest import config, prep
 from backtest.targets import PICK_KEYS, Targets
 
@@ -142,14 +141,21 @@ def explain_gaps(gaps: dict, tg: Targets, acfg: dict, asof: str) -> list[str]:
     for b, (only_mine, only_live) in gaps.items():
         days = sorted(f.stem.rsplit("_", 1)[1] for f in storage.glob(f"{b}_*.csv"))
         before = [d for d in days if d <= asof]
-        lines.append(f"{b}: bucket files {days[0]}..{days[-1]} ({len(days)}); newest on or before {asof}: {before[-1] if before else 'none'}" if days else f"{b}: no bucket files")
+        lines.append(
+            f"{b}: bucket files {days[0]}..{days[-1]} ({len(days)}); newest on or before {asof}: {before[-1] if before else 'none'}"
+            if days
+            else f"{b}: no bucket files"
+        )
         members = set(tg.data.buckets.get(b, []))
         old = set(pd.read_csv(storage / f"{b}_{before[-1]}.csv", dtype=str, keep_default_na=False)["Symbol"]) if before else None
         for t in only_live:
             n = len(tg.data.series[t]) if t in tg.data.series else 0
             lines.append(f"  live-only {t}: in the backtest universe {'yes' if t in members else 'NO'}; registry {_status(reg, t)}; {n} stored rows")
         for t in only_mine:
-            lines.append(f"  backtest-only {t}: in the file of the day {'yes' if old is not None and t in old else ('NO' if old is not None else 'n/a (no file)')}; registry {_status(reg, t)}")
+            lines.append(
+                f"  backtest-only {t}: in the file of the day "
+                f"{'yes' if old is not None and t in old else ('NO' if old is not None else 'n/a (no file)')}; registry {_status(reg, t)}"
+            )
     return lines
 
 
@@ -180,7 +186,9 @@ def check_targets(cfg: dict, acfg: dict, tg: Targets, recent: int, spread: int, 
         live = json.loads(f.read_text(encoding="utf-8"))
         mine = tg.build(d)
         if mine is None:
-            rows.append({"date": d, "kind": "stored", "source": "stored", "status": "NO_BACKTEST_ROW", "detail": "the backtest regime history has no row for this date"})
+            rows.append(
+                {"date": d, "kind": "stored", "source": "stored", "status": "NO_BACKTEST_ROW", "detail": "the backtest regime history has no row for this date"}
+            )
             continue
         diffs, worst = diff(mine, live, STORED_TOL, numbers_fail=False)
         row = {"date": d, "kind": "stored", "source": "stored", "status": "DIFF" if diffs else "MATCH", "detail": diffs[:8], "worstRelDiff": worst}
@@ -202,10 +210,10 @@ def check_signals(cfg: dict, rcfg: dict, tg: Targets, cal: Calendar) -> dict:
             problems.append(f"regime active {s['regime'].get('active')} live vs {mine['active']} backtest")
         if s["regime"].get("raw") != mine["raw"]:
             problems.append(f"regime raw {s['regime'].get('raw')} live vs {mine['raw']} backtest")
-        is_rebalance = regime.live_rebalance_date(cal, date.fromisoformat(d)) == date.fromisoformat(d)
+        is_rebalance = cal.live_rebalance_date(date.fromisoformat(d)) == date.fromisoformat(d)
         if s["weekly"]["included"] and not is_rebalance:
             problems.append(f"live included weekly targets on {d}, which the rebalance rule does not call a rebalance day")
-        ex = iso(execution_date(cal, date.fromisoformat(d)))
+        ex = iso(cal.execution_date(date.fromisoformat(d)))
         if s["executionDate"] != ex:
             problems.append(f"executionDate {s['executionDate']} live vs {ex} backtest")
         cap = rcfg["exposure"]["regimeCap"].get(s["regime"]["active"], 1.0)
@@ -234,8 +242,11 @@ def summarize(name: str, part: dict) -> list[str]:
 
 def inputs(cfg: dict, acfg: dict, rcfg: dict) -> dict:
     t, s = Path(acfg["paths"]["analyst"]) / "targets", Path(rcfg["paths"]["risk"]) / "signals"
-    return {"storedTargets": len(list(t.glob("targets_*.json"))) if t.exists() else 0, "storedSignals": len(list(s.glob("signals_*.json"))) if s.exists() else 0,
-            "regimeHistory": (Path(acfg["paths"]["analyst"]) / "regime" / "regime_history.csv").exists()}
+    return {
+        "storedTargets": len(list(t.glob("targets_*.json"))) if t.exists() else 0,
+        "storedSignals": len(list(s.glob("signals_*.json"))) if s.exists() else 0,
+        "regimeHistory": (Path(acfg["paths"]["analyst"]) / "regime" / "regime_history.csv").exists(),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -243,7 +254,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="list which inputs exist; no comparison")
     parser.add_argument("--targets", action="store_true", help="backtest targets vs the app's replay and vs stored live target files")
     parser.add_argument("--signals", action="store_true", help="stored live signals vs the backtest's regime, rebalance rule and exposure caps")
-    parser.add_argument("--app-universe", action="store_true", help="--targets: replay with the app's own bucket-file date rule (usually refused for past dates: older files are purged)")
+    parser.add_argument(
+        "--app-universe",
+        action="store_true",
+        help="--targets: replay with the app's own bucket-file date rule (usually refused for past dates: older files are purged)",
+    )
     parser.add_argument("--recent", type=int, default=8, help="--targets: newest rebalance dates replayed (the live universe still applies)")
     parser.add_argument("--spread", type=int, default=8, help="--targets: older dates, evenly spaced over the history")
     args = parser.parse_args(argv)
@@ -251,7 +266,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg = config.load()
         acfg, rcfg = analyst_common.load_config(), risk_common.load_config("run")
         found = inputs(cfg, acfg, rcfg)
-        print(f"parity: stored live targets {found['storedTargets']}, stored live signals {found['storedSignals']}, regime history file {'yes' if found['regimeHistory'] else 'no'}")
+        print(
+            f"parity: stored live targets {found['storedTargets']}, stored live signals {found['storedSignals']}, regime history file "
+            f"{'yes' if found['regimeHistory'] else 'no'}"
+        )
         if args.check or not (args.targets or args.signals):
             return 0
         cfg["universe"]["mode"] = "today"  # the app replays with its own bucket files, which the static universe mirrors

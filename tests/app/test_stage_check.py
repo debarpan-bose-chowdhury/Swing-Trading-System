@@ -14,9 +14,8 @@ class StageCheckTests(unittest.TestCase):
     def run_check(self, module, argv):
         ran = []
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            with self.assertRaises(SystemExit) as cm:
-                module.run_stage("stage", lambda *a: ran.append(a), argv=argv)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            module.run_stage("stage", lambda *a: ran.append(a), argv=argv)
         return cm.exception.code, ran, out.getvalue(), err.getvalue()
 
     def test_market_check_passes_without_running_the_stage_or_writing(self):

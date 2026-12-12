@@ -85,7 +85,9 @@ def validate(cfg: dict, stage: str) -> None:
         raise ValueError("risk.json still has placeholders: true; replace the example values and set it to false")
     sz = cfg["sizing"]
     pcts = [sz["riskPerPositionPct"], sz["cashBufferPct"], sz["noTradeBand"]["relative"], sz["noTradeBand"]["absolutePct"], *sz["nameCapPct"].values()]
-    if not all(_num(p, 0, 1, open_lo=True) for p in pcts) or not (_num(sz["minNewOrderInr"], 0, open_lo=True) and _num(sz["minAdjustmentInr"], 0, open_lo=True)):
+    if not all(_num(p, 0, 1, open_lo=True) for p in pcts) or not (
+        _num(sz["minNewOrderInr"], 0, open_lo=True) and _num(sz["minAdjustmentInr"], 0, open_lo=True)
+    ):
         raise ValueError("sizing: percentages must be in (0, 1] and minNewOrderInr / minAdjustmentInr greater than 0")
     if not all(sz.get(k) is None or _num(sz[k], 0, 1, open_lo=True) for k in ("minNewOrderPct", "minAdjustmentPct")):
         raise ValueError("sizing.minNewOrderPct / minAdjustmentPct must be in (0, 1] when set")
@@ -108,7 +110,9 @@ def validate(cfg: dict, stage: str) -> None:
     rr, restart = cfg["ladder"]["reRisk"], cfg["ladder"]["restartFrom"]
     if not (set(rr["regimes"]) <= set(REGIMES) and _int(rr["consecutiveWeeks"], 1) and _int(rr["navAboveMinOfPreviousDays"], 1)):
         raise ValueError("ladder.reRisk: known regimes, consecutiveWeeks and navAboveMinOfPreviousDays integers of 1 or more")
-    if not (_int(rr.get("rungsPerWeek", RUNGS_PER_WEEK), 1) and _int(offset := cfg["ladder"].get("restartRungOffset", RESTART_RUNG_OFFSET), 1) and offset <= len(lv)):
+    if not (
+        _int(rr.get("rungsPerWeek", RUNGS_PER_WEEK), 1) and _int(offset := cfg["ladder"].get("restartRungOffset", RESTART_RUNG_OFFSET), 1) and offset <= len(lv)
+    ):
         raise ValueError("ladder: reRisk.rungsPerWeek an integer of 1 or more, restartRungOffset an integer from 1 to the number of levels")
     if restart is not None and not is_date(restart):
         raise ValueError("ladder.restartFrom must be null or an ISO date")
@@ -125,8 +129,16 @@ def validate(cfg: dict, stage: str) -> None:
     if stage == "surveillance":
         for name in ("asm", "gsm", "t2t", "bands"):
             src = sv["sources"].get(name)
-            if not isinstance(src, dict) or not str(src.get("url", "")).startswith("https://") or src.get("format") not in ("csv", "json") or not src.get("symbolColumn"):
-                raise ValueError(f"surveillance.sources.{name} is not configured ({PLACEHOLDER}): run `python -m app.risk.probe --check-nse` and fill url, format, symbolColumn")
+            if (
+                not isinstance(src, dict)
+                or not str(src.get("url", "")).startswith("https://")
+                or src.get("format") not in ("csv", "json")
+                or not src.get("symbolColumn")
+            ):
+                raise ValueError(
+                    f"surveillance.sources.{name} is not configured ({PLACEHOLDER}): run `python -m app.risk.probe --check-nse` and fill url, format, "
+                    "symbolColumn"
+                )
     tax = cfg["tax"]
     if not (all(_num(v) for k, v in tax["rates"].items() if k != "asOf") and _int(tax["deferral"]["windowDays"], 1) and _int(tax["deferral"]["trendDays"], 1)):
         raise ValueError("tax: rates must be numbers of 0 or more and deferral.windowDays and trendDays integers of 1 or more")

@@ -14,21 +14,13 @@ from app.analyst.common import Gate, Report, run_stage, tracked_symbol
 from app.market import registry
 from app.market.common import atomic, iso, read_json
 from app.market.store import Store
-from app.market.tradingcal import Calendar
+from app.market.tradingcal import Calendar, scheduled
 
 SCHEMA_VERSION = 1
 EXCLUDED = ("inactive", "noRowOnRebalanceDate", "insufficientHistory", "noPriceData", "illiquid")
 TARGETS = re.compile(r"targets_(\d{4}-\d{2}-\d{2})\b")
 # Holdings snapshot row fields. UNVERIFIED until the Angel One probe has been run (Ledger phase).
 HOLDING_SYMBOL, HOLDING_LTP = "tradingsymbol", "ltp"
-
-
-def execution_date(cal: Calendar, rebalance: date) -> date:
-    """First Monday-Friday NSE trading day after the rebalance date (the order is placed at its open)."""
-    day = rebalance + timedelta(days=1)
-    while day.weekday() >= 5 or not cal.is_trading_day(day):
-        day += timedelta(days=1)
-    return day
 
 
 def is_last_attempt(now: datetime, cfg: dict) -> bool:
@@ -95,7 +87,7 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
             log.warning("A bucket that is not selected from has no usable universe file; its held tickers will show bucket null")
             report.lines.append(f"WARNING {b}: {e}; held tickers in it show bucket null")
             symbols = []
-        bucket_of.update({s: b for s in symbols})
+        bucket_of.update(dict.fromkeys(symbols, b))
         excluded = dict.fromkeys(EXCLUDED, 0)
         picks, reserve = [], []
         if selecting:
@@ -142,7 +134,7 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
         "generatedAt": datetime.now(now.tzinfo).isoformat(timespec="seconds"),
         "status": "ok",
         "rebalanceDate": rebalance,
-        "executionDate": iso(execution_date(cal, date.fromisoformat(rebalance))),
+        "executionDate": iso(cal.execution_date(date.fromisoformat(rebalance))),
         "executionAt": "open",
         "regime": {"index": cfg["regime"]["index"], "raw": history_row.raw_regime, "active": active,
                    "pending": history_row.pending_regime, "pendingRemainingDays": int(history_row.pending_remaining_days),
@@ -202,7 +194,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     replay = args.as_of is not None
     if replay:
         date.fromisoformat(args.as_of)  # a malformed value fails here, not as a silent string comparison
-    rebalance = None if replay else regime.live_rebalance_date(cal, now.date())
+    rebalance = None if replay else cal.live_rebalance_date(now.date())
     if not replay and rebalance is None:
         log.info("No trading day this week; nothing to do")
         report.quiet = True
@@ -226,7 +218,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
             raise Gate(f"the {cfg['regime']['index']} series has no row for {rebalance}")
         row = history[history.date == rebalance].iloc[0]
         targets = None
-        if replay or regime.scheduled(rebalance, cfg["rebalance"]["schedule"]):
+        if replay or scheduled(rebalance, cfg["rebalance"]["schedule"]):
             reg = registry.load(Path(cfg["paths"]["market"]) / "registry.csv")
             holdings = None if replay else load_holdings(cfg, now, reg.index)
             targets = build_targets(cfg, cal, log, report, rebalance, row, now, holdings, reg)

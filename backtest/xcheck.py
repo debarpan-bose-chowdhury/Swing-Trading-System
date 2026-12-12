@@ -37,7 +37,7 @@ def charges(c: dict, side: str, n: float) -> float:
 def account(result, data, c: dict, capital: float) -> dict:
     """Largest daily gap between the run's NAV and one rebuilt from its fills, and the largest charge mismatch per fill."""
     f = result.fills
-    by_day = {d: g for d, g in f.groupby("trade_date")} if len(f) else {}
+    by_day = dict(list(f.groupby("trade_date"))) if len(f) else {}
     divs: dict[str, float] = {}
     for d in result.dividends:
         divs[d["date"]] = divs.get(d["date"], 0.0) + d["amountInr"]
@@ -87,7 +87,7 @@ def momentum(data, history: pd.DataFrame, comp: dict, c: dict, start: str, end: 
     bps = c["slippageBpsPerSide"]
     days = adj.index[(adj.index >= start) & (adj.index <= end)]
     weekly = history[(history.date >= start) & (history.date <= end)].reset_index(drop=True)
-    reb = {pd.Timestamp(d): r for i, (d, r) in enumerate(zip(weekly.date, weekly.active_regime)) if i % s.every == 0}
+    reb = {pd.Timestamp(d): r for i, (d, r) in enumerate(zip(weekly.date, weekly.active_regime, strict=True)) if i % s.every == 0}
     cash, held, bucket_of, pending, out = capital, {}, {}, None, {}
     for day in days:
         for t in [t for t in held if last_day[t] < day]:  # the name stopped trading: out at its last close

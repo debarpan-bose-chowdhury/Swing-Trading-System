@@ -121,7 +121,11 @@ def window_report(g: pd.DataFrame, navs: pd.DataFrame, cfg: dict) -> dict:
     flows = None
     rows = navs[navs.date.isin(g.index)]
     if len(rows) > 1 and (rows.flow.iloc[1:] != 0).any():  # XIRR from the NAV and the external flows of the window
-        flows = [(rows.date.iloc[0], -float(rows.nav.iloc[0]))] + [(d, -float(f)) for d, f in zip(rows.date.iloc[1:], rows.flow.iloc[1:], strict=True) if f] + [(rows.date.iloc[-1], float(rows.nav.iloc[-1]))]
+        flows = (
+            [(rows.date.iloc[0], -float(rows.nav.iloc[0]))]
+            + [(d, -float(f)) for d, f in zip(rows.date.iloc[1:], rows.flow.iloc[1:], strict=True) if f]
+            + [(rows.date.iloc[-1], float(rows.nav.iloc[-1]))]
+        )
     out = {"observations": len(g), "flags": ["LOW_SAMPLE"] if len(g) < ev["minObs"] else [],
            "actual": {**perf(g.actual, rf, flows, days), **versus(g.actual, g.bench, rf, days)},
            "shadow": {**perf(g.shadow, rf, days=days), **versus(g.shadow, g.bench, rf, days)}, "benchmark": perf(g.bench, rf, days=days),
@@ -160,7 +164,11 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
     wins, losses = pnl[pnl > 0], -pnl[pnl < 0]
     p = len(wins) / len(pnl) if len(pnl) else None
     avg_nav = float(navs.nav.mean()) if len(navs) else None
-    traded = float((fills.qty.astype(float) * fills.price.astype(float))[fills.kind.isin(navmod.CASH_FILL_KINDS) & fills.side.isin(["BUY", "SELL"])].sum()) if len(fills) else 0.0
+    traded = (
+        float((fills.qty.astype(float) * fills.price.astype(float))[fills.kind.isin(navmod.CASH_FILL_KINDS) & fills.side.isin(["BUY", "SELL"])].sum())
+        if len(fills)
+        else 0.0
+    )
     trades = {"count": len(pnl), "hitRate": num(p), "payoffRatio": num(wins.mean() / losses.mean()) if len(wins) and len(losses) else None,
               "expectancyInr": num(p * wins.mean() - (1 - p) * losses.mean()) if p is not None and len(wins) and len(losses) else None,
               "turnover": num(traded / 2 / avg_nav) if avg_nav else None,
@@ -178,7 +186,9 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
         d0 = date.fromisoformat(sigs[0]["asOf"])
         for f in (analyst / "targets").glob("targets_????-??-??.json"):
             when, tf = f.stem[8:], read_json(f) or {}
-            if d0 < date.fromisoformat(when) <= d0 + timedelta(weeks=4) and any(x["ticker"] == t for b in tf.get("buckets", {}).values() for x in b["selected"]):
+            if d0 < date.fromisoformat(when) <= d0 + timedelta(weeks=4) and any(
+                x["ticker"] == t for b in tf.get("buckets", {}).values() for x in b["selected"]
+            ):
                 reselected += 1
                 break
     near = date.fromisoformat(asof) - timedelta(days=7)
@@ -190,7 +200,10 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
         end = iso(add_trading_days(cal, date.fromisoformat(sig["executionDate"]), 3))
         for a in sig["actions"]:
             sent += 1
-            matched += bool(len(fills) and ((fills.ticker == a["ticker"]) & (fills.side == a["side"]) & (fills.trade_date >= sig["executionDate"]) & (fills.trade_date <= end)).any())
+            matched += bool(
+                len(fills)
+                and ((fills.ticker == a["ticker"]) & (fills.side == a["side"]) & (fills.trade_date >= sig["executionDate"]) & (fills.trade_date <= end)).any()
+            )
     rules = {"slippageBeyondStop": {"all": stat(sl.pct), **{b: stat(g.pct) for b, g in sl.groupby("bucket")}},
              "whipsawRate": num(reselected / len(stops)) if stops else None,
              "timeInMarket": num((navs.positions_value > 0).mean()) if len(navs) else None,
@@ -217,8 +230,18 @@ def positions_rows(asof: str, held: list[dict], store, history) -> list[dict]:
         if df.empty or df.Date.iloc[-1] != asof:
             continue
         close, prev = float(df.Close.iloc[-1]), float(df.Close.iloc[-2]) if len(df) > 1 else float(p["avgCostInr"])
-        rows.append({"date": asof, "ticker": p["ticker"], "qty": p["qty"], "close": round(close, 2), "value": round(p["qty"] * close, 2),
-                     "day_pl": round(p["qty"] * (close - prev), 2), "day_return": round(close / prev - 1, 6), "drawdown": round(close / float(df.Close.max()) - 1, 6)})
+        rows.append(
+            {
+                "date": asof,
+                "ticker": p["ticker"],
+                "qty": p["qty"],
+                "close": round(close, 2),
+                "value": round(p["qty"] * close, 2),
+                "day_pl": round(p["qty"] * (close - prev), 2),
+                "day_return": round(close / prev - 1, 6),
+                "drawdown": round(close / float(df.Close.max()) - 1, 6),
+            }
+        )
     return rows
 
 

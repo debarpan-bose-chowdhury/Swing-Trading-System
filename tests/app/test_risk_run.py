@@ -274,16 +274,42 @@ class StatusAndOutputTests(RunEnv):
         report = self.ok()
         common.write_status(self.cfg, report, NOW_FRI_LATE)
         block = json.loads((self.risk / "risk_status.json").read_text())["run"]
-        self.assertEqual({k: block[k] for k in ("status", "asOf", "lastGoodAsOf", "signals", "weekly", "rung", "signalsFile")},
-                         {"status": "ok", "asOf": FRIDAY, "lastGoodAsOf": FRIDAY, "signals": 2, "weekly": True, "rung": 0, "signalsFile": "signals/signals_2026-09-25.json"})
+        self.assertEqual(
+            {k: block[k] for k in ("status", "asOf", "lastGoodAsOf", "signals", "weekly", "rung", "signalsFile")},
+            {"status": "ok", "asOf": FRIDAY, "lastGoodAsOf": FRIDAY, "signals": 2, "weekly": True, "rung": 0, "signalsFile": "signals/signals_2026-09-25.json"},
+        )
 
     def test_signal_file_follows_the_schema(self):
         self.ok()
         sig = self.signals()
-        self.assertEqual([k for k in sig], ["schemaVersion", "runId", "generatedAt", "status", "asOf", "executionDate", "executionAt", "weekly", "regime", "nav", "ladder",
-                                            "exposure", "surveillance", "actions", "holds", "blocked", "positions", "untracked", "warnings"])
+        self.assertEqual(
+            list(sig),
+            [
+                "schemaVersion",
+                "runId",
+                "generatedAt",
+                "status",
+                "asOf",
+                "executionDate",
+                "executionAt",
+                "weekly",
+                "regime",
+                "nav",
+                "ladder",
+                "exposure",
+                "surveillance",
+                "actions",
+                "holds",
+                "blocked",
+                "positions",
+                "untracked",
+                "warnings",
+            ],
+        )
         self.assertEqual((sig["schemaVersion"], sig["executionAt"], sig["runId"]), (1, "open", "risk-2026-09-25T21:45:00+05:30"))
-        self.assertEqual(set(sig["actions"][0]), {"ticker", "bucket", "side", "kind", "qty", "refPriceInr", "notionalInr", "reason", "estChargesInr", "priority", "detail"})
+        self.assertEqual(
+            set(sig["actions"][0]), {"ticker", "bucket", "side", "kind", "qty", "refPriceInr", "notionalInr", "reason", "estChargesInr", "priority", "detail"}
+        )
         self.assertEqual(set(sig["nav"]), {"navInr", "cashInr", "positionsValueInr", "investedPct", "twrIndex", "peakIndex", "drawdownPct"})
         self.assertEqual(set(sig["exposure"]), {"regimeCap", "ladderCap", "finalCap", "heatPct", "heatCapPct"})
         self.assertEqual(set(sig["ladder"]), {"rung", "maxInvestedPct", "reRiskEligible", "flatLocked"})
@@ -304,8 +330,21 @@ class StatusAndOutputTests(RunEnv):
         self.ladder = None
         nav_dir = self.risk / "nav"
         nav_dir.mkdir(parents=True)
-        pd.DataFrame([{"date": "2026-09-24", "positions_value": 0, "cash": 500000, "nav": 500000, "flow": 0, "twr_index": 1.0, "bench_close": 1, "active_regime": "BULL", "rung": 0}]
-                     ).to_csv(nav_dir / "nav_actual.csv", index=False)
+        pd.DataFrame(
+            [
+                {
+                    "date": "2026-09-24",
+                    "positions_value": 0,
+                    "cash": 500000,
+                    "nav": 500000,
+                    "flow": 0,
+                    "twr_index": 1.0,
+                    "bench_close": 1,
+                    "active_regime": "BULL",
+                    "rung": 0,
+                }
+            ]
+        ).to_csv(nav_dir / "nav_actual.csv", index=False)
         self.ok()
         self.assertIn("NAV_JUMP", self.signals()["warnings"])
 
@@ -325,21 +364,27 @@ class StatusAndOutputTests(RunEnv):
 
     def test_cooldown_row_is_removed_after_the_reentry_signal(self):
         (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-01", "trigger_adj_close": 200.0, "release_after": "2026-09-15"}]).to_csv(self.risk / "state/cooldown.csv", index=False)
+        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-01", "trigger_adj_close": 200.0, "release_after": "2026-09-15"}]).to_csv(
+            self.risk / "state/cooldown.csv", index=False
+        )
         self.ok()
         self.assertEqual(len(pd.read_csv(self.risk / "state/cooldown.csv")), 0)
         self.assertIn("ABC", self.actions())
 
     def test_cooldown_blocks_a_reselected_name_until_released(self):
         (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-20", "trigger_adj_close": 200.0, "release_after": "2026-10-04"}]).to_csv(self.risk / "state/cooldown.csv", index=False)
+        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-20", "trigger_adj_close": 200.0, "release_after": "2026-10-04"}]).to_csv(
+            self.risk / "state/cooldown.csv", index=False
+        )
         self.ok()
         self.assertEqual(self.signals()["blocked"], [{"ticker": "ABC", "intent": "ENTRY", "reason": "COOLDOWN"}])
         self.assertEqual(len(pd.read_csv(self.risk / "state/cooldown.csv")), 1)
 
     def test_cooldown_rows_expire_after_52_weeks(self):
         (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "OLD", "trigger_date": "2025-08-01", "trigger_adj_close": 200.0, "release_after": "2025-08-15"}]).to_csv(self.risk / "state/cooldown.csv", index=False)
+        pd.DataFrame([{"ticker": "OLD", "trigger_date": "2025-08-01", "trigger_adj_close": 200.0, "release_after": "2025-08-15"}]).to_csv(
+            self.risk / "state/cooldown.csv", index=False
+        )
         self.ok()
         self.assertEqual(len(pd.read_csv(self.risk / "state/cooldown.csv")), 0)
 
@@ -367,10 +412,19 @@ class HousekeepingTests(RunEnv):
     def test_old_files_are_purged_and_recent_ones_kept(self):
         today = NOW.date()
         d = lambda n: str(today - timedelta(days=n))  # noqa: E731
-        old = [self.touch(f"backup/{d(31)}/state/x.json", 0), self.touch(f"surveillance/raw/asm_{d(31)}.csv", 0), self.touch(f"surveillance/surveillance_{d(91)}.json", 0),
-               self.touch("signals/signals_2024-01-05.json", 0), self.touch("shadow/signals/signals_2024-01-05.json", 0)]
-        new = [self.touch(f"backup/{d(29)}/state/x.json", 0), self.touch(f"surveillance/raw/asm_{d(29)}.csv", 0), self.touch(f"surveillance/surveillance_{d(89)}.json", 0),
-               self.touch("signals/signals_2026-09-18.json", 0)]
+        old = [
+            self.touch(f"backup/{d(31)}/state/x.json", 0),
+            self.touch(f"surveillance/raw/asm_{d(31)}.csv", 0),
+            self.touch(f"surveillance/surveillance_{d(91)}.json", 0),
+            self.touch("signals/signals_2024-01-05.json", 0),
+            self.touch("shadow/signals/signals_2024-01-05.json", 0),
+        ]
+        new = [
+            self.touch(f"backup/{d(29)}/state/x.json", 0),
+            self.touch(f"surveillance/raw/asm_{d(29)}.csv", 0),
+            self.touch(f"surveillance/surveillance_{d(89)}.json", 0),
+            self.touch("signals/signals_2026-09-18.json", 0),
+        ]
         self.ok()
         self.assertFalse(any(p.exists() for p in old), [p for p in old if p.exists()])
         self.assertTrue(all(p.exists() for p in new), [p for p in new if not p.exists()])

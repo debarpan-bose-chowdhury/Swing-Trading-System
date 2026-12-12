@@ -53,8 +53,12 @@ class StopTests(MonitorEnv):
         self.book([("XYZ", 40, 280.0, "2026-01-05")])
         sig = self.go()
         a, = sig["actions"]
-        self.assertEqual((a["side"], a["kind"], a["qty"], a["refPriceInr"], a["notionalInr"], a["reason"], a["priority"]), ("SELL", "EXIT", 40, 245.0, 9800.0, "STOP", 1))
-        self.assertEqual((a["detail"]["stopPrice"], a["detail"]["breachDate"], a["detail"]["lateBreach"], a["detail"]["alsoTriggered"]), (246.0, THURSDAY, False, []))
+        self.assertEqual(
+            (a["side"], a["kind"], a["qty"], a["refPriceInr"], a["notionalInr"], a["reason"], a["priority"]), ("SELL", "EXIT", 40, 245.0, 9800.0, "STOP", 1)
+        )
+        self.assertEqual(
+            (a["detail"]["stopPrice"], a["detail"]["breachDate"], a["detail"]["lateBreach"], a["detail"]["alsoTriggered"]), (246.0, THURSDAY, False, [])
+        )
         self.assertGreater(a["estChargesInr"], 0)
         p, = sig["positions"]
         self.assertEqual((p["stopPrice"], p["highWaterMark"], p["trackStart"]), (246.0, 300.0, "2026-01-05"))
@@ -291,8 +295,21 @@ class LadderRunTests(MonitorEnv):
         self.ladder_state()
         nav_dir = self.risk / "nav"
         nav_dir.mkdir(parents=True)
-        pd.DataFrame([{"date": "2026-09-23", "positions_value": 700000, "cash": 100000, "nav": 800000, "flow": 0, "twr_index": 1.0, "bench_close": 20000, "active_regime": "BULL", "rung": 0}]
-                     ).to_csv(nav_dir / "nav_actual.csv", index=False)  # NAV fell 12.5%: rung 1 = 75%
+        pd.DataFrame(
+            [
+                {
+                    "date": "2026-09-23",
+                    "positions_value": 700000,
+                    "cash": 100000,
+                    "nav": 800000,
+                    "flow": 0,
+                    "twr_index": 1.0,
+                    "bench_close": 20000,
+                    "active_regime": "BULL",
+                    "rung": 0,
+                }
+            ]
+        ).to_csv(nav_dir / "nav_actual.csv", index=False)  # NAV fell 12.5%: rung 1 = 75%
         sig = self.go()
         self.assertEqual((sig["nav"]["drawdownPct"], sig["ladder"]["rung"], sig["exposure"]["ladderCap"]), (0.125, 1, 0.75))
         a, = sig["actions"]
@@ -306,8 +323,21 @@ class LadderRunTests(MonitorEnv):
         self.ladder_state()
         nav_dir = self.risk / "nav"
         nav_dir.mkdir(parents=True)
-        pd.DataFrame([{"date": "2026-09-23", "positions_value": 100000, "cash": 0, "nav": 100000, "flow": 0, "twr_index": 1.0, "bench_close": 20000, "active_regime": "BULL", "rung": 0}]
-                     ).to_csv(nav_dir / "nav_actual.csv", index=False)
+        pd.DataFrame(
+            [
+                {
+                    "date": "2026-09-23",
+                    "positions_value": 100000,
+                    "cash": 0,
+                    "nav": 100000,
+                    "flow": 0,
+                    "twr_index": 1.0,
+                    "bench_close": 20000,
+                    "active_regime": "BULL",
+                    "rung": 0,
+                }
+            ]
+        ).to_csv(nav_dir / "nav_actual.csv", index=False)
         sig = self.go()
         self.assertEqual((sig["nav"]["twrIndex"], sig["nav"]["drawdownPct"]), (1.0, 0.0))
         self.assertNotIn("NAV_JUMP", sig["warnings"])
@@ -420,7 +450,9 @@ class DeferredDailyTests(MonitorEnv):
         self.row("2026-10-10")
 
     def row(self, anniversary, ticker="XYZ", entry="2025-10-10"):
-        pd.DataFrame([{"ticker": ticker, "drop_date": "2026-09-18", "anniversary": anniversary, "entry_date": entry}]).to_csv(self.risk / "state/deferred_drops.csv", index=False)
+        pd.DataFrame([{"ticker": ticker, "drop_date": "2026-09-18", "anniversary": anniversary, "entry_date": entry}]).to_csv(
+            self.risk / "state/deferred_drops.csv", index=False
+        )
 
     def test_still_deferred_before_the_anniversary(self):
         sig = self.go()

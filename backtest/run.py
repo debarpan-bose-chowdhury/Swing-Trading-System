@@ -197,13 +197,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="backtest.run")
     parser.add_argument("--check", action="store_true", help="validate config only (no network, no writes)")
     parser.add_argument("--single", action="store_true", help="one judge run; writes backtest/data/runs/run_*.json")
-    parser.add_argument("--compare", action="store_true", help="today's names versus the point-in-time universe, with 0% / 50% / 100% write-off of vanished names")
-    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                        help="in-memory edit of a live config key, e.g. --set risk.sizing.minNewOrderInr=3000 or --set analyst.selector.momentumSkipDays=21 (repeatable)")
+    parser.add_argument(
+        "--compare", action="store_true", help="today's names versus the point-in-time universe, with 0% / 50% / 100% write-off of vanished names"
+    )
+    parser.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="in-memory edit of a live config key, e.g. --set risk.sizing.minNewOrderInr=3000 or --set analyst.selector.momentumSkipDays=21 (repeatable)",
+    )
     parser.add_argument("--overlay", metavar="FILE", help="deep-merge a partial backtest.json over the config, e.g. backtest/config/simple.json")
-    parser.add_argument("--workers", type=int, help="--compare: parallel processes (default compute.workers in backtest.json, at most one per case; 1 = one after another)")
-    parser.add_argument("--no-auto-restart", action="store_true", help="keep the live ladder: a flat-lock is never restarted (default: ladder.autoRestart in backtest.json)")
-    parser.add_argument("--universe", choices=["today", "pit"], help="--single: today's names or the point-in-time universe (default: universe.mode in backtest.json)")
+    parser.add_argument(
+        "--workers", type=int, help="--compare: parallel processes (default compute.workers in backtest.json, at most one per case; 1 = one after another)"
+    )
+    parser.add_argument(
+        "--no-auto-restart", action="store_true", help="keep the live ladder: a flat-lock is never restarted (default: ladder.autoRestart in backtest.json)"
+    )
+    parser.add_argument(
+        "--universe", choices=["today", "pit"], help="--single: today's names or the point-in-time universe (default: universe.mode in backtest.json)"
+    )
     parser.add_argument("--losses", action="store_true", help="--single: also write the trade-by-trade loss report next to the run file")
     parser.add_argument("--start", help="first simulated day (default: window.start, else the first known regime)")
     parser.add_argument("--end", help="last simulated day (default: window.end, else the end of the data)")

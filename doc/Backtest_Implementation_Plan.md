@@ -57,7 +57,6 @@ backtest/
   tax.py                # FIFO lots, dated statutory table, FY-end post-tax curve
   surv_proxy.py         # price-behaviour proxy + calibration command
   report.py             # metrics, stress windows, benchmark, labels ("upper bound, survivorship-biased")
-  params.py walkforward.py trials.py overfit.py   # HPO-ready interfaces, no runner
   run.py                # CLI: single run, folds, stress; --check; exit codes 0/1/2/3
 ```
 Tests live in `tests/backtest` (see section 8).
@@ -69,7 +68,7 @@ Repo conventions kept: run from the repo root, `--check` first (no network, no w
 For simulated day t (every `^NSEI` trading day from the common start):
 1. Fills: signals from the previous run whose execution date is t (and retries inside the 7-day window) fill at the raw Open of t: bucket slippage, `costs.buy_charges/sell_charges`, cash cap, same dedupe as `shadow.apply`.
 2. Dividends with ex-date t credit cash for quantity held at the previous close.
-3. Build `Context` for t (as-of store view, `buckets_of`, `rebalance` flag from `regime.live_rebalance_date`, `windows` from the newest targets, proxy `surv`).
+3. Build `Context` for t (as-of store view, `buckets_of`, `rebalance` flag from `Calendar.live_rebalance_date` and `tradingcal.scheduled`, proxy `surv`).
 4. On a rebalance day, build targets from the panel slice; otherwise `ctx.targets = None`.
 5. `decide(ctx, pf, None, bench_close, (regime_now, regime_history), now, run_id)` against the in-memory state and NAV.
 6. Queue the actions; store the returned state; append the NAV row.

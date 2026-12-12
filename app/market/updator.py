@@ -35,7 +35,7 @@ def plan(s, cal: Calendar, cfg: dict, today: date, end: date) -> Plan | None:
     have = set(fresh.Date)
     days = set(cal.days(window, end)) | set(cal.days(date.fromisoformat(last) + timedelta(days=1), end))
     gaps = {iso(d) for d in days if iso(d) not in have}
-    return Plan(min(min(gaps), last), gaps, fresh) if gaps else None
+    return Plan(min(*gaps, last), gaps, fresh) if gaps else None
 
 
 def actions(raw: pd.DataFrame, p: Plan) -> str | None:

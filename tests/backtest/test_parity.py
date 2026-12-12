@@ -90,9 +90,8 @@ class OnTheSyntheticWorld(World):
         from datetime import date
 
         from app.risk.common import iso
-        from app.risk.run import execution_date
         rcfg = {"paths": {"risk": str(self.root / "data/risk")}, "exposure": {"regimeCap": {mine["active"]: 0.8}}}
-        sig = {"asOf": d, "regime": dict(mine), "weekly": {"included": True}, "executionDate": iso(execution_date(cal, date.fromisoformat(d))),
+        sig = {"asOf": d, "regime": dict(mine), "weekly": {"included": True}, "executionDate": iso(cal.execution_date(date.fromisoformat(d))),
                "exposure": {"regimeCap": 0.8, "ladderCap": 1.0, "finalCap": 0.8}}
         folder = self.root / "data/risk/signals"
         folder.mkdir(parents=True)
@@ -108,7 +107,10 @@ class OnTheSyntheticWorld(World):
         self.assertGreaterEqual(len(row["detail"]), 3)
 
     def test_summarize_lists_only_the_non_matches(self):
-        lines = parity.summarize("targets", {"rows": [{"date": "a", "status": "MATCH", "detail": []}, {"date": "b", "status": "DIFF", "detail": ["x"], "kind": "recent", "source": "replay"}]})
+        lines = parity.summarize(
+            "targets",
+            {"rows": [{"date": "a", "status": "MATCH", "detail": []}, {"date": "b", "status": "DIFF", "detail": ["x"], "kind": "recent", "source": "replay"}]},
+        )
         self.assertIn("2 checked", lines[0])
         self.assertEqual(len(lines), 2)
         self.assertIn("b DIFF", lines[1])

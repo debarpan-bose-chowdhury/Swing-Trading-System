@@ -33,7 +33,7 @@ def panel(prices: dict, volume=1e7):
     n = max(len(v) for v in prices.values())
     idx = pd.bdate_range(end=RD, periods=n)
     adj = pd.DataFrame({k: pd.Series(v, index=idx[-len(v):], dtype=float) for k, v in prices.items()}).reindex(idx)
-    vol = volume if isinstance(volume, dict) else {k: volume for k in prices}
+    vol = volume if isinstance(volume, dict) else dict.fromkeys(prices, volume)
     value = pd.DataFrame({k: adj[k] * vol[k] for k in prices})
     return adj, value
 
@@ -240,7 +240,12 @@ class ExposedSelectorNumbers(unittest.TestCase):
         explicit = self.bear(windows={"shortDays": 20, "longDays": 63, "hitDays": 20, "volDays": 20, "ddDays": 63}, confirmThreshold=0.0)
         self.assertEqual(explicit, self.bear())
         self.assertEqual(rankers.bear_rows(CFG["selector"]["bearScore"]), 70)
-        self.assertEqual(selector.rows_needed(CFG), selector.rows_needed({**CFG, "selector": {**CFG["selector"], "bearScore": {k: v for k, v in CFG["selector"]["bearScore"].items() if k != "windows"}}}))
+        self.assertEqual(
+            selector.rows_needed(CFG),
+            selector.rows_needed(
+                {**CFG, "selector": {**CFG["selector"], "bearScore": {k: v for k, v in CFG["selector"]["bearScore"].items() if k != "windows"}}}
+            ),
+        )
 
     def test_h1_each_window_changes_the_score(self):
         base = {p["ticker"]: p["score"] for p in self.bear()}
@@ -261,7 +266,9 @@ class ExposedSelectorNumbers(unittest.TestCase):
 
     def test_h1_minimum_rows_follow_the_longest_window(self):
         self.assertEqual(rankers.bear_rows({"windows": {"longDays": 100}}), 107)
-        need = lambda longest: selector.rows_needed({**CFG, "selector": {**CFG["selector"], "bearScore": {**CFG["selector"]["bearScore"], "windows": {"longDays": longest}}}})  # noqa: E731
+        need = lambda longest: selector.rows_needed(
+            {**CFG, "selector": {**CFG["selector"], "bearScore": {**CFG["selector"]["bearScore"], "windows": {"longDays": longest}}}}
+        )  # noqa: E731
         self.assertGreater(need(300), need(63))
 
     def test_h2_min_momentum_filters_candidates_in_every_regime(self):

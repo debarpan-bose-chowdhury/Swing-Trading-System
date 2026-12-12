@@ -136,8 +136,22 @@ class JournalEnv(Env):
         out = []
         for i, (ticker, entry, exit_, entry_price, exit_price, qty, source) in enumerate(rows):
             net = (exit_price - entry_price) * qty - 10
-            out.append({**dict.fromkeys(JOURNAL_COLS, ""), "trade_id": f"{ticker}-{exit_}-{i}", "ticker": ticker, "qty": qty, "entry_date": entry, "entry_price": entry_price,
-                        "exit_date": exit_, "exit_price": exit_price, "net_pl": net, "pl": net + 10, "est_charges": 10, "source": source})
+            out.append(
+                {
+                    **dict.fromkeys(JOURNAL_COLS, ""),
+                    "trade_id": f"{ticker}-{exit_}-{i}",
+                    "ticker": ticker,
+                    "qty": qty,
+                    "entry_date": entry,
+                    "entry_price": entry_price,
+                    "exit_date": exit_,
+                    "exit_price": exit_price,
+                    "net_pl": net,
+                    "pl": net + 10,
+                    "est_charges": 10,
+                    "source": source,
+                }
+            )
         return pd.DataFrame(out, columns=JOURNAL_COLS).astype(str)
 
 
@@ -248,7 +262,9 @@ class TradeStatsTests(JournalEnv):
     def test_slippage_beyond_the_stop_by_bucket(self):
         folder = self.risk / "signals"
         folder.mkdir(parents=True)
-        (folder / "signals_2026-02-02.json").write_text(json.dumps({"actions": [{"ticker": "A", "bucket": "SmallCap", "reason": "STOP", "detail": {"stopPrice": 100.0}}]}))
+        (folder / "signals_2026-02-02.json").write_text(
+            json.dumps({"actions": [{"ticker": "A", "bucket": "SmallCap", "reason": "STOP", "detail": {"stopPrice": 100.0}}]})
+        )
         s = self.build([("A", "2026-01-05", "2026-02-03", 130.0, 96.0, 100, "FILLS")])["rules"]["slippageBeyondStop"]
         self.assertAlmostEqual(s["all"]["mean"], 0.04)  # sold at 96 against a stop of 100
         self.assertEqual(s["SmallCap"]["count"], 1)
@@ -258,7 +274,9 @@ class TradeStatsTests(JournalEnv):
         sig = self.risk / "signals"
         sig.mkdir(parents=True)
         for day, t in (("2026-02-02", "A"), ("2026-02-03", "B")):
-            (sig / f"signals_{day}.json").write_text(json.dumps({"actions": [{"ticker": t, "bucket": "SmallCap", "reason": "STOP", "detail": {"stopPrice": 1.0}}]}))
+            (sig / f"signals_{day}.json").write_text(
+                json.dumps({"actions": [{"ticker": t, "bucket": "SmallCap", "reason": "STOP", "detail": {"stopPrice": 1.0}}]})
+            )
         self.targets({"SmallCap": ["A"]}, day="2026-02-20")  # A re-selected 18 days later
         self.targets({"SmallCap": ["B"]}, day="2026-04-10")  # B much later
         self.assertEqual(self.build([])["rules"]["whipsawRate"], 0.5)
@@ -269,7 +287,9 @@ class TradeStatsTests(JournalEnv):
         folder.mkdir(parents=True)
         (folder / f"signals_{THURSDAY}.json").write_text(json.dumps({"asOf": THURSDAY, "executionDate": FRIDAY, "actions": [
             {"ticker": "A", "side": "BUY"}, {"ticker": "B", "side": "SELL"}]}))
-        (folder / "signals_2026-08-01.json").write_text(json.dumps({"asOf": "2026-08-01", "executionDate": "2026-08-03", "actions": [{"ticker": "OLD", "side": "BUY"}]}))
+        (folder / "signals_2026-08-01.json").write_text(
+            json.dumps({"asOf": "2026-08-01", "executionDate": "2026-08-03", "actions": [{"ticker": "OLD", "side": "BUY"}]})
+        )
         fills = pd.DataFrame([{"fill_key": "a", "trade_date": "2026-09-28", "ticker": "A", "broker_symbol": "A", "side": "BUY", "qty": 1, "price": 1.0,
                                "fill_time": "", "order_id": "", "run_id": "", "kind": "FILL"}], columns=FILL_COLS)
         self.assertEqual(self.build([], fills)["rules"]["signalFollowedRate"], 0.5)  # A followed within 3 trading days, B not, OLD out of the week
@@ -315,8 +335,19 @@ class EvaluateStageTests(JournalEnv):
             days = [d.date().isoformat() for d in pd.bdate_range(end="2026-09-24", periods=n)]
             rng = np.random.default_rng(7)
             twr = np.cumprod(1 + rng.normal(0.001, 0.01, n))
-            old = pd.DataFrame({"date": days, "positions_value": 10000.0, "cash": 690000.0, "nav": 700000 * twr, "flow": 0.0, "twr_index": twr, "bench_close": 20000 * np.cumprod(1 + rng.normal(0.0005, 0.01, n)),
-                                "active_regime": ["BULL"] * 40 + ["BEAR"] * (n - 40), "rung": 0})
+            old = pd.DataFrame(
+                {
+                    "date": days,
+                    "positions_value": 10000.0,
+                    "cash": 690000.0,
+                    "nav": 700000 * twr,
+                    "flow": 0.0,
+                    "twr_index": twr,
+                    "bench_close": 20000 * np.cumprod(1 + rng.normal(0.0005, 0.01, n)),
+                    "active_regime": ["BULL"] * 40 + ["BEAR"] * (n - 40),
+                    "rung": 0,
+                }
+            )
             pd.concat([old, last], ignore_index=True).to_csv(path, index=False)
 
     def go(self, now=None, force=False):
@@ -380,8 +411,14 @@ class EvaluateStageTests(JournalEnv):
 
     def test_positions_near_12_months_are_listed_in_the_digest(self):
         self.book([("XYZ", 40, 200.0, "2025-10-10")])  # anniversary 2026-10-10: 15 days after Friday
-        (self.risk / "signals/signals_2026-09-25.json").write_text(json.dumps({**json.loads((self.risk / "signals/signals_2026-09-25.json").read_text()),
-                                                                              "positions": [{"ticker": "XYZ", "bucket": "SmallCap", "qty": 40, "avgCostInr": 200.0, "closeInr": 250.0, "trackStart": "2025-10-10"}]}))
+        (self.risk / "signals/signals_2026-09-25.json").write_text(
+            json.dumps(
+                {
+                    **json.loads((self.risk / "signals/signals_2026-09-25.json").read_text()),
+                    "positions": [{"ticker": "XYZ", "bucket": "SmallCap", "qty": 40, "avgCostInr": 200.0, "closeInr": 250.0, "trackStart": "2025-10-10"}],
+                }
+            )
+        )
         report = self.go()
         self.assertTrue(any("Near 12 months: XYZ (15 days, 25%)" in line for line in report.lines))
 
