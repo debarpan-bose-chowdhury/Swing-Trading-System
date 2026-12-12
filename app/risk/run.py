@@ -114,11 +114,18 @@ def adv_cap_qty(ctx: Context, p: dict) -> float:
     return ctx.cfg["liquidity"]["maxParticipationPct"][p["bucket"]] * adv
 
 
-def decide(ctx: Context, pf: Portfolio, flows: pd.DataFrame | None, bench: float, regimes: tuple, now: datetime, run_id: str) -> dict:
-    """Everything one portfolio produces for asOf, without writing: {signal, nav_row, state, ...}."""
+def untracked(cfg: dict) -> list[str]:
+    """Broker holdings the Ledger does not track, as its last run recorded them in analyst_status.json."""
+    return ((read_json(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}).get("untracked", [])
+
+
+def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.DataFrame | None, bench: float, regimes: tuple, now: datetime,
+           run_id: str, untracked: list[str]) -> dict:
+    """Everything one portfolio produces for asOf, without reading or writing its files: {signal, nav_row, state, ...}.
+
+    st is the portfolio's state (load_state), navs its NAV history (nav.read_nav), untracked the Ledger's untracked symbols.
+    """
     cfg, asof, T = ctx.cfg, ctx.asof, ctx.targets
-    st = load_state(pf.state)
-    navs = nav.read_nav(pf.nav_file)
     prior = navs[navs.date < asof]
     prev = prior.iloc[-1] if len(prior) else None
     held, positions = monitor.holdings(ctx, pf, st)
@@ -184,7 +191,7 @@ def decide(ctx: Context, pf: Portfolio, flows: pd.DataFrame | None, bench: float
                        "stopPrice": round(p["stop"], 2) if p["stop"] is not None else None,
                        "stopDistancePct": round((p["adj"] - p["stop"]) / p["adj"], 4) if p["stop"] is not None else None,
                        "highWaterMark": round(p["hwm"], 2) if p["hwm"] is not None else None, "trackStart": p["track_start"]} for p in held],
-        "untracked": ((read_json(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}).get("untracked", []),
+        "untracked": untracked,
         "warnings": list(ctx.warnings),
     }
     return {"signal": signal, "nav_row": row, "state": {"positions": positions, "cooldown": cool, "deferred": deferred, "ladder": ls}}
@@ -267,7 +274,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     bench = index_close(cfg, asof)
     run_id = f"risk-{now.isoformat(timespec='seconds')}"
 
-    out = decide(ctx, actual, flows, bench, (cur, regimes), now, run_id)
+    outside = untracked(cfg)
+    out = decide(ctx, actual, load_state(actual.state), nav.read_nav(actual.nav_file), flows, bench, (cur, regimes), now, run_id, outside)
     lines = list(notes)
     shadow_out = None
     if cfg["shadow"]["enabled"]:
@@ -276,7 +284,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
             shadow.seed(cfg, actual, asof)
             out["state"]["ladder"]["shadowStartDate"] = asof
         spf = shadow.apply(ctx)
-        shadow_out = decide(ctx, spf, None, bench, (cur, regimes), now, run_id)
+        shadow_out = decide(ctx, spf, load_state(spf.state), nav.read_nav(spf.nav_file), None, bench, (cur, regimes), now, run_id, outside)
         lines += [f"Shadow warning: {w}" for w in ctx.warnings] + [
             f"Shadow: {len(shadow_out['signal']['actions'])} signals, rung {shadow_out['signal']['ladder']['rung']}"
         ]

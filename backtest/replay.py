@@ -4,8 +4,9 @@ Day t, in the order the live pipeline runs them: signals queued by earlier days 
 portfolio's maths); then the Context for t is built from the as-of view, targets are built on a rebalance day, and
 app.risk.run.decide() produces the day's actions, NAV row and state. The actions wait for the next session's Open.
 
-decide() reads its state and NAV history from disk. Two names are replaced for the duration of a run, inside this process only:
-app.risk.run.load_state and app.risk.nav.read_nav now return in-memory objects. Nothing under app/ is edited or written.
+decide() takes its state and NAV history as arguments; a run passes Memory's in-memory copies. The two readers
+app.risk.run.load_state and app.risk.nav.read_nav are still replaced for the duration of a run, inside this process only (to be removed
+when the new engine lands). Nothing under app/ is edited or written.
 tests/backtest/test_replay.py compares the result with a run through the app's real commit() on a temp folder.
 """
 
@@ -141,7 +142,11 @@ def simulate(data: PitData, targets: Targets, risk_cfg: dict, start: str, end: s
                 pf = Portfolio("backtest", NO_PATH, NO_PATH, NO_PATH, book.frame(), cash)
             else:
                 pf = Portfolio("backtest", reference_dir / "state", reference_dir / "nav.csv", reference_dir / "signals", book.frame(), cash)
-            out = risk_run.decide(ctx, pf, None, data.bench_close(asof), targets.regimes(asof), now, f"backtest-{asof}")
+            if reference_dir is None:
+                st, navs = mem.load_state(None), mem.read_nav(None)
+            else:
+                st, navs = risk_run.load_state(pf.state), nav.read_nav(pf.nav_file)
+            out = risk_run.decide(ctx, pf, st, navs, None, data.bench_close(asof), targets.regimes(asof), now, f"backtest-{asof}", [])
             if reference_dir is None:
                 mem.commit(out)
             else:
