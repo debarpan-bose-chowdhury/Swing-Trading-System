@@ -140,6 +140,11 @@ class HoldoutLock(Runner):
             pd.testing.assert_frame_equal(given.series[t], df)
         pd.testing.assert_frame_equal(given.index, index)
         self.assertEqual(given.buckets, buckets)
+        self.assertEqual(plain(runner.simulate(plan, data=given)), plain(clean))  # a second try on the same object: nothing carried over
+        mismatched = prep.load_pit(plan.cfg)
+        mismatched.membership = object()  # a point-in-time universe given to a static-mode config
+        with self.assertRaisesRegex(ValueError, "universe.mode"):
+            runner.simulate(plan, data=mismatched)
 
     def test_end_on_or_after_the_holdout_start_is_refused(self):
         for end in (self.hstart, self.days[600]):
