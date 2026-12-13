@@ -9,6 +9,7 @@ import sys
 import pandas as pd
 import pytest
 
+from hpo.core import store as store_module
 from hpo.core.ports import TrialResult
 from hpo.core.store import Busy, TrialStore, exclusive_lock
 
@@ -80,6 +81,17 @@ def test_reasked_number_takes_latest_status(tmp_path):
     assert [(r["number"], r["status"], r["value"]) for r in store.records()] == [(0, "ok", 0.3), (1, "ok", 0.2)]
 
 
+def test_asked_refuses_a_finished_number(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={"a": 1})
+    store.finished(0, "failed", 0.0, None, "boom")
+    before = (tmp_path / "trials.jsonl").read_bytes()
+    with pytest.raises(ValueError, match="already finished"):
+        store.asked(0, batch=1, params={"a": 2})
+    assert (tmp_path / "trials.jsonl").read_bytes() == before
+    assert store.records()[0]["status"] == "failed"
+
+
 def test_finished_refuses_unknown_status_and_ok_without_result(tmp_path):
     store = TrialStore(tmp_path)
     store.asked(0, batch=0, params={})
@@ -108,6 +120,16 @@ def test_torn_last_line_ignored(tmp_path):
 
     store.asked(1, batch=0, params={"a": 2})
     assert [(r["number"], r["status"]) for r in TrialStore(tmp_path).records()] == [(0, "ok"), (1, "asked")]
+
+
+def test_line_start_scans_back_across_chunks(tmp_path):
+    path = tmp_path / "log"
+    path.write_bytes(b'{"a":1}\n{"b":"0123456789012345')
+    with open(path, "rb") as f:
+        assert store_module._line_start(f, path.stat().st_size, chunk=4) == 8
+    path.write_bytes(b"no newline at all")
+    with open(path, "rb") as f:
+        assert store_module._line_start(f, path.stat().st_size, chunk=4) == 0
 
 
 def test_complete_last_line_without_newline_kept(tmp_path):
@@ -176,6 +198,64 @@ def test_unreadable_lock_is_busy(tmp_path):
         with TrialStore(tmp_path).lock():
             pass
     assert (tmp_path / ".lock").exists()
+
+
+def test_garbage_lock_is_busy_not_value_error(tmp_path):
+    (tmp_path / ".lock").write_text("\u00b2", encoding="utf-8")
+    with pytest.raises(Busy, match="remove"):
+        with TrialStore(tmp_path).lock():
+            pass
+    assert (tmp_path / ".lock").read_text(encoding="utf-8") == "\u00b2"
+
+
+def test_lock_held_by_live_process_is_busy(tmp_path):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        (tmp_path / ".lock").write_text(str(child.pid), encoding="utf-8")
+        with pytest.raises(Busy, match=str(child.pid)):
+            with TrialStore(tmp_path).lock():
+                pass
+        assert (tmp_path / ".lock").read_text(encoding="utf-8") == str(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_lock_with_our_pid_not_held_is_taken_over(tmp_path):
+    (tmp_path / ".lock").write_text(str(os.getpid()), encoding="utf-8")
+    with TrialStore(tmp_path).lock():
+        assert (tmp_path / ".lock").read_text(encoding="utf-8") == str(os.getpid())
+        with pytest.raises(Busy, match=str(os.getpid())):
+            with TrialStore(tmp_path).lock():
+                pass
+        assert (tmp_path / ".lock").exists()
+    assert not (tmp_path / ".lock").exists()
+
+
+def test_lock_permission_error_is_busy(tmp_path, monkeypatch):
+    def denied(*args, **kwargs):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(store_module.os, "open", denied)
+    with pytest.raises(Busy, match="denied"):
+        with TrialStore(tmp_path).lock():
+            pass
+    assert not (tmp_path / ".lock").exists()
+
+
+def test_lock_release_tolerates_permission_error(tmp_path, monkeypatch):
+    path = tmp_path / ".lock"
+    with exclusive_lock(path):
+
+        def denied(self, missing_ok=False):
+            raise PermissionError("access denied")
+
+        monkeypatch.setattr(store_module.Path, "unlink", denied)
+    monkeypatch.undo()
+    assert path.exists()
+    with exclusive_lock(path):
+        pass
+    assert not path.exists()
 
 
 def test_exclusive_lock_helper(tmp_path):

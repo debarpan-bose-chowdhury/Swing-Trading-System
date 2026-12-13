@@ -1,13 +1,15 @@
 """The trial store, a study's one source of truth: trials.jsonl holds one line per event (a try asked, a try finished), each
 appended and synced; returns/<number>.parquet holds a finished try's daily post-tax returns, written to a temp name and
 moved into place. records() folds the events into one record per try. exclusive_lock is the run lock: a file created
-exclusively that holds the owner's process id; a lock whose process is gone is taken over."""
+exclusively that holds the owner's process id; a lock whose process is gone, or that holds this process's id without this
+process holding it (a reused id after a restart), is taken over."""
 
 import json
 import math
 import os
+import re
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -20,6 +22,8 @@ _FINISH_KEYS = ("status", "value", "metrics", "trades", "tryKey", "lookbackSessi
 _WINDOWS_ACCESS_DENIED = 5
 _WINDOWS_STILL_ACTIVE = 259
 _WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000
+_DIGITS = re.compile("[0-9]+")
+_HELD: set[Path] = set()
 
 
 class Busy(RuntimeError):
@@ -28,54 +32,73 @@ class Busy(RuntimeError):
 
 @contextmanager
 def exclusive_lock(path: Path) -> Iterator[None]:
-    """Hold the lock file at path for the block; raises Busy when another running process holds it."""
+    """Hold the lock file at path for the block; raises Busy when another running process holds it, or this process
+    already does."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _acquire(path)
+    key = path.resolve()
+    _acquire(path, key)
     try:
         yield
     finally:
+        _HELD.discard(key)
         if _holder(path) == os.getpid():
-            path.unlink(missing_ok=True)
+            with suppress(FileNotFoundError, PermissionError):
+                path.unlink()
 
 
-def _acquire(path: Path) -> None:
+def _acquire(path: Path, key: Path) -> None:
     for _ in range(3):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
+            pass
+        except PermissionError as error:
+            raise Busy(f"busy: {path} can't be created ({error}); another run may be holding or removing it") from None
+        else:
+            _HELD.add(key)
             try:
-                text = path.read_text(encoding="utf-8").strip()
-            except FileNotFoundError:
-                continue
-            holder = int(text) if text.isdigit() else None
-            if holder is None:
-                raise Busy(f"busy: {path} holds no process id; remove it if no run is going") from None
-            if _running(holder):
-                raise Busy(f"busy: {path} is held by process {holder}") from None
-            path.unlink(missing_ok=True)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(str(os.getpid()))
+                    f.flush()
+                    os.fsync(f.fileno())
+            except BaseException:
+                _HELD.discard(key)
+                raise
+            return
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             continue
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
-            f.flush()
-            os.fsync(f.fileno())
-        return
+        except PermissionError as error:
+            raise Busy(f"busy: {path} can't be read ({error}); another run may be holding it") from None
+        holder = _pid(text)
+        if holder is None:
+            raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
+        if (key in _HELD) if holder == os.getpid() else _running(holder):
+            raise Busy(f"busy: {path} is held by process {holder}")
+        try:
+            path.unlink(missing_ok=True)
+        except PermissionError as error:
+            raise Busy(f"busy: {path} can't be removed ({error}); another run may be holding it") from None
     raise Busy(f"busy: {path} was taken by another run")
 
 
 def _holder(path: Path) -> int | None:
     try:
-        text = path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
+        return _pid(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, PermissionError):
         return None
-    return int(text) if text.isdigit() else None
+
+
+def _pid(text: str) -> int | None:
+    text = text.strip()
+    return int(text) if _DIGITS.fullmatch(text) else None
 
 
 def _running(pid: int) -> bool:
     if pid <= 0:
         return False
-    if pid == os.getpid():
-        return True
     if os.name == "nt":
         return _running_windows(pid)
     try:
@@ -120,6 +143,9 @@ class TrialStore:
         return exclusive_lock(self.folder / ".lock")
 
     def asked(self, number: int, batch: int, params: dict, *, plateau: bool = False) -> None:
+        """Log the start of a try; refuses a number that has already finished, so a finished try is never asked again."""
+        if self._finished(number):
+            raise ValueError(f"try {number} has already finished; a finished try is not asked again")
         self._append(_event("asked", number, batch=batch, params=params, plateau=plateau, status="asked"))
 
     def finished(self, number: int, status: str, value: float, result: TrialResult | None, error: str | None) -> None:
@@ -164,6 +190,13 @@ class TrialStore:
             return pd.DataFrame()
         return pd.concat([self.returns(number) for number in numbers], axis=1, join="inner").sort_index()
 
+    def _finished(self, number: int) -> bool:
+        latest = None
+        for event in self._events():
+            if event["number"] == number:
+                latest = event["event"]
+        return latest == "finished"
+
     def _write_returns(self, number: int, returns: pd.Series) -> None:
         self._returns.mkdir(parents=True, exist_ok=True)
         temp = self._returns / f"{number}.parquet.{os.getpid()}.tmp"
@@ -189,12 +222,16 @@ class TrialStore:
         if not self._log.exists():
             return
         with open(self._log, "rb+") as f:
-            data = f.read()
-            if not data or data.endswith(b"\n"):
+            end = f.seek(0, os.SEEK_END)
+            if end == 0:
                 return
-            cut = data.rfind(b"\n") + 1
+            f.seek(end - 1)
+            if f.read(1) == b"\n":
+                return
+            cut = _line_start(f, end)
+            f.seek(cut)
             try:
-                json.loads(data[cut:])
+                json.loads(f.read())
             except ValueError:
                 f.truncate(cut)
             else:
@@ -217,6 +254,19 @@ class TrialStore:
                 if index == len(lines) - 1:
                     return
                 raise ValueError(f"{self._log} line {index + 1}: not JSON") from None
+
+
+def _line_start(f, end: int, chunk: int = 65536) -> int:
+    """The offset just past the last newline before end, or 0."""
+    pos = end
+    while pos > 0:
+        start = max(0, pos - chunk)
+        f.seek(start)
+        found = f.read(pos - start).rfind(b"\n")
+        if found >= 0:
+            return start + found + 1
+        pos = start
+    return 0
 
 
 def _event(kind: str, number: int, **fields) -> dict:
