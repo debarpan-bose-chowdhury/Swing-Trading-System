@@ -17,11 +17,11 @@ from backtest import (
     pit,
     prep,
     report,
-    run,
     surv_proxy,
     tax,
     world,
 )
+from backtest import legacy_run as run  # the old engine's runner, moved from backtest/run.py
 from tests.backtest.helpers import bars, repo_config, weekdays
 from tests.backtest.test_targets import World
 

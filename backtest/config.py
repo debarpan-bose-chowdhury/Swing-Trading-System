@@ -1,4 +1,8 @@
-"""Backtest config: load backtest.json and check it. Live app/config/*.json is read as the base and never written."""
+"""Backtest config: load backtest.json and check it. Live app/config/*.json is read as the base and never written.
+
+validate() works per section: `python -m backtest.run --check` validates every section, a run only the sections it uses
+(RUN_SECTIONS), and keys that were removed from the config are refused with a hint at their replacement.
+"""
 
 import json
 from datetime import date
@@ -7,6 +11,19 @@ from app.market.common import safe_path
 from app.risk import shadow
 
 CONFIG_PATH = "backtest/config/backtest.json"
+
+REMOVED = {
+    ("broker",): "charges come from the risk config's costs (app/config, edited through overrides.risk)",
+    ("fill", "mode"): "fills are always at the next session's open",
+    ("fill", "realism"): "the realism models are the execution block (slippage, volumeCapPct, circuitLocks)",
+    ("capital", "composition"): "the analyst composition is used (set overrides.analyst.composition to change it)",
+}
+# Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
+SECTIONS = ("removed", "window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "bhav", "universe", "compute",
+            "strategy", "engine", "ledger", "execution", "evaluation")
+RUN_SECTIONS = tuple(s for s in SECTIONS if s not in ("prep", "bhav"))
+NO_BAND_SOURCE = ("execution.circuitLocks: no price-band history is available (the surveillance proxy and the stored data carry no "
+                  "bandPct, and there is no per-bucket default band), so a lock cannot be detected; keep it false")
 
 
 def _is_date(v) -> bool:
@@ -21,42 +38,139 @@ def _num(v, lo: float = 0, hi: float | None = None) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= lo and (hi is None or v <= hi)
 
 
-def validate(cfg: dict) -> None:
-    """Raises ValueError naming the first violation."""
+def _int(v, lo: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= lo
+
+
+def _block(cfg: dict, name: str) -> dict:
+    b = cfg.get(name)
+    if not isinstance(b, dict):
+        raise ValueError(f"{name}: the block is missing (see backtest/config/backtest.json)")
+    return b
+
+
+def refuse_removed(cfg: dict) -> None:
+    """Raises ValueError naming a key this config no longer has (an old overlay or file still setting it)."""
+    for path, instead in REMOVED.items():
+        node = cfg
+        for k in path:
+            node = node.get(k) if isinstance(node, dict) else None
+        if node is not None:
+            raise ValueError(f"{'.'.join(path)} was removed: {instead}")
+
+
+def _per_bucket(v, name: str, hi: float | None, buckets: list[str] | None, every: bool) -> None:
+    """v: null or {bucket: number} with every number in (0, hi]; with buckets, the keys must be buckets (all of them when every)."""
+    if v is None:
+        return
+    if not (isinstance(v, dict) and v and all(isinstance(k, str) and _num(x) and x > 0 and (hi is None or x <= hi) for k, x in v.items())):
+        rng = f"in (0, {hi:g}]" if hi is not None else "greater than 0"
+        raise ValueError(f"{name}: null or an object of bucket -> number {rng}, got {v!r}")
+    if buckets is not None:
+        unknown, missing = set(v) - set(buckets), set(buckets) - set(v)
+        if unknown or (every and missing):
+            raise ValueError(f"{name}: the buckets are {buckets}" + (f"; unknown {sorted(unknown)}" if unknown else "")
+                             + (f"; missing {sorted(missing)}" if every and missing else ""))
+
+
+def _execution(cfg: dict, buckets: list[str] | None) -> None:
+    ex = _block(cfg, "execution")
+    sl = ex.get("slippage")
+    if not (isinstance(sl, dict) and sl.get("model") in ("fixed", "sqrt")):
+        raise ValueError("execution.slippage: {model: fixed or sqrt, k: null or {bucket: k in basis points}}")
+    if sl["model"] == "sqrt" and sl.get("k") is None:
+        raise ValueError("execution.slippage: model sqrt needs k (basis points, greater than 0) for every bucket")
+    _per_bucket(sl.get("k"), "execution.slippage.k", None, buckets, every=sl["model"] == "sqrt")
+    _per_bucket(ex.get("volumeCapPct"), "execution.volumeCapPct (percent of the session's volume)", 100, buckets, every=False)
+    if not isinstance(ex.get("circuitLocks"), bool):
+        raise ValueError("execution.circuitLocks: true or false")
+    if ex["circuitLocks"]:
+        raise ValueError(NO_BAND_SOURCE)
+
+
+def _strategy(cfg: dict) -> None:
+    s = _block(cfg, "strategy")
+    if not (isinstance(s.get("name"), str) and s["name"] and isinstance(s.get("singlePath"), bool)):
+        raise ValueError("strategy: name a non-empty text (a name in app.strategy.registry) and singlePath true/false")
+
+
+def _engine(cfg: dict) -> None:
+    if not isinstance(_block(cfg, "engine").get("compat"), bool):
+        raise ValueError("engine: compat true/false")
+
+
+def _ledger(cfg: dict) -> None:
+    lg = _block(cfg, "ledger")
+    if not (isinstance(lg.get("paise"), bool) and _int(lg.get("delistGraceSessions"), 0)):
+        raise ValueError("ledger: paise true/false and delistGraceSessions an integer of 0 or more")
+
+
+def _evaluation(cfg: dict) -> None:
+    ev = _block(cfg, "evaluation")
+    if not (_num(ev.get("windowPassShare"), 0, 1) and ev["windowPassShare"] > 0 and _int(ev.get("windowYears"), 1)
+            and _int(ev.get("stepYears"), 1) and _int(ev.get("holdoutDays"), 1) and isinstance(ev.get("holdoutFile"), str) and ev["holdoutFile"]):
+        raise ValueError("evaluation: windowPassShare in (0, 1], windowYears, stepYears and holdoutDays integers of 1 or more, holdoutFile a path")
+
+
+def _window(cfg: dict) -> None:
     w = cfg["window"]
     if not all(w[k] is None or _is_date(w[k]) for k in ("start", "end")):
         raise ValueError("window: start and end null or ISO dates")
-    comp = cfg["capital"]["composition"]
-    if not _num(cfg["capital"]["inr"], 1) or abs(sum(comp.values()) - 1.0) > 0.001:
-        raise ValueError("capital: inr greater than 0 and composition summing to 1.0")
+
+
+def _capital(cfg: dict) -> None:
+    if not _num(cfg["capital"]["inr"], 1):
+        raise ValueError("capital: inr greater than 0")
+
+
+def _fill(cfg: dict) -> None:
     carry = cfg["fill"]["carryOverDays"]
-    if cfg["fill"]["mode"] != "open" or not (carry is None or (isinstance(carry, int) and not isinstance(carry, bool) and carry >= 0)):
-        raise ValueError("fill: only mode open is supported; carryOverDays null (use risk.json shadow.carryOverDays) or an integer of 0 or more")
-    if any(cfg["fill"]["realism"].values()):
-        raise ValueError("fill.realism: bands, volumeCap, circuitLocks and settlementLag are not implemented yet; keep them false")
+    if not (carry is None or _int(carry, 0)):
+        raise ValueError("fill: carryOverDays null (use risk.json shadow.carryOverDays) or an integer of 0 or more")
+
+
+def _tax(cfg: dict) -> None:
     sched = cfg["tax"]["schedule"]
     froms = [r["from"] for r in sched]
     if not sched or froms != sorted(set(froms)) or not all(_is_date(d) for d in froms):
         raise ValueError("tax.schedule: rows with ascending, unique ISO 'from' dates")
     if not all(_num(r[k]) for r in sched for k in ("stcgPct", "ltcgPct", "ltcgExemptionInr", "cessPct")):
         raise ValueError("tax.schedule: rates, exemption and cess must be numbers of 0 or more")
+
+
+def _ladder(cfg: dict) -> None:
     ar = cfg.get("ladder", {}).get("autoRestart", {"enabled": False, "afterSessions": 1})
     if not (isinstance(ar["enabled"], bool) and isinstance(ar["afterSessions"], int) and ar["afterSessions"] >= 1):
         raise ValueError("ladder.autoRestart: enabled true/false and afterSessions an integer of 1 or more")
+
+
+def _stress(cfg: dict) -> None:
     for name, spans in cfg["stress"].items():
         if not spans or not all(len(s) == 2 and _is_date(s[0]) and _is_date(s[1]) and s[0] <= s[1] for s in spans):
             raise ValueError(f"stress.{name}: a list of [start, end] ISO date pairs, start not after end")
+
+
+def _surv(cfg: dict) -> None:
     sv = cfg["surv"]
     values = [*sv["circuit"].values(), *sv["thin"].values()]
     if sv["proxy"] and not all(_num(v) and v > 0 for v in values):
         raise ValueError("surv.proxy is on but a threshold is unset (null): fill circuit and thin from `python -m backtest.surv_proxy --calibrate`")
     if not all(v is None or _num(v) for v in values):
         raise ValueError("surv: thresholds are null or numbers")
+
+
+def _overrides(cfg: dict) -> None:
     if not all(isinstance(cfg["overrides"].get(k), dict) for k in ("risk", "analyst")):
         raise ValueError("overrides: risk and analyst must be objects (in-memory edits applied over app/config/*.json)")
+
+
+def _prep(cfg: dict) -> None:
     pr = cfg["prep"]
     if not (_is_date(pr["dividendsFrom"]) and _num(pr["bigMovePct"], 0, 1) and _num(pr["dividendStepMin"], 0, 1) and _num(pr["dividendTolerance"], 0, 1)):
         raise ValueError("prep: dividendsFrom an ISO date; bigMovePct, dividendStepMin, dividendTolerance in [0, 1]")
+
+
+def _bhav(cfg: dict) -> None:
     bh = cfg["bhav"]
     cols = {"symbol", "series", "open", "high", "low", "close", "prevClose", "volume", "value", "isin"}
     if not (_is_date(bh["from"]) and bh["seriesKeep"] and all(isinstance(x, str) for x in bh["seriesKeep"])
@@ -69,6 +183,9 @@ def validate(cfg: dict) -> None:
         raise ValueError(
             "bhav: from/probe dates ISO, seriesKeep non-empty, legacy.until before udiff.from, both formats map every column, tolerances in [0, 1]"
         )
+
+
+def _universe(cfg: dict) -> None:
     un = cfg["universe"]
     ly, ad = un["symbolChange"]["layout"], un["adjust"]
     if not (
@@ -88,24 +205,59 @@ def validate(cfg: dict) -> None:
         and ad["volumeWindow"] >= 5
         and isinstance(ad["minPost"], int)
         and 1 <= ad["minPost"] <= ad["volumeWindow"]
+        and isinstance(un["vanishHaircuts"], list)
+        and un["vanishHaircuts"]
         and all(_num(h, 0, 1) for h in un["vanishHaircuts"])
         and isinstance(un["excludePattern"], str)
         and isinstance(un["adjustValidated"], bool)
         and (ly is None or (set(ly["fromEnd"]) == {"old", "new", "date"} and isinstance(ly["dateFormat"], str)))
     ):
         raise ValueError(
-            "universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, adjust settings in range, haircuts in [0, 1], "
-            "excludePattern a regex, symbolChange.layout null or {fromEnd: {old, new, date}, dateFormat}"
+            "universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, adjust settings in range, "
+            "vanishHaircuts a non-empty list in [0, 1], excludePattern a regex, symbolChange.layout null or {fromEnd: {old, new, date}, dateFormat}"
         )
+
+
+def _compute(cfg: dict) -> None:
     c = cfg["compute"]
     if not (isinstance(c["workers"], int) and 1 <= c["workers"] <= 8):
         raise ValueError("compute: workers an integer from 1 to 8")
 
 
-def load(path: str = CONFIG_PATH) -> dict:
+_CHECKS = {"removed": refuse_removed, "window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "ladder": _ladder, "stress": _stress,
+           "surv": _surv, "overrides": _overrides, "prep": _prep, "bhav": _bhav, "universe": _universe, "compute": _compute,
+           "strategy": _strategy, "engine": _engine, "ledger": _ledger, "evaluation": _evaluation}
+
+
+def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> None:
+    """Raises ValueError naming the first violation in the given sections (default: all, in SECTIONS order).
+
+    buckets: the run's buckets (the risk config's), when known: the per-bucket execution settings may name only these, and sqrt
+    slippage needs k for every one of them. Without buckets only the values are checked."""
+    unknown = set(sections) - set(SECTIONS)
+    if unknown:
+        raise ValueError(f"unknown config sections {sorted(unknown)}")
+    for s in SECTIONS:
+        if s not in sections:
+            continue
+        if s == "execution":
+            _execution(cfg, buckets)
+        else:
+            _CHECKS[s](cfg)
+
+
+def load(path: str = CONFIG_PATH, sections=SECTIONS) -> dict:
+    """backtest.json, validated in `sections` (default all; () to validate later, once overlays are merged)."""
     cfg = json.loads(safe_path(path).read_text(encoding="utf-8"))
-    validate(cfg)
+    validate(cfg, sections)
     return cfg
+
+
+def bucket_names(cfg: dict) -> list[str]:
+    """The universe's buckets: the keys of the analyst composition (app/config/analyst.json with overrides.analyst applied)."""
+    from app.analyst import common as analyst_common  # the file alone: its validation (and the files it reads) is app_configs' job
+    live = json.loads(safe_path(analyst_common.CONFIG_PATH).read_text(encoding="utf-8"))["composition"]
+    return list({**live, **cfg.get("overrides", {}).get("analyst", {}).get("composition", {})})
 
 
 def carry_over_days(cfg: dict, risk: dict) -> int:
@@ -118,3 +270,9 @@ def restart_after(cfg: dict) -> int | None:
     """Sessions a flat-locked ladder waits before the simulated owner restarts it, None when the rule is off (the live behaviour)."""
     ar = cfg.get("ladder", {}).get("autoRestart", {})
     return ar["afterSessions"] if ar.get("enabled") else None
+
+
+def run_haircut(cfg: dict) -> float:
+    """The write-off share a run applies to a held name whose series ended: the first entry of universe.vanishHaircuts. The compare
+    overlays set a one-entry list; the legacy compare runs 0 and every listed share."""
+    return float(cfg["universe"]["vanishHaircuts"][0])

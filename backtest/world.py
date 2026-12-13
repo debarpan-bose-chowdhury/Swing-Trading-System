@@ -12,7 +12,7 @@ from pathlib import Path
 
 from app.analyst import common as analyst_common
 from app.risk import common as risk_common
-from backtest import prep, surv_proxy
+from backtest import config, prep, surv_proxy
 from backtest.dividends import Dividends
 from backtest.pit import PitData
 from backtest.targets import Targets
@@ -27,12 +27,11 @@ def deep_merge(base: dict, over: dict) -> dict:
 
 def app_configs(cfg: dict) -> tuple[dict, dict]:
     """(risk config, analyst config): the live files with the backtest overrides applied and validated."""
+    config.refuse_removed(cfg)  # e.g. a stale capital.composition: the analyst composition is the only one now
     analyst = deep_merge(analyst_common.load_config(), cfg["overrides"]["analyst"])
     analyst_common.validate(analyst)
     risk = deep_merge(risk_common.load_config("run"), cfg["overrides"]["risk"])
     risk_common.validate(risk, "run")
-    if cfg["capital"]["composition"] != analyst["composition"]:
-        raise ValueError("backtest capital.composition must equal the analyst composition (set it under overrides.analyst to change both)")
     return risk, analyst
 
 
@@ -96,8 +95,10 @@ def apply_set(cfg: dict, items: list[str]) -> dict:
     return out
 
 
-def apply_overlay(cfg: dict, path: str | None) -> dict:
-    """--overlay FILE: deep-merge a partial backtest.json (usually just {"overrides": {...}}) over cfg. Returns a new config."""
-    if not path:
-        return cfg
-    return deep_merge(cfg, json.loads(Path(path).read_text(encoding="utf-8")))
+def apply_overlay(cfg: dict, path: str | list[str] | None) -> dict:
+    """--overlay FILE: deep-merge a partial backtest.json (usually just {"overrides": {...}}) over cfg. Returns a new config.
+
+    A list of files is merged in order, so a later file wins a key both set."""
+    for p in [path] if isinstance(path, str) else path or []:
+        cfg = deep_merge(cfg, json.loads(Path(p).read_text(encoding="utf-8")))
+    return cfg

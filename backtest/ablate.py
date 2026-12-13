@@ -10,7 +10,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-from backtest import config, report, run, workers, world
+from backtest import config, legacy_run, report, workers, world
 
 FLAT_LADDER = {"levels": [{"drawdownPct": 0.97, "maxInvestedPct": 1.0}, {"drawdownPct": 0.98, "maxInvestedPct": 1.0},
                           {"drawdownPct": 0.99, "maxInvestedPct": 1.0}, {"drawdownPct": 0.995, "maxInvestedPct": 0.0}]}
@@ -46,7 +46,7 @@ def run_variant(name: str, start: str | None, end: str | None) -> tuple[str, dic
     risk, analyst = world.deep_merge(w.risk, risk_over), world.deep_merge(w.analyst, analyst_over)
     start = start or w.first_known_regime()
     t0 = time.perf_counter()
-    j = run.judge(w, start, end, risk, analyst)
+    j = legacy_run.judge(w, start, end, risk, analyst)
     rep = report.build(j.result, j.taxes, j.post_tax_nav, risk, w.cfg, False, {})
     print(f"[{name}] done in {time.perf_counter() - t0:.0f}s", flush=True)
     return name, {"postTaxCagr": rep["objectives"]["postTaxCagr"], "maxDD": rep["objectives"]["maxDrawdown"],

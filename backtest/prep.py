@@ -45,7 +45,7 @@ def out_dir(cfg: dict) -> Path:
 
 def load_pit(cfg: dict) -> pit.PitData:
     app_data = Path(cfg["paths"]["appData"])
-    names = list(cfg["capital"]["composition"])
+    names = config.bucket_names(cfg)
     data = pit.PitData.load(app_data, names)
     if not data.series or data.index.empty:
         raise MissingInput(f"no stored prices or no {pit.INDEX_KEY} index under {app_data}/market; run the Ticker Data stages first")
@@ -178,7 +178,7 @@ def run_benchmark(cfg: dict, path: Path) -> Path:
 def check() -> int:
     try:
         cfg = config.load()
-        names = list(cfg["capital"]["composition"])
+        names = config.bucket_names(cfg)
         app_data = Path(cfg["paths"]["appData"])
         if not (app_data / "market").exists():
             print(f"prep: check ok (no {app_data}/market yet: run the Ticker Data stages before --scan)")

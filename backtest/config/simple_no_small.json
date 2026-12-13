@@ -1,5 +1,5 @@
 {
-  "_note": "Simple design without small caps: as simple.json, but 60% LargeCap and 40% MidCap, 10 names each, no SmallCap. Test it with: python -m backtest.run --single --universe pit --overlay backtest/config/simple_no_small.json --losses",
+  "_note": "Simple design without small caps: as simple.json, but 60% LargeCap and 40% MidCap, 10 names each, no SmallCap. Test it with: python -m backtest.run --overlay backtest/config/simple_no_small.json --losses",
   "overrides": {
     "analyst": {
       "rebalance": {
@@ -154,13 +154,6 @@
           "requireAboveTrend": false
         }
       }
-    }
-  },
-  "capital": {
-    "composition": {
-      "LargeCap": 0.6,
-      "MidCap": 0.4,
-      "SmallCap": 0.0
     }
   }
 }

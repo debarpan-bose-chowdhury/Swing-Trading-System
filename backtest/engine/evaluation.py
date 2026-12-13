@@ -96,8 +96,8 @@ class Holdout:
     names sorted, opening keys in that order, trailing newline) and atomically (a temp file in the same folder, then replace).
     """
 
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
+    def __init__(self, path: Path, days: int = HOLDOUT_DAYS) -> None:
+        self.path, self.days = Path(path), days  # days: the holdout's length when its start is first set (evaluation.holdoutDays)
 
     def _load(self) -> dict:
         if not self.path.exists():
@@ -120,13 +120,20 @@ class Holdout:
             Path(tmp).unlink(missing_ok=True)
             raise
 
+    def peek_start(self, data_end: str) -> tuple[str, bool]:
+        """(the holdout start, whether it is pinned in the file) without writing anything: the file's start, else what start()
+        would pin for data_end."""
+        pinned = self._load()["start"]
+        return (pinned, True) if pinned is not None else ((date.fromisoformat(data_end) - timedelta(self.days)).isoformat(), False)
+
     def start(self, data_end: str) -> str:
-        """The holdout start: set to data_end - 730 calendar days the first time (creating the file if missing), then fixed."""
-        data = self._load()
-        if data["start"] is None:
-            data["start"] = (date.fromisoformat(data_end) - timedelta(HOLDOUT_DAYS)).isoformat()
+        """The holdout start: set to data_end - `days` calendar days (730) the first time (creating the file if missing), then fixed."""
+        start, pinned = self.peek_start(data_end)
+        if not pinned:
+            data = self._load()
+            data["start"] = start
             self._save(data)
-        return data["start"]
+        return start
 
     def openings(self, strategy: str) -> int:
         """How many times the holdout has been opened for `strategy`."""

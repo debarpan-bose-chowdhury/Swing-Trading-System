@@ -1,5 +1,5 @@
 {
-  "_note": "Simple design that holds longer: as simple.json, but a held name stays while it ranks in the top 30 (not 20). Test it with: python -m backtest.run --single --universe pit --overlay backtest/config/simple_keep30.json --losses",
+  "_note": "Simple design that holds longer: as simple.json, but a held name stays while it ranks in the top 30 (not 20). Test it with: python -m backtest.run --overlay backtest/config/simple_keep30.json --losses",
   "overrides": {
     "analyst": {
       "rebalance": {

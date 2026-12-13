@@ -24,7 +24,7 @@ class ConfigTests(unittest.TestCase):
         self.bad(lambda c: c["tax"]["schedule"].reverse())
 
     def test_composition_and_window(self):
-        self.bad(lambda c: c["capital"]["composition"].update(LargeCap=0.9))
+        self.bad(lambda c: c["capital"].update(composition={"LargeCap": 1.0}))  # removed: the analyst composition is the only one
         self.bad(lambda c: c["window"].update(start="2008-13-01"))
 
     def test_stress_windows_and_compute(self):
@@ -32,7 +32,8 @@ class ConfigTests(unittest.TestCase):
         self.bad(lambda c: c["compute"].update(workers=9))
 
     def test_realism_layers_must_stay_off_until_implemented(self):
-        self.bad(lambda c: c["fill"]["realism"].update(bands=True))
+        self.bad(lambda c: c["fill"].update(realism={"bands": False}))  # removed: the realism models are the execution block
+        self.bad(lambda c: c["execution"].update(circuitLocks=True))  # no band source to detect a lock
 
     def test_unsupported_fill_mode(self):
         self.bad(lambda c: c["fill"].update(mode="vwap"))

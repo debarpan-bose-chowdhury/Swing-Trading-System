@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from datetime import date, timedelta
@@ -16,9 +17,11 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def repo_config() -> dict:
-    """The shipped backtest.json, read straight from the checkout (config.load() only reads inside the working directory, which the tests change)."""
+    """The shipped backtest.json, read straight from the checkout (config.load() only reads inside the working directory, which the tests change),
+    with today's names: the synthetic trees have no point-in-time layer, and the shipped default is the point-in-time universe."""
     from backtest import config
     cfg = json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8"))
+    cfg["universe"]["mode"] = "today"
     config.validate(cfg)
     return cfg
 
@@ -52,6 +55,7 @@ class TreeCase(unittest.TestCase):
         self.storage.mkdir(parents=True)
         Path("app/config").mkdir(parents=True)
         Path("app/config/nse_calendar.json").write_text(json.dumps({"holidays": [], "specialSessions": []}))
+        shutil.copy(REPO / "app/config/analyst.json", "app/config/analyst.json")  # the universe's buckets are the analyst composition
         self.eq, self.idx = Store(self.market, CUTOFF), Store(self.market / "indices", CUTOFF)
 
     def bucket(self, name: str, symbols: list[str], day="2026-09-01") -> None:
