@@ -5,8 +5,9 @@ charges fit in cash.
 - Slippage: FixedSlippage is today's per-bucket bps; SqrtSlippage adds k * sqrt(order value / ADV value) (design section 8).
 - VolumeCap: a fill uses at most a bucket's share of the session's volume; the rest is returned as the remaining qty, which the
   broker carries to the next session.
-- CircuitLock: a session whose bar is flat (Open = High = Low = Close) at least the band away from the previous close is locked;
-  a buy does not fill at an upper lock nor a sell at a lower one, and the whole order waits like a spill.
+- CircuitLock: a session whose bar is flat (Open = High = Low = Close) at least the band (less one 0.05 tick) away from the
+  previous close is locked; a buy does not fill at an upper lock nor a sell at a lower one, and the whole order waits like a spill.
+- The remaining qty is only what a lock or the cap held back; a missing open returns 0 remaining (the broker retries it).
 """
 
 import math
@@ -17,9 +18,20 @@ from typing import Protocol
 from app.analyst import costs
 from app.risk.shadow import fill_action
 
+TICK = 0.05  # NSE's price tick for equities, in rupees
 
-def _positive(x: float | None) -> bool:
-    return x is not None and math.isfinite(x) and x > 0
+
+def _num(x) -> float:
+    """x as a float; None, pd.NA or anything else that is not a number is NaN (never an exception)."""
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return math.nan
+
+
+def _positive(x) -> bool:
+    x = _num(x)
+    return math.isfinite(x) and x > 0
 
 
 class Slippage(Protocol):
@@ -58,7 +70,7 @@ class SqrtSlippage:
 
 class VolumeCap:
     """At most pct[bucket] (a fraction, as liquidity.maxParticipationPct) of the session's volume; None, or no entry for the bucket,
-    is off. A session with no known volume (NaN) is treated as volume 0: nothing fills."""
+    is off. A session with no known volume (None, NaN or pd.NA) is treated as volume 0: nothing fills."""
 
     def __init__(self, pct: dict[str, float] | None):
         self.pct = pct
@@ -66,30 +78,36 @@ class VolumeCap:
     def max_qty(self, bucket: str, session_volume: float) -> int | None:
         if self.pct is None or self.pct.get(bucket) is None:
             return None
-        v = session_volume if session_volume is not None and math.isfinite(session_volume) else 0.0
+        v = _num(session_volume)
+        v = v if math.isfinite(v) else 0.0
         return max(0, math.floor(self.pct[bucket] * v))
 
 
 class CircuitLock:
     """Locks inferred from prices, since NSE band history is not available.
 
-    A band is in percent (20 = 20%), as the surveillance file's bandPct stores it: the name's own band from bands(ticker) when known,
-    else band_pct[bucket]; neither is off for that name. A session is locked for a BUY when the bar is flat and up by at least the
-    band from prev_close, for a SELL when it is flat and down by at least the band.
+    A band is in percent (20 = 20%), as the surveillance file's bandPct stores it: the name's own band from bands(ticker) when known
+    (not None or NaN), else band_pct[bucket]. No band, or a band that is not positive, means no lock for that name. A session is
+    locked for a BUY when the bar is flat (Open = High = Low = Close) and up by at least the band from prev_close, for a SELL when it
+    is flat and down by at least the band, both within one tick (see locked).
     """
 
     def __init__(self, band_pct: dict[str, float], bands: Callable[[str], float | None]):
         self.band_pct, self.bands = band_pct, bands
 
     def locked(self, side: str, bar: Mapping, prev_close: float | None, ticker: str, bucket: str) -> bool:
-        band = self.bands(ticker)
-        if band is None:
-            band = self.band_pct.get(bucket)
+        band = _num(self.bands(ticker))
+        if math.isnan(band):
+            band = _num(self.band_pct.get(bucket))
         o, c = bar["Open"], bar["Close"]
-        if band is None or not _positive(prev_close) or not _positive(c) or not (o == bar["High"] == bar["Low"] == c):
+        if not (_positive(band) and _positive(prev_close) and _positive(c) and _positive(o)) or not (o == bar["High"] == bar["Low"] == c):
             return False
         move = c / prev_close - 1
-        return abs(move) >= band / 100 - 1e-9 and (move > 0 if side == "BUY" else move < 0)
+        # One tick of tolerance: the limit price prev_close * (1 +/- band) is rounded to the 0.05 tick, nearest or inward, so a
+        # genuine lock usually moves slightly less than the band (101.37 at 20% has its limit at 121.644, which trades at 121.60,
+        # a 19.96% move). A rounded limit is at most one tick inside the exact one, so the threshold drops by TICK / prev_close.
+        # 1e-9 absorbs float error. A flat bar that ends more than a tick short of the band is not a lock.
+        return abs(move) >= band / 100 - TICK / prev_close - 1e-9 and (move > 0 if side == "BUY" else move < 0)
 
 
 @dataclass(frozen=True)
@@ -106,24 +124,33 @@ def execute(order: dict, bar: Mapping, prev_close: float | None, adv_value: floa
             models: Models) -> tuple[dict | None, int, str | None]:
     """Fill one order ({ticker, bucket, side, qty}) at this session's bar. Returns (fill_action's fill or None, remaining qty, warning).
 
-    In order: a circuit lock against the order's side fills nothing and returns the whole qty as remaining, warning
-    CIRCUIT_LOCK:<ticker>; the volume cap cuts the qty to max_qty and the rest is the remaining qty (the spill-over); then
-    fill_action fills the capped qty, so a buy that cash cannot cover shrinks with a SHADOW_SHORTFALL warning, which is not
-    a remainder.
+    The remaining qty is only what a circuit lock or the volume cap held back this session, for the broker to carry to the next
+    one; it is 0 for everything else, in every mode:
+    - no usable open (SHADOW_NO_OPEN:<ticker>): (None, 0, warning). Retrying a missing open is the broker's job (its carry-over
+      rules, as today), so it must not also be carried here.
+    - a buy that cash cannot cover shrinks with SHADOW_SHORTFALL:<ticker>; the shortfall is not a remainder.
+    - a sell is first cut to what is held; the excess over held is never a remainder.
+
+    In order: a circuit lock against the order's side fills nothing, remaining = the whole order (for a sell, min(qty, held)),
+    warning CIRCUIT_LOCK:<ticker>; with no usable open, (None, 0, SHADOW_NO_OPEN:<ticker>); the volume cap cuts the qty to
+    max_qty and remaining = the order's qty (for a sell, min(qty, held)) less the capped qty; then fill_action fills the capped qty.
 
     Size-based slippage is computed once, at the capped qty's value at the open (before any cash shrink), and the buy then shrinks
     at that price. Its bps rise with size, so shrinking only lowers the true cost: the price used is never below the shrunk order's
     own, and fill_action's shrink keeps qty * price + charges <= cash, so cash never goes negative.
     """
     t, bucket, side, requested = order["ticker"], order["bucket"], order["side"], int(order["qty"])
+    wanted = max(0, min(requested, held)) if side == "SELL" else requested  # a sell never carries more than is held
     if models.circuit is not None and models.circuit.locked(side, bar, prev_close, t, bucket):
-        return None, requested, f"CIRCUIT_LOCK:{t}"
-    qty = requested
+        return None, wanted, f"CIRCUIT_LOCK:{t}"
+    op = bar["Open"]
+    if not _positive(op):
+        return None, 0, f"SHADOW_NO_OPEN:{t}"
+    qty = wanted
     if models.volume_cap is not None:
         cap = models.volume_cap.max_qty(bucket, bar["Volume"])
         if cap is not None:
             qty = min(qty, cap)
-    op = bar["Open"]
-    bps = models.slippage.bps(bucket, op * qty, adv_value) if models.slippage is not None and _positive(op) else None
+    bps = models.slippage.bps(bucket, op * qty, adv_value) if models.slippage is not None else None
     fill, warning = fill_action(models.costs, order if qty == requested else {**order, "qty": qty}, op, cash, held, bps=bps)
-    return fill, requested - qty, warning
+    return fill, wanted - qty, warning

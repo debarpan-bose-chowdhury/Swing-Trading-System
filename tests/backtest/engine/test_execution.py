@@ -5,6 +5,8 @@ import math
 import random
 import unittest
 
+import pandas as pd
+
 from app.analyst import common, costs
 from app.risk import shadow
 from backtest.engine.execution import CircuitLock, FixedSlippage, Models, SqrtSlippage, VolumeCap, execute
@@ -116,6 +118,39 @@ class CircuitLockTests(unittest.TestCase):
         self.assertTrue(lock.locked("BUY", bar(110.0), 100.0, "T", "LargeCap"))
         self.assertFalse(lock.locked("BUY", bar(109.9), 100.0, "T", "LargeCap"))
 
+    def test_lock_at_a_tick_rounded_limit_from_a_non_round_close(self):
+        """The limit lands on the 0.05 tick, so a real lock usually moves a little less than the band: one tick of tolerance."""
+        lock = CircuitLock({"LargeCap": 20}, lambda t: None)
+        self.assertTrue(lock.locked("BUY", bar(121.60), 101.37, "T", "LargeCap"))  # limit 121.644 trades at 121.60: a 19.96% move
+        self.assertTrue(lock.locked("SELL", bar(81.10), 101.37, "T", "LargeCap"))  # limit 81.096 trades at 81.10
+        self.assertFalse(lock.locked("BUY", bar(121.50), 101.37, "T", "LargeCap"))  # flat, but more than a tick short of the band
+        self.assertFalse(lock.locked("BUY", bar(115.00), 101.37, "T", "LargeCap"))  # flat and clearly short of the band
+        self.assertFalse(lock.locked("SELL", bar(121.60), 101.37, "T", "LargeCap"))  # an up lock still does not block a sell
+
+    def test_every_tick_rounded_limit_is_a_lock(self):
+        rng = random.Random(11)
+        for _ in range(2000):
+            prev, band = round(rng.uniform(10, 5000) * 20) / 20, rng.choice([2.0, 5.0, 10.0, 20.0])
+            lock = CircuitLock({"LargeCap": band}, lambda t: None)
+            up, down = prev * (1 + band / 100), prev * (1 - band / 100)
+            for price in (round(up * 20) / 20, math.floor(up * 20) / 20):  # nearest tick and rounded inward
+                self.assertTrue(lock.locked("BUY", bar(price), prev, "T", "LargeCap"), (prev, band, price))
+            for price in (round(down * 20) / 20, math.ceil(down * 20) / 20):
+                self.assertTrue(lock.locked("SELL", bar(price), prev, "T", "LargeCap"), (prev, band, price))
+            self.assertFalse(lock.locked("BUY", bar(math.floor(up * 20) / 20 - 0.10), prev, "T", "LargeCap"), (prev, band))
+            self.assertFalse(lock.locked("SELL", bar(math.ceil(down * 20) / 20 + 0.10), prev, "T", "LargeCap"), (prev, band))
+
+    def test_no_positive_band_is_no_lock(self):
+        for bucket_band in (0.0, -5.0, float("nan"), None):
+            self.assertFalse(CircuitLock({"LargeCap": bucket_band}, lambda t: None).locked("BUY", bar(150.0), 100.0, "T", "LargeCap"))
+        for name_band in (0.0, -5.0):  # the name's own band says no band: the bucket's does not apply
+            self.assertFalse(CircuitLock({"LargeCap": 20}, lambda t, b=name_band: b).locked("BUY", bar(150.0), 100.0, "T", "LargeCap"))
+        self.assertTrue(CircuitLock({"LargeCap": 20}, lambda t: float("nan")).locked("BUY", bar(120.0), 100.0, "T", "LargeCap"))
+
+    def test_sell_at_a_lock_carries_at_most_what_is_held(self):
+        m = Models(COSTS, circuit=CircuitLock({"LargeCap": 20}, lambda t: None))
+        self.assertEqual(execute(order("SELL", 10), bar(80.0), 100.0, 1e9, 0.0, 3, m), (None, 3, "CIRCUIT_LOCK:T"))
+
 
 class VolumeCapTests(unittest.TestCase):
     def test_max_qty(self):
@@ -147,6 +182,33 @@ class VolumeCapTests(unittest.TestCase):
         fill, remaining, _ = execute(order("BUY", 400), bar(100.0, v=10_000), 100.0, 10_000.0, 1e7, 0, m)
         frac = costs.slippage(COSTS, "LargeCap", 1.0) + 40 / 10000  # 100 capped x 100 = the ADV value
         self.assertEqual((fill["qty"], fill["price"], remaining), (100, round(100.0 * (1 + frac), 4), 300))
+
+    def test_unknown_volume_fills_nothing_and_carries_the_order(self):
+        m = Models(COSTS, volume_cap=VolumeCap({"LargeCap": 0.01}))
+        for v in (float("nan"), None, pd.NA):
+            self.assertEqual(VolumeCap({"LargeCap": 0.01}).max_qty("LargeCap", v), 0)
+            self.assertEqual(execute(order("BUY", 100), bar(50.0, v=v), 50.0, 1e9, 1e6, 0, m), (None, 100, None))
+
+    def test_no_open_with_the_cap_on_carries_nothing(self):
+        """A missing open is the broker's retry, so remaining is 0 in every mode, as with every model off."""
+        everything = Models(COSTS, slippage=SqrtSlippage(COSTS, {"LargeCap": 40}), volume_cap=VolumeCap({"LargeCap": 0.01}),
+                            circuit=CircuitLock({"LargeCap": 20}, lambda t: None))
+        for m in (Models(COSTS, volume_cap=VolumeCap({"LargeCap": 0.01})), everything):
+            for op in (float("nan"), None, 0.0, pd.NA):
+                b = {**bar(50.0, v=4_000), "Open": op}
+                self.assertEqual(execute(order("BUY", 100), b, 50.0, 1e9, 1e6, 0, m), (None, 0, "SHADOW_NO_OPEN:T"))
+                self.assertEqual(execute(order("SELL", 100), b, 50.0, 1e9, 0.0, 100, m), (None, 0, "SHADOW_NO_OPEN:T"))
+
+    def test_sell_remaining_and_slippage_use_what_is_held(self):
+        m = Models(COSTS, volume_cap=VolumeCap({"LargeCap": 0.01}))
+        fill, remaining, _ = execute(order("SELL", 400), bar(50.0, v=5_000), 50.0, 1e9, 0.0, 100, m)
+        self.assertEqual((fill["qty"], remaining), (50, 50))  # 100 held, 50 capped: 50 left, not 350
+        self.assertEqual(execute(order("SELL", 400), bar(50.0, v=0), 50.0, 1e9, 0.0, 100, m), (None, 100, None))
+        self.assertEqual(execute(order("SELL", 400), bar(50.0, v=5_000), 50.0, 1e9, 0.0, 0, m), (None, 0, None))  # nothing held
+        s = Models(COSTS, slippage=SqrtSlippage(COSTS, {"LargeCap": 40}))
+        fill, remaining, _ = execute(order("SELL", 400), bar(100.0), 100.0, 10_000.0, 0.0, 100, s)
+        frac = costs.slippage(COSTS, "LargeCap", 1.0) + 40 / 10000  # 100 held x 100 = the ADV value, not 400 x 100
+        self.assertEqual((fill["qty"], fill["price"], remaining), (100, round(100.0 * (1 - frac), 4), 0))
 
     def test_lock_wins_over_cap(self):
         m = Models(COSTS, volume_cap=VolumeCap({"LargeCap": 0.01}), circuit=CircuitLock({"LargeCap": 20}, lambda t: None))
