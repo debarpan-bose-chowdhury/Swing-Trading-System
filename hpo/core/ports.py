@@ -1,6 +1,7 @@
 """The ports through which the core talks to the outside: an Evaluator runs one backtest with a set of settings, a Tunable
-gives a strategy's settings, limits and defaults as plain data, and a HoldoutGuard says where the locked holdout starts.
-TrialResult is what one run gives back; it pickles, so it can come back from a spawn process pool."""
+gives a strategy's settings, limits and defaults as plain data, and a HoldoutGuard says where the locked holdout starts and
+how many times it has been opened. TrialResult is what one run gives back; it pickles, so it can come back from a spawn
+process pool."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -45,6 +46,10 @@ class Tunable(Protocol):
 class HoldoutGuard(Protocol):
     def first_locked_day(self) -> str:
         """The ISO date the holdout starts; no window may reach it."""
+        ...
+
+    def openings(self) -> int:
+        """How many times the holdout has been opened; read-only (the HPO engine never opens it)."""
         ...
 
 

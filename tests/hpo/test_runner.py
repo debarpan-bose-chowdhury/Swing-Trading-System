@@ -101,6 +101,24 @@ def test_end_to_end_fake(tmp_path):
     best = max(search, key=lambda r: r["value"])
     assert outcome.best["number"] == best["number"] and outcome.best["params"] == best["params"]
     assert (outcome.exit_code == 0) == outcome.gate.passed
+    assert outcome.used_up is False
+    assert f"windows.medianExcess {best['value']:.4g})" in outcome.message
+
+
+class Ulcer(FakeEvaluator):
+    """A FakeEvaluator that also reports an ulcer index (a minimised goal): the drawdown's size."""
+
+    def evaluate(self, params, start, end):
+        result = super().evaluate(params, start, end)
+        return replace(result, metrics=result.metrics | {"postTax.ulcerIndex": -result.metrics["postTax.maxDrawdown"]})
+
+
+def test_minimised_goal_shows_in_its_own_units_in_the_message(tmp_path):
+    outcome = _run(tmp_path, spec=replace(SPEC, goal="postTax.ulcerIndex", tries=6), factory=Ulcer)
+    ulcer = outcome.best["metrics"]["postTax.ulcerIndex"]
+    assert ulcer > 0 and outcome.best["value"] == -ulcer
+    assert f"(postTax.ulcerIndex {ulcer:.4g})" in outcome.message
+    assert "-" not in outcome.message.split("(postTax.ulcerIndex ", 1)[1].split(")", 1)[0]
 
 
 def test_evaluator_gets_the_in_sample_span(tmp_path):
@@ -295,6 +313,14 @@ def test_space_used_up_ends_short_and_still_gates(tmp_path):
     assert len(search) == 6 and outcome.tries_this_run == 6
     assert "6 of 10" in outcome.message
     assert outcome.gate is not None
+    assert outcome.used_up is True
+
+
+def test_space_used_up_without_a_qualifier_says_so(tmp_path):
+    spec = replace(SPEC, params={"a": {"low": 0, "high": 0}, "boom": {}}, sampler="grid", tries=10)
+    outcome = _run(tmp_path, spec=spec)
+    assert outcome.exit_code == 3 and outcome.gate is None
+    assert outcome.used_up is True
 
 
 def test_each_batch_is_asked_in_one_append(tmp_path, monkeypatch, threads):
@@ -358,6 +384,7 @@ def test_a_torn_batch_is_not_taken_for_a_used_up_space(tmp_path, threads):
     search = [r for r in TrialStore(folder).records() if not r["plateau"]]
     assert len(search) == 6 and all(r["status"] == "ok" for r in search)
     assert "ran out" not in outcome.message
+    assert outcome.used_up is False
 
 
 def test_holdout_day_is_compared_as_a_date(tmp_path):

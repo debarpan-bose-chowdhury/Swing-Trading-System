@@ -11,6 +11,7 @@ import numpy as np
 
 from hpo.core import report
 from hpo.core.gate import GateResult
+from hpo.core.ports import HoldoutGuard
 from hpo.core.runner import Outcome, run_study
 from hpo.core.store import TrialStore
 from hpo.core.study import StudySpec
@@ -229,12 +230,97 @@ def test_holdout_command_only_on_a_pass(tmp_path):
 def test_stopped_and_used_up_verdicts():
     stopped = _build(outcome=_outcome(exit_code=1, message="Stopped after 4 of 6 tries; resume the study to carry on.", best=None))
     assert stopped["summary"]["verdict"]["status"] == "stopped"
+    assert stopped["summary"]["verdict"]["usedUp"] is False
     assert "Stopped after 4 of 6 tries" in stopped["summary"]["line"]
-    message = "The search space ran out after 6 of 10 tries, and try 2 (score 0.031) passed all four checks (860 lifetime tries)."
-    used = _build(outcome=_outcome(message=message))
+    message = "The search space ran out after 6 of 10 tries, and try 2 (windows.medianExcess 0.031) passed all four checks (860 lifetime tries)."
+    used = _build(outcome=replace(_outcome(message=message), used_up=True))
     verdict = used["summary"]["verdict"]
     assert verdict["status"] == "passed" and verdict["usedUp"] is True
-    assert "search space ran out" in verdict["text"]
+    assert verdict["text"] == "all four checks passed (the search space ran out first)"
+    worded = _build(outcome=_outcome(message=message))["summary"]["verdict"]
+    assert worded == {"status": "passed", "text": "all four checks passed", "usedUp": False}
+
+
+def test_used_up_comes_from_the_runner(tmp_path):
+    params = {"a": {"low": 4, "high": 6}, "b": {"low": 0.4, "high": 0.5}}
+    spec = replace(SPEC, strategy="fake", overlays=(), params=params, caps={}, sampler="grid", tries=10, workers=1)
+    ledger = TryLedger(tmp_path / "tries.json")
+    outcome = run_study(spec, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START, folder=tmp_path / "s", ledger=ledger)
+    rep = report.build(spec, TrialStore(tmp_path / "s").records(), outcome, FakeTunable().defaults("fake", []), ledger.count("fake"), "cmd")
+    assert outcome.used_up is True
+    assert rep["summary"]["verdict"]["usedUp"] is True
+    assert rep["summary"]["triesThisStudy"] == 6
+
+
+def test_holdout_openings_show_in_the_summary(tmp_path):
+    guard = FakeGuard(opened=3)
+    assert isinstance(guard, HoldoutGuard) and FakeGuard().openings() == 0
+    rep = report.build(SPEC, RECORDS, _outcome(), DEFAULTS, 860, COMMAND, openings=guard.openings())
+    assert rep["summary"]["holdoutOpenings"] == 3
+    assert "860 lifetime tries for live_rules, holdout opened 3 times · all four checks passed" in rep["summary"]["line"]
+    page = report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "holdout opened 3 times" in page.split("<h1", 1)[1].split("</h1>", 1)[0]
+    once = report.build(SPEC, RECORDS, _outcome(), DEFAULTS, 860, COMMAND, openings=1)
+    assert "holdout opened 1 time ·" in once["summary"]["line"]
+    unknown = _build()
+    assert unknown["summary"]["holdoutOpenings"] is None and "holdout opened" not in unknown["summary"]["line"]
+
+
+def test_html_from_a_reloaded_report_is_byte_identical(tmp_path):
+    spec = replace(SPEC, params={"z": {}, "a": {}})
+    records = [_record(n, "ok", 0.01 * (n + 1), {"z": n + 1, "a": 10 - n}) for n in range(3)]
+    rep = report.build(spec, records, Outcome(records[2], _checks(), 3, 9, 0, "passed"), {"z": 1, "a": 10}, 9, COMMAND)
+    first = report.write_html(rep, tmp_path / "first.html").read_bytes()
+    again = json.loads(report.write_json(rep, tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert list(again["trials"][0]["params"]) == ["a", "z"]
+    assert report.write_html(again, tmp_path / "again.html").read_bytes() == first
+    assert "z=1, a=10" in first.decode("utf-8")
+
+
+def test_trials_table_lists_settings_outside_the_study_last_and_sorted(tmp_path):
+    records = [_record(0, "ok", 0.01, {"y": 1, "b": 0.5, "x": 2, "a": 4}), _record(1, "ok", 0.02, {"a": 5, "b": 0.5})]
+    rep = report.build(SPEC, records, Outcome(records[1], _checks(), 2, 9, 0, "passed"), DEFAULTS, 9, None)
+    page = report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "a=4, b=0.5, x=2, y=1" in page
+
+
+def test_addresses_in_names_keys_and_the_holdout_command_are_kept(tmp_path):
+    name = "w https://s.example/p"
+    spec = replace(SPEC, params={name: {}, "b": {}})
+    manifest = {"https://k.example/key": "see https://v.example/value"}
+    records = [_record(n, "ok", 0.01 * (n + 1), {name: n, "b": 0.5}) | {"manifest": manifest} for n in range(3)]
+    command = "uv run --project backtest python -m backtest.run --overlay www.example/candidate.json --open-holdout"
+    rep = report.build(spec, records, Outcome(records[2], _checks(), 3, 9, 0, "passed"), {name: 0, "b": 0.5}, 9, command)
+    page = report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")
+    assert f"<code>{command}</code>" in page
+    assert "https://k.example/key" in page
+    assert "https://v.example/value" not in page and "see (address left out)" in page
+    panel = page.split(f"<figcaption>{name}</figcaption>", 1)[1].split("</svg>", 1)[0]
+    assert panel.count("<circle") == 3
+    assert f'<td class="t">{name}</td>' in page
+    assert f"{name}=0, b=0.5" in page
+    error = _build(records=RECORDS[:1] + [RECORDS[1] | {"error": "ValueError: see www.example.com"}] + RECORDS[2:])
+    assert "see www.example.com" in report.html_page(error)
+
+
+def test_categorical_scatter_draws_each_choice(tmp_path):
+    spec = replace(SPEC, params={"a": {}, "mode": {}})
+    modes = ["slow", "<x>", "fast", "slow", "fast"]
+    records = [_record(n, "ok", 0.01 * (n + 1), {"a": n, "mode": mode}) for n, mode in enumerate(modes)]
+    records.append(_record(5, "failed", None, {"a": 5, "mode": "fast"}, error="boom"))
+    rep = report.build(spec, records, Outcome(records[4], _checks(), 6, 9, 0, "passed"), {"a": 0, "mode": "slow"}, 9, None)
+    page = report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")
+    panel = page.split("<figcaption>mode</figcaption>", 1)[1].split("</svg>", 1)[0]
+    axis = [text for text in panel.split("</text>")[:-1] if 'text-anchor="middle"' in text]
+    labels = [text.rsplit(">", 1)[1] for text in axis]
+    assert labels == ["&lt;x&gt;", "fast", "slow"]
+    assert panel.count("<circle") == 5
+    assert panel.count('<circle class="s2"') == 1
+    assert "<title>mode fast: 0.05</title>" in panel
+    xs = {label: text.rsplit('<text x="', 1)[1].split('"', 1)[0] for label, text in zip(labels, axis, strict=True)}
+    for title, label in (("mode slow: 0.01", "slow"), ("mode &lt;x&gt;: 0.02", "&lt;x&gt;"), ("mode fast: 0.03", "fast")):
+        circle = panel.split(f"<title>{title}</title>", 1)[0].rsplit("<circle", 1)[1]
+        assert f'cx="{xs[label]}"' in circle
 
 
 def test_no_feasible_tries_and_no_gate(tmp_path):
@@ -270,3 +356,4 @@ def test_report_of_a_real_study(tmp_path):
     assert all(math.isfinite(v) for _, v in rep["scatter"]["a"])
     assert json.loads(report.write_json(rep, tmp_path / "r.json").read_text(encoding="utf-8")) == rep
     assert "<svg" in report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")
+    assert outcome.used_up is False and rep["summary"]["verdict"]["usedUp"] is False

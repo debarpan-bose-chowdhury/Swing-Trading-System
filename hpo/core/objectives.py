@@ -14,6 +14,10 @@ class Goal:
     maximise: bool
     tolerance: float
 
+    def shown(self, value: float) -> float:
+        """A score (see score) back in the goal's own units: a minimised goal's score negated back (never -0.0)."""
+        return value if self.maximise else 0.0 - value
+
 
 def _goal(name: str, maximise: bool, tolerance: float) -> tuple[str, Goal]:
     return name, Goal(name, name, maximise, tolerance)

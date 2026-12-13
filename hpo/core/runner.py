@@ -38,8 +38,8 @@ from hpo.core.tries import TryLedger
 @dataclass(frozen=True)
 class Outcome:
     """How a study ended: the best feasible try's record (None when none qualified), the gate's verdict, the study's
-    finished search tries, the strategy's lifetime try count, the exit code (0 ok, 1 failed or stopped, 3 gate not met) and
-    one sentence for a person."""
+    finished search tries, the strategy's lifetime try count, the exit code (0 ok, 1 failed or stopped, 3 gate not met), one
+    sentence for a person, and whether the sampler ran out of new settings before the study's tries were done."""
 
     best: dict | None
     gate: GateResult | None
@@ -47,6 +47,7 @@ class Outcome:
     lifetime: int
     exit_code: int
     message: str
+    used_up: bool = False
 
 
 _WORKER: dict[str, Evaluator] = {}
@@ -259,8 +260,9 @@ class _Study:
         search = [r for r in records if not r["plateau"] and r["status"] != "asked"]
         qualified = [r for r in search if r["status"] == "ok" and r["value"] is not None]
         tries = len(search)
+        used_up = ending == "short"
         short = ""
-        if ending == "short":
+        if used_up:
             short = f"the search space ran out after {tries} of {self.spec.tries} tries, and "
         elif tries < self.spec.tries:
             short = f"the study holds only {tries} of {self.spec.tries} finished tries, and "
@@ -268,11 +270,13 @@ class _Study:
             failed = sum(r["status"] == "failed" for r in search)
             infeasible = sum(r["status"] == "infeasible" for r in search)
             reason = f"{len(qualified)} of {tries} tries finished within the caps ({failed} failed, {infeasible} broke a cap)"
-            return Outcome(None, None, tries, self._lifetime(), 3, f"no setting qualified: {short}{reason}; the gate needs at least 2.")
+            message = f"no setting qualified: {short}{reason}; the gate needs at least 2."
+            return Outcome(None, None, tries, self._lifetime(), 3, message, used_up)
         best = max(qualified, key=lambda r: (r["value"], -r["number"]))
         neighbour_values = self.plateau(best)
         if neighbour_values is None:
-            return Outcome(best, None, tries, self._lifetime(), 1, f"Stopped during the plateau runs after {tries} tries; resume the study to finish the gate.")
+            message = f"Stopped during the plateau runs after {tries} tries; resume the study to finish the gate."
+            return Outcome(best, None, tries, self._lifetime(), 1, message, used_up)
         lifetime = self._lifetime()
         result = Gate().judge(
             matrix=self.store.returns_matrix([r["number"] for r in qualified]),
@@ -283,13 +287,13 @@ class _Study:
             neighbour_values=neighbour_values,
             tolerance=self.goal.tolerance,
         )
-        found = f"try {best['number']} ({self.spec.goal} score {best['value']:.4g})"
+        found = f"try {best['number']} ({self.spec.goal} {self.goal.shown(best['value']):.4g})"
         if result.passed:
             message = f"{short}{found} passed all four checks ({lifetime} lifetime tries)."
         else:
             failed = ", ".join(CHECK_LABELS[name] for name in result.failed())
             message = f"{short}{found} failed the gate on {failed} ({lifetime} lifetime tries)."
-        return Outcome(best, result, tries, lifetime, 0 if result.passed else 3, message[0].upper() + message[1:])
+        return Outcome(best, result, tries, lifetime, 0 if result.passed else 3, message[0].upper() + message[1:], used_up)
 
     def _lifetime(self) -> int:
         return self.ledger.count(self.spec.strategy)

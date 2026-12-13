@@ -1,6 +1,6 @@
 """Fakes for the runner tests: an evaluator whose returns are drawn from a seed derived from the settings (the same settings
 always give the same run; settings near a = 6, b = 0.5 drift up a little), a picklable factory for the spawn pool, a tunable
-with three settings and one constraint, and a holdout guard locked from 2026-01-01. FakeEvaluator refuses any day on or
+with three settings and one constraint, and a holdout guard locked from 2026-01-01 that reports how often it was opened. FakeEvaluator refuses any day on or
 after the guard's day and raises ValueError("rejected") when the setting "boom" is 1."""
 
 import hashlib
@@ -82,8 +82,14 @@ class FakeTunable:
 
 
 class FakeGuard:
-    def __init__(self, day: str = LOCKED):
+    """Locked from day; says the holdout has been opened `opened` times."""
+
+    def __init__(self, day: str = LOCKED, opened: int = 0):
         self.day = day
+        self.opened = opened
 
     def first_locked_day(self) -> str:
         return self.day
+
+    def openings(self) -> int:
+        return self.opened

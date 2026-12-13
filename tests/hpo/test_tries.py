@@ -3,12 +3,11 @@ zero, a malformed one is refused, and every add re-reads the file under the lock
 
 import json
 import multiprocessing
-import os
 import time
 
 import pytest
 
-from hpo.core import tries as tries_module
+from hpo.core import files
 from hpo.core.store import Busy, exclusive_lock
 from hpo.core.tries import TryLedger
 
@@ -200,37 +199,18 @@ def test_add_gives_up_naming_the_ledger_when_the_lock_stays_held(tmp_path):
     assert not path.exists()
 
 
-def test_replace_is_retried_while_the_file_is_in_use(tmp_path, monkeypatch):
-    path = tmp_path / "tries.json"
-    real_replace = os.replace
-    failures = [PermissionError("in use"), PermissionError("in use")]
-    sleeps = []
-
-    def flaky(source, target):
-        if failures:
-            raise failures.pop()
-        real_replace(source, target)
-
-    monkeypatch.setattr(tries_module.os, "replace", flaky)
-    monkeypatch.setattr(tries_module.time, "sleep", sleeps.append)
-    assert TryLedger(path).add("LiveRules", [A]) == 1
-    assert len(sleeps) == 2
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["tries.json"]
-
-
-def test_replace_gives_up_naming_the_ledger(tmp_path, monkeypatch):
+def test_add_writes_through_the_shared_atomic_writer(tmp_path, monkeypatch):
     path = tmp_path / "tries.json"
     sleeps = []
 
     def denied(source, target):
         raise PermissionError("in use")
 
-    monkeypatch.setattr(tries_module.os, "replace", denied)
-    monkeypatch.setattr(tries_module.time, "sleep", sleeps.append)
+    monkeypatch.setattr(files.os, "replace", denied)
+    monkeypatch.setattr(files.time, "sleep", sleeps.append)
     with pytest.raises(PermissionError, match="tries.json"):
         TryLedger(path).add("LiveRules", [A])
     assert len(sleeps) == 9
-    assert 2 <= sum(sleeps) <= 3.5
     assert list(tmp_path.iterdir()) == []
 
 

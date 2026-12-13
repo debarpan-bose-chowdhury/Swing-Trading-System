@@ -1,21 +1,15 @@
 """The lifetime try ledger: tries.json holds, per strategy, every distinct try key ever run, so the deflated Sharpe check
 can count a strategy's lifetime tries. Every study of every strategy shares the one file, so every read and add takes the
 lock file <path>.lock, waiting a while for another process to let go of it. The file only grows: each add re-reads the
-file, refuses to go on if a key this ledger has seen is gone, and writes the merged keys atomically (temp file, then
-replace, retried while Windows still has the file open)."""
+file, refuses to go on if a key this ledger has seen is gone, and writes the merged keys atomically (hpo.core.files)."""
 
 import json
-import os
-import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 
+from hpo.core.files import write_text_atomic
 from hpo.core.store import Busy, exclusive_lock
-
-_REPLACE_TRIES = 10
-_REPLACE_FIRST_PAUSE = 0.05
-_REPLACE_LONGEST_PAUSE = 0.4
 
 
 class TryLedger:
@@ -72,31 +66,7 @@ class TryLedger:
 
     def _write(self, strategies: dict[str, set[str]]) -> None:
         text = json.dumps({"strategies": {name: sorted(keys) for name, keys in strategies.items()}}, indent=2, sort_keys=True) + "\n"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-        try:
-            with open(temp, "w", encoding="ascii", newline="\n") as f:
-                f.write(text)
-                f.flush()
-                os.fsync(f.fileno())
-            self._replace(temp)
-        except BaseException:
-            with suppress(OSError):
-                temp.unlink()
-            raise
-
-    def _replace(self, temp: Path) -> None:
-        """Move temp over the file; on Windows a reader that still has the file open makes this fail for a moment."""
-        pause = _REPLACE_FIRST_PAUSE
-        for attempt in range(1, _REPLACE_TRIES + 1):
-            try:
-                os.replace(temp, self.path)
-                return
-            except PermissionError as error:
-                if attempt == _REPLACE_TRIES:
-                    raise PermissionError(f"{self.path} could not be replaced after {attempt} tries ({error})") from error
-            time.sleep(pause)
-            pause = min(pause * 2, _REPLACE_LONGEST_PAUSE)
+        write_text_atomic(self.path, text, encoding="ascii")
 
 
 class _DuplicateName(ValueError):

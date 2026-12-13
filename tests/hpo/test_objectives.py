@@ -84,3 +84,12 @@ def test_numpy_nan_is_missing():
     goal = GOALS["postTax.sharpe"]
     assert score(goal, {"postTax.sharpe": np.float32("nan")}, {}) == (-math.inf, False)
     assert score(goal, {"postTax.sharpe": np.float32(1.5)}, {}) == (1.5, True)
+
+
+def test_shown_gives_a_score_back_in_the_goals_own_units():
+    assert GOALS["postTax.ulcerIndex"].shown(-0.05) == 0.05
+    assert GOALS["windows.medianExcess"].shown(0.031) == 0.031
+    shown = GOALS["postTax.ulcerIndex"].shown(0.0)
+    assert shown == 0.0 and math.copysign(1.0, shown) == 1.0
+    value, _ = score(GOALS["postTax.ulcerIndex"], {"postTax.ulcerIndex": 0.07}, {})
+    assert GOALS["postTax.ulcerIndex"].shown(value) == 0.07

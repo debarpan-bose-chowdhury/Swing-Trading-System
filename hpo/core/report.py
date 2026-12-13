@@ -7,22 +7,23 @@ feasible ones; plateau runs show in the try table and the warnings. The summary 
 next to the best value, since the deflated Sharpe check is judged against it. The holdout command shows only on a pass.
 
 JSON: plain types only (NaN and infinity as null), sorted keys, so json.loads of the file equals the dict. HTML: one
-self-contained page (inline CSS and SVG; no scripts, no web addresses: an address in a text is left out of the page and kept
-in the JSON); every text that came from a study file, a setting, an error or a metric is escaped. Both files are written to a
-temp name and moved into place, and the same inputs give the same bytes."""
+self-contained page (inline CSS and SVG; no scripts, no links: an address in a text is left out of the page and kept in the
+JSON, but the holdout command, setting names and keys are shown as they are); every text that came from a study file, a
+setting, an error or a metric is escaped. The page follows the study's setting order, so a report read back from its JSON
+gives the same page. The summary shows how many times the holdout has been opened when the caller gives the guard's count.
+Both files are written atomically (hpo.core.files), and the same inputs give the same bytes."""
 
 import html
 import json
 import math
 import numbers
-import os
 import re
-from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 
+from hpo.core.files import write_text_atomic
 from hpo.core.gate import CHECK_LABELS, GateResult
 from hpo.core.objectives import GOALS, Goal
 from hpo.core.runner import Outcome
@@ -30,12 +31,21 @@ from hpo.core.study import MAX_TRIES, StudySpec
 
 SCHEMA_VERSION = 1
 _AT_MOST = {"pbo"}
-_USED_UP = "search space ran out"
 
 
-def build(spec: StudySpec, records: list[dict], outcome: Outcome, defaults: dict, lifetime: int, holdout_command: str | None) -> dict:
+def build(
+    spec: StudySpec,
+    records: list[dict],
+    outcome: Outcome,
+    defaults: dict,
+    lifetime: int,
+    holdout_command: str | None,
+    *,
+    openings: int | None = None,
+) -> dict:
     """The report of a study: its summary, best settings against the strategy's defaults, progress, scatter, gate, tries and
-    warnings. outcome is the runner's Outcome; records are the store's records; lifetime is the strategy's lifetime tries."""
+    warnings. outcome is the runner's Outcome; records are the store's records; lifetime is the strategy's lifetime tries;
+    openings, when given, is how many times the holdout has been opened (the guard's count), shown in the summary."""
     goal = GOALS[spec.goal]
     search = [r for r in records if not r["plateau"] and r["status"] != "asked"]
     best = outcome.best
@@ -43,9 +53,10 @@ def build(spec: StudySpec, records: list[dict], outcome: Outcome, defaults: dict
     verdict = _verdict(outcome)
     passed = outcome.gate is not None and bool(outcome.gate.passed)
     head = f"best {_num(best_value)}" if best_value is not None else "no best value"
+    opened = "" if openings is None else f", holdout opened {_count(openings, 'time', 'times')}"
     line = (
         f"{spec.goal}: {head} after {_count(outcome.tries_this_run, 'try', 'tries')} in this study, "
-        f"{_count(lifetime, 'lifetime try', 'lifetime tries')} for {spec.strategy} · {verdict['text']}"
+        f"{_count(lifetime, 'lifetime try', 'lifetime tries')} for {spec.strategy}{opened} · {verdict['text']}"
     )
     rep = {
         "schemaVersion": SCHEMA_VERSION,
@@ -59,6 +70,7 @@ def build(spec: StudySpec, records: list[dict], outcome: Outcome, defaults: dict
             "bestTry": best["number"] if best is not None else None,
             "triesThisStudy": outcome.tries_this_run,
             "lifetimeTries": lifetime,
+            "holdoutOpenings": openings,
             "verdict": verdict,
             "line": line,
         },
@@ -77,31 +89,15 @@ def build(spec: StudySpec, records: list[dict], outcome: Outcome, defaults: dict
 
 
 def write_json(rep: dict, path: Path) -> Path:
-    return _write(Path(path), json_text(rep))
+    return write_text_atomic(Path(path), json_text(rep))
 
 
 def write_html(rep: dict, path: Path) -> Path:
-    return _write(Path(path), html_page(rep))
+    return write_text_atomic(Path(path), html_page(rep))
 
 
 def json_text(rep: dict) -> str:
     return json.dumps(rep, indent=2, sort_keys=True, allow_nan=False) + "\n"
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        with open(temp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        with suppress(OSError):
-            temp.unlink()
-        raise
-    return path
 
 
 # --- the dict ------------------------------------------------------------------------------------------------------------
@@ -109,7 +105,7 @@ def _shown(goal: Goal, record: dict) -> float | None:
     """A feasible try's goal value in the goal's own units; None for any other try."""
     if record["status"] != "ok" or record["value"] is None:
         return None
-    return record["value"] if goal.maximise else 0.0 - record["value"]
+    return goal.shown(record["value"])
 
 
 def _count(n: int, one: str, many: str) -> str:
@@ -122,9 +118,9 @@ def _joined(names: list[str]) -> str:
 
 def _verdict(outcome: Outcome) -> dict:
     """passed, gate not met (naming the failing checks), no setting qualified or stopped, with the text a person reads;
-    usedUp when the sampler ran out of new settings before the study's tries were done."""
+    usedUp (the runner's Outcome.used_up) when the sampler ran out of new settings before the study's tries were done."""
     gate = outcome.gate
-    used_up = _USED_UP in outcome.message.lower()
+    used_up = bool(outcome.used_up)
     if gate is not None and gate.passed:
         status, text = "passed", "all four checks passed"
     elif gate is not None:
@@ -264,7 +260,7 @@ pre.cmd{background:var(--panel);border-radius:6px;padding:.5rem .7rem;font-size:
 figure{margin:0}figcaption{font-size:.88rem;color:var(--muted)}
 .pos{color:var(--good)}.neg{color:var(--bad)}
 """
-_ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]*://\S*|\bwww\.\S+", re.IGNORECASE)
+_ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]*://\S*", re.IGNORECASE)
 _ADDRESS_GAP = "(address left out)"
 _LEFT, _RIGHT, _TOP, _BOTTOM = 64, 14, 10, 28
 
@@ -274,14 +270,25 @@ def _esc(x) -> str:
 
 
 def _without_addresses(x):
-    """x with every web address inside its texts, keys included, replaced by a gap; the JSON keeps them."""
+    """x with every web address inside its string values replaced by a gap (keys stay as they are); the JSON keeps them."""
     if isinstance(x, dict):
-        return {_without_addresses(key): _without_addresses(value) for key, value in x.items()}
+        return {key: _without_addresses(value) for key, value in x.items()}
     if isinstance(x, list):
         return [_without_addresses(value) for value in x]
     if isinstance(x, str):
         return _ADDRESS.sub(_ADDRESS_GAP, x)
     return x
+
+
+def _page_texts(rep: dict) -> dict:
+    """The report as the page shows it: addresses left out of its texts, except the holdout command and the setting names,
+    which the page shows as they are (no text on the page is a link)."""
+    page = _without_addresses(rep)
+    page["holdoutCommand"] = rep["holdoutCommand"]
+    page["study"]["settings"] = list(rep["study"]["settings"])
+    for shown, row in zip(page["best"], rep["best"], strict=True):
+        shown["setting"] = row["setting"]
+    return page
 
 
 def _num(x) -> str:
@@ -456,7 +463,9 @@ def _tries(rep: dict) -> str:
     status_class = {"failed": "neg", "infeasible": "note", "asked": "note"}
     rows = []
     for t in rep["trials"]:
-        settings = ", ".join(f"{name}={_setting(value)}" for name, value in (t["params"] or {}).items())
+        params = t["params"] or {}
+        names = [name for name in rep["study"]["settings"] if name in params] + sorted(name for name in params if name not in rep["study"]["settings"])
+        settings = ", ".join(f"{name}={_setting(params[name])}" for name in names)
         status = t["status"] if t["status"] != "asked" else "unfinished"
         css = status_class.get(t["status"])
         rows.append(
@@ -484,7 +493,7 @@ def _manifest(rep: dict) -> str:
 
 def html_page(rep: dict) -> str:
     """The report as one self-contained HTML page (see the module text)."""
-    rep = _without_addresses(rep)
+    rep = _page_texts(rep)
     summary, study = rep["summary"], rep["study"]
     status = summary["verdict"]["status"]
     css = {"passed": "pass", "gate not met": "fail", "no setting qualified": "fail"}.get(status, "")
