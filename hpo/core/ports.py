@@ -11,8 +11,9 @@ import pandas as pd
 
 @dataclass(frozen=True, eq=False)
 class TrialResult:
-    """One run: daily post-tax returns indexed by ISO date, flat metrics (e.g. postTax.cagr, windows.medianExcess; None when
-    the run can't compute one), trade count, the lifetime try key, the longest look-back in sessions and the run's manifest."""
+    """One run: its returns, one row per trading session (indexed by the session's ISO date, the post-tax return of that
+    session; no rows for days without a session), flat metrics (e.g. postTax.cagr, windows.medianExcess; None when the run
+    can't compute one), trade count, the lifetime try key, the longest look-back in sessions and the run's manifest."""
 
     returns: pd.Series
     metrics: dict[str, float | None]

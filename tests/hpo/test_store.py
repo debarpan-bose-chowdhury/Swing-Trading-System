@@ -94,6 +94,77 @@ def test_asked_refuses_a_finished_number(tmp_path):
     assert store.records()[0]["status"] == "failed"
 
 
+class _CountingFile:
+    """Wraps an open file and logs each write() it gets."""
+
+    def __init__(self, f, writes):
+        self._f, self._writes = f, writes
+
+    def write(self, text):
+        self._writes.append(text)
+        return self._f.write(text)
+
+    def __enter__(self):
+        self._f.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._f.__exit__(*exc)
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+
+def test_asked_batch_is_one_write_and_one_sync(tmp_path, monkeypatch):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={"a": 0})
+    appends, syncs = [], []
+    real_open, real_fsync = open, os.fsync
+
+    def counting_open(path, mode="r", *args, **kwargs):
+        f = real_open(path, mode, *args, **kwargs)
+        return _CountingFile(f, appends) if "a" in mode else f
+
+    def counting_fsync(fd):
+        syncs.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(store_module, "open", counting_open, raising=False)
+    monkeypatch.setattr(os, "fsync", counting_fsync)
+    store.asked_batch([(1, {"a": 1}), (2, {"a": 2}), (3, {"a": 3})], batch=1, want=4)
+    monkeypatch.undo()
+
+    assert len(appends) == 1 and len(syncs) == 1
+    assert [json.loads(line)["number"] for line in appends[0].splitlines()] == [1, 2, 3]
+    records = store.records()
+    assert [(r["number"], r["batch"], r["status"], r["params"]) for r in records[1:]] == [(n, 1, "asked", {"a": n}) for n in (1, 2, 3)]
+    assert {(r["want"], r["size"], r["plateau"]) for r in records[1:]} == {(4, 3, False)}
+
+
+def test_asked_batch_plateau_flag(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked_batch([(5, {"a": 1}), (6, {"a": 2})], batch=2, plateau=True)
+    assert [(r["number"], r["plateau"], r["batch"], r["want"]) for r in store.records()] == [(5, True, 2, None), (6, True, 2, None)]
+
+
+def test_asked_batch_is_all_or_nothing(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={"a": 1})
+    store.finished(0, "failed", 0.0, None, "boom")
+    before = (tmp_path / "trials.jsonl").read_bytes()
+    with pytest.raises(ValueError, match="already finished"):
+        store.asked_batch([(1, {"a": 2}), (0, {"a": 1}), (2, {"a": 3})], batch=1, want=3)
+    with pytest.raises(ValueError, match="twice"):
+        store.asked_batch([(1, {"a": 2}), (1, {"a": 3})], batch=1, want=2)
+    assert (tmp_path / "trials.jsonl").read_bytes() == before
+
+
+def test_asked_batch_of_nothing_writes_nothing(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked_batch([], batch=0, want=2)
+    assert not (tmp_path / "trials.jsonl").exists()
+
+
 def test_finished_refuses_unknown_status_and_ok_without_result(tmp_path):
     store = TrialStore(tmp_path)
     store.asked(0, batch=0, params={})

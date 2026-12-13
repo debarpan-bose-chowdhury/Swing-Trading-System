@@ -108,13 +108,19 @@ def retention(returns: pd.Series, purge_sessions: int, train_years=_TRAIN_YEARS,
     """Mean test CAGR over mean train CAGR across folds from the first day: train train_years * days sessions, skip
     purge_sessions, test the next test_years * days, step step_years * days. None when no fold fits or the mean train CAGR
     is not positive."""
+    return _retention(returns, purge_sessions, train_years, test_years, step_years, days)[0]
+
+
+def _retention(returns: pd.Series, purge_sessions: int, train_years: int, test_years: int, step_years: int, days: int) -> tuple[float | None, str | None]:
+    """retention's value, with the reason when it is None."""
     values = pd.Series(returns).dropna().to_numpy(dtype=float)
-    folds = _folds(len(values), max(int(purge_sessions), 0), train_years * days, test_years * days, step_years * days)
+    purge = max(int(purge_sessions), 0)
+    folds = _folds(len(values), purge, train_years * days, test_years * days, step_years * days)
     if not folds:
-        return None
+        return None, f"no {train_years}-year train and {test_years}-year test fold fits in {len(values)} days of returns with a purge of {purge_sessions}"
     train = float(np.mean([_cagr(values[a:b], days) for a, b, _, _ in folds]))
     test = float(np.mean([_cagr(values[c:d], days) for _, _, c, d in folds]))
-    return test / train if train > 0 else None
+    return (test / train, None) if train > 0 else (None, "train CAGR not positive")
 
 
 def plateau(best_value: float, neighbour_values: list[float], tolerance: float) -> float:
@@ -182,12 +188,5 @@ class Gate:
         return GateResult(checks, all(check["passed"] for check in checks.values()))
 
     def _retention(self, returns: pd.Series, purge_sessions: int) -> dict:
-        value = retention(returns, purge_sessions)
-        if value is not None:
-            return _check(value, self.retention_min, False, "retention")
-        sessions = len(pd.Series(returns).dropna())
-        if not _folds(sessions, max(int(purge_sessions), 0), _TRAIN_YEARS * _DAYS, _TEST_YEARS * _DAYS, _STEP_YEARS * _DAYS):
-            reason = f"no {_TRAIN_YEARS}-year train and {_TEST_YEARS}-year test fold fits in {sessions} days of returns with a purge of {purge_sessions}"
-        else:
-            reason = "train CAGR not positive"
-        return _check(None, self.retention_min, False, "retention", reason)
+        value, reason = _retention(returns, purge_sessions, _TRAIN_YEARS, _TEST_YEARS, _STEP_YEARS, _DAYS)
+        return _check(value, self.retention_min, False, "retention", reason)

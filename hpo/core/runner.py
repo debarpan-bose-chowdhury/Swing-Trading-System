@@ -3,7 +3,9 @@ unfinished, with its settings and number), record each result in the store and t
 feasible try: run its neighbours as plateau runs and judge the four checks.
 
 The store is the one source of truth, so a resumed study does exactly what a straight one does: each batch's sampler is
-built from the finished search tries in number order and the batch index recorded in the store. A try's key goes into the
+built from the finished search tries in number order and the batch index recorded in the store, and each batch's tries are
+asked in one append that records how many points the batch wanted, so a search the sampler ended short stays ended. The
+best try's plateau neighbours come from the strategy's limits, not the study's narrower box. A try's key goes into the
 ledger before its result is recorded, so a crash in between re-runs the try and adds the same key again (a no-op). Results
 come back to the main process, which alone writes the store and the ledger. With workers > 1 the tries run in a spawn
 process pool (one evaluator per worker, built by the picklable factory); with workers == 1 they run in this process. An
@@ -20,6 +22,8 @@ from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+
+import pandas as pd
 
 from hpo.core.gate import CHECK_LABELS, Gate, GateResult
 from hpo.core.objectives import GOALS, Goal, score
@@ -112,33 +116,55 @@ def _history_value(record: dict) -> float | None:
     return record["value"]
 
 
-def _space(spec: StudySpec, tunable: Tunable) -> SearchSpace:
+def _spaces(spec: StudySpec, tunable: Tunable) -> tuple[SearchSpace, SearchSpace]:
+    """The strategy's limits for the tuned settings (untuned ones fixed at their defaults), and the study's box within them."""
     try:
-        space = space_from_plain(*tunable.space(spec.strategy))
-        return space.subset(list(spec.params), fixed=tunable.defaults(spec.strategy, list(spec.overlays))).narrow(spec.params)
+        limits = space_from_plain(*tunable.space(spec.strategy)).subset(list(spec.params), fixed=tunable.defaults(spec.strategy, list(spec.overlays)))
+        return limits, limits.narrow(spec.params)
     except SpaceError as error:
         raise StudyError(str(error)) from error
 
 
-def _in_sample_end(start: str, guard: HoldoutGuard) -> str:
+def _locked_day(guard: HoldoutGuard) -> str:
+    """The holdout's first day as YYYY-MM-DD, whatever ISO form the guard gives it in."""
+    day = guard.first_locked_day()
+    try:
+        return date.fromisoformat(day).isoformat()
+    except (TypeError, ValueError) as error:
+        raise StudyError(f"the holdout guard's first locked day must be an ISO date (got {day!r})") from error
+
+
+def _in_sample_end(start: str, locked: str) -> str:
     """The day before the holdout starts; refuses a start that isn't an ISO date or isn't before the holdout."""
-    locked = date.fromisoformat(guard.first_locked_day())
     try:
         first = date.fromisoformat(start)
     except (TypeError, ValueError) as error:
         raise StudyError(f"start: must be an ISO date (got {start!r})") from error
-    if first >= locked:
+    holdout = date.fromisoformat(locked)
+    if first >= holdout:
         raise StudyError(f"start {first} is on or after the holdout start {locked}; the study must end before the holdout")
-    return (locked - timedelta(days=1)).isoformat()
+    return (holdout - timedelta(days=1)).isoformat()
 
 
-def _last_day(returns) -> str | None:
-    return str(max(returns.index))[:10] if len(returns) else None
+def _last_day(returns: pd.Series) -> str | None:
+    return date.fromisoformat(str(max(returns.index))[:10]).isoformat() if len(returns) else None
+
+
+def _used_up(search: list[dict]) -> bool:
+    """Whether the last search batch came back short (fewer points than it wanted, all of them recorded) and has finished:
+    the sampler said the space is used up."""
+    if not search:
+        return False
+    last = max(r["batch"] for r in search)
+    members = [r for r in search if r["batch"] == last]
+    want, size = members[0].get("want"), members[0].get("size")
+    return want is not None and size == len(members) < want and all(r["status"] != "asked" for r in members)
 
 
 @dataclass
 class _Study:
     spec: StudySpec
+    limits: SearchSpace
     space: SearchSpace
     goal: Goal
     store: TrialStore
@@ -167,39 +193,40 @@ class _Study:
         self.store.finished(number, status, value if status == "ok" else -math.inf, result, None)
 
     def search(self) -> str:
-        """Run the search until it has `tries` tries; returns "done", "short" (the space ran out) or "stopped"."""
+        """Run the search until it has `tries` tries; returns "done", "short" (the sampler said the space is used up) or
+        "stopped" (once the running batch is recorded)."""
+        ran = False
         while True:
             records = self.store.records()
             search = [r for r in records if not r["plateau"]]
-            unfinished = [(r["number"], r["params"]) for r in search if r["status"] == "asked"]
-            if unfinished:
-                self.evaluate(unfinished)
-                if self.stopped():
-                    return "stopped"
-                continue
-            if len(search) >= self.spec.tries:
-                return "done"
-            batch = 1 + max((r["batch"] for r in search), default=-1)
-            want = min(self.spec.workers, self.spec.tries - len(search))
-            history = [(r["params"], _history_value(r)) for r in search]
-            try:
-                points = make_sampler(self.space, self.spec.sampler, self.spec.seed, history, batch).ask(want)
-            except SpaceError as error:
-                raise StudyError(str(error)) from error
-            jobs = list(enumerate(points, 1 + max((r["number"] for r in records), default=-1)))
-            for number, params in jobs:
-                self.store.asked(number, batch, params)
-            self.evaluate(jobs)
-            if len(points) < want:
-                return "short"
-            if self.stopped():
+            jobs = [(r["number"], r["params"]) for r in search if r["status"] == "asked"]
+            if not jobs:
+                if _used_up(search):
+                    return "short"
+                if len(search) >= self.spec.tries:
+                    return "done"
+            if ran and self.stopped():
                 return "stopped"
+            if not jobs:
+                batch = 1 + max((r["batch"] for r in search), default=-1)
+                want = min(self.spec.workers, self.spec.tries - len(search))
+                history = [(r["params"], _history_value(r)) for r in search]
+                try:
+                    points = make_sampler(self.space, self.spec.sampler, self.spec.seed, history, batch).ask(want)
+                except SpaceError as error:
+                    raise StudyError(str(error)) from error
+                if not points:
+                    return "short"
+                jobs = list(enumerate(points, 1 + max((r["number"] for r in records), default=-1)))
+                self.store.asked_batch(jobs, batch=batch, want=want)
+            self.evaluate(jobs)
+            ran = True
 
     def plateau(self, best: dict) -> list[float] | None:
-        """The goal values of the best try's neighbours, running each neighbour no finished try holds as a plateau run, in
-        batches of `workers`; None when stopped."""
+        """The goal values of the best try's neighbours one step either side within the strategy's limits (not the study's
+        box), running each neighbour no finished try holds as a plateau run, in batches of `workers`; None when stopped."""
         try:
-            neighbours = self.space.neighbours(best["params"])
+            neighbours = self.limits.neighbours(best["params"])
         except SpaceError as error:
             raise StudyError(str(error)) from error
         while True:
@@ -213,13 +240,14 @@ class _Study:
             unfinished = {_key(r["params"]): r["number"] for r in records if r["plateau"] and r["status"] == "asked"}
             batch = 1 + max((r["batch"] for r in records if not r["plateau"]), default=-1)
             following = 1 + max((r["number"] for r in records), default=-1)
-            jobs = []
+            jobs, new = [], []
             for params in missing[: self.spec.workers]:
                 number = unfinished.get(_key(params))
                 if number is None:
                     number, following = following, following + 1
-                    self.store.asked(number, batch, params, plateau=True)
+                    new.append((number, params))
                 jobs.append((number, params))
+            self.store.asked_batch(new, batch=batch, plateau=True)
             self.evaluate(jobs)
 
     def gate(self, ending: str) -> "Outcome":
@@ -263,15 +291,25 @@ class _Study:
         return self.ledger.count(self.spec.strategy)
 
 
-def _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, search: bool) -> Outcome:
-    space = _space(spec, tunable)
-    end = _in_sample_end(start, guard)
-    locked = guard.first_locked_day()
+def _run(
+    spec: StudySpec,
+    tunable: Tunable,
+    guard: HoldoutGuard,
+    make_evaluator: EvaluatorFactory,
+    start: str,
+    folder: Path,
+    ledger: TryLedger,
+    stop: threading.Event | None,
+    search: bool,
+) -> Outcome:
+    limits, space = _spaces(spec, tunable)
+    locked = _locked_day(guard)
+    end = _in_sample_end(start, locked)
     store = TrialStore(folder)
     evaluations = _Evaluations(spec.workers, make_evaluator, start, end)
     with store.lock():
         try:
-            study = _Study(spec, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop)
+            study = _Study(spec, limits, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop)
             ending = study.search() if search else "done"
             if ending == "stopped":
                 tries = sum(1 for r in store.records() if not r["plateau"] and r["status"] != "asked")

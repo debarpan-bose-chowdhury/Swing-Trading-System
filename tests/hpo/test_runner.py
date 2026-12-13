@@ -16,6 +16,7 @@ import pytest
 
 from hpo.core import runner
 from hpo.core.runner import gate_study, run_study
+from hpo.core.space import space_from_plain
 from hpo.core.store import TrialStore
 from hpo.core.study import StudyError, StudySpec
 from hpo.core.tries import TryLedger
@@ -53,11 +54,11 @@ class Hooked(FakeEvaluator):
         return super().evaluate(params, start, end)
 
 
-def _run(tmp_path, spec=SPEC, factory=None, stop=None, start=START, name="study"):
+def _run(tmp_path, spec=SPEC, factory=None, stop=None, start=START, name="study", guard=None):
     return run_study(
         spec,
         tunable=FakeTunable(),
-        guard=FakeGuard(),
+        guard=guard or FakeGuard(),
         make_evaluator=factory or fake_factory(),
         start=start,
         folder=tmp_path / name,
@@ -76,6 +77,13 @@ def _counted_keys(folder):
 
 def _thread_pool(workers, make_evaluator):
     return ThreadPoolExecutor(max_workers=workers, initializer=runner._start_worker, initargs=(make_evaluator,))
+
+
+@pytest.fixture
+def threads(monkeypatch):
+    """Run the pool's batches on threads, with a worker evaluator slot of this test's own."""
+    monkeypatch.setattr(runner, "_pool", _thread_pool)
+    monkeypatch.setattr(runner, "_WORKER", {})
 
 
 def test_end_to_end_fake(tmp_path):
@@ -182,8 +190,7 @@ def test_review_focus_1_resume_after_crash(tmp_path):
     assert TryLedger(tmp_path / "study-tries.json").count("fake") == len(_counted_keys(tmp_path / "study"))
 
 
-def test_review_focus_1_crash_mid_batch_of_three(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "_pool", _thread_pool)
+def test_review_focus_1_crash_mid_batch_of_three(tmp_path, monkeypatch, threads):
     spec = replace(SPEC, workers=3)
     straight = _straight(tmp_path, spec)
     lock = threading.Lock()
@@ -210,8 +217,7 @@ def test_review_focus_1_crash_mid_batch_of_three(tmp_path, monkeypatch):
     assert TryLedger(tmp_path / "study-tries.json").count("fake") == len(_counted_keys(tmp_path / "study"))
 
 
-def test_review_focus_1_stop_after_a_batch_of_three(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "_pool", _thread_pool)
+def test_review_focus_1_stop_after_a_batch_of_three(tmp_path, threads):
     spec = replace(SPEC, workers=3)
     straight = _straight(tmp_path, spec)
     stop = threading.Event()
@@ -270,6 +276,120 @@ def test_space_used_up_ends_short_and_still_gates(tmp_path):
     assert len(search) == 6 and outcome.tries_this_run == 6
     assert "6 of 10" in outcome.message
     assert outcome.gate is not None
+
+
+def test_each_batch_is_asked_in_one_append(tmp_path, monkeypatch, threads):
+    calls = []
+    real = TrialStore.asked_batch
+
+    def spy(self, entries, **fields):
+        calls.append(([number for number, _ in entries], fields))
+        return real(self, entries, **fields)
+
+    def refuse(self, *args, **kwargs):
+        raise AssertionError("the runner asked a single try")
+
+    monkeypatch.setattr(TrialStore, "asked_batch", spy)
+    monkeypatch.setattr(TrialStore, "asked", refuse)
+    _run(tmp_path, spec=replace(SPEC, workers=3, tries=7))
+    search = [(numbers, fields) for numbers, fields in calls if not fields.get("plateau")]
+    plateau = [(numbers, fields) for numbers, fields in calls if fields.get("plateau")]
+    assert [numbers for numbers, _ in search] == [[0, 1, 2], [3, 4, 5], [6]]
+    assert [(fields["batch"], fields["want"]) for _, fields in search] == [(0, 3), (1, 3), (2, 1)]
+    assert plateau and all(1 <= len(numbers) <= 3 for numbers, _ in plateau)
+    records = TrialStore(tmp_path / "study").records()
+    assert [r["number"] for r in records if r["plateau"]] == [n for numbers, _ in plateau for n in numbers]
+
+
+USED_UP = replace(SPEC, params={"a": {"low": 4, "high": 6}, "b": {"low": 0.4, "high": 0.5}}, sampler="grid", tries=10, workers=4)
+
+
+def test_used_up_study_stays_done(tmp_path, monkeypatch, threads):
+    first = _run(tmp_path, spec=USED_UP)
+    search = [r for r in TrialStore(tmp_path / "study").records() if not r["plateau"]]
+    assert [(r["batch"], r["want"], r["size"]) for r in search] == [(0, 4, 4)] * 4 + [(1, 4, 2)] * 2
+    assert "ran out after 6 of 10" in first.message
+    before = _state(tmp_path / "study")
+
+    def no_sampler(*args, **kwargs):
+        raise AssertionError("a used-up study asked the sampler again")
+
+    def refuse(call):
+        raise AssertionError("a used-up study ran a try again")
+
+    monkeypatch.setattr(runner, "make_sampler", no_sampler)
+    again = _run(tmp_path, spec=USED_UP, factory=lambda: Hooked(refuse))
+    assert _state(tmp_path / "study") == before
+    assert (again.exit_code, again.best, again.tries_this_run, again.lifetime, again.message) == (
+        first.exit_code,
+        first.best,
+        first.tries_this_run,
+        first.lifetime,
+        first.message,
+    )
+    assert again.gate.checks == first.gate.checks
+
+
+def test_a_torn_batch_is_not_taken_for_a_used_up_space(tmp_path, threads):
+    folder = tmp_path / "study"
+    TrialStore(folder).asked_batch([(0, {"a": 6, "b": 0.5}), (1, {"a": 5, "b": 0.5}), (2, {"a": 7, "b": 0.5})], batch=0, want=3)
+    log = folder / "trials.jsonl"
+    log.write_text("".join(log.read_text(encoding="utf-8").splitlines(keepends=True)[:2]), encoding="utf-8")
+    outcome = _run(tmp_path, spec=replace(SPEC, workers=3, tries=6))
+    search = [r for r in TrialStore(folder).records() if not r["plateau"]]
+    assert len(search) == 6 and all(r["status"] == "ok" for r in search)
+    assert "ran out" not in outcome.message
+
+
+def test_holdout_day_is_compared_as_a_date(tmp_path):
+    guard = FakeGuard("20260101")
+    with pytest.raises(StudyError, match="holdout"):
+        _run(tmp_path, start=LOCKED, guard=guard)
+    seen = []
+
+    class Leaky(FakeEvaluator):
+        def evaluate(self, params, start, end):
+            seen.append(end)
+            result = super().evaluate(params, start, end)
+            if params["a"] % 2:
+                return replace(result, returns=pd.concat([result.returns, pd.Series([0.0], index=[LOCKED])]))
+            return result
+
+    _run(tmp_path, spec=replace(SPEC, tries=6), factory=Leaky, guard=guard)
+    assert set(seen) == {"2025-12-31"}
+    for record in TrialStore(tmp_path / "study").records():
+        leaked = record["params"]["a"] % 2 == 1
+        assert (record["status"] == "failed") == leaked
+        assert (record["error"] or "").startswith("HoldoutError") == leaked
+
+
+def _limits_neighbours(spec, best):
+    space = space_from_plain(*FakeTunable().space("fake")).subset(list(spec.params), fixed=FakeTunable().defaults("fake", []))
+    return space.neighbours(best)
+
+
+def _key(params):
+    return tuple(sorted(params.items()))
+
+
+def test_plateau_neighbours_step_past_the_study_box(tmp_path):
+    spec = replace(SPEC, params={"a": {"low": 4, "high": 6}, "b": {"low": 0.4, "high": 0.5}}, sampler="grid", tries=6)
+    outcome = _run(tmp_path, spec=spec)
+    records = TrialStore(tmp_path / "study").records()
+    searched = {_key(r["params"]) for r in records if not r["plateau"]}
+    expected = {_key(p) for p in _limits_neighbours(spec, outcome.best["params"])}
+    outside = {key for key in expected if key not in searched}
+    assert outside
+    assert {_key(r["params"]) for r in records if r["plateau"]} == outside
+
+
+def test_plateau_neighbours_of_a_setting_narrowed_to_one_value(tmp_path):
+    spec = replace(SPEC, params={"a": {"low": 6, "high": 6}, "b": {"low": 0.4, "high": 0.6}}, sampler="grid", tries=3)
+    outcome = _run(tmp_path, spec=spec)
+    assert outcome.best["params"]["a"] == 6
+    plateau = [r["params"] for r in TrialStore(tmp_path / "study").records() if r["plateau"]]
+    assert {(p["a"], p["b"]) for p in plateau} >= {(5, outcome.best["params"]["b"]), (7, outcome.best["params"]["b"])}
+    assert {_key(p) for p in _limits_neighbours(spec, outcome.best["params"])} >= {_key(p) for p in plateau}
 
 
 def test_review_focus_5_spawn_pool(tmp_path):

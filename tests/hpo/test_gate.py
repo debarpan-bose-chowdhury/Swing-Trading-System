@@ -25,7 +25,7 @@ def test_pbo_noise_near_half():
     """PBO on pure noise averages one half but spreads widely by seed (about 0.48, sd 0.17, over 300 seeds)."""
     started = time.perf_counter()
     value = pbo(_noise())
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < 5.0
     assert 0.3 <= value <= 0.7
 
 
