@@ -18,7 +18,9 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
+from app.market.store import Store
 from backtest import run as backtest_run
+from backtest.pit import read_series
 from hpo import engines
 from hpo import run as cli
 from hpo.adapters.swing import ENGINE as SWING
@@ -172,7 +174,24 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         code, out, err = call("resume", study)
         self.assertEqual(code, 1)
         self.assertEqual(len(err.strip().splitlines()), 1)
-        self.assertIn("the configs it runs on changed (fingerprint", err)
+        self.assertIn("the configs, data or code it runs on changed (fingerprint", err)
+        self.assertEqual(TrialStore(folder).records(), records)
+        overlay.write_text(json.dumps({"ledger": {"writeOffShare": 0.0}}), encoding="utf-8")
+        self.assertEqual(call("report", study)[0], 0)
+        market = Store(Path("app/data/market"), cutoff="")
+
+        def edit_close(day: int) -> None:
+            rows = read_series(market, "L1")
+            row = rows[rows.Date == self.days[day]].copy()
+            row["Close"] = row.Close * 1.01
+            market.upsert("L1", row)
+
+        edit_close(600)  # on or after the holdout start: never read
+        self.assertEqual(call("report", study)[0], 0)
+        edit_close(300)  # in sample
+        again, out, err = call("resume", study)
+        self.assertEqual(again, 1)
+        self.assertIn("the configs, data or code it runs on changed (fingerprint", err)
         self.assertEqual(TrialStore(folder).records(), records)
 
     def test_acceptance_e2e(self):
@@ -188,6 +207,14 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual(self.hfile.read_bytes(), holdout)
         self.assertEqual(json.loads(holdout)["strategies"], {})
         self.assertFalse(Path("backtest/holdout.json").exists())
+
+    def test_check_refuses_an_overlay_that_undoes_a_fixed_setting(self):
+        weekly = Path("weekly.json")
+        weekly.write_text(json.dumps({"overrides": {"analyst": {"rebalance": {"schedule": "weekly"}}}}), encoding="utf-8")
+        study = self.study(strategy="simple", params={"topN": {}}, overlays=["backtest/config/simple.json", weekly.as_posix()])
+        code, out, err = call("--check", study)
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "error: simple: analyst.rebalance.schedule must be 'monthly' (got 'weekly')\n")
 
     def test_a_tri_short_of_the_span_is_refused_before_any_try(self):
         index = backtest_run.index_frame(backtest_run.load_config([]))
@@ -221,18 +248,20 @@ class _Gate:
 
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
-    """The CLI over the fakes: a fresh fake engine registered as "fake", a study file naming it, --data-dir and --ledger in
-    tmp_path."""
+    """The CLI over the fakes, run from tmp_path (so the default ledger, hpo/tries.json, is tmp_path's): a fresh fake engine
+    registered as "fake", a study file naming it and --data-dir in tmp_path."""
     engine = fakes.FakeEngine()
     monkeypatch.setattr(fakes, "ENGINE", engine)
     monkeypatch.setitem(engines.ENGINES, "fake", "tests.hpo.fakes:ENGINE")
+    monkeypatch.chdir(tmp_path)
     path = tmp_path / "fake_study.json"
     study = {"name": "fake_study", "strategy": "fake", "params": {"a": {}, "b": {}}, "tries": 6, "seed": 1, "engine": "fake"}
     path.write_text(json.dumps(study))
-    options = ("--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "tries.json"))
+    options = ("--data-dir", str(tmp_path / "data"))
 
     class Fake:
         folder = tmp_path / "data/fake_study"
+        ledger = tmp_path / "hpo/tries.json"
         study = str(path)
 
         @staticmethod
@@ -349,6 +378,35 @@ def test_a_pass_writes_the_candidate_and_prints_the_holdout_command(fake, monkey
 def runner_best(folder: Path) -> dict:
     search = [r for r in TrialStore(folder).records() if not r["plateau"] and r["status"] == "ok"]
     return max(search, key=lambda r: (r["value"], -r["number"]))
+
+
+def test_a_side_ledger_yields_no_candidate(fake, monkeypatch, tmp_path):
+    monkeypatch.setattr(runner, "Gate", _Gate)
+    side = tmp_path / "side-tries.json"
+    fake.folder.mkdir(parents=True)
+    (fake.folder / "candidate.json").write_text("{}")  # a stale one
+    for command in ("run", "resume", "gate", "report"):
+        code, out, err = fake.call(command, "--ledger", str(side))
+        assert code == 0, (command, err)
+        assert not (fake.folder / "candidate.json").exists(), command
+        assert "fake-backtest" not in out and "candidate:" not in out, command
+        assert f"{side.as_posix()} is not the lifetime ledger" in err and "no candidate" in err, command
+        rep = json.loads((fake.folder / "report.json").read_text(encoding="utf-8"))
+        assert rep["holdoutCommand"] is None and side.as_posix() in rep["summary"]["ledgerWarning"], command
+        assert "not the lifetime ledger" in (fake.folder / "report.html").read_text(encoding="utf-8"), command
+    assert TryLedger(side).count("fake") > 0 and not fake.ledger.exists()
+    code, out, err = fake.call("--check", "--ledger", str(side))
+    assert code == 0 and "no candidate" in out
+
+
+def test_resume_under_another_ledger_is_refused(fake, tmp_path):
+    assert fake.call("run", "--ledger", str(tmp_path / "side-tries.json"))[0] in (0, 3)
+    records = TrialStore(fake.folder).records()
+    for command in ("resume", "gate", "report"):
+        code, out, err = fake.call(command)
+        assert code == 1, command
+        assert len(err.strip().splitlines()) == 1 and "the lifetime ledger changed from" in err, (command, err)
+    assert TrialStore(fake.folder).records() == records
 
 
 def test_gate_not_met_exits_3_and_removes_an_old_candidate(fake, monkeypatch):
@@ -468,7 +526,7 @@ def test_resume_refuses_edited_configs(fake):
     fake.engine.fingerprint = "b" * 64
     code, out, err = fake.call("resume")
     assert code == 1
-    assert f"the configs it runs on changed (fingerprint {'a' * 12} to {'b' * 12})" in err
+    assert f"the configs, data or code it runs on changed (fingerprint {'a' * 12} to {'b' * 12})" in err
 
 
 def test_resume_takes_more_tries_and_other_workers(fake, monkeypatch):
@@ -493,6 +551,58 @@ def test_the_candidate_is_written_before_the_report(fake, monkeypatch):
     assert code == 1 and "disk full" in err
     assert (fake.folder / "candidate.json").exists()
     assert not (fake.folder / "report.json").exists()
+
+
+def test_report_drops_the_candidate_once_the_gate_fails(fake, monkeypatch):
+    """A passed study whose ledger grows so the deflated Sharpe now fails loses its candidate on report."""
+    class Deflated(_Gate):
+        def judge(self, **kw):
+            return _checks(kw["n"] < 100)
+
+    monkeypatch.setattr(runner, "Gate", Deflated)
+    assert fake.call("run")[0] == 0
+    assert (fake.folder / "candidate.json").exists()
+    TryLedger(fake.ledger).add("fake", [f"other{i}" for i in range(100)])
+    code, out, err = fake.call("report")
+    assert (code, err) == (0, "")
+    assert not (fake.folder / "candidate.json").exists()
+    assert "candidate:" not in out and "fake-backtest" not in out
+    rep = json.loads((fake.folder / "report.json").read_text(encoding="utf-8"))
+    assert rep["gate"]["passed"] is False and rep["holdoutCommand"] is None
+
+
+def test_report_and_candidate_are_written_under_the_study_lock(fake, monkeypatch):
+    monkeypatch.setattr(runner, "Gate", _Gate)
+    held = []
+
+    def watched(real):
+        def write(*args, **kwargs):
+            held.append((fake.folder / ".lock").exists())
+            return real(*args, **kwargs)
+        return write
+
+    for name, module in (("write_text_atomic", cli), ("write_json", cli.report), ("write_html", cli.report)):
+        monkeypatch.setattr(module, name, watched(getattr(module, name)))
+    for command in ("run", "gate", "report"):
+        held.clear()
+        assert fake.call(command)[0] == 0, command
+        assert held == [True, True, True], command
+        assert (fake.folder / "candidate.json").exists()
+
+
+@pytest.mark.parametrize("where", ["setup", "finish"])
+def test_ctrl_c_outside_the_runner_is_one_line(fake, monkeypatch, where):
+    def interrupt(*_, **__):
+        raise KeyboardInterrupt
+
+    if where == "setup":
+        monkeypatch.setattr(fake.engine, "build_setup", interrupt)
+    else:
+        monkeypatch.setattr(cli.report, "write_json", interrupt)
+    code, out, err = fake.call("run")
+    assert code == 1
+    resume = f"uv run --project hpo python -m hpo.run resume {fake.study} --data-dir {(fake.folder.parent).as_posix()}"
+    assert err.splitlines() == [f"interrupted; resume with: {resume}"]
 
 
 def test_gate_warns_about_unfinished_tries(fake):
@@ -605,8 +715,7 @@ def test_acceptance_spawn_pool(fake, tmp_path):
     processes, the stop lets the running batch finish, and resume runs the rest."""
     fake.engine.factory = fakes.fake_factory()
     fake.edit(tries=12, workers=2)
-    check_acceptance(_Asserts(), fake.folder, tmp_path / "tries.json", "fake", fake.study, workers=2,
-                     more=("--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "tries.json")))
+    check_acceptance(_Asserts(), fake.folder, fake.ledger, "fake", fake.study, workers=2, more=("--data-dir", str(tmp_path / "data")))
     pids = {r["manifest"]["pid"] for r in TrialStore(fake.folder).records()}
     assert os.getpid() not in pids and len(pids) >= 2
 

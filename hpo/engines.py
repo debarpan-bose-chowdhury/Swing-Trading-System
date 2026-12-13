@@ -22,7 +22,7 @@ SHELL_SPECIAL = set('&^|%<>()";')
 @dataclass(frozen=True)
 class Setup:
     """What a study needs from the engine: its ports, its in-sample start, the overrides a set of settings changes and the
-    fingerprint of the configs it runs on."""
+    fingerprint of the configs, data and code it runs on (a change refuses a resume)."""
 
     tunable: Tunable
     guard: HoldoutGuard

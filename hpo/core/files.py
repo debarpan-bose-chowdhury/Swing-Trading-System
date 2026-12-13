@@ -1,7 +1,10 @@
-"""Atomic text writes: the text goes to a temp file in the same folder, is flushed to disk and then moved over the target,
-so a reader sees the old file or the new one, never a part. On Windows a reader that still has the target open makes the
-move fail for a moment, so a PermissionError is retried with a short, growing pause before giving up."""
+"""Atomic text writes, and JSON reads that refuse a name given twice in one object. A write goes to a temp file in the same
+folder, is flushed to disk and then moved over the target, so a reader sees the old file or the new one, never a part. On
+Windows a reader that still has the target open makes the move fail for a moment, so a PermissionError is retried with a
+short, growing pause before giving up. A JSON object that names a key twice would silently keep the last value, so
+loads_unique refuses it."""
 
+import json
 import os
 import time
 from contextlib import suppress
@@ -28,6 +31,24 @@ def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> Path:
             temp.unlink()
         raise
     return path
+
+
+class DuplicateName(ValueError):
+    """A JSON object names a key twice; args[0] is the key."""
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    data = {}
+    for name, value in pairs:
+        if name in data:
+            raise DuplicateName(name)
+        data[name] = value
+    return data
+
+
+def loads_unique(text: str | bytes):
+    """json.loads, raising DuplicateName for an object that names a key twice (at any depth)."""
+    return json.loads(text, object_pairs_hook=_unique)
 
 
 def _replace(temp: Path, path: Path) -> None:

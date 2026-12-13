@@ -68,11 +68,11 @@ def _run(tmp_path, spec=SPEC, factory=None, stop=None, start=START, name="study"
     )
 
 
-def _conditions(spec=SPEC, start=START, end="2025-12-31", fingerprint=None) -> dict:
+def _conditions(spec=SPEC, start=START, end="2025-12-31", fingerprint=None, ledger=None) -> dict:
     """The conditions a first run of spec records."""
     study = {"strategy": spec.strategy, "overlays": list(spec.overlays), "params": spec.params, "goal": spec.goal, "sampler": spec.sampler,
              "seed": spec.seed, "engine": spec.engine}
-    return {"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps, "study": study, "fingerprint": fingerprint}
+    return {"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps, "study": study, "fingerprint": fingerprint, "ledger": ledger}
 
 
 def _state(folder):
@@ -385,7 +385,7 @@ def test_used_up_study_stays_done(tmp_path, monkeypatch, threads):
 
 def test_a_torn_batch_is_not_taken_for_a_used_up_space(tmp_path, threads):
     folder = tmp_path / "study"
-    TrialStore(folder).set_conditions(_conditions())  # as a first run records them
+    TrialStore(folder).set_conditions(_conditions(ledger=runner._where(tmp_path / "study-tries.json")))  # as a first run records them
     TrialStore(folder).asked_batch([(0, {"a": 6, "b": 0.5}), (1, {"a": 5, "b": 0.5}), (2, {"a": 7, "b": 0.5})], batch=0, want=3)
     log = folder / "trials.jsonl"
     log.write_text("".join(log.read_text(encoding="utf-8").splitlines(keepends=True)[:2]), encoding="utf-8")
@@ -534,7 +534,7 @@ def test_the_store_records_the_span_caps_and_study(tmp_path):
         "inSampleStart": START, "inSampleEnd": "2025-12-31", "caps": {"postTax.maxDrawdown": {"min": -0.5}},
         "study": {"strategy": "fake", "overlays": [], "params": {"a": {"low": 2, "high": 9}, "b": {}}, "goal": "windows.medianExcess",
                   "sampler": "tpe", "seed": 1, "engine": "fake"},
-        "fingerprint": "f" * 64}
+        "fingerprint": "f" * 64, "ledger": runner._where(tmp_path / "study-tries.json")}
 
 
 def test_resume_refuses_a_moved_span(tmp_path):
@@ -594,6 +594,17 @@ def test_resume_refuses_other_configs(tmp_path):
                    folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"))
 
 
+def test_resume_refuses_another_ledger(tmp_path):
+    _run(tmp_path, spec=replace(SPEC, tries=3))
+    before = _state(tmp_path / "study")
+    for scorer in (run_study, gate_study):
+        with pytest.raises(StudyError, match="the lifetime ledger changed from .*study-tries.json to .*other-tries.json"):
+            scorer(replace(SPEC, tries=6), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
+                   folder=tmp_path / "study", ledger=TryLedger(tmp_path / "other-tries.json"))
+    assert _state(tmp_path / "study") == before
+    assert not (tmp_path / "other-tries.json").exists()
+
+
 def test_resume_with_more_tries_or_other_workers_is_accepted(tmp_path, threads):
     _run(tmp_path, spec=replace(SPEC, tries=3), fingerprint="a" * 64)
     _run(tmp_path, spec=replace(SPEC, tries=6, workers=2), fingerprint="a" * 64)
@@ -643,3 +654,31 @@ def test_gate_warns_about_unfinished_tries_under_the_lock(tmp_path):
     gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
                folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"), warn_unfinished=warn)
     assert seen == [(1, True)]
+
+
+def test_finish_is_called_with_the_outcome_under_the_lock(tmp_path):
+    seen = []
+    outcome = _run(tmp_path, spec=replace(SPEC, tries=3), finish=lambda o: seen.append((o, (tmp_path / "study/.lock").exists())))
+    assert seen == [(outcome, True)]
+    seen.clear()
+    again = gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
+                       folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"),
+                       finish=lambda o: seen.append((o, (tmp_path / "study/.lock").exists())))
+    assert seen == [(again, True)]
+
+
+def test_the_pool_runs_at_most_one_process_per_cpu(monkeypatch):
+    """A batch still holds `workers` tries (so the batches don't depend on the machine); the pool runs them on at most one
+    process per CPU."""
+    monkeypatch.setattr(runner.os, "cpu_count", lambda: 2)
+    pool = runner._pool(8, fake_factory())
+    try:
+        assert pool._max_workers == 2
+    finally:
+        pool.shutdown()
+    monkeypatch.setattr(runner.os, "cpu_count", lambda: None)
+    pool = runner._pool(3, fake_factory())
+    try:
+        assert pool._max_workers == 1
+    finally:
+        pool.shutdown()

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from hpo.core.objectives import DEFAULT_CAPS, GOALS, score
-from hpo.core.study import MAX_PARAMS, MAX_TRIES, SAMPLERS, StudyError, StudySpec, load_study
+from hpo.core.study import MAX_PARAMS, MAX_TRIES, MAX_WORKERS, SAMPLERS, StudyError, StudySpec, load_study
 
 BASE = {"name": "live_rules_sizing_v1", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 6000}}, "tries": 120}
 
@@ -17,7 +17,7 @@ def _write(tmp_path, data, name="study.json"):
 
 
 def test_constants():
-    assert (MAX_PARAMS, MAX_TRIES, SAMPLERS) == (8, 200, ("tpe", "random", "grid", "cmaes"))
+    assert (MAX_PARAMS, MAX_TRIES, MAX_WORKERS, SAMPLERS) == (8, 200, 32, ("tpe", "random", "grid", "cmaes"))
 
 
 def test_study_defaults(tmp_path):
@@ -74,6 +74,7 @@ def test_study_full(tmp_path):
         ({"caps": {"postTax.cagr": {"min": "0"}}}, "caps.postTax.cagr"),
         ({"caps": {"postTax.cagr": {"min": 0.2, "max": 0.1}}}, "caps.postTax.cagr"),
         ({"workers": 0}, "workers"),
+        ({"workers": 33}, "workers"),
         ({"seed": -1}, "seed"),
         ({"name": "Live-Rules"}, "name"),
         ({"name": ""}, "name"),
@@ -108,11 +109,43 @@ def test_study_refuses_bad_json_and_non_object(tmp_path):
         load_study(_write(tmp_path, [1, 2]))
 
 
-def test_study_caps_merge_over_the_default_caps(tmp_path):
+def test_study_caps_merge_bound_by_bound_over_the_default_caps(tmp_path):
     stuck = {"windows.medianExcess": 0.02, "exposure.investedShare": 0.5, "exposure.longestCashSessions": 300}
     plain = load_study(_write(tmp_path, BASE))
     assert score(GOALS[plain.goal], stuck, plain.caps)[1] is False
-    loose = load_study(_write(tmp_path, {**BASE, "caps": {"exposure.longestCashSessions": {"max": 400}}}))
-    assert loose.caps == {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 400}}
-    assert score(GOALS[loose.goal], stuck, loose.caps) == (0.02, True)
+    tight = load_study(_write(tmp_path, {**BASE, "caps": {"exposure.investedShare": {"min": 0.3, "max": 0.9},
+                                                          "exposure.longestCashSessions": {"max": 126, "min": 0}}}))
+    assert tight.caps == {"exposure.investedShare": {"min": 0.3, "max": 0.9}, "exposure.longestCashSessions": {"min": 0, "max": 126}}
+    kept = load_study(_write(tmp_path, {**BASE, "caps": {"exposure.investedShare": {"max": 0.95}}}))
+    assert kept.caps["exposure.investedShare"] == {"min": 0.2, "max": 0.95}  # naming max keeps the default min
+    same = load_study(_write(tmp_path, {**BASE, "caps": {"exposure.longestCashSessions": {"max": 252}}}))
+    assert same.caps == DEFAULT_CAPS
     assert DEFAULT_CAPS == {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 252}}
+
+
+@pytest.mark.parametrize(("cap", "named"), [
+    ({"exposure.longestCashSessions": {"max": 400}}, "caps.exposure.longestCashSessions: max 400 loosens the default max 252"),
+    ({"exposure.investedShare": {"min": 0.1}}, "caps.exposure.investedShare: min 0.1 loosens the default min 0.2"),
+    ({"exposure.investedShare": {"min": 0.0, "max": 0.9}}, "caps.exposure.investedShare: min 0.0 loosens the default min 0.2"),
+    ({"exposure.longestCashSessions": {"min": 300}}, "caps.exposure.longestCashSessions: min 300 is above max 252"),
+])
+def test_a_study_cap_cannot_loosen_a_default(tmp_path, cap, named):
+    with pytest.raises(StudyError) as raised:
+        load_study(_write(tmp_path, {**BASE, "caps": cap}))
+    assert named in str(raised.value)
+
+
+def test_other_metrics_caps_are_free(tmp_path):
+    spec = load_study(_write(tmp_path, {**BASE, "caps": {"postTax.maxDrawdown": {"min": -0.9}}}))
+    assert spec.caps == DEFAULT_CAPS | {"postTax.maxDrawdown": {"min": -0.9}}
+
+
+@pytest.mark.parametrize("text", [
+    '{"name": "a", "strategy": "live_rules", "params": {"x": {}}, "tries": 3, "tries": 200}',
+    '{"name": "a", "strategy": "live_rules", "params": {"x": {"low": 1, "low": 2}}, "tries": 3}',
+])
+def test_study_refuses_a_name_given_twice(tmp_path, text):
+    path = tmp_path / "twice.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(StudyError, match="twice.json: the name '(tries|low)' appears twice in one object"):
+        load_study(path)

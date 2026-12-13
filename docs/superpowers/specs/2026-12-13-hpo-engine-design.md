@@ -305,7 +305,7 @@ The code is the reference; these points replace the text above where they differ
    params with their narrowing, goal, sampler, seed) and a config fingerprint (backtest config with the overlays, and the overlaid
    risk and analyst configs, without paths or notes). `run`, `resume`, `gate` and `report` refuse any change, naming it. Only
    `tries` and `workers` may change; another worker count is accepted but not bit-identical. Because the holdout is unpinned
-   until first opened, the span moves as the data grows, so an old study can't be resumed or re-reported after a data update
+   until the first backtest run pins it (any run, not only an opening), until then the span moves as the data grows, so an old study can't be resumed or re-reported after a data update
    (its last `report.json` stays).
 4. **Lifetime try key (call 10, ADR 0017).** sha256 of `{"strategy", "risk" minus paths and costs, "analyst" minus paths}` after
    `apply_params` (which may raise `regime.minRows`). Cost ablations under `analyst.costs` (`half_slippage`) count as their own

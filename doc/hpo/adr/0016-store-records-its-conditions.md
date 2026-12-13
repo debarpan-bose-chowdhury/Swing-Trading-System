@@ -10,8 +10,8 @@ Accepted (build decision, Task 11 and its review).
 
 A resumed study must score its new tries the same way as its old ones, or the best try and the checks mix two
 experiments. Several things can change between runs: the study file can be edited, an overlay or an app config can be
-edited, and, because `backtest/holdout.json` is unpinned until first opened, the holdout start moves as the data grows,
-which moves the in-sample span.
+edited, and, because `backtest/holdout.json` stays unpinned until the first backtest run pins it (any `backtest.run`, not
+only an opening), until then the holdout start moves as the data grows, which moves the in-sample span.
 
 ## Decision
 
@@ -21,7 +21,12 @@ On its first run a store records in `conditions.json`:
 - the effective caps (the default caps included);
 - the study: strategy, overlays, params as written (with their narrowing), goal, sampler and seed;
 - a config fingerprint: sha256 of `backtest.json` with the overlays' contents and of the app's risk and analyst configs
-  with the overlays applied, without paths and without notes.
+  with the overlays applied, without paths and without notes, and of the in-sample inputs: the point-in-time data's
+  `dataHash` cut before the holdout start (as the backtest manifest computes it), the dividends and the imported TRI's rows
+  before the holdout start, the backtest's `ENGINE_VERSION` and the strategy class's `version` (not the git commit, which
+  any commit changes). The swing adapter loads the data once per command for this (about 0.16 s on the test world; more
+  on the full data);
+- the resolved path of the tries ledger the study counts in (another `--ledger` is another experiment, ADR 0013).
 
 `run`, `resume`, `gate` and `report` refuse a store whose conditions differ, naming what changed. Only `tries` and
 `workers` may change. A resume with another worker count is accepted, but it is not bit-identical to a straight run: each

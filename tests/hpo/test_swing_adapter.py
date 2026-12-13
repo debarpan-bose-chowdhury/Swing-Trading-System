@@ -2,18 +2,23 @@
 the holdout, every goal key, the exposure metrics), the lifetime try key, the holdout guard (read-only), the overlay checks,
 the in-sample start and the picklable factory."""
 
+import contextlib
 import copy
 import json
 import pickle
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
 
+from app.market.store import Store
 from backtest import config as backtest_config
 from backtest import run as backtest_run
+from backtest.pit import read_series
 from hpo.adapters import swing
 from hpo.adapters.swing import (
+    ENGINE,
     SwingEvaluator,
     SwingFactory,
     SwingGuard,
@@ -28,6 +33,7 @@ from hpo.adapters.swing import (
 from hpo.core.objectives import DEFAULT_CAPS, GOALS, score
 from hpo.core.ports import TrialResult
 from hpo.core.space import space_from_plain
+from hpo.core.study import load_study
 from tests.backtest.engine import test_runner as tr
 
 GOAL_KEYS = set(GOALS)
@@ -119,6 +125,14 @@ def test_candidate_overrides_stack_on_the_study_overlays(tmp_path, strategy, ove
     base = cls.read_params(*backtest_config.app_configs(backtest_run.load_config(overlays, strategy=strategy)))
     assert {key: value for key, value in read.items() if key not in params} == {key: value for key, value in base.items() if key not in params}
     assert candidate_overrides(strategy, overlays, {}) == {"risk": {}, "analyst": {}}
+
+
+def load_study_text(data: dict):
+    """The study held in data, written to a study file and loaded."""
+    path = Path("studies") / f"{data['name']}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return load_study(path)
 
 
 class SwingWorld(tr.Runner):
@@ -234,6 +248,16 @@ class TestSwingAdapter(SwingWorld):
         with pytest.raises(ValueError, match="keepRank"):
             check_overlays("simple", ["backtest/config/simple.json", escape], [])
 
+    def test_an_overlay_cannot_undo_a_fixed_setting(self):
+        """simple's design fixes settings it doesn't tune (here the monthly rebalance); every try would fail on them."""
+        weekly = self.overlay("weekly", {"overrides": {"analyst": {"rebalance": {"schedule": "weekly"}}}})
+        with pytest.raises(ValueError, match=r"simple: .*analyst\.rebalance\.schedule must be 'monthly'"):
+            check_overlays("simple", ["backtest/config/simple.json", weekly], ["topN"])
+        study = load_study_text({"name": "undone", "strategy": "simple", "params": {"topN": {}}, "tries": 1,
+                                 "overlays": ["backtest/config/simple.json", weekly]})
+        with pytest.raises(ValueError, match="rebalance"):
+            ENGINE.build_setup(study)
+
     def test_overlay_may_set_a_tuned_setting_inside_its_limits(self):
         """simple.json sets every setting simple tunes: it is the study's starting point, not an escape."""
         check_overlays("simple", ["backtest/config/simple.json"], ["topN", "lookback", "keepRank", "nameCap"])
@@ -259,6 +283,46 @@ class TestSwingAdapter(SwingWorld):
         with pytest.raises(ValueError, match="strategy.label"):
             check_overlays("live_rules", [labelled], [])
 
+    def edit_close(self, day: int, ticker: str = "L1") -> None:
+        """Change one stored close of ticker on days[day]."""
+        store = Store(Path("app/data/market"), cutoff="")
+        rows = read_series(store, ticker)
+        row = rows[rows.Date == self.days[day]].copy()
+        row["Close"] = row.Close * 1.01
+        store.upsert(ticker, row)
+
+    def test_the_fingerprint_sees_in_sample_data_dividends_tri_and_code_not_later_rows(self):
+        study = load_study_text({"name": "fp", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {}}, "tries": 1})
+        self.tri()
+        Path("backtest/data/dividends.csv").write_text(f"Ticker,ExDate,Amount\nL1,{self.days[300]},2.0\n", encoding="utf-8")
+        first = ENGINE.build_setup(study).fingerprint
+        self.assertEqual(ENGINE.build_setup(study).fingerprint, first)
+        self.edit_close(600)  # on or after the holdout start: never read
+        with open("backtest/data/dividends.csv", "a", encoding="utf-8") as f:
+            f.write(f"L1,{self.days[700]},3.0\n")
+        self.tri(last=899)
+        tri = pd.read_parquet("backtest/data/benchmark/nifty50_tri.parquet")
+        tri.loc[tri.Date == self.days[650], "Close"] *= 2
+        tri.to_parquet("backtest/data/benchmark/nifty50_tri.parquet", index=False)
+        self.assertEqual(ENGINE.build_setup(study).fingerprint, first)
+        seen = {first}
+        for change in ("data", "dividends", "tri", "engine", "strategy"):
+            with contextlib.ExitStack() as stack:
+                if change == "data":
+                    self.edit_close(300)
+                elif change == "dividends":
+                    Path("backtest/data/dividends.csv").write_text(f"Ticker,ExDate,Amount\nL1,{self.days[300]},2.5\n", encoding="utf-8")
+                elif change == "tri":
+                    tri.loc[tri.Date == self.days[450], "Close"] *= 2
+                    tri.to_parquet("backtest/data/benchmark/nifty50_tri.parquet", index=False)
+                elif change == "engine":
+                    stack.enter_context(patch.object(backtest_run, "ENGINE_VERSION", "2"))
+                else:
+                    stack.enter_context(patch.object(swing.strategy_class("live_rules"), "version", "2"))
+                now = ENGINE.build_setup(study).fingerprint
+            self.assertNotIn(now, seen, change)
+            seen.add(now)
+
     def test_in_sample_start_takes_the_longest_look_backs(self):
         items, constraints = SwingTunable().space("live_rules")
         limits = space_from_plain(items, constraints)
@@ -278,6 +342,18 @@ class TestSwingAdapter(SwingWorld):
         both = limits.subset(["regime.smaSlow", "regime.persistenceWeeks"])
         self.assertEqual(in_sample_start("live_rules", [], both), first({"regime.smaSlow": 250, "regime.persistenceWeeks": 6}))
         self.assertGreater(in_sample_start("live_rules", [], both), in_sample_start("live_rules", [], slow))
+
+
+class TestSetup(SwingWorld):
+    def test_the_start_comes_from_the_strategy_s_limits_not_the_narrowed_box(self):
+        """Plateau neighbours one step outside the study's box must start after their own first known regime too."""
+        study = {"name": "slow", "strategy": "live_rules", "params": {"regime.smaSlow": {}, "sizing.cashBuffer": {}}, "tries": 1}
+        wide = ENGINE.build_setup(load_study_text(study)).start
+        narrowed = ENGINE.build_setup(load_study_text(study | {"params": {"regime.smaSlow": {"high": 175}, "sizing.cashBuffer": {}}})).start
+        self.assertEqual(narrowed, wide)
+        limits = space_from_plain(*SwingTunable().space("live_rules")).subset(["regime.smaSlow", "sizing.cashBuffer"])
+        self.assertEqual(wide, in_sample_start("live_rules", [], limits))
+        self.assertGreater(wide, in_sample_start("live_rules", [], limits.narrow({"regime.smaSlow": {"high": 175}})))
 
 
 def test_exposure_counts_the_longest_cash_spell():

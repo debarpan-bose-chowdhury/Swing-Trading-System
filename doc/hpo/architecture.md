@@ -149,7 +149,7 @@ depend on `hpo`.
 | `gate.py` | The four checks (PBO by CSCV, deflated Sharpe, retention, plateau share) and `Gate.judge`. |
 | `runner.py` | The run loop: `run_study`, `gate_study`, the recorded conditions, the `spawn` pool and Ctrl-C handling. |
 | `report.py` | The report as JSON and one self-contained HTML page. |
-| `files.py` | Atomic text writes, with a retry for Windows when a reader holds the file. |
+| `files.py` | Atomic text writes, with a retry for Windows when a reader holds the file; `loads_unique`, a JSON read that refuses a key given twice (study files and the ledger). |
 
 ### Level 2: the adapter (`hpo/adapters/swing.py`)
 
@@ -159,7 +159,8 @@ depend on `hpo`.
 | `SwingGuard` | The holdout start: pinned in the holdout file, else what a run would pin for the index's last date (`peek_start`, which writes nothing). The holdout file and length come from the base config only. Also the openings count per strategy. |
 | `SwingEvaluator` / `SwingFactory` | Runs one try on the backtest engine with the settings written into the run's overrides; loads the point-in-time data once per worker; returns post-tax daily returns indexed by ISO session date, the metrics, and the exposure metrics. The factory pickles, for the `spawn` pool. |
 | `try_key`, `overlay_try_key` | The lifetime try key (ADR 0017). |
-| `config_fingerprint` | sha256 of what a study runs on: backtest.json with the overlays, and the overlaid risk and analyst configs, without paths and notes (ADR 0016). |
+| `config_fingerprint` | sha256 of what a study runs on: backtest.json with the overlays, and the overlaid risk and analyst configs, without paths and notes, plus `in_sample_inputs` (ADR 0016). |
+| `in_sample_inputs` | The data hash of the point-in-time data cut before the holdout, hashes of the dividends and TRI rows before it, `ENGINE_VERSION` and the strategy's `version`. |
 | `check_overlays`, `check_span`, `in_sample_start` | The checks before a study starts (ADR 0014) and its first day. |
 | `candidate_overrides` | What the best try's settings change, written as the candidate overlay. |
 | `SwingEngine` (`ENGINE`) | The adapter as an engine for the command line: the study's setup, the `backtest.run` holdout command, the designs already run by hand, and the backtest's refusals (ADR 0020). |
@@ -181,7 +182,8 @@ fingerprint), `ENGINES` (name to `"module:attribute"`, today only `swing`), `loa
 
 ### Level 2: the command line (`hpo/run.py`)
 
-`--check`, `run`, `resume`, `gate`, `report` and `seed-ledger`; options `--data-dir` and `--ledger`. It loads the engine the
+`--check`, `run`, `resume`, `gate`, `report` and `seed-ledger`; options `--data-dir` and `--ledger` (a study counted in
+any ledger but `hpo/tries.json` writes no candidate and prints no holdout command). It loads the engine the
 study names (default `swing`), builds the study's setup through it, maps errors to exit codes, installs the Ctrl-C handler,
 writes the candidate and the report, and prints the engine's holdout command on a pass.
 
@@ -192,7 +194,8 @@ writes the candidate and the report, and prints the engine's holdout command on 
 1. Load and check the study file. Refuse paths holding `"` or `%`.
 2. Check the overlays against the strategy's limits; build the strategy's space and narrow it to the study's box.
 3. Ask the guard for the holdout start. The in-sample span runs from the study's start to the day before the holdout.
-   The start is the latest first-known-regime day with every look-back-type setting at its high limit, and no earlier
+   The start is the latest first-known-regime day with every tuned look-back-type setting at the strategy's high limit
+   (not the study's narrowed high, since plateau neighbours may step one past the box), and no earlier
    than the session where the index first holds `regime.minRows` rows, so every try covers the same days.
 4. Check that an imported TRI covers the span.
 5. Take the study's lock. A second run of the same study stops here with exit 2.
@@ -207,8 +210,8 @@ writes the candidate and the report, and prints the engine's holdout command on 
    5. Stop when the study has its tries, when the sampler says the space is used up, or after a Ctrl-C.
 8. Gate the best feasible try: run its one-step neighbours (within the strategy's limits) that no try holds yet as
    plateau runs, then judge the four checks.
-9. Write `candidate.json` on a pass (else remove an old one), then `report.json` and `report.html`. Print the message,
-   and on a pass the holdout command. Exit 0, 1 or 3.
+9. Still holding the study's lock: write `candidate.json` on a pass under the lifetime ledger (else remove an old one),
+   then `report.json` and `report.html`. Then print the message, and on such a pass the holdout command. Exit 0, 1 or 3.
 
 ```mermaid
 sequenceDiagram
@@ -231,8 +234,9 @@ sequenceDiagram
     end
     R->>P: plateau runs
     R->>R: four checks
-    R-->>C: Outcome
+    R->>C: finish(Outcome), lock still held
     C->>S: candidate.json, report.json, report.html
+    R-->>C: Outcome
     C-->>D: message, holdout command on a pass, exit code
 ```
 
@@ -315,8 +319,9 @@ taken for every read and add and waits up to 10 seconds.
 ### Recorded conditions (WAF: reliability)
 
 The first run records the in-sample span, the caps, the study (strategy, overlays, settings with their narrowing, goal,
-sampler, seed) and a fingerprint of the configs. `run`, `resume`, `gate` and `report` refuse a store whose conditions changed, naming the
-change. Only `tries` and `workers` may change (ADR 0016).
+sampler, seed), the ledger's resolved path and a fingerprint of the configs and the in-sample inputs (data, dividends and
+TRI before the holdout, engine and strategy versions). `run`, `resume`, `gate` and `report` refuse a store whose
+conditions changed, naming the change. Only `tries` and `workers` may change (ADR 0016).
 
 ### Determinism (WAF: reliability)
 
@@ -401,7 +406,7 @@ plateau share at least 0.8. All four must pass.
 |---|---|---|
 | The first `spawn` run with several workers, and Ctrl-C with several workers on Windows, are untested until the Beast smoke test. | A Windows-only surprise could stop the first real study. | Run a small study with 2 workers on Beast first; press Ctrl-C once in it. |
 | A second Ctrl-C drops the results of tries still running in the pool. | Those tries run again on resume (no loss of finished tries, only time). | Press Ctrl-C once and wait. |
-| The holdout is unpinned until first opened, so its start moves as the data grows. | After a data update an old study can't be resumed or re-reported; its last `report.json` stays. | Start a new study under a new name after a data update. |
+| The holdout is unpinned until the first backtest run (any `backtest.run`, not only an opening) pins it, so until then its start moves as the data grows. | After a data update an old study can't be resumed or re-reported; its last `report.json` stays. | Start a new study under a new name after a data update. |
 | Two runs of one study started in the same few milliseconds after a crash can both take over the stale lock. | Both append to one store; a try may be asked twice under one number. | Don't start two runs of one study at once; if it happens, stop one and start the study again under a new name. |
 | PBO uses the feasible search tries only; a study with few feasible tries has a weak PBO. | PBO may fail or be noisy for small studies. | Use enough tries (the examples use 120). |
 | The deflated Sharpe's N counts every distinct try for life, cost ablations included. | N only grows, so later studies face a harder bar. | Intended: counting more is the conservative side. |

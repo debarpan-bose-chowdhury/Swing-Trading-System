@@ -8,13 +8,14 @@ asked in one append that records how many points the batch wanted, so a search t
 best try's plateau neighbours come from the strategy's limits, not the study's narrower box. A try's key goes into the
 ledger before its result is recorded, so a crash in between re-runs the try and adds the same key again (a no-op). Results
 come back to the main process, which alone writes the store and the ledger. With workers > 1 the tries run in a spawn
-process pool (one evaluator per worker, built by the picklable factory); with workers == 1 they run in this process. An
+process pool of at most one process per CPU (one evaluator per process, built by the picklable factory); with workers == 1 they run in this process. An
 evaluator that raises makes its try failed, with the error text, and the study goes on. Workers ignore Ctrl-C, so a stop
 lets the running batch finish.
 
 The store records the conditions its tries were scored under on the first run: the in-sample start and end, the study's caps
 (the default caps included), the study itself (strategy, overlays, params as written with their narrowing, goal, sampler,
-seed and engine) and the caller's fingerprint of the configs it runs on (so an edited overlay file shows). A later run or
+seed and engine), the caller's fingerprint of the configs, data and code it runs on (so an edited overlay file shows) and the resolved path
+of the ledger its tries are counted in. A later run or
 gate of a store whose tries were scored under other conditions (an unpinned holdout moves as the data grows; a study file
 may be edited) is refused, naming what changed, rather than mixing scores. The study's tries and workers stay free: more
 tries extend a study, and other workers only move the batch boundaries.
@@ -26,6 +27,7 @@ asked but never finished."""
 import json
 import math
 import multiprocessing
+import os
 import signal
 import threading
 from collections.abc import Callable, Iterator
@@ -83,7 +85,10 @@ def _evaluate_in_worker(params: dict, start: str, end: str) -> tuple[TrialResult
 
 
 def _pool(workers: int, make_evaluator: EvaluatorFactory) -> Executor:
-    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_start_worker, initargs=(make_evaluator,))
+    """A spawn pool of at most one process per CPU (a batch of `workers` tries then queues on fewer processes)."""
+    processes = min(workers, os.cpu_count() or 1)
+    return ProcessPoolExecutor(max_workers=processes, mp_context=multiprocessing.get_context("spawn"), initializer=_start_worker,
+                               initargs=(make_evaluator,))
 
 
 class _Evaluations:
@@ -170,10 +175,21 @@ _SPAN = (("inSampleStart", "the in-sample start"), ("inSampleEnd", "the in-sampl
 _STUDY = ("strategy", "overlays", "params", "goal", "sampler", "seed", "engine")
 
 
-def _conditions(spec: StudySpec, start: str, end: str, fingerprint: str | None) -> dict:
+def _conditions(spec: StudySpec, start: str, end: str, fingerprint: str | None, ledger: TryLedger) -> dict:
     study = {"strategy": spec.strategy, "overlays": list(spec.overlays), "params": spec.params, "goal": spec.goal, "sampler": spec.sampler,
              "seed": spec.seed, "engine": spec.engine}
-    return json.loads(json.dumps({"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps, "study": study, "fingerprint": fingerprint}))
+    return json.loads(json.dumps({"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps, "study": study, "fingerprint": fingerprint,
+                                  "ledger": _where(ledger.path)}))
+
+
+def _where(path) -> str:
+    """The ledger's path relative to the working folder (the repo root the CLI runs from), so moving the whole folder keeps a
+    study resumable; an absolute path when it is on another drive."""
+    resolved = Path(path).resolve()
+    try:
+        return Path(os.path.relpath(resolved)).as_posix()
+    except ValueError:  # Windows: another drive has no relative path
+        return resolved.as_posix()
 
 
 def _changes(recorded: dict, now: dict) -> list[str]:
@@ -186,7 +202,9 @@ def _changes(recorded: dict, now: dict) -> list[str]:
                 if study.get(key) != now["study"][key]]
     then, fingerprint = recorded.get("fingerprint"), now["fingerprint"]
     if then != fingerprint:
-        changes.append(f"the configs it runs on changed (fingerprint {_short(then)} to {_short(fingerprint)})")
+        changes.append(f"the configs, data or code it runs on changed (fingerprint {_short(then)} to {_short(fingerprint)})")
+    if recorded.get("ledger") != now["ledger"]:
+        changes.append(f"the lifetime ledger changed from {recorded.get('ledger')} to {now['ledger']}")
     return changes
 
 
@@ -405,6 +423,7 @@ def _run(
     fresh: bool | None,
     fingerprint: str | None,
     warn_unfinished: Callable[[int], None] | None = None,
+    finish: Callable[[Outcome], None] | None = None,
 ) -> Outcome:
     limits, space = study_spaces(spec, tunable)
     locked = _locked_day(guard)
@@ -415,7 +434,7 @@ def _run(
     evaluations = _Evaluations(spec.workers, make_evaluator, start, end)
     with store.lock():
         records = _settle_store(store, fresh)
-        _settle_conditions(store, _conditions(spec, start, end, fingerprint))
+        _settle_conditions(store, _conditions(spec, start, end, fingerprint, ledger))
         unfinished = sum(r["status"] == "asked" for r in records if not r["plateau"])
         if unfinished and warn_unfinished is not None:
             warn_unfinished(unfinished)
@@ -425,10 +444,14 @@ def _run(
             if ending == "stopped":
                 tries = sum(1 for r in store.records() if not r["plateau"] and r["status"] != "asked")
                 message = f"Stopped after {tries} of {spec.tries} tries; resume the study to carry on."
-                return Outcome(None, None, tries, ledger.count(spec.strategy), 1, message)
-            return study.gate(ending)
+                outcome = Outcome(None, None, tries, ledger.count(spec.strategy), 1, message)
+            else:
+                outcome = study.gate(ending)
         finally:
             evaluations.close()
+        if finish is not None:
+            finish(outcome)
+        return outcome
 
 
 def run_study(
@@ -443,13 +466,15 @@ def run_study(
     stop: threading.Event | None = None,
     fresh: bool | None = None,
     fingerprint: str | None = None,
+    finish: Callable[[Outcome], None] | None = None,
 ) -> Outcome:
     """Run or resume the study in folder over start..the day before the holdout, then gate its best try. fresh True refuses a
     store that already holds tries (StudyStarted), False one that holds none (StudyNotStarted), None either way; fingerprint
-    is recorded with the conditions and must match on resume. Raises StudyError for a space the strategy's limits refuse, a
+    is recorded with the conditions and must match on resume; finish, when given, is called with the outcome while the
+    study's lock is still held (to write what depends on it). Raises StudyError for a space the strategy's limits refuse, a
     start on or after the holdout or changed conditions, and Busy (before any of the store's checks) when another run holds
     the study."""
-    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, True, fresh, fingerprint)
+    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, True, fresh, fingerprint, finish=finish)
 
 
 def gate_study(
@@ -465,8 +490,9 @@ def gate_study(
     fresh: bool | None = None,
     fingerprint: str | None = None,
     warn_unfinished: Callable[[int], None] | None = None,
+    finish: Callable[[Outcome], None] | None = None,
 ) -> Outcome:
-    """Gate the study in folder again without searching: only plateau runs it doesn't hold yet are run. fresh and
-    fingerprint as for run_study; warn_unfinished is called under the lock with the number of search tries asked but never
+    """Gate the study in folder again without searching: only plateau runs it doesn't hold yet are run. fresh, fingerprint
+    and finish as for run_study; warn_unfinished is called under the lock with the number of search tries asked but never
     finished, when there are any."""
-    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, False, fresh, fingerprint, warn_unfinished)
+    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, False, fresh, fingerprint, warn_unfinished, finish)

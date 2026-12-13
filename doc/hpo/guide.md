@@ -71,7 +71,7 @@ drawdown cap of -35%.
 | `caps` | no | Limits on metrics, for example `{"postTax.maxDrawdown": {"min": -0.35}}`. A try that breaks a cap scores worst. |
 | `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (walks the step grid in order) or `cmaes` (a search that shifts and reshapes around the best tries; needs 10 finished tries first). |
 | `seed` | no | A whole number, default 0. The same seed gives the same tries. |
-| `workers` | no | How many backtests run at once, default 1. Use 8 on Beast. |
+| `workers` | no | How many backtests run at once, default 1, at most 32. Use 8 on Beast. On a PC with fewer CPUs a batch still holds `workers` tries (so the tries don't depend on the PC), but they run on one process per CPU. |
 | `engine` | no | The backtest engine that runs the study, default `swing` (this repo's `backtest/run.py`). Section 14 adds one. |
 
 Any other key is refused.
@@ -112,7 +112,9 @@ uv run --project hpo python -c "from app.strategy.registry import strategy_class
 
 An overlay may set a tuned setting. That value is just the starting point (the "Default" column in the report); every
 try writes its own value over it. `--check` refuses an overlay that leaves a setting outside its limits or off its grid,
-breaks a constraint, or changes where the holdout is (`evaluation.holdoutFile` or `evaluation.holdoutDays`). It also
+breaks a constraint, undoes one of the strategy's fixed settings (for `simple`, a setting of `simple.json` it doesn't
+tune, such as the monthly rebalance), or changes where the holdout is (`evaluation.holdoutFile` or
+`evaluation.holdoutDays`). It also
 refuses an overlay that sets `strategy.label`, since the backtest records holdout openings under the label and the study
 counts them under the strategy's name.
 
@@ -139,7 +141,9 @@ caps that stop a try that got stuck in cash from passing as a low-risk win:
 - `exposure.investedShare` at least 0.2: on average at least a fifth of the money is invested.
 - `exposure.longestCashSessions` at most 252: never about a year or more in a row with less than 5% invested.
 
-Name either one in `caps` to change it. `--check` prints the caps in force.
+A study can only tighten these two: name one in `caps` to raise the `investedShare` minimum, lower the
+`longestCashSessions` maximum, or add the other bound. A bound you don't name keeps its default, and a study that loosens
+one (for example `"exposure.longestCashSessions": {"max": 400}`) is refused. `--check` prints the caps in force.
 
 ## 4. Check before you run
 
@@ -193,7 +197,9 @@ uv run --project hpo python -m hpo.run run smoke --data-dir hpo/data/smoke --led
 ```
 
 Press Ctrl-C once while it runs, then resume it with the same two options (section 7). The two options keep the smoke
-test's tries out of the real lifetime ledger, so they don't count against the real studies. This is the first real test
+test's tries out of the real lifetime ledger, so they don't count against the real studies. Because of that, a smoke study
+never yields a candidate: with any ledger other than `hpo/tries.json` the study writes no `candidate.json`, prints no
+holdout command, and its report and output warn that its tries aren't in the lifetime ledger. This is the first real test
 of several worker processes on Windows. Delete `hpo\studies\smoke.json` afterwards.
 
 ## 6. Stop a study
@@ -203,6 +209,8 @@ of several worker processes on Windows. Delete `hpo\studies\smoke.json` afterwar
 - Press Ctrl-C twice: with one worker it stops at once. With several workers it waits for the backtests already running
   to end, then drops their results; on Beast that can take a few minutes, so wait. Those tries run again on resume, with
   the same settings. Finished tries are never lost. Don't press a third time.
+- Ctrl-C before the search starts or while the report is being written stops at once: one line with the resume command,
+  exit 1.
 
 ## 7. Resume a study
 
@@ -215,7 +223,9 @@ To run more tries, raise `tries` in the study file (at most 200) and `resume`. Y
 is accepted, but it won't give exactly the same tries as a straight run.
 
 Nothing else may change. If you edit the strategy, overlays, settings, narrowing, goal, sampler, seed or caps, or an
-overlay or app config file, or if new data moved the holdout start, `run`, `resume`, `gate` and `report` refuse the study
+overlay or app config file, or if new data moved the holdout start, or you give another `--ledger`, or the in-sample
+inputs changed (a stored price, index, dividend or TRI row dated before the holdout start, the backtest's
+`ENGINE_VERSION` or the strategy class's `version`), `run`, `resume`, `gate` and `report` refuse the study
 and name the change (`--check` doesn't test this), for example:
 
 ```
@@ -234,7 +244,10 @@ uv run --project hpo python -m hpo.run report simple_core_v1
 `gate` judges the study again without searching. It runs only the plateau runs the study doesn't hold yet. It warns when
 some tries were started but never finished, and points to `resume`.
 
-`report` rebuilds `report.json` and `report.html` from the store and runs nothing. It exits 0 once the report is written.
+`report` rebuilds `report.json` and `report.html` from the store and runs nothing. It judges the gate again on what the
+store holds, so `candidate.json` stays only while that gate passes: if the strategy's lifetime count has grown since
+(other studies ran), the deflated Sharpe check can now fail and the candidate is removed. It exits 0 once the report is
+written.
 
 ## 9. Read the report
 
@@ -332,8 +345,9 @@ hpo/data/<study>/          not in git
 hpo/tries.json             in git: the lifetime ledger
 ```
 
-`--data-dir FOLDER` and `--ledger FILE` move these, for tests. Paths with `"` or `%` in them are refused, because the
-printed commands couldn't be pasted into `cmd`.
+`--data-dir FOLDER` and `--ledger FILE` move these, for tests. A study counted in any ledger other than `hpo/tries.json`
+never yields a candidate, and the store records which ledger it used, so it can't be resumed, gated or reported under
+another one. Paths with `"` or `%` in them are refused, because the printed commands couldn't be pasted into `cmd`.
 
 ## 13. Add a strategy's tunables
 
@@ -418,8 +432,9 @@ behaviour is unchanged.
 - The first run with several workers (each worker is a separate Python process started fresh, which Windows requires) and Ctrl-C with several workers on Windows are untested until the
   Beast smoke test (section 5).
 - A second Ctrl-C drops the results of tries still running in the worker pool. They run again on resume.
-- The holdout is not pinned until it is first opened, so its start moves as new data arrives. After a data update, an old
-  study can't be resumed, gated or re-reported. Its last `report.json` and `report.html` stay as they were.
+- The holdout start is pinned by the first backtest run (any `backtest.run` that isn't refused, not only an opening); the
+  HPO engine never pins it. Until it is pinned its start moves as new data arrives, and after a data update that moves it
+  an old study can't be resumed, gated or re-reported. Its last `report.json` and `report.html` stay as they were.
 - Two runs of the same study started within the same few milliseconds after a crash can both take over the old lock. Don't
   start a study twice at once; if it happens, stop one and start the study again under a new name.
 
@@ -431,7 +446,9 @@ behaviour is unchanged.
 | `busy: the tries ledger ... could not be locked` | Another study is writing the ledger. Try again. |
 | `already holds N tries; resume with: ...` | Use `resume`, not `run`. |
 | `holds no tries; start it with: ...` | Use `run` first. |
-| `the conditions changed since its tries were scored (...)` | Something in the study or its configs changed, or the holdout moved. Start a new study under a new name. |
+| `the conditions changed since its tries were scored (...)` | Something in the study, its configs, its in-sample data or the engine or strategy version changed, the holdout moved, or another `--ledger` was given. Start a new study under a new name. |
+| `the name '...' appears twice in one object` | The study file gives one key twice; JSON would keep only the last. Remove one. |
+| `caps.<metric>: ... loosens the default ...` | A study can only tighten the two stuck-in-cash caps. Remove the cap or tighten it. |
 | `no index under app/data/market` | This PC has no market data. Run the Ticker Data stages, or use Beast. |
 | `... TRI ...` | The imported total return index doesn't cover the in-sample span. Update it with the backtest's prep stages. |
 | `the overlays leave X=... outside its limits` | An overlay sets a tunable setting to a value the strategy doesn't allow. Fix the overlay or use another. |

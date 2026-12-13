@@ -1,12 +1,13 @@
 """The shared atomic writer: the text lands whole with LF line ends, no temp file is left behind, and the final replace is
-retried while Windows still has the file open, giving up with the path named and the temp removed."""
+retried while Windows still has the file open, giving up with the path named and the temp removed. The JSON reader refuses
+a name given twice in one object, at any depth."""
 
 import os
 
 import pytest
 
 from hpo.core import files
-from hpo.core.files import write_text_atomic
+from hpo.core.files import DuplicateName, loads_unique, write_text_atomic
 
 
 def test_writes_the_text_whole_with_lf_line_ends(tmp_path):
@@ -76,3 +77,11 @@ def test_other_errors_are_not_retried(tmp_path, monkeypatch):
         write_text_atomic(tmp_path / "a.txt", "x")
     assert sleeps == []
     assert list(tmp_path.iterdir()) == []
+
+
+def test_loads_unique_refuses_a_name_given_twice_at_any_depth():
+    assert loads_unique('{"a": {"b": 1}, "c": [{"d": 2}]}') == {"a": {"b": 1}, "c": [{"d": 2}]}
+    for text, name in (('{"a": 1, "a": 2}', "a"), ('{"x": [{"b": 1, "b": 1}]}', "b")):
+        with pytest.raises(DuplicateName) as raised:
+            loads_unique(text)
+        assert raised.value.args == (name,)

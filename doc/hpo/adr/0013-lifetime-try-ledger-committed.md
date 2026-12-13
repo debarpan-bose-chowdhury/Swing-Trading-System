@@ -26,4 +26,6 @@ the 8 overlays in `backtest/config/ablate/`, and `simple` alone, with `simple_ke
 - A change to the count shows in git.
 - N only grows, so each new study faces a slightly harder deflated Sharpe bar. That is intended.
 - Two studies of one strategy can run at once; the ledger lock waits up to 10 seconds.
+- `--ledger` points a study at another file (for tests and the smoke test). Such a study's tries aren't the lifetime
+  count, so it never yields a candidate or a holdout command; its store records the ledger, and its report says so.
 - `.gitattributes` keeps the file's line ends as LF on every PC.

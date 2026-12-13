@@ -13,28 +13,30 @@
 STUDY is a study file's path or the name of one in hpo/studies/. The study file's "engine" names the backtest engine that
 runs it (default swing, the engine of backtest/run.py); hpo/engines.py lists the engines and imports only the one a study
 names. A study keeps its store, report and candidate in <data-dir>/<study name>/ (default hpo/data); --ledger is the
-lifetime try ledger (default hpo/tries.json). Exit codes: 0 ok, 1 failed, refused or stopped, 2 busy (another run holds the
-study's lock or the ledger's), 3 gate not met. A refusal is one line on stderr. A busy study is reported as busy before
-anything else about its store is judged.
+lifetime try ledger (default hpo/tries.json; a study counted in any other ledger yields no candidate). Exit codes: 0 ok,
+1 failed, refused or stopped, 2 busy (another run holds the study's lock or the ledger's), 3 gate not met. A refusal is
+one line on stderr. A busy study is reported as busy before anything else about its store is judged.
 
 A study's store records what its tries were scored under (the in-sample span, the caps, the study file's strategy, overlays,
-params with their narrowing, goal, sampler, seed and engine, and the engine's fingerprint of the configs it runs on: for the
-swing engine backtest.json with the overlays' contents and the app's risk and analyst configs with the overlays applied,
-without paths and notes); resume, gate and report refuse a store whose study changed, naming what changed. Only tries and
-workers may change on resume. A resume with another worker count is accepted but is not bit-identical to a straight run:
-each batch asks the sampler for `workers` points from the tries finished before it, so other workers move the batch
-boundaries and the sampler sees another history.
+params with their narrowing, goal, sampler, seed and engine, the ledger's resolved path, and the engine's fingerprint of
+the configs, data and code it runs on: for the swing engine backtest.json with the overlays' contents and the app's risk
+and analyst configs with the overlays applied, without paths and notes, and the in-sample data, dividends and TRI, the
+engine's version and the strategy's version); resume, gate and report refuse a store whose study changed, naming what
+changed. Only tries and workers may change on resume. A resume with another worker count is accepted but is
+not bit-identical to a straight run: each batch asks the sampler for `workers` points from the tries finished before it,
+so other workers move the batch boundaries and the sampler sees another history.
 
-run, resume and gate write report.json and report.html and, when the gate passes, candidate.json (an overlay holding what
-the best try's settings change, stacked after the study's overlays) and print the engine's command that opens the holdout
-with it (none for an engine without a holdout); any other result removes an old candidate.json, so the file is there only
-while the last gate passed. The HPO engine never opens or pins the holdout: the printed command is for Deba to run. A study
-file, overlay, data dir or ledger path holding a double quote or % is refused, since the printed commands could not quote it
-(cmd expands %VAR% inside quotes).
+run, resume, gate and report write report.json and report.html and, when the gate passes, candidate.json (an overlay
+holding what the best try's settings change, stacked after the study's overlays) and print the engine's command that opens
+the holdout with it (none for an engine without a holdout); any other result removes an old candidate.json, so the file is
+there only while the last gate passed. They write these while they still hold the study's lock. The HPO engine never opens
+or pins the holdout: the printed command is for Deba to run. A study file, overlay, data dir or ledger path holding a
+double quote or % is refused, since the printed commands could not quote it (cmd expands %VAR% inside quotes).
 
 Ctrl-C: the first sets the runner's stop event, so the study stops once the running tries are recorded (a stop during the
 last search batch still gates what finished); a second stops now: a try running in this process is dropped, a worker pool
-still lets its running tries finish, and the dropped tries run again with the same settings on resume.
+still lets its running tries finish, and the dropped tries run again with the same settings on resume. A Ctrl-C outside
+the search (while the setup is built or the report written) stops at once with one line and the resume command.
 
 The study lock (hpo.core.store.exclusive_lock) takes over a lock whose process is gone. Two runs of one study started at
 the same moment after a crash can both read the same dead process id: each removes the stale lock and creates its own, and
@@ -116,17 +118,32 @@ class _Context:
     folder: Path
 
     def again(self, command: str) -> str:
-        """The command line that runs `command` on this study with the same options."""
-        options = "".join(f" --{name.replace('_', '-')} {shell_arg(value)}" for name, value, default in
-                          (("data_dir", self.args.data_dir, DATA_DIR), ("ledger", self.args.ledger, LEDGER)) if value != default)
-        return f"{ME} {command} {shell_arg(self.args.study)}{options}"
+        return _again(self.args, command)
 
     def ledger(self) -> TryLedger:
         return TryLedger(Path(self.args.ledger))
 
+    def side_ledger(self) -> str | None:
+        """The ledger's path when it is not the lifetime ledger (hpo/tries.json): its tries don't count for the strategy's
+        lifetime, so the study yields no candidate and no holdout command. None for the lifetime ledger."""
+        return None if Path(self.args.ledger).resolve() == Path(LEDGER).resolve() else Path(self.args.ledger).as_posix()
+
+    def warn_side_ledger(self, out=None) -> None:
+        """On a side ledger, one warning line on out (default stderr)."""
+        if self.side_ledger() is not None:
+            print(f"warning: {self.side_ledger()} is not the lifetime ledger {LEDGER}, so its tries aren't the strategy's lifetime "
+                  "count and the study yields no candidate", file=out or sys.stderr)
+
     def ports(self) -> dict:
         return {"tunable": self.setup.tunable, "guard": self.setup.guard, "make_evaluator": self.setup.factory, "start": self.setup.start,
                 "folder": self.folder, "ledger": self.ledger(), "fingerprint": self.setup.fingerprint}
+
+
+def _again(args: argparse.Namespace, command: str) -> str:
+    """The command line that runs `command` on the study with the same options."""
+    options = "".join(f" --{name.replace('_', '-')} {shell_arg(value)}" for name, value, default in
+                      (("data_dir", args.data_dir, DATA_DIR), ("ledger", args.ledger, LEDGER)) if value != default)
+    return f"{ME} {command} {shell_arg(args.study)}{options}"
 
 
 def _study_path(study: str) -> Path:
@@ -169,6 +186,7 @@ def _check(ctx: _Context) -> int:
           f"{ctx.setup.guard.openings(spec.strategy)} times for {spec.strategy})")
     print(f"lifetime tries for {spec.strategy}: {read_counts(Path(ctx.args.ledger)).get(spec.strategy, 0)}")
     print(f"tries: {spec.tries} ({finished} finished in {ctx.folder.as_posix()})")
+    ctx.warn_side_ledger(out=sys.stdout)
     print("check ok: nothing written")
     return 0
 
@@ -204,18 +222,6 @@ def _study_lock(folder: Path) -> Iterator[None]:
         raise
 
 
-class _Interrupted(Exception):
-    """A second Ctrl-C stopped the study at once (exit 1, the message alone)."""
-
-
-@contextlib.contextmanager
-def _interrupted(ctx: _Context) -> Iterator[None]:
-    try:
-        yield
-    except KeyboardInterrupt:
-        raise _Interrupted(f"interrupted; resume with: {ctx.again('resume')}") from None
-
-
 @contextlib.contextmanager
 def _wrong_store(ctx: _Context) -> Iterator[None]:
     """The runner's refusal of a started store for run, or an empty one for the rest, with the command to use instead."""
@@ -229,8 +235,8 @@ def _wrong_store(ctx: _Context) -> Iterator[None]:
 
 def _search(ctx: _Context, first: bool) -> int:
     stop = threading.Event()
-    with _ctrl_c(stop), _study_lock(ctx.folder), _wrong_store(ctx), _interrupted(ctx):
-        outcome = run_study(ctx.spec, **ctx.ports(), stop=stop, fresh=first)
+    with _ctrl_c(stop), _study_lock(ctx.folder), _wrong_store(ctx):
+        outcome = run_study(ctx.spec, **ctx.ports(), stop=stop, fresh=first, finish=lambda done: _write(ctx, done))
     return _finish(ctx, outcome)
 
 
@@ -241,19 +247,20 @@ def _gate(ctx: _Context) -> int:
               file=sys.stderr)
 
     stop = threading.Event()
-    with _ctrl_c(stop), _study_lock(ctx.folder), _wrong_store(ctx), _interrupted(ctx):
-        outcome = gate_study(ctx.spec, **ctx.ports(), stop=stop, fresh=False, warn_unfinished=warn)
+    with _ctrl_c(stop), _study_lock(ctx.folder), _wrong_store(ctx):
+        outcome = gate_study(ctx.spec, **ctx.ports(), stop=stop, fresh=False, warn_unfinished=warn, finish=lambda done: _write(ctx, done))
     return _finish(ctx, outcome)
 
 
 def _report(ctx: _Context) -> int:
-    with _study_lock(ctx.folder), _wrong_store(ctx):
-        outcome = gate_study(ctx.spec, **ctx.ports(), stop=_set(), fresh=False)  # a set stop: no plateau run is started
-    if outcome.exit_code == 1:
-        outcome = replace(outcome, message=f"The gate isn't finished (plateau runs are missing); finish it with: {ctx.again('gate')}")
-    _write_report(ctx, outcome, _holdout_command(ctx, outcome))
-    print(outcome.message)
-    print(f"report: {(ctx.folder / 'report.html').as_posix()}")
+    def reported(outcome: Outcome) -> Outcome:
+        if outcome.exit_code != 1:
+            return outcome
+        return replace(outcome, message=f"The gate isn't finished (plateau runs are missing); finish it with: {ctx.again('gate')}")
+
+    with _study_lock(ctx.folder), _wrong_store(ctx):  # a set stop: no plateau run is started
+        outcome = gate_study(ctx.spec, **ctx.ports(), stop=_set(), fresh=False, finish=lambda done: _write(ctx, reported(done)))
+    _show(ctx, reported(outcome))
     return 0
 
 
@@ -268,8 +275,9 @@ def _passed(outcome: Outcome) -> bool:
 
 
 def _holdout_command(ctx: _Context, outcome: Outcome) -> str | None:
-    """The engine's holdout command when the gate passed, else None (and None for an engine without a holdout)."""
-    if not _passed(outcome):
+    """The engine's holdout command when the gate passed under the lifetime ledger, else None (and None for an engine without
+    a holdout)."""
+    if not _passed(outcome) or ctx.side_ledger() is not None:
         return None
     return ctx.engine.holdout_command(ctx.spec, ctx.folder / "candidate.json", ctx.setup.guard.openings(ctx.spec.strategy))
 
@@ -278,17 +286,21 @@ def _write_report(ctx: _Context, outcome: Outcome, command: str | None) -> None:
     """Write report.json and report.html."""
     spec, openings = ctx.spec, ctx.setup.guard.openings(ctx.spec.strategy)
     rep = report.build(spec, TrialStore(ctx.folder).records(), outcome, ctx.setup.tunable.defaults(spec.strategy, list(spec.overlays)),
-                       outcome.lifetime, command, openings=openings)
+                       outcome.lifetime, command, openings=openings, ledger=ctx.side_ledger())
     report.write_json(rep, ctx.folder / "report.json")
     report.write_html(rep, ctx.folder / "report.html")
 
 
-def _finish(ctx: _Context, outcome: Outcome) -> int:
-    """On a pass the candidate overlay, else no candidate; then the report (so a report naming the candidate never stands
-    without it); the candidate and the engine's holdout command on a pass; the exit code."""
-    passed, command = _passed(outcome), _holdout_command(ctx, outcome)
-    candidate = ctx.folder / "candidate.json"
-    if passed:
+def _yields_candidate(ctx: _Context, outcome: Outcome) -> bool:
+    return _passed(outcome) and ctx.side_ledger() is None
+
+
+def _write(ctx: _Context, outcome: Outcome) -> None:
+    """Under the study's lock: the candidate overlay when the gate passed under the lifetime ledger, else no candidate.json
+    (the file is there only while the last gate passed); then the report, so a report naming the candidate never stands
+    without it."""
+    command, candidate = _holdout_command(ctx, outcome), ctx.folder / "candidate.json"
+    if _yields_candidate(ctx, outcome):
         best = outcome.best
         where = "the holdout command is in report.json" if command is not None else f"the {ctx.spec.engine} engine has no holdout command"
         note = (f"Candidate of hpo study {ctx.spec.name} (strategy {ctx.spec.strategy}): try {best['number']}'s settings, which passed "
@@ -297,13 +309,25 @@ def _finish(ctx: _Context, outcome: Outcome) -> int:
     else:
         candidate.unlink(missing_ok=True)
     _write_report(ctx, outcome, command)
+
+
+def _show(ctx: _Context, outcome: Outcome) -> None:
+    """The result's lines: a side ledger's warning, the message, the report, and the candidate and holdout command when it
+    yields one."""
+    ctx.warn_side_ledger()
     print(outcome.message)
     print(f"report: {(ctx.folder / 'report.html').as_posix()}")
-    if passed:
-        print(f"candidate: {candidate.as_posix()}")
+    if _yields_candidate(ctx, outcome):
+        print(f"candidate: {(ctx.folder / 'candidate.json').as_posix()}")
+    command = _holdout_command(ctx, outcome)
     if command is not None:
         print("open the holdout with:")
         print(command)
+
+
+def _finish(ctx: _Context, outcome: Outcome) -> int:
+    """After run, resume or gate wrote their outputs: the result's lines, the resume command when stopped, the exit code."""
+    _show(ctx, outcome)
     if outcome.exit_code == 1:
         print(f"stopped; resume with: {ctx.again('resume')}", file=sys.stderr)
     return outcome.exit_code
@@ -350,16 +374,25 @@ def _line(error: BaseException) -> str:
     return " ".join(str(error).split()) or type(error).__name__
 
 
+def _interrupted(args: argparse.Namespace | None) -> str:
+    """The line for a Ctrl-C that stopped a command at once, with the resume command for a study command."""
+    if args is None or args.command not in ("run", "resume", "gate", "report") or args.study is None:
+        return "interrupted"
+    return f"interrupted; resume with: {_again(args, 'resume')}"
+
+
 def main(argv: list[str] | None = None) -> int:
+    args = None
     try:
-        return _dispatch(_parser().parse_args(argv))
+        args = _parser().parse_args(argv)
+        return _dispatch(args)
     except _Done as done:
         return done.code
     except Busy as error:
         print(_line(error), file=sys.stderr)
         return 2
-    except _Interrupted as error:
-        print(error, file=sys.stderr)
+    except KeyboardInterrupt:  # a second Ctrl-C during a search, or one outside it (setup, writing the report)
+        print(_interrupted(args), file=sys.stderr)
         return 1
     except (_Refused, StudyError, ValueError, OSError, RuntimeError, BrokenProcessPool) as error:
         print(f"error: {_line(error)}", file=sys.stderr)

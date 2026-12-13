@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from hpo.core.files import write_text_atomic
+from hpo.core.files import DuplicateName, loads_unique, write_text_atomic
 from hpo.core.store import Busy, exclusive_lock
 
 
@@ -76,25 +76,12 @@ def read_counts(path: Path) -> dict[str, int]:
     return {name: len(keys) for name, keys in _load(Path(path)).items()}
 
 
-class _DuplicateName(ValueError):
-    pass
-
-
-def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    data = {}
-    for name, value in pairs:
-        if name in data:
-            raise _DuplicateName(name)
-        data[name] = value
-    return data
-
-
 def _load(path: Path) -> dict[str, set[str]]:
     try:
-        data = json.loads(path.read_bytes(), object_pairs_hook=_unique)
+        data = loads_unique(path.read_bytes())
     except FileNotFoundError:
         return {}
-    except _DuplicateName as error:
+    except DuplicateName as error:
         raise ValueError(f"{path}: the name {error.args[0]!r} appears twice in one object") from None
     except ValueError as error:
         raise ValueError(f"{path}: not JSON ({error})") from None

@@ -1,22 +1,23 @@
 """The study file: a JSON object naming the strategy, its overlays, the settings to tune (each may narrow low/high), the goal,
 caps, sampler, number of tries, seed, workers and the engine that runs it (a name, None when the file names none; which
-names exist is the caller's business). load_study checks its shape and the hard caps, and puts the study's caps over
-the default caps (a cap the study names replaces the default one for that metric); narrowing against the strategy's own limits
-happens in the runner."""
+names exist is the caller's business). load_study checks its shape and the hard caps, and puts the study's caps over the
+default caps bound by bound (a study may add a bound or tighten a default one, never loosen it); narrowing against the
+strategy's own limits happens in the runner."""
 
 import copy
-import json
 import math
 import numbers
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from hpo.core.files import DuplicateName, loads_unique
 from hpo.core.objectives import CAP_KEYS, DEFAULT_CAPS, DEFAULT_GOAL, GOALS
 from hpo.core.sampler import SAMPLERS as _SAMPLER_REGISTRY
 
 MAX_PARAMS = 8
 MAX_TRIES = 200
+MAX_WORKERS = 32
 SAMPLERS = tuple(_SAMPLER_REGISTRY)
 
 _NAME = re.compile(r"[a-z0-9_]+")
@@ -119,9 +120,15 @@ def _caps(data: dict) -> dict[str, dict]:
             raise StudyError(f"caps.{key}: must be an object holding min and/or max (got {cap!r})")
         if not all(_is_real(bound) for bound in cap.values()):
             raise StudyError(f"caps.{key}: min and max must be finite numbers (got {cap!r})")
-        if "min" in cap and "max" in cap and cap["min"] > cap["max"]:
-            raise StudyError(f"caps.{key}: min {cap['min']} is above max {cap['max']}")
-        caps[key] = dict(cap)
+        default = DEFAULT_CAPS.get(key, {})
+        if "min" in cap and "min" in default and cap["min"] < default["min"]:
+            raise StudyError(f"caps.{key}: min {cap['min']} loosens the default min {default['min']}; a study can only tighten it")
+        if "max" in cap and "max" in default and cap["max"] > default["max"]:
+            raise StudyError(f"caps.{key}: max {cap['max']} loosens the default max {default['max']}; a study can only tighten it")
+        merged = dict(default) | cap
+        if "min" in merged and "max" in merged and merged["min"] > merged["max"]:
+            raise StudyError(f"caps.{key}: min {merged['min']} is above max {merged['max']}")
+        caps[key] = {bound: merged[bound] for bound in ("min", "max") if bound in merged}
     return copy.deepcopy(DEFAULT_CAPS) | caps
 
 
@@ -129,7 +136,9 @@ def load_study(path) -> StudySpec:
     """Read and check a study file; raise StudyError naming the field on any problem."""
     path = Path(path)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = loads_unique(path.read_text(encoding="utf-8"))
+    except DuplicateName as error:
+        raise StudyError(f"{path}: the name {error.args[0]!r} appears twice in one object") from None
     except (OSError, ValueError) as error:
         raise StudyError(f"{path}: can't read the study file ({error})") from error
     if not isinstance(data, dict):
@@ -150,6 +159,6 @@ def load_study(path) -> StudySpec:
         sampler=_choice(data, "sampler", "tpe", SAMPLERS),
         tries=_int(data, "tries", None, 1, MAX_TRIES),
         seed=_int(data, "seed", 0, 0),
-        workers=_int(data, "workers", 1, 1),
+        workers=_int(data, "workers", 1, 1, MAX_WORKERS),
         engine=_name(data, "engine") if "engine" in data else None,
     )

@@ -25,12 +25,13 @@ The adapter reports two exposure metrics for every try, from the engine's per-se
 
 Every study gets two default caps: `exposure.investedShare` at least 0.2, and `exposure.longestCashSessions` at most 252
 (about a year). A try that breaks either is infeasible: scored worst, never the candidate, and seen as failing by the
-plateau check. A study may name either cap in its `caps` to change it; a cap the study names replaces the default for
-that metric.
+plateau check. A study can only tighten them: its `caps` merge over the defaults bound by bound, so naming a `max` keeps
+the default `min`, and a study `min` below a default `min` or a study `max` above a default `max` is refused, naming the
+cap. Caps on other metrics are the study's own.
 
 ## Consequences
 
-- A strategy that really should sit in cash for over a year needs a study that relaxes the cap on purpose, which shows in
-  the study file and the report.
+- A strategy that really should sit in cash for over a year can't be tuned under these caps by editing a study file;
+  loosening them is a change to `DEFAULT_CAPS` in `hpo/core/objectives.py`, which shows in review.
 - The caps are recorded in the store's conditions, so a store scored without them can't be resumed under them.
 - `--check` prints the effective caps.

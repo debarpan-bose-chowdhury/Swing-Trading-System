@@ -357,3 +357,14 @@ def test_report_of_a_real_study(tmp_path):
     assert json.loads(report.write_json(rep, tmp_path / "r.json").read_text(encoding="utf-8")) == rep
     assert "<svg" in report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")
     assert outcome.used_up is False and rep["summary"]["verdict"]["usedUp"] is False
+
+
+def test_a_side_ledger_warns_and_shows_no_holdout_command(tmp_path):
+    rep = report.build(SPEC, RECORDS, _outcome(), DEFAULTS, 860, COMMAND, ledger="tmp/side-tries.json")
+    warning = rep["summary"]["ledgerWarning"]
+    assert "tmp/side-tries.json" in warning and "not the lifetime ledger" in warning and "no candidate" in warning
+    assert rep["holdoutCommand"] is None
+    page = report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")
+    head = page.split("</h1>", 1)[1].split("<h2", 1)[0]
+    assert "not the lifetime ledger" in head and "--open-holdout" not in page
+    assert _build()["summary"]["ledgerWarning"] is None

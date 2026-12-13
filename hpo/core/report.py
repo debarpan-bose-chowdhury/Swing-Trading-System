@@ -4,7 +4,8 @@ strategy's defaults and the lifetime try count, written as JSON and as one HTML 
 Goal values show in the goal's own units (a minimised goal's stored score is negated back); a failed or infeasible try shows
 its status, not a number. Progress and the per-setting scatter use the study's search tries only, "best so far" over its
 feasible ones; plateau runs show in the try table and the warnings. The summary line always carries the lifetime try count
-next to the best value, since the deflated Sharpe check is judged against it. The holdout command shows only on a pass.
+next to the best value, since the deflated Sharpe check is judged against it. The holdout command shows only on a pass
+(and never for tries counted in a ledger other than the lifetime one, which the summary warns about).
 
 JSON: plain types only (NaN and infinity as null), sorted keys, so json.loads of the file equals the dict. HTML: one
 self-contained page (inline CSS and SVG; no scripts, no links: an address in a text is left out of the page and kept in the
@@ -42,16 +43,19 @@ def build(
     holdout_command: str | None,
     *,
     openings: int | None = None,
+    ledger: str | None = None,
 ) -> dict:
     """The report of a study: its summary, best settings against the strategy's defaults, progress, scatter, gate, tries and
     warnings. outcome is the runner's Outcome; records are the store's records; lifetime is the strategy's lifetime tries;
-    openings, when given, is how many times the holdout has been opened (the guard's count), shown in the summary."""
+    openings, when given, is how many times the holdout has been opened (the guard's count), shown in the summary; ledger,
+    when given, is the ledger the tries were counted in because it is not the lifetime one: the summary then warns that the
+    study yields no candidate, and no holdout command is shown."""
     goal = GOALS[spec.goal]
     search = [r for r in records if not r["plateau"] and r["status"] != "asked"]
     best = outcome.best
     best_value = _shown(goal, best) if best is not None else None
     verdict = _verdict(outcome)
-    passed = outcome.gate is not None and bool(outcome.gate.passed)
+    shows_command = outcome.gate is not None and bool(outcome.gate.passed) and ledger is None
     head = f"best {_num(best_value)}" if best_value is not None else "no best value"
     opened = "" if openings is None else f", holdout opened {_count(openings, 'time', 'times')}"
     line = (
@@ -73,12 +77,15 @@ def build(
             "holdoutOpenings": openings,
             "verdict": verdict,
             "line": line,
+            "ledgerWarning": None if ledger is None else (
+                f"These tries are counted in {ledger}, not the lifetime ledger, so the deflated Sharpe check doesn't see the "
+                "strategy's lifetime tries and the study yields no candidate."),
         },
         "best": _best(spec, best, defaults),
         "progress": _progress(goal, search),
         "scatter": _scatter(spec, goal, search),
         "gate": _gate(outcome.gate),
-        "holdoutCommand": holdout_command if passed else None,
+        "holdoutCommand": holdout_command if shows_command else None,
         "trials": [_trial(goal, r) for r in records],
         "warnings": _warnings(search, records),
         "manifest": best.get("manifest") if best is not None else None,
@@ -505,6 +512,7 @@ def html_page(rep: dict) -> str:
     body = [
         f'<h1 class="{css}">{_esc(summary["line"])}</h1>' if css else f"<h1>{_esc(summary['line'])}</h1>",
         f'<p class="sub">{_esc(sub)}</p>',
+        f'<p class="neg">{_esc(summary["ledgerWarning"])}</p>' if summary["ledgerWarning"] else "",
         f'<p class="note">{_esc(rep["message"])}</p>',
         _holdout(rep),
         _best_table(rep),
