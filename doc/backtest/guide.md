@@ -1,0 +1,433 @@
+# Backtest engine: user guide
+
+How to prepare data, run a strategy, compare cases, open the holdout and read the report. The design is in
+[architecture.md](architecture.md) and the decisions in [adr/](adr/).
+
+Every command runs from the repo root with the backtest's own uv project:
+
+```
+uv run --project backtest python -m backtest.<module> <flags>
+```
+
+Exit codes: 0 ok, 1 failed or refused (the message says why), 3 an input is missing (run the upstream stage it names).
+
+## 1. Install
+
+```
+uv sync
+uv sync --project backtest
+uv run --project backtest python -m backtest.run --check
+```
+
+`backtest/pyproject.toml` depends on the root project (editable) plus numpy, pandas and pyarrow. `run --check` validates
+`backtest/config/backtest.json`, the compat and compare overlays and the app configs, says where the holdout starts and whether
+a Nifty 50 TRI is imported. It needs no network and writes nothing.
+
+Tests (offline, synthetic data):
+
+```
+uv run --project backtest pytest -c backtest/pyproject.toml
+```
+
+## 2. Prepare data on Beast
+
+The full price history lives on Beast. The backtest reads the Ticker Data System's store under `app/data/market` (prices and
+the `^NSEI` index) and writes everything it derives to `backtest/data/` (git-ignored).
+
+### 2.1 The point-in-time universe (once, then when you want newer data)
+
+Needs a machine that can reach NSE.
+
+```
+uv run --project backtest python -m backtest.bhav --probe           # one file of each bhavcopy format; must pass first
+uv run --project backtest python -m backtest.bhav --download        # slow, resumable
+uv run --project backtest python -m backtest.bhav --build
+uv run --project backtest python -m backtest.universe --links
+uv run --project backtest python -m backtest.universe --validate-adjust
+uv run --project backtest python -m backtest.universe --build-pit   # -> backtest/data/pit/
+```
+
+`universe.mode` is `"pit"` by default and needs `universe.adjustValidated: true` (shipped true; set it false and re-run
+`--validate-adjust` if the split detector changes). `backtest.universe --tune-adjust` scores the split detector against
+Yahoo's split list; `backtest.bhav --crosscheck` compares Yahoo with NSE.
+
+### 2.2 Dividends
+
+```
+uv run --project backtest python -m backtest.prep --dividends       # Yahoo dividends and splits (network) -> backtest/data/dividends.csv
+```
+
+Without this file a run credits no dividends and its report carries the label "No dividends file".
+
+### 2.3 Scan the data before a long run
+
+```
+uv run --project backtest python -m backtest.prep --scan
+```
+
+Offline. Writes `backtest/data/data_report.json` and `backtest/data/anomalies.csv`. Read `calendar.noIndexRow` in the JSON:
+these are NSE trading days with no `^NSEI` row. A default run stops on the first such day inside its span ("no benchmark row
+for <date>", see Troubleshooting), so fix them before a long run. `calendar.notTrading` lists index rows on days the
+calendar calls closed; a run skips them and lists them on the report.
+
+### 2.4 The benchmark: Nifty 50 TRI
+
+Download the Nifty 50 total-return index history as CSV from niftyindices.com (by hand), then import it:
+
+```
+uv run --project backtest python -m backtest.prep --benchmark <path to the CSV>
+```
+
+The CSV needs a `Date` column and a `Total Returns Index` or `Close` column (header case and spaces are ignored; when both
+exist the total-return column is used). The import writes `backtest/data/benchmark/nifty50_tri.parquet`. It refuses (nothing
+written) a file with an unreadable date, a missing or non-positive close, two closes on one date, or a gap of more than 5
+trading sessions between two rows.
+
+A run also refuses a TRI that is too short or stale: the TRI must cover the run's first and last session, at most 5 sessions
+short at either end; otherwise the run stops before anything is opened or recorded. Re-import a newer CSV when you add data.
+With no TRI imported, runs compare with the Nifty 50 price index and say so ("this understates the benchmark").
+
+### 2.5 Optional: the surveillance proxy
+
+Off by default (`surv.proxy: false`; reports say "Surveillance NOT modelled"). `backtest.surv_proxy --snapshot` keeps the app's
+surveillance lists, `--calibrate` scores thresholds against them; fill `surv.circuit` and `surv.thin` from its output and set
+`surv.proxy: true`. Reports then say "PROVISIONAL".
+
+## 3. Run
+
+```
+uv run --project backtest python -m backtest.run
+```
+
+This runs the strategy named by `strategy.name` (default `live_rules`) on the point-in-time universe from the first day the
+regime is known (or `window.start`) to the day before the holdout start. A progress line is printed per 5% with the simulated
+date, elapsed time and an ETA. At the end it prints a summary line and the two files it wrote:
+
+```
+backtest/data/runs/run_<start>_<end>_<config hash>.json
+backtest/data/runs/run_<start>_<end>_<config hash>.html
+```
+
+| Flag | What it does |
+|---|---|
+| `--check` | Validate everything a run and a compare would use; say where the holdout starts. No network, no writes. |
+| `--overlay FILE` | Deep-merge a partial `backtest.json` over the config; repeatable, merged in order (a later file wins). |
+| `--set KEY=VALUE` | Edit one key of the live risk or analyst config in memory, after the overlays; repeatable. |
+| `--strategy NAME` | The strategy to run (default `strategy.name`). |
+| `--start D`, `--end D` | First and last simulated day (ISO dates). Default start: `window.start`, else the first known regime. Default end: the day before the holdout start. |
+| `--open-holdout` | Run through the end of the data and score the holdout (recorded, see section 6). |
+| `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
+| `--losses` | Also write `<run>_trades.csv` (every lot with its reasons and costs) and `<run>_losses.txt` (summary tables and an independent accounting check). Single runs only. |
+| `--compare [OVERLAY ...]` | One case per overlay, in parallel processes (section 5). |
+| `--workers N` | `--compare`: parallel processes (default `compute.workers`; 1 = one after another). |
+
+## 4. Overlays and --set
+
+An overlay is a JSON file with only the keys you change. Overlays stack:
+
+```
+uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json
+uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --overlay backtest/config/simple_keep30.json
+```
+
+Shipped overlays:
+
+| File | What it changes |
+|---|---|
+| `backtest/config/compat.json` | The old engine's behaviour: `engine.compat: true`, `ledger.paise: false`, `ledger.delistGraceSessions: 0`. |
+| `backtest/config/compare/pit_0.json`, `pit_50.json`, `pit_100.json` | Point-in-time universe with a write-off share of 0, 0.5 and 1.0. |
+| `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. |
+| `backtest/config/simple.json` | The simple design (monthly 12-1 momentum over volatility, 10 names a bucket, no ATR stops, heat cap, ladder or BEAR cap). |
+| `backtest/config/simple_keep30.json`, `simple_no_small.json` | Stacked on `simple.json`: hold while in the top 30; no small caps. |
+| `backtest/config/ablate/*.json` | One layer of the default strategy switched off each (`shipped`, `no_ladder`, `no_stops`, `no_ladder_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`). |
+
+The simple design and its variants are settings of the `live_rules` strategy, so their runs carry the strategy name
+`live_rules` (this matters for the holdout, section 6).
+
+`--set` edits the live configs only: `risk.<path>=value` or `analyst.<path>=value`. The value is read as JSON (numbers,
+`true`/`false`, `null`, lists, objects), otherwise as text. Examples:
+
+```
+--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500
+--set analyst.selector.momentumSkipDays=21
+```
+
+A backtest key (for example `ledger.delistGraceSessions`) is changed with an overlay file, not `--set`. Costs (charges and
+slippage) are the analyst's cost model: change them with `overrides.analyst.costs` in an overlay (see `backtest/config/ablate/half_slippage.json`).
+
+## 5. Compare
+
+```
+uv run --project backtest python -m backtest.run --compare
+```
+
+With no overlay names, `--compare` runs the standard set: `pit_0`, `pit_50`, `pit_100` and `today`. Each case is
+`backtest.json` + any `--overlay` files + the case + any `--set`. Cases run in parallel processes; the parent writes one report
+per case (`run_..._<case>.json` and `.html`) and prints a table: post-tax CAGR, max drawdown, Sharpe, excess over the
+benchmark, windows won, write-off exits, rupees written off, owner restarts, fills.
+
+Pass your own cases as overlay files, for example the ablations:
+
+```
+uv run --project backtest python -m backtest.run --compare backtest/config/ablate/*.json
+uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --compare backtest/config/ablate/*.json
+```
+
+Two cases may not share a file name. `--compare` never opens the holdout and does not take `--losses`. If a case makes no
+fills, the table says so: the live sizing minimums may stop every order at the backtest's capital; re-run with lower
+minimums (`--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500`).
+
+## 6. The holdout
+
+The holdout is the last `evaluation.holdoutDays` (730) calendar days of data. Its start is pinned in `backtest/holdout.json`
+the first time a run needs it and does not move as data grows. `run --check` shows the start without pinning it.
+
+- **Locked by default.** A run without `--open-holdout` ends the day before the start, and the data, dividends and TRI it gets
+  are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.
+- **Open once per strategy.** `--open-holdout` runs through the end of the data, scores the holdout against the taxed Nifty 50
+  TRI and records the opening (date, strategy version, config hash, result) under the strategy's name.
+- **Reopen with a reason.** A second opening for the same strategy name is refused unless you give
+  `--reopen-holdout "<reason>"`. The opening number and the reason appear on the report's first line.
+- **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. `live_rules`, `simple`,
+  `simple_keep30` and `simple_no_small` are recorded as already opened (their earlier runs went through 2026), so their next
+  opening needs a reason.
+
+```
+uv run --project backtest python -m backtest.run --open-holdout
+uv run --project backtest python -m backtest.run --open-holdout --reopen-holdout "new strategy version 2 after review"
+```
+
+A changed config or strategy version counts as the same strategy unless its name changes; the overlays in section 4 all run
+under `live_rules`. An opened run's files end in `_holdout`.
+
+## 7. Reading the report
+
+### The verdict line
+
+The report's first line (the HTML title and heading, and `headline` in the JSON):
+
+- holdout locked: `Verdict: windows: passed (<won> of <n> beat the taxed Nifty 50 TRI; need 60%), holdout: not opened`
+- passed: `Verdict: PASS — beat the Nifty 50 TRI on the holdout and in <won> of <n> windows (need 60%)`
+- failed: `Verdict: FAIL — holdout: failed, windows: passed (<won> of <n> beat the taxed Nifty 50 TRI; need 60%)`
+
+An opened run adds `· holdout opening <n>, reason: <reason>`. A strategy passes only if, after charges and tax, it beats the
+taxed benchmark on the holdout and in at least `evaluation.windowPassShare` of the rolling windows. Each window's benchmark is a
+buy-and-hold of the TRI, bought with the strategy's post-tax value at the window's start and taxed when sold at its end.
+
+### The sections
+
+| Section | What it shows |
+|---|---|
+| Summary against the benchmark | Pre-tax, post-tax and benchmark metrics side by side: CAGR, volatility, Sharpe, Sortino, Calmar, max drawdown and its length, time under water, the TradingView-style extras, trade figures, and the comparison with the benchmark (excess CAGR, beta, alpha, tracking error, information ratio, up and down capture). |
+| Equity and drawdown | Pre-tax and post-tax NAV against the benchmark (and the price index when the TRI is the benchmark), and the drawdown. |
+| Returns per calendar year | Pre-tax, post-tax and benchmark. |
+| Rolling windows | Each 3-year window's CAGR, drawdown, the taxed benchmark's CAGR, the excess and whether it was won. |
+| Holdout | "Not opened" with its start, or the holdout's CAGR, benchmark CAGR and excess. |
+| Stress windows (pre-tax) | The `stress` spans from the config. |
+| Trades | Closed round trips (FIFO pieces) with entry and exit reasons, one collapsible block per year. |
+| Charges and tax | Charges (buy, sell, share of starting capital), tax, dividends. |
+| Warnings and labels | Every warning kind with its count and meaning, and every label. |
+| Manifest and config | Git commit, config and data hashes, strategy and version, engine version, Python and package versions, span, wall time; the full config the run used. |
+
+Metric definitions travel with the numbers (`metrics.definitions` in the JSON). The main Sharpe and Sortino are daily returns
+times the square root of 252, with the risk-free rate from the risk config (`evaluator.riskFreeRatePct`). `sharpeTV` and
+`sortinoTV` are TradingView-style extras: monthly returns, a 2% annual risk-free rate, not annualised (from TradingView's docs,
+not checked against its trades). Profit factor is gross wins / gross losses of the closed round trips (TradingView's
+definition, from its docs, not checked against its trades). Turnover is two-sided per year; `chargesShare` is charges over the
+starting capital.
+
+### Labels
+
+Labels say which modelling choices produced the numbers, so two reports can be compared: the holdout state, the universe
+(point-in-time with its residual bias, or today's names "biased upward"), charges at current Angel One rates, tax simplifications
+and whether the tax table is confirmed, the owner's ladder restart, surveillance, the engine mode (calendar or compat sessions,
+paise rounding, delisting grace, write-off share, selection path), the realism models, split-adjusted prices, that windows are
+cut from one run, the benchmark (TRI or price index), "No dividends file" when it applies, and index rows on days the calendar
+calls closed.
+
+### Warnings in plain words
+
+| Warning | Meaning |
+|---|---|
+| `DELIST_GRACE:<name>` | A held name had no price row on a session. The engine keeps holding it, valued at its last close, for up to `ledger.delistGraceSessions` sessions (default 5). If its data comes back it simply carries on; if its data has stopped for good, it is sold at its last close minus the write-off share once the grace runs out. |
+| `NO_ROW:<name>` | The strategy's own data check saw the same missing row (`DELIST_GRACE` says what the engine did). |
+| `VOLUME_CAP:<name>` | An order was bigger than the volume cap allowed that session; the rest waits for the next session's open. |
+| `CIRCUIT_LOCK:<name>` | The session looked locked at a price band, so the order waited. |
+| `SHADOW_NO_OPEN:<name>` | No usable open on the fill session; the order is retried until it expires. |
+| `SHADOW_SHORTFALL:<name>` | A buy cost more than the cash after charges and was cut to what cash covered. |
+| `INDEX_ROW_ON_CLOSED_DAY:<date>` | The index has a row on a day the NSE calendar calls closed (not simulated). |
+| `ATR_UNAVAILABLE`, `LIQUIDITY`, `CAP_NOT_REACHED` | Raised by the live rules: no ATR stop that session; a sell above the liquidity limit; a cap needed a trim below the minimum order size. |
+
+## 8. Adding a strategy
+
+A strategy implements the protocol in `app/strategy/base.py`: a `name`, a `version` and `on_session(view) -> Decision`. The
+`view` is read-only and as of the session: `asof`, `rebalance` (the live weekly rebalance day), `store` (the price history,
+`read_fresh(key)` and `read_archive(key)`), `cash`, `cal`, `surveillance`, `members()`, `panels()`, `bench_close()`,
+`index_closes()`, `book()` (the open positions) and `open_orders()`. The `Decision` holds the orders, the NAV row, warnings and
+an optional signal (whose `executionDate` sets when the orders fill; without one they fill at the next session's open).
+
+The strategy owns all of its rules: ranking, exits, sizing, ladder, risk cap, surveillance blocks. The engine adds none. The NAV
+row must carry `nav` (the run stops otherwise); `positions_value` feeds the exposure figure and `bench_close` the price-index
+line.
+
+An illustration (not shipped): buy one name with nearly all cash and hold it.
+
+```python
+# app/strategy/hold_one.py
+from app.strategy.base import Decision, Order, View
+
+
+class HoldOne:
+    name = "hold_one"
+    version = "1"
+
+    def __init__(self, ticker: str, bucket: str):
+        self.ticker, self.bucket = ticker, bucket
+
+    def on_session(self, view: View) -> Decision:
+        book = view.book()
+        held = int(book.loc[book.ticker == self.ticker, "qty"].sum())
+        rows = view.store.read_fresh(self.ticker)
+        close = float(rows.Close.iloc[-1]) if len(rows) else 0.0
+        orders = []
+        if not held and not view.open_orders() and close > 0:
+            qty = int(view.cash * 0.98 // close)  # room for charges and the gap to the next open
+            if qty > 0:
+                orders.append(Order(self.ticker, self.bucket, "BUY", qty, "ENTRY"))
+        value = held * close
+        nav_row = {"date": view.asof, "positions_value": value, "cash": view.cash, "nav": view.cash + value,
+                   "bench_close": view.bench_close()}
+        return Decision(orders, nav_row, [])
+```
+
+Register it in `app/strategy/registry.py`. The factory gets `{"strategy": <the strategy block>, "risk": ..., "analyst": ...}`,
+so the strategy's own settings can live in its block:
+
+```python
+from app.strategy.hold_one import HoldOne
+
+STRATEGIES = {"live_rules": _live_rules,
+              "hold_one": lambda cfg: HoldOne(cfg["strategy"]["ticker"], cfg["strategy"]["bucket"])}
+```
+
+and run it with an overlay such as `{"strategy": {"name": "hold_one", "ticker": "<ticker>", "bucket": "LargeCap"}}`.
+`app/strategy` must not import anything from `backtest`. Add tests under `tests/app` (they guard the app) or
+`tests/backtest/engine` (when they need the engine). Bump `version` when the rules change; the holdout lock counts per name.
+
+## 9. Config reference
+
+`backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. Keys that were
+removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital.composition`).
+
+| Block | Key | Default | Meaning |
+|---|---|---|---|
+| `window` | `start`, `end` | `null` | First and last day; `null`: the first known regime, and the day before the holdout start. |
+| `capital` | `inr` | `300000` | Starting cash. |
+| `fill` | `carryOverDays` | `null` | Calendar days an unfilled order is retried; `null` uses the live `shadow.carryOverDays` (7). |
+| `strategy` | `name` | `"live_rules"` | A name in `app.strategy.registry`. Other keys in the block are passed to the strategy's factory. |
+| | `singlePath` | `true` | `live_rules`: one selection window for both universe modes; compat on today's names forces `false`. |
+| `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a missing index row stops the run. |
+| `ledger` | `paise` | `true` | Round cash to paise after every fill; `false`: once a session (compat). |
+| | `delistGraceSessions` | `5` | Sessions a held name may go without a row before it is written off; 0 writes off on the first session after the last row (compat). |
+| | `writeOffShare` | `0.0` | Share of the last close lost when a held name's series ends (0 to 1). |
+| `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the analyst's costs; `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
+| | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
+| | `volumeCapPct` | `null` | `null` (off) or `{bucket: percent of the session's volume}`, e.g. `{"SmallCap": 1}`. |
+| | `circuitLocks` | `false` | Must stay `false`: `true` is refused (no historical price-band source). |
+| `evaluation` | `windowPassShare` | `0.6` | Share of rolling windows the strategy must win. |
+| | `windowYears`, `stepYears` | `3`, `1` | Rolling window length and step. |
+| | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
+| | `holdoutFile` | `"backtest/holdout.json"` | Where the holdout start and openings are kept. |
+| `tax` | `schedule` | 3 dated rows (2008-04-01, 2018-04-01, 2024-07-23) | STCG, LTCG, LTCG exemption and cess by sale date. |
+| | `confirmed` | `true` | Reports call the schedule a draft while false. |
+| `ladder` | `autoRestart.enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a flat-locked ladder after that many sessions and a BULL/TREND recovery (not the live rule; labelled). |
+| `stress` | named spans | 2008 crisis, 2013 taper and 2015-16, 2020 COVID, 2022 hikes and 2024 election | Spans reported in the stress table. |
+| `surv` | `proxy`, `circuit`, `thin` | `false`, thresholds `null` | The surveillance proxy (section 2.5). |
+| `overrides` | `risk`, `analyst` | `{}` | In-memory edits of `app/config/risk.json` and `analyst.json` (`app/config` is never written). Costs: `overrides.analyst.costs`. |
+| `universe` | `mode` | `"pit"` | `"pit"` (point-in-time) or `"today"` (today's names). |
+| | `adjustValidated` | `true` | `pit` is refused while false. |
+| | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope. |
+| | `symbolMap`, `excludePattern`, `symbolChange`, `adjust` | see the file | Symbol links, excluded series, NSE symbol-change layout, split detector. |
+| | `vanishHaircuts` | `[0.5, 1.0]` | The old engine's compare levels (used by `legacy_run --compare` only); the new engine uses `ledger.writeOffShare`. |
+| `compute` | `workers` | `8` | Processes for `--compare` (1 to 8). |
+| `prep` | `dividendsFrom`, `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Dividend fetch start and anomaly-scan thresholds. |
+| `bhav` | | see the file | NSE bhavcopy URLs, columns, series kept, client and cross-check settings. |
+| `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go and inputs come from. |
+
+## 10. Troubleshooting
+
+| Message or symptom | What to do |
+|---|---|
+| `no benchmark row for <date>` | The stored `^NSEI` index has no row on an NSE trading day. `prep --scan` lists all of them (`calendar.noIndexRow`). Fill the index data through the Ticker Data System, start after the day (`--start`), or, for that run only, use the old engine's dates (an overlay with `{"engine": {"compat": true}}`; the report labels it). |
+| `the end <date> is on or after the holdout start <date>: the holdout is locked` | Pick an earlier `--end`, or open the holdout (section 6). |
+| `the holdout has already been opened <n> time(s) for strategy '<name>'` | Add `--reopen-holdout "<reason>"`, or run under a new strategy name. |
+| `the imported Nifty 50 TRI (...) does not cover the run's span` | Re-import a TRI CSV that covers the data (`prep --benchmark`), or choose `--start`/`--end` inside it. |
+| `no point-in-time universe: run ... --build-pit first` (exit 3) | Build the universe (section 2.1), or run today's names with `--overlay backtest/config/compare/today.json`. |
+| `universe.mode is 'pit' but universe.adjustValidated is false` | Run `backtest.universe --validate-adjust`, then set it true. |
+| `broker was removed: ...` | Charges and slippage come from the analyst's costs: edit them through `overrides.analyst.costs` in an overlay. The other removed keys (`fill.mode`, `fill.realism`, `capital.composition`) print their replacement the same way. |
+| `execution.circuitLocks: no price-band history is available ...` | Keep `circuitLocks` false (ADR 9). |
+| `execution.slippage: model sqrt needs k ...` | Give `k` in bps for every bucket. |
+| `unknown strategy '<name>'; known: ...` | Register the strategy (section 8) or fix `strategy.name`. |
+| `--set expects risk.<path>=value or analyst.<path>=value` | `--set` edits the live configs only; change backtest keys in an overlay. |
+| `regime.minRows: the index has <n> rows up to the first session ...` | Start later; the message names the first possible day. |
+| `--compare: two overlays share a file name` | Rename one overlay. |
+| A case or run with 0 fills | The live sizing minimums are above what the capital allows; lower them with `--set` (section 5). |
+| `strategy <name> records no NAV` | The strategy's `nav_row` lacks `nav`. |
+| `risk buckets ... differ from the universe buckets` | The risk config's buckets and the analyst composition (with overrides) must name the same buckets. |
+| A TRI import refused for a gap | The CSV misses more than 5 trading sessions somewhere; download the full history again. |
+
+## 11. One-time parity check (until the old engine is removed)
+
+Until the old core (`backtest/replay.py`, `backtest/legacy_run.py` and their modules) is deleted, run both engines once on
+Beast on the same config and span. Pass: final NAV within 0.1% and the same trade count, with any difference explained.
+
+1. Prepare the data and note the holdout start (`run --check` prints "runs without --open-holdout end on <D>"; use that `<D>`,
+   a date before the holdout start, as the explicit end of both runs):
+
+   ```
+   uv run --project backtest python -m backtest.prep --scan
+   uv run --project backtest python -m backtest.prep --benchmark <path to the TRI CSV>
+   uv run --project backtest python -m backtest.run --check
+   ```
+
+2. The old default (today's names). `compat.json` alone does not change the universe, so the new engine needs both overlays:
+
+   ```
+   uv run --project backtest python -m backtest.run --overlay backtest/config/compat.json --overlay backtest/config/compare/today.json --end <D>
+   uv run --project backtest python -m backtest.legacy_run --single --universe today --end <D>
+   ```
+
+3. The verdict case (point-in-time, 0% write-off):
+
+   ```
+   uv run --project backtest python -m backtest.run --overlay backtest/config/compat.json --overlay backtest/config/compare/pit_0.json --end <D>
+   uv run --project backtest python -m backtest.legacy_run --single --universe pit --end <D>
+   ```
+
+4. Compare each pair (each command prints the path it wrote; the old report keeps its pre-tax total return and fill count,
+   the new one its NAV curve and fills):
+
+   ```
+   uv run --project backtest python -c "
+   import json, sys
+   new, old = (json.load(open(p)) for p in sys.argv[1:3])
+   nav = new['curves']['navPreTax']
+   ratio = (1 + old['preTax']['totalReturn']) / (nav[-1] / nav[0])
+   print('final NAV old/new', round(ratio, 6), 'within 0.1%:', abs(ratio - 1) <= 0.001)
+   print('fills old/new', old['trades']['fills'], len(new['fills']))
+   " <new run .json> <old run .json>
+   ```
+
+Known possible difference, not a failure: a locked run cuts every series at the holdout start, so under compat (grace 0) a held
+name with no bar in the last sessions before the cut may be written off, while the old engine run to the same end, which sees
+the full series, keeps it (ADR 15). Check the new report's `delisted` list for such names before calling a difference a
+failure.
+
+Also, once:
+
+- Open one real run's `.html` in a browser in light mode and in dark mode and check that the text, tables and charts read
+  well in both.
+- Time the full default run (`time uv run --project backtest python -m backtest.run`; the report's `manifest.wallSeconds` is
+  the simulation time). The target is under 15 minutes.
+
+Timing on Beast: to be recorded from the first Beast run.

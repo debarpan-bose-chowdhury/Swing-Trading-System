@@ -263,15 +263,15 @@ Until the sources are filled Surveillance exits 1 and Run blocks every buy as `N
 ### Backtest (personal use, sibling `backtest/`)
 
 Replays the Risk Manager's own `decide()` over NSE history with next-open fills, dividends and a FIFO tax overlay. It reads `app/` and `app/data/` and writes only `backtest/data/`
-(git-ignored); it never places orders and is not copied into any image. Design: `doc/Backtest_Engine_TDD.md`; decision
-history and measured results: `doc/Backtest_Implementation_Plan.md`.
+(git-ignored); it never places orders and is not copied into any image. Guide: `doc/backtest/guide.md`; design:
+`doc/backtest/architecture.md` and `doc/backtest/adr/`; history of the earlier engine: `doc/backtest/history.md`.
 
 ```
 uv run --project backtest python -m backtest.run --check          # config + app side, no network, no writes
 uv run --project backtest python -m backtest.prep --check         # is the data ready
 uv run --project backtest python -m backtest.prep --dividends     # Yahoo dividends and splits (network)
-uv run --project backtest python -m backtest.run --single --losses     # one judge run of app/config -> backtest/data/runs/run_*.json (+ loss report)
-uv run --project backtest python -m backtest.run --single --overlay backtest/config/simple.json --losses   # the simple design, app/config unchanged
+uv run --project backtest python -m backtest.run --losses     # one run of app/config -> backtest/data/runs/run_*.json and .html (+ loss report)
+uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --losses   # the simple design, app/config unchanged
 uv run --project backtest python -m backtest.run --compare --set risk.sizing.minNewOrderInr=3000   # today's names vs point-in-time, 0/50/100% write-off of vanished names
 uv run --project backtest python -m backtest.run --compare backtest/config/ablate/*.json   # switch one layer off at a time (ladder, stops, BEAR cap, heat cap, ...)
 uv run --project backtest pytest -c backtest/pyproject.toml       # offline tests

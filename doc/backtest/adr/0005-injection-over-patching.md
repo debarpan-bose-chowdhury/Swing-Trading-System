@@ -1,0 +1,28 @@
+# 5. Inject dependencies instead of patching them
+
+Date: 2026-12-12
+
+## Status
+
+Accepted (design §6 and §7).
+
+## Context
+
+The old engine ran the live `app.risk.run.decide()` by swapping `load_state` and `read_nav` process-wide with
+`unittest.mock.patch` and passing fake paths; `decide()` also read the live `analyst_status.json` every simulated day.
+Patching hides the real inputs of a call, breaks when the patched names move, and is unsafe with concurrent runs.
+
+## Decision
+
+`decide()` takes its state and NAV history as arguments; the live `run()` loads them from disk and passes them in (the list of
+untracked names is read by `run()`, not `decide()`). In the engine every collaborator is an argument: the loop receives the
+feed, strategy, broker, ledger, sessions, dividends, surveillance and calendar; the broker receives its execution models; the
+strategy is built from the registry with the run's configs. Collaborators are typed as Protocols (`Strategy`, `View`,
+`StoreLike`, `Slippage`), so a model can be replaced without touching the loop.
+
+## Consequences
+
+- No `mock.patch` in the engine or the strategy. The live call's signature changed with no change in behaviour; the app's
+  parity tests guard it.
+- Each `--compare` case runs in its own process with its own objects; nothing global is shared.
+- Tests build components directly with small fakes.

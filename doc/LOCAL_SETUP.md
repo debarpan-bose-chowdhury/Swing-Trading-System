@@ -135,11 +135,11 @@ The backtest is a separate uv project (`backtest/`) that reads `app/data/` and w
 ```
 uv run --project backtest python -m backtest.run --check
 uv run --project backtest python -m backtest.prep --check
-uv run --project backtest python -m backtest.run --single
+uv run --project backtest python -m backtest.run
 uv run --project backtest pytest -c backtest/pyproject.toml    # offline tests
 ```
 
-The point-in-time universe needs NSE bhavcopy downloads (`backtest.bhav --probe` then `--download`, slow and resumable). Full guide: `doc/Backtest_Engine_TDD.md`.
+The point-in-time universe needs NSE bhavcopy downloads (`backtest.bhav --probe` then `--download`, slow and resumable). Full guide: `doc/backtest/guide.md`.
 
 ## 11. Troubleshooting
 

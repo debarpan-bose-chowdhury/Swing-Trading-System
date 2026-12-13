@@ -1,0 +1,38 @@
+# 13. Rolling windows, a locked holdout and the verdict rule
+
+Date: 2026-12-12
+
+## Status
+
+Accepted (Deba's choice for overfitting and the verdict, design §2 and §10; holdout dates and window cutting, design §16.3 and
+§16.4).
+
+## Context
+
+Every design tried so far lost to the Nifty over 2008 to 2026. Running a strategy again and again over the same history and
+keeping the best variant overfits it. One overall CAGR also hides whether a strategy won in most periods or in one lucky span.
+
+## Decision
+
+- **Windows.** 3-year windows (`evaluation.windowYears`) stepped 1 year (`evaluation.stepYears`), cut from one continuous
+  post-tax curve before the holdout; each window starts with whatever the strategy held. In each window the benchmark is a
+  buy-and-hold of the Nifty 50 TRI bought with the strategy's post-tax value at the window's start and taxed on exit at its end.
+- **Holdout.** The last `evaluation.holdoutDays` (730) calendar days of data, its start pinned in `backtest/holdout.json`
+  (committed) the first time a run needs it and fixed afterwards. A run without `--open-holdout` ends the day before the start,
+  and the data, dividends and TRI it gets are cut there, so nothing on or after the start can be read. `--open-holdout` runs
+  through the end of the data, scores the holdout and records the opening (date, version, config hash, result) under the
+  strategy's name; a later opening needs `--reopen-holdout "<reason>"`, and the opening number and reason are on the report's
+  first line. `live_rules`, `simple`, `simple_keep30` and `simple_no_small` are recorded as already opened, because their
+  earlier runs went through 2026.
+- **Verdict.** Pass only when, after charges and tax, the strategy beats the taxed benchmark on the holdout AND in at least
+  `evaluation.windowPassShare` (0.6) of the windows. Until the holdout is opened the verdict reads "windows: passed/failed,
+  holdout: not opened".
+
+## Consequences
+
+- Windows overlap and come from one run, so they are not independent tests; the report says so.
+- The lock is only as strong as the committed file: deleting or editing `backtest/holdout.json` would reset it, and git
+  history shows that. A changed config or version is the same strategy unless its name changes.
+- The holdout start does not move as data grows, so the holdout gets longer over time.
+- `backtest.parity` is exempt (it compares targets with the live app's stored files and reports no returns);
+  `backtest.xcheck` prints performance, so it stops at the holdout start too.
