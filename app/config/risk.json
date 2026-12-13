@@ -6,6 +6,8 @@
     "nameCapPct": { "LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06 },
     "minNewOrderInr": 25000,
     "minAdjustmentInr": 10000,
+    "minNewOrderPct": 0.03,
+    "minAdjustmentPct": 0.015,
     "cashBufferPct": 0.02,
     "noTradeBand": { "relative": 0.25, "absolutePct": 0.025, "floorPct": 0.025 },
     "countSaleProceeds": true

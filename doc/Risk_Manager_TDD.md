@@ -389,7 +389,7 @@ With the Analyst's current placeholders (SmallCap weight 1, BULL top_n 2), two s
 
 ### Quantity and funding order
 
-Reference price is the raw `Close` of asOf. Quantity is `floor(notional / price)`. A name with quantity 0, or a notional below `sizing.minNewOrderInr` (Rs 25,000) for an ENTRY, is blocked with reason BELOW_MIN_NOTIONAL (ZERO_QTY when the quantity is 0).
+Reference price is the raw `Close` of asOf. Quantity is `floor(notional / price)`. A name with quantity 0, or a notional below the minimum new order for an ENTRY, is blocked with reason BELOW_MIN_NOTIONAL (ZERO_QTY when the quantity is 0). The minimum is the lower of `sizing.minNewOrderInr` (Rs 25,000) and `sizing.minNewOrderPct` of NAV (3%); for a TOPUP or a trim it is the lower of `sizing.minAdjustmentInr` (Rs 10,000) and `sizing.minAdjustmentPct` of NAV (1.5%). The share of NAV keeps the minimum below every name cap (6% to 10% of NAV): with the rupee floor alone, no name could reach Rs 25,000 below about Rs 2.5 lakh of NAV, so an all-cash book after a drawdown could never buy again (seen in a backtest from April 2013 on). When the minimum is above a selected bucket's name cap the run warns MIN_ORDER_ABOVE_NAME_CAP:<bucket>.
 
 BUY signals are funded in this order: buckets by composition weight descending, names by Analyst rank ascending. Each is limited by the lowest of:
 
@@ -405,7 +405,7 @@ Whichever limit binds is recorded in the signal's `detail.limitedBy`. A limit th
 
 ### Held-name resizing (KEEP)
 
-A KEEP is resized only when both hold: |actual weight - target weight| is more than max(25% of target, `sizing.noTradeBand.absolutePct`, 2.5 percentage points), and the value of the trade is at least `sizing.minAdjustmentInr` (Rs 10,000). Overweight gives a TRIM (SELL, reason REBALANCE_TRIM), underweight a TOPUP (BUY, reason TOPUP), subject to the same limits as an ENTRY except that cooldown does not apply. Example: target weight 8%, band max(2%, 2.5 percentage points) = 2.5 percentage points; a position at 10.6% is trimmed, one at 10.4% is left.
+A KEEP is resized only when both hold: |actual weight - target weight| is more than max(25% of target, `sizing.noTradeBand.absolutePct`, 2.5 percentage points), and the value of the trade is at least the minimum adjustment (the lower of `sizing.minAdjustmentInr`, Rs 10,000, and `sizing.minAdjustmentPct` of NAV, 1.5%). Overweight gives a TRIM (SELL, reason REBALANCE_TRIM), underweight a TOPUP (BUY, reason TOPUP), subject to the same limits as an ENTRY except that cooldown does not apply. Example: target weight 8%, band max(2%, 2.5 percentage points) = 2.5 percentage points; a position at 10.6% is trimmed, one at 10.4% is left.
 
 ### Deferral of rank-based DROPs (D27, D29)
 
@@ -602,7 +602,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
   "sizing": {
     "riskPerPositionPct": 0.0125,
     "nameCapPct": { "LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06 },
-    "minNewOrderInr": 25000, "minAdjustmentInr": 10000, "cashBufferPct": 0.02,
+    "minNewOrderInr": 25000, "minAdjustmentInr": 10000, "minNewOrderPct": 0.03, "minAdjustmentPct": 0.015, "cashBufferPct": 0.02,
     "noTradeBand": { "relative": 0.25, "absolutePct": 0.025 },
     "countSaleProceeds": true
   },
@@ -649,7 +649,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 | Field | Rule |
 |---|---|
 | placeholders | Must be false for Run; Surveillance and Evaluate ignore it |
-| sizing | Percentages in (0, 1]; minNewOrderInr and minAdjustmentInr greater than 0; nameCapPct has an entry for every bucket named in the Analyst's composition |
+| sizing | Percentages in (0, 1]; minNewOrderInr and minAdjustmentInr greater than 0; minNewOrderPct and minAdjustmentPct in (0, 1] when set; nameCapPct has an entry for every bucket named in the Analyst's composition |
 | stops | atrPeriod an integer of 2 or more; atrMultiplier greater than 0; each clamp has lo less than hi, both in (0, 1); one clamp per bucket; bucketFallback is a bucket name |
 | ladder | levels sorted by drawdownPct ascending and maxInvestedPct descending, 1 to 6 levels, last level may be 0; restartFrom null or a date |
 | exposure | Only regimes BULL, TREND, WEAK, BEAR, Unknown; each value in [0, 1] |

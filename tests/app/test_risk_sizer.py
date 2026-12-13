@@ -77,6 +77,47 @@ class TargetTests(Env):
         self.assertIn("UNKNOWN_BUCKET:NanoCap", ctx.warnings)
 
 
+    def test_a_minimum_above_a_name_cap_is_warned(self):
+        self.cfg["sizing"].update(minNewOrderPct=None)  # Rs 25,000 against a 6% small cap name cap of Rs 18,000 at Rs 3 lakh
+        ctx = self.context(targets=self.targets({"SmallCap": ["ABC"]}))
+        sizer.targets(ctx, 300000.0, self.caps)
+        self.assertIn("MIN_ORDER_ABOVE_NAME_CAP:SmallCap", ctx.warnings)
+
+    def test_the_shipped_minimum_is_not_warned(self):
+        ctx = self.context(targets=self.targets({"SmallCap": ["ABC"]}))
+        sizer.targets(ctx, 300000.0, self.caps)
+        self.assertNotIn("MIN_ORDER_ABOVE_NAME_CAP:SmallCap", ctx.warnings)
+
+
+class StuckInCashTests(Env):
+    """The Beast run of 13 Dec 2026: all cash from April 2013 at NAV Rs 2,49,356, drawdown 16.9% (ladder rung 2, 50% cap), no buy for 11 years."""
+
+    NAV = 249356.0
+
+    def setUp(self):
+        super().setUp()
+        self.surveillance()
+        self.buckets(LargeCap=["BIG"], MidCap=[], SmallCap=[])
+        self.price("BIG")
+        self.caps = ladder.caps(self.cfg, "BULL", 2)
+
+    def entries(self):
+        ctx = self.context(targets=self.targets({"LargeCap": ["BIG"]}, comp={"LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2}))
+        tgts = sizer.targets(ctx, self.NAV, self.caps)
+        actions, blocked, _ = sizer.buys(ctx, [], {}, COOL, tgts, {}, self.NAV, self.NAV, self.caps)
+        return actions, blocked
+
+    def test_the_fixed_rupee_minimum_blocked_every_buy(self):
+        self.cfg["sizing"].update(minNewOrderPct=None, minAdjustmentPct=None)
+        actions, blocked = self.entries()
+        self.assertEqual((actions, [b["reason"] for b in blocked]), ([], ["BELOW_MIN_NOTIONAL"]))  # 10% name cap = Rs 24,936 < Rs 25,000
+
+    def test_the_shipped_minimum_lets_the_all_cash_book_buy(self):
+        actions, blocked = self.entries()
+        self.assertEqual(([a["ticker"] for a in actions], blocked), (["BIG"], []))
+        self.assertLessEqual(actions[0]["notionalInr"], 0.10 * self.NAV)
+
+
 class DropReasonTests(Env):
     def test_reasons(self):
         T = self.targets({"SmallCap": ["A"]}, top_n=2)
@@ -121,6 +162,7 @@ class FundingTests(Env):
         self.assertEqual(self.blocked([tgt(close=100000.0)]), [("ABC", "ENTRY", "ZERO_QTY")])
 
     def test_below_minimum_notional(self):
+        self.cfg["sizing"].update(minNewOrderPct=None)  # the rupee floor alone
         self.assertEqual(self.blocked([tgt(n=21000.0)]), [("ABC", "ENTRY", "BELOW_MIN_NOTIONAL")])
         self.assertEqual(len(self.buys([tgt(n=25000.0)])[0]), 1)  # exactly the minimum is fine
 
@@ -273,7 +315,7 @@ class ResizeTests(Env):
         self.assertEqual((dict(cands), round(topups["MID"])), ({}, 36000))
 
     def test_gap_below_the_minimum_adjustment_is_ignored(self):
-        self.cfg["sizing"]["minAdjustmentInr"] = 30000
+        self.cfg["sizing"].update(minAdjustmentInr=30000, minAdjustmentPct=None)  # the rupee floor alone
         _, cands, topups = self.resize(297)  # trade value 18,250 < 30,000
         self.assertEqual((dict(cands), topups), ({}, {}))
 

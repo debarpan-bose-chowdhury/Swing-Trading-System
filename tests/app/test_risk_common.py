@@ -64,6 +64,15 @@ class ShippedConfigTests(unittest.TestCase):
         self.assertFalse(c["placeholders"])
         self.assertEqual(c["stops"]["clampPct"], {"LargeCap": [0.10, 0.18], "MidCap": [0.14, 0.22], "SmallCap": [0.18, 0.28]})
 
+    def test_the_shipped_minimum_order_never_exceeds_a_name_cap(self):
+        """Stuck in cash: with a fixed Rs 25,000 minimum, every name cap was below it under Rs 2.5 lakh of NAV, so no buy could pass.
+        The minimum is now the lower of the rupee floor and a share of NAV, and that share is below every bucket's name cap."""
+        sz = json.loads(Path("app/config/risk.json").read_text())["sizing"]
+        self.assertEqual((sz["minNewOrderInr"], sz["minAdjustmentInr"], sz["minNewOrderPct"], sz["minAdjustmentPct"]), (25000, 10000, 0.03, 0.015))
+        self.assertLess(sz["minNewOrderPct"], min(sz["nameCapPct"].values()))
+        for nav in (100000, 249356, 300000, 1000000):
+            self.assertTrue(all(common.min_order(sz, nav, "NewOrder") < cap * nav for cap in sz["nameCapPct"].values()), nav)
+
 
 class ValidationTests(Env):
     def bad(self, mutate, message, stage="run"):

@@ -47,6 +47,8 @@ def targets(ctx: Context, nav: float, caps: dict) -> list[dict]:
             ctx.warn(f"UNKNOWN_BUCKET:{b}")
             continue
         lo, hi = sc["clampPct"][b]
+        if T["buckets"][b]["selected"] and min_order(sz, nav, "NewOrder") > sz["nameCapPct"][b] * nav:
+            ctx.warn(f"MIN_ORDER_ABOVE_NAME_CAP:{b}")  # no new order in this bucket can reach the minimum: the book sits in cash
         names = []
         for pick in sorted(T["buckets"][b]["selected"], key=lambda x: x["rank"]):
             t = pick["ticker"]
