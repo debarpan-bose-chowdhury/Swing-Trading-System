@@ -2,8 +2,8 @@
 
 Each session, in this order:
 1. dividends: the ledger credits the session's cash dividends on the positions of the previous close;
-2. delist: the ledger writes off names whose series ended more than `delist_grace` sessions ago (in-grace names stay, with a
-   DELIST_GRACE:<ticker> warning);
+2. delist: the ledger writes off names whose series ended more than `delist_grace` sessions ago; with grace > 0 every other held
+   name without a row on the session stays, with a DELIST_GRACE:<ticker> warning;
 3. fill: the broker fills the queued orders at the session's open, then the ledger closes the session (positions settle; the
    returned cash is the figure the strategy sees, unrounded in compat as fills.execute returns it);
 4. strategy: on_session with the session's View;
@@ -26,7 +26,7 @@ from app.risk import nav
 from app.strategy.base import Order, Strategy
 from backtest.engine.broker import Broker
 from backtest.engine.feed import AsOf, Feed
-from backtest.engine.ledger import Ledger
+from backtest.engine.ledger import FILL_COLS, Ledger
 
 
 @dataclass
@@ -88,7 +88,7 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: Ledger, sessions
         if progress and (n % step == 0 or n == len(sessions)):
             progress(n, len(sessions), asof)
     result.nav = pd.DataFrame(rows, columns=nav.NAV_COLS)
-    result.fills = pd.DataFrame(ledger.fills)
+    result.fills = pd.DataFrame(ledger.fills, columns=FILL_COLS)
     result.reasons = list(ledger.reasons)
     result.restarts = list(getattr(strategy, "restarts", []))
     return result

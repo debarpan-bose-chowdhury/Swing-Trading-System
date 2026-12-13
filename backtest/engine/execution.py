@@ -35,7 +35,7 @@ def _positive(x) -> bool:
 
 
 class Slippage(Protocol):
-    needs_adv: bool  # whether bps reads adv_value (the broker computes ADV only then; otherwise it passes NaN)
+    needs_adv: bool  # whether bps reads adv_value; the broker passes NaN only when this is False (a model without it gets ADV)
 
     def bps(self, bucket: str, order_value: float, adv_value: float) -> float:
         """The slippage fraction for one order (10 bps = 0.001), what fill_action multiplies the open by."""
@@ -45,7 +45,7 @@ class Slippage(Protocol):
 class FixedSlippage:
     """Today's fixed per-bucket slippage (costs.slippageBpsPerSide), whatever the order's size."""
 
-    needs_adv = False  # the broker reads ADV only for a model that sets this True
+    needs_adv = False  # so the broker skips ADV and a compat run reads only open()
 
     def __init__(self, costs_cfg: dict):
         self.c = costs_cfg

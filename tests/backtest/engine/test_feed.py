@@ -193,6 +193,18 @@ class FeedTests(unittest.TestCase):
         self.assertIsNone(self.feed.bar("CCC", day))  # no series
         self.assertIsNone(self.feed.bar("AAA", "2018-01-06"))  # a Saturday
 
+    def test_has_row_is_whether_the_ticker_traded_that_day(self):
+        self.assertTrue(self.feed.has_row("AAA", self.days[10]))
+        self.assertFalse(self.feed.has_row("AAA", "2018-01-06"))  # a Saturday
+        self.assertFalse(self.feed.has_row("BBB", self.days[10]))  # before its listing
+        self.assertTrue(self.feed.has_row("BBB", self.days[1500]))  # its first row
+        self.assertFalse(self.feed.has_row("CCC", self.days[10]))  # no series
+        self.assertTrue(self.feed.has_row("EEE", self.days[1299]))
+        self.assertFalse(self.feed.has_row("EEE", self.days[1300]))  # after its last row
+        gap = PitData({"G": self.data.series["AAA"].drop(index=10).reset_index(drop=True)}, self.data.index, self.data.buckets)
+        feed = Feed.from_pit(gap)
+        self.assertEqual([feed.has_row("G", d) for d in self.days[9:12]], [True, False, True])  # a mid-series gap
+
     def test_prev_close_is_the_last_close_strictly_before_the_day(self):
         closes = self.data.series["AAA"].Close
         self.assertEqual(self.feed.prev_close("AAA", self.days[10]), float(closes.iloc[9]))

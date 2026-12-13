@@ -254,5 +254,23 @@ class Slippage(unittest.TestCase):
         self.assertEqual(len(got[0]), 1)
 
 
+    def test_a_slippage_model_that_does_not_say_gets_the_adv(self):
+        """A model without needs_adv is treated as needing ADV: it is given the feed's ADV, not NaN."""
+        class Undeclared:
+            def __init__(self):
+                self.seen = []
+
+            def bps(self, bucket, order_value, adv_value):
+                self.seen.append(adv_value)
+                return 0.0
+
+        feed, slip = make_feed({"T": DAYS}), Undeclared()
+        broker = Broker(7, Models(COSTS, slippage=slip))
+        broker.submit(DAYS[24], DAYS[25], [Order("T", "LargeCap", "BUY", 10, "B")])
+        session(broker, Ledger(CAPITAL, paise=False), DAYS[25], feed)
+        self.assertEqual(slip.seen, [feed.adv_value("T", DAYS[25])])
+        self.assertFalse(np.isnan(slip.seen[0]))
+
+
 if __name__ == "__main__":
     unittest.main()

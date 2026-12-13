@@ -60,20 +60,37 @@ def twin(feed: Feed, orders: list[tuple[str, str, int]], day=1) -> tuple[fills.B
 class Delisting(unittest.TestCase):
     def test_one_missing_bar_is_not_a_delisting(self):
         """STALE's newest bar is missing on DAYS[10] (its data stops at DAYS[9]); GAP misses DAYS[10] mid-series. With the default
-        grace of 5 neither is written off on that day or the next four: both stay in the book, cash is untouched, and the stale name is
-        flagged DELIST_GRACE (decide then values it at its last close, as monitor.holdings does for any held name without today's row)."""
+        grace of 5 neither is written off on that day or the next four: both stay in the book, cash is untouched, and each is flagged
+        DELIST_GRACE on the sessions it has no row (decide then values it at its last close, as monitor.holdings does for any held name
+        without today's row): GAP on DAYS[10] only, though its series resumes later, STALE on all five."""
         feed = make_feed({"STALE": DAYS[:10], "GAP": DAYS[:10] + DAYS[11:], "OK": DAYS})
         book, ledger = twin(feed, [("STALE", "LargeCap", 10), ("GAP", "LargeCap", 10), ("OK", "LargeCap", 10)])
         before, cash = ledger.book(), ledger.cash
         for asof in DAYS[10:15]:
             self.assertEqual(ledger.delist(asof, feed, 5, 0.0, DAYS), [], asof)
-            self.assertEqual(ledger.warnings, ["DELIST_GRACE:STALE"], asof)
+            gap = ["DELIST_GRACE:GAP"] if asof == DAYS[10] else []
+            self.assertEqual(ledger.warnings, gap + ["DELIST_GRACE:STALE"], asof)
         pd.testing.assert_frame_equal(ledger.book(), before)
         self.assertEqual(ledger.cash, cash)
         self.assertEqual(ledger.reasons, ["R", "R", "R"])
         # today's vanish would have written STALE off on its first missing bar
         old = fills.vanish(book, DAYS[10], lambda t: (feed.last_date(t) or DAYS[10]) < DAYS[10], feed.last_close, 0.0)
         self.assertEqual([v["ticker"] for v in old], ["STALE"])
+
+    def test_the_in_grace_warning_reads_only_the_session_and_grace_zero_warns_nothing(self):
+        """The warning is decided from asof's row alone: a mid-series gap warns on the gap whatever comes after it; with grace 0 (compat)
+        nothing warns, and only the series' end writes off."""
+        feed = make_feed({"GAP": DAYS[:10] + DAYS[11:], "OK": DAYS})
+        _, ledger = twin(feed, [("GAP", "LargeCap", 10), ("OK", "LargeCap", 10)])
+        self.assertEqual(ledger.delist(DAYS[9], feed, 5, 0.0, DAYS), [])
+        self.assertEqual(ledger.warnings, [])
+        self.assertEqual(ledger.delist(DAYS[10], feed, 5, 0.0, DAYS), [])
+        self.assertEqual(ledger.warnings, ["DELIST_GRACE:GAP"])
+        self.assertEqual(ledger.delist(DAYS[11], feed, 5, 0.0, DAYS), [])
+        self.assertEqual(ledger.warnings, [])
+        self.assertEqual(ledger.delist(DAYS[10], feed, 0, 0.0, DAYS), [])  # grace 0: the gap is neither written off nor flagged
+        self.assertEqual(ledger.warnings, [])
+        self.assertEqual(sorted(ledger.book().ticker), ["GAP", "OK"])
 
     def test_delisting_after_grace_at_last_close_less_haircut(self):
         feed = make_feed({"GONE": DAYS[:10], "OK": DAYS}, closes={"GONE": 120.0})

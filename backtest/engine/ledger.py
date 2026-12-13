@@ -19,6 +19,7 @@ import pandas as pd
 from app.analyst.ledger import BOOK_COLS
 
 COLS = BOOK_COLS[:-1]  # what ledger.replay (and fills.Book.frame) returns: no last_reconciled
+FILL_COLS = ["trade_date", "ticker", "bucket", "side", "qty", "price", "charges", "book_entry_date"]  # a settled fill's keys, in order
 
 
 class Ledger:
@@ -30,7 +31,7 @@ class Ledger:
         self.reasons: list[str] = []  # why each fill happened, aligned with fills
         self.last_fill: dict[tuple[str, str], str] = {}  # (ticker, side) -> date of its last fill
         self.pending: list[dict] = []  # this session's fills, not yet in the positions
-        self.warnings: list[str] = []  # from the last delist(): DELIST_GRACE for a held name inside its grace
+        self.warnings: list[str] = []  # from the last delist(): DELIST_GRACE for a held name without a row on asof (grace > 0)
 
     def book(self) -> pd.DataFrame:
         """The open book in the layout app.risk.run.Portfolio expects (as fills.Book.frame); the session's pending fills are not in it."""
@@ -106,29 +107,38 @@ class Ledger:
     def delist(self, asof: str, feed, grace: int, haircut: float, sessions: list[str]) -> list[dict]:
         """Write off every held name whose series ended before asof once more than `grace` sessions have passed without a row.
 
-        feed: last_date(t) (None for a ticker with no series: never closed) and last_close(t). sessions: the run's sessions,
-        ascending; the sessions after the last row and before asof are counted, plus asof itself. A name inside its grace stays in the book
-        (decide values it at its last close) and is listed in self.warnings as DELIST_GRACE:<ticker>. A written-off name is sold at its
-        last close x (1 - haircut), without charges, as a SELL fill with reason VANISH; cash is rounded after each exit.
+        feed: last_date(t) (None for a ticker with no series: never closed), last_close(t) and has_row(t, day). sessions: the run's
+        sessions, ascending; the sessions after the last row and before asof are counted, plus asof itself. A written-off name is sold
+        at its last close x (1 - haircut), without charges, as a SELL fill with reason VANISH; cash is rounded after each exit.
         grace=0 is fills.vanish: the exit comes on the first session after the last row. Returns the exits (fill + lastClose, haircut).
+
+        The write-off decision uses the series' end (feed.last_date, the last row of the whole series), as the old engine's vanish
+        does: a known look-ahead, kept so compat stays exact, and documented with the engine's known limits.
+
+        The in-grace warning uses only data up to asof: with grace > 0, every held name that has no row on asof and is not written
+        off this session stays in the book (decide values it at its last close) and is listed in self.warnings as
+        DELIST_GRACE:<ticker>, whether its series ended or resumes later (a one-bar gap mid-holding). grace=0 warns about nothing.
         """
         assert not self.pending, "delist runs before the session's fills"
         out, self.warnings = [], []
         for t in sorted(self.pos):
             last_day = feed.last_date(t)
-            if last_day is None or last_day >= asof:
-                continue
-            missed = bisect_left(sessions, asof) - bisect_right(sessions, last_day) + 1  # asof counts, listed or not
-            if missed <= grace:
+            if last_day is not None and last_day < asof:
+                missed = bisect_left(sessions, asof) - bisect_right(sessions, last_day) + 1  # asof counts, listed or not
+                if missed > grace:
+                    out.append(self._write_off(t, asof, feed.last_close(t), haircut))
+                    continue
+            if grace > 0 and not feed.has_row(t, asof):
                 self.warnings.append(f"DELIST_GRACE:{t}")
-                continue
-            qty, last = int(self.pos[t]["qty"]), feed.last_close(t)
-            bucket = next((f["bucket"] for f in reversed(self.fills) if f["ticker"] == t and f["side"] == "BUY"), "")
-            f = {"trade_date": asof, "ticker": t, "bucket": bucket, "side": "SELL", "qty": qty, "price": round(last * (1 - haircut), 4), "charges": 0.0}
-            self._settle(f)
-            self.last_fill[(t, "SELL")] = asof
-            self.fills.append(f)
-            self.reasons.append("VANISH")
-            self.cash = round(self.cash + qty * f["price"], 2)
-            out.append(f | {"lastClose": last, "haircut": haircut})
         return out
+
+    def _write_off(self, t: str, asof: str, last: float, haircut: float) -> dict:
+        qty = int(self.pos[t]["qty"])
+        bucket = next((f["bucket"] for f in reversed(self.fills) if f["ticker"] == t and f["side"] == "BUY"), "")
+        f = {"trade_date": asof, "ticker": t, "bucket": bucket, "side": "SELL", "qty": qty, "price": round(last * (1 - haircut), 4), "charges": 0.0}
+        self._settle(f)
+        self.last_fill[(t, "SELL")] = asof
+        self.fills.append(f)
+        self.reasons.append("VANISH")
+        self.cash = round(self.cash + qty * f["price"], 2)
+        return f | {"lastClose": last, "haircut": haircut}

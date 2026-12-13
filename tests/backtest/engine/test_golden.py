@@ -16,7 +16,7 @@ from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
-from backtest.engine.ledger import Ledger
+from backtest.engine.ledger import FILL_COLS, Ledger
 from backtest.targets import Targets
 from tests.backtest.engine.test_live_rules import Membership
 from tests.backtest.test_replay import CAPITAL, Replay
@@ -27,6 +27,22 @@ END = object()  # run to self.end (None runs to the data's last session)
 
 def strip(sigs: list[dict]) -> list[dict]:
     return [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]
+
+
+class Changing:
+    """A point-in-time membership (PitData.add_pit's interface) in which L4 joins LargeCap and S5 leaves SmallCap on `change`."""
+
+    def __init__(self, buckets: dict[str, list[str]], change: str):
+        self.names, self.change = list(buckets), change
+        full = {b: set(s) for b, s in buckets.items()}
+        self.before = full | {"LargeCap": full["LargeCap"] - {"L4"}}
+        self.after = full | {"SmallCap": full["SmallCap"] - {"S5"}}
+
+    def at(self, asof: str) -> dict[str, set]:
+        return self.before if asof < self.change else self.after
+
+    def hash_bytes(self) -> bytes:
+        return b"changing"
 
 
 class Engine(Replay):
@@ -65,7 +81,7 @@ class Golden(Engine):
         self.assert_same(old, new, ledger)
         self.assertGreater(len(old.fills), 10)  # not vacuous: it trades, sells and buys, in more than one regime or rung
         self.assertEqual(set(old.fills.side), {"BUY", "SELL"})
-        self.assertGreaterEqual(len({s["ladder"]["rung"] for s in new.signals}) + len({s["regime"]["active"] for s in new.signals}), 3)
+        self.assertGreaterEqual(len({s["regime"]["active"] for s in new.signals}), 2)  # at least two distinct active regimes
         self.assertEqual(len(new.signals), len(new.nav))
 
     def test_point_in_time_compat_equals_old_replay(self):
@@ -75,6 +91,19 @@ class Golden(Engine):
         old = self.sim(data=moved, targets=Targets(moved, self.cfg), keep_signals=True)
         new, ledger = self.new(moved, single_path=True, keep_signals=True)
         self.assert_same(old, new, ledger)
+        self.assertGreater(len(old.fills), 10)
+
+    def test_point_in_time_with_changing_membership_equals_old_replay(self):
+        """A membership that changes mid-run: L4 enters LargeCap and S5 leaves SmallCap on CHANGE. Both engines read it per session."""
+        moved = pit.PitData(self.data.series, self.data.index, self.data.buckets)
+        moved.add_pit({}, Changing(BUCKETS, self.days[480]))
+        old = self.sim(data=moved, targets=Targets(moved, self.cfg), keep_signals=True)
+        new, ledger = self.new(moved, single_path=True, keep_signals=True)
+        self.assert_same(old, new, ledger)
+        static = pit.PitData(self.data.series, self.data.index, self.data.buckets)
+        static.add_pit({}, Membership(BUCKETS))
+        same, _ = self.new(static, single_path=True)
+        self.assertFalse(new.fills.equals(same.fills))  # not vacuous: the changes reach the trades
         self.assertGreater(len(old.fills), 10)
 
     def test_compat_equals_old_replay_with_dividends_and_a_vanished_name(self):
@@ -106,6 +135,7 @@ class Golden(Engine):
     def test_owner_restart_equals_old_replay(self):
         self.risk["ladder"]["levels"] = [{"drawdownPct": d, "maxInvestedPct": m} for d, m in ((0.004, 0.75), (0.008, 0.5), (0.012, 0.25), (0.016, 0.0))]
         end = self.days[850]
+        self.assertEqual(pd.Timestamp(end).weekday(), 4)  # the run ends on a complete week
         old = self.sim(keep_signals=True, restart_after=20, end=end)
         new, ledger = self.new(restart_after=20, end=end, keep_signals=True)
         self.assert_same(old, new, ledger)
@@ -141,6 +171,7 @@ class Invariants(Engine):
 class LookAheadCanary(Engine):
     def test_poisoning_data_after_day_t_leaves_everything_up_to_t_unchanged(self):
         t = self.days[480]
+        self.assertEqual(pd.Timestamp(t).weekday(), 4)  # the run ends on a complete week
         clean, _ = self.new(end=t, keep_signals=True)
         full, _ = self.new(end=None, keep_signals=True)
         poisoned = copy.deepcopy(self.data.series)
@@ -159,40 +190,86 @@ class LookAheadCanary(Engine):
 
 
 class DelistGrace(Engine):
-    """Review Focus 1: a held name whose bars stop (stale data, not a delisting) is held and valued at its last close."""
+    """Review Focus 1: a held name without a bar (stale data, not a delisting) is held, valued at its last close and flagged."""
 
-    def test_one_missing_bar_is_held_at_its_last_close_and_flagged(self):
-        base, _ = self.new(grace=5)
-        buys, sells = base.fills[base.fills.side == "BUY"], base.fills[base.fills.side == "SELL"]
+    def held_buy(self, run: loop.Result, sessions: int) -> tuple[str, int]:
+        """(ticker, index in self.days of its buy) for the first buy held for `sessions` sessions in the run."""
+        buys, sells = run.fills[run.fills.side == "BUY"], run.fills[run.fills.side == "SELL"]
         for f in buys.itertuples():
             i = self.days.index(f.trade_date)
-            if i + 10 < self.days.index(self.end) and not ((sells.ticker == f.ticker) & (sells.trade_date <= self.days[i + 10])).any():
-                stale, last = f.ticker, self.days[i + 2]
-                break
-        else:
-            self.fail("no buy that is held for two weeks in the synthetic run")
+            if i + sessions < self.days.index(self.end) and not ((sells.ticker == f.ticker) & (sells.trade_date <= self.days[i + sessions])).any():
+                return f.ticker, i
+        self.fail(f"no buy that is held for {sessions} sessions in the synthetic run")
+
+    def without(self, ticker: str, keep) -> pit.PitData:
         series = copy.deepcopy(self.data.series)
-        series[stale] = series[stale][series[stale].Date <= last].reset_index(drop=True)
-        cut = pit.PitData(series, self.data.index.copy(), self.data.buckets)
-        missing = self.days[self.days.index(last) + 1]  # the first session without its bar
+        series[ticker] = series[ticker][keep(series[ticker].Date)].reset_index(drop=True)
+        return pit.PitData(series, self.data.index.copy(), self.data.buckets)
+
+    def assert_valued_at_last_close(self, r: loop.Result, ledger: Ledger, data: pit.PitData, day: str) -> None:
+        row = r.nav.iloc[-1]
+        self.assertEqual(row.date, day)
+        closes = {t: float(df[df.Date <= day].Close.iloc[-1]) for t, df in data.series.items()}
+        book = ledger.book()
+        expected = sum(q * closes[t] for t, q in zip(book.ticker, book.qty, strict=True))
+        self.assertAlmostEqual(row.positions_value, expected, delta=0.011)
+
+    def test_a_one_bar_gap_mid_holding_is_held_at_its_last_close_and_flagged_that_session_only(self):
+        base, _ = self.new(grace=5)
+        stale, i = self.held_buy(base, 10)
+        missing = self.days[i + 3]  # one bar missing mid-holding; the series resumes the next session
+        gap = self.without(stale, lambda d: d != missing)
+        self.assertTrue(gap.series[stale].Date.gt(missing).any())
+
+        r, ledger = self.new(gap, grace=5, end=missing)
+        self.assertEqual(r.delisted, [])
+        self.assertNotIn("VANISH", r.reasons)
+        held = ledger.book().set_index("ticker").qty
+        self.assertIn(stale, held.index)
+        self.assertEqual(r.warnings[f"DELIST_GRACE:{stale}"], 1)
+        self.assert_valued_at_last_close(r, ledger, gap, missing)
+        self.assertEqual(float(gap.series[stale][gap.series[stale].Date <= missing].Close.iloc[-1]),
+                         float(gap.series[stale].set_index("Date").Close[self.days[i + 2]]))  # the last close is the day before the gap
+
+        after, later = self.new(gap, grace=5, end=self.days[i + 4])  # the series resumes: the position is intact
+        self.assertEqual(after.delisted, [])
+        self.assertEqual(int(later.book().set_index("ticker").qty[stale]), int(held[stale]))
+        self.assertEqual(after.warnings[f"DELIST_GRACE:{stale}"], 1)  # counted for the gap's session only
+
+        full, _ = self.new(gap, grace=5)
+        self.assertEqual(full.delisted, [])
+        self.assertNotIn("VANISH", full.reasons)
+        self.assertEqual(full.warnings[f"DELIST_GRACE:{stale}"], 1)
+
+    def test_grace_zero_flags_no_gap(self):
+        """Compat (grace 0): a mid-holding gap is neither written off nor flagged, as the old engine."""
+        base, _ = self.new()
+        stale, i = self.held_buy(base, 10)
+        gap = self.without(stale, lambda d: d != self.days[i + 3])
+        r, _ = self.new(gap, grace=0)
+        self.assertEqual(r.delisted, [])
+        self.assertFalse([w for w in r.warnings if w.startswith("DELIST_GRACE")])
+        self.assert_same(self.sim(data=gap, targets=Targets(gap, self.cfg)), r, self.new(gap, grace=0)[1])
+
+    def test_a_series_that_ends_is_held_in_grace_at_its_last_close_then_written_off(self):
+        base, _ = self.new(grace=5)
+        stale, i = self.held_buy(base, 10)
+        last = self.days[i + 2]
+        cut = self.without(stale, lambda d: d <= last)
+        missing = self.days[i + 3]  # the first session without its bar
 
         r, ledger = self.new(cut, grace=5, end=missing)
         self.assertEqual(r.delisted, [])
         self.assertNotIn("VANISH", r.reasons)
         self.assertIn(stale, set(ledger.book().ticker))  # still held
         self.assertEqual(r.warnings[f"DELIST_GRACE:{stale}"], 1)
-        row = r.nav.iloc[-1]
-        self.assertEqual(row.date, missing)
-        closes = {t: float(df[df.Date <= missing].Close.iloc[-1]) for t, df in cut.series.items()}
-        expected = sum(q * closes[t] for t, q in zip(ledger.book().ticker, ledger.book().qty, strict=True))
-        self.assertAlmostEqual(row.positions_value, expected, delta=0.011)  # the stale name at its last close (day `last`)
-        self.assertEqual(closes[stale], cut.last_close(stale))
+        self.assert_valued_at_last_close(r, ledger, cut, missing)  # the stale name at its last close (day `last`)
 
         # under compat (grace 0) the same session writes it off; with grace 5 the sixth session without a bar does
         compat, _ = self.new(cut, grace=0, end=missing)
         self.assertEqual([(v["ticker"], v["trade_date"]) for v in compat.delisted], [(stale, missing)])
         full, _ = self.new(cut, grace=5)
-        self.assertEqual([(v["ticker"], v["trade_date"]) for v in full.delisted], [(stale, self.days[self.days.index(last) + 6])])
+        self.assertEqual([(v["ticker"], v["trade_date"]) for v in full.delisted], [(stale, self.days[i + 8])])
         self.assertEqual(full.warnings[f"DELIST_GRACE:{stale}"], 5)
 
 
@@ -228,6 +305,21 @@ class Wiring(Engine):
         self.assertLess(strategy.seen[1][1], CAPITAL)
         self.assertEqual(calls[-1], (len(sessions), len(sessions), sessions[-1]))
         self.assertEqual(list(r.nav.date), sessions)
+
+    def test_a_run_without_fills_keeps_the_fill_columns(self):
+        class Idle:
+            name, version = "idle", "1"
+
+            def on_session(self, view):
+                from app.strategy.base import Decision
+                return Decision([], {"date": view.asof, "cash": view.cash}, [])
+
+        feed, cal = Feed.from_pit(self.data), Calendar(self.risk["paths"]["calendar"])
+        sessions = clock.sessions(cal, feed, self.start, self.days[403], compat=False)
+        r = loop.run(feed, Idle(), Broker(5, Models(self.risk["costs"])), Ledger(CAPITAL, paise=True), sessions, None,
+                     replay.no_surveillance, cal)
+        self.assertEqual(len(r.fills), 0)
+        self.assertEqual(list(r.fills.columns), FILL_COLS)
 
 
 if __name__ == "__main__":

@@ -132,6 +132,14 @@ class Feed:
         v = v[np.isfinite(v)]
         return float(v.mean()) if len(v) else math.nan
 
+    def has_row(self, t: str, day: str) -> bool:
+        """Whether `t` has a row dated `day` (reads nothing after `day`)."""
+        dates = self.data.dates.get(t)
+        if dates is None:
+            return False
+        i = int(np.searchsorted(dates, day, side="right"))
+        return bool(i) and dates[i - 1] == day
+
     def last_date(self, t: str) -> str | None:
         return self.data.last_date(t)
 

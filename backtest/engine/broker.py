@@ -96,5 +96,6 @@ class Broker:
         else:
             bar = feed.bar(t, asof) or dict.fromkeys(("Open", "High", "Low", "Close", "Volume"))
         prev = feed.prev_close(t, asof) if m.circuit is not None else None
-        adv = feed.adv_value(t, asof, self.adv_days) if getattr(m.slippage, "needs_adv", False) else math.nan
+        needs_adv = m.slippage is not None and getattr(m.slippage, "needs_adv", True)  # a model that does not say is given ADV
+        adv = feed.adv_value(t, asof, self.adv_days) if needs_adv else math.nan
         return bar, prev, adv
