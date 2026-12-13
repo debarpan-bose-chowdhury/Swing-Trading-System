@@ -305,7 +305,7 @@ and the risk and analyst configs as used.
 | Honesty | A run without `--open-holdout`. | Nothing on or after the holdout start is read or simulated, also through the strategy's history reads (runner test). |
 | Reproducibility | Two runs with the same manifest. | Identical results (determinism test). |
 | Reproducibility | The compat profile on synthetic data. | NAV rows, fills and cash equal the old engine exactly (golden test); on Beast, final NAV within 0.1% and the same trade count (parity check). |
-| Speed | A full 2008 to 2026 point-in-time default run on Beast. | Under 15 minutes (to be recorded from the first Beast run, see the guide). |
+| Speed | A full 2008 to 2026 point-in-time default run on Beast. | Under 15 minutes. Measured on Beast on 13 Dec 2026: about 3 minutes for 2008-07-25 to 2024-12-10 (the span before the holdout). |
 
 ### Well-Architected pillars (quality)
 
@@ -325,7 +325,7 @@ and the risk and analyst configs as used.
 | Circuit locks cannot be enabled (ADR 9). | Locked days are fillable. | Needs a dated band source. |
 | No calibrated `k` for square-root slippage (ADR 10). | Size-based slippage is a modelling choice per study. | The report names `k`. |
 | A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row that reach the run stop a default run (one wholly before its start does not). | Each carried day is a `BENCH_GAP` warning and is listed in a label; `prep --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, start after it, or use the compat engine for that run. |
-| Speed target not yet measured on real data. | A run may take longer than 15 minutes. | Time the first Beast run; the next step if it is over is a per-ticker numpy history in the feed so the live history read is not handed a DataFrame per name per session. |
+| The live rules can get stuck in cash (not an engine fault). | After a drop of 15% or more, a small account's orders fall under the fixed ₹25,000 minimum, nothing is bought, the NAV stays flat and the ladder never steps back; the run then shows years of flat NAV. | Seen on Beast (calendar clock, from April 2013) and described in the guide's troubleshooting; changing the live minimum is a live-trading decision outside this engine. |
 | Rolling windows come from one continuous run. | Windows are not independent tests. | Stated on every report; the holdout is the out-of-sample test. |
 | Holdout lock depends on the committed file. | Editing or deleting `backtest/holdout.json` resets it. | The file is committed, so changes show in git history. |
 | Charges at today's rates for all years; tax simplified. | Older years' costs are approximate. | Labelled on every report. |

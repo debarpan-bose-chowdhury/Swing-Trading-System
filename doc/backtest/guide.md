@@ -384,6 +384,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `regime.minRows: the index has <n> rows up to the first session ...` | Start later; the message names the first possible day. |
 | `--compare: two overlays share a file name` | Rename one overlay. |
 | A case or run with 0 fills | The live sizing minimums are above what the capital allows; lower them with `--set` (section 5). |
+| A run stops trading and sits in cash for years (flat NAV, no fills) | Not an engine fault: the live rules can get stuck. After a drop of 15% or more the ladder caps investment at 50%; with about ₹3 lakh that budget split across the picks gives orders under `sizing.minNewOrderInr` (₹25,000), so every buy is `BELOW_MIN_NOTIONAL`. Once the book is all cash the NAV cannot rise, the drawdown stays above 15% and the ladder never steps back. The Beast run of 13 Dec 2026 hit this on the calendar clock from April 2013; compat avoided it only because it held stocks when it crossed 15%. To see how a run behaves without it, lower the minimum for that run (`--set risk.sizing.minNewOrderInr=...`); the live value is unchanged. |
 | `strategy <name> records no NAV` | The strategy's `nav_row` lacks `nav`. |
 | `risk buckets ... differ from the universe buckets` | The risk config's buckets and the analyst composition (with overrides) must name the same buckets. |
 | A TRI import refused for a gap | The CSV misses more than 5 trading sessions somewhere; download the full history again. |
@@ -468,4 +469,5 @@ Also, once:
 - Time the full default run (`time uv run --project backtest python -m backtest.run`; the report's `manifest.wallSeconds` is
   the simulation time). The target is under 15 minutes.
 
-Timing on Beast: to be recorded from the first Beast run.
+Timing on Beast (13 Dec 2026, 2008-07-25 to 2024-12-10): about 2 min 50 s for one run, 3 min 40 s for the six `--fixes` cases in parallel.
+Result of the check on that day: both pairs matched (final NAV ratio 1.0; fills 552 and 450 on both engines; nothing written off).
