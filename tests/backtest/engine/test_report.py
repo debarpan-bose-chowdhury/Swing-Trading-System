@@ -204,6 +204,35 @@ class Report(unittest.TestCase):
         failed = build(holdout=opened | {"excess": -0.01}, excess=-0.01)
         self.assertTrue(failed["headline"].startswith("Verdict: FAIL — holdout: failed, windows: "))
 
+    def test_an_address_in_the_reason_leaves_the_rest_of_the_first_line(self):
+        opened = {"start": "2022-01-03", "opening": 3, "reason": "retry after https://example.org/x fixed the feed", "span": None,
+                  "cagr": 0.1, "benchCagr": 0.05, "excess": 0.05}
+        rep = build(holdout=opened, excess=0.05, verdict={"windows": "passed", "windowShare": 0.7, "holdout": "passed", "pass": True})
+        self.assertIn("https://example.org/x", rep["headline"])  # the JSON keeps the address
+        page = report.html_page(rep)
+        title, h1 = text_of(page)[:2]
+        self.assertEqual(title, h1)
+        self.assertTrue(h1.startswith("Verdict: PASS — beat the Nifty 50 TRI on the holdout and in "))
+        self.assertTrue(h1.endswith(" · holdout opening 3, reason: retry after (address left out) fixed the feed"))
+        self.assertNotIn("http", page.lower())
+        self.assertNotIn("example.org", page)
+        self.assertNotIn("://", page)
+
+    def test_a_plain_https_word_does_not_blank_the_line(self):
+        opened = {"start": "2022-01-03", "opening": 2, "reason": "retry after the https fetch fix", "span": None, "cagr": 0.1,
+                  "benchCagr": 0.05, "excess": 0.05}
+        rep = build(holdout=opened, excess=0.05, verdict={"windows": "passed", "windowShare": 0.7, "holdout": "passed", "pass": True})
+        page = report.html_page(rep)
+        title, h1 = text_of(page)[:2]
+        self.assertEqual(title, h1)
+        self.assertTrue(h1.startswith("Verdict: PASS — "))
+        self.assertTrue(h1.endswith(" · holdout opening 2, reason: retry after the (address left out) fetch fix"))
+        self.assertNotIn("http", page.lower())
+
+    def test_only_the_address_is_scrubbed(self):
+        self.assertEqual(report._no_urls({"a": ["see www.example.org/a and ftp://x.y/z, then HTTP://Q.r", 3], "b": "plain"}),
+                         {"a": ["see (address left out) and (address left out) then (address left out)", 3], "b": "plain"})
+
     def test_a_pass_reads_pass(self):
         rep = build(holdout={"start": "2022-01-03", "opening": 1, "reason": None, "span": None, "cagr": None, "benchCagr": None, "excess": 0.02},
                     excess=0.02, verdict={"windows": "passed", "windowShare": 0.7, "holdout": "passed", "pass": True})

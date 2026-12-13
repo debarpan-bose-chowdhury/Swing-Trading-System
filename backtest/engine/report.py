@@ -14,6 +14,7 @@ is the verdict line. Light and dark follow prefers-color-scheme. Charts draw at 
 import html
 import json
 import math
+import re
 from datetime import date, datetime
 from pathlib import Path
 
@@ -272,14 +273,20 @@ def e(x) -> str:
     return html.escape("" if x is None else str(x), quote=True)
 
 
+# A word that is, or looks like, a web address: anything with "://" (any scheme), any word holding "http", and a bare www. name.
+URL_WORD = re.compile(r"\S*(?:://|http)\S*|\bwww\.\S+", re.IGNORECASE)
+URL_GAP = "(address left out)"
+
+
 def _no_urls(x):
-    """x with every text that holds a web address replaced (the page carries no address; the JSON keeps them)."""
+    """x with each web address inside its texts replaced by URL_GAP, the rest of each text kept (the page carries no address; the
+    JSON keeps them)."""
     if isinstance(x, dict):
         return {k: _no_urls(v) for k, v in x.items()}
     if isinstance(x, list):
         return [_no_urls(v) for v in x]
-    if isinstance(x, str) and ("://" in x or "http" in x.lower()):
-        return "(web address left out of the page; see the JSON)"
+    if isinstance(x, str):
+        return URL_WORD.sub(URL_GAP, x)
     return x
 
 
