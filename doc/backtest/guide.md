@@ -66,9 +66,10 @@ uv run --project backtest python -m backtest.prep --scan
 ```
 
 Offline. Writes `backtest/data/data_report.json` and `backtest/data/anomalies.csv`. Read `calendar.noIndexRow` in the JSON:
-these are NSE trading days with no `^NSEI` row. A default run stops on the first such day inside its span ("no benchmark row
-for <date>", see Troubleshooting), so fix them before a long run. `calendar.notTrading` lists index rows on days the
-calendar calls closed; a run skips them and lists them on the report.
+these are NSE trading days with no `^NSEI` row (the real data lacks 2019-02-13 and 2019-03-29, and may lack Muhurat sessions). A
+default run still simulates such a day, using the previous index close, and lists it as a `BENCH_GAP` warning (section 7);
+more than 5 such days in a row stop the run ("no benchmark row for <first> to <last>", see Troubleshooting).
+`calendar.notTrading` lists index rows on days the calendar calls closed; a run skips them and lists them on the report.
 
 ### 2.4 The benchmark: Nifty 50 TRI
 
@@ -104,9 +105,11 @@ regime is known (or `window.start`) to the day before the holdout start. A progr
 date, elapsed time and an ETA. At the end it prints a summary line and the two files it wrote:
 
 ```
-backtest/data/runs/run_<start>_<end>_<config hash>.json
-backtest/data/runs/run_<start>_<end>_<config hash>.html
+backtest/data/runs/run_<label>_<start>_<end>_<config hash>.json
+backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 ```
+
+`<label>` is `strategy.label`, else `strategy.name` (section 9).
 
 | Flag | What it does |
 |---|---|
@@ -119,7 +122,8 @@ backtest/data/runs/run_<start>_<end>_<config hash>.html
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
 | `--losses` | Also write `<run>_trades.csv` (every lot with its reasons and costs) and `<run>_losses.txt` (summary tables and an independent accounting check). Single runs only. |
 | `--compare [OVERLAY ...]` | One case per overlay, in parallel processes (section 5). |
-| `--workers N` | `--compare`: parallel processes (default `compute.workers`; 1 = one after another). |
+| `--fixes` | The per-fix table: how much each result-changing fix moves the result (section 11). Never opens the holdout. |
+| `--workers N` | `--compare`, `--fixes`: parallel processes (default `compute.workers`; 1 = one after another). |
 
 ## 4. Overlays and --set
 
@@ -141,8 +145,9 @@ Shipped overlays:
 | `backtest/config/simple_keep30.json`, `simple_no_small.json` | Stacked on `simple.json`: hold while in the top 30; no small caps. |
 | `backtest/config/ablate/*.json` | One layer of the default strategy switched off each (`shipped`, `no_ladder`, `no_stops`, `no_ladder_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`). |
 
-The simple design and its variants are settings of the `live_rules` strategy, so their runs carry the strategy name
-`live_rules` (this matters for the holdout, section 6).
+The simple design and its variants are settings of the `live_rules` strategy, but each sets its own `strategy.label`
+(`simple`, `simple_keep30`, `simple_no_small`; a stacked file's label wins), so their runs, files and holdout entries carry that
+label, not `live_rules` (section 6).
 
 `--set` edits the live configs only: `risk.<path>=value` or `analyst.<path>=value`. The value is read as JSON (numbers,
 `true`/`false`, `null`, lists, objects), otherwise as text. Examples:
@@ -185,8 +190,9 @@ the first time a run needs it and does not move as data grows. `run --check` sho
 - **Locked by default.** A run without `--open-holdout` ends the day before the start, and the data, dividends and TRI it gets
   are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.
 - **Open once per strategy.** `--open-holdout` runs through the end of the data, scores the holdout against the taxed Nifty 50
-  TRI and records the opening (date, strategy version, config hash, result) under the strategy's name.
-- **Reopen with a reason.** A second opening for the same strategy name is refused unless you give
+  TRI and records the opening (date, strategy version, config hash, result) under the strategy's label (`strategy.label`,
+  else `strategy.name`).
+- **Reopen with a reason.** A second opening for the same label is refused unless you give
   `--reopen-holdout "<reason>"`. The opening number and the reason appear on the report's first line.
 - **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. `live_rules`, `simple`,
   `simple_keep30` and `simple_no_small` are recorded as already opened (their earlier runs went through 2026), so their next
@@ -197,8 +203,9 @@ uv run --project backtest python -m backtest.run --open-holdout
 uv run --project backtest python -m backtest.run --open-holdout --reopen-holdout "new strategy version 2 after review"
 ```
 
-A changed config or strategy version counts as the same strategy unless its name changes; the overlays in section 4 all run
-under `live_rules`. An opened run's files end in `_holdout`.
+A changed config or strategy version counts as the same strategy unless its label changes. The simple designs are opened
+under `simple`, `simple_keep30` and `simple_no_small`; the ablations and any overlay without a label run under `live_rules`.
+An opened run's files end in `_holdout`.
 
 ## 7. Reading the report
 
@@ -242,8 +249,8 @@ Labels say which modelling choices produced the numbers, so two reports can be c
 (point-in-time with its residual bias, or today's names "biased upward"), charges at current Angel One rates, tax simplifications
 and whether the tax table is confirmed, the owner's ladder restart, surveillance, the engine mode (calendar or compat sessions,
 paise rounding, delisting grace, write-off share, selection path), the realism models, split-adjusted prices, that windows are
-cut from one run, the benchmark (TRI or price index), "No dividends file" when it applies, and index rows on days the calendar
-calls closed.
+cut from one run, the benchmark (TRI or price index), "No dividends file" when it applies, index rows on days the calendar
+calls closed, and trading days the index has no row for ("index gaps").
 
 ### Warnings in plain words
 
@@ -256,6 +263,7 @@ calls closed.
 | `SHADOW_NO_OPEN:<name>` | No usable open on the fill session; the order is retried until it expires. |
 | `SHADOW_SHORTFALL:<name>` | A buy cost more than the cash after charges and was cut to what cash covered. |
 | `INDEX_ROW_ON_CLOSED_DAY:<date>` | The index has a row on a day the NSE calendar calls closed (not simulated). |
+| `BENCH_GAP:<date>` | The Nifty index has no row for this trading day; the previous close was used (for the benchmark, the regime and the NAV row). The day is still simulated. A label lists the dates. More than 5 in a row stop the run. |
 | `ATR_UNAVAILABLE`, `LIQUIDITY`, `CAP_NOT_REACHED` | Raised by the live rules: no ATR stop that session; a sell above the liquidity limit; a cap needed a trim below the minimum order size. |
 
 ## 8. Adding a strategy
@@ -325,8 +333,9 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `capital` | `inr` | `300000` | Starting cash. |
 | `fill` | `carryOverDays` | `null` | Calendar days an unfilled order is retried; `null` uses the live `shadow.carryOverDays` (7). |
 | `strategy` | `name` | `"live_rules"` | A name in `app.strategy.registry`. Other keys in the block are passed to the strategy's factory. |
+| | `label` | `name` | The strategy's label: the holdout key, the manifest's `strategy` (the manifest's `strategyClass` keeps `name`), the strategy named on the report's second line and part of the run file name. Letters, digits, `.`, `_` and `-`. The simple designs set `simple`, `simple_keep30`, `simple_no_small`. |
 | | `singlePath` | `true` | `live_rules`: one selection window for both universe modes; compat on today's names forces `false`. |
-| `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a missing index row stops the run. |
+| `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a day without an index row uses the previous close (`BENCH_GAP`), more than 5 in a row stop the run. |
 | `ledger` | `paise` | `true` | Round cash to paise after every fill; `false`: once a session (compat). |
 | | `delistGraceSessions` | `5` | Sessions a held name may go without a row before it is written off; 0 writes off on the first session after the last row (compat). |
 | | `writeOffShare` | `0.0` | Share of the last close lost when a held name's series ends (0 to 1). |
@@ -358,9 +367,9 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 
 | Message or symptom | What to do |
 |---|---|
-| `no benchmark row for <date>` | The stored `^NSEI` index has no row on an NSE trading day. `prep --scan` lists all of them (`calendar.noIndexRow`). Fill the index data through the Ticker Data System, start after the day (`--start`), or, for that run only, use the old engine's dates (an overlay with `{"engine": {"compat": true}}`; the report labels it). |
+| `no benchmark row for <first> to <last>: <n> consecutive trading days, more than BENCHMARK_MAX_GAP (5)` | The stored `^NSEI` index misses more than 5 NSE trading days in a row (shorter gaps are carried with `BENCH_GAP`). `prep --scan` lists every missing day (`calendar.noIndexRow`). Fill the index data through the Ticker Data System, start after the gap (`--start`), or, for that run only, use the old engine's dates (an overlay with `{"engine": {"compat": true}}`; the report labels it). |
 | `the end <date> is on or after the holdout start <date>: the holdout is locked` | Pick an earlier `--end`, or open the holdout (section 6). |
-| `the holdout has already been opened <n> time(s) for strategy '<name>'` | Add `--reopen-holdout "<reason>"`, or run under a new strategy name. |
+| `the holdout has already been opened <n> time(s) for strategy '<label>'` | Add `--reopen-holdout "<reason>"`, or run under a new `strategy.label`. |
 | `the imported Nifty 50 TRI (...) does not cover the run's span` | Re-import a TRI CSV that covers the data (`prep --benchmark`), or choose `--start`/`--end` inside it. |
 | `no point-in-time universe: run ... --build-pit first` (exit 3) | Build the universe (section 2.1), or run today's names with `--overlay backtest/config/compare/today.json`. |
 | `universe.mode is 'pit' but universe.adjustValidated is false` | Run `backtest.universe --validate-adjust`, then set it true. |
@@ -380,6 +389,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 
 Until the old core (`backtest/replay.py`, `backtest/legacy_run.py` and their modules) is deleted, run both engines once on
 Beast on the same config and span. Pass: final NAV within 0.1% and the same trade count, with any difference explained.
+`python -m backtest.legacy_run --help` lists the old engine's flags.
 
 1. Prepare the data and note the holdout start (`run --check` prints "runs without --open-holdout end on <D>"; use that `<D>`,
    a date before the holdout start, as the explicit end of both runs):
@@ -417,6 +427,31 @@ Beast on the same config and span. Pass: final NAV within 0.1% and the same trad
    print('fills old/new', old['trades']['fills'], len(new['fills']))
    " <new run .json> <old run .json>
    ```
+
+5. The per-fix table (design §16.1), after the parity check passes: how much each result-changing fix moves the verdict case.
+
+   ```
+   uv run --project backtest python -m backtest.run --fixes --end <D>
+   ```
+
+   Six cases, all on the point-in-time universe with 0% write-off, from one start (`--start`, else `window.start`, else the
+   first known regime) to `<D>` (default: the day before the holdout start; the holdout is never opened, and `--open-holdout`
+   is refused). They run in parallel processes (`--workers N`, default `compute.workers`); `--overlay`, `--set` and
+   `--strategy` apply to every case, and each case's own switches are applied last:
+
+   | Case | Sets |
+   |---|---|
+   | `compat` | `compat.json`: `engine.compat` true, `ledger.paise` false, `ledger.delistGraceSessions` 0 |
+   | `paise` | compat with `ledger.paise` true (cash rounded to paise per fill) |
+   | `delist_grace` | compat with `ledger.delistGraceSessions` 5 |
+   | `single_path` | compat with `strategy.singlePath` true. On the point-in-time universe the old engine already took the single path, so this case's config equals compat's and its row must not differ (the table says so). |
+   | `calendar_clock` | compat with `engine.compat` false (NSE calendar sessions, index gaps carried) |
+   | `default` | `backtest.json` as it is: every fix on |
+
+   (Each fix takes the value of the default config.) Each case is a normal run and writes its own files
+   (`run_<label>_..._fixes_<case>.json` and `.html`). The table (final NAV, post-tax CAGR, post-tax max drawdown, round trips,
+   fills, and the change in final NAV against `compat` in rupees and percent) is printed and written as
+   `backtest/data/runs/fixes_<start>_<end>_<config hash of the default case>.json`.
 
 Known possible difference, not a failure: a locked run cuts every series at the holdout start, so under compat (grace 0) a held
 name with no bar in the last sessions before the cut may be written off, while the old engine run to the same end, which sees

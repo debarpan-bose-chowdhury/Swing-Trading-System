@@ -69,12 +69,15 @@ class OverlayFiles(unittest.TestCase):
 
     def test_variant_overlay_equals_old_full_file(self):
         """simple_keep30 / simple_no_small stacked on simple.json give exactly the old full files (commit 81afd42), apart from the
-        _note text, which now says how to stack them."""
+        _note text, which now says how to stack them, and the strategy block, which the old files lack: it holds only the design's
+        own label (the holdout key), the later file's label winning."""
         for name in ("simple_keep30", "simple_no_small"):
             with self.subTest(name):
                 stacked = world.apply_overlay({}, [str(CONFIGS / "simple.json"), str(CONFIGS / f"{name}.json")])
                 old = json.loads((FIXTURES / f"{name}_full.json").read_text(encoding="utf-8"))
                 stacked.pop("_note"), old.pop("_note")
+                self.assertNotIn("strategy", old)
+                self.assertEqual(stacked.pop("strategy"), {"label": name})
                 self.assertEqual(stacked, old)
                 alone = json.loads((CONFIGS / f"{name}.json").read_text(encoding="utf-8"))
                 self.assertLess(len(json.dumps(alone)), len(json.dumps(old)) / 3)  # only the differing keys

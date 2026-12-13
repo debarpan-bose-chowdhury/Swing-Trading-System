@@ -78,16 +78,45 @@ class Feed:
 
     def __init__(self, data: PitData):
         self.data = data
-        idx = data.index
+        self.carried: set[str] = set()  # trading days whose benchmark close is the previous one carried forward (carry_bench)
+        self._ohlcv: dict[str, dict[str, np.ndarray]] = {}  # ticker -> raw OHLCV arrays, built on first use (the realism models only)
+        self._index()
+
+    def _index(self) -> None:
+        idx = self.data.index
         self.index_close = pd.Series(idx.Close.to_numpy(float), index=pd.DatetimeIndex(idx.Date))  # as targets.Targets reads it
         known = idx.Close.notna().to_numpy()
         self._sessions = idx.Date.to_numpy(str)[known]
         self._bench = dict(zip(self._sessions.tolist(), idx.Close.to_numpy(float)[known].tolist(), strict=True))
-        self._ohlcv: dict[str, dict[str, np.ndarray]] = {}  # ticker -> raw OHLCV arrays, built on first use (the realism models only)
 
     @classmethod
     def from_pit(cls, data: PitData) -> "Feed":
         return cls(data)
+
+    def carry_bench(self, days: list[str]) -> None:
+        """Give each of `days` (trading days the benchmark index has no close for) a row that carries the previous available close
+        forward: Open, High, Low and Close are that close, AdjClose is copied, Volume is 0. The rows go into data.index itself, so
+        bench_close, the strategy's index_closes (its regime), the recorded NAV rows and everything that reads the run's index later
+        see the same carried value. The days are remembered in `carried` (the loop raises BENCH_GAP:<date> on each)."""
+        days = sorted(set(days) - self.carried)
+        if not days:
+            return
+        idx = self.data.index
+        known = idx[idx.Close.notna()]
+        at = np.searchsorted(known.Date.to_numpy(str), days, side="left")
+        if not at.all():
+            raise ValueError(f"no benchmark close before {days[int(np.argmin(at))]} to carry forward")
+        rows = known.iloc[at - 1].copy()
+        rows["Date"] = days
+        for c in ("Open", "High", "Low"):
+            if c in rows.columns:
+                rows[c] = rows.Close
+        if "Volume" in rows.columns:
+            rows["Volume"] = 0
+        keep = idx[~idx.Date.isin(days)]
+        self.data.index = pd.concat([keep, rows]).sort_values("Date", kind="stable").reset_index(drop=True)
+        self.carried |= set(days)
+        self._index()
 
     def sessions_with_bench(self) -> np.ndarray:
         """Dates (ISO text, ascending) on which the benchmark has a close."""

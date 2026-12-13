@@ -29,8 +29,11 @@ The rewrite must not change a trusted result without an explained reason (design
 ## Consequences
 
 - A default run differs from the old engine by the fixes; each difference has a named switch, and a run that differs from
-  another by one switch shows that fix's effect. There is no built-in table of the effect of each fix: it is measured by such
-  runs.
+  another by one switch shows that fix's effect. `python -m backtest.run --fixes` (amended 2026-12-13) runs that table on
+  the point-in-time universe with 0% write-off before the holdout: compat, compat with each fix on alone (`ledger.paise`,
+  `ledger.delistGraceSessions`, `strategy.singlePath`, `engine.compat` false for the Calendar clock) and the default, and
+  prints each case's final NAV, post-tax CAGR and drawdown, round trips, fills and change in final NAV against compat. On that
+  universe the single-path case equals compat, since the old engine already took the single path there.
 - The golden test holds the new core in compat equal to the old `replay.simulate` on synthetic data, on both universes, with
   dividends, a vanished name and the owner's restart.
 - The report labels state the engine mode, the rounding, the grace, the write-off share, the selection path and each realism

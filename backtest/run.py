@@ -1,20 +1,24 @@
 """Backtest CLI on the event-driven engine (backtest/engine). Run from the repo root: python -m backtest.run --check
 
   python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--start D] [--end D]
-                         [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--workers N]
+                         [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--fixes] [--workers N]
 
 Exit codes as in the app: 0 ok, 1 failed or refused, 2 busy, 3 gate not met (run the upstream stage first).
 
 - --check validates every config section, the compat and compare overlays and the app configs, and says where the holdout
   starts (read-only: it never pins the start). No network, no writes.
 - A run simulates one config (backtest.json, then each --overlay in order, then each --set) with the strategy named by
-  strategy.name (or --strategy) and writes backtest/data/runs/run_<start>_<end>_<confighash>.json and the same name .html
-  (backtest/engine/report.py: the JSON report and one self-contained HTML page).
+  strategy.name (or --strategy) and writes backtest/data/runs/run_<label>_<start>_<end>_<confighash>.json and the same name .html
+  (backtest/engine/report.py: the JSON report and one self-contained HTML page). The label is strategy.label, else strategy.name:
+  the holdout key, the manifest's strategy (strategyClass keeps strategy.name) and the strategy the report names under its verdict.
 - The holdout (evaluation.holdoutFile, backtest/holdout.json) is the last evaluation.holdoutDays of data, its start pinned the
   first time a run needs it. Without --open-holdout a run ends the day before it, and the data the engine gets is cut there,
   so nothing on or after the holdout start can be read. --open-holdout runs through the data's end, scores the holdout against
   the taxed Nifty 50 TRI and records the opening; a second opening of the same strategy needs --reopen-holdout "<reason>".
 - --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
+- --fixes (design 16.1) runs compat, compat with each result-changing fix switched to its default alone (ledger.paise,
+  ledger.delistGraceSessions, strategy.singlePath, engine.compat = the Calendar clock) and the full default, all point-in-time with
+  0% write-off, one start, ending before the holdout start, in a process pool; prints the table and writes it as runs/fixes_*.json.
 - The write-off share of a held name whose series ended is ledger.writeOffShare (the compare overlays set 0, 0.5 and 1).
 - An imported Nifty 50 TRI must cover the run's first and last session (up to prep.BENCHMARK_MAX_GAP sessions short at either end);
   otherwise the run is refused before anything is opened or recorded, and --check fails, so a stale TRI cannot skew a verdict.
@@ -22,6 +26,7 @@ Exit codes as in the app: 0 ok, 1 failed or refused, 2 busy, 3 gate not met (run
 
 import argparse
 import importlib.metadata
+import json
 import multiprocessing
 import platform
 import subprocess
@@ -29,7 +34,7 @@ import sys
 import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -51,8 +56,8 @@ from backtest.engine.ledger import Ledger
 from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
 
 ENGINE_VERSION = "1"
-MANIFEST_KEYS = ("gitCommit", "configHash", "dataHash", "strategy", "strategyVersion", "engineVersion", "python", "packages", "start", "end",
-                 "wallSeconds")
+MANIFEST_KEYS = ("gitCommit", "configHash", "dataHash", "strategy", "strategyClass", "strategyVersion", "engineVersion", "python", "packages",
+                 "start", "end", "wallSeconds")
 PACKAGES = ("numpy", "pandas", "pyarrow")
 COMPAT_OVERLAY = "backtest/config/compat.json"
 DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "pit_50", "pit_100", "today"))
@@ -177,9 +182,9 @@ def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
     _check_tri(cfg, idx, start, end or (dates[-1] if open_holdout else _day_before(hstart)), None if open_holdout else hstart)
     holdout.start(dates[-1])
     if open_holdout:
-        opening = holdout.check_open(cfg["strategy"]["name"], reopen_reason)  # HoldoutError: before any simulation
+        opening = holdout.check_open(config.strategy_label(cfg), reopen_reason)  # HoldoutError: before any simulation
         return Plan(cfg, start, end, hstart, True, opening, reopen_reason, label)
-    return Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(cfg["strategy"]["name"]))
+    return Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(config.strategy_label(cfg)))
 
 
 def _check_tri(cfg: dict, index: pd.DataFrame, start: str | None, end: str, before: str | None) -> None:
@@ -263,6 +268,7 @@ class Outcome:
     calendar_closed: list[str]  # index rows in the range on days the NSE calendar calls closed
     has_dividends: bool
     single_path: bool
+    bench_gaps: list[str] = field(default_factory=list)  # trading days the index had no row for (its previous close was carried)
 
 
 def simulate(plan: Plan, keep: list | None = None) -> dict:
@@ -280,16 +286,17 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
         raise ValueError(f"risk buckets {risk['buckets']} differ from the universe buckets {list(data.buckets)}")
     if data.index.empty:
         raise Refused(f"no index rows before the holdout start {plan.holdout_start}")
+    data_hash = data.data_hash()  # the stored data, before the clock carries index closes over its gaps
     feed, cal = Feed.from_pit(data), Calendar(risk["paths"]["calendar"])
     start = run_start(cfg, plan.start, data.index, analyst)
-    sessions = clock.sessions(cal, feed, start, plan.end, compat=cfg["engine"]["compat"])
+    sessions = clock.sessions(cal, feed, start, plan.end, compat=cfg["engine"]["compat"])  # may add carried rows to data.index
     if not sessions:
         raise Refused(f"no sessions between {start} and {plan.end or 'the end of the data'} (the index runs "
                       f"{data.index.Date.iloc[0]} to {data.index.Date.iloc[-1]})")
     _check_min_rows(data, analyst, sessions[0])
     closed = [d for d in checks.calendar_check(cal, list(data.index.Date))["notTrading"] if sessions[0] <= d <= sessions[-1]]
     divs = _dividends(cfg, None if plan.opened else plan.holdout_start)
-    print(f"[{plan.label}] {cfg['strategy']['name']} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
+    print(f"[{plan.label}] {config.strategy_label(cfg)} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
     r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg, risk), models, risk["liquidity"]["advDays"]),
                  Ledger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"]), sessions, divs, surv_proxy.surveillance_for(data, cfg), cal,
                  delist_grace=cfg["ledger"]["delistGraceSessions"], haircut=cfg["ledger"]["writeOffShare"], progress=_progress(plan.label))
@@ -299,7 +306,8 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
     if keep is not None:
         keep.append((r, data, risk))
     bench, kind = benchmark(cfg, r.nav, None if plan.opened else plan.holdout_start)
-    out = build_result(Outcome(plan, risk, analyst, str(strategy.version), r, data.data_hash(), bench, kind, closed, divs.found, single_path(cfg)))
+    out = build_result(Outcome(plan, risk, analyst, str(strategy.version), r, data_hash, bench, kind, closed, divs.found, single_path(cfg),
+                               sorted(feed.carried)))
     out["manifest"]["wallSeconds"] = round(time.perf_counter() - t0, 3)
     return out
 
@@ -324,10 +332,10 @@ def _version(name: str) -> str:
 def holdout_label(plan: Plan, opening: int | None = None) -> str:
     if not plan.opened:
         return (f"Holdout locked: simulated up to {plan.end}, the day before the holdout start {plan.holdout_start} "
-                f"(opened {plan.prior_openings} time(s) so far for strategy '{plan.cfg['strategy']['name']}'; open it with --open-holdout; "
+                f"(opened {plan.prior_openings} time(s) so far for strategy '{config.strategy_label(plan.cfg)}'; open it with --open-holdout; "
                 "every opening is recorded)")
     reason = f"; reason: {plan.reason}" if plan.reason else ""
-    return f"HOLDOUT OPENED: opening {opening or plan.opening} for strategy '{plan.cfg['strategy']['name']}' (holdout from {plan.holdout_start}){reason}"
+    return f"HOLDOUT OPENED: opening {opening or plan.opening} for strategy '{config.strategy_label(plan.cfg)}' (holdout from {plan.holdout_start}){reason}"
 
 
 def _labels(o: Outcome) -> list[str]:
@@ -355,6 +363,9 @@ def _labels(o: Outcome) -> list[str]:
               report.VS_BENCH_LABEL]
     if not o.has_dividends:
         labels.append(report.NO_DIVIDENDS_LABEL)
+    if o.bench_gaps:
+        labels.append(f"index gaps: the Nifty index has no row for {len(o.bench_gaps)} trading day(s); the previous close was used: "
+                      f"{', '.join(o.bench_gaps[:10])}" + (" ..." if len(o.bench_gaps) > 10 else ""))
     if o.calendar_closed:
         labels.append(f"calendar: {len(o.calendar_closed)} index row(s) in the range on days the NSE calendar calls closed, "
                       + ("simulated (compat follows the index's dates)" if cfg["engine"]["compat"] else "not simulated")
@@ -391,7 +402,8 @@ def build_result(o: Outcome) -> dict:
     hold = _holdout_block(o, post, schedule, days) if plan.opened else "not opened"
     excess = None if not plan.opened else (hold["excess"] if hold["excess"] is not None else 0.0)
     manifest = {"gitCommit": git_commit(), "configHash": world.config_hash(cfg, o.risk, o.analyst), "dataHash": o.data_hash,
-                "strategy": cfg["strategy"]["name"], "strategyVersion": o.strategy_version, "engineVersion": ENGINE_VERSION,
+                "strategy": config.strategy_label(cfg), "strategyClass": cfg["strategy"]["name"], "strategyVersion": o.strategy_version,
+                "engineVersion": ENGINE_VERSION,
                 "python": platform.python_version(), "packages": {p: _version(p) for p in PACKAGES}, "start": start, "end": end,
                 "wallSeconds": None}
     return report.build(r, config={"backtest": cfg, "risk": o.risk, "analyst": o.analyst}, manifest=manifest, labels=_labels(o),
@@ -401,9 +413,10 @@ def build_result(o: Outcome) -> dict:
 
 
 def write(cfg: dict, result: dict, suffix: str = "") -> Path:
-    """The report as backtest/data/runs/run_<start>_<end>_<confighash><suffix>.json and the same name .html; returns the JSON path."""
+    """The report as backtest/data/runs/run_<label>_<start>_<end>_<confighash><suffix>.json (label: strategy.label, else strategy.name)
+    and the same name .html; returns the JSON path."""
     m = result["manifest"]
-    path = Path(cfg["paths"]["data"]) / "runs" / f"run_{m['start']}_{m['end']}_{m['configHash'][:8]}{suffix}.json"
+    path = Path(cfg["paths"]["data"]) / "runs" / f"run_{config.strategy_label(cfg)}_{m['start']}_{m['end']}_{m['configHash'][:8]}{suffix}.json"
     report.write_json(result, path)
     report.write_html(result, path.with_suffix(".html"))
     return path
@@ -412,7 +425,7 @@ def write(cfg: dict, result: dict, suffix: str = "") -> Path:
 def record_opening(plan: Plan, result: dict) -> None:
     """Record an opened holdout in the holdout file (parent process, before anything is printed or written)."""
     h = result["holdout"]
-    n = holdout_of(plan.cfg).record(plan.cfg["strategy"]["name"], result["manifest"]["strategyVersion"], result["manifest"]["configHash"],
+    n = holdout_of(plan.cfg).record(config.strategy_label(plan.cfg), result["manifest"]["strategyVersion"], result["manifest"]["configHash"],
                                     {k: h[k] for k in ("span", "cagr", "benchCagr", "excess")} | {"verdict": result["verdict"]},
                                     reason=plan.reason)
     if n != plan.opening:  # another run recorded in between: the label and block carry the number actually recorded
@@ -479,6 +492,22 @@ def _case(plan: Plan) -> tuple[str, dict]:
     return plan.label, simulate(plan)
 
 
+def _run_cases(what: str, plans: list[Plan], workers_n: int | None) -> dict[str, dict]:
+    """{label: result} of each plan, in a process pool (one native thread each) when more than one worker is asked for
+    (workers_n, else compute.workers)."""
+    n = min(workers_n or plans[0].cfg["compute"]["workers"], len(plans))
+    print(f"{what}: {len(plans)} cases on {n} process(es); a progress line is printed per 5% of each case", flush=True)
+    got: dict[str, dict] = {}
+    if n <= 1:
+        return dict(_case(p) for p in plans)
+    workers.limit_threads()
+    with ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn"), initializer=workers.init_worker) as pool:  # no fork of a threaded parent
+        for fut in as_completed([pool.submit(_case, p) for p in plans]):
+            label, res = fut.result()
+            got[label] = res
+    return got
+
+
 def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: list[str] | None, start: str | None, end: str | None,
             workers_n: int | None = None) -> tuple[str, list[Path]]:
     """One case per overlay in `cases` (default DEFAULT_COMPARE), each over backtest.json + `overlays` + the case + `sets`. The
@@ -490,17 +519,7 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
     labels = [p.label for p in plans]
     if len(set(labels)) != len(labels):
         raise Refused(f"--compare: two overlays share a file name ({labels}); the results would overwrite each other")
-    n = min(workers_n or plans[0].cfg["compute"]["workers"], len(plans))
-    print(f"compare: {len(plans)} cases on {n} process(es); a progress line is printed per 5% of each case", flush=True)
-    got: dict[str, dict] = {}
-    if n <= 1:
-        got = dict(_case(p) for p in plans)
-    else:
-        workers.limit_threads()
-        with ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn"), initializer=workers.init_worker) as pool:  # no fork of a threaded parent
-            for fut in as_completed([pool.submit(_case, p) for p in plans]):
-                label, res = fut.result()
-                got[label] = res
+    got = _run_cases("compare", plans, workers_n)
     paths = [write(p.cfg, got[p.label], f"_{p.label}") for p in plans]
     lines = [f"{'case':<16}{'postTaxCagr':>12}{'maxDD':>9}{'sharpe':>8}{'excess':>9}{'windows':>9}{'exits':>7}{'writtenOffInr':>15}"
              f"{'restarts':>9}{'fills':>7}"]
@@ -518,6 +537,79 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
 
 def _fmt(x) -> str:
     return "-" if x is None else f"{x:.3f}"
+
+
+# --- the per-fix table (design 16.1) ------------------------------------------------------------------------------------
+# Each result-changing fix and the config switch that turns it on (engine.compat is also the Calendar clock's switch).
+FIX_SWITCHES = (("paise", ("ledger", "paise")), ("delist_grace", ("ledger", "delistGraceSessions")),
+                ("single_path", ("strategy", "singlePath")), ("calendar_clock", ("engine", "compat")))
+FIXES_UNIVERSE = {"universe": {"mode": "pit"}, "ledger": {"writeOffShare": 0.0}}  # the verdict case: point-in-time, 0% write-off
+
+
+def _flat(d: dict, prefix: str = "") -> dict:
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            out |= _flat(v, f"{prefix}{k}.")
+        elif not k.startswith("_"):
+            out[f"{prefix}{k}"] = v
+    return out
+
+
+def fix_cases(overlays=(), sets=(), strategy: str | None = None) -> list[tuple[str, dict, dict]]:
+    """The six cases of the per-fix table as [(case, config, what the case sets on top of backtest.json + overlays + sets)]:
+    compat (compat.json), compat with each fix switched to its default value (the value the default config has) one at a time,
+    and the full default; all on the point-in-time universe with 0% write-off."""
+    base = world.deep_merge(load_config(overlays, sets, strategy), FIXES_UNIVERSE)
+    compat_file = json.loads(Path(COMPAT_OVERLAY).read_text(encoding="utf-8"))
+    compat = world.deep_merge(world.deep_merge(base, compat_file), FIXES_UNIVERSE)
+    universe = _flat(FIXES_UNIVERSE)
+    cases = [("compat", compat, _flat(compat_file) | universe)]
+    for case, (block, key) in FIX_SWITCHES:
+        cases.append((case, world.deep_merge(compat, {block: {key: base[block][key]}}), _flat(compat_file) | universe
+                      | {f"{block}.{key}": base[block][key]}))
+    cases.append(("default", base, universe))
+    return cases
+
+
+def fixes(overlays: list[str], sets: list[str], strategy: str | None, start: str | None, end: str | None,
+          workers_n: int | None = None) -> tuple[str, Path, list[Path]]:
+    """Design 16.1's table: run every fix_cases case over one span (one start, an end before the holdout start: the holdout is
+    never opened) and tabulate final NAV, post-tax CAGR, post-tax max drawdown, round trips, fills and the change in final NAV
+    against compat. Each case is a normal run and writes its own files (suffix _fixes_<case>); the table is also written as
+    backtest/data/runs/fixes_<start>_<end>_<default confighash>.json. Returns (table text, table JSON path, run JSON paths)."""
+    cases = fix_cases(overlays, sets, strategy)
+    plans = [prepare(cfg, start, end, label=case) for case, cfg, _ in cases]
+    if start is None:  # one start for every case, from the index cut before the holdout start (as a locked run reads it)
+        cfg0 = plans[0].cfg
+        idx = index_frame(cfg0)
+        first = run_start(cfg0, None, idx[idx.Date < plans[0].holdout_start].reset_index(drop=True), world.app_configs(cfg0)[1])
+        for p in plans:
+            p.start = first
+    got = _run_cases("fixes", plans, workers_n)
+    paths = [write(p.cfg, got[p.label], f"_fixes_{p.label}") for p in plans]
+    base_nav = got["compat"]["curves"]["navPreTax"][-1]
+    rows = []
+    for (case, cfg, sets_), path in zip(cases, paths, strict=True):
+        r = got[case]
+        nav, post = r["curves"]["navPreTax"][-1], r["metrics"]["postTax"]
+        rows.append({"case": case, "sets": sets_, "sameConfigAsCompat": case != "compat" and cfg == cases[0][1],
+                     "start": r["manifest"]["start"], "end": r["manifest"]["end"], "sessions": r["window"]["sessions"], "finalNav": nav,
+                     "postTaxCagr": post["cagr"], "postTaxMaxDrawdown": post["maxDrawdown"], "trades": len(r["trades"]),
+                     "fills": len(r["fills"]), "changeInr": round(nav - base_nav, 2), "changePct": nav / base_nav - 1, "file": str(path)})
+    m = got["default"]["manifest"]
+    out = Path(plans[0].cfg["paths"]["data"]) / "runs" / f"fixes_{m['start']}_{m['end']}_{m['configHash'][:8]}.json"
+    report.write_json({"holdoutStart": plans[0].holdout_start, "cases": rows}, out)
+    lines = [f"fixes: {m['start']} .. {m['end']} (holdout from {plans[0].holdout_start}, not opened), point-in-time universe, 0% write-off",
+             f"{'case':<16}{'finalNav':>16}{'postTaxCagr':>12}{'maxDD':>9}{'trades':>8}{'fills':>7}{'vsCompatInr':>16}{'vsCompat%':>11}"]
+    for x in rows:
+        lines.append(f"{x['case']:<16}{x['finalNav']:>16,.2f}{_pct(x['postTaxCagr']):>12}{_pct(x['postTaxMaxDrawdown']):>9}{x['trades']:>8}"
+                     f"{x['fills']:>7}{x['changeInr']:>+16,.2f}{x['changePct']:>+11.3%}")
+    lines.append("what each case sets (over backtest.json, your overlays and sets):")
+    for x in rows:
+        same = " (the same config as compat: this fix is already on there, so the row must not differ)" if x["sameConfigAsCompat"] else ""
+        lines.append(f"  {x['case']}: " + ", ".join(f"{k}={json.dumps(v)}" for k, v in x["sets"].items()) + same)
+    return "\n".join(lines), out, paths
 
 
 # --- check and main -----------------------------------------------------------------------------------------------------
@@ -573,11 +665,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--losses", action="store_true", help="also write the trade-by-trade loss report next to the run file")
     p.add_argument("--compare", nargs="*", metavar="OVERLAY",
                    help="one case per overlay in parallel processes (default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
-    p.add_argument("--workers", type=int, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
+    p.add_argument("--fixes", action="store_true",
+                   help="the per-fix table: compat, compat with each fix (paise, delisting grace, single path, calendar clock) on alone, "
+                        "and the default, on the point-in-time universe before the holdout start, in parallel processes")
+    p.add_argument("--workers", type=int, help="--compare, --fixes: parallel processes (default compute.workers; 1 = one after another)")
     args = p.parse_args(argv)
     if args.check:
         return check(args.overlay, args.set, args.strategy)
     try:
+        if args.fixes:
+            if args.open_holdout or args.reopen_holdout:
+                raise Refused("--fixes with --open-holdout is refused: the per-fix table ends before the holdout start and never opens it")
+            if args.compare is not None or args.losses:
+                raise Refused("--fixes runs its own cases: drop --compare and --losses")
+            table, out, paths = fixes(args.overlay, args.set, args.strategy, args.start, args.end, args.workers)
+            print(table + "\n" + "\n".join(f"run: wrote {p}\nrun: wrote {p.with_suffix('.html')}" for p in paths) + f"\nrun: wrote {out}")
+            return 0
         if args.compare is not None:
             if args.open_holdout or args.reopen_holdout:
                 raise Refused("--compare with --open-holdout is refused: a holdout is opened by one run at a time "

@@ -1,5 +1,6 @@
 {
   "_note": "Simple design without small caps: stacked on simple.json, 60% LargeCap and 40% MidCap, 10 names each, no SmallCap. Test it with: python -m backtest.run --overlay backtest/config/simple.json --overlay backtest/config/simple_no_small.json --losses",
+  "strategy": {"label": "simple_no_small"},
   "overrides": {
     "analyst": {
       "strategies": {

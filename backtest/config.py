@@ -5,10 +5,13 @@ validate() works per section: `python -m backtest.run --check` validates every s
 """
 
 import json
+import re
 from datetime import date
 
 from app.market.common import safe_path
 from app.risk import shadow
+
+LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
 
 CONFIG_PATH = "backtest/config/backtest.json"
 
@@ -92,6 +95,16 @@ def _strategy(cfg: dict) -> None:
     s = _block(cfg, "strategy")
     if not (isinstance(s.get("name"), str) and s["name"] and isinstance(s.get("singlePath"), bool)):
         raise ValueError("strategy: name a non-empty text (a name in app.strategy.registry) and singlePath true/false")
+    if "label" in s and not (isinstance(s["label"], str) and LABEL_RE.fullmatch(s["label"])):
+        raise ValueError(f"strategy.label: a non-empty text of letters, digits, '.', '_' and '-' (it names the holdout entry and the run "
+                         f"file), got {s['label']!r}")
+
+
+def strategy_label(cfg: dict) -> str:
+    """The strategy's label: strategy.label, else strategy.name. It is the holdout key, the manifest's strategy, the report's title
+    and part of the run file name; strategy.name stays the class the registry builds."""
+    s = cfg["strategy"]
+    return s.get("label") or s["name"]
 
 
 def _engine(cfg: dict) -> None:

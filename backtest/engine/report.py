@@ -55,6 +55,7 @@ WARNING_MEANINGS = {
     "SHADOW_NO_OPEN": "an order's name had no usable open on the fill session, so it did not fill that day",
     "SHADOW_SHORTFALL": "a buy cost more than the cash after charges, so it was cut to what the cash covered",
     "INDEX_ROW_ON_CLOSED_DAY": "the index has a row on a day the NSE calendar calls closed",
+    "BENCH_GAP": "the Nifty index has no row for this trading day; the previous close was used",
     "NO_ROW": "the strategy's data check: a held name had no price row on the session (DELIST_GRACE says how the ledger held it)",
     "ATR_UNAVAILABLE": "a held name's ATR could not be computed, so it had no ATR stop that session",
     "LIQUIDITY": "a sell was larger than the liquidity limit of the name's average daily traded value",
@@ -611,8 +612,10 @@ def html_page(rep: dict) -> str:
     line = rep["headline"] or verdict_line(rep)
     v, m, w = rep["verdict"], rep["manifest"], rep["window"]
     cls = "pass" if v.get("pass") else ("fail" if "FAIL" in line else "")
-    sub = (f"{m.get('strategy')} (version {m.get('strategyVersion')}) · {w['start']} to {w['end']} · {w['sessions']} sessions · "
-           f"benchmark {rep['benchmarkName']} · engine {m.get('engineVersion')}")
+    cls_name = m.get("strategyClass")
+    strategy = f"{m.get('strategy')} ({'' if cls_name in (None, m.get('strategy')) else f'{cls_name}, '}version {m.get('strategyVersion')})"
+    sub = (f"{strategy} · {w['start']} to {w['end']} · {w['sessions']} sessions · "
+           f"benchmark {rep['benchmarkName']} · engine {m.get('engineVersion')}")  # the strategy's label heads the line under the verdict
     body = [f'<h1 class="{cls}">{e(line)}</h1>', f'<p class="sub">{e(sub)}</p>', _summary(rep), _curves(rep), _per_year(rep),
             _windows(rep), _holdout(rep), _stress(rep), _trades(rep), _costs(rep), _warnings_labels(rep), _manifest(rep)]
     return ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'

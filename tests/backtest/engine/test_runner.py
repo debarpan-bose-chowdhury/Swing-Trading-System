@@ -6,6 +6,8 @@ import copy
 import io
 import json
 import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -225,10 +227,12 @@ class Cli(Runner):
         r = json.loads(path.read_text())
         m = r["manifest"]
         self.assertEqual(set(m), set(runner.MANIFEST_KEYS))
-        self.assertEqual(set(runner.MANIFEST_KEYS), {"gitCommit", "configHash", "dataHash", "strategy", "strategyVersion", "engineVersion", "python",
-                                                     "packages", "start", "end", "wallSeconds"})
+        self.assertEqual(set(runner.MANIFEST_KEYS), {"gitCommit", "configHash", "dataHash", "strategy", "strategyClass", "strategyVersion",
+                                                     "engineVersion", "python", "packages", "start", "end", "wallSeconds"})
         self.assertEqual(set(m["packages"]), {"numpy", "pandas", "pyarrow"})
-        self.assertEqual((m["strategy"], m["strategyVersion"], m["engineVersion"]), ("live_rules", "1", runner.ENGINE_VERSION))
+        self.assertEqual((m["strategy"], m["strategyClass"], m["strategyVersion"], m["engineVersion"]),
+                         ("live_rules", "live_rules", "1", runner.ENGINE_VERSION))  # no strategy.label: the label is the name
+        self.assertTrue(path.name.startswith(f"run_live_rules_{self.days[400]}_{self.days[559]}_"))
         self.assertEqual((m["start"], m["end"]), (self.days[400], self.days[559]))
         self.assertEqual(len(m["configHash"]), 16)
         cut = runner.cut_data(pit.PitData.load(self.data_dir, list(BUCKETS)), self.hstart)
@@ -245,6 +249,7 @@ class Cli(Runner):
         self.assertTrue(r["headline"].startswith("Verdict: windows: "))
         page = path.with_suffix(".html").read_text(encoding="utf-8")
         self.assertIn(f"<title>{runner.report.e(r['headline'])}</title>", page)
+        self.assertIn('<p class="sub">live_rules (version 1) · ', page)  # the label heads the line under the verdict
         self.assertIn(f"run: wrote {path.with_suffix('.html')}", out)
         self.assertEqual(r["holdout"], "not opened")
         self.assertEqual(r["verdict"]["holdout"], "not opened")
@@ -414,6 +419,190 @@ class StartChecks(Runner):
         with patch.dict(registry.STRATEGIES, {"no_nav": lambda cfg: NoNav()}):
             with self.assertRaisesRegex(ValueError, "strategy no_nav records no NAV"):
                 self.simulate(end=self.days[405])
+
+
+class IndexGaps(Runner):
+    """A trading day the stored index lacks (as 2019-02-13 and 2019-03-29 in the real data) is still a session: the previous index
+    close is carried, a BENCH_GAP warning names the day, and more than prep.BENCHMARK_MAX_GAP such days in a row stop the run."""
+
+    def drop_index(self, days: list[str]) -> None:
+        dropped = 0
+        for f in Path(self.data_dir, "market").rglob("fresh/*.csv"):
+            if f.stem == pit.INDEX_KEY:
+                df = pd.read_csv(f, dtype={"Ticker": str, "Date": str})
+                dropped += int(df.Date.isin(days).sum())
+                df[~df.Date.isin(days)].to_csv(f, index=False)
+        self.assertEqual(dropped, len(days))
+
+    def test_two_isolated_gaps_are_carried_with_bench_gap(self):
+        before = self.simulate()
+        gaps = [self.days[450], self.days[452]]
+        self.drop_index(gaps)
+        r = self.simulate()
+        self.assertEqual(r["window"]["sessions"], before["window"]["sessions"])  # both days are still sessions
+        self.assertEqual({k: v for k, v in r["warnings"]["counts"].items() if k.startswith("BENCH_GAP")},
+                         {f"BENCH_GAP:{d}": 1 for d in gaps})
+        [kind] = [k for k in r["warnings"]["kinds"] if k["kind"] == "BENCH_GAP"]
+        self.assertEqual((kind["count"], kind["examples"]), (2, gaps))
+        self.assertEqual(kind["meaning"], "the Nifty index has no row for this trading day; the previous close was used")
+        self.assertIn(f"index gaps: the Nifty index has no row for 2 trading day(s); the previous close was used: {gaps[0]}, {gaps[1]}",
+                      r["labels"])
+        dates, bench = r["curves"]["dates"], r["curves"]["benchmark"]  # the price-index benchmark is the NAV rows' bench_close
+        for d in gaps:
+            i = dates.index(d)
+            self.assertEqual(bench[i], bench[i - 1])  # the previous close, carried
+            self.assertIsNotNone(r["curves"]["navPreTax"][i])
+        self.assertNotIn("BENCH_GAP", before["warnings"]["counts"])
+        compat = world.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
+        c = self.simulate(compat)  # compat follows the index's own dates: the two days are not sessions and nothing is carried
+        self.assertEqual(c["window"]["sessions"], before["window"]["sessions"] - 2)
+        self.assertFalse(any(k.startswith("BENCH_GAP") for k in c["warnings"]["counts"]))
+        self.assertTrue(set(gaps).isdisjoint(c["curves"]["dates"]))
+
+    def test_more_than_benchmark_max_gap_in_a_row_is_refused(self):
+        n = prep.BENCHMARK_MAX_GAP
+        gap = self.days[450:451 + n]
+        self.drop_index(gap)
+        with self.assertRaisesRegex(ValueError, f"no benchmark row for {gap[0]} to {gap[-1]}: {n + 1} consecutive trading days"):
+            self.simulate()
+
+
+class StrategyLabel(Runner):
+    """strategy.label (default strategy.name) is the holdout key, the manifest's strategy, the report title and part of the run file
+    name, so the simple designs (which run the live_rules class) meet their entries in the shipped holdout file."""
+
+    def setUp(self):
+        super().setUp()
+        seeded = json.loads(SHIPPED_HOLDOUT.read_text(encoding="utf-8")) | {"start": self.hstart}
+        self.hfile.write_text(json.dumps(seeded))
+
+    def test_simple_overlay_runs_as_simple_and_cannot_reopen_without_a_reason(self):
+        code, out, err = self.main("--overlay", "backtest/config/simple.json", "--start", self.days[400])
+        self.assertEqual(code, 0, err)
+        [path] = self.runs()
+        self.assertTrue(path.name.startswith(f"run_simple_{self.days[400]}_{self.days[559]}_"))
+        r = json.loads(path.read_text())
+        self.assertEqual((r["manifest"]["strategy"], r["manifest"]["strategyClass"]), ("simple", "live_rules"))
+        self.assertIn("opened 1 time(s) so far for strategy 'simple'", r["labels"][0])
+        self.assertIn('<p class="sub">simple (live_rules, version 1) · ', path.with_suffix(".html").read_text(encoding="utf-8"))
+        self.assertIn("run: simple ", out)
+        before = self.hfile.read_bytes()
+        with patch.object(runner, "simulate") as sim:
+            code, _, err = self.main("--overlay", "backtest/config/simple.json", "--start", self.days[400], "--end", self.days[580],
+                                     "--open-holdout")
+        self.assertEqual(code, 1)
+        self.assertIn("already been opened 1 time(s) for strategy 'simple'", err)
+        self.assertIn("--reopen-holdout", err)
+        sim.assert_not_called()
+        self.assertEqual(self.hfile.read_bytes(), before)
+
+    def test_stacked_designs_take_the_later_label(self):
+        for name in ("simple_keep30", "simple_no_small"):
+            cfg = runner.load_config(["backtest/config/simple.json", f"backtest/config/{name}.json"])
+            self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), (name, "live_rules"))
+            self.assertEqual(Holdout(self.hfile).openings(config.strategy_label(cfg)), 1)
+        self.assertEqual(config.strategy_label(runner.load_config()), "live_rules")
+        self.assertEqual(config.strategy_label(runner.load_config(strategy="other")), "other")
+
+    def test_label_is_validated(self):
+        for bad in ("", "a/b", 3, "two words"):
+            c = copy.deepcopy(self.cfg)
+            c["strategy"]["label"] = bad
+            with self.assertRaisesRegex(ValueError, "strategy.label"):
+                config.validate(c)
+
+
+class Fixes(Runner):
+    """--fixes: design 16.1's table of how much each result-changing fix moves the result (Beast's first run)."""
+
+    CASES = ["compat", "paise", "delist_grace", "single_path", "calendar_clock", "default"]
+    SWITCHES = {  # engine.compat (the Calendar clock), ledger.paise, ledger.delistGraceSessions, strategy.singlePath
+        "compat": (True, False, 0, True), "paise": (True, True, 0, True), "delist_grace": (True, False, 5, True),
+        "single_path": (True, False, 0, True), "calendar_clock": (False, False, 0, True), "default": (False, True, 5, True)}
+
+    @staticmethod
+    def switches(cfg: dict) -> tuple:
+        return cfg["engine"]["compat"], cfg["ledger"]["paise"], cfg["ledger"]["delistGraceSessions"], cfg["strategy"]["singlePath"]
+
+    def test_fix_cases_switch_one_fix_at_a_time(self):
+        cases = runner.fix_cases()
+        self.assertEqual([c for c, _, _ in cases], self.CASES)
+        for case, cfg, _ in cases:
+            with self.subTest(case):
+                config.validate(cfg)
+                self.assertEqual(self.switches(cfg), self.SWITCHES[case])
+                self.assertEqual((cfg["universe"]["mode"], cfg["ledger"]["writeOffShare"]), ("pit", 0.0))  # the test config is today's names
+        sets = {c: s for c, _, s in cases}
+        compat = {"engine.compat": True, "ledger.paise": False, "ledger.delistGraceSessions": 0, "universe.mode": "pit", "ledger.writeOffShare": 0.0}
+        self.assertEqual(sets["compat"], compat)
+        self.assertEqual(sets["paise"], compat | {"ledger.paise": True})
+        self.assertEqual(sets["delist_grace"], compat | {"ledger.delistGraceSessions": 5})
+        self.assertEqual(sets["single_path"], compat | {"strategy.singlePath": True})
+        self.assertEqual(sets["calendar_clock"], compat | {"engine.compat": False})
+        self.assertEqual(sets["default"], {"universe.mode": "pit", "ledger.writeOffShare": 0.0})
+        self.assertTrue(runner.single_path(cases[0][1]))  # compat on the point-in-time universe already takes the single path
+
+    def fake(self, navs: dict[str, float]):
+        seen = []
+
+        def simulate(plan, keep=None):
+            seen.append(plan)
+            n = navs[plan.label]
+            return {"curves": {"navPreTax": [100000.0, n]}, "metrics": {"postTax": {"cagr": n / 1e6, "maxDrawdown": -0.1}},
+                    "trades": [{}] * 3, "fills": [{}] * 7, "window": {"sessions": 2},
+                    "manifest": {"start": plan.start, "end": plan.end, "configHash": "abcdef0123456789"}}
+        return seen, simulate
+
+    def test_fixes_runs_six_locked_cases_on_one_span_and_prints_every_row(self):
+        navs = dict(zip(self.CASES, (100000.0, 100010.0, 99000.0, 100000.0, 101000.0, 102500.0), strict=True))
+        seen, sim = self.fake(navs)
+        written = []
+        with patch.object(runner, "simulate", side_effect=sim), \
+                patch.object(runner, "write", side_effect=lambda cfg, res, suffix="": written.append(suffix) or Path(f"r{suffix}.json")):
+            code, out, err = self.main("--fixes", "--workers", "1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([p.label for p in seen], self.CASES)
+        self.assertEqual({(p.start, p.end, p.opened, p.holdout_start) for p in seen}, {(seen[0].start, self.days[559], False, self.hstart)})
+        self.assertIsNotNone(seen[0].start)
+        for p in seen:
+            self.assertEqual(self.switches(p.cfg), self.SWITCHES[p.label])
+        self.assertEqual(written, [f"_fixes_{c}" for c in self.CASES])
+        rows = [line for line in out.splitlines() if line.split() and line.split()[0] in self.CASES]
+        self.assertEqual([line.split()[0] for line in rows], self.CASES)
+        self.assertIn("+2,500.00", rows[-1])
+        self.assertIn("+2.500%", rows[-1])
+        self.assertIn("-1,000.00", rows[2])
+        self.assertIn("single_path: ", out)
+        self.assertIn("the same config as compat", out)
+        [table] = Path("backtest/data/runs").glob("fixes_*.json")
+        self.assertEqual(table.name, f"fixes_{seen[0].start}_{self.days[559]}_abcdef01.json")
+        got = json.loads(table.read_text())
+        self.assertEqual([c["case"] for c in got["cases"]], self.CASES)
+        self.assertEqual([c["changeInr"] for c in got["cases"]], [0.0, 10.0, -1000.0, 0.0, 1000.0, 2500.0])
+        self.assertEqual(got["cases"][4]["sets"]["engine.compat"], False)
+        self.assertEqual(got["holdoutStart"], self.hstart)
+        self.assertIn(f"run: wrote {table}", out)
+
+    def test_fixes_refuses_open_holdout(self):
+        for extra in (["--open-holdout"], ["--open-holdout", "--reopen-holdout", "why"]):
+            with patch.object(runner, "simulate") as sim:
+                code, _, err = self.main("--fixes", *extra)
+            self.assertEqual(code, 1)
+            self.assertIn("--fixes with --open-holdout is refused", err)
+            sim.assert_not_called()
+        self.assertEqual(json.loads(self.hfile.read_text())["strategies"], {})
+        code, _, err = self.main("--fixes", "--end", self.hstart)
+        self.assertEqual(code, 1)
+        self.assertIn("holdout is locked", err)
+
+
+class Help(unittest.TestCase):
+    def test_help_exits_zero_for_both_engines(self):
+        for module in ("backtest.run", "backtest.legacy_run"):
+            with self.subTest(module):
+                p = subprocess.run([sys.executable, "-m", module, "--help"], cwd=REPO, capture_output=True, text=True, timeout=120, check=False)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("usage:", p.stdout)
 
 
 class ConfigBlocks(unittest.TestCase):

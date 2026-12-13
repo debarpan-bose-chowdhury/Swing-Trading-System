@@ -4,15 +4,20 @@ from datetime import date
 
 from app.market.tradingcal import Calendar
 from backtest.engine.feed import Feed
+from backtest.prep import BENCHMARK_MAX_GAP
 
 
 def sessions(cal: Calendar, feed: Feed, start: str, end: str | None, compat: bool) -> list[str]:
     """The run's sessions (ISO text, ascending) from start to end inclusive; end None means the last benchmark date.
 
     Default: the NSE calendar's trading days, with the range cut to the benchmark's span (calendar days before its first
-    or after its last row are not sessions). A trading day inside that span with no benchmark row raises
-    ValueError("no benchmark row for <date>"): the old engine skipped such a day silently.
-    compat=True: the benchmark's own dates within the range, as backtest/replay.py simulate picks them.
+    or after its last row are not sessions). A trading day inside that span with no benchmark row is still a session: its
+    benchmark close is the previous available close carried forward (feed.carry_bench puts that row in the run's index, so every
+    reader of the index sees it, and the loop raises a BENCH_GAP:<date> warning on it); the old engine skipped such a day
+    silently. More than BENCHMARK_MAX_GAP consecutive trading days without a row (a run of them counted whole over the
+    benchmark's span, also where it starts before `start` or ends after `end`) that touch the range raise
+    ValueError("no benchmark row for <first> to <last>: ...").
+    compat=True: the benchmark's own dates within the range, as backtest/replay.py simulate picks them; nothing is carried.
     """
     bench = feed.sessions_with_bench().tolist()
     if compat:
@@ -22,8 +27,29 @@ def sessions(cal: Calendar, feed: Feed, start: str, end: str | None, compat: boo
     lo, hi = max(start, bench[0]), bench[-1] if end is None else min(end, bench[-1])
     if lo > hi:
         return []
-    days = [d.isoformat() for d in cal.days(date.fromisoformat(lo), date.fromisoformat(hi))]
+    every = [d.isoformat() for d in cal.days(date.fromisoformat(bench[0]), date.fromisoformat(bench[-1]))]
+    carry = []
+    for run in _missing_runs(every, feed):
+        if run[-1] < lo or run[0] > hi:
+            continue
+        if len(run) > BENCHMARK_MAX_GAP:
+            raise ValueError(f"no benchmark row for {run[0]} to {run[-1]}: {len(run)} consecutive trading days, more than "
+                             f"BENCHMARK_MAX_GAP ({BENCHMARK_MAX_GAP}); import the index for that range again")
+        carry += [d for d in run if lo <= d <= hi]
+    feed.carry_bench(carry)
+    return [d for d in every if lo <= d <= hi]
+
+
+def _missing_runs(days: list[str], feed: Feed) -> list[list[str]]:
+    """The days (ascending trading days) without a benchmark row, as runs of consecutive ones."""
+    runs: list[list[str]] = []
+    gap = False
     for d in days:
         if feed.bench_close(d) is None:
-            raise ValueError(f"no benchmark row for {d}")
-    return days
+            if not gap:
+                runs.append([])
+            runs[-1].append(d)
+            gap = True
+        else:
+            gap = False
+    return runs

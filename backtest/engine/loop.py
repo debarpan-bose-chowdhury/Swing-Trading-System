@@ -8,7 +8,8 @@ Each session, in this order:
    returned cash is the figure the strategy sees, unrounded in compat as fills.execute returns it);
 4. strategy: on_session with the session's View;
 5. submit: the decision's orders go to the broker for its signal's executionDate (the next session when there is no signal);
-6. record: NAV row, warnings (each distinct warning counted once per session), optional signal.
+6. record: NAV row, warnings (each distinct warning counted once per session; BENCH_GAP:<date> on a session whose index close the
+   clock carried forward), optional signal.
 
 With compat components (Ledger paise=False, delist_grace=0, every execution model off, compat sessions, LiveRules) a run equals
 backtest/replay.py simulate exactly; tests/backtest/engine/test_golden.py holds that.
@@ -82,7 +83,8 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: Ledger, sessions
             execution_date = sessions[n] if n < len(sessions) else cal.execution_date(date.fromisoformat(asof)).isoformat()
         broker.submit(asof, execution_date, decision.orders)
         rows.append(decision.nav_row)
-        result.warnings.update(set(fill_warnings) | set(decision.warnings) | set(ledger.warnings))
+        gap = {f"BENCH_GAP:{asof}"} if asof in feed.carried else set()  # the index had no row: the previous close was carried
+        result.warnings.update(set(fill_warnings) | set(decision.warnings) | set(ledger.warnings) | gap)
         if keep_signals and sig is not None:
             result.signals.append(sig)
         if progress and (n % step == 0 or n == len(sessions)):

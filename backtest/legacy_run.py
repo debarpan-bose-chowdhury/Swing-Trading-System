@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="validate config only (no network, no writes)")
     parser.add_argument("--single", action="store_true", help="one judge run; writes backtest/data/runs/run_*.json")
     parser.add_argument(
-        "--compare", action="store_true", help="today's names versus the point-in-time universe, with 0% / 50% / 100% write-off of vanished names"
+        "--compare", action="store_true", help="today's names versus the point-in-time universe, with 0%% / 50%% / 100%% write-off of vanished names"
     )
     parser.add_argument(
         "--set",
