@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from hpo.core.objectives import DEFAULT_CAPS, GOALS, score
 from hpo.core.study import MAX_PARAMS, MAX_TRIES, SAMPLERS, StudyError, StudySpec, load_study
 
 BASE = {"name": "live_rules_sizing_v1", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 6000}}, "tries": 120}
@@ -22,7 +23,7 @@ def test_constants():
 def test_study_defaults(tmp_path):
     spec = load_study(_write(tmp_path, BASE))
     assert isinstance(spec, StudySpec)
-    assert (spec.goal, spec.sampler, spec.caps, spec.seed, spec.workers) == ("windows.medianExcess", "tpe", {}, 0, 1)
+    assert (spec.goal, spec.sampler, spec.caps, spec.seed, spec.workers) == ("windows.medianExcess", "tpe", DEFAULT_CAPS, 0, 1)
     assert spec.overlays == ()
     assert (spec.name, spec.strategy, spec.tries) == ("live_rules_sizing_v1", "live_rules", 120)
     assert spec.params == {"sizing.minNewOrderInr": {"low": 2000, "high": 6000}}
@@ -44,7 +45,7 @@ def test_study_full(tmp_path):
     assert spec.overlays == ("backtest/config/compare/pit_0.json",)
     assert spec.params == data["params"]
     assert (spec.goal, spec.sampler, spec.tries, spec.seed, spec.workers) == ("postTax.ulcerIndex", "cmaes", 200, 7, 8)
-    assert spec.caps == data["caps"]
+    assert spec.caps == DEFAULT_CAPS | data["caps"]
     with pytest.raises(AttributeError):
         spec.tries = 1
 
@@ -62,6 +63,7 @@ def test_study_full(tmp_path):
         ({"tries": 1.5}, "tries"),
         ({"tries": True}, "tries"),
         ({"goal": "postTax.alpha"}, "goal"),
+        ({"goal": "exposure.investedShare"}, "goal"),
         ({"sampler": "bayes"}, "sampler"),
         ({"caps": {"postTax.alpha": {"min": 0}}}, "caps"),
         ({"caps": {"postTax.cagr": {"floor": 0}}}, "caps.postTax.cagr"),
@@ -97,3 +99,13 @@ def test_study_refuses_bad_json_and_non_object(tmp_path):
         load_study(bad)
     with pytest.raises(StudyError, match="object"):
         load_study(_write(tmp_path, [1, 2]))
+
+
+def test_study_caps_merge_over_the_default_caps(tmp_path):
+    stuck = {"windows.medianExcess": 0.02, "exposure.investedShare": 0.5, "exposure.longestCashSessions": 300}
+    plain = load_study(_write(tmp_path, BASE))
+    assert score(GOALS[plain.goal], stuck, plain.caps)[1] is False
+    loose = load_study(_write(tmp_path, {**BASE, "caps": {"exposure.longestCashSessions": {"max": 400}}}))
+    assert loose.caps == {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 400}}
+    assert score(GOALS[loose.goal], stuck, loose.caps) == (0.02, True)
+    assert DEFAULT_CAPS == {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 252}}

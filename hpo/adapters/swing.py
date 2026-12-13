@@ -1,0 +1,253 @@
+"""The core's three ports over this repo: SwingTunable reads a strategy's limits and defaults from app/strategy, SwingGuard
+reads where backtest/holdout.json puts the holdout (never pinning or opening it), and SwingEvaluator runs one try on the
+backtest engine (backtest/run.py) with the settings written into the run's overrides; SwingFactory builds an evaluator inside
+a spawn worker. Also the lifetime try key, the overrides a set of settings changes, the study's in-sample start and the
+check that a study's overlays don't escape the strategy's limits.
+
+An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
+to a locked run, without its pin) and the engine cuts the data before the holdout start."""
+
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import math
+import numbers
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from app.strategy.registry import strategy_class
+from app.strategy.tunable import as_plain
+from backtest import config, prep, workers
+from backtest import run as backtest_run
+from backtest.world import app_configs, deep_merge
+from hpo.core.objectives import GOALS
+from hpo.core.ports import TrialResult
+
+CASH_SHARE = 0.05  # a session with less than this share of the NAV invested counts as in cash
+# Settings that need more history the higher they are: they push the first known regime (or the first pick) later.
+HISTORY_LEAVES = frozenset({"lookback", "stock_trend_ma", "momentumSkipDays", "volAdjustDays", "smaFast", "smaSlow", "momentumDays",
+                            "persistenceWeeks"})
+
+
+def _canonical(value):
+    """value with every whole float written as an int, so 0 and 0.0 give one key."""
+    if isinstance(value, dict):
+        return {k: _canonical(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_canonical(v) for v in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def try_key(strategy: str, risk: dict, analyst: dict) -> str:
+    """The lifetime try key: sha256 of the canonical JSON (keys sorted, no spaces, ASCII, whole floats as ints) of
+    {"strategy", "risk", "analyst"} with the settings applied. Dropped: the risk config's top-level "paths" and "costs" (costs
+    are the analyst's, copied in) and the analyst config's top-level "paths"; where the data lives is not a new try."""
+    blob = {"strategy": strategy, "risk": {k: v for k, v in risk.items() if k not in ("paths", "costs")},
+            "analyst": {k: v for k, v in analyst.items() if k != "paths"}}
+    text = json.dumps(_canonical(blob), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _diff(base: dict, new: dict, where: str) -> dict:
+    gone = sorted(set(base) - set(new))
+    if gone:
+        raise ValueError(f"{where}: the settings remove {', '.join(gone)}; overrides can only set values")
+    out = {}
+    for key, value in new.items():
+        old = base.get(key)
+        if isinstance(value, dict) and isinstance(old, dict):
+            inner = _diff(old, value, f"{where}.{key}")
+            if inner:
+                out[key] = inner
+        elif key not in base or old != value:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def changed_overrides(base_risk: dict, base_analyst: dict, risk: dict, analyst: dict) -> dict:
+    """{"risk": {...}, "analyst": {...}}: only the leaves of risk and analyst that differ from the base (a list that differs is
+    one leaf, written whole, as an override replaces a list), to deep-merge into a run config's overrides."""
+    return {"risk": _diff(base_risk, risk, "risk"), "analyst": _diff(base_analyst, analyst, "analyst")}
+
+
+def _index_before(cfg: dict, locked: str) -> pd.DataFrame:
+    index = backtest_run.index_frame(cfg)
+    return index[index.Date < locked].reset_index(drop=True)
+
+
+class SwingTunable:
+    """A strategy's tunable settings, limits and constraints (app/strategy), and their values in its overlaid configs."""
+
+    def space(self, strategy: str) -> tuple[list[dict], list[dict]]:
+        return as_plain(*strategy_class(strategy).tunables())
+
+    def defaults(self, strategy: str, overlays: list[str]) -> dict:
+        return strategy_class(strategy).read_params(*app_configs(backtest_run.load_config(overlays, strategy=strategy)))
+
+
+class SwingGuard:
+    """Where the holdout starts for the config with these overlays: the start pinned in its holdout file, else the start a run
+    would pin for the index's last date. Reads only; never pins or opens the holdout."""
+
+    def __init__(self, overlays: list[str]):
+        self.cfg = backtest_run.load_config(overlays)
+        self.holdout = backtest_run.holdout_of(self.cfg)
+
+    def first_locked_day(self) -> str:
+        dates = backtest_run.index_frame(self.cfg).Date
+        if dates.empty:
+            raise prep.MissingInput(f"no index under {self.cfg['paths']['appData']}/market; run the Ticker Data stages first")
+        return self.holdout.peek_start(str(dates.iloc[-1]))[0]
+
+    def openings(self, strategy: str) -> int:
+        return self.holdout.openings(strategy)
+
+
+def longest_lookback(analyst: dict) -> int:
+    """The longest look-back in sessions of an analyst config: a strategy's lookback plus selector.momentumSkipDays, its trend MA,
+    selector.volAdjustDays, and the regime's slow MA and momentum days."""
+    sel, regime = analyst["selector"], analyst["regime"]
+    per_bucket = [s for buckets in analyst["strategies"].values() for s in buckets.values()]
+    return int(max([s["lookback"] + sel.get("momentumSkipDays", 0) for s in per_bucket] + [s["stock_trend_ma"] for s in per_bucket]
+                   + [sel.get("volAdjustDays", 0), regime["smaSlow"], regime["momentumDays"]]))
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _flat(prefix: str, node: dict, out: dict) -> dict:
+    for key, value in node.items():
+        if isinstance(value, dict):
+            _flat(f"{prefix}.{key}", value, out)
+        else:
+            out[f"{prefix}.{key}"] = _number(value)
+    return out
+
+
+def _exposure(nav: pd.DataFrame) -> dict[str, float | None]:
+    """exposure.investedShare (mean over sessions of positions value / NAV) and exposure.longestCashSessions (the longest run of
+    sessions with less than CASH_SHARE invested), from the engine's NAV rows."""
+    value, positions = nav.nav.to_numpy(float), nav.positions_value.to_numpy(float)
+    share = np.divide(positions, value, out=np.zeros_like(value), where=value > 0)
+    longest = run = 0
+    for in_cash in share < CASH_SHARE:
+        run = run + 1 if in_cash else 0
+        longest = max(longest, run)
+    return {"exposure.investedShare": _number(share.mean()) if len(share) else None, "exposure.longestCashSessions": float(longest)}
+
+
+def _metrics(result: dict, curve: pd.Series, nav: pd.DataFrame) -> dict[str, float | None]:
+    """The run's post-tax metrics as postTax.<key> (nested keys joined by dots), the ulcer index of the post-tax curve as a
+    fraction (the root mean square of its drawdowns), the window share and median excess, and the exposure metrics; every goal
+    key is present, None when it can't be computed."""
+    metrics = _flat("postTax", result["metrics"]["postTax"], {})
+    drawdown = (curve / curve.cummax() - 1.0).dropna()
+    metrics["postTax.ulcerIndex"] = _number(math.sqrt(float((drawdown**2).mean()))) if len(drawdown) else None
+    windows = result["windows"]
+    excess = [x for x in (_number(w.get("excess")) for w in windows) if x is not None]
+    metrics["windows.share"] = sum(bool(w["won"]) for w in windows) / len(windows) if windows else None
+    metrics["windows.medianExcess"] = float(np.median(excess)) if excess else None
+    metrics |= _exposure(nav)
+    return dict.fromkeys(GOALS) | metrics
+
+
+class SwingEvaluator:
+    """Runs one try of `strategy` on the backtest engine with the overlays applied: the point-in-time data is loaded once, when
+    the evaluator is built, and every try reuses it."""
+
+    def __init__(self, strategy: str, overlays: list[str]):
+        self.strategy, self.overlays = strategy, list(overlays)
+        self.cls = strategy_class(strategy)
+        self.cfg = backtest_run.load_config(self.overlays, strategy=strategy)
+        self.risk, self.analyst = app_configs(self.cfg)
+        guard = SwingGuard(self.overlays)
+        self.locked, self.openings = guard.first_locked_day(), guard.openings(strategy)
+        self.data = prep.load_pit(self.cfg)
+        self.index_dates = [d for d in self.data.index.Date.astype(str) if d < self.locked]
+
+    def _plan(self, cfg: dict, start: str, end: str) -> backtest_run.Plan:
+        """backtest.run.prepare's checks for a locked run (the run sections, the imported TRI covering the span), without pinning."""
+        config.validate(cfg, config.RUN_SECTIONS)
+        tri = backtest_run.tri_dates(cfg)
+        why = backtest_run.tri_gap(tri, self.index_dates, start, end) if tri is not None else None
+        if why:
+            raise backtest_run.Refused(why)
+        return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.strategy}", prior_openings=self.openings)
+
+    def evaluate(self, params: dict, start: str, end: str) -> TrialResult:
+        if end >= self.locked:
+            raise ValueError(f"the end {end} is on or after the holdout start {self.locked}: the HPO engine never reads the holdout")
+        risk, analyst = self.cls.apply_params(params, self.risk, self.analyst)
+        cfg = copy.deepcopy(self.cfg)
+        cfg["overrides"] = deep_merge(cfg["overrides"], changed_overrides(self.risk, self.analyst, risk, analyst))
+        kept: list = []
+        with contextlib.redirect_stdout(io.StringIO()):  # the engine's progress lines; the HPO runner reports its own
+            result = backtest_run.simulate(self._plan(cfg, start, end), kept, data=self.data)
+        curves = result["curves"]
+        curve = pd.Series(curves["navPostTax"], index=pd.Index(curves["dates"], name="date"), dtype=float)
+        return TrialResult(returns=curve.pct_change().iloc[1:], metrics=_metrics(result, curve, kept[0][0].nav), trades=len(result["trades"]),
+                           try_key=try_key(self.strategy, risk, analyst), lookback_sessions=longest_lookback(analyst),
+                           manifest=result["manifest"])
+
+
+@dataclass(frozen=True)
+class SwingFactory:
+    """Builds a SwingEvaluator in a spawn worker (one native thread per worker, as backtest/workers.py asks); pickles."""
+
+    strategy: str
+    overlays: tuple[str, ...]
+
+    def __init__(self, strategy: str, overlays):
+        object.__setattr__(self, "strategy", strategy)
+        object.__setattr__(self, "overlays", tuple(overlays))
+
+    def __call__(self) -> SwingEvaluator:
+        workers.init_worker()
+        return SwingEvaluator(self.strategy, list(self.overlays))
+
+
+def in_sample_start(strategy: str, overlays: list[str], space) -> str:
+    """The study's first day (spec call 12): the first known regime of the index before the holdout with every setting of
+    `space` that needs more history the higher it is (HISTORY_LEAVES) at its high limit, and no earlier than the day the
+    index first holds regime.minRows rows. Every try then starts on the same day."""
+    cls = strategy_class(strategy)
+    by_key = {p.key: p for p in cls.tunables()[0]}
+    highs = {p.name: p.high for p in space.params if any(path.rsplit(".", 1)[-1] in HISTORY_LEAVES for path in by_key[p.name].paths)}
+    cfg = backtest_run.load_config(overlays, strategy=strategy)
+    _, analyst = cls.apply_params(highs, *app_configs(cfg))
+    index = _index_before(cfg, SwingGuard(overlays).first_locked_day())
+    first = backtest_run.first_known_regime(index, analyst)
+    rows = analyst["regime"]["minRows"]
+    return max(first, str(index.Date.iloc[rows - 1])) if len(index) >= rows else first
+
+
+def check_overlays(strategy: str, overlays: list[str], tuned: list[str]) -> None:
+    """Spec call 8: ValueError when a tuned setting is unknown, or when with the overlays applied a tunable setting can't be read,
+    is outside its limits or off its step grid, or a constraint between them doesn't hold. An overlay may set a tuned setting:
+    that value is the study's starting point, and each try writes its own value over it."""
+    cls = strategy_class(strategy)
+    params, constraints = cls.tunables()
+    by_key = {p.key: p for p in params}
+    unknown = [key for key in tuned if key not in by_key]
+    if unknown:
+        raise ValueError(f"{strategy}: unknown settings {', '.join(unknown)}")
+    try:
+        values = cls.read_params(*app_configs(backtest_run.load_config(overlays, strategy=strategy)))
+    except (KeyError, ValueError) as error:
+        raise ValueError(f"{strategy}: with the overlays {overlays} a tunable setting can't be read: {error}") from error
+    for p in params:
+        if not p.contains(values[p.key]):
+            raise ValueError(f"{strategy}: the overlays leave {p.key}={values[p.key]!r} outside its limits {p.low}..{p.high} step {p.step}")
+    for c in constraints:
+        if not c.holds(values):
+            raise ValueError(f"{strategy}: the overlays break the constraint {c} (total {c.total(values):g})")

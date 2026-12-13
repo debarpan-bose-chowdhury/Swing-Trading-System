@@ -1,0 +1,195 @@
+"""The swing adapter on the backtest's synthetic world: the strategies' spaces, one evaluation of live_rules (returns before
+the holdout, every goal key, the exposure metrics), the lifetime try key, the holdout guard (read-only), the overlay checks,
+the in-sample start and the picklable factory."""
+
+import copy
+import json
+import pickle
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from backtest import run as backtest_run
+from backtest import world
+from hpo.adapters import swing
+from hpo.adapters.swing import SwingEvaluator, SwingFactory, SwingGuard, SwingTunable, changed_overrides, check_overlays, in_sample_start, try_key
+from hpo.core.objectives import DEFAULT_CAPS, GOALS, score
+from hpo.core.ports import TrialResult
+from hpo.core.space import space_from_plain
+from tests.backtest.engine import test_runner as tr
+
+GOAL_KEYS = set(GOALS)
+EXPOSURE_KEYS = {"exposure.investedShare", "exposure.longestCashSessions"}
+
+
+def test_space_live_rules():
+    items, constraints = SwingTunable().space("live_rules")
+    assert len(items) == 43
+    assert len(constraints) == 1
+    assert items[0] == {"name": "selector.lookback.BULL", "kind": "int", "low": 63, "high": 189, "step": 21}
+    space_from_plain(items, constraints)
+
+
+def test_space_simple():
+    items, constraints = SwingTunable().space("simple")
+    assert len(items) == 8
+    assert len(constraints) == 2
+    space_from_plain(items, constraints)
+
+
+def test_factory_pickles():
+    factory = SwingFactory("live_rules", [])
+    back = pickle.loads(pickle.dumps(factory))
+    assert (back.strategy, back.overlays) == ("live_rules", ())
+
+
+def test_changed_overrides_keeps_only_the_leaves_that_differ():
+    base_risk = {"sizing": {"a": 1, "b": 2}, "ladder": {"levels": [{"x": 1}, {"x": 2}]}, "costs": {"c": 1}}
+    base_analyst = {"regime": {"smaSlow": 200, "minRows": 210}, "x": 1}
+    risk = copy.deepcopy(base_risk) | {"sizing": {"a": 1, "b": 3}}
+    risk["ladder"]["levels"][1]["x"] = 5
+    analyst = copy.deepcopy(base_analyst)
+    analyst["regime"].update(smaSlow=250, minRows=260)
+    assert changed_overrides(base_risk, base_analyst, risk, analyst) == {
+        "risk": {"sizing": {"b": 3}, "ladder": {"levels": [{"x": 1}, {"x": 5}]}},
+        "analyst": {"regime": {"smaSlow": 250, "minRows": 260}},
+    }
+    assert changed_overrides(base_risk, base_analyst, base_risk, base_analyst) == {"risk": {}, "analyst": {}}
+
+
+def test_try_key_is_canonical():
+    risk = {"sizing": {"cash": 0.0}, "paths": {"p": "a"}, "costs": {"x": 1}}
+    analyst = {"regime": {"smaSlow": 200}, "paths": {"p": "a"}}
+    key = try_key("live_rules", risk, analyst)
+    assert key == try_key("live_rules", {"costs": {"x": 2}, "sizing": {"cash": 0}, "paths": {"p": "b"}}, {"paths": {}, "regime": {"smaSlow": 200}})
+    assert key != try_key("simple", risk, analyst)
+    assert key != try_key("live_rules", risk, {"regime": {"smaSlow": 225}})
+    assert len(key) == 64
+
+
+class SwingWorld(tr.Runner):
+    """The runner tests' synthetic world (holdout pinned at days[560]), with the overlays written where a study names them."""
+
+    def overlay(self, name: str, data: dict) -> str:
+        path = Path("overlays") / f"{name}.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return str(path)
+
+
+class TestSwingAdapter(SwingWorld):
+    def test_evaluate_synthetic(self):
+        evaluator = SwingFactory("live_rules", [])()
+        self.assertIsInstance(evaluator, SwingEvaluator)
+        result = evaluator.evaluate({"sizing.cashBuffer": 0.04}, self.days[400], self.days[559])
+        self.assertIsInstance(result, TrialResult)
+        self.assertLessEqual(GOAL_KEYS | EXPOSURE_KEYS, set(result.metrics))
+        self.assertTrue(all(v is None or isinstance(v, float) for v in result.metrics.values()))
+        self.assertEqual(list(result.returns.index), self.days[401:560])
+        self.assertLess(result.returns.index[-1], self.hstart)
+        self.assertTrue(result.returns.notna().all())
+        self.assertIsNotNone(result.metrics["postTax.cagr"])
+        self.assertEqual(result.metrics["exposure.longestCashSessions"], result.metrics["exposure.longestCashSessions"] // 1)
+        self.assertGreaterEqual(result.metrics["exposure.investedShare"], 0.2)
+        self.assertTrue(score(GOALS["postTax.cagr"], result.metrics, DEFAULT_CAPS)[1])  # stays invested: the default caps pass
+        cfg = backtest_run.load_config([], strategy="live_rules")
+        risk, analyst = swing.strategy_class("live_rules").apply_params({"sizing.cashBuffer": 0.04}, *world.app_configs(cfg))
+        self.assertEqual(result.try_key, try_key("live_rules", risk, analyst))
+        sel = analyst["selector"]
+        longest = max([s["lookback"] + sel["momentumSkipDays"] for b in analyst["strategies"].values() for s in b.values()]
+                      + [s["stock_trend_ma"] for b in analyst["strategies"].values() for s in b.values()]
+                      + [analyst["regime"]["smaSlow"], analyst["regime"]["momentumDays"]])
+        self.assertEqual(result.lookback_sessions, longest)
+        self.assertEqual(result.manifest["strategy"], "live_rules")
+        self.assertGreater(result.trades, 0)
+        with self.assertRaisesRegex(ValueError, "holdout"):
+            evaluator.evaluate({}, self.days[400], self.hstart)
+
+    def test_evaluate_applies_the_params(self):
+        evaluator = SwingEvaluator("live_rules", [])
+        low = evaluator.evaluate({"sizing.nameCap.LargeCap": 0.06, "sizing.nameCap.MidCap": 0.04, "sizing.nameCap.SmallCap": 0.03},
+                                 self.days[400], self.days[480])
+        high = evaluator.evaluate({"sizing.nameCap.LargeCap": 0.15, "sizing.nameCap.MidCap": 0.12, "sizing.nameCap.SmallCap": 0.1},
+                                  self.days[400], self.days[480])
+        self.assertNotEqual(low.try_key, high.try_key)
+        self.assertLess(low.metrics["exposure.investedShare"], high.metrics["exposure.investedShare"])
+        with self.assertRaisesRegex(ValueError, "selector.topN.BULL"):
+            evaluator.evaluate({"selector.topN.BULL": 9}, self.days[400], self.days[480])
+
+    def test_try_key_ignores_universe(self):
+        params = {"sizing.cashBuffer": 0.03}
+
+        def key(overlay: str, values: dict) -> str:
+            cfg = backtest_run.load_config([f"backtest/config/compare/{overlay}.json"], strategy="live_rules")
+            return try_key("live_rules", *swing.strategy_class("live_rules").apply_params(values, *world.app_configs(cfg)))
+
+        self.assertEqual(key("pit_0", params), key("pit_100", params))
+        self.assertNotEqual(key("pit_0", params), key("pit_0", {"sizing.cashBuffer": 0.04}))
+
+    def test_guard_does_not_pin(self):
+        self.pin(self.hfile, None)
+        before = self.hfile.read_bytes()
+        guard = SwingGuard([])
+        expected = (pd.Timestamp(self.days[-1]) - pd.Timedelta(days=730)).date().isoformat()
+        self.assertEqual(guard.first_locked_day(), expected)
+        self.assertEqual(guard.openings("live_rules"), 0)
+        evaluator = SwingEvaluator("live_rules", [])
+        result = evaluator.evaluate({}, self.days[300], self.days[340])
+        self.assertLess(result.returns.index[-1], expected)
+        self.assertEqual(self.hfile.read_bytes(), before)
+        self.hfile.write_text(json.dumps({"start": self.hstart, "strategies": {"live_rules": [{"date": "2026-12-12"}]}}))
+        before = self.hfile.read_bytes()
+        self.assertEqual((guard.first_locked_day(), guard.openings("live_rules"), guard.openings("simple")), (self.hstart, 1, 0))
+        self.assertEqual(self.hfile.read_bytes(), before)
+
+    def test_defaults_read_the_overlaid_configs(self):
+        tunable = SwingTunable()
+        defaults = tunable.defaults("live_rules", [])
+        self.assertEqual((defaults["sizing.minNewOrderInr"], defaults["regime.smaSlow"]), (3000, 200))
+        over = self.overlay("cash", {"overrides": {"risk": {"sizing": {"cashBufferPct": 0.05}}}})
+        self.assertEqual(tunable.defaults("live_rules", [over])["sizing.cashBuffer"], 0.05)
+        simple = tunable.defaults("simple", ["backtest/config/simple.json"])
+        self.assertEqual((simple["topN"], simple["keepRank"], simple["lookback"]), (10, 20, 231))
+
+    def test_overlay_escape_refused(self):
+        escape = self.overlay("keep50", {"overrides": {"analyst": {"selector": {"keepRank": 50}}}})
+        check_overlays("simple", ["backtest/config/simple.json"], [])
+        with pytest.raises(ValueError, match="keepRank"):
+            check_overlays("simple", ["backtest/config/simple.json", escape], [])
+
+    def test_overlay_may_set_a_tuned_setting_inside_its_limits(self):
+        """simple.json sets every setting simple tunes: it is the study's starting point, not an escape."""
+        check_overlays("simple", ["backtest/config/simple.json"], ["topN", "lookback", "keepRank", "nameCap"])
+        sizing = self.overlay("sizing", {"overrides": {"risk": {"sizing": {"minNewOrderInr": 4000}}}})
+        check_overlays("live_rules", [sizing], ["sizing.minNewOrderInr"])
+        over = self.overlay("over", {"overrides": {"risk": {"sizing": {"minNewOrderInr": 40000}}}})
+        with pytest.raises(ValueError, match="minNewOrderInr"):
+            check_overlays("live_rules", [over], ["sizing.minNewOrderInr"])
+        with pytest.raises(ValueError, match="unknown settings"):
+            check_overlays("live_rules", [], ["noSuchSetting"])
+
+    def test_in_sample_start_takes_the_longest_look_backs(self):
+        items, constraints = SwingTunable().space("live_rules")
+        limits = space_from_plain(items, constraints)
+        index = backtest_run.index_frame(backtest_run.load_config([]))
+        index = index[index.Date < self.hstart]
+        risk, analyst = world.app_configs(backtest_run.load_config([], strategy="live_rules"))
+
+        def first(values: dict) -> str:
+            applied = swing.strategy_class("live_rules").apply_params(values, risk, analyst)[1]
+            return max(backtest_run.first_known_regime(index, applied), index.Date.iloc[applied["regime"]["minRows"] - 1])
+
+        slow = limits.subset(["regime.smaSlow", "sizing.cashBuffer"])
+        self.assertEqual(in_sample_start("live_rules", [], slow), first({"regime.smaSlow": 250}))
+        narrowed = slow.narrow({"regime.smaSlow": {"high": 175}})
+        self.assertEqual(in_sample_start("live_rules", [], narrowed), first({"regime.smaSlow": 175}))
+        self.assertLess(in_sample_start("live_rules", [], narrowed), in_sample_start("live_rules", [], slow))
+        both = limits.subset(["regime.smaSlow", "regime.persistenceWeeks"])
+        self.assertEqual(in_sample_start("live_rules", [], both), first({"regime.smaSlow": 250, "regime.persistenceWeeks": 6}))
+        self.assertGreater(in_sample_start("live_rules", [], both), in_sample_start("live_rules", [], slow))
+
+
+def test_exposure_counts_the_longest_cash_spell():
+    nav = pd.DataFrame({"nav": [100.0, 100.0, 100.0, 100.0, 100.0, 0.0], "positions_value": [80.0, 4.0, 0.0, 50.0, 1.0, 0.0]})
+    assert swing._exposure(nav) == {"exposure.investedShare": pytest.approx((0.8 + 0.04 + 0.5 + 0.01) / 6), "exposure.longestCashSessions": 2.0}

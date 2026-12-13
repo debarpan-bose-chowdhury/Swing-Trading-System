@@ -1,5 +1,6 @@
-"""The goal registry: each goal's metric key, fixed direction and absolute plateau tolerance, and the score of a run's metrics
-against a goal and caps (higher is better; a missing metric or a broken cap is infeasible and scores worst)."""
+"""The goal registry: each goal's metric key, fixed direction and absolute plateau tolerance; the metrics a cap may name (the
+goals' and two exposure metrics) and the caps every study gets unless it names them; and the score of a run's metrics against
+a goal and caps (higher is better; a missing metric or a broken cap is infeasible and scores worst)."""
 
 import math
 from dataclasses import dataclass
@@ -37,6 +38,12 @@ GOALS: dict[str, Goal] = dict(
 )
 DEFAULT_GOAL = "windows.medianExcess"
 METRIC_KEYS = frozenset(goal.key for goal in GOALS.values())
+
+# exposure.investedShare: mean over sessions of invested value / NAV (0..1); exposure.longestCashSessions: the longest run of
+# consecutive sessions with less than 5% invested. A run stuck in cash must not pass as a low-risk win.
+EXPOSURE_KEYS = frozenset({"exposure.investedShare", "exposure.longestCashSessions"})
+CAP_KEYS = METRIC_KEYS | EXPOSURE_KEYS
+DEFAULT_CAPS: dict[str, dict] = {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 252}}
 
 
 def _value(metrics: dict, key: str) -> float | None:

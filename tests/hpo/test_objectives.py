@@ -6,7 +6,7 @@ import pickle
 import numpy as np
 import pandas as pd
 
-from hpo.core.objectives import DEFAULT_GOAL, GOALS, score
+from hpo.core.objectives import CAP_KEYS, DEFAULT_CAPS, DEFAULT_GOAL, GOALS, METRIC_KEYS, score
 from hpo.core.ports import TrialResult
 
 
@@ -93,3 +93,19 @@ def test_shown_gives_a_score_back_in_the_goals_own_units():
     assert shown == 0.0 and math.copysign(1.0, shown) == 1.0
     value, _ = score(GOALS["postTax.ulcerIndex"], {"postTax.ulcerIndex": 0.07}, {})
     assert GOALS["postTax.ulcerIndex"].shown(value) == 0.07
+
+
+def test_default_caps_catch_a_run_stuck_in_cash():
+    goal = GOALS[DEFAULT_GOAL]
+    assert DEFAULT_CAPS == {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 252}}
+    invested = {"windows.medianExcess": 0.02, "exposure.investedShare": 0.8, "exposure.longestCashSessions": 30}
+    assert score(goal, invested, DEFAULT_CAPS) == (0.02, True)
+    assert score(goal, invested | {"exposure.longestCashSessions": 300}, DEFAULT_CAPS) == (-math.inf, False)
+    assert score(goal, invested | {"exposure.investedShare": 0.1}, DEFAULT_CAPS) == (-math.inf, False)
+    assert score(goal, {"windows.medianExcess": 0.02}, DEFAULT_CAPS) == (-math.inf, False)
+
+
+def test_exposure_metrics_are_cap_keys_not_goals():
+    assert {"exposure.investedShare", "exposure.longestCashSessions"} <= CAP_KEYS
+    assert METRIC_KEYS <= CAP_KEYS
+    assert not {"exposure.investedShare", "exposure.longestCashSessions"} & set(GOALS)

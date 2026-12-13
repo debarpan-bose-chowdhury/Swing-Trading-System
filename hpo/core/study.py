@@ -1,7 +1,9 @@
 """The study file: a JSON object naming the strategy, its overlays, the settings to tune (each may narrow low/high), the goal,
-caps, sampler, number of tries, seed and workers. load_study checks its shape and the hard caps; narrowing against the
-strategy's own limits happens in the runner."""
+caps, sampler, number of tries, seed and workers. load_study checks its shape and the hard caps, and puts the study's caps over
+the default caps (a cap the study names replaces the default one for that metric); narrowing against the strategy's own limits
+happens in the runner."""
 
+import copy
 import json
 import math
 import numbers
@@ -9,7 +11,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from hpo.core.objectives import DEFAULT_GOAL, GOALS, METRIC_KEYS
+from hpo.core.objectives import CAP_KEYS, DEFAULT_CAPS, DEFAULT_GOAL, GOALS
 from hpo.core.sampler import SAMPLERS as _SAMPLER_REGISTRY
 
 MAX_PARAMS = 8
@@ -109,8 +111,8 @@ def _caps(data: dict) -> dict[str, dict]:
         raise StudyError(f"caps: must be an object of metric -> {{min, max}} (got {value!r})")
     caps = {}
     for key, cap in value.items():
-        if key not in METRIC_KEYS:
-            raise StudyError(f"caps: unknown metric {key!r} (one of {', '.join(sorted(METRIC_KEYS))})")
+        if key not in CAP_KEYS:
+            raise StudyError(f"caps: unknown metric {key!r} (one of {', '.join(sorted(CAP_KEYS))})")
         if not isinstance(cap, dict) or not cap or set(cap) - _CAP_KEYS:
             raise StudyError(f"caps.{key}: must be an object holding min and/or max (got {cap!r})")
         if not all(_is_real(bound) for bound in cap.values()):
@@ -118,7 +120,7 @@ def _caps(data: dict) -> dict[str, dict]:
         if "min" in cap and "max" in cap and cap["min"] > cap["max"]:
             raise StudyError(f"caps.{key}: min {cap['min']} is above max {cap['max']}")
         caps[key] = dict(cap)
-    return caps
+    return copy.deepcopy(DEFAULT_CAPS) | caps
 
 
 def load_study(path) -> StudySpec:

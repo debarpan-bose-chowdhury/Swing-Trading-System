@@ -1,7 +1,8 @@
 """Fakes for the runner tests: an evaluator whose returns are drawn from a seed derived from the settings (the same settings
 always give the same run; settings near a = 6, b = 0.5 drift up a little), a picklable factory for the spawn pool, a tunable
 with three settings and one constraint, and a holdout guard locked from 2026-01-01 that reports how often it was opened. FakeEvaluator refuses any day on or
-after the guard's day and raises ValueError("rejected") when the setting "boom" is 1."""
+after the guard's day and raises ValueError("rejected") when the setting "boom" is 1. Its runs stay invested, so they pass the
+default exposure caps."""
 
 import hashlib
 import json
@@ -32,6 +33,8 @@ def _metrics(returns: pd.Series) -> dict[str, float]:
         "postTax.maxDrawdown": float((nav / nav.cummax() - 1.0).min()),
         "windows.medianExcess": float(excess.median()),
         "windows.share": float((excess > 0).mean()),
+        "exposure.investedShare": 0.9,
+        "exposure.longestCashSessions": 0.0,
     }
 
 
