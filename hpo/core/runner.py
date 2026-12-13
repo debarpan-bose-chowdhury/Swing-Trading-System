@@ -1,0 +1,314 @@
+"""The run loop: build the study's space, search it in batches of `workers` tries (re-running any try a crash or a stop left
+unfinished, with its settings and number), record each result in the store and the lifetime ledger, then gate the best
+feasible try: run its neighbours as plateau runs and judge the four checks.
+
+The store is the one source of truth, so a resumed study does exactly what a straight one does: each batch's sampler is
+built from the finished search tries in number order and the batch index recorded in the store. A try's key goes into the
+ledger before its result is recorded, so a crash in between re-runs the try and adds the same key again (a no-op). Results
+come back to the main process, which alone writes the store and the ledger. With workers > 1 the tries run in a spawn
+process pool (one evaluator per worker, built by the picklable factory); with workers == 1 they run in this process. An
+evaluator that raises makes its try failed, with the error text, and the study goes on. Workers ignore Ctrl-C, so a stop
+lets the running batch finish."""
+
+import json
+import math
+import multiprocessing
+import signal
+import threading
+from collections.abc import Iterator
+from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+
+from hpo.core.gate import CHECK_LABELS, Gate, GateResult
+from hpo.core.objectives import GOALS, Goal, score
+from hpo.core.ports import Evaluator, EvaluatorFactory, HoldoutGuard, TrialResult, Tunable
+from hpo.core.sampler import make_sampler
+from hpo.core.space import SearchSpace, SpaceError, space_from_plain
+from hpo.core.store import TrialStore
+from hpo.core.study import StudyError, StudySpec
+from hpo.core.tries import TryLedger
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """How a study ended: the best feasible try's record (None when none qualified), the gate's verdict, the study's
+    finished search tries, the strategy's lifetime try count, the exit code (0 ok, 1 failed or stopped, 3 gate not met) and
+    one sentence for a person."""
+
+    best: dict | None
+    gate: GateResult | None
+    tries_this_run: int
+    lifetime: int
+    exit_code: int
+    message: str
+
+
+_WORKER: dict[str, Evaluator] = {}
+
+
+def _start_worker(make_evaluator: EvaluatorFactory) -> None:
+    """Pool initializer: ignore Ctrl-C (the main process stops after the batch) and build this worker's evaluator."""
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _WORKER["evaluator"] = make_evaluator()
+
+
+def _attempt(evaluator: Evaluator, params: dict, start: str, end: str) -> tuple[TrialResult | None, str | None]:
+    try:
+        return evaluator.evaluate(dict(params), start, end), None
+    except Exception as error:
+        return None, f"{type(error).__name__}: {error}"
+
+
+def _evaluate_in_worker(params: dict, start: str, end: str) -> tuple[TrialResult | None, str | None]:
+    return _attempt(_WORKER["evaluator"], params, start, end)
+
+
+def _pool(workers: int, make_evaluator: EvaluatorFactory) -> Executor:
+    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_start_worker, initargs=(make_evaluator,))
+
+
+class _Evaluations:
+    """Runs tries in this process (workers == 1) or a spawn pool, building either only when a try needs it."""
+
+    def __init__(self, workers: int, make_evaluator: EvaluatorFactory, start: str, end: str):
+        self._workers, self._make, self._start, self._end = workers, make_evaluator, start, end
+        self._evaluator: Evaluator | None = None
+        self._executor: Executor | None = None
+
+    def run(self, jobs: list[tuple[int, dict]]) -> Iterator[tuple[int, TrialResult | None, str | None]]:
+        """(number, result, error) for each job, as each finishes."""
+        if not jobs:
+            return
+        if self._workers == 1:
+            for number, params in jobs:
+                if self._evaluator is None:
+                    self._evaluator = self._make()
+                yield number, *_attempt(self._evaluator, params, self._start, self._end)
+            return
+        if self._executor is None:
+            self._executor = _pool(self._workers, self._make)
+        futures = {self._executor.submit(_evaluate_in_worker, params, self._start, self._end): number for number, params in jobs}
+        for future in as_completed(futures):
+            yield futures[future], *future.result()
+
+    def close(self) -> None:
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _key(params: dict) -> str:
+    return json.dumps(params, sort_keys=True)
+
+
+def _history_value(record: dict) -> float | None:
+    """The sampler's view of a finished try: None failed, -inf broke a cap, else its score."""
+    if record["status"] == "failed":
+        return None
+    if record["status"] == "infeasible":
+        return -math.inf
+    return record["value"]
+
+
+def _space(spec: StudySpec, tunable: Tunable) -> SearchSpace:
+    try:
+        space = space_from_plain(*tunable.space(spec.strategy))
+        return space.subset(list(spec.params), fixed=tunable.defaults(spec.strategy, list(spec.overlays))).narrow(spec.params)
+    except SpaceError as error:
+        raise StudyError(str(error)) from error
+
+
+def _in_sample_end(start: str, guard: HoldoutGuard) -> str:
+    """The day before the holdout starts; refuses a start that isn't an ISO date or isn't before the holdout."""
+    locked = date.fromisoformat(guard.first_locked_day())
+    try:
+        first = date.fromisoformat(start)
+    except (TypeError, ValueError) as error:
+        raise StudyError(f"start: must be an ISO date (got {start!r})") from error
+    if first >= locked:
+        raise StudyError(f"start {first} is on or after the holdout start {locked}; the study must end before the holdout")
+    return (locked - timedelta(days=1)).isoformat()
+
+
+def _last_day(returns) -> str | None:
+    return str(max(returns.index))[:10] if len(returns) else None
+
+
+@dataclass
+class _Study:
+    spec: StudySpec
+    space: SearchSpace
+    goal: Goal
+    store: TrialStore
+    ledger: TryLedger
+    evaluations: _Evaluations
+    locked: str
+    stop: threading.Event | None
+
+    def stopped(self) -> bool:
+        return self.stop is not None and self.stop.is_set()
+
+    def evaluate(self, jobs: list[tuple[int, dict]]) -> None:
+        for number, result, error in self.evaluations.run(jobs):
+            self._record(number, result, error)
+
+    def _record(self, number: int, result: TrialResult | None, error: str | None) -> None:
+        last = None if result is None else _last_day(result.returns)
+        if last is not None and last >= self.locked:
+            result, error = None, f"HoldoutError: the returns reach {last}, on or after the holdout start {self.locked}"
+        if result is None:
+            self.store.finished(number, "failed", -math.inf, None, error)
+            return
+        value, feasible = score(self.goal, result.metrics, self.spec.caps)
+        status = "ok" if feasible and math.isfinite(value) else "infeasible"
+        self.ledger.add(self.spec.strategy, [result.try_key])
+        self.store.finished(number, status, value if status == "ok" else -math.inf, result, None)
+
+    def search(self) -> str:
+        """Run the search until it has `tries` tries; returns "done", "short" (the space ran out) or "stopped"."""
+        while True:
+            records = self.store.records()
+            search = [r for r in records if not r["plateau"]]
+            unfinished = [(r["number"], r["params"]) for r in search if r["status"] == "asked"]
+            if unfinished:
+                self.evaluate(unfinished)
+                if self.stopped():
+                    return "stopped"
+                continue
+            if len(search) >= self.spec.tries:
+                return "done"
+            batch = 1 + max((r["batch"] for r in search), default=-1)
+            want = min(self.spec.workers, self.spec.tries - len(search))
+            history = [(r["params"], _history_value(r)) for r in search]
+            try:
+                points = make_sampler(self.space, self.spec.sampler, self.spec.seed, history, batch).ask(want)
+            except SpaceError as error:
+                raise StudyError(str(error)) from error
+            jobs = list(enumerate(points, 1 + max((r["number"] for r in records), default=-1)))
+            for number, params in jobs:
+                self.store.asked(number, batch, params)
+            self.evaluate(jobs)
+            if len(points) < want:
+                return "short"
+            if self.stopped():
+                return "stopped"
+
+    def plateau(self, best: dict) -> list[float] | None:
+        """The goal values of the best try's neighbours, running each neighbour no finished try holds as a plateau run, in
+        batches of `workers`; None when stopped."""
+        try:
+            neighbours = self.space.neighbours(best["params"])
+        except SpaceError as error:
+            raise StudyError(str(error)) from error
+        while True:
+            records = self.store.records()
+            finished = {_key(r["params"]): r for r in records if r["status"] != "asked"}
+            missing = [params for params in neighbours if _key(params) not in finished]
+            if not missing:
+                return [finished[_key(p)]["value"] if finished[_key(p)]["status"] == "ok" else -math.inf for p in neighbours]
+            if self.stopped():
+                return None
+            unfinished = {_key(r["params"]): r["number"] for r in records if r["plateau"] and r["status"] == "asked"}
+            batch = 1 + max((r["batch"] for r in records if not r["plateau"]), default=-1)
+            following = 1 + max((r["number"] for r in records), default=-1)
+            jobs = []
+            for params in missing[: self.spec.workers]:
+                number = unfinished.get(_key(params))
+                if number is None:
+                    number, following = following, following + 1
+                    self.store.asked(number, batch, params, plateau=True)
+                jobs.append((number, params))
+            self.evaluate(jobs)
+
+    def gate(self, ending: str) -> "Outcome":
+        records = self.store.records()
+        search = [r for r in records if not r["plateau"] and r["status"] != "asked"]
+        qualified = [r for r in search if r["status"] == "ok" and r["value"] is not None]
+        tries = len(search)
+        short = ""
+        if ending == "short":
+            short = f"the search space ran out after {tries} of {self.spec.tries} tries, and "
+        elif tries < self.spec.tries:
+            short = f"the study holds only {tries} of {self.spec.tries} finished tries, and "
+        if len(qualified) < 2:
+            failed = sum(r["status"] == "failed" for r in search)
+            infeasible = sum(r["status"] == "infeasible" for r in search)
+            reason = f"{len(qualified)} of {tries} tries finished within the caps ({failed} failed, {infeasible} broke a cap)"
+            return Outcome(None, None, tries, self._lifetime(), 3, f"no setting qualified: {short}{reason}; the gate needs at least 2.")
+        best = max(qualified, key=lambda r: (r["value"], -r["number"]))
+        neighbour_values = self.plateau(best)
+        if neighbour_values is None:
+            return Outcome(best, None, tries, self._lifetime(), 1, f"Stopped during the plateau runs after {tries} tries; resume the study to finish the gate.")
+        lifetime = self._lifetime()
+        result = Gate().judge(
+            matrix=self.store.returns_matrix([r["number"] for r in qualified]),
+            best_returns=self.store.returns(best["number"]),
+            n=lifetime,
+            purge_sessions=best["lookbackSessions"],
+            best_value=best["value"],
+            neighbour_values=neighbour_values,
+            tolerance=self.goal.tolerance,
+        )
+        found = f"try {best['number']} ({self.spec.goal} score {best['value']:.4g})"
+        if result.passed:
+            message = f"{short}{found} passed all four checks ({lifetime} lifetime tries)."
+        else:
+            failed = ", ".join(CHECK_LABELS[name] for name in result.failed())
+            message = f"{short}{found} failed the gate on {failed} ({lifetime} lifetime tries)."
+        return Outcome(best, result, tries, lifetime, 0 if result.passed else 3, message[0].upper() + message[1:])
+
+    def _lifetime(self) -> int:
+        return self.ledger.count(self.spec.strategy)
+
+
+def _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, search: bool) -> Outcome:
+    space = _space(spec, tunable)
+    end = _in_sample_end(start, guard)
+    locked = guard.first_locked_day()
+    store = TrialStore(folder)
+    evaluations = _Evaluations(spec.workers, make_evaluator, start, end)
+    with store.lock():
+        try:
+            study = _Study(spec, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop)
+            ending = study.search() if search else "done"
+            if ending == "stopped":
+                tries = sum(1 for r in store.records() if not r["plateau"] and r["status"] != "asked")
+                message = f"Stopped after {tries} of {spec.tries} tries; resume the study to carry on."
+                return Outcome(None, None, tries, ledger.count(spec.strategy), 1, message)
+            return study.gate(ending)
+        finally:
+            evaluations.close()
+
+
+def run_study(
+    spec: StudySpec,
+    *,
+    tunable: Tunable,
+    guard: HoldoutGuard,
+    make_evaluator: EvaluatorFactory,
+    start: str,
+    folder: Path,
+    ledger: TryLedger,
+    stop: threading.Event | None = None,
+) -> Outcome:
+    """Run or resume the study in folder over start..the day before the holdout, then gate its best try. Raises StudyError
+    for a space the strategy's limits refuse or a start on or after the holdout, and Busy when another run holds the
+    study."""
+    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, search=True)
+
+
+def gate_study(
+    spec: StudySpec,
+    *,
+    tunable: Tunable,
+    guard: HoldoutGuard,
+    make_evaluator: EvaluatorFactory,
+    start: str,
+    folder: Path,
+    ledger: TryLedger,
+    stop: threading.Event | None = None,
+) -> Outcome:
+    """Gate the study in folder again without searching: only plateau runs it doesn't hold yet are run."""
+    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, search=False)
