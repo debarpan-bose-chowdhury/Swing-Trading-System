@@ -153,10 +153,8 @@ def test_no_repeats_within_a_batch_or_against_history():
         assert len(first) == 4 and len({_six(p) for p in first}) == 4, (kind, first)
         history = [(first[0], None), (first[1], -math.inf), (first[2], 0.5), (first[3], 0.2)]
         second = make_sampler(SIX, kind, 3, history, 1).ask(4)
-        assert 1 <= len(second) == len({_six(p) for p in second}), (kind, second)
-        assert {_six(p) for p in second} <= SIX_POINTS - {_six(p) for p in first}, kind
-        if kind in ("grid", "random"):
-            assert len(second) == 2, kind
+        assert len(second) == len({_six(p) for p in second}) == 2, (kind, second)
+        assert {_six(p) for p in second} == SIX_POINTS - {_six(p) for p in first}, kind
 
 
 def test_a_used_up_space_gives_fewer_points_instead_of_repeats():
@@ -167,7 +165,7 @@ def test_a_used_up_space_gives_fewer_points_instead_of_repeats():
             assert len({_six(p) for p in points}) == len(points), (kind, points)
             asked += points
             history += [(p, float(p["w"])) for p in points]
-        assert len(asked) == len({_six(p) for p in asked}) <= 6, (kind, asked)
+        assert len(asked) == len({_six(p) for p in asked}) == 6, (kind, asked)
         full = [({"w": w, "c": c}, 1.0) for w, c in sorted(SIX_POINTS)]
         assert make_sampler(SIX, kind, 1, full, 9).ask(3) == [], kind
 
@@ -175,8 +173,7 @@ def test_a_used_up_space_gives_fewer_points_instead_of_repeats():
 def test_repeats_are_found_after_grid_rounding():
     history = [({"w": 0.1000000000001, "c": c}, 1.0) for c in ("x", "y", "z")] + [({"w": 0.19999999999999998, "c": c}, 1.0) for c in ("x", "y")]
     for kind in SAMPLERS:
-        assert make_sampler(SIX, kind, 2, history, 0).ask(3) in ([], [{"w": 0.2, "c": "z"}]), kind
-    assert make_sampler(SIX, "grid", 2, history, 0).ask(3) == [{"w": 0.2, "c": "z"}]
+        assert make_sampler(SIX, kind, 2, history, 0).ask(3) == [{"w": 0.2, "c": "z"}], kind
     space = SearchSpace((FloatParam("x", 0.0, 1.0),), ())
     sampler = make_sampler(space, "random", 1, [], 0)
     (point,) = sampler.ask(1)
@@ -239,7 +236,7 @@ def test_constraint_respected():
     space = SearchSpace((IntParam("a", 0, 10), IntParam("b", 0, 10)), (LinearConstraint({"a": 1.0, "b": -1.0}, None, 0.0),))
     for kind in ("tpe", "random", "cmaes"):
         asked, _ = _run(space, kind, 2, 5, 10, objective=lambda p: float(p["a"] + p["b"]))
-        assert 10 <= len(asked) == len({(p["a"], p["b"]) for p in asked}), kind
+        assert len(asked) == len({(p["a"], p["b"]) for p in asked}) == 50, kind
         assert all(p["a"] - p["b"] <= 0 for p in asked), kind
 
 
