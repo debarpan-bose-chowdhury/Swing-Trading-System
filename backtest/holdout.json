@@ -1,0 +1,41 @@
+{
+  "start": null,
+  "strategies": {
+    "live_rules": [
+      {
+        "date": "2026-12-12",
+        "version": null,
+        "configHash": null,
+        "reason": "run through 2026 before the lock",
+        "result": null
+      }
+    ],
+    "simple": [
+      {
+        "date": "2026-12-12",
+        "version": null,
+        "configHash": null,
+        "reason": "run through 2026 before the lock",
+        "result": null
+      }
+    ],
+    "simple_keep30": [
+      {
+        "date": "2026-12-12",
+        "version": null,
+        "configHash": null,
+        "reason": "run through 2026 before the lock",
+        "result": null
+      }
+    ],
+    "simple_no_small": [
+      {
+        "date": "2026-12-12",
+        "version": null,
+        "configHash": null,
+        "reason": "run through 2026 before the lock",
+        "result": null
+      }
+    ]
+  }
+}
