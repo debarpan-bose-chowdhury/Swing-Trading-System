@@ -101,3 +101,25 @@ def entry_view_mismatch(pieces: pd.DataFrame) -> dict:
         return {"pieces": 0, "mismatched": 0, "share": None}
     n = int((pieces.long != pieces.book_long).sum())
     return {"pieces": len(pieces), "mismatched": n, "share": round(n / len(pieces), 4)}
+
+
+def buy_and_hold_after_tax(curve: pd.Series, start: str, end: str, schedule: list[dict], capital: float | None = None) -> pd.Series:
+    """A buy-and-hold of `curve` (a total-return index, indexed by ISO date) from `start` to `end`, after capital-gains tax.
+
+    Buys `capital` worth (default: one unit) at the curve's first value on or after `start`, holds, and sells at its last value on or
+    before `end`, with no charges. The sale is one FIFO piece taxed exactly as `assess` taxes a single sale (short- or long-term by
+    the holding period, the sale date's rates, the financial year's long-term exemption and cess); the tax is deducted once, on the
+    last day. Before that day the series equals the curve x units.
+    """
+    s = curve[(curve.index >= start) & (curve.index <= end)].astype(float)
+    if s.empty:
+        raise ValueError(f"the curve has no value between {start} and {end}")
+    buy_day, sell_day = s.index[0], s.index[-1]
+    units = capital / s.iloc[0] if capital is not None else 1.0
+    held = s * units
+    long = holding_is_long(buy_day, sell_day)
+    piece = pd.DataFrame([{"ticker": "BUY_AND_HOLD", "buy_date": buy_day, "sell_date": sell_day, "qty": units,
+                           "pnl": float(held.iloc[-1] - held.iloc[0]), "long": long, "book_long": long}])
+    due = sum(rep["taxInr"] for rep in assess(piece, schedule).values())
+    held.iloc[-1] -= due
+    return held

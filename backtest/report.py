@@ -4,6 +4,7 @@ import pandas as pd
 
 from app.risk import evaluator
 from backtest.config import restart_after
+from backtest.engine import analyzer
 
 LABELS = ["Charges at current Angel One rates for all years",
           "Tax is an estimate: no surcharge, loss carry-forward, 2018 grandfathering or dividend income tax"]
@@ -20,23 +21,8 @@ def _returns(curve: pd.Series) -> pd.Series:
 
 
 def stress(nav: pd.DataFrame, windows: dict) -> dict:
-    """Pre-tax strategy vs benchmark for each stress span that overlaps the simulated range."""
-    s = nav.set_index("date")
-    strat, bench = _returns(s.nav), _returns(s.bench_close)
-    out = {}
-    for name, spans in windows.items():
-        rows = []
-        for a, b in spans:
-            r, m = strat[(strat.index >= a) & (strat.index <= b)], bench[(bench.index >= a) & (bench.index <= b)]
-            if len(r) < 2:
-                rows.append({"span": [a, b], "days": len(r), "note": "outside the simulated range"})
-                continue
-            p = evaluator.perf(r, 0.0)
-            rows.append(
-                {"span": [a, b], "days": len(r), "strategy": evaluator.compound(r), "maxDrawdown": p.get("maxDrawdown"), "benchmark": evaluator.compound(m)}
-            )
-        out[name] = rows
-    return out
+    """Pre-tax strategy vs benchmark for each stress span that overlaps the simulated range (backtest.engine.analyzer.stress)."""
+    return analyzer.stress(nav, windows)
 
 
 def build(result, taxes: dict, post: pd.Series, risk_cfg: dict, bt_cfg: dict, surv_on: bool, meta: dict) -> dict:

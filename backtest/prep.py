@@ -3,6 +3,7 @@
   python -m backtest.prep --check        config and app data paths (no network, no writes)
   python -m backtest.prep --dividends    fetch dividends and splits from Yahoo (the only network stage) -> backtest/data/
   python -m backtest.prep --scan         offline: calendar check and anomaly scan over app/data -> backtest/data/
+  python -m backtest.prep --benchmark F  offline: import the Nifty 50 TRI CSV F from niftyindices.com -> backtest/data/benchmark/
 
 Reads app/data and app/config only; every output goes to backtest/data/. Exit codes: 0 ok, 1 failed, 3 input missing (run the upstream stage).
 """
@@ -26,6 +27,16 @@ log = logging.getLogger("backtest.prep")
 
 class MissingInput(Exception):
     """Upstream data the stage needs is not there yet (exit 3)."""
+
+
+class BadInput(Exception):
+    """An input file is unusable as it is (exit 1, nothing written)."""
+
+
+BENCHMARK_FILE = Path("benchmark") / "nifty50_tri.parquet"
+BENCHMARK_MAX_GAP = 5  # trading sessions missing between two consecutive rows before the import refuses
+DATE_FORMATS = ("%d %b %Y", "%d-%b-%Y", "%Y-%m-%d")
+CLOSE_NAMES = ("close", "totalreturnsindex")
 
 
 def out_dir(cfg: dict) -> Path:
@@ -93,6 +104,77 @@ def run_scan(cfg: dict) -> dict:
     return report
 
 
+def _key(name: str) -> str:
+    return "".join(str(name).split()).lower()
+
+
+def _date(text: str) -> str:
+    for f in DATE_FORMATS:
+        try:
+            return datetime.strptime(text.strip(), f).date().isoformat()
+        except ValueError:
+            continue
+    raise BadInput(f"unreadable date {text!r} (expected e.g. 01 Jan 2020, 01-Jan-2020 or 2020-01-01)")
+
+
+def read_benchmark(path: Path) -> pd.DataFrame:
+    """[Date (ISO, ascending, unique), Close (float)] from a niftyindices.com CSV: a Date column and a Close or Total Returns
+    Index column (header case and spaces ignored)."""
+    raw = pd.read_csv(path, dtype=str, skipinitialspace=True)
+    cols = {_key(c): c for c in raw.columns}
+    close = next((cols[k] for k in CLOSE_NAMES if k in cols), None)
+    if "date" not in cols or close is None:
+        raise BadInput(f"{path}: needs a Date column and one of Close, Total Returns Index (found {list(raw.columns)})")
+    raw = raw[[cols["date"], close]].dropna(how="all")
+    df = pd.DataFrame({"Date": [_date(d) for d in raw[cols["date"]].astype(str)],
+                       "Close": pd.to_numeric(raw[close].astype(str).str.replace(",", "").str.strip(), errors="coerce")})
+    bad = df[~(df.Close > 0)]
+    if len(bad):
+        raise BadInput(f"{path}: no usable close on {bad.Date.iloc[0]} ({len(bad)} row(s))")
+    df = df.drop_duplicates().sort_values("Date", ignore_index=True)
+    dup = df.Date[df.Date.duplicated()]
+    if len(dup):
+        raise BadInput(f"{path}: two different closes on {dup.iloc[0]}")
+    if df.empty:
+        raise BadInput(f"{path}: no rows")
+    return df
+
+
+def benchmark_gaps(dates: list[str], cal: Calendar) -> tuple[list[tuple[str, str, int]], bool]:
+    """([(previous date, date, trading sessions missing between them)] above BENCHMARK_MAX_GAP, whether the calendar was used).
+
+    Sessions come from the trading calendar when it has holidays for every year of the span; otherwise from weekdays."""
+    years = {h[:4] for h in cal.holidays}
+    use_cal = all(str(y) in years for y in range(int(dates[0][:4]), int(dates[-1][:4]) + 1))
+    is_session = cal.is_trading_day if use_cal else (lambda d: d.weekday() < 5)
+    out = []
+    for a, b in zip(dates, dates[1:], strict=False):
+        d0, d1 = datetime.fromisoformat(a).date(), datetime.fromisoformat(b).date()
+        missing = sum(is_session(d0 + timedelta(n)) for n in range(1, (d1 - d0).days))
+        if missing > BENCHMARK_MAX_GAP:
+            out.append((a, b, missing))
+    return out, use_cal
+
+
+def run_benchmark(cfg: dict, path: Path) -> Path:
+    """Import the TRI CSV into backtest/data/benchmark/nifty50_tri.parquet; refuses (BadInput, nothing written) a gap over
+    BENCHMARK_MAX_GAP trading sessions."""
+    df = read_benchmark(path)
+    gaps, use_cal = benchmark_gaps(list(df.Date), Calendar(Path(cfg["paths"]["appConfig"]) / "nse_calendar.json"))
+    if gaps:
+        a, b, n = gaps[0]
+        basis = "trading calendar" if use_cal else "weekdays (the trading calendar has no holidays for part of the span)"
+        raise BadInput(f"{path}: {n} sessions missing between {a} and {b} (more than {BENCHMARK_MAX_GAP}, by {basis}); "
+                       f"{len(gaps)} such gap(s); nothing written")
+    if not use_cal:
+        log.warning("benchmark: the trading calendar has no holidays for part of %s..%s; gaps checked against weekdays",
+                    df.Date.iloc[0], df.Date.iloc[-1])
+    target = out_dir(cfg) / BENCHMARK_FILE
+    market_common.atomic(target, lambda tmp: df.to_parquet(tmp, index=False))
+    log.info("benchmark: %d rows %s..%s -> %s", len(df), df.Date.iloc[0], df.Date.iloc[-1], target)
+    return target
+
+
 def check() -> int:
     try:
         cfg = config.load()
@@ -115,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--check", action="store_true")
     group.add_argument("--dividends", action="store_true")
     group.add_argument("--scan", action="store_true")
+    group.add_argument("--benchmark", metavar="FILE", type=Path, help="Nifty 50 TRI CSV downloaded from niftyindices.com")
     args = parser.parse_args(argv)
     if args.check:
         return check()
@@ -123,11 +206,16 @@ def main(argv: list[str] | None = None) -> int:
         cfg = config.load()
         if args.dividends:
             run_dividends(cfg, datetime.now(market_common.IST).date().isoformat())
+        elif args.benchmark:
+            run_benchmark(cfg, args.benchmark)
         else:
             run_scan(cfg)
     except MissingInput as e:
         log.error("%s", e)
         return 3
+    except BadInput as e:
+        log.error("%s", e)
+        return 1
     except Exception:
         log.exception("prep failed")
         return 1
