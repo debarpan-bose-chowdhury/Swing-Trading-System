@@ -101,8 +101,8 @@ def _engine(cfg: dict) -> None:
 
 def _ledger(cfg: dict) -> None:
     lg = _block(cfg, "ledger")
-    if not (isinstance(lg.get("paise"), bool) and _int(lg.get("delistGraceSessions"), 0)):
-        raise ValueError("ledger: paise true/false and delistGraceSessions an integer of 0 or more")
+    if not (isinstance(lg.get("paise"), bool) and _int(lg.get("delistGraceSessions"), 0) and _num(lg.get("writeOffShare"), 0, 1)):
+        raise ValueError("ledger: paise true/false, delistGraceSessions an integer of 0 or more and writeOffShare a number in [0, 1]")
 
 
 def _evaluation(cfg: dict) -> None:
@@ -271,8 +271,3 @@ def restart_after(cfg: dict) -> int | None:
     ar = cfg.get("ladder", {}).get("autoRestart", {})
     return ar["afterSessions"] if ar.get("enabled") else None
 
-
-def run_haircut(cfg: dict) -> float:
-    """The write-off share a run applies to a held name whose series ended: the first entry of universe.vanishHaircuts. The compare
-    overlays set a one-entry list; the legacy compare runs 0 and every listed share."""
-    return float(cfg["universe"]["vanishHaircuts"][0])

@@ -8,8 +8,8 @@ app/config; --set risk.<path>=value / analyst.<path>=value does the same for one
 
 Reads the new backtest.json: the deleted keys are replaced as follows. capital.composition -> the analyst composition (world.app_configs,
 prep.load_pit); fill.mode -> always the open; fill.realism -> always off; broker -> never read. The new strategy, engine, ledger,
-execution and evaluation blocks are ignored (the old engine has no such switches). universe.vanishHaircuts now starts with the run's
-own share (0.0): --compare runs 0 and every listed share once each, as before.
+execution and evaluation blocks are ignored (the old engine has no such switches; ledger.writeOffShare is the new engine's). --compare
+runs 0 and each universe.vanishHaircuts share ([0.5, 1.0]), as before.
 """
 
 import argparse
@@ -158,8 +158,7 @@ def compare(cfg: dict, start: str | None, end: str | None, workers_n: int | None
     """
     if not cfg["universe"]["adjustValidated"]:
         raise prep.MissingInput("--compare needs universe.adjustValidated true (see --validate-adjust)")
-    haircuts = list(dict.fromkeys([0.0, *map(float, cfg["universe"]["vanishHaircuts"])]))  # the list now starts with 0.0 itself
-    cases = [("today's names", "today", 0.0)] + [(f"pit write-off {int(h * 100)}%", "pit", h) for h in haircuts]
+    cases = [("today's names", "today", 0.0)] + [(f"pit write-off {int(h * 100)}%", "pit", h) for h in [0.0, *cfg["universe"]["vanishHaircuts"]]]
     jobs = [(cfg, start, end, label, mode, h) for label, mode, h in cases]
     n = min(workers_n or cfg["compute"]["workers"], len(jobs))
     print(f"compare: {len(jobs)} cases on {n} process(es); a progress line is printed per 5% of each case", flush=True)

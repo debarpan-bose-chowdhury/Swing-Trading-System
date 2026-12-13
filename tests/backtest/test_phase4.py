@@ -1,9 +1,12 @@
 """Dividends, FIFO tax overlay, surveillance proxy, report, and a full single run on a synthetic app tree."""
 
+import io
 import json
 import shutil
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -178,6 +181,22 @@ class SingleRun(World):
         rep = json.loads(run.single(self.bt, None, self.days[300]).read_text())
         self.assertGreater(rep["trades"]["fills"], 0)  # minNewOrderPct caps the 25,000 rupee floor at 3% of NAV
         self.assertGreaterEqual(rep["window"]["start"], self.days[200])
+
+    def test_legacy_compare_keeps_its_cases(self):
+        """today, then the point-in-time universe at 0%, 50% and 100% write-off (0 plus the shipped vanishHaircuts [0.5, 1.0])."""
+        self.assertEqual(self.bt["universe"]["vanishHaircuts"], [0.5, 1.0])
+        jobs = []
+        rep = {"objectives": {"postTaxCagr": 0.0, "maxDrawdown": 0.0}, "postTax": {}, "vanished": {"exits": 0, "writtenOffInr": 0.0},
+               "ladder": {"restarts": []}, "tradedNames": {"count": 0, "laterStoppedTrading": 0}, "trades": {"fills": 1}}
+
+        def case(job):
+            jobs.append(job[3:])
+            return job[3], rep, Path(f"{job[3]}.json")
+
+        with patch.object(run, "_run_case", side_effect=case), redirect_stdout(io.StringIO()):
+            run.compare(self.bt, None, None, workers_n=1)
+        self.assertEqual(jobs, [("today's names", "today", 0.0), ("pit write-off 0%", "pit", 0.0), ("pit write-off 50%", "pit", 0.5),
+                                ("pit write-off 100%", "pit", 1.0)])
 
     def test_compare_is_refused_until_the_adjustment_is_validated(self):
         self.bt["universe"]["adjustValidated"] = False

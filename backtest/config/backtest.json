@@ -4,7 +4,7 @@
   "fill": { "carryOverDays": null },
   "strategy": { "name": "live_rules", "singlePath": true },
   "engine": { "compat": false },
-  "ledger": { "paise": true, "delistGraceSessions": 5 },
+  "ledger": { "paise": true, "delistGraceSessions": 5, "writeOffShare": 0.0 },
   "execution": { "slippage": { "model": "fixed", "k": null }, "volumeCapPct": null, "circuitLocks": false },
   "evaluation": { "windowPassShare": 0.6, "windowYears": 3, "stepYears": 1, "holdoutDays": 730, "holdoutFile": "backtest/holdout.json" },
   "tax": { "schedule": [
@@ -59,7 +59,7 @@
     "symbolChange": { "url": "https://nsearchives.nseindia.com/content/equities/symbolchange.csv",
                       "layout": { "fromEnd": { "old": 3, "new": 2, "date": 1 }, "dateFormat": "%d-%b-%Y" } },
     "adjust": { "minMove": 0.30, "niceTolerance": 0.10, "volumeWindow": 10, "volumeTolerance": 0.80, "minPost": 5, "tightTolerance": 0.10, "crashSpike": 4.0 },
-    "vanishHaircuts": [0.0, 0.5, 1.0]
+    "vanishHaircuts": [0.5, 1.0]
   },
   "compute": { "workers": 8 },
   "paths": { "data": "backtest/data", "appConfig": "app/config", "appData": "app/data" }

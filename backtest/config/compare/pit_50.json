@@ -1,1 +1,1 @@
-{ "universe": { "mode": "pit", "vanishHaircuts": [0.5] } }
+{ "universe": { "mode": "pit" }, "ledger": { "writeOffShare": 0.5 } }

@@ -14,8 +14,9 @@ import pandas as pd
 
 from app.strategy import registry
 from app.strategy.base import Decision
-from backtest import config, pit, world
+from backtest import config, pit, prep, world
 from backtest import run as runner
+from backtest.engine import loop
 from backtest.engine.evaluation import Holdout
 from tests.backtest.helpers import repo_config
 from tests.backtest.test_targets import BUCKETS, World
@@ -56,7 +57,7 @@ class Runner(World):
         Path("app/config/nse_calendar.json").write_text(json.dumps({"holidays": ["2021-01-01", *holidays], "specialSessions": []}))
 
     @staticmethod
-    def pin(path: Path, start: str) -> None:
+    def pin(path: Path, start: str | None) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"start": start, "strategies": {}}))
 
@@ -199,7 +200,7 @@ class Cli(Runner):
 
     def test_compare_runs_each_overlay(self):
         Path("cases").mkdir()
-        Path("cases/plain.json").write_text(json.dumps({"universe": {"vanishHaircuts": [0.0]}}))
+        Path("cases/plain.json").write_text(json.dumps({"ledger": {"writeOffShare": 0.0}}))
         Path("cases/old_cash.json").write_text(json.dumps({"ledger": {"paise": False, "delistGraceSessions": 0}}))
         code, out, err = self.main("--compare", "cases/plain.json", "cases/old_cash.json", "--start", self.days[400], "--workers", "2")
         self.assertEqual(code, 0, err)
@@ -240,6 +241,26 @@ class Cli(Runner):
         self.assertIn("independent accounting check", out)
         self.assertIn(f"run: wrote {path}", out)
 
+    def test_compare_overlays_set_the_write_off_share(self):
+        want = {"pit_0": ("pit", 0.0), "pit_50": ("pit", 0.5), "pit_100": ("pit", 1.0), "today": ("today", 0.0)}
+        Path("old.json").write_text(json.dumps({"universe": {"vanishHaircuts": [0.5, 1.0]}}))  # an overlay written for the old key
+        for ov in runner.DEFAULT_COMPARE:
+            for user in ([], ["old.json"]):
+                c = runner.load_config([*user, ov])
+                config.validate(c)
+                self.assertEqual((c["universe"]["mode"], c["ledger"]["writeOffShare"]), want[Path(ov).stem], ov)
+        self.assertEqual(runner.load_config(["old.json"])["ledger"]["writeOffShare"], 0.0)  # the legacy list no longer sets the run's share
+
+    def test_the_run_writes_off_ledger_write_off_share(self):
+        self.cfg["ledger"]["writeOffShare"] = 0.5
+        with patch.object(runner.loop, "run", wraps=loop.run) as run:
+            r = self.simulate(end=self.days[420])
+        self.assertEqual(run.call_args.kwargs["haircut"], 0.5)
+        self.assertIn("write-off of a name that stopped trading 50%", " ".join(r["labels"]))
+        self.cfg["ledger"]["writeOffShare"] = 1.5
+        with self.assertRaisesRegex(ValueError, "writeOffShare"):
+            runner.prepare(self.cfg, self.days[400], None)
+
     def test_compat_overlay_forces_the_per_bucket_window_only_on_todays_names(self):
         risk, analyst = world.app_configs(self.cfg)
         compat = world.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
@@ -276,6 +297,66 @@ class Benchmark(Runner):
         self.assertTrue(r["windows"])  # a 1-year window fits in the in-sample span
         self.assertIsNotNone(r["metrics"]["postTax"]["excessCagr"])
         self.assertIsNotNone(r["verdict"]["windowShare"])
+
+
+class TriCoverage(Runner):
+    """An imported TRI that does not cover the run's span (beyond prep.BENCHMARK_MAX_GAP sessions at either end) is refused before
+    the holdout is checked, opened, pinned or recorded, and before anything is simulated; --check fails on it too."""
+
+    def tri(self, first: int, last: int) -> None:
+        idx = pit.PitData.load(self.data_dir, list(BUCKETS)).index
+        idx = idx[(idx.Date >= self.days[first]) & (idx.Date <= self.days[last])]
+        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"Date": idx.Date, "Close": idx.Close * 1.5}).to_parquet(path, index=False)
+
+    def refused(self, *argv: str) -> str:
+        before = self.hfile.read_bytes()
+        with patch.object(runner, "simulate") as sim, patch.object(Holdout, "check_open") as check_open, \
+                patch.object(Holdout, "record") as record:
+            code, _, err = self.main(*argv)
+        self.assertEqual(code, 1, err)
+        self.assertIn("does not cover the run's span", err)
+        self.assertIn("prep --benchmark", err)
+        for m in (sim, check_open, record):
+            m.assert_not_called()
+        self.assertEqual(self.hfile.read_bytes(), before)
+        self.assertEqual(self.runs(), [])
+        return err
+
+    def test_a_tri_ending_before_the_runs_end_is_refused_before_anything_opens(self):
+        self.tri(0, 880)  # the data runs to days[899]: an opened run is 19 sessions past the TRI
+        err = self.refused("--start", self.days[400], "--open-holdout")
+        self.assertIn(f"19 session(s) after its last row {self.days[880]}", err)
+        self.tri(0, 540)  # a locked run ends on days[559]
+        self.assertIn(f"after its last row {self.days[540]}", self.refused("--start", self.days[400]))
+        self.tri(0, 340)
+        self.pin(self.hfile, None)  # not pinned yet (it would pin about days[380]): a refused run does not pin it either
+        self.refused("--start", self.days[300])
+        self.assertIsNone(json.loads(self.hfile.read_text())["start"])
+        code, _, err = self.main("--check")  # shows before anyone opens the holdout
+        self.assertEqual(code, 1)
+        self.assertIn("does not cover the run's span", err)
+
+    def test_a_tri_starting_after_the_runs_start_is_refused(self):
+        self.tri(420, 899)
+        err = self.refused("--start", self.days[400])
+        self.assertIn(f"20 session(s) before its first row {self.days[420]}", err)
+        self.refused("--start", self.days[400], "--open-holdout")
+
+    def test_a_gap_within_benchmark_max_gap_is_accepted(self):
+        n = prep.BENCHMARK_MAX_GAP
+        self.tri(400 + n, 559 - n)  # the locked run spans days[400] .. days[559]
+        r = self.simulate()
+        self.assertEqual(r["benchmark"], "tri")
+        self.assertEqual((r["window"]["start"], r["window"]["end"]), (self.days[400], self.days[559]))
+        self.tri(400 + n + 1, 899)
+        with self.assertRaisesRegex(runner.Refused, f"{n + 1} session\\(s\\) before"):
+            runner.prepare(self.cfg, self.days[400], None)
+        self.tri(0, 899)
+        code, out, err = self.main("--check")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Nifty 50 TRI covers", out)
 
 
 class StartChecks(Runner):
@@ -325,6 +406,8 @@ class ConfigBlocks(unittest.TestCase):
         self.bad(lambda c: c["execution"].update(circuitLocks=True), "no price-band history")
         self.bad(lambda c: c["evaluation"].update(windowPassShare=0), "evaluation")
         self.bad(lambda c: c["ledger"].update(delistGraceSessions=-1), "ledger")
+        for v in (-0.01, 1.01, True, "0.5"):
+            self.bad(lambda c, v=v: c["ledger"].update(writeOffShare=v), "writeOffShare")
         self.bad(lambda c: c.update(broker={"profile": "angelone"}), "broker was removed")
         ok = copy.deepcopy(self.cfg)
         ok["execution"].update(volumeCapPct={"LargeCap": 1, "SmallCap": 0.5},
