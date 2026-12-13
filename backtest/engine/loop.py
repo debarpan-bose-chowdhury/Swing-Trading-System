@@ -5,14 +5,15 @@ Each session, in this order:
 2. delist: the ledger writes off names whose series ended more than `delist_grace` sessions ago; with grace > 0 every other held
    name without a row on the session stays, with a DELIST_GRACE:<ticker> warning;
 3. fill: the broker fills the queued orders at the session's open, then the ledger closes the session (positions settle; the
-   returned cash is the figure the strategy sees, unrounded in compat as fills.execute returns it);
+   returned cash is the figure the strategy sees, unrounded in compat as the old engine passed it);
 4. strategy: on_session with the session's View;
 5. submit: the decision's orders go to the broker for its signal's executionDate (the next session when there is no signal);
 6. record: NAV row, warnings (each distinct warning counted once per session; BENCH_GAP:<date> on a session whose index close the
    clock carried forward), optional signal.
 
 With compat components (Ledger paise=False, delist_grace=0, every execution model off, compat sessions, LiveRules) a run equals
-backtest/replay.py simulate exactly; tests/backtest/engine/test_golden.py holds that.
+the old engine (backtest/replay.py, removed after the parity run on Beast) exactly: tests/backtest/engine/test_golden.py compares it
+with that engine's stored output, tests/backtest/engine/golden.json.
 """
 
 from collections import Counter

@@ -1,6 +1,7 @@
 """The engine's broker: the queue of submitted orders and their fill at each session's open, through execution.execute and the ledger.
 
-With every model off it is backtest.fills.execute exactly (the same fills, warnings and cash):
+With every model off it fills exactly as the old engine did (the same fills, warnings and cash; tests/backtest/engine/old_core.json
+holds the old engine's fills for tests/backtest/engine/test_broker.py):
 - an order may fill from its execution date on, and lives `lifetime_days` calendar days from the session that submitted it (today's
   shadow.carryOverDays); an older one is dropped. Until then a missing open is retried each session, as is an order that filled
   nothing (a sell with nothing held, a buy that cash could not cover at all);

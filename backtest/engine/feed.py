@@ -84,7 +84,7 @@ class Feed:
 
     def _index(self) -> None:
         idx = self.data.index
-        self.index_close = pd.Series(idx.Close.to_numpy(float), index=pd.DatetimeIndex(idx.Date))  # as targets.Targets reads it
+        self.index_close = pd.Series(idx.Close.to_numpy(float), index=pd.DatetimeIndex(idx.Date))  # the regime history's input
         known = idx.Close.notna().to_numpy()
         self._sessions = idx.Date.to_numpy(str)[known]
         self._bench = dict(zip(self._sessions.tolist(), idx.Close.to_numpy(float)[known].tolist(), strict=True))

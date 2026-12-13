@@ -1,4 +1,5 @@
-"""The analyzer's metrics (hand-computed and against the old report on the golden run), the buy-and-hold tax and the TRI import."""
+"""The analyzer's metrics (hand-computed and against the old report on the golden run, stored in golden.json), the buy-and-hold tax
+and the TRI import."""
 
 import json
 import math
@@ -10,11 +11,11 @@ from unittest.mock import patch
 import pandas as pd
 
 from app.risk import evaluator
-from backtest import prep, report, tax
+from backtest import prep, tax
 from backtest.engine import analyzer
 from backtest.engine.ledger import FILL_COLS
-from tests.backtest.engine.test_golden import Engine
-from tests.backtest.helpers import TreeCase, repo_config, weekdays
+from tests.backtest.engine.test_golden import GOLDEN, stored
+from tests.backtest.helpers import Engine, TreeCase, repo_config, weekdays
 
 SCHEDULE = repo_config()["tax"]["schedule"]
 DAYS6 = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
@@ -142,23 +143,23 @@ class HandComputed(unittest.TestCase):
         nav = pd.Series([100.0, 110.0, 120.0, 90.0, 99.0], index=["2022-06-01", "2022-12-30", "2023-06-01", "2023-12-29", "2024-01-02"])
         self.assertEqual(analyzer.per_year(nav), {"2022": 0.1, "2023": round(90 / 110 - 1, 6), "2024": 0.1})
 
-    def test_report_stress_delegates(self):
+    def test_stress_outside_the_range(self):
         nav = pd.DataFrame({"date": DAYS6, "nav": NAV6, "bench_close": [10.0, 10.1, 10.0, 10.2, 10.3, 10.1]})
         w = {"a": [["2024-01-02", "2024-01-05"]], "b": [["2020-01-01", "2020-02-01"]]}
-        self.assertEqual(report.stress(nav, w), analyzer.stress(nav, w))
         self.assertEqual(analyzer.stress(nav, w)["b"][0]["note"], "outside the simulated range")
 
 
 class AgainstOldReport(Engine):
     def test_matches_old_report_where_both_exist(self):
-        old = self.sim()
+        """golden.json's static case holds the old engine's NAV and fills and, under oldReport, the old report's figures on them."""
+        old = GOLDEN["static"]
+        old_nav, old_fills, rep = stored(old["nav"]), stored(old["fills"]), old["oldReport"]
         new, _ = self.new()
         bt = repo_config()
         schedule = bt["tax"]["schedule"]
-        pieces = tax.lots(old.fills)
+        pieces = tax.lots(old_fills)
         taxes = tax.assess(pieces, schedule)
-        post = tax.post_tax_curve(old.nav, taxes)
-        rep = report.build(old, taxes, post, self.risk, bt, False, {})
+        post = tax.post_tax_curve(old_nav, taxes)
 
         # tax accepts the new loop's Result (fills in ledger.FILL_COLS)
         self.assertEqual(list(new.fills.columns), FILL_COLS)

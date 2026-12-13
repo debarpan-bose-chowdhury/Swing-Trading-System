@@ -1,5 +1,5 @@
 """Where a run made and lost money: every closed lot with its entry and exit reason, the costs it paid, and what the price did after a
-stop; plus the NAV split by regime and ladder rung. Reads a finished run (backtest.engine.loop.Result, or the old replay.Result);
+stop; plus the NAV split by regime and ladder rung. Reads a finished run (backtest.engine.loop.Result);
 changes nothing.
 
 trades(): one row per FIFO (buy lot, sell) piece, the pieces of backtest.tax.lots (so the loss report and the tax agree), with:

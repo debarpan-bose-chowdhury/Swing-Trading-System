@@ -12,8 +12,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from backtest.fills import Book
-
 
 class Dividends:
     def __init__(self, table: pd.DataFrame | None = None, found: bool = True):
@@ -33,13 +31,3 @@ class Dividends:
         if not path.exists():
             return cls(None, found=False)
         return cls(pd.read_csv(path, dtype={"Ticker": str, "ExDate": str}))
-
-    def credit(self, book: Book, asof: str) -> list[dict]:
-        """Credit today's dividends for the book's positions as they stood at the previous close. Call before the day's fills."""
-        rows = []
-        for t, amount in self.by_date.get(asof, ()):
-            p = book.pos.get(t)
-            if p and amount > 0:
-                book.cash = round(book.cash + p["qty"] * amount, 2)
-                rows.append({"date": asof, "ticker": t, "qty": int(p["qty"]), "perShare": amount, "amountInr": round(p["qty"] * amount, 2)})
-        return rows

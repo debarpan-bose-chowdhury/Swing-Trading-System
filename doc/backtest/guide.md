@@ -360,7 +360,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | | `adjustValidated` | `true` | `pit` is refused while false. |
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope. |
 | | `symbolMap`, `excludePattern`, `symbolChange`, `adjust` | see the file | Symbol links, excluded series, NSE symbol-change layout, split detector. |
-| | `vanishHaircuts` | `[0.5, 1.0]` | The old engine's compare levels (used by `legacy_run --compare` only); the new engine uses `ledger.writeOffShare`. |
+| | `vanishHaircuts` | `[0.5, 1.0]` | The old engine's compare levels; no run reads them since the old engine was removed. The write-off share is `ledger.writeOffShare`. |
 | `compute` | `workers` | `8` | Processes for `--compare` and `--fixes` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `dividendsFrom`, `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Dividend fetch start and anomaly-scan thresholds. |
 | `bhav` | | see the file | NSE bhavcopy URLs, columns, series kept, client and cross-check settings. |
@@ -389,78 +389,41 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `risk buckets ... differ from the universe buckets` | The risk config's buckets and the analyst composition (with overrides) must name the same buckets. |
 | A TRI import refused for a gap | The CSV misses more than 5 trading sessions somewhere; download the full history again. |
 
-## 11. One-time parity check (until the old engine is removed)
+## 11. Parity check and the per-fix table
 
-Until the old core (`backtest/replay.py`, `backtest/legacy_run.py` and their modules) is deleted, run both engines once on
-Beast on the same config and span. Pass: final NAV within 0.1% and the same trade count, with any difference explained.
-`python -m backtest.legacy_run --help` lists the old engine's flags.
+The parity check is done. Before the old core (`backtest/replay.py`, `backtest/legacy_run.py` and their modules) was deleted,
+both engines ran once on Beast on the same config and span, ending 2024-12-10: the new engine with `compat.json` and
+`compare/today.json` against the old engine on today's names, and `compat.json` and `compare/pit_0.json` against the old
+engine on the point-in-time universe. Pass meant final NAV within 0.1% and the same trade
+count. The result and the timing are at the end of this section. From now on the golden test keeps the compat profile equal to
+the old engine: `tests/backtest/engine/golden.json` holds the old engine's output on the synthetic world, written before it was
+deleted.
 
-1. Prepare the data and note the holdout start (`run --check` prints "runs without --open-holdout end on <D>"; use that `<D>`,
-   a date before the holdout start, as the explicit end of both runs):
+The per-fix table (design §16.1): how much each result-changing fix moves the verdict case. `<D>` is a date before the holdout
+start (`run --check` prints "runs without --open-holdout end on <D>").
 
-   ```
-   uv run --project backtest python -m backtest.prep --scan
-   uv run --project backtest python -m backtest.prep --benchmark <path to the TRI CSV>
-   uv run --project backtest python -m backtest.run --check
-   ```
+```
+uv run --project backtest python -m backtest.run --fixes --end <D>
+```
 
-2. The old default (today's names). `compat.json` alone does not change the universe, so the new engine needs both overlays:
+Six cases, all on the point-in-time universe with 0% write-off, from one start (`--start`, else `window.start`, else the
+first known regime) to `<D>` (default: the day before the holdout start; the holdout is never opened, and `--open-holdout`
+is refused). They run in parallel processes (`--workers N`, default `compute.workers`); `--overlay`, `--set` and
+`--strategy` apply to every case, and each case's own switches are applied last:
 
-   ```
-   uv run --project backtest python -m backtest.run --overlay backtest/config/compat.json --overlay backtest/config/compare/today.json --end <D>
-   uv run --project backtest python -m backtest.legacy_run --single --universe today --end <D>
-   ```
+| Case | Sets |
+|---|---|
+| `compat` | `compat.json`: `engine.compat` true, `ledger.paise` false, `ledger.delistGraceSessions` 0 |
+| `paise` | compat with `ledger.paise` true (cash rounded to paise per fill) |
+| `delist_grace` | compat with `ledger.delistGraceSessions` 5 |
+| `single_path` | compat with `strategy.singlePath` true. On the point-in-time universe the old engine already took the single path, so this case's config equals compat's and its row must not differ (the table says so). |
+| `calendar_clock` | compat with `engine.compat` false (NSE calendar sessions, index gaps carried) |
+| `default` | `backtest.json` with your `--overlay`, `--set` and `--strategy`, on the point-in-time universe with 0% write-off: every fix on |
 
-3. The verdict case (point-in-time, 0% write-off):
-
-   ```
-   uv run --project backtest python -m backtest.run --overlay backtest/config/compat.json --overlay backtest/config/compare/pit_0.json --end <D>
-   uv run --project backtest python -m backtest.legacy_run --single --universe pit --end <D>
-   ```
-
-4. Compare each pair (each command prints the path it wrote; the old report keeps its pre-tax total return and fill count,
-   the new one its NAV curve and fills):
-
-   ```
-   uv run --project backtest python -c "
-   import json, sys
-   new, old = (json.load(open(p)) for p in sys.argv[1:3])
-   nav = new['curves']['navPreTax']
-   ratio = (1 + old['preTax']['totalReturn']) / (nav[-1] / nav[0])
-   print('final NAV old/new', round(ratio, 6), 'within 0.1%:', abs(ratio - 1) <= 0.001)
-   print('fills old/new', old['trades']['fills'], len(new['fills']))
-   " <new run .json> <old run .json>
-   ```
-
-Known possible difference in steps 2 and 3, not a failure: a locked run cuts every series at the holdout start, so under compat (grace 0) a held
-name with no bar in the last sessions before the cut may be written off, while the old engine run to the same end, which sees
-the full series, keeps it (ADR 15). Check the new report's `delisted` list for such names before calling a difference a
-failure.
-
-5. The per-fix table (design §16.1), after the parity check passes: how much each result-changing fix moves the verdict case.
-
-   ```
-   uv run --project backtest python -m backtest.run --fixes --end <D>
-   ```
-
-   Six cases, all on the point-in-time universe with 0% write-off, from one start (`--start`, else `window.start`, else the
-   first known regime) to `<D>` (default: the day before the holdout start; the holdout is never opened, and `--open-holdout`
-   is refused). They run in parallel processes (`--workers N`, default `compute.workers`); `--overlay`, `--set` and
-   `--strategy` apply to every case, and each case's own switches are applied last:
-
-   | Case | Sets |
-   |---|---|
-   | `compat` | `compat.json`: `engine.compat` true, `ledger.paise` false, `ledger.delistGraceSessions` 0 |
-   | `paise` | compat with `ledger.paise` true (cash rounded to paise per fill) |
-   | `delist_grace` | compat with `ledger.delistGraceSessions` 5 |
-   | `single_path` | compat with `strategy.singlePath` true. On the point-in-time universe the old engine already took the single path, so this case's config equals compat's and its row must not differ (the table says so). |
-   | `calendar_clock` | compat with `engine.compat` false (NSE calendar sessions, index gaps carried) |
-   | `default` | `backtest.json` with your `--overlay`, `--set` and `--strategy`, on the point-in-time universe with 0% write-off: every fix on |
-
-   (Each fix takes the value of the default config.) Each case is a normal run and writes its own files
-   (`run_<label>_..._fixes_<case>.json` and `.html`). The table (final NAV, post-tax CAGR, post-tax max drawdown, round trips,
-   fills, and the change in final NAV against `compat` in rupees and percent) is printed and written as
-   `backtest/data/runs/fixes_<start>_<end>_<config hash of the default case>.json`.
+(Each fix takes the value of the default config.) Each case is a normal run and writes its own files
+(`run_<label>_..._fixes_<case>.json` and `.html`). The table (final NAV, post-tax CAGR, post-tax max drawdown, round trips,
+fills, and the change in final NAV against `compat` in rupees and percent) is printed and written as
+`backtest/data/runs/fixes_<start>_<end>_<config hash of the default case>.json`.
 
 Also, once:
 

@@ -1,13 +1,13 @@
 """Today's live trading rules as a strategy: weekly targets on rebalance days, then the live app.risk.run.decide() once per
 session with its state and NAV history kept here, in memory.
 
-Targets (regime and per-bucket picks) are what backtest/targets.py builds and `python -m app.analyst.signals --as-of` agrees
-with, computed from the View's as-of data: the regime history from index_closes(), the picks from panels() and members().
+Targets (regime and per-bucket picks) are what `python -m app.analyst.signals --as-of` builds for the date, computed from the
+View's as-of data: the regime history from index_closes(), the picks from panels() and members().
 Selection window: single_path=True (default, Design 16.1) slices the last rows of the session's panel and keeps the bucket's
 members; single_path=False is today's static-universe window, the last rows of the bucket's own dates (the compat profile).
 
-Not reproduced, as in backtest/targets.py: the live data-quality gates (maxMissingShare, bucket-file age), the registry's
-active flag, and the delta/holdings fields decide() does not read.
+Not reproduced: the live data-quality gates (maxMissingShare, bucket-file age), the registry's active flag, and the
+delta/holdings fields decide() does not read.
 """
 
 import logging

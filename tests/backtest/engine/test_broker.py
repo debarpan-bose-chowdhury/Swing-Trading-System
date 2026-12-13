@@ -1,15 +1,23 @@
-"""The engine's broker: with every model off it is backtest.fills.execute exactly; with the volume cap or a circuit lock the rest
-spills to later sessions as a remainder that a new order replaces, so a STOP re-issued daily never oversells."""
+"""The engine's broker: with every model off it fills as the old engine's fills.execute did (its output stored in old_core.json) and
+as the live shadow portfolio's app.risk.shadow.apply does; with the volume cap or a circuit lock the rest spills to later sessions
+as a remainder that a new order replaces, so a STOP re-issued daily never oversells."""
 
-import copy
+import json
+import logging
+import os
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from app.analyst import common
+from app.analyst import common, costs
+from app.market.common import COLS
+from app.risk import shadow
+from app.risk.common import Context, Portfolio
 from app.strategy.base import Order
-from backtest import fills
+from backtest import pit
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, FixedSlippage, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
@@ -21,6 +29,8 @@ COSTS = common.load_config()["costs"]  # read before any test changes the workin
 DAYS = weekdays("2024-01-01", 40)  # DAYS[0] is a Monday
 CAPITAL = 100000.0
 OFF = Models(COSTS)
+OLD = json.loads((Path(__file__).parent / "old_core.json").read_text(encoding="utf-8"))["broker"]["sessions"]
+LOG = logging.getLogger("test.broker")
 
 
 def make_feed(spans: dict[str, list[str]], close: dict | None = None, volume: dict | None = None) -> Feed:
@@ -59,46 +69,44 @@ def sold(fs: list[dict], ticker="T") -> int:
 
 class ModelsOff(unittest.TestCase):
     def test_models_off_matches_fills_execute(self):
-        """The same queue session by session: identical fills, reasons, warnings, book, last fills and cash (the figure decide sees and
-        the stored one), over BUYs, SELLs larger than held, a STOP repeated daily, execution dates two sessions out, cash shortfalls,
-        and G1's missing opens: a two-session gap retried inside the carry window and filled, a long one whose orders are dropped."""
+        """The same queue session by session as the old engine's fills.execute (old_core.json): identical fills, reasons, warnings, book,
+        last fills and cash (the figure decide sees and the stored one), over BUYs, SELLs larger than held, a STOP repeated daily,
+        execution dates two sessions out, cash shortfalls, and G1's missing opens: a two-session gap retried inside the carry window
+        and filled, a long one whose orders are dropped."""
         rng = np.random.default_rng(11)
         names = {"L1": "LargeCap", "L2": "LargeCap", "M1": "MidCap", "S1": "SmallCap", "G1": "MidCap"}
         spans = dict.fromkeys(names, DAYS)
         spans["G1"] = DAYS[:6] + DAYS[8:12] + DAYS[22:]  # no open on DAYS[6:8] (2 sessions) and DAYS[12:22] (14 calendar days)
         feed = make_feed(spans, close={"G1": 0.2})  # a penny stock: its 5-share buys stay affordable when cash runs out
-        book, ledger, broker = fills.Book(CAPITAL), Ledger(CAPITAL, paise=False), Broker(7, OFF)
-        queue: list[dict] = []
+        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, OFF)
         stop_qty, count, seen, g1_fills = 0, 0, set(), []
-        for i, day in enumerate(DAYS[:-2]):
-            queue = [s for s in queue if (pd.Timestamp(day) - pd.Timestamp(s["asOf"])).days <= 7]  # as replay prunes it
-            new, old_warn, old_cash = fills.execute(book, COSTS, day, copy.deepcopy(queue), lambda t, d=day: feed.open(t, d), 7)
+        self.assertEqual([o["day"] for o in OLD], DAYS[:-2])
+        for i, (day, old) in enumerate(zip(DAYS[:-2], OLD, strict=True)):
             got, warn, cash = session(broker, ledger, day, OpenOnly(feed))
-            self.assertEqual(got, new, day)
-            self.assertEqual(warn, old_warn, day)
-            self.assertEqual(cash, old_cash, day)
-            self.assertEqual(ledger.cash, book.cash, day)
-            self.assertEqual(ledger.fills, book.fills, day)
-            self.assertEqual(ledger.reasons, book.reasons, day)
-            self.assertEqual(ledger.last_fill, book.last_fill, day)
-            pd.testing.assert_frame_equal(ledger.book(), book.frame(), obj=day)
-            count += len(new)
+            self.assertEqual(got, old["fills"], day)
+            self.assertEqual(warn, old["warnings"], day)
+            self.assertEqual(cash, old["cash"], day)
+            self.assertEqual(ledger.cash, old["storedCash"], day)
+            self.assertEqual(ledger.reasons[len(ledger.reasons) - len(got):], old["reasons"], day)
+            self.assertEqual({f"{t}|{s}": d for (t, s), d in sorted(ledger.last_fill.items())}, old["lastFill"], day)
+            book = old["book"]
+            pd.testing.assert_frame_equal(ledger.book(), pd.DataFrame(book["rows"], columns=book["columns"]).astype(book["dtypes"]), obj=day)
+            count += len(got)
             seen |= {w.split(":")[0] for w in warn}
-            g1_fills += [day for f in new if f["ticker"] == "G1" and f["side"] == "BUY"]
+            g1_fills += [day for f in got if f["ticker"] == "G1" and f["side"] == "BUY"]
             if i == 18:  # the G1 BUYs submitted before its long gap have all expired and left the queue
                 self.assertEqual([o for o in broker.open_orders() if o.ticker == "G1" and o.side == "BUY"], [])
             # the next session's orders
             acts = [{"ticker": t, "bucket": names[t], "side": "SELL", "qty": int(p["qty"] * rng.choice([0.5, 1.0, 1.5])), "reason": "S"}
-                    for t, p in sorted(book.pos.items()) if t != "L2" and rng.random() < 0.3]
-            if "L2" in book.pos and not stop_qty:
-                stop_qty = int(book.pos["L2"]["qty"])
+                    for t, p in sorted(ledger.pos.items()) if t != "L2" and rng.random() < 0.3]
+            if "L2" in ledger.pos and not stop_qty:
+                stop_qty = int(ledger.pos["L2"]["qty"])
             if stop_qty:  # a STOP on L2, re-issued every session with its first qty, as live repeats it until the position is gone
                 acts.append({"ticker": "L2", "bucket": "LargeCap", "side": "SELL", "qty": stop_qty, "reason": "STOP"})
             buys = [str(t) for t in rng.choice(["L1", "L2", "M1", "S1"], size=2, replace=False)] + (["G1"] if 4 <= i < 12 else [])
             acts += [{"ticker": t, "bucket": names[t], "side": "BUY", "qty": 5 if t == "G1" else int(rng.choice([5, 40, 300, 2000])),
                       "reason": f"B{i}"} for t in buys]
             execution = DAYS[i + 2] if rng.random() < 0.2 else DAYS[i + 1]
-            queue.append({"asOf": day, "executionDate": execution, "actions": acts})
             broker.submit(day, execution, [Order(a["ticker"], a["bucket"], a["side"], a["qty"], a["reason"]) for a in acts])
         self.assertGreater(count, 25)
         self.assertEqual(seen, {"SHADOW_NO_OPEN", "SHADOW_SHORTFALL"})
@@ -122,6 +130,89 @@ class ModelsOff(unittest.TestCase):
         for day in DAYS[7:12]:  # T trades again from DAYS[10]: nothing fills
             self.assertEqual(session(broker, ledger, day, feed)[:2], ([], []), day)
         self.assertEqual(ledger.fills, [])
+
+
+class CostParity(unittest.TestCase):
+    def test_round_trip_on_one_lakh_is_293_28(self):
+        self.assertEqual(round(costs.buy_charges(COSTS, 100000) + costs.sell_charges(COSTS, 100000), 2), 293.28)
+
+
+class ShadowParity(unittest.TestCase):
+    """Models off, the broker and ledger equal the live shadow portfolio (app.risk.shadow.apply on its files) day by day, on scripted
+    signals: fills, book, cash and warnings."""
+
+    BUCKETS = {"LargeCap": ["L1", "L2"], "MidCap": ["M1", "M2"], "SmallCap": ["S1", "S2", "S3"]}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        previous = os.getcwd()
+        os.chdir(Path(tmp.name).resolve())
+        self.addCleanup(os.chdir, previous)
+        self.rng = np.random.default_rng(11)
+        self.days = [d.date().isoformat() for d in pd.bdate_range("2024-01-01", periods=130)]
+        series = {}
+        for symbols in self.BUCKETS.values():
+            for s in symbols:
+                close = 200 * np.exp(np.cumsum(self.rng.normal(0, 0.02, len(self.days))))
+                openp = close * (1 + self.rng.normal(0, 0.01, len(self.days)))
+                df = pd.DataFrame({"Ticker": s, "Date": self.days, "Open": openp, "High": close * 1.02, "Low": close * 0.98, "Close": close,
+                                   "AdjClose": close, "Volume": 10**6})[COLS]
+                if s == "M1":
+                    df = df.drop(df.index[[40, 41, 42]]).reset_index(drop=True)  # no Open for a few days: the order is retried
+                if s == "S3":
+                    df = df.drop(df.index[range(60, 75)]).reset_index(drop=True)  # gone for more than 7 days: the order lapses
+                series[s] = df.round(2)
+        self.data = pit.PitData(series, series["L1"].assign(Ticker="^NSEI"), self.BUCKETS)
+        self.store = pit.PitStore(self.data)
+        self.cfg = {"paths": {"risk": "data/risk"}, "costs": COSTS}
+        self.bucket_of = {s: b for b, ss in self.BUCKETS.items() for s in ss}
+
+    def signal(self, i: int, ledger: Ledger, prev: dict | None) -> dict:
+        """Random actions for day i: sells (some larger than held), big and small buys, and a repeat of yesterday's sells."""
+        acts = []
+        for t, p in sorted(ledger.pos.items()):
+            if self.rng.random() < 0.3:
+                acts.append({"ticker": t, "bucket": self.bucket_of[t], "side": "SELL", "qty": int(p["qty"] * self.rng.choice([0.5, 1.0, 1.5]))})
+        if prev:
+            acts += [a for a in prev["actions"] if a["side"] == "SELL"]  # a STOP repeats until the position is gone
+        for t in self.rng.choice(sorted(self.bucket_of), size=3, replace=False):
+            acts.append({"ticker": str(t), "bucket": self.bucket_of[t], "side": "BUY", "qty": int(self.rng.choice([10, 50, 400, 5000]))})
+        nxt = self.days[min(i + 1, len(self.days) - 1)]
+        return {"asOf": self.days[i], "executionDate": nxt, "actions": acts}
+
+    def test_day_by_day_against_shadow_apply(self):
+        ledger, broker, feed = Ledger(100000.0, paise=False), Broker(shadow.LOOKBACK_DAYS, OFF), Feed.from_pit(self.data)
+        shadow.seed(self.cfg, Portfolio("actual", Path("s"), Path("n"), Path("g"), ledger.book(), 100000.0), self.days[0])
+        sig_dir = shadow.root(self.cfg) / "signals"
+        sig_dir.mkdir(parents=True)
+        seen, prev = {"fills": 0, "NO_OPEN": 0, "SHORTFALL": 0}, None
+        for i, day in enumerate(self.days[:-1]):
+            self.store.asof = day
+            ctx = Context(self.cfg, day, None, self.store, LOG, {})
+            pf = shadow.apply(ctx)
+            new, warns, cash = session(broker, ledger, day, OpenOnly(feed))
+
+            live = shadow.read_fills(shadow.root(self.cfg) / "fills.csv")
+            live = live[(live.trade_date == day) & (live.kind == "FILL")]
+            self.assertEqual([(f["ticker"], f["side"], f["qty"], f["price"]) for f in new],
+                             list(zip(live.ticker, live.side, live.qty, live.price, strict=True)), day)
+            pd.testing.assert_frame_equal(ledger.book(), pf.book.reset_index(drop=True), check_dtype=False, obj=f"book {day}")
+            self.assertEqual(cash, pf.cash, day)
+            stored = pd.read_csv(shadow.root(self.cfg) / "cash.csv", dtype=str)
+            self.assertEqual(f"{ledger.cash:.2f}", f"{float(stored.cash.iloc[-1]):.2f}", day)
+            self.assertEqual(sorted(warns), sorted(ctx.warnings), day)
+            seen["fills"] += len(new)
+            seen["NO_OPEN"] += any(w.startswith("SHADOW_NO_OPEN") for w in warns)
+            seen["SHORTFALL"] += any(w.startswith("SHADOW_SHORTFALL") for w in warns)
+
+            sig = self.signal(i, ledger, prev)
+            (sig_dir / f"signals_{day}.json").write_text(json.dumps({**sig, "schemaVersion": 1}))
+            broker.submit(day, sig["executionDate"], [Order(a["ticker"], a["bucket"], a["side"], a["qty"], "") for a in sig["actions"]])
+            prev = sig
+        self.assertGreater(seen["fills"], 40)
+        self.assertGreater(seen["NO_OPEN"], 0)
+        self.assertGreater(seen["SHORTFALL"], 0)
 
 
 class Spill(unittest.TestCase):

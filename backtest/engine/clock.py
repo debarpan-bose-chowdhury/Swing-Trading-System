@@ -22,7 +22,7 @@ def sessions(cal: Calendar, feed: Feed, start: str, end: str | None, compat: boo
     - a longer run that ends before the range starts is left as stored (not carried, no error), so a run that starts after it
       sees the same index whatever its start; a run that starts before it stops on it.
     Runs after the range's end are not touched.
-    compat=True: the benchmark's own dates within the range, as backtest/replay.py simulate picks them; nothing is carried.
+    compat=True: the benchmark's own dates within the range, as the old engine picked them; nothing is carried.
     """
     bench = feed.sessions_with_bench().tolist()
     if compat:

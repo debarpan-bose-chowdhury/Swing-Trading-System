@@ -5,7 +5,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from backtest import config, run, world
+from backtest import config, run
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIGS = REPO / "backtest/config"
@@ -73,7 +73,7 @@ class OverlayFiles(unittest.TestCase):
         own label (the holdout key), the later file's label winning."""
         for name in ("simple_keep30", "simple_no_small"):
             with self.subTest(name):
-                stacked = world.apply_overlay({}, [str(CONFIGS / "simple.json"), str(CONFIGS / f"{name}.json")])
+                stacked = config.apply_overlay({}, [str(CONFIGS / "simple.json"), str(CONFIGS / f"{name}.json")])
                 old = json.loads((FIXTURES / f"{name}_full.json").read_text(encoding="utf-8"))
                 stacked.pop("_note"), old.pop("_note")
                 self.assertNotIn("strategy", old)
@@ -86,24 +86,39 @@ class OverlayFiles(unittest.TestCase):
         files = sorted((CONFIGS / "ablate").glob("*.json"))
         self.assertEqual({f.stem for f in files}, {"shipped", "no_ladder", "no_stops", "no_ladder_no_stops", "cash_in_bear", "no_heat_cap",
                                                    "half_slippage", "same_strategy_12_1"})
-        base_risk, base_analyst = world.app_configs(cfg())
+        base_risk, base_analyst = config.app_configs(cfg())
         for f in files:
             with self.subTest(f.stem):
                 over = json.loads(f.read_text(encoding="utf-8"))
                 stacked = run.load_config([str(f)])
                 config.validate(stacked)
-                risk, analyst = world.app_configs(stacked)  # the live configs with the overrides applied, validated by the app
+                risk, analyst = config.app_configs(stacked)  # the live configs with the overrides applied, validated by the app
                 ov = over.get("overrides", {})
                 self.assertTrue(_subset(ov.get("risk", {}), risk) and _subset(ov.get("analyst", {}), analyst))
                 if f.stem != "shipped":
                     self.assertNotEqual((risk, analyst), (base_risk, base_analyst))
                 for layer in (run.load_config([str(CONFIGS / "simple.json"), str(f)]),):  # stacks after another design too
                     config.validate(layer)
-                    world.app_configs(layer)
+                    config.app_configs(layer)
         with self.assertRaisesRegex(ValueError, "overrides.analyst.costs"):  # the risk config would overwrite it with the file's costs
-            world.app_configs(run.load_config(sets=["risk.costs.slippageBpsPerSide.LargeCap=1"]))
-        half = world.app_configs(run.load_config([str(CONFIGS / "ablate/half_slippage.json")]))[0]["costs"]["slippageBpsPerSide"]
+            config.app_configs(run.load_config(sets=["risk.costs.slippageBpsPerSide.LargeCap=1"]))
+        half = config.app_configs(run.load_config([str(CONFIGS / "ablate/half_slippage.json")]))[0]["costs"]["slippageBpsPerSide"]
         self.assertEqual(half, {b: v / 2 for b, v in base_risk["costs"]["slippageBpsPerSide"].items()})  # today's bps, halved
+
+
+class SetTests(unittest.TestCase):
+    def test_set_edits_a_live_key_in_memory(self):
+        base = cfg()
+        base["overrides"]["risk"] = {}
+        bt = config.apply_set(base, ["risk.sizing.minNewOrderInr=3000", "risk.sizing.minAdjustmentInr=1500", "analyst.selector.momentumSkipDays=5",
+                                     "analyst.regime.index=NIFTY"])
+        self.assertEqual(bt["overrides"]["risk"], {"sizing": {"minNewOrderInr": 3000, "minAdjustmentInr": 1500}})
+        self.assertEqual(bt["overrides"]["analyst"]["selector"], {"momentumSkipDays": 5})
+        self.assertEqual(bt["overrides"]["analyst"]["regime"], {"index": "NIFTY"})  # not JSON: kept as text
+        self.assertEqual(base["overrides"]["risk"], {})  # the input is not changed
+        for bad in ("sizing.minNewOrderInr=3000", "risk.sizing.minNewOrderInr=", "risk=1"):
+            with self.assertRaises(ValueError, msg=bad):
+                config.apply_set(base, [bad])
 
 
 class CheckTests(unittest.TestCase):

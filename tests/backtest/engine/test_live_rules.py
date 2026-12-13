@@ -1,9 +1,13 @@
-"""live_rules: every expectation of tests/backtest/test_targets.py through LiveRules.targets (compat window), the single
-selection path, and a session-by-session run that equals the old replay day for day (with and without the owner's restart)."""
+"""live_rules: the app's own targets (`python -m app.analyst.signals --as-of`) through LiveRules.targets on every rebalance date of the
+synthetic world, the compat and single selection paths, and a session-by-session run that equals the old engine's stored run
+(tests/backtest/engine/golden.json) day for day, with and without the owner's restart."""
 
 import copy
+import hashlib
+import json
 import unittest
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,37 +16,31 @@ import pandas as pd
 from app.analyst import regime
 from app.market.tradingcal import Calendar, rebalance_dates
 from app.risk import common as risk_common
-from app.risk import nav, shadow
 from app.strategy.live_rules import LiveRules
-from backtest import fills as fillmod
-from backtest import pit, replay
+from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
-from backtest.targets import Targets
-from tests.backtest.test_replay import CAPITAL, RISK_CFG, Replay
-from tests.backtest.test_targets import BUCKETS, World
+from backtest.engine.ledger import Ledger
+from tests.backtest.engine.test_golden import assert_same
+from tests.backtest.helpers import BUCKETS, RISK_CFG, Engine, Membership, World
+
+HERE = Path(__file__).parent
+OLD_TARGETS = json.loads((HERE / "old_core.json").read_text(encoding="utf-8"))["targets"]  # read before the cwd changes
 
 
 def view_at(feed: Feed, cal: Calendar, asof: str, book: pd.DataFrame | None = None, cash: float = 0.0) -> SimpleNamespace:
     """Feed.at(asof) for the data parts plus a fake broker: the given book and cash, no open orders, the calendar's weekly
     rebalance flag and the 'proxy off' surveillance dict."""
     a, d = feed.at(asof), date.fromisoformat(asof)
-    book = fillmod.Book(0.0).frame() if book is None else book
+    book = Ledger(0.0, paise=False).book() if book is None else book
     return SimpleNamespace(asof=asof, store=a.store, members=a.members, panels=a.panels, bench_close=a.bench_close, index_closes=a.index_closes,
                            book=lambda: book, cash=cash, open_orders=list, cal=cal, rebalance=cal.live_rebalance_date(d) == d,
-                           surveillance=replay.no_surveillance(asof))
+                           surveillance=surv_proxy.no_surveillance(asof))
 
 
-class Membership:
-    """A point-in-time membership that always answers the static buckets (PitData.add_pit's interface)."""
-
-    def __init__(self, buckets: dict[str, list[str]]):
-        self.names, self._sets = list(buckets), {b: set(s) for b, s in buckets.items()}
-
-    def at(self, _asof: str) -> dict[str, set]:
-        return self._sets
-
-    def hash_bytes(self) -> bytes:
-        return b"static"
+def digest(x) -> str:
+    """SHA-256 of x's canonical JSON (sorted keys, numpy scalars as Python), as old_core.json stores the old targets."""
+    text = json.dumps(x, sort_keys=True, separators=(",", ":"), default=lambda o: o.item() if isinstance(o, np.generic) else str(o))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class TargetsCase(World):
@@ -150,19 +148,22 @@ class BehaviourTests(TargetsCase):
 
 class SelectionPathTests(TargetsCase):
     def test_compat_window_equals_todays_targets_on_every_rebalance_date(self):
-        """single_path=False is today's Targets.build exactly, also where a bucket's own dates differ from the index's."""
+        """single_path=False is the old engine's targets (backtest/targets.py Targets.build, stored as digests in old_core.json) exactly,
+        also where a bucket's own dates differ from the index's."""
         lr = self.rules()
         found = next(d for d in self.dates() if d >= self.days[300] and lr.targets(self.at(d))["buckets"]["SmallCap"]["selected"])
+        self.assertEqual(found, OLD_TARGETS["found"])
         i = self.days.index(found)
         gaps = set(self.days[i - 170:i - 1:6])  # 28 sessions no SmallCap name traded, inside the selection window before `found`
         series = {k: (df[~df.Date.isin(gaps)].reset_index(drop=True) if k in BUCKETS["SmallCap"] else df) for k, df in self.data.series.items()}
         data = pit.PitData(series, self.data.index, self.data.buckets)
-        feed, old = Feed.from_pit(data), Targets(data, self.cfg)
+        feed = Feed.from_pit(data)
         compat, single = self.rules(single_path=False), self.rules(single_path=True)
-        differs = 0
-        for d in [d for d in self.dates() if d >= self.days[210]]:
+        differs, dates = 0, [d for d in self.dates() if d >= self.days[210]]
+        self.assertEqual(dates, list(OLD_TARGETS["targets"]))
+        for d in dates:
             mine = compat.targets(self.at(d, feed))
-            self.assertEqual(mine, old.build(d), d)
+            self.assertEqual(digest(mine), OLD_TARGETS["targets"][d], d)
             differs += mine != single.targets(self.at(d, feed))
         self.assertGreater(differs, 0)  # the two windows really differ in this world: the index's last rows hold too few SmallCap rows
         self.assertEqual(single.targets(self.at(found, feed))["buckets"]["SmallCap"]["selected"], [])
@@ -204,57 +205,51 @@ class SelectionPathTests(TargetsCase):
         self.assertEqual(len(lr._window(adj, value, ["A", "B"])[0]), 25)  # 10 tail rows and 15 from the start: the search widened
 
 
-class Sessions(Replay):
-    """LiveRules driven one session at a time by a fake broker (the old fills.execute) equals replay.simulate day for day."""
+class Recording(LiveRules):
+    """LiveRules that keeps every Decision it returned."""
 
-    def run_rules(self, restart_after: int | None = None, end: str | None = None) -> tuple[LiveRules, dict]:
-        lr = LiveRules(self.risk, self.cfg, restart_after, single_path=False)
-        feed, cal, data = Feed.from_pit(self.data), Calendar(self.risk["paths"]["calendar"]), self.data
-        book, queue, carry = fillmod.Book(CAPITAL), [], shadow.carry_over_days(self.risk)
-        out = {"nav": [], "signals": [], "decisions": []}
-        for asof in [d for d in self.days if self.start <= d <= (end or self.end)]:
-            fillmod.vanish(book, asof, lambda t, a=asof: (data.last_date(t) or a) < a, data.last_close, 0.0)
-            queue = [s for s in queue if (date.fromisoformat(asof) - date.fromisoformat(s["asOf"])).days <= carry]
-            _, _, cash = fillmod.execute(book, self.risk["costs"], asof, queue, lambda t, a=asof: data.open_price(t, a), carry)
-            dec = lr.on_session(view_at(feed, cal, asof, book.frame(), cash))
-            actions = [{"ticker": o.ticker, "bucket": o.bucket, "side": o.side, "qty": o.qty, "reason": o.reason} for o in dec.orders]
-            queue.append({"asOf": asof, "executionDate": cal.execution_date(date.fromisoformat(asof)).isoformat(), "actions": actions})
-            out["nav"].append(dec.nav_row)
-            out["signals"].append(dec.signal)
-            out["decisions"].append(dec)
-        out["nav"], out["fills"], out["reasons"] = pd.DataFrame(out["nav"], columns=nav.NAV_COLS), pd.DataFrame(book.fills), book.reasons
-        return lr, out
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.decisions = []
 
-    def assert_same(self, old: replay.Result, lr: LiveRules, new: dict) -> None:
-        pd.testing.assert_frame_equal(new["nav"], old.nav)
-        pd.testing.assert_frame_equal(new["fills"], old.fills)
-        self.assertEqual(new["reasons"], old.reasons)
-        strip = lambda sigs: [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]
-        self.assertEqual(strip(new["signals"]), strip(old.signals))
-        self.assertEqual(lr.restarts, old.restarts)
-        for dec, sig in zip(new["decisions"], new["signals"], strict=True):
+    def on_session(self, view):
+        dec = super().on_session(view)
+        self.decisions.append(dec)
+        return dec
+
+
+class Sessions(Engine):
+    """LiveRules driven one session at a time by the engine in compat equals the old engine's stored run (golden.json) day for day,
+    and each Decision agrees with the signal it carries."""
+
+    def run_rules(self, restart_after: int | None = None, end: str | None = None):
+        lr = Recording(self.risk, self.cfg, restart_after, single_path=False)
+        r, ledger = self.new(strategy=lr, end=end or self.end, keep_signals=True)
+        return lr, r, ledger
+
+    def assert_same(self, case: str, lr: LiveRules, r, ledger) -> None:
+        assert_same(self, case, r, ledger)
+        self.assertEqual(lr.restarts, r.restarts)
+        for dec, sig in zip(lr.decisions, r.signals, strict=True):
             self.assertEqual(dec.warnings, sig["warnings"])
             self.assertEqual([(o.ticker, o.bucket, o.side, o.qty, o.reason, o.priority) for o in dec.orders],
                              [(a["ticker"], a["bucket"], a["side"], a["qty"], a["reason"], a["priority"]) for a in sig["actions"]])
-        self.assertEqual(lr.nav_rows, [d.nav_row for d in new["decisions"]])  # the strategy keeps the NAV history it returned
+        self.assertEqual(lr.nav_rows, [d.nav_row for d in lr.decisions])  # the strategy keeps the NAV history it returned
 
     def test_sessions_equal_the_old_replay(self):
-        old = self.sim(keep_signals=True)
-        lr, new = self.run_rules()
-        self.assert_same(old, lr, new)
-        self.assertGreater(len(old.fills), 10)  # not vacuous: it trades, sells and buys
-        self.assertEqual(set(old.fills.side), {"BUY", "SELL"})
-        self.assertTrue(any(s["weekly"]["included"] for s in new["signals"]))
-        self.assertGreaterEqual(len({s["ladder"]["rung"] for s in new["signals"]}) + len({s["regime"]["active"] for s in new["signals"]}), 3)
+        lr, r, ledger = self.run_rules()
+        self.assert_same("static", lr, r, ledger)
+        self.assertGreater(len(r.fills), 10)  # not vacuous: it trades, sells and buys
+        self.assertEqual(set(r.fills.side), {"BUY", "SELL"})
+        self.assertTrue(any(s["weekly"]["included"] for s in r.signals))
+        self.assertGreaterEqual(len({s["ladder"]["rung"] for s in r.signals}) + len({s["regime"]["active"] for s in r.signals}), 3)
 
     def test_restart_counts_the_sessions_it_has_seen(self):
         self.risk["ladder"]["levels"] = [{"drawdownPct": d, "maxInvestedPct": m} for d, m in ((0.004, 0.75), (0.008, 0.5), (0.012, 0.25), (0.016, 0.0))]
         risk_common.validate(self.risk, "run")
-        end = self.days[850]
-        old = self.sim(keep_signals=True, restart_after=20, end=end)
-        lr, new = self.run_rules(restart_after=20, end=end)
-        self.assert_same(old, lr, new)
-        locked = [s["asOf"] for s in new["signals"] if s["ladder"]["flatLocked"]]
+        lr, r, ledger = self.run_rules(restart_after=20, end=self.days[850])
+        self.assert_same("ownerRestart", lr, r, ledger)
+        locked = [s["asOf"] for s in r.signals if s["ladder"]["flatLocked"]]
         self.assertTrue(locked and lr.restarts, "the tightened ladder must flat-lock and restart in this world")
         self.assertGreaterEqual(self.days.index(lr.restarts[0]) - self.days.index(locked[0]), 20)
 

@@ -1,13 +1,13 @@
 """The engine's ledger: cash, positions and every fill of one simulated portfolio, plus dividends and delistings. No I/O.
 
-It keeps backtest.fills.Book's book-keeping (and Dividends.credit's), so a compat run reproduces today's numbers:
+It keeps the old engine's book-keeping (and its dividend credit), so a compat run reproduces its numbers:
 - a fill's price is the one fill_action rounded to 4 decimals; cash moves by its cash_delta (from the unrounded price);
-- paise=False: cash is rounded to 2 decimals once per session, at close_session(), as fills.execute does at the end of a call;
+- paise=False: cash is rounded to 2 decimals once per session, at close_session(), as the old engine did at the end of a session;
   paise=True: cash is rounded to 2 decimals after every fill, as a contract note does;
 - a session's fills reach the positions at close_session(), BUYs before SELLs, as ledger.replay orders a day; held() includes
   the session's pending fills, as execute's running `held` does;
 - the book is average-cost with the entry date of the first buy; a SELL records the position's entry date (book_entry_date);
-- dividends and write-offs round cash after each credit, as Dividends.credit and fills.vanish do.
+- dividends and write-offs round cash after each credit, as the old engine did.
 
 The day's order is: credit_dividends, delist, then the fills (apply ... close_session).
 """
@@ -18,7 +18,7 @@ import pandas as pd
 
 from app.analyst.ledger import BOOK_COLS
 
-COLS = BOOK_COLS[:-1]  # what ledger.replay (and fills.Book.frame) returns: no last_reconciled
+COLS = BOOK_COLS[:-1]  # what ledger.replay returns: no last_reconciled
 FILL_COLS = ["trade_date", "ticker", "bucket", "side", "qty", "price", "charges", "book_entry_date"]  # a settled fill's keys, in order
 
 
@@ -27,7 +27,7 @@ class Ledger:
         self.cash = round(cash, 2)
         self.paise = paise
         self.pos: dict[str, dict] = {}  # ticker -> {qty, avg, entry_date}
-        self.fills: list[dict] = []  # trade_date, ticker, bucket, side, qty, price, charges (+ book_entry_date), as fills.Book
+        self.fills: list[dict] = []  # trade_date, ticker, bucket, side, qty, price, charges (+ book_entry_date)
         self.reasons: list[str] = []  # why each fill happened, aligned with fills
         self.last_fill: dict[tuple[str, str], str] = {}  # (ticker, side) -> date of its last fill
         self.pending: list[dict] = []  # this session's fills, not yet in the positions
@@ -35,7 +35,7 @@ class Ledger:
         self._book: tuple[tuple, pd.DataFrame] | None = None  # (the positions it was built from, the frame)
 
     def book(self) -> pd.DataFrame:
-        """The open book in the layout app.risk.run.Portfolio expects (as fills.Book.frame); the session's pending fills are not in it.
+        """The open book in the layout app.risk.run.Portfolio expects; the session's pending fills are not in it.
 
         Built again only when the positions changed since the last call; each caller gets its own (copy-on-write) frame."""
         key = tuple((t, p["qty"], p["avg"], p["entry_date"]) for t, p in sorted(self.pos.items()))
@@ -75,7 +75,7 @@ class Ledger:
     def close_session(self) -> float:
         """Settle the session's fills into the positions (BUYs first) and, with paise=False, round cash to 2 decimals.
 
-        Returns cash before that rounding: the figure decide sees, as fills.execute returns it. Without fills it is a no-op.
+        Returns cash before that rounding: the figure decide sees, as the old engine passed it. Without fills it is a no-op.
         """
         for f in sorted(self.pending, key=lambda f: f["side"] != "BUY"):
             self._settle(f)
@@ -102,7 +102,7 @@ class Ledger:
     def credit_dividends(self, divs, asof: str) -> list[dict]:
         """Credit asof's cash dividends (divs: backtest.dividends.Dividends) on the positions as they stood at the previous close.
 
-        Call before the session's fills. Cash is rounded to 2 decimals after each credit, as Dividends.credit does.
+        Call before the session's fills. Cash is rounded to 2 decimals after each credit.
         """
         assert not self.pending, "credit_dividends runs before the session's fills"
         rows = []
@@ -119,7 +119,7 @@ class Ledger:
         feed: last_date(t) (None for a ticker with no series: never closed), last_close(t) and has_row(t, day). sessions: the run's
         sessions, ascending; the sessions after the last row and before asof are counted, plus asof itself. A written-off name is sold
         at its last close x (1 - haircut), without charges, as a SELL fill with reason VANISH; cash is rounded after each exit.
-        grace=0 is fills.vanish: the exit comes on the first session after the last row. Returns the exits (fill + lastClose, haircut).
+        grace=0 is the old engine's rule: the exit comes on the first session after the last row. Returns the exits (fill + lastClose, haircut).
 
         The write-off decision uses the series' end (feed.last_date, the last row of the whole series), as the old engine's vanish
         does: a known look-ahead, kept so compat stays exact, and documented with the engine's known limits.

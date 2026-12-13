@@ -16,13 +16,12 @@ import pandas as pd
 
 from app.strategy import registry
 from app.strategy.base import Decision
-from backtest import config, pit, prep, world
+from backtest import config, pit, prep
 from backtest import run as runner
 from backtest.dividends import Dividends
 from backtest.engine import loop, report
 from backtest.engine.evaluation import Holdout
-from tests.backtest.helpers import repo_config
-from tests.backtest.test_targets import BUCKETS, World
+from tests.backtest.helpers import BUCKETS, World, repo_config
 
 REPO = Path(__file__).resolve().parents[3]
 SHIPPED_HOLDOUT = REPO / "backtest/holdout.json"
@@ -282,16 +281,16 @@ class Cli(Runner):
             runner.prepare(self.cfg, self.days[400], None)
 
     def test_compat_overlay_forces_the_per_bucket_window_only_on_todays_names(self):
-        risk, analyst = world.app_configs(self.cfg)
-        compat = world.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
+        risk, analyst = config.app_configs(self.cfg)
+        compat = config.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
         config.validate(compat)  # compat.json loads and validates as an overlay
         for ov in runner.DEFAULT_COMPARE:
-            config.validate(world.apply_overlay(self.cfg, str(REPO / ov)))
+            config.validate(config.apply_overlay(self.cfg, str(REPO / ov)))
         self.assertFalse(runner.build_strategy(compat, risk, analyst).single_path)  # compat on today's names
-        pit_compat = world.deep_merge(compat, {"universe": {"mode": "pit"}})
+        pit_compat = config.deep_merge(compat, {"universe": {"mode": "pit"}})
         self.assertTrue(runner.build_strategy(pit_compat, risk, analyst).single_path)  # compat point-in-time keeps the config value
         self.assertTrue(runner.build_strategy(self.cfg, risk, analyst).single_path)  # not compat: the config value
-        off = world.deep_merge(pit_compat, {"strategy": {"singlePath": False}})
+        off = config.deep_merge(pit_compat, {"strategy": {"singlePath": False}})
         self.assertFalse(runner.build_strategy(off, risk, analyst).single_path)
         r = self.simulate(compat)
         self.assertIn("per-bucket window (compat)", " ".join(r["labels"]))
@@ -453,7 +452,7 @@ class IndexGaps(Runner):
             self.assertEqual(bench[i], bench[i - 1])  # the previous close, carried
             self.assertIsNotNone(r["curves"]["navPreTax"][i])
         self.assertNotIn("BENCH_GAP", before["warnings"]["counts"])
-        compat = world.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
+        compat = config.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
         c = self.simulate(compat)  # compat follows the index's own dates: the two days are not sessions and nothing is carried
         self.assertEqual(c["window"]["sessions"], before["window"]["sessions"] - 2)
         self.assertFalse(any(k.startswith("BENCH_GAP") for k in c["warnings"]["counts"]))
@@ -629,13 +628,34 @@ class Fixes(Runner):
         self.assertIn("holdout is locked", err)
 
 
+class Designs(Runner):
+    """The simple design overlays reach the live rules: monthly, ten names a bucket, no small caps, keep down to rank 30."""
+
+    def test_the_simple_designs_trade_monthly_and_the_no_small_caps_one_buys_no_small_cap(self):
+        simple = "backtest/config/simple.json"
+        for overlays in ([simple], [simple, "backtest/config/simple_no_small.json"]):
+            cfg = runner.load_config(overlays)
+            kept: list = []
+            runner.simulate(runner.prepare(cfg, self.days[400], None), kept)
+            fills = kept[0][0].fills
+            buys = fills[fills.side == "BUY"]
+            self.assertGreater(len(buys), 0, overlays)
+            months = {d[:7] for d in buys.trade_date}
+            self.assertLessEqual(len(set(buys.trade_date)), len(months) + 1)  # one rebalance a month (plus at most a carried-over fill)
+            analyst = config.app_configs(cfg)[1]
+            self.assertEqual(analyst["rebalance"]["schedule"], "monthly")
+            if len(overlays) == 2:
+                self.assertNotIn("SmallCap", set(buys.bucket))
+                self.assertEqual(analyst["composition"]["LargeCap"], 0.6)
+        analyst = config.app_configs(runner.load_config([simple, "backtest/config/simple_keep30.json"]))[1]
+        self.assertEqual((analyst["selector"]["keepRank"], analyst["rebalance"]["schedule"]), (30, "monthly"))
+
+
 class Help(unittest.TestCase):
-    def test_help_exits_zero_for_both_engines(self):
-        for module in ("backtest.run", "backtest.legacy_run"):
-            with self.subTest(module):
-                p = subprocess.run([sys.executable, "-m", module, "--help"], cwd=REPO, capture_output=True, text=True, timeout=120, check=False)
-                self.assertEqual(p.returncode, 0, p.stderr)
-                self.assertIn("usage:", p.stdout)
+    def test_help_exits_zero(self):
+        p = subprocess.run([sys.executable, "-m", "backtest.run", "--help"], cwd=REPO, capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("usage:", p.stdout)
 
 
 class ConfigBlocks(unittest.TestCase):

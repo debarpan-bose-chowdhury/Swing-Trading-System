@@ -93,7 +93,7 @@ forked); with one worker the cases run one after another in the run's own proces
 | Replay the live rules exactly | The default strategy calls the live `app.risk.run.decide()` with its state and NAV history passed in (ADR 5); fills use the live shadow book's own `fill_action` (ADR 3). |
 | No look-ahead | The strategy sees only an as-of `View` whose reads are slices cut at the session; a locked run's data is cut before the holdout start; a canary test poisons all data after a day and requires every decision up to it to stay the same. |
 | Fail loudly | More than 5 (`prep.BENCHMARK_MAX_GAP`) consecutive trading days without an index row that reach the run stop it; shorter gaps are carried and labelled (`BENCH_GAP`); a TRI that does not cover the run's span is refused; a missing dividends file is a report label. |
-| Trust a rewrite | A compat profile reproduces the old engine; a golden test proves it on synthetic data; a one-time parity run on Beast checks it on real data (ADR 1, ADR 7). |
+| Trust a rewrite | A compat profile reproduces the old engine; a golden test proves it on synthetic data; a one-time parity run on Beast checked it on real data on 13 Dec 2026, after which the old engine was removed (ADR 1, ADR 7). |
 | Speed | Same algorithms on numpy arrays with identical output (ADR 6); cached per-session work in the strategy and ledger; `--compare` in a process pool. |
 | Overfitting | Rolling windows plus a holdout opened once per strategy and recorded (ADR 13). |
 
@@ -226,7 +226,7 @@ one after another in the parent), and the parent writes every report and prints 
 
 | Node | What runs there |
 |---|---|
-| Beast (Deba's machine with the full price history) | The data stages (`bhav`, `universe`, `prep`), full-history runs, `--compare`, the holdout openings and the one-time parity check. |
+| Beast (Deba's machine with the full price history) | The data stages (`bhav`, `universe`, `prep`), full-history runs, `--compare`, and the holdout openings. |
 | Any checkout of the repo | `run --check`, the offline test suite on synthetic data (`tests/backtest`), `backtest.bench`. |
 | CI (`.github/workflows/ci-cd.yml`) | The app tests (`tests/app`), which guard the live code the default strategy calls. The backtest suite is run locally with its own project. |
 
@@ -304,7 +304,7 @@ and the risk and analyst configs as used.
 | Correctness | A STOP is re-issued while the volume cap spills a sale. | Never more is sold than held; the remainder is not doubled (broker test). |
 | Honesty | A run without `--open-holdout`. | Nothing on or after the holdout start is read or simulated, also through the strategy's history reads (runner test). |
 | Reproducibility | Two runs with the same manifest. | Identical results (determinism test). |
-| Reproducibility | The compat profile on synthetic data. | NAV rows, fills and cash equal the old engine exactly (golden test); on Beast, final NAV within 0.1% and the same trade count (parity check). |
+| Reproducibility | The compat profile on synthetic data. | NAV rows, fills and cash equal the old engine's stored results exactly (golden test, `tests/backtest/engine/golden.json`); the one-time Beast parity check (final NAV within 0.1%, the same trade count) passed and is recorded in the guide. |
 | Speed | A full 2008 to 2026 point-in-time default run on Beast. | Under 15 minutes. Measured on Beast on 13 Dec 2026: about 3 minutes for 2008-07-25 to 2024-12-10 (the span before the holdout). |
 
 ### Well-Architected pillars (quality)

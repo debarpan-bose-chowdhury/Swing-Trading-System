@@ -22,7 +22,7 @@ import pandas as pd
 
 from app.analyst import regime
 from app.risk import evaluator
-from backtest import config, prep, run, world
+from backtest import config, prep, run
 from backtest.engine import analyzer
 
 
@@ -172,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"xcheck: {flag} {day} is on or after the holdout start {hstart}: the holdout is locked (only backtest.run "
                   "--open-holdout opens it)", file=sys.stderr)
             return 1
-    risk, analyst = world.app_configs(cfg)
+    risk, analyst = config.app_configs(cfg)
     data = run.cut_data(prep.load_pit(cfg), hstart)
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
     history = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))

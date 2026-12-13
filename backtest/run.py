@@ -47,7 +47,7 @@ from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import evaluator
 from app.strategy import registry
-from backtest import checks, config, diagnose, pit, prep, surv_proxy, tax, workers, world, xcheck
+from backtest import checks, config, diagnose, pit, prep, surv_proxy, tax, workers, xcheck
 from backtest.dividends import Dividends
 from backtest.engine import analyzer, clock, evaluation, loop, report
 from backtest.engine.broker import Broker
@@ -76,7 +76,7 @@ def load_config(overlays=(), sets=(), strategy: str | None = None) -> dict:
     config's strategy.label (an overlay's, e.g. simple.json's "simple") is dropped, so the run's label, holdout key and file name
     become NAME: a label names the class it was set with. To run a class under another label, put both strategy.name and
     strategy.label in an overlay (--set edits only risk.* and analyst.* keys)."""
-    cfg = world.apply_set(world.apply_overlay(config.load(sections=()), list(overlays)), list(sets))
+    cfg = config.apply_set(config.apply_overlay(config.load(sections=()), list(overlays)), list(sets))
     if strategy:
         s = cfg.get("strategy", {})
         if s.get("name") != strategy:
@@ -206,7 +206,7 @@ def _check_tri(cfg: dict, index: pd.DataFrame, start: str | None, end: str, befo
         index = index[index.Date < before].reset_index(drop=True)
     if index.empty:
         return  # simulate refuses an empty index
-    first = run_start(cfg, start, index, world.app_configs(cfg)[1])
+    first = run_start(cfg, start, index, config.app_configs(cfg)[1])
     why = tri_gap(tri, list(index.Date), first, end)
     if why:
         raise Refused(why)
@@ -226,7 +226,7 @@ def cut_data(data: pit.PitData, before: str) -> pit.PitData:
 
 
 def first_known_regime(index: pd.DataFrame, analyst: dict) -> str:
-    """The first weekly row whose active regime is known: the earliest day anything can be selected (World.first_known_regime)."""
+    """The first weekly row whose active regime is known: the earliest day anything can be selected."""
     close = pd.Series(index.Close.to_numpy(float), index=pd.DatetimeIndex(index.Date))
     h = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))
     known = h[h.active_regime != "Unknown"]
@@ -286,7 +286,7 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
     keep: when a list, (loop.Result, data, risk) is appended (for the loss report)."""
     t0 = time.perf_counter()
     cfg = plan.cfg
-    risk, analyst = world.app_configs(cfg)
+    risk, analyst = config.app_configs(cfg)
     models = execution_models(cfg, risk)
     strategy = build_strategy(cfg, risk, analyst)
     full = prep.load_pit(cfg)
@@ -410,7 +410,7 @@ def build_result(o: Outcome) -> dict:
     win = evaluation.windows(post[post.index < plan.holdout_start], o.bench, schedule, ev["windowYears"], ev["stepYears"], days=days)
     hold = _holdout_block(o, post, schedule, days) if plan.opened else "not opened"
     excess = None if not plan.opened else (hold["excess"] if hold["excess"] is not None else 0.0)
-    manifest = {"gitCommit": git_commit(), "configHash": world.config_hash(cfg, o.risk, o.analyst), "dataHash": o.data_hash,
+    manifest = {"gitCommit": git_commit(), "configHash": config.config_hash(cfg, o.risk, o.analyst), "dataHash": o.data_hash,
                 "strategy": config.strategy_label(cfg), "strategyClass": cfg["strategy"]["name"], "strategyVersion": o.strategy_version,
                 "engineVersion": ENGINE_VERSION,
                 "python": platform.python_version(), "packages": {p: _version(p) for p in PACKAGES}, "start": start, "end": end,
@@ -569,13 +569,13 @@ def fix_cases(overlays=(), sets=(), strategy: str | None = None) -> list[tuple[s
     """The six cases of the per-fix table as [(case, config, what the case sets on top of backtest.json + overlays + sets)]:
     compat (compat.json), compat with each fix switched to its default value (the value the default config has) one at a time,
     and the full default; all on the point-in-time universe with 0% write-off."""
-    base = world.deep_merge(load_config(overlays, sets, strategy), FIXES_UNIVERSE)
+    base = config.deep_merge(load_config(overlays, sets, strategy), FIXES_UNIVERSE)
     compat_file = json.loads(Path(COMPAT_OVERLAY).read_text(encoding="utf-8"))
-    compat = world.deep_merge(world.deep_merge(base, compat_file), FIXES_UNIVERSE)
+    compat = config.deep_merge(config.deep_merge(base, compat_file), FIXES_UNIVERSE)
     universe = _flat(FIXES_UNIVERSE)
     cases = [("compat", compat, _flat(compat_file) | universe)]
     for case, (block, key) in FIX_SWITCHES:
-        cases.append((case, world.deep_merge(compat, {block: {key: base[block][key]}}), _flat(compat_file) | universe
+        cases.append((case, config.deep_merge(compat, {block: {key: base[block][key]}}), _flat(compat_file) | universe
                       | {f"{block}.{key}": base[block][key]}))
     cases.append(("default", base, universe))
     return cases
@@ -592,7 +592,7 @@ def fixes(overlays: list[str], sets: list[str], strategy: str | None, start: str
     if start is None:  # one start for every case, from the index cut before the holdout start (as a locked run reads it)
         cfg0 = plans[0].cfg
         idx = index_frame(cfg0)
-        first = run_start(cfg0, None, idx[idx.Date < plans[0].holdout_start].reset_index(drop=True), world.app_configs(cfg0)[1])
+        first = run_start(cfg0, None, idx[idx.Date < plans[0].holdout_start].reset_index(drop=True), config.app_configs(cfg0)[1])
         for p in plans:
             p.start = first
     got = _run_cases("fixes", plans, workers_n)
@@ -630,10 +630,10 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
         config.validate(cfg)
         for ov in (COMPAT_OVERLAY, *DEFAULT_COMPARE):
             try:
-                config.validate(world.apply_overlay(cfg, ov))
+                config.validate(config.apply_overlay(cfg, ov))
             except ValueError as e:
                 raise ValueError(f"{ov}: {e}") from e
-        risk, analyst = world.app_configs(cfg)
+        risk, analyst = config.app_configs(cfg)
         regime.windows_of(analyst)
         execution_models(cfg, risk)
         build_strategy(cfg, risk, analyst)

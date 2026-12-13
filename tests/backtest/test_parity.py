@@ -1,4 +1,4 @@
-"""backtest.parity: the comparison logic, on the synthetic world whose live replay the targets tests already match."""
+"""backtest.parity: the comparison logic, on the synthetic world whose live replay the live_rules tests already match."""
 
 import contextlib
 import copy
@@ -11,7 +11,7 @@ from unittest.mock import patch
 from app.analyst.common import Gate
 from app.market.tradingcal import Calendar
 from backtest import parity
-from tests.backtest.test_targets import World
+from tests.backtest.helpers import World
 
 
 class Helpers(unittest.TestCase):

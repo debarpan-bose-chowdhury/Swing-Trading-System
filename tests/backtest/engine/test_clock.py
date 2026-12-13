@@ -1,6 +1,6 @@
 """The engine's session clock: by default the NSE calendar's trading days, carrying the previous index close over a day with no
 benchmark row, warm-up included (more than BENCHMARK_MAX_GAP such days in a row that reach the run stop it); with compat=True the benchmark's own dates, as
-backtest/replay.py simulate picks them today."""
+the old engine picked them."""
 
 import json
 import tempfile
@@ -143,7 +143,7 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), calendar_days())
 
     def test_compat_uses_bench_dates(self):
-        """compat=True is replay.simulate's choice: the benchmark's dates d with start <= d <= end, the end None meaning all;
+        """compat=True is the old engine's choice: the benchmark's dates d with start <= d <= end, the end None meaning all;
         a calendar day with no bench row is skipped and a bench row on a holiday is a session."""
         bench = [d for d in calendar_days() if d != "2026-03-12"] + [HOLIDAY]
         feed = make_feed(sorted(bench))

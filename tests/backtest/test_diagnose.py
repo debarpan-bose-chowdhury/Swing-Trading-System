@@ -1,20 +1,21 @@
-"""Loss report and independent cross-checks on the synthetic world of the replay tests."""
+"""Loss report and independent cross-checks on the synthetic world, run through the engine in compat."""
 
 import unittest
 
 import pandas as pd
 
+from app.analyst import regime
 from backtest import diagnose, tax, xcheck
 from backtest import run as runner
 from backtest.engine import analyzer
 from tests.backtest.engine.test_runner import Runner
-from tests.backtest.test_replay import CAPITAL, Replay
+from tests.backtest.helpers import CAPITAL, Engine
 
 
-class Diagnose(Replay):
+class Diagnose(Engine):
     def setUp(self):
         super().setUp()
-        self.r = self.sim()
+        self.r, _ = self.new()
         self.c = self.risk["costs"]
 
     def test_every_fill_has_a_reason(self):
@@ -33,9 +34,9 @@ class Diagnose(Replay):
             self.assertIn(part, text)
 
 
-class Account(Replay):
+class Account(Engine):
     def test_nav_rebuilt_from_fills_matches_the_engine(self):
-        r = self.sim()
+        r, _ = self.new()
         got = xcheck.account(r, self.data, self.risk["costs"], CAPITAL)
         self.assertGreater(got["days"], 100)
         self.assertLess(got["maxNavGapInr"], 1.0, got)
@@ -49,9 +50,11 @@ class Account(Replay):
             self.assertAlmostEqual(xcheck.charges(c, "SELL", n), costs.sell_charges(c, n), places=6)
 
 
-class Momentum(Replay):
+class Momentum(Engine):
     def test_plain_momentum_runs_and_stays_positive(self):
-        nav = xcheck.momentum(self.data, self.targets.history, self.cfg["composition"], self.risk["costs"], self.start, self.end, CAPITAL,
+        close = pd.Series(self.data.index.Close.to_numpy(float), index=pd.DatetimeIndex(self.data.index.Date))
+        history = regime.regime_history(close, self.cfg["regime"]["persistenceWeeks"], regime.windows_of(self.cfg), **regime.shape_of(self.cfg))
+        nav = xcheck.momentum(self.data, history, self.cfg["composition"], self.risk["costs"], self.start, self.end, CAPITAL,
                               xcheck.Spec("t", top_n=2, lookback=60, skip=5, min_adv_cr=0.0))
         self.assertEqual(len(nav), len([d for d in self.days if self.start <= d <= self.end]))
         self.assertTrue((nav > 0).all())

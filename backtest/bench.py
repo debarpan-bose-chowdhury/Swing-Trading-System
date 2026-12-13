@@ -32,7 +32,7 @@ import pandas as pd
 
 from app.market.common import COLS
 from app.market.tradingcal import Calendar
-from backtest import config, pit, replay, world
+from backtest import config, pit, surv_proxy
 from backtest.dividends import Dividends
 from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
@@ -133,7 +133,7 @@ def setup(tmp: Path, cal_path: str, overlays: list[str] = ()) -> tuple[dict, dic
     from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
 
     cfg = runner.load_config(overlays)
-    risk, analyst = world.app_configs(cfg)
+    risk, analyst = config.app_configs(cfg)
     risk["paths"] = {**risk["paths"], "calendar": cal_path, "risk": str(tmp / "risk"), "analyst": str(tmp / "analyst")}
     return cfg, risk, analyst
 
@@ -192,13 +192,13 @@ def main(argv: list[str] | None = None) -> int:
             timed = timed[:a.sessions]
         if warm:
             t0 = time.perf_counter()
-            loop.run(feed, strategy, broker, ledger, warm, divs, replay.no_surveillance, cal, **kw)
+            loop.run(feed, strategy, broker, ledger, warm, divs, surv_proxy.no_surveillance, cal, **kw)
             print(f"warm-up: {len(warm)} sessions in {time.perf_counter() - t0:.1f}s", flush=True)
         prof = cProfile.Profile() if a.profile or a.dump else None
         t0 = time.perf_counter()
         if prof:
             prof.enable()
-        r = loop.run(feed, strategy, broker, ledger, timed, divs, replay.no_surveillance, cal, **kw)
+        r = loop.run(feed, strategy, broker, ledger, timed, divs, surv_proxy.no_surveillance, cal, **kw)
         if prof:
             prof.disable()
         wall = time.perf_counter() - t0

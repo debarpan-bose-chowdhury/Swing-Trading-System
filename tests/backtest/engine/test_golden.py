@@ -1,32 +1,52 @@
-"""The day loop: in compat it equals the old engine (backtest/replay.py simulate) exactly, in the static and the point-in-time
-universe, with dividends and a vanished name; plus determinism, the look-ahead canary, the accounting invariants and the
-delisting grace, ported to the new loop."""
+"""The day loop: in compat it equals the old engine (backtest/replay.py, removed after the parity run on Beast) exactly, in the static
+and the point-in-time universe, with dividends and a vanished name, against that engine's output stored in golden.json; plus
+determinism, the look-ahead canary, the accounting invariants and the delisting grace, ported to the new loop.
+
+golden.json was written once by the old engine (commit 80f3d02), before it was deleted: per case its NAV rows and fills (as frames
+with their dtypes), reasons, warnings, dividends, write-offs, restarts and, per session, a SHA-256 of the signal's canonical JSON."""
 
 import copy
+import hashlib
+import json
 import unittest
 from collections import Counter
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from app.market.tradingcal import Calendar
-from app.risk import shadow
-from app.strategy.live_rules import LiveRules
-from backtest import dividends, pit, replay
+from backtest import dividends, pit, surv_proxy
 from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import FILL_COLS, Ledger
-from backtest.targets import Targets
-from tests.backtest.engine.test_live_rules import Membership
-from tests.backtest.test_replay import CAPITAL, Replay
-from tests.backtest.test_targets import BUCKETS
+from tests.backtest.helpers import BUCKETS, CAPITAL, Engine, Membership
 
-END = object()  # run to self.end (None runs to the data's last session)
+GOLDEN = json.loads((Path(__file__).parent / "golden.json").read_text(encoding="utf-8"))["cases"]  # read before the cwd changes
 
 
 def strip(sigs: list[dict]) -> list[dict]:
     return [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]
+
+
+def digest(x) -> str:
+    """SHA-256 of x's canonical JSON (sorted keys, numpy scalars as Python), as golden.json stores each signal."""
+    text = json.dumps(x, sort_keys=True, separators=(",", ":"), default=lambda o: o.item() if isinstance(o, np.generic) else str(o))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def stored(f: dict) -> pd.DataFrame:
+    """A frame as golden.json holds it (columns, dtypes, rows)."""
+    if not f["rows"]:
+        return pd.DataFrame({c: pd.Series(dtype=t) for c, t in f["dtypes"].items()})
+    return pd.DataFrame(f["rows"], columns=f["columns"]).astype(f["dtypes"])
+
+
+def plain(x):
+    """JSON types, as golden.json stores the dividends and write-offs."""
+    return json.loads(json.dumps(x, default=lambda o: o.item() if isinstance(o, np.generic) else str(o)))
 
 
 class Changing:
@@ -45,42 +65,32 @@ class Changing:
         return b"changing"
 
 
-class Engine(Replay):
-    """Replay's synthetic world driven through the new loop with compat components."""
-
-    def new(self, data: pit.PitData | None = None, *, single_path: bool = False, end=END, divs=None, haircut: float = 0.0,
-            grace: int = 0, restart_after: int | None = None, keep_signals: bool = False) -> tuple[loop.Result, Ledger]:
-        data = data or self.data
-        feed, cal = Feed.from_pit(data), Calendar(self.risk["paths"]["calendar"])
-        ledger = Ledger(CAPITAL, paise=False)
-        broker = Broker(shadow.carry_over_days(self.risk), Models(self.risk["costs"]))
-        strategy = LiveRules(self.risk, self.cfg, restart_after, single_path)
-        sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end, compat=True)
-        r = loop.run(feed, strategy, broker, ledger, sessions, divs, replay.no_surveillance, cal, delist_grace=grace, haircut=haircut,
-                     keep_signals=keep_signals)
-        return r, ledger
-
-    def assert_same(self, old: replay.Result, new: loop.Result, ledger: Ledger) -> None:
-        pd.testing.assert_frame_equal(new.nav, old.nav)
-        pd.testing.assert_frame_equal(new.fills, old.fills)
-        self.assertEqual(new.reasons, old.reasons)
-        self.assertEqual(ledger.cash, old.nav.cash.iloc[-1])  # final cash: the ledger's, and the NAV row both engines recorded
-        self.assertEqual(new.warnings, old.warnings)
-        self.assertEqual(new.dividends, old.dividends)
-        self.assertEqual(new.delisted, old.vanished)
-        self.assertEqual(new.restarts, old.restarts)
-        self.assertEqual(strip(new.signals), strip(old.signals))
+def assert_same(t: unittest.TestCase, case: str, new: loop.Result, ledger: Ledger) -> None:
+    """The new run equals the old engine's stored run `case` (the old assert_same's checks, the same tolerances)."""
+    old = GOLDEN[case]
+    nav = stored(old["nav"])
+    pd.testing.assert_frame_equal(new.nav, nav)
+    pd.testing.assert_frame_equal(new.fills, stored(old["fills"]))
+    t.assertEqual(new.reasons, old["reasons"])
+    t.assertEqual(ledger.cash, nav.cash.iloc[-1])  # final cash: the ledger's, and the NAV row both engines recorded
+    t.assertEqual(new.warnings, Counter(old["warnings"]))
+    t.assertEqual(plain(new.dividends), old["dividends"])
+    t.assertEqual(plain(new.delisted), old["vanished"])
+    t.assertEqual(new.restarts, old["restarts"])
+    if "signals" in old:
+        t.assertEqual(len(new.signals), len(old["signals"]))
+        for s, h in zip(strip(new.signals), old["signals"], strict=True):
+            t.assertEqual(digest(s), h, s["asOf"])
 
 
 class Golden(Engine):
     def test_new_engine_in_compat_equals_old_replay(self):
         """Static (today's names) universe: compat is single_path=False, the old Targets' per-bucket window."""
         self.assertEqual(pd.Timestamp(self.end).weekday(), 4)  # the run ends on a complete week
-        old = self.sim(keep_signals=True)
         new, ledger = self.new(keep_signals=True)
-        self.assert_same(old, new, ledger)
-        self.assertGreater(len(old.fills), 10)  # not vacuous: it trades, sells and buys, in more than one regime or rung
-        self.assertEqual(set(old.fills.side), {"BUY", "SELL"})
+        assert_same(self, "static", new, ledger)
+        self.assertGreater(len(new.fills), 10)  # not vacuous: it trades, sells and buys, in more than one regime or rung
+        self.assertEqual(set(new.fills.side), {"BUY", "SELL"})
         self.assertGreaterEqual(len({s["regime"]["active"] for s in new.signals}), 2)  # at least two distinct active regimes
         self.assertEqual(len(new.signals), len(new.nav))
 
@@ -88,47 +98,34 @@ class Golden(Engine):
         """Point-in-time universe (a static Membership through add_pit): the old engine already used the single path there."""
         moved = pit.PitData(self.data.series, self.data.index, self.data.buckets)
         moved.add_pit({}, Membership(BUCKETS))
-        old = self.sim(data=moved, targets=Targets(moved, self.cfg), keep_signals=True)
         new, ledger = self.new(moved, single_path=True, keep_signals=True)
-        self.assert_same(old, new, ledger)
-        self.assertGreater(len(old.fills), 10)
+        assert_same(self, "pitStatic", new, ledger)
+        self.assertGreater(len(new.fills), 10)
 
     def test_point_in_time_with_changing_membership_equals_old_replay(self):
         """A membership that changes mid-run: L4 enters LargeCap and S5 leaves SmallCap on CHANGE. Both engines read it per session."""
         moved = pit.PitData(self.data.series, self.data.index, self.data.buckets)
         moved.add_pit({}, Changing(BUCKETS, self.days[480]))
-        old = self.sim(data=moved, targets=Targets(moved, self.cfg), keep_signals=True)
         new, ledger = self.new(moved, single_path=True, keep_signals=True)
-        self.assert_same(old, new, ledger)
+        assert_same(self, "pitChanging", new, ledger)
         static = pit.PitData(self.data.series, self.data.index, self.data.buckets)
         static.add_pit({}, Membership(BUCKETS))
         same, _ = self.new(static, single_path=True)
         self.assertFalse(new.fills.equals(same.fills))  # not vacuous: the changes reach the trades
-        self.assertGreater(len(old.fills), 10)
+        self.assertGreater(len(new.fills), 10)
 
     def test_compat_equals_old_replay_with_dividends_and_a_vanished_name(self):
-        base = self.sim()
-        buys, sells = base.fills[base.fills.side == "BUY"], base.fills[base.fills.side == "SELL"]
-        for f in buys.itertuples():  # a name held for a week: its series is cut two sessions after the buy
-            i = self.days.index(f.trade_date)
-            if i + 6 < self.days.index(self.end) and not ((sells.ticker == f.ticker) & (sells.trade_date <= self.days[i + 6])).any():
-                gone, last = f.ticker, self.days[i + 2]
-                break
-        else:
-            self.fail("no buy that is held for a week in the synthetic run")
+        """A name held for a week has its series cut two sessions after its buy, and another held name pays a dividend; both picked
+        on the old engine's runs when golden.json was written (its inputs)."""
+        case = GOLDEN["dividendsVanish"]["inputs"]
+        gone, last, (payer, ex, amount) = case["gone"], case["last"], case["dividend"]
         series = copy.deepcopy(self.data.series)
         series[gone] = series[gone][series[gone].Date <= last].reset_index(drop=True)
         cut = pit.PitData(series, self.data.index.copy(), self.data.buckets)
-        cut_run = self.sim(data=cut, targets=Targets(cut, self.cfg))
-        b = cut_run.fills[(cut_run.fills.side == "BUY") & (cut_run.fills.ticker != gone)].iloc[0]  # a dividend on another held name
-        i = self.days.index(b.trade_date)
-        sold = cut_run.fills[(cut_run.fills.ticker == b.ticker) & (cut_run.fills.side == "SELL")]
-        ex = next(d for d in self.days[i + 1:i + 4] if not (sold.trade_date <= d).any())
-        divs = dividends.Dividends(pd.DataFrame({"Ticker": [b.ticker], "ExDate": [ex], "Amount": [5.0]}))
-        old = self.sim(data=cut, targets=Targets(cut, self.cfg), dividends=divs, vanish_haircut=0.3, keep_signals=True)
-        new, ledger = self.new(cut, divs=divs, haircut=0.3, keep_signals=True)
-        self.assert_same(old, new, ledger)
-        self.assertEqual([d["ticker"] for d in new.dividends], [b.ticker])
+        divs = dividends.Dividends(pd.DataFrame({"Ticker": [payer], "ExDate": [ex], "Amount": [amount]}))
+        new, ledger = self.new(cut, divs=divs, haircut=case["haircut"], keep_signals=True)
+        assert_same(self, "dividendsVanish", new, ledger)
+        self.assertEqual([d["ticker"] for d in new.dividends], [payer])
         self.assertEqual([v["ticker"] for v in new.delisted], [gone])
         self.assertEqual(new.delisted[0]["trade_date"], self.days[self.days.index(last) + 1])  # compat: no grace
 
@@ -136,9 +133,8 @@ class Golden(Engine):
         self.risk["ladder"]["levels"] = [{"drawdownPct": d, "maxInvestedPct": m} for d, m in ((0.004, 0.75), (0.008, 0.5), (0.012, 0.25), (0.016, 0.0))]
         end = self.days[850]
         self.assertEqual(pd.Timestamp(end).weekday(), 4)  # the run ends on a complete week
-        old = self.sim(keep_signals=True, restart_after=20, end=end)
         new, ledger = self.new(restart_after=20, end=end, keep_signals=True)
-        self.assert_same(old, new, ledger)
+        assert_same(self, "ownerRestart", new, ledger)
         self.assertTrue(new.restarts)
 
 
@@ -242,14 +238,16 @@ class DelistGrace(Engine):
         self.assertEqual(full.warnings[f"DELIST_GRACE:{stale}"], 1)
 
     def test_grace_zero_flags_no_gap(self):
-        """Compat (grace 0): a mid-holding gap is neither written off nor flagged, as the old engine."""
+        """Compat (grace 0): a mid-holding gap is neither written off nor flagged, as the old engine (golden.json's graceZeroGap)."""
         base, _ = self.new()
         stale, i = self.held_buy(base, 10)
+        case = GOLDEN["graceZeroGap"]["inputs"]
+        self.assertEqual((stale, self.days[i + 3]), (case["ticker"], case["missing"]))
         gap = self.without(stale, lambda d: d != self.days[i + 3])
-        r, _ = self.new(gap, grace=0)
+        r, ledger = self.new(gap, grace=0)
         self.assertEqual(r.delisted, [])
         self.assertFalse([w for w in r.warnings if w.startswith("DELIST_GRACE")])
-        self.assert_same(self.sim(data=gap, targets=Targets(gap, self.cfg)), r, self.new(gap, grace=0)[1])
+        assert_same(self, "graceZeroGap", r, ledger)
 
     def test_a_series_that_ends_is_held_in_grace_at_its_last_close_then_written_off(self):
         base, _ = self.new(grace=5)
@@ -293,7 +291,7 @@ class Wiring(Engine):
         ledger, strategy = Ledger(CAPITAL, paise=True), BuyOnce()
         sessions = clock.sessions(cal, feed, self.start, self.days[405], compat=False)
         calls = []
-        r = loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, replay.no_surveillance, cal,
+        r = loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal,
                      progress=lambda *a: calls.append(a), keep_signals=True)
         self.assertEqual(list(r.fills.trade_date), [sessions[1]])
         self.assertEqual(r.reasons, ["TEST"])
@@ -317,7 +315,7 @@ class Wiring(Engine):
         feed, cal = Feed.from_pit(self.data), Calendar(self.risk["paths"]["calendar"])
         sessions = clock.sessions(cal, feed, self.start, self.days[403], compat=False)
         r = loop.run(feed, Idle(), Broker(5, Models(self.risk["costs"])), Ledger(CAPITAL, paise=True), sessions, None,
-                     replay.no_surveillance, cal)
+                     surv_proxy.no_surveillance, cal)
         self.assertEqual(len(r.fills), 0)
         self.assertEqual(list(r.fills.columns), FILL_COLS)
 
