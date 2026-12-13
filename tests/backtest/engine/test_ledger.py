@@ -61,13 +61,13 @@ class Delisting(unittest.TestCase):
     def test_one_missing_bar_is_not_a_delisting(self):
         """STALE's newest bar is missing on DAYS[10] (its data stops at DAYS[9]); GAP misses DAYS[10] mid-series. With the default
         grace of 5 neither is written off on that day or the next four: both stay in the book, cash is untouched, and the stale name is
-        flagged NO_ROW (decide then values it at its last close, as monitor.holdings does for any held name without today's row)."""
+        flagged DELIST_GRACE (decide then values it at its last close, as monitor.holdings does for any held name without today's row)."""
         feed = make_feed({"STALE": DAYS[:10], "GAP": DAYS[:10] + DAYS[11:], "OK": DAYS})
         book, ledger = twin(feed, [("STALE", "LargeCap", 10), ("GAP", "LargeCap", 10), ("OK", "LargeCap", 10)])
         before, cash = ledger.book(), ledger.cash
         for asof in DAYS[10:15]:
             self.assertEqual(ledger.delist(asof, feed, 5, 0.0, DAYS), [], asof)
-            self.assertEqual(ledger.warnings, ["NO_ROW:STALE"], asof)
+            self.assertEqual(ledger.warnings, ["DELIST_GRACE:STALE"], asof)
         pd.testing.assert_frame_equal(ledger.book(), before)
         self.assertEqual(ledger.cash, cash)
         self.assertEqual(ledger.reasons, ["R", "R", "R"])
@@ -141,6 +141,41 @@ class Dividend(unittest.TestCase):
                 self.assertAlmostEqual(ledger.cash - before, 13 * 5.0, delta=0.011)
         self.assertEqual(ledger.fills, book.fills)  # a dividend is not a fill
 
+    def divs(self, ticker: str, ex: str, amount: float) -> dividends.Dividends:
+        return dividends.Dividends(pd.DataFrame({"Ticker": [ticker], "ExDate": [ex], "Amount": [amount]}))
+
+    def test_a_buy_filled_on_the_ex_date_gets_no_dividend(self):
+        """Dividends go to the positions as of the previous close: a name bought at the ex-date's open was not held then."""
+        ledger = Ledger(CAPITAL, paise=False)
+        divs = self.divs("AAA", DAYS[3], 5.0)
+        self.assertEqual(ledger.credit_dividends(divs, DAYS[3]), [])
+        fill, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 10}, 100.0, ledger.cash, 0)
+        ledger.apply(fill | {"ticker": "AAA", "side": "BUY", "date": DAYS[3], "bucket": "LargeCap"}, "R")
+        cash = ledger.close_session()
+        self.assertEqual(cash, CAPITAL + fill["cash_delta"])  # nothing credited
+        self.assertEqual(ledger.credit_dividends(divs, DAYS[4]), [])  # and not the next day either: the ex-date has passed
+
+    def test_a_sell_filled_on_the_ex_date_still_gets_the_dividend(self):
+        feed = make_feed({"AAA": DAYS})
+        _, ledger = twin(feed, [("AAA", "LargeCap", 10)])
+        before = ledger.cash
+        rows = ledger.credit_dividends(self.divs("AAA", DAYS[3], 5.0), DAYS[3])
+        self.assertEqual(rows, [{"date": DAYS[3], "ticker": "AAA", "qty": 10, "perShare": 5.0, "amountInr": 50.0}])
+        self.assertEqual(ledger.cash, round(before + 50.0, 2))
+        fill, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 10}, 100.0, ledger.cash, 10)
+        ledger.apply(fill | {"ticker": "AAA", "side": "SELL", "date": DAYS[3], "bucket": "LargeCap"}, "S")
+        self.assertEqual(ledger.close_session(), round(before + 50.0, 2) + fill["cash_delta"])
+        self.assertTrue(ledger.book().empty)
+
+    def test_dividends_and_delist_refuse_to_run_after_the_sessions_fills(self):
+        ledger = Ledger(CAPITAL, paise=False)
+        fill, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 1}, 100.0, ledger.cash, 0)
+        ledger.apply(fill | {"ticker": "AAA", "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
+        with self.assertRaises(AssertionError):
+            ledger.credit_dividends(self.divs("AAA", DAYS[1], 1.0), DAYS[1])
+        with self.assertRaises(AssertionError):
+            ledger.delist(DAYS[1], make_feed({"AAA": DAYS}), 5, 0.0, DAYS)
+
 
 class Fills(unittest.TestCase):
     def test_apply_matches_execute_day_by_day(self):
@@ -210,6 +245,20 @@ class Fills(unittest.TestCase):
         self.assertEqual(ledger.cash, round(CAPITAL + fill["cash_delta"], 2))
         self.assertEqual(ledger.last_fill, {("AAA", "BUY"): DAYS[1]})
         self.assertEqual(ledger.pending, [])
+
+    def test_apply_refuses_a_fill_without_a_date_or_an_oversell(self):
+        ledger = Ledger(CAPITAL, paise=False)
+        buy, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 5}, 100.0, ledger.cash, 0)
+        with self.assertRaises(ValueError):
+            ledger.apply(buy | {"ticker": "AAA", "side": "BUY", "bucket": "LargeCap"}, "R")
+        ledger.apply(buy | {"ticker": "AAA", "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
+        sell, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 6}, 100.0, ledger.cash, 6)
+        with self.assertRaises(ValueError):  # 6 > the 5 held (pending fills included)
+            ledger.apply(sell | {"ticker": "AAA", "side": "SELL", "date": DAYS[1], "bucket": "LargeCap"}, "S")
+        self.assertEqual(len(ledger.fills), 1)  # a refused fill books nothing
+        sell, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 5}, 100.0, ledger.cash, 5)
+        ledger.apply(sell | {"ticker": "AAA", "side": "SELL", "date": DAYS[1], "bucket": "LargeCap"}, "S")
+        self.assertEqual(ledger.held("AAA"), 0)
 
 
 if __name__ == "__main__":

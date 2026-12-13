@@ -30,7 +30,7 @@ class Ledger:
         self.reasons: list[str] = []  # why each fill happened, aligned with fills
         self.last_fill: dict[tuple[str, str], str] = {}  # (ticker, side) -> date of its last fill
         self.pending: list[dict] = []  # this session's fills, not yet in the positions
-        self.warnings: list[str] = []  # from the last delist(): NO_ROW for a held name inside its grace
+        self.warnings: list[str] = []  # from the last delist(): DELIST_GRACE for a held name inside its grace
 
     def book(self) -> pd.DataFrame:
         """The open book in the layout app.risk.run.Portfolio expects (as fills.Book.frame); the session's pending fills are not in it."""
@@ -44,8 +44,16 @@ class Ledger:
         return q + sum(f["qty"] if f["side"] == "BUY" else -f["qty"] for f in self.pending if f["ticker"] == ticker)
 
     def apply(self, fill: dict, reason: str) -> None:
-        """Book one fill of the session: fill_action's result (qty, price, charges, cash_delta) plus ticker, side, date and bucket."""
-        f = {"trade_date": fill.get("date", fill.get("trade_date")), "ticker": fill["ticker"], "bucket": fill["bucket"], "side": fill["side"],
+        """Book one fill of the session: fill_action's result (qty, price, charges, cash_delta) plus ticker, side, date and bucket.
+
+        Raises ValueError for a fill without a date (date or trade_date) and for a SELL of more than held() (pending fills included).
+        """
+        day = fill.get("date", fill.get("trade_date"))
+        if not day:
+            raise ValueError(f"a fill needs a date: {fill}")
+        if fill["side"] == "SELL" and int(fill["qty"]) > self.held(fill["ticker"]):
+            raise ValueError(f"SELL of {int(fill['qty'])} {fill['ticker']} exceeds the {self.held(fill['ticker'])} held")
+        f = {"trade_date": day, "ticker": fill["ticker"], "bucket": fill["bucket"], "side": fill["side"],
              "qty": int(fill["qty"]), "price": fill["price"], "charges": fill["charges"]}
         self.cash += fill["cash_delta"]
         if self.paise:
@@ -86,6 +94,7 @@ class Ledger:
 
         Call before the session's fills. Cash is rounded to 2 decimals after each credit, as Dividends.credit does.
         """
+        assert not self.pending, "credit_dividends runs before the session's fills"
         rows = []
         for t, amount in divs.by_date.get(asof, ()):
             p = self.pos.get(t)
@@ -99,10 +108,11 @@ class Ledger:
 
         feed: last_date(t) (None for a ticker with no series: never closed) and last_close(t). sessions: the run's sessions,
         ascending; the sessions after the last row and before asof are counted, plus asof itself. A name inside its grace stays in the book
-        (decide values it at its last close) and is listed in self.warnings as NO_ROW:<ticker>. A written-off name is sold at its
+        (decide values it at its last close) and is listed in self.warnings as DELIST_GRACE:<ticker>. A written-off name is sold at its
         last close x (1 - haircut), without charges, as a SELL fill with reason VANISH; cash is rounded after each exit.
         grace=0 is fills.vanish: the exit comes on the first session after the last row. Returns the exits (fill + lastClose, haircut).
         """
+        assert not self.pending, "delist runs before the session's fills"
         out, self.warnings = [], []
         for t in sorted(self.pos):
             last_day = feed.last_date(t)
@@ -110,7 +120,7 @@ class Ledger:
                 continue
             missed = bisect_left(sessions, asof) - bisect_right(sessions, last_day) + 1  # asof counts, listed or not
             if missed <= grace:
-                self.warnings.append(f"NO_ROW:{t}")
+                self.warnings.append(f"DELIST_GRACE:{t}")
                 continue
             qty, last = int(self.pos[t]["qty"]), feed.last_close(t)
             bucket = next((f["bucket"] for f in reversed(self.fills) if f["ticker"] == t and f["side"] == "BUY"), "")

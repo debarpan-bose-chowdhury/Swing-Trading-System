@@ -185,6 +185,40 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(self.feed.at(self.t).members(), d.members(self.t))
         self.assertEqual(self.feed.at(self.t).asof, self.t)
 
+    def test_bar_is_the_raw_row_of_that_day(self):
+        day, row = self.days[10], self.data.series["AAA"].iloc[10]
+        self.assertEqual(self.feed.bar("AAA", day), {c: float(row[c]) for c in ("Open", "High", "Low", "Close", "Volume")})
+        self.assertEqual(self.feed.bar("AAA", day)["Open"], self.feed.open("AAA", day))
+        self.assertIsNone(self.feed.bar("BBB", day))  # before its listing
+        self.assertIsNone(self.feed.bar("CCC", day))  # no series
+        self.assertIsNone(self.feed.bar("AAA", "2018-01-06"))  # a Saturday
+
+    def test_prev_close_is_the_last_close_strictly_before_the_day(self):
+        closes = self.data.series["AAA"].Close
+        self.assertEqual(self.feed.prev_close("AAA", self.days[10]), float(closes.iloc[9]))
+        self.assertEqual(self.feed.prev_close("AAA", "2018-01-06"), float(closes.iloc[4]))  # Saturday: Friday's close
+        self.assertIsNone(self.feed.prev_close("AAA", self.days[0]))
+        self.assertIsNone(self.feed.prev_close("CCC", self.days[10]))
+        eee = self.data.series["EEE"]
+        self.assertEqual(self.feed.prev_close("EEE", self.t), float(eee.Close.iloc[-1]))  # stale: its last row, long before
+
+    def test_adv_value_uses_only_the_rows_before_the_day(self):
+        aaa = self.data.series["AAA"]
+        value = (aaa.Close * aaa.Volume).to_numpy(float)
+        self.assertAlmostEqual(self.feed.adv_value("AAA", self.t), value[1681:1701].mean(), places=6)  # t is row 1701
+        self.assertAlmostEqual(self.feed.adv_value("AAA", self.t, n=5), value[1696:1701].mean(), places=6)
+        self.assertAlmostEqual(self.feed.adv_value("AAA", self.days[3]), value[:3].mean(), places=6)  # fewer rows than n
+        self.assertTrue(np.isnan(self.feed.adv_value("AAA", self.days[0])))
+        self.assertTrue(np.isnan(self.feed.adv_value("CCC", self.t)))
+        # no look-ahead: every value on or after t poisoned (NaN) leaves the ADV, prev_close and earlier bars unchanged
+        day_before = self.days[1700]
+        poisoned = Feed.from_pit(poison_after(self.data, day_before))
+        for k in ("AAA", "BBB", "DDD"):
+            self.assertEqual(poisoned.adv_value(k, self.t), self.feed.adv_value(k, self.t), k)
+            self.assertEqual(poisoned.prev_close(k, self.t), self.feed.prev_close(k, self.t), k)
+            self.assertEqual(poisoned.bar(k, day_before), self.feed.bar(k, day_before), k)
+        self.assertTrue(np.isnan(poisoned.bar("AAA", self.t)["Open"]))  # the poisoning reached t itself
+
     def test_data_hash_is_pit_data_hash(self):
         self.assertEqual(self.feed.data_hash(), self.data.data_hash())
 

@@ -1,6 +1,7 @@
 """Point-in-time market data for the engine: the in-memory PitData behind O(1) per-day lookups and an as-of view whose
 reads are `iloc` slices of the stored frames (no copies), cut so that no row after the session is visible."""
 
+import math
 from datetime import date, timedelta
 
 import numpy as np
@@ -10,6 +11,7 @@ from app.market.common import COLS
 from backtest.pit import PitData
 
 FRESH_DAYS = 400  # read_fresh holds the rows of the last 400 calendar days up to asof; read_archive the older ones
+OHLCV = ("Open", "High", "Low", "Close", "Volume")
 
 
 def _empty() -> pd.DataFrame:
@@ -81,6 +83,7 @@ class Feed:
         known = idx.Close.notna().to_numpy()
         self._sessions = idx.Date.to_numpy(str)[known]
         self._bench = dict(zip(self._sessions.tolist(), idx.Close.to_numpy(float)[known].tolist(), strict=True))
+        self._ohlcv: dict[str, dict[str, np.ndarray]] = {}  # ticker -> raw OHLCV arrays, built on first use (the realism models only)
 
     @classmethod
     def from_pit(cls, data: PitData) -> "Feed":
@@ -96,6 +99,38 @@ class Feed:
     def open(self, t: str, day: str) -> float | None:
         """Raw Open of `t` on `day`, None when it has no row that day."""
         return self.data.open_price(t, day)
+
+    def _arrays(self, t: str) -> dict[str, np.ndarray] | None:
+        a = self._ohlcv.get(t)
+        if a is None and t in self.data.dates:
+            df = self.data.series[t]
+            a = self._ohlcv[t] = {c: df[c].to_numpy(dtype=float, na_value=np.nan) for c in OHLCV}
+        return a
+
+    def bar(self, t: str, day: str) -> dict[str, float] | None:
+        """Raw Open, High, Low, Close and Volume of `t` on `day`, None when it has no row that day."""
+        a = self._arrays(t)
+        i = self.data.cut(t, day) if a is not None else 0
+        if not i or self.data.dates[t][i - 1] != day:
+            return None
+        return {c: float(a[c][i - 1]) for c in OHLCV}
+
+    def prev_close(self, t: str, day: str) -> float | None:
+        """Raw Close of `t`'s last row strictly before `day`, None when there is none."""
+        a = self._arrays(t)
+        i = int(np.searchsorted(self.data.dates[t], day, side="left")) if a is not None else 0
+        return float(a["Close"][i - 1]) if i else None
+
+    def adv_value(self, t: str, day: str, n: int = 20) -> float:
+        """Mean traded value (raw Close x Volume) over `t`'s last n rows strictly before `day` (no look-ahead: `day`'s own bar is
+        not known at its open); rows without a value are left out. NaN when there is no such row."""
+        a = self._arrays(t)
+        i = int(np.searchsorted(self.data.dates[t], day, side="left")) if a is not None else 0
+        if not i:
+            return math.nan
+        v = a["Close"][max(0, i - n):i] * a["Volume"][max(0, i - n):i]
+        v = v[np.isfinite(v)]
+        return float(v.mean()) if len(v) else math.nan
 
     def last_date(self, t: str) -> str | None:
         return self.data.last_date(t)
