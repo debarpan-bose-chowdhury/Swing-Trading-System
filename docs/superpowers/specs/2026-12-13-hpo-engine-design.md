@@ -1,6 +1,7 @@
 # HPO engine: design
 
-Status: approved by Deba on 13 Dec 2026. Base branch: `claude/backtest-core-rewrite`. Work branch: `claude/hpo-engine`.
+Status: approved by Deba on 13 Dec 2026. Base branch: `claude/backtest-core-rewrite`. Work branch: `claude/hpo-engine`. What changed while it was
+built is in section 14; the as-built description is `doc/hpo/architecture.md`.
 
 ## 1. Intent and why
 
@@ -129,6 +130,8 @@ Dependency direction: `adapters` depends on `core`, `app` and `backtest`; `core`
 `live_rules` declares the 43 settings and bounds of the old `params.json` (Deba confirmed those bounds) with the same paths into
 its risk and analyst configs, and applies a parameter set by writing those paths and running the app's own validators, so an
 invalid combination is rejected before a run (as the old `Schema.apply`). A strategy with no `tunables()` can't be tuned.
+As built, `apply_params` also raises `regime.minRows` to what the slowest regime window needs (`smaSlow` or `momentumDays`, plus
+the unknown-regime margin, plus one), so a tuned regime window always has enough rows; the raised value is part of the try key.
 
 ### 6.3b The `simple` strategy
 
@@ -285,3 +288,41 @@ add an engine adapter). CLAUDE.md gains a short HPO section.
 ## 13. Left to the builder
 
 Module internals, exact Protocol signatures, HTML layout, the parquet layout of stored returns, test fixture sizes, step order.
+
+## 14. Changed during the build
+
+The code is the reference; these points replace the text above where they differ. Each has an ADR in `doc/hpo/adr/`.
+
+1. **Overlays (call 8, ADR 0014).** An overlay may set a tuned setting: that value is the study's starting point and every try
+   writes over it (`simple.json` sets every `simple` setting, so the first rule refused every `simple` study). `check_overlays`
+   refuses unknown tuned settings, values outside the limits or off the grid, broken constraints, and any overlay that changes
+   `evaluation.holdoutFile` or `evaluation.holdoutDays`. The guard reads the holdout from the base config only.
+2. **Stuck-in-cash caps (ADR 0015).** `live_rules` can get stuck in cash after a deep drawdown (the ladder caps investment, orders
+   fall below the minimum order, buys are refused, the drawdown never recovers). Every study gets default caps
+   `exposure.investedShare` >= 0.2 and `exposure.longestCashSessions` <= 252 (sessions in a row with less than 5% invested), so
+   such a try is infeasible; a study may name either cap to change it.
+3. **Recorded conditions (ADR 0016).** The store records the in-sample span, the effective caps, the study (strategy, overlays,
+   params with their narrowing, goal, sampler, seed) and a config fingerprint (backtest config with the overlays, and the overlaid
+   risk and analyst configs, without paths or notes). `run`, `resume`, `gate` and `report` refuse any change, naming it. Only
+   `tries` and `workers` may change; another worker count is accepted but not bit-identical. Because the holdout is unpinned
+   until first opened, the span moves as the data grows, so an old study can't be resumed or re-reported after a data update
+   (its last `report.json` stays).
+4. **Lifetime try key (call 10, ADR 0017).** sha256 of `{"strategy", "risk" minus paths and costs, "analyst" minus paths}` after
+   `apply_params` (which may raise `regime.minRows`). Cost ablations under `analyst.costs` (`half_slippage`) count as their own
+   try, the conservative side for the deflated Sharpe. Run settings outside risk and analyst (`engine`, `execution`, `fill`,
+   `capital`, `strategy.singlePath`) don't change the key; a study fixes them through its overlays and the fingerprint.
+5. **No `prepare` (call 11, ADR 0018).** `evaluate` doesn't call `backtest.run.prepare`, which would pin the unpinned holdout; it
+   repeats prepare's checks for a locked run. Data is preloaded once per worker process (`simulate(data=...)`); returns are
+   indexed by ISO session dates.
+6. **Command line (ADR 0019).** Busy is reported before anything about the store is judged. Exit codes 0 ok, 1 failed, 2 busy,
+   3 gate not met. Paths holding `"` or `%` are refused, since the printed commands are for `cmd`. The CLI also has
+   `seed-ledger`, `--data-dir` and `--ledger`.
+7. **Smaller differences.**
+   - 6.6: the plateau tolerance is absolute per goal (call 9), not 20%. PBO and the deflated Sharpe's spread of Sharpes use the
+     study's feasible search tries, not every try. Plateau neighbours come from the strategy's limits, not the study's box.
+   - 6.3: `TunableParam` and `LinearConstraint` live in `app/strategy/tunable.py`; `base.py` documents the optional
+     `tunables()`, `read_params()` and `apply_params()`.
+   - 6.2: `Tunable` also has `defaults(strategy, overlays)`; `HoldoutGuard` also has `openings(strategy)`.
+   - 6.1: the core also has `files.py` (atomic writes shared by the ledger and the report).
+   - 6.5: the sampler is rebuilt from the store for every batch and never asks a tried point; when it has no new point the
+     study ends short ("the search space ran out").
