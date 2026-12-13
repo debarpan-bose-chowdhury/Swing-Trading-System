@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-hpo"
+version = "0.1.0"
+description = "Standalone hyperparameter optimisation engine for the Swing-Trading-System (personal use)"
+requires-python = ">=3.12"
+dependencies = ["swing-trading-backtest", "numpy", "pandas>=3.0", "pyarrow>=20", "optuna>=5,<6", "cmaes>=0.12"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv.sources]
+swing-trading-backtest = { path = "../backtest", editable = true }
+swing-trading-system = { path = "..", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/hpo"]
+pythonpath = [".."]
+
+[tool.setuptools]
+packages = []

@@ -13,3 +13,4 @@ app/data/
 
 # backtest
 backtest/data/
+hpo/data/
