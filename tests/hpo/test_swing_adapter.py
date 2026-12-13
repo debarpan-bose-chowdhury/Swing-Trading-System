@@ -10,8 +10,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from backtest import config as backtest_config
 from backtest import run as backtest_run
-from backtest import world
 from hpo.adapters import swing
 from hpo.adapters.swing import (
     SwingEvaluator,
@@ -114,9 +114,9 @@ def test_candidate_overrides_stack_on_the_study_overlays(tmp_path, strategy, ove
     candidate = tmp_path / "candidate.json"
     candidate.write_text(json.dumps({"_note": "test", "overrides": overrides}), encoding="utf-8")
     cls = swing.strategy_class(strategy)
-    read = cls.read_params(*world.app_configs(backtest_run.load_config([*overlays, str(candidate)], strategy=strategy)))
+    read = cls.read_params(*backtest_config.app_configs(backtest_run.load_config([*overlays, str(candidate)], strategy=strategy)))
     assert {key: read[key] for key in params} == params
-    base = cls.read_params(*world.app_configs(backtest_run.load_config(overlays, strategy=strategy)))
+    base = cls.read_params(*backtest_config.app_configs(backtest_run.load_config(overlays, strategy=strategy)))
     assert {key: value for key, value in read.items() if key not in params} == {key: value for key, value in base.items() if key not in params}
     assert candidate_overrides(strategy, overlays, {}) == {"risk": {}, "analyst": {}}
 
@@ -147,7 +147,7 @@ class TestSwingAdapter(SwingWorld):
         self.assertGreaterEqual(result.metrics["exposure.investedShare"], 0.2)
         self.assertTrue(score(GOALS["postTax.cagr"], result.metrics, DEFAULT_CAPS)[1])  # stays invested: the default caps pass
         cfg = backtest_run.load_config([], strategy="live_rules")
-        risk, analyst = swing.strategy_class("live_rules").apply_params({"sizing.cashBuffer": 0.04}, *world.app_configs(cfg))
+        risk, analyst = swing.strategy_class("live_rules").apply_params({"sizing.cashBuffer": 0.04}, *backtest_config.app_configs(cfg))
         self.assertEqual(result.try_key, try_key("live_rules", risk, analyst))
         sel = analyst["selector"]
         longest = max([s["lookback"] + sel["momentumSkipDays"] for b in analyst["strategies"].values() for s in b.values()]
@@ -178,7 +178,7 @@ class TestSwingAdapter(SwingWorld):
         self.assertEqual(result.manifest["strategy"], "simple")
         self.assertGreater(result.trades, 0)
         cfg = backtest_run.load_config(overlays, strategy="simple")
-        risk, analyst = swing.strategy_class("simple").apply_params({"keepRank": 25, "topN": 6}, *world.app_configs(cfg))
+        risk, analyst = swing.strategy_class("simple").apply_params({"keepRank": 25, "topN": 6}, *backtest_config.app_configs(cfg))
         self.assertEqual(analyst["selector"]["keepRank"], 25)
         self.assertEqual(result.try_key, try_key("simple", risk, analyst))
 
@@ -198,7 +198,7 @@ class TestSwingAdapter(SwingWorld):
 
         def key(overlay: str, values: dict) -> str:
             cfg = backtest_run.load_config([f"backtest/config/compare/{overlay}.json"], strategy="live_rules")
-            return try_key("live_rules", *swing.strategy_class("live_rules").apply_params(values, *world.app_configs(cfg)))
+            return try_key("live_rules", *swing.strategy_class("live_rules").apply_params(values, *backtest_config.app_configs(cfg)))
 
         self.assertEqual(key("pit_0", params), key("pit_100", params))
         self.assertNotEqual(key("pit_0", params), key("pit_0", {"sizing.cashBuffer": 0.04}))
@@ -258,7 +258,7 @@ class TestSwingAdapter(SwingWorld):
         limits = space_from_plain(items, constraints)
         index = backtest_run.index_frame(backtest_run.load_config([]))
         index = index[index.Date < self.hstart]
-        risk, analyst = world.app_configs(backtest_run.load_config([], strategy="live_rules"))
+        risk, analyst = backtest_config.app_configs(backtest_run.load_config([], strategy="live_rules"))
 
         def first(values: dict) -> str:
             applied = swing.strategy_class("live_rules").apply_params(values, risk, analyst)[1]

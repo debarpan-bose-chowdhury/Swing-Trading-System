@@ -27,8 +27,8 @@ from app.strategy.registry import strategy_class
 from app.strategy.tunable import as_plain
 from backtest import config, prep, workers
 from backtest import run as backtest_run
+from backtest.config import app_configs, deep_merge
 from backtest.engine.evaluation import HoldoutError
-from backtest.world import app_configs, deep_merge
 from hpo.core.objectives import GOALS
 from hpo.core.ports import TrialResult
 from hpo.core.runner import study_spaces

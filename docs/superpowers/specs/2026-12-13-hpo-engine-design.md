@@ -43,7 +43,7 @@ rules hold (no `.env`, no orders, no `--force`, `ruff check`, `uv run` from the 
 
 ### 3.1 The repo's old HPO code (on `main`, removed on `simple-design` in a490cde)
 
-Not an optimiser: "HPO runner not built" (doc/Backtest_Engine_TDD.md). It was the harness an optimiser would plug into:
+Not an optimiser: "HPO runner not built" (the old backtest design doc, now replaced by doc/backtest/architecture.md). It was the harness an optimiser would plug into:
 
 | Module | Job | Keep / drop |
 |---|---|---|
