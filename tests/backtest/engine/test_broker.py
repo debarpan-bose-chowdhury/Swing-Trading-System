@@ -220,7 +220,7 @@ class Spill(unittest.TestCase):
         return Models(COSTS, volume_cap=VolumeCap({"LargeCap": pct}))
 
     def test_daily_stop_with_volume_cap_never_oversells(self):
-        """Review Focus 3: hold 1,000, the cap allows 300 a session, and the STOP is re-issued every session for the full 1,000. Each new
+        """hold 1,000, the cap allows 300 a session, and the STOP is re-issued every session for the full 1,000. Each new
         STOP replaces the unfilled remainder (never adds to it): 300, 300, 300, 100, then nothing; held never goes negative."""
         feed = make_feed({"T": DAYS}, volume={"T": 1000})
         ledger, broker = holding(1000), Broker(7, self.cap(0.3))

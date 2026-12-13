@@ -37,5 +37,6 @@ rewritten. Today's live rules become the default strategy (`app/strategy/live_ru
 - No new dependencies: numpy, pandas and pyarrow only.
 - The old core and its runner (`backtest/legacy_run.py`) were deleted after the parity run on Beast on 13 Dec 2026. Both
   engines ran the same config from 2008-07-25 to 2024-12-10, on today's names and on the point-in-time universe, the new one with
-  `compat.json`; pass meant final NAV within 0.1% and the same trade count. Both pairs matched: final NAV ratio 1.0, the same
-  fills (552 and 450), nothing written off. A full run took about 3 minutes.
+  `compat.json` plus `compare/today.json` or `compare/pit_0.json` (0% write-off); pass meant final NAV within 0.1% and the same
+  trade count. Both pairs matched: final NAV ratio 1.0, the same fills (552 on today's names, 450 point-in-time), nothing written
+  off. A full run took about 3 minutes.

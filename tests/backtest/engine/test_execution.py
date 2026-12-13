@@ -65,7 +65,7 @@ class SlippageTests(unittest.TestCase):
         self.assertEqual(fill["price"], round(500.0 * (1 - frac), 4))
 
     def test_buy_never_overdraws_with_sqrt_slippage(self):
-        """Review Focus 5: a buy whose size-based slippage pushes cost over cash shrinks to what cash covers after charges."""
+        """a buy whose size-based slippage pushes cost over cash shrinks to what cash covers after charges."""
         m = Models(COSTS, slippage=SqrtSlippage(COSTS, dict.fromkeys(BUCKETS, 500)))
         # 1000 x 100 = 100,000 at the open would fit in 100,500 cash; ADV = order value adds 5% + 10 bps, so it must shrink
         fill, remaining, warning = execute(order("BUY", 1000), bar(100.0), 100.0, 100_000.0, 100_500.0, 0, m)

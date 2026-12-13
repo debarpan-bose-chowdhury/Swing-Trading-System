@@ -1,4 +1,4 @@
-"""The runner and CLI (backtest/run.py) on the synthetic app tree: the holdout lock (Review Focus 4), overlays, compare, the manifest,
+"""The runner and CLI (backtest/run.py) on the synthetic app tree: the holdout lock, overlays, compare, the manifest,
 the benchmark choice and the config blocks it validates. Every holdout file here is a temp path; the shipped one must not change."""
 
 import contextlib
@@ -100,7 +100,7 @@ class Runner(World):
 
 class HoldoutLock(Runner):
     def test_run_without_holdout_never_reads_holdout_dates(self):
-        """Review Focus 4: rows from the holdout start on are poisoned; a locked run is identical, an opened one is not."""
+        """rows from the holdout start on are poisoned; a locked run is identical, an opened one is not."""
         opened = self.cfg | {"evaluation": {**self.cfg["evaluation"], "holdoutFile": "hold/open.json"}}
         self.pin(Path("hold/open.json"), self.hstart)
         self.tri()  # an opening needs the TRI

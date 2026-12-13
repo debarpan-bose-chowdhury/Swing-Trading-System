@@ -297,7 +297,7 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
     models = execution_models(cfg, risk)
     strategy = build_strategy(cfg, risk, analyst)
     full = prep.load_pit(cfg)
-    data = full if plan.opened else cut_data(full, plan.holdout_start)  # Review Focus 4: nothing on or after the holdout start
+    data = full if plan.opened else cut_data(full, plan.holdout_start)  # nothing on or after the holdout start
     if list(risk["buckets"]) != list(data.buckets):
         raise ValueError(f"risk buckets {risk['buckets']} differ from the universe buckets {list(data.buckets)}")
     if data.index.empty:

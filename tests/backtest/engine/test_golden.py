@@ -173,7 +173,7 @@ class LookAheadCanary(Engine):
 
 
 class DelistGrace(Engine):
-    """Review Focus 1: a held name without a bar (stale data, not a delisting) is held, valued at its last close and flagged."""
+    """a held name without a bar (stale data, not a delisting) is held, valued at its last close and flagged."""
 
     def held_buy(self, run: loop.Result, sessions: int) -> tuple[str, int]:
         """(ticker, index in self.days of its buy) for the first buy held for `sessions` sessions in the run."""
