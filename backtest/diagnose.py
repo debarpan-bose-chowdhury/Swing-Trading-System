@@ -1,20 +1,21 @@
 """Where a run made and lost money: every closed lot with its entry and exit reason, the costs it paid, and what the price did after a
-stop; plus the NAV split by regime and ladder rung. Reads a finished replay.Result; changes nothing.
+stop; plus the NAV split by regime and ladder rung. Reads a finished run (backtest.engine.loop.Result, or the old replay.Result);
+changes nothing.
 
-trades(): one row per FIFO (buy lot, sell) piece, the same matching as backtest.tax.lots, with:
+trades(): one row per FIFO (buy lot, sell) piece, the pieces of backtest.tax.lots (so the loss report and the tax agree), with:
   gross = (sell price - buy price) x qty, at the fill prices (slippage already inside them)
-  slip  = the slippage part of those prices (what a fill at the plain Open would have saved)
+  slip  = the slippage part of those prices (what a fill at the plain Open would have saved, at the bucket's fixed bps)
   charges = brokerage, STT, stamp, exchange, SEBI, GST and DP, allocated per share
-  net = gross - charges; after21 / after63 = the stock's adjusted return over the 21 / 63 sessions after the sale
+  net = gross - charges (= the lot's tax P&L); after21 / after63 = the stock's adjusted return over the 21 / 63 sessions after the sale
+A closed piece's bucket is the sell's; reasons come from the run's reasons, row-aligned with its fills.
 Positions still open on the last day are marked at that day's close with exit reason OPEN.
 """
-
-from collections import defaultdict, deque
 
 import numpy as np
 import pandas as pd
 
 from app.analyst import costs
+from backtest import tax
 
 HOLD_BANDS = [(0, 5, "<1w"), (5, 21, "1w-1m"), (21, 63, "1-3m"), (63, 252, "3-12m"), (252, 10**6, ">1y")]
 
@@ -26,57 +27,45 @@ def _slip_part(c: dict, bucket: str, side: str, price: float) -> float:
 
 def trades(result, data, c: dict) -> pd.DataFrame:
     """Closed and open lot pieces of a run (see the module text)."""
-    f = result.fills.copy()
+    f = result.fills
     if f.empty:
         return pd.DataFrame()
-    f["reason"] = result.reasons if len(result.reasons) == len(f) else ""
-    nav = result.nav.set_index("date")
-    days = list(data.index.Date)
-    pos = {d: i for i, d in enumerate(days)}
-    regime_at = nav.active_regime.to_dict()
-    queues: dict[str, deque] = defaultdict(deque)
-    out = []
-
-    def piece(t, lot, qty, sell_date, sell_price, sell_cps, sell_slip, reason, bucket):
-        buy_price, buy_date, buy_cps, buy_slip, buy_reason = lot[1], lot[2], lot[3], lot[4], lot[5]
-        gross = (sell_price - buy_price) * qty
-        charges = (buy_cps + sell_cps) * qty
-        held = pos.get(sell_date, len(days)) - pos.get(buy_date, 0)
-        row = {"ticker": t, "bucket": bucket, "buyDate": buy_date, "buyReason": buy_reason, "entryRegime": regime_at.get(buy_date, ""),
-               "sellDate": sell_date, "exitReason": reason, "qty": qty, "buyPrice": buy_price, "sellPrice": sell_price,
-               "costBasis": buy_price * qty, "gross": gross, "slip": (buy_slip + sell_slip) * qty, "charges": charges, "net": gross - charges,
-               "ret": sell_price / buy_price - 1, "sessions": held, "after21": np.nan, "after63": np.nan}
-        if reason not in ("OPEN", "VANISH") and t in data.series:
-            adj = data.series[t].set_index("Date").AdjClose
-            if sell_date in adj.index:
-                i = adj.index.get_loc(sell_date)
-                for n in (21, 63):
-                    if i + n < len(adj):
-                        row[f"after{n}"] = adj.iloc[i + n] / adj.iloc[i] - 1
-        out.append(row)
-
-    for r in f.itertuples():
-        cps = r.charges / r.qty
-        slip = _slip_part(c, r.bucket, r.side, r.price) if r.reason != "VANISH" else 0.0
-        if r.side == "BUY":
-            queues[r.ticker].append([r.qty, r.price, r.trade_date, cps, slip, r.reason, r.bucket])
-            continue
-        left, q = r.qty, queues[r.ticker]
-        while left > 0 and q:
-            lot = q[0]
-            take = min(left, lot[0])
-            piece(r.ticker, lot, take, r.trade_date, r.price, cps, slip, r.reason, r.bucket)
-            lot[0] -= take
-            left -= take
-            if lot[0] == 0:
-                q.popleft()
+    why = list(result.reasons)
+    if len(why) != len(f):
+        raise ValueError(f"{len(why)} reasons for {len(f)} fills: the run's reasons must be row-aligned with its fills")
+    bucket, side = list(f.bucket), list(f.side)
+    slip = [0.0 if w == "VANISH" else _slip_part(c, b, s, p) for w, b, s, p in zip(why, bucket, side, f.price, strict=True)]
+    regime_at = dict(zip(result.nav.date, result.nav.active_regime, strict=True))
+    pos = {d: i for i, d in enumerate(data.index.Date)}
+    pieces = tax.lots(f)
     end = result.nav.date.iloc[-1]
-    for t, q in queues.items():
-        for lot in q:
-            if lot[0] > 0:
-                i = data.cut(t, end)
-                close = float(data.series[t].Close.iloc[i - 1]) if i else lot[1]
-                piece(t, lot, lot[0], end, close, 0.0, 0.0, "OPEN", lot[6])
+    left = f.qty.where(f.side == "BUY", 0).astype(int).to_numpy()  # what is still open of each buy
+    np.subtract.at(left, pieces.buy_row.to_numpy(int), pieces.qty.to_numpy(int))
+    rows = [dict(ticker=p.ticker, buy_row=p.buy_row, sell_row=p.sell_row, sell_date=p.sell_date, qty=p.qty, buy_price=p.buy_price,
+                 sell_price=p.sell_price, charges=(p.buy_cps + p.sell_cps) * p.qty, sell_slip=slip[p.sell_row], reason=why[p.sell_row],
+                 bucket=bucket[p.sell_row]) for p in pieces.itertuples()]
+    for i in np.flatnonzero(left):
+        t = f.ticker.iloc[i]
+        close = float(data.series[t].Close.iloc[data.cut(t, end) - 1])
+        rows.append(dict(ticker=t, buy_row=i, sell_row=None, sell_date=end, qty=int(left[i]), buy_price=float(f.price.iloc[i]),
+                         sell_price=close, charges=float(f.charges.iloc[i] / f.qty.iloc[i]) * int(left[i]), sell_slip=0.0, reason="OPEN",
+                         bucket=bucket[i]))
+    out = []
+    for r in rows:
+        b, t = r["buy_row"], r["ticker"]
+        buy_date, gross = f.trade_date.iloc[b], (r["sell_price"] - r["buy_price"]) * r["qty"]
+        row = {"ticker": t, "bucket": r["bucket"], "buyDate": buy_date, "buyReason": why[b], "entryRegime": regime_at.get(buy_date, ""),
+               "sellDate": r["sell_date"], "exitReason": r["reason"], "qty": r["qty"], "buyPrice": r["buy_price"], "sellPrice": r["sell_price"],
+               "costBasis": r["buy_price"] * r["qty"], "gross": gross, "slip": (slip[b] + r["sell_slip"]) * r["qty"], "charges": r["charges"],
+               "net": gross - r["charges"], "ret": r["sell_price"] / r["buy_price"] - 1,
+               "sessions": pos[r["sell_date"]] - pos[buy_date], "after21": np.nan, "after63": np.nan}
+        if r["reason"] not in ("OPEN", "VANISH"):
+            adj = data.series[t].set_index("Date").AdjClose
+            i = adj.index.get_loc(r["sell_date"])
+            for n in (21, 63):
+                if i + n < len(adj):
+                    row[f"after{n}"] = adj.iloc[i + n] / adj.iloc[i] - 1
+        out.append(row)
     df = pd.DataFrame(out)
     df["holdBand"] = pd.cut(df.sessions, [b[0] for b in HOLD_BANDS] + [HOLD_BANDS[-1][1]], labels=[b[2] for b in HOLD_BANDS], right=False)
     df["sellYear"] = df.sellDate.str[:4]
@@ -108,7 +97,7 @@ def by_state(result, data) -> pd.DataFrame:
 
 def reconcile(result, df: pd.DataFrame, capital: float) -> dict:
     """Final NAV less capital against the sum of lot P&L and dividends: the gap is what the accounting cannot explain."""
-    dividends = sum(d.get("amountInr", d.get("amount", 0.0)) for d in result.dividends)
+    dividends = sum(d["amountInr"] for d in result.dividends)
     explained = float(df.net.sum()) + dividends
     change = float(result.nav.nav.iloc[-1]) - capital
     return {"navChange": round(change, 2), "lotsNet": round(float(df.net.sum()), 2), "dividends": round(dividends, 2),

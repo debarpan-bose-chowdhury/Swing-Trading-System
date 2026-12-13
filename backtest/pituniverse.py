@@ -6,6 +6,8 @@ Ranking (bhavcopy only, so dead names are in it): on a rebalance date every name
 Only data up to the date is used, so a name's label on day t cannot depend on what happened later.
 
 Prices: the stored Yahoo series wherever Yahoo has the name (today's names); otherwise the bhavcopy rows adjusted by adjust.py.
+A renamed name that Yahoo has keeps its pre-rename bhavcopy history: the adjusted bhavcopy rows dated before the Yahoo series'
+first date go in front of it (splice), both when the bands are ranked and when attach() loads the layer.
 Only names that were in the top `scopeTop` at some month end are priced (scope), which keeps the corporate-action review small.
 A name whose derived series is unusable is skipped when ranking, so the bands stay full, and the skipped slots are counted as
 "holes" in the report: that count is the survivorship bias still left in.
@@ -71,6 +73,19 @@ def usable(series: pd.DataFrame, day: str, gap: int = 5) -> bool:
     return bool(i) and (pd.Timestamp(day) - pd.Timestamp(series.Date.iloc[i - 1])).days <= gap
 
 
+def splice(yahoo: pd.DataFrame, derived: pd.DataFrame | None) -> pd.DataFrame:
+    """The Yahoo series with the derived (bhavcopy) rows dated before its first date in front: a renamed name's pre-rename history.
+    Their AdjClose is scaled by Yahoo's first AdjClose / Close, so the adjusted series has no step at the join."""
+    if derived is None or yahoo.empty:
+        return yahoo
+    pre = derived[derived.Date < yahoo.Date.iloc[0]]
+    if pre.empty:
+        return yahoo
+    first = yahoo.iloc[0]
+    pre = pre.assign(Ticker=first.Ticker, AdjClose=pre.AdjClose * (float(first.AdjClose) / float(first.Close)))
+    return pd.concat([pre, yahoo], ignore_index=True)
+
+
 class Membership:
     """bucket -> symbols for each rebalance date; at(asof) is the newest membership on or before asof."""
 
@@ -127,7 +142,7 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
     preds: dict[str, list[str]] = {}
     for old, new in final.items():
         preds.setdefault(new, []).append(old)
-    need = [s for s in scope if s not in yahoo_series]
+    need = [s for s in scope if s not in yahoo_series or s in preds]  # a renamed Yahoo name: its pre-rename history
     sub = rows[rows.Ticker.isin(set(need) | {o for s in need for o in preds.get(s, [])})]
     sub = sub.assign(Final=sub.Ticker.map(lambda t: final.get(t, t)))
     for sym, group in sub.groupby("Final"):
@@ -138,7 +153,7 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
             kept += 1
         if rep["cutAt"]:
             cuts.append((sym, rep["cutAt"][-1], len(g), len(series)))
-    allseries = {**{s: yahoo_series[s] for s in scope if s in yahoo_series}, **derived}
+    allseries = {**derived, **{s: splice(yahoo_series[s], derived.get(s)) for s in scope if s in yahoo_series}}
 
     dates = [str(d.date()) for d in rebalance_dates(pd.DatetimeIndex(index_dates))]
     med = trailing_median(panel[[c for c in scope if c in panel.columns]], dates, u["rankWindow"], u["rankMinObs"])
@@ -151,7 +166,8 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
     report = {
         "scope": len(scope),
         "fromYahoo": len([s for s in scope if s in yahoo_series]),
-        "derived": len(derived),
+        "derived": len([s for s in derived if s not in yahoo_series]),
+        "renamedHistoryKept": len([s for s in derived if s in yahoo_series and len(allseries[s]) > len(yahoo_series[s])]),
         "scopeWithoutUsableSeries": len(set(scope) - set(allseries)),
         "cuts": len(cuts),
         "cutExamples": cuts[:15],
@@ -168,7 +184,8 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
 
 
 def attach(data, cfg: dict) -> None:
-    """Add the derived series and the membership to a PitData loaded from Yahoo's files (mode "pit")."""
+    """Add the derived series and the membership to a PitData loaded from Yahoo's files (mode "pit"). A name in both keeps the Yahoo
+    series with the derived rows before its first date in front (splice: a renamed name's pre-rename history)."""
     from backtest.prep import MissingInput
     d = Path(cfg["paths"]["data"]) / PIT_DIR
     if not (d / MEMBER_FILE).exists():
@@ -178,4 +195,6 @@ def attach(data, cfg: dict) -> None:
     if (d / SERIES_FILE).exists():
         s = pd.read_parquet(d / SERIES_FILE)
         extra = {t: g.reset_index(drop=True) for t, g in s.groupby("Ticker")}
+    for t in [t for t in extra if t in data.series]:
+        data.series[t] = splice(data.series[t], extra.pop(t))
     data.add_pit(extra, mem)

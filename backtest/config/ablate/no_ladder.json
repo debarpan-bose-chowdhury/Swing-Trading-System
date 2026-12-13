@@ -1,0 +1,15 @@
+{
+  "_note": "Ablation: no drawdown ladder (rungs at 97/98/99% drawdown never bind before a 99.5% drawdown).",
+  "overrides": {
+    "risk": {
+      "ladder": {
+        "levels": [
+          {"drawdownPct": 0.97, "maxInvestedPct": 1.0},
+          {"drawdownPct": 0.98, "maxInvestedPct": 1.0},
+          {"drawdownPct": 0.99, "maxInvestedPct": 1.0},
+          {"drawdownPct": 0.995, "maxInvestedPct": 0.0}
+        ]
+      }
+    }
+  }
+}

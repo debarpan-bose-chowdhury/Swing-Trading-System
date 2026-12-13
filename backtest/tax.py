@@ -24,8 +24,10 @@ def row_at(schedule: list[dict], day: str) -> dict:
 
 def lots(fills: pd.DataFrame) -> pd.DataFrame:
     """One row per (buy lot, sell) piece: ticker, buy_date, sell_date, qty, pnl, long (FIFO lot age), book_long (the live book's entry date),
-    buy_price, sell_price (the fill prices) and buy_row, sell_row (the positions of the buy and the sell in `fills`, e.g. for their reasons)."""
-    cols = ["ticker", "buy_date", "sell_date", "qty", "pnl", "long", "book_long", "buy_price", "sell_price", "buy_row", "sell_row"]
+    buy_price, sell_price (the fill prices), buy_cps, sell_cps (each fill's charges per share; pnl = price difference less both, x qty)
+    and buy_row, sell_row (the positions of the buy and the sell in `fills`, e.g. for their reasons and buckets)."""
+    cols = ["ticker", "buy_date", "sell_date", "qty", "pnl", "long", "book_long", "buy_price", "sell_price", "buy_cps", "sell_cps", "buy_row",
+            "sell_row"]
     if fills.empty:
         return pd.DataFrame(columns=cols)
     queues: dict[str, deque] = defaultdict(deque)
@@ -43,7 +45,7 @@ def lots(fills: pd.DataFrame) -> pd.DataFrame:
                         "pnl": (f.price - lot[1]) * take - (lot[3] + sell_cps) * take,
                         "long": holding_is_long(lot[2], f.trade_date),
                         "book_long": is_date(f.book_entry_date) and holding_is_long(f.book_entry_date, f.trade_date),
-                        "buy_price": lot[1], "sell_price": f.price, "buy_row": lot[4], "sell_row": row})
+                        "buy_price": lot[1], "sell_price": f.price, "buy_cps": lot[3], "sell_cps": sell_cps, "buy_row": lot[4], "sell_row": row})
             lot[0] -= take
             left -= take
             if lot[0] == 0:

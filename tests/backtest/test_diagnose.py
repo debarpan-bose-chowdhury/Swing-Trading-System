@@ -4,7 +4,10 @@ import unittest
 
 import pandas as pd
 
-from backtest import diagnose, xcheck
+from backtest import diagnose, tax, xcheck
+from backtest import run as runner
+from backtest.engine import analyzer
+from tests.backtest.engine.test_runner import Runner
 from tests.backtest.test_replay import CAPITAL, Replay
 
 
@@ -53,21 +56,42 @@ class Momentum(Replay):
         self.assertEqual(len(nav), len([d for d in self.days if self.start <= d <= self.end]))
         self.assertTrue((nav > 0).all())
         self.assertAlmostEqual(nav.iloc[0], CAPITAL, delta=CAPITAL * 0.02)
-        self.assertIn("cagr", xcheck.stats(nav))
+        got = xcheck.stats(nav, self.risk)
+        m = analyzer.metrics(nav, None, self.risk["evaluator"]["riskFreeRatePct"], None)
+        self.assertEqual(got, {k: m[k] for k in ("cagr", "vol", "sharpe", "maxDrawdown")})  # the report's own metrics
         self.assertIsInstance(nav.index, pd.DatetimeIndex)
 
 
+class OnTheEngine(Runner):
+    """The loss report on a run of the event-driven engine (backtest.run.simulate)."""
 
-class Ablate(unittest.TestCase):
-    def test_every_variant_is_a_valid_config(self):
-        from app.analyst import common as analyst_common
-        from app.risk import common as risk_common
-        from backtest import ablate, world
-        risk, analyst = risk_common.load_config("run"), analyst_common.load_config()
-        for name, (r, a) in ablate.VARIANTS.items():
-            with self.subTest(name):
-                risk_common.validate(world.deep_merge(risk, r), "run")
-                analyst_common.validate(world.deep_merge(analyst, a))
+    def test_diagnose_lots_equal_tax_lots(self):
+        kept: list = []
+        runner.simulate(runner.prepare(self.cfg, self.days[400], None), kept)
+        r, data, risk = kept[0]
+        df = diagnose.trades(r, data, risk["costs"])
+        pieces = tax.lots(r.fills)
+        closed = df[df.exitReason != "OPEN"].reset_index(drop=True)
+        self.assertGreater(len(pieces), 5)
+        mine = closed[["ticker", "buyDate", "sellDate", "qty", "buyPrice", "sellPrice", "net"]]
+        theirs = pieces[["ticker", "buy_date", "sell_date", "qty", "buy_price", "sell_price", "pnl"]].set_axis(mine.columns, axis=1)
+        pd.testing.assert_frame_equal(mine, theirs, check_dtype=False)  # the same pieces, and net is the tax P&L exactly
+        self.assertEqual(list(closed.exitReason), [r.reasons[i] for i in pieces.sell_row])
+        self.assertEqual(list(closed.buyReason), [r.reasons[i] for i in pieces.buy_row])
+        self.assertEqual(list(closed.bucket), list(r.fills.bucket.iloc[pieces.sell_row]))
+        held = r.fills.assign(q=r.fills.qty.where(r.fills.side == "BUY", -r.fills.qty)).groupby("ticker").q.sum()
+        still = df[df.exitReason == "OPEN"].groupby("ticker").qty.sum()
+        self.assertEqual(still.to_dict(), held[held > 0].to_dict())  # what is still held is OPEN
+        rec = diagnose.reconcile(r, df, self.cfg["capital"]["inr"])
+        self.assertLess(abs(rec["unexplained"]), 1.0, rec)
+
+    def test_reasons_out_of_step_with_the_fills_are_refused(self):
+        kept: list = []
+        runner.simulate(runner.prepare(self.cfg, self.days[400], None), kept)
+        r, data, risk = kept[0]
+        r.reasons.pop()
+        with self.assertRaisesRegex(ValueError, "row-aligned"):
+            diagnose.trades(r, data, risk["costs"])
 
 
 if __name__ == "__main__":

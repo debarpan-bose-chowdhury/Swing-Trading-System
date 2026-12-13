@@ -1,0 +1,18 @@
+{
+  "_note": "Ablation: no_ladder.json and no_stops.json together.",
+  "overrides": {
+    "risk": {
+      "ladder": {
+        "levels": [
+          {"drawdownPct": 0.97, "maxInvestedPct": 1.0},
+          {"drawdownPct": 0.98, "maxInvestedPct": 1.0},
+          {"drawdownPct": 0.99, "maxInvestedPct": 1.0},
+          {"drawdownPct": 0.995, "maxInvestedPct": 0.0}
+        ]
+      },
+      "stops": {"clampPct": {"LargeCap": [0.9, 0.95], "MidCap": [0.9, 0.95], "SmallCap": [0.9, 0.95]}},
+      "sizing": {"riskPerPositionPct": 0.1},
+      "heat": {"capPct": 1.0}
+    }
+  }
+}

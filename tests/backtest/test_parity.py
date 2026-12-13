@@ -1,13 +1,16 @@
 """backtest.parity: the comparison logic, on the synthetic world whose live replay the targets tests already match."""
 
+import contextlib
 import copy
+import io
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from app.analyst.common import Gate
 from app.market.tradingcal import Calendar
 from backtest import parity
-from backtest.targets import Targets
 from tests.backtest.test_targets import World
 
 
@@ -46,7 +49,7 @@ class Helpers(unittest.TestCase):
 class OnTheSyntheticWorld(World):
     def setUp(self):
         super().setUp()
-        self.tg = Targets(self.data, self.cfg)
+        self.tg = parity.Backtest(self.data, self.cfg)
         self.replay = lambda acfg, d: self.live(d)
 
     def test_the_backtest_matches_the_apps_replay_on_recent_and_older_dates(self):
@@ -57,15 +60,32 @@ class OnTheSyntheticWorld(World):
     def test_a_different_config_is_caught(self):
         other = copy.deepcopy(self.cfg)
         other["strategies"]["BULL"]["LargeCap"]["top_n"] = 1
-        part = parity.check_targets({}, self.cfg, Targets(self.data, other), 6, 0, self.replay)
+        part = parity.check_targets({}, self.cfg, parity.Backtest(self.data, other), 6, 0, self.replay)
         self.assertIn("DIFF", {r["status"] for r in part["rows"]})
 
     def test_a_refused_replay_is_reported_not_counted_as_a_mismatch(self):
         def refuse(acfg, d):
-            raise ValueError("bucket file too old")
+            raise Gate("Ticker Data has not finished")
         part = parity.check_targets({}, self.cfg, self.tg, 2, 0, refuse)
         self.assertEqual({r["status"] for r in part["rows"]}, {"LIVE_REFUSED"})
-        self.assertIn("bucket file too old", part["rows"][0]["detail"])
+        self.assertIn("Ticker Data has not finished", part["rows"][0]["detail"])
+
+    def test_parity_reports_a_crash_as_a_failure(self):
+        """Only the app's Gate is a refusal: any other error from the replay stops the check, and the CLI exits 1 saying FAILED."""
+        def crash(acfg, d):
+            raise KeyError("strategies")
+        with self.assertRaises(KeyError):
+            parity.check_targets({}, self.cfg, self.tg, 2, 0, crash)
+        err = io.StringIO()
+        with (patch.object(parity.config, "load", return_value={"paths": {"data": "out"}, "universe": {}}),
+              patch.object(parity.analyst_common, "load_config", return_value=self.cfg),
+              patch.object(parity.risk_common, "load_config", return_value={"paths": {"risk": str(self.root / "data/risk")}}),
+              patch.object(parity.prep, "load_pit", return_value=self.data), patch.object(parity, "live_replay", side_effect=KeyError("x")),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err)):
+            code = parity.main(["--targets", "--recent", "1", "--spread", "0"])
+        self.assertEqual(code, 1)
+        self.assertIn("parity: FAILED: KeyError", err.getvalue())
+        self.assertFalse(Path("out/parity/report.json").exists())  # nothing written: a crash is not a report
 
     def test_stored_target_files_are_compared_and_numbers_get_a_tolerance(self):
         d = [x for x, a in zip(self.tg.dates, self.tg.active, strict=True) if a != "Unknown"][-1]
@@ -138,7 +158,7 @@ class Universe(World):
         for f in list(storage.glob("*_*.csv")):  # every bucket file is now dated after the dates replayed
             b = f.stem.rsplit("_", 1)[0]
             f.rename(storage / f"{b}_2030-01-01.csv")
-        tg = Targets(self.data, self.cfg)
+        tg = parity.Backtest(self.data, self.cfg)
         d = [x for x, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"][-1]
         got = parity.live_replay(self.cfg, d)
         self.assertEqual(parity.diff(tg.build(d), got, 1e-9)[0], [])
@@ -146,7 +166,7 @@ class Universe(World):
             parity.live_replay(self.cfg, d, app_universe=True)
 
     def test_pick_gaps_and_their_explanation_name_the_cause(self):
-        tg = Targets(self.data, self.cfg)
+        tg = parity.Backtest(self.data, self.cfg)
         d = [x for x, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"][-1]
         mine = tg.build(d)
         live = copy.deepcopy(mine)

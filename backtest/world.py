@@ -26,12 +26,18 @@ def deep_merge(base: dict, over: dict) -> dict:
 
 
 def app_configs(cfg: dict) -> tuple[dict, dict]:
-    """(risk config, analyst config): the live files with the backtest overrides applied and validated."""
+    """(risk config, analyst config): the live files with the backtest overrides applied and validated.
+
+    The risk config's costs are the Analyst's cost model (risk validate reads them from analyst.json on disk), so they are set
+    from the analyst config with overrides.analyst applied; overrides.risk.costs would be overwritten and is refused."""
     config.refuse_removed(cfg)  # e.g. a stale capital.composition: the analyst composition is the only one now
+    if "costs" in cfg["overrides"]["risk"]:
+        raise ValueError("overrides.risk.costs has no effect (the risk config reads the Analyst's costs): set overrides.analyst.costs")
     analyst = deep_merge(analyst_common.load_config(), cfg["overrides"]["analyst"])
     analyst_common.validate(analyst)
     risk = deep_merge(risk_common.load_config("run"), cfg["overrides"]["risk"])
     risk_common.validate(risk, "run")
+    risk["costs"] = copy.deepcopy(analyst["costs"])
     return risk, analyst
 
 

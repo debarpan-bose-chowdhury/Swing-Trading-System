@@ -126,6 +126,31 @@ class BuildTests(TreeCase):
         self.assertEqual(data.members("2019-01-01")["LargeCap"], set())
         self.assertNotEqual(h0, data.data_hash())
 
+    def test_attach_keeps_pre_rename_history(self):
+        """OLDN was renamed NEWN on day 100 and Yahoo has NEWN only from then: the bhavcopy rows before Yahoo's first date stay in
+        front of the Yahoo series (AdjClose scaled to Yahoo's first adjusted/raw ratio), for the ranking and after attach."""
+        bhav_file = Path("backtest/data/bhav/bhav_2020.parquet")
+        rows = [("OLDN" if i < 100 else "NEWN", d, "EQ", 50.0, 51.0, 49.0, 50.0, 50.0, 1000.0, 2e9, "") for i, d in enumerate(self.days)]
+        extra = pd.DataFrame(rows, columns=["Ticker", "Date", "Series", "Open", "High", "Low", "Close", "PrevClose", "Volume", "Value", "Isin"])
+        pd.concat([pd.read_parquet(bhav_file), extra], ignore_index=True).to_parquet(bhav_file, index=False)
+        pd.DataFrame([{"Old": "OLDN", "New": "NEWN", "Date": self.days[100], "Source": "MANUAL", "GapDays": 0}]).to_csv(
+            "backtest/data/symbol_links.csv", index=False)
+        yahoo_new = bars("NEWN", self.days[100:], 50.0, volume=1000, adj_factor=0.9)
+        yahoo = {**self.yahoo, "NEWN": yahoo_new}
+        r = pu.build(self.cfg, yahoo, self.index_dates)
+        self.assertEqual(r["renamedHistoryKept"], 1)
+        mem = pd.read_parquet("backtest/data/pit/membership.parquet")
+        early = mem[mem.Date == mem.Date[mem.Date <= self.days[90]].max()]
+        self.assertIn("NEWN", set(early[early.Bucket == "LargeCap"].Symbol))  # ranked (usable) before Yahoo's first date
+        data = pit.PitData(copy.deepcopy(yahoo), self.yahoo["BIG"].assign(Ticker="^NSEI"), {"LargeCap": ["BIG"], "MidCap": [], "SmallCap": []})
+        pu.attach(data, self.cfg)
+        s = data.series["NEWN"]
+        self.assertEqual(list(s.Date), self.days)  # the pre-rename history, then Yahoo's rows
+        pd.testing.assert_frame_equal(s.iloc[100:].reset_index(drop=True), yahoo_new, check_dtype=False)  # Yahoo's rows untouched
+        self.assertEqual(set(s.Ticker), {"NEWN"})
+        self.assertAlmostEqual(float(s.AdjClose.iloc[99] / s.Close.iloc[99]), 0.9)  # no step in the adjusted series at the join
+        self.assertIn("NEWN", data.members(self.days[90])["LargeCap"])
+
     def test_pit_mode_is_refused_until_the_adjustment_is_validated(self):
         shutil_cfg = copy.deepcopy(self.cfg)
         shutil_cfg["universe"]["mode"] = "pit"

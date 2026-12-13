@@ -16,7 +16,8 @@ from app.strategy import registry
 from app.strategy.base import Decision
 from backtest import config, pit, prep, world
 from backtest import run as runner
-from backtest.engine import loop
+from backtest.dividends import Dividends
+from backtest.engine import loop, report
 from backtest.engine.evaluation import Holdout
 from tests.backtest.helpers import repo_config
 from tests.backtest.test_targets import BUCKETS, World
@@ -373,6 +374,19 @@ class TriCoverage(Runner):
         code, out, err = self.main("--check")
         self.assertEqual(code, 0, err)
         self.assertIn("Nifty 50 TRI covers", out)
+
+
+class DividendsFile(Runner):
+    def test_missing_dividends_file_is_labelled(self):
+        """No backtest/data/dividends.csv: the run says so in its labels (Dividends.load marks it), not silently; with the file, no label."""
+        path = Path(self.cfg["paths"]["data"]) / "dividends.csv"
+        self.assertFalse(path.exists())
+        self.assertFalse(Dividends.load(path).found)
+        self.assertIn(report.NO_DIVIDENDS_LABEL, self.simulate()["labels"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"Ticker": ["L1"], "ExDate": [self.days[450]], "Amount": [1.0]}).to_csv(path, index=False)
+        self.assertTrue(Dividends.load(path).found)
+        self.assertNotIn(report.NO_DIVIDENDS_LABEL, self.simulate()["labels"])
 
 
 class StartChecks(Runner):

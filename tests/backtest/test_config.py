@@ -1,9 +1,15 @@
 import copy
 import io
+import json
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
-from backtest import config, run
+from backtest import config, run, world
+
+REPO = Path(__file__).resolve().parents[2]
+CONFIGS = REPO / "backtest/config"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def cfg() -> dict:
@@ -49,6 +55,52 @@ class ConfigTests(unittest.TestCase):
 
     def test_unsupported_fill_mode(self):
         self.bad(lambda c: c["fill"].update(mode="vwap"))
+
+
+def _subset(over, merged) -> bool:
+    """Every key of `over` is in `merged` with the same value (dicts compared key by key; lists and scalars as a whole)."""
+    if isinstance(over, dict):
+        return isinstance(merged, dict) and all(k in merged and _subset(v, merged[k]) for k, v in over.items())
+    return over == merged
+
+
+class OverlayFiles(unittest.TestCase):
+    """The shipped overlays hold only the keys that differ and are stacked (--overlay A --overlay B; --compare FILE ...)."""
+
+    def test_variant_overlay_equals_old_full_file(self):
+        """simple_keep30 / simple_no_small stacked on simple.json give exactly the old full files (commit 81afd42), apart from the
+        _note text, which now says how to stack them."""
+        for name in ("simple_keep30", "simple_no_small"):
+            with self.subTest(name):
+                stacked = world.apply_overlay({}, [str(CONFIGS / "simple.json"), str(CONFIGS / f"{name}.json")])
+                old = json.loads((FIXTURES / f"{name}_full.json").read_text(encoding="utf-8"))
+                stacked.pop("_note"), old.pop("_note")
+                self.assertEqual(stacked, old)
+                alone = json.loads((CONFIGS / f"{name}.json").read_text(encoding="utf-8"))
+                self.assertLess(len(json.dumps(alone)), len(json.dumps(old)) / 3)  # only the differing keys
+
+    def test_every_ablate_overlay_validates_and_stacks(self):
+        files = sorted((CONFIGS / "ablate").glob("*.json"))
+        self.assertEqual({f.stem for f in files}, {"shipped", "no_ladder", "no_stops", "no_ladder_no_stops", "cash_in_bear", "no_heat_cap",
+                                                   "half_slippage", "same_strategy_12_1"})
+        base_risk, base_analyst = world.app_configs(cfg())
+        for f in files:
+            with self.subTest(f.stem):
+                over = json.loads(f.read_text(encoding="utf-8"))
+                stacked = run.load_config([str(f)])
+                config.validate(stacked)
+                risk, analyst = world.app_configs(stacked)  # the live configs with the overrides applied, validated by the app
+                ov = over.get("overrides", {})
+                self.assertTrue(_subset(ov.get("risk", {}), risk) and _subset(ov.get("analyst", {}), analyst))
+                if f.stem != "shipped":
+                    self.assertNotEqual((risk, analyst), (base_risk, base_analyst))
+                for layer in (run.load_config([str(CONFIGS / "simple.json"), str(f)]),):  # stacks after another design too
+                    config.validate(layer)
+                    world.app_configs(layer)
+        with self.assertRaisesRegex(ValueError, "overrides.analyst.costs"):  # the risk config would overwrite it with the file's costs
+            world.app_configs(run.load_config(sets=["risk.costs.slippageBpsPerSide.LargeCap=1"]))
+        half = world.app_configs(run.load_config([str(CONFIGS / "ablate/half_slippage.json")]))[0]["costs"]["slippageBpsPerSide"]
+        self.assertEqual(half, {b: v / 2 for b, v in base_risk["costs"]["slippageBpsPerSide"].items()})  # today's bps, halved
 
 
 class CheckTests(unittest.TestCase):

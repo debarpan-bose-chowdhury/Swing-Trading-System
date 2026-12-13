@@ -229,12 +229,12 @@ def _check_min_rows(data: pit.PitData, analyst: dict, first: str) -> None:
         raise Refused(f"regime.minRows: the index has {have} rows up to the first session {first}, need {need}; {ok}")
 
 
-def _dividends(cfg: dict, before: str | None) -> tuple[Dividends, bool]:
-    path = Path(cfg["paths"]["data"]) / "dividends.csv"
-    divs = Dividends.load(path)
+def _dividends(cfg: dict, before: str | None) -> Dividends:
+    """backtest/data/dividends.csv cut before `before` (a locked run); found False (no file) puts the "no dividends file" label on the report."""
+    divs = Dividends.load(Path(cfg["paths"]["data"]) / "dividends.csv")
     if before is not None:
         divs.by_date = defaultdict(list, {d: v for d, v in divs.by_date.items() if d < before})
-    return divs, path.exists()
+    return divs
 
 
 def benchmark(cfg: dict, nav: pd.DataFrame, before: str | None) -> tuple[pd.Series, str]:
@@ -288,7 +288,7 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
                       f"{data.index.Date.iloc[0]} to {data.index.Date.iloc[-1]})")
     _check_min_rows(data, analyst, sessions[0])
     closed = [d for d in checks.calendar_check(cal, list(data.index.Date))["notTrading"] if sessions[0] <= d <= sessions[-1]]
-    divs, has_divs = _dividends(cfg, None if plan.opened else plan.holdout_start)
+    divs = _dividends(cfg, None if plan.opened else plan.holdout_start)
     print(f"[{plan.label}] {cfg['strategy']['name']} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
     r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg, risk), models, risk["liquidity"]["advDays"]),
                  Ledger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"]), sessions, divs, surv_proxy.surveillance_for(data, cfg), cal,
@@ -299,7 +299,7 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
     if keep is not None:
         keep.append((r, data, risk))
     bench, kind = benchmark(cfg, r.nav, None if plan.opened else plan.holdout_start)
-    out = build_result(Outcome(plan, risk, analyst, str(strategy.version), r, data.data_hash(), bench, kind, closed, has_divs, single_path(cfg)))
+    out = build_result(Outcome(plan, risk, analyst, str(strategy.version), r, data.data_hash(), bench, kind, closed, divs.found, single_path(cfg)))
     out["manifest"]["wallSeconds"] = round(time.perf_counter() - t0, 3)
     return out
 

@@ -2,7 +2,8 @@
 
 The stored series are split-adjusted and so is Yahoo's Dividends column, so quantity x amount needs no further adjustment.
 Live shadow never credits dividends (it runs with no cash flows); the backtest does, which is the only intended difference.
-Tax on dividends is not modelled (slab-rate income); the report says so.
+Tax on dividends is not modelled (slab-rate income); the report says so. A missing dividends file is not silent: load() marks it
+(found False) and the run's report carries the "no dividends file" label.
 """
 
 import os
@@ -15,7 +16,8 @@ from backtest.fills import Book
 
 
 class Dividends:
-    def __init__(self, table: pd.DataFrame | None = None):
+    def __init__(self, table: pd.DataFrame | None = None, found: bool = True):
+        self.found = found  # False: load() found no dividends file, so none are credited
         self.by_date: dict[str, list[tuple[str, float]]] = defaultdict(list)
         if table is not None:
             for t, d, a in zip(table.Ticker, table.ExDate, table.Amount.astype(float), strict=True):
@@ -28,7 +30,9 @@ class Dividends:
         if not full.startswith(base + os.sep):  # inline, so the check sits next to the file access
             raise ValueError(f"path escapes the working directory: {path}")
         path = Path(full)
-        return cls(pd.read_csv(path, dtype={"Ticker": str, "ExDate": str}) if path.exists() else None)
+        if not path.exists():
+            return cls(None, found=False)
+        return cls(pd.read_csv(path, dtype={"Ticker": str, "ExDate": str}))
 
     def credit(self, book: Book, asof: str) -> list[dict]:
         """Credit today's dividends for the book's positions as they stood at the previous close. Call before the day's fills."""

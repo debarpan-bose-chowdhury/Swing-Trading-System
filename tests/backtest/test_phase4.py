@@ -231,7 +231,7 @@ class SingleRun(World):
         self.assertEqual(w.analyst["rebalance"]["schedule"], "monthly")
 
     def test_the_no_small_caps_overlay_buys_no_small_cap(self):
-        bt = world.apply_overlay(self.bt, str(REPO / "backtest/config/simple_no_small.json"))
+        bt = world.apply_overlay(self.bt, [str(REPO / f"backtest/config/{n}.json") for n in ("simple", "simple_no_small")])
         config.validate(bt)
         kept = []
         w = world.World.build(bt)
@@ -242,7 +242,7 @@ class SingleRun(World):
         self.assertEqual(w.analyst["composition"]["LargeCap"], 0.6)
 
     def test_the_keep30_overlay_keeps_held_names_down_to_rank_30(self):
-        bt = world.apply_overlay(self.bt, str(REPO / "backtest/config/simple_keep30.json"))
+        bt = world.apply_overlay(self.bt, [str(REPO / f"backtest/config/{n}.json") for n in ("simple", "simple_keep30")])
         config.validate(bt)
         w = world.World.build(bt)
         self.assertEqual(w.analyst["selector"]["keepRank"], 30)

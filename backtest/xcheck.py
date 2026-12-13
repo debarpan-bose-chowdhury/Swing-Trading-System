@@ -5,6 +5,7 @@
 2. momentum(): a plain weekly momentum portfolio on the same point-in-time universe, prices and charges. No stops, no ladder, no
    regime-dependent parameters. It answers "is there anything to earn in this universe with this data?" and gives a yardstick for
    each layer the real system adds. Positions are held in adjusted shares (AdjClose), so dividends on Yahoo names are reinvested.
+   Its figures are backtest.engine.analyzer.metrics, the run report's own conventions (only the portfolio is independent).
 
 CLI, from the repo root: python -m backtest.xcheck [--start D] [--end D] [--universe pit]
 """
@@ -17,7 +18,10 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from backtest import config, world
+from app.analyst import regime
+from app.risk import evaluator
+from backtest import config, prep, world
+from backtest.engine import analyzer
 
 
 def charges(c: dict, side: str, n: float) -> float:
@@ -135,12 +139,10 @@ def momentum(data, history: pd.DataFrame, comp: dict, c: dict, start: str, end: 
     return pd.Series(out)
 
 
-def stats(nav: pd.Series) -> dict:
-    years = (nav.index[-1] - nav.index[0]).days / 365.25
-    dd = nav / nav.cummax() - 1
-    r = nav.pct_change().dropna()
-    return {"total": round(nav.iloc[-1] / nav.iloc[0] - 1, 4), "cagr": round((nav.iloc[-1] / nav.iloc[0]) ** (1 / years) - 1, 4) if years > 0 else None,
-            "maxDD": round(dd.min(), 4), "vol": round(r.std() * 252 ** 0.5, 4), "sharpe": round(r.mean() / r.std() * 252 ** 0.5, 3) if r.std() else None}
+def stats(nav: pd.Series, risk: dict) -> dict:
+    """The headline figures of a NAV series, from analyzer.metrics (the run report's conventions; no benchmark, no trades)."""
+    m = analyzer.metrics(nav, None, risk["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(risk))
+    return {k: m[k] for k in ("cagr", "vol", "sharpe", "maxDrawdown")}
 
 
 SPECS = [
@@ -160,14 +162,16 @@ def main(argv: list[str] | None = None) -> int:
     cfg = config.load()
     if a.universe:
         cfg["universe"]["mode"] = a.universe
-    w = world.World.build(cfg)
-    start = a.start or w.first_known_regime()
-    end = a.end or w.data.index.Date.iloc[-1]
-    c, cap = w.risk["costs"], cfg["capital"]["inr"]
-    bench = pd.Series(w.data.index.Close.to_numpy(float), index=pd.DatetimeIndex(w.data.index.Date)).loc[start:end]
-    rows = {"Nifty 50 (price)": stats(bench)}
+    risk, analyst = world.app_configs(cfg)
+    data = prep.load_pit(cfg)
+    close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
+    history = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))
+    start = a.start or str(history[history.active_regime != "Unknown"].date.iloc[0])  # the first known regime
+    end = a.end or data.index.Date.iloc[-1]
+    c, cap = risk["costs"], cfg["capital"]["inr"]
+    rows = {"Nifty 50 (price)": stats(close.loc[start:end], risk)}
     for s in SPECS:
-        rows[s.name] = stats(momentum(w.data, w.targets.history, w.analyst["composition"], c, start, end, cap, s))
+        rows[s.name] = stats(momentum(data, history, analyst["composition"], c, start, end, cap, s), risk)
         print(f"{s.name}: {rows[s.name]}", flush=True)
     print(json.dumps(rows, indent=1))
     return 0
