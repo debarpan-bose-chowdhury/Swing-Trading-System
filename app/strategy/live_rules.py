@@ -10,6 +10,7 @@ Not reproduced: the live data-quality gates (maxMissingShare, bucket-file age), 
 delta/holdings fields decide() does not read.
 """
 
+import copy
 import logging
 from datetime import date, datetime
 from pathlib import Path
@@ -17,13 +18,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app.analyst import common as analyst_common
 from app.analyst import regime, selector
 from app.market.common import IST
 from app.market.tradingcal import rebalance_dates, scheduled
+from app.risk import common as risk_common
 from app.risk import nav
 from app.risk import run as risk_run
 from app.risk.common import TABLES, Context, Portfolio
+from app.strategy import live_rules_tunables
 from app.strategy.base import Decision, Order, View
+from app.strategy.tunable import LinearConstraint, TunableParam, read_value, write_paths
 
 LOG = logging.getLogger("app.strategy.live_rules")
 NO_PATH = Path("-")  # decide() reads and writes no file; the Portfolio's paths are never used
@@ -71,6 +76,60 @@ class LiveRules:
         self._last_good: str | None = None
         self._hist_key, self._hist, self._active = None, pd.DataFrame(columns=regime.HISTORY_COLS), []
         self._regime_cache = None  # _regime_history's kept weeks: (closes they cover, those closes, their dates, rows, state after)
+
+    # --- tunable settings (used by the HPO engine; a live run never calls these) ---------------------------------------
+    @classmethod
+    def tunables(cls) -> tuple[tuple[TunableParam, ...], tuple[LinearConstraint, ...]]:
+        """The settings a study may tune, with their hard limits, and the constraints between them."""
+        return live_rules_tunables.PARAMS, live_rules_tunables.CONSTRAINTS
+
+    @classmethod
+    def _paths(cls, param: TunableParam, analyst: dict) -> tuple[str, ...]:
+        """The paths a setting's value is read from."""
+        return param.paths
+
+    @classmethod
+    def read_params(cls, risk: dict, analyst: dict) -> dict:
+        """The value of every tunable setting in the configs (read_value of its paths: KeyError if missing, ValueError if they disagree)."""
+        cfgs = {"risk": risk, "analyst": analyst}
+        return {p.key: read_value(cfgs[p.target], cls._paths(p, analyst)) for p in cls.tunables()[0]}
+
+    @classmethod
+    def _write(cls, values: dict, cfgs: dict) -> None:
+        """Write each given setting's paths in the (copied) configs."""
+        by_key = {p.key: p for p in cls.tunables()[0]}
+        for key, value in values.items():
+            write_paths(cfgs[by_key[key].target], by_key[key].paths, value)
+
+    @classmethod
+    def apply_params(cls, values: dict, risk: dict, analyst: dict) -> tuple[dict, dict]:
+        """(risk, analyst): copies of the configs with the given settings written (the rest keep their values), regime.minRows raised to
+        what the slowest regime window needs, then checked against the constraints and the app's own validators. ValueError names
+        an unknown setting, a value outside its limits or off its grid, a broken constraint or the validator's complaint."""
+        params, constraints = cls.tunables()
+        by_key = {p.key: p for p in params}
+        unknown = sorted(set(values) - set(by_key))
+        if unknown:
+            raise ValueError(f"{cls.name}: unknown settings {', '.join(unknown)}")
+        for key, value in values.items():
+            p = by_key[key]
+            if not p.contains(value):
+                raise ValueError(f"{cls.name}: {key}={value!r} is outside {p.low}..{p.high} step {p.step}")
+        cfgs = {"risk": copy.deepcopy(risk), "analyst": copy.deepcopy(analyst)}
+        try:
+            cls._write(values, cfgs)
+            r = cfgs["analyst"]["regime"]
+            longest = max(r.get("smaSlow", 200), r.get("momentumDays", 63)) + r.get("unknownExtra", regime.UNKNOWN_EXTRA) + 1
+            r["minRows"] = max(r["minRows"], longest)  # data sufficiency follows the regime windows
+            now = cls.read_params(cfgs["risk"], cfgs["analyst"])
+            for c in constraints:
+                if not c.holds(now):
+                    raise ValueError(f"{cls.name}: constraint {c} not met (total {c.total(now):g})")
+            analyst_common.validate(cfgs["analyst"])
+            risk_common.validate(cfgs["risk"], "run")
+        except KeyError as e:
+            raise ValueError(f"{cls.name}: config has no {e}") from e
+        return cfgs["risk"], cfgs["analyst"]
 
     # --- regime and targets ------------------------------------------------------------------------------------------
     def _history(self, view: View) -> pd.DataFrame:
