@@ -103,19 +103,23 @@ def entry_view_mismatch(pieces: pd.DataFrame) -> dict:
     return {"pieces": len(pieces), "mismatched": n, "share": round(n / len(pieces), 4)}
 
 
-def buy_and_hold_after_tax(curve: pd.Series, start: str, end: str, schedule: list[dict], capital: float | None = None) -> pd.Series:
+def buy_and_hold_after_tax(curve: pd.Series, start: str, end: str, schedule: list[dict], *, capital: float) -> pd.Series:
     """A buy-and-hold of `curve` (a total-return index, indexed by ISO date) from `start` to `end`, after capital-gains tax.
 
-    Buys `capital` worth (default: one unit) at the curve's first value on or after `start`, holds, and sells at its last value on or
-    before `end`, with no charges. The sale is one FIFO piece taxed exactly as `assess` taxes a single sale (short- or long-term by
-    the holding period, the sale date's rates, the financial year's long-term exemption and cess); the tax is deducted once, on the
-    last day. Before that day the series equals the curve x units.
+    Buys `capital` INR worth at the curve's first value on or after `start`, holds, and sells at its last value on or before
+    `end`, with no charges. `capital` is required (keyword-only, no default): the long-term exemption is in INR, so the gain must
+    be on the run's scale; a call without it raises TypeError rather than return a benchmark that is in effect untaxed.
+    The sale is one FIFO piece passed to `assess`, so it is taxed exactly as `assess` taxes a single sale: short- or long-term by
+    the holding period (holding_is_long); the rates (stcgPct / ltcgPct) of the schedule row in force on the SALE DATE; the
+    long-term exemption and the cess of the row in force at the end of the sale's financial year (31 March). A sale before
+    23-Jul-2024 therefore pays that earlier row's rates, with the exemption and cess of its financial-year-end row. The tax is
+    deducted once, on the last day; before that day the series equals the curve x units.
     """
     s = curve[(curve.index >= start) & (curve.index <= end)].astype(float)
     if s.empty:
         raise ValueError(f"the curve has no value between {start} and {end}")
     buy_day, sell_day = s.index[0], s.index[-1]
-    units = capital / s.iloc[0] if capital is not None else 1.0
+    units = capital / s.iloc[0]
     held = s * units
     long = holding_is_long(buy_day, sell_day)
     piece = pd.DataFrame([{"ticker": "BUY_AND_HOLD", "buy_date": buy_day, "sell_date": sell_day, "qty": units,

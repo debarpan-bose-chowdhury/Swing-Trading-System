@@ -53,6 +53,17 @@ class HandComputed(unittest.TestCase):
         self.assertEqual(m["maxDrawdownDays"], 22)  # the deepest (-27%) from 01-10, not recovered by 02-01
         self.assertEqual(m["timeUnderWaterDays"], 22)
 
+    def test_time_under_water_on_the_full_curve(self):
+        nav = pd.Series([100.0, 95.0, 100.0, 101.0], index=DAYS6[:4])
+        m = analyzer.metrics(nav, None, 0.0, None)
+        # one spell, from the starting NAV (01-01) to its recovery at 100 on 01-03: both readings are that spell
+        self.assertEqual(m["maxDrawdownDays"], 2)
+        self.assertEqual(m["timeUnderWaterDays"], 2)
+        self.assertIsInstance(m["timeUnderWaterDays"], int)
+        rising = pd.Series([100.0, 101.0, 102.0, 103.0], index=["2024-01-04", "2024-01-05", "2024-01-08", "2024-01-09"])
+        m = analyzer.metrics(rising, None, 0.0, None)
+        self.assertEqual((m["maxDrawdownDays"], m["timeUnderWaterDays"]), (0, 0))  # never under a peak, the weekend included
+
     def test_tradingview_ratios_on_month_end_nav(self):
         days = ["2024-01-30", "2024-01-31", "2024-02-15", "2024-02-29", "2024-03-29", "2024-04-30"]
         nav = pd.Series([99.0, 100.0, 120.0, 103.0, 101.0, 106.0], index=days)
@@ -193,8 +204,32 @@ class BuyAndHoldTax(unittest.TestCase):
         got = tax.buy_and_hold_after_tax(c, "2024-08-01", "2025-01-06", SCHEDULE, capital=100000.0)
         self.assertEqual(list(got.iloc[:-1]), [100000.0, 120000.0])
         self.assertAlmostEqual(got.iloc[-1], 110000.0 - round(0.20 * 10000 * 1.04, 2), places=6)
-        loss = tax.buy_and_hold_after_tax(self.curve(["2024-08-01", "2025-01-06"], [100, 90]), "2024-08-01", "2025-01-06", SCHEDULE)
-        self.assertEqual(list(loss), [100.0, 90.0])  # one unit by default; no tax on a loss
+        loss = tax.buy_and_hold_after_tax(self.curve(["2024-08-01", "2025-01-06"], [100, 90]), "2024-08-01", "2025-01-06", SCHEDULE,
+                                          capital=100000.0)
+        self.assertEqual(list(loss), [100000.0, 90000.0])  # no tax on a loss
+
+    def test_capital_is_required(self):
+        c = self.curve(["2024-08-01", "2025-01-06"], [100, 110])
+        with self.assertRaises(TypeError):
+            tax.buy_and_hold_after_tax(c, "2024-08-01", "2025-01-06", SCHEDULE)  # the plan's 4-argument call: no untaxed default
+        with self.assertRaises(TypeError):
+            tax.buy_and_hold_after_tax(c, "2024-08-01", "2025-01-06", SCHEDULE, 100000.0)  # keyword-only
+
+    def test_sale_before_23_jul_2024_uses_the_sale_date_rates_and_the_fy_end_exemption_and_cess(self):
+        # long-term: bought 2023-01-02, sold 2024-06-03 (FY 2024-25). Rate: the 2018 row in force on the sale date (10%);
+        # exemption and cess: the row in force on 2025-03-31 (125000, 4%), as assess does
+        c = self.curve(["2023-01-02", "2024-06-03"], [100, 150])
+        got = tax.buy_and_hold_after_tax(c, "2023-01-01", "2024-06-30", SCHEDULE, capital=1000000.0)
+        due = round(0.10 * (500000 - 125000) * 1.04, 2)
+        self.assertEqual(due, 39000.0)
+        self.assertAlmostEqual(got.iloc[-1], 1500000.0 - due, places=6)
+        piece = pd.DataFrame([{"ticker": "X", "buy_date": "2023-01-02", "sell_date": "2024-06-03", "qty": 1.0, "pnl": 500000.0,
+                               "long": True, "book_long": True}])
+        self.assertEqual(tax.assess(piece, SCHEDULE)["2024-25"]["taxInr"], due)  # the same figure as assess
+        # short-term, sold 2024-06-03: the 2018 row's 15%
+        short = tax.buy_and_hold_after_tax(self.curve(["2024-01-02", "2024-06-03"], [100, 110]), "2024-01-01", "2024-06-30", SCHEDULE,
+                                           capital=100000.0)
+        self.assertAlmostEqual(short.iloc[-1], 110000.0 - round(0.15 * 10000 * 1.04, 2), places=6)
 
 
 class BenchmarkImport(TreeCase):
@@ -224,6 +259,16 @@ class BenchmarkImport(TreeCase):
             self.assertEqual(list(df.Date), days)  # ascending ISO text, though the file is newest first
             self.assertEqual(df.Close.dtype, float)
             self.assertEqual(df.Close.iloc[-1], 1019.0)
+
+    def test_total_returns_column_is_preferred_over_close(self):
+        days = weekdays("2020-01-01", 10)
+        rows = [f"{pd.Timestamp(d).strftime('%d %b %Y')},{500 + i},{2000 + i}" for i, d in enumerate(days)]
+        path = Path("both.csv")
+        path.write_text("Date,Close,Total Returns Index\n" + "\n".join(rows) + "\n", encoding="utf-8")
+        with self.assertLogs("backtest.prep", "INFO") as logs:
+            self.assertEqual(self.main(path), 0)
+        self.assertEqual(list(pd.read_parquet(self.out).Close), [2000.0 + i for i in range(10)])
+        self.assertTrue(any("'Total Returns Index'" in line for line in logs.output))
 
     def test_benchmark_import_rejects_gaps(self):
         days = weekdays("2020-01-01", 30)

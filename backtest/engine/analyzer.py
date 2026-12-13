@@ -7,6 +7,14 @@ Conventions (one place, so the report, the verdict and xcheck agree):
   mean(daily return - rf / days) / std(daily return, ddof=1) x sqrt(days); Sortino divides by the downside deviation of the
   daily excess return (sqrt of the mean of min(0, excess) ** 2 over all days) instead; days = trading days per year
   (risk.json evaluator.tradingDaysPerYear, 252). Every float is rounded to 6 decimals (evaluator.num), as the old report.
+- maxDrawdown comes from evaluator.perf (kept for agreement with the old report). perf compounds the daily returns from the
+  first one, so its running peak starts at the first day's close, not at the starting NAV: a drop on the first day from the
+  starting NAV is missed (NAV 100, 95, 97 gives maxDrawdown 0, not -5%).
+- maxDrawdownDays and timeUnderWaterDays are computed here on the full NAV curve (starting NAV included), in calendar days,
+  with one peak/recovery rule: a spell starts on the last date the curve stood at its running peak and ends on the first later
+  date it is back at or above that peak (or the last date, when never recovered). maxDrawdownDays is the spell that holds the
+  deepest trough; timeUnderWaterDays is the longest spell, so it is never shorter than maxDrawdownDays and is 0 for a curve that
+  never falls (weekends included).
 - sharpeTV / sortinoTV follow TradingView's documentation: monthly returns from month-end NAV, a 2% annual risk-free rate
   (0.02 / 12 a month), not annualised. They are from TradingView's documentation; whether TradingView annualises, and its
   exact standard deviation, are not confirmed.
@@ -68,6 +76,24 @@ def _max_drawdown_days(curve: pd.Series) -> int | None:
     rec = after[after >= peak.loc[trough]]
     end = rec.index[0] if len(rec) else curve.index[-1]
     return (date.fromisoformat(end) - date.fromisoformat(peak_day)).days
+
+
+def _time_under_water_days(curve: pd.Series) -> int | None:
+    """The longest spell under a previous peak, in calendar days: from the last date at the running peak to the first later date
+    back at or above it (the last date when not recovered). 0 for a curve that never falls; the rule of _max_drawdown_days."""
+    if len(curve) < 2:
+        return None
+    peak, peak_day, under, best = -math.inf, None, False, 0
+    for day, v in curve.items():
+        if v >= peak:
+            if under:
+                best = max(best, (date.fromisoformat(day) - date.fromisoformat(peak_day)).days)
+            peak, peak_day, under = v, day, False
+        else:
+            under = True
+    if under:
+        best = max(best, (date.fromisoformat(curve.index[-1]) - date.fromisoformat(peak_day)).days)
+    return int(best)
 
 
 def tv_ratios(nav: pd.Series) -> dict:
@@ -142,9 +168,10 @@ def metrics(nav, bench: pd.Series | None, rf: float, trades: pd.DataFrame | None
     capital: the base of chargesShare (total charges / capital); default the first NAV.
 
     Keys: cagr, vol, sharpe, sortino, calmar, maxDrawdown (a negative fraction), maxDrawdownDays (calendar days from the peak
-    before the deepest trough to that peak's recovery, or the last date), timeUnderWaterDays (the longest peak-to-recovery spell,
-    calendar days), sharpeTV, sortinoTV; profitFactor (gross wins / gross losses of the round trips), winRate, avgWin, avgLoss
-    (a negative INR mean), expectancy (mean net P&L per round trip, INR), exposure (share of sessions with positions_value > 0),
+    before the deepest trough to that peak's recovery, or the last date), timeUnderWaterDays (the longest spell under a previous
+    peak, same rule, calendar days, on the full NAV curve), sharpeTV, sortinoTV; profitFactor (gross wins / gross losses of the
+    round trips), winRate, avgWin, avgLoss (a negative INR mean), expectancy (mean net P&L per round trip, INR), exposure
+    (share of sessions with positions_value > 0),
     turnover (traded value, buys plus sells, / average NAV / years, years = daily returns / days), chargesShare, trades (round
     trips); excessCagr (strategy CAGR - benchmark CAGR), beta, alpha (annualised Jensen's alpha), trackingError (std of the daily
     active return x sqrt(days)), informationRatio (mean daily active return x days / trackingError), upCapture, downCapture, all
@@ -155,7 +182,7 @@ def metrics(nav, bench: pd.Series | None, rf: float, trades: pd.DataFrame | None
     return {
         "cagr": p.get("cagr"), "vol": p.get("volatility"), "sharpe": p.get("sharpe"), "sortino": p.get("sortino"), "calmar": p.get("calmar"),
         "maxDrawdown": p.get("maxDrawdown"), "maxDrawdownDays": _max_drawdown_days(curve),
-        "timeUnderWaterDays": p.get("drawdownDurationDays"),
+        "timeUnderWaterDays": _time_under_water_days(curve),
         **tv_ratios(curve),
         **_trade_stats(trades, curve, days, capital),
         "exposure": num(float((pos > 0).mean())) if pos is not None and len(pos) else None,

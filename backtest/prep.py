@@ -36,7 +36,7 @@ class BadInput(Exception):
 BENCHMARK_FILE = Path("benchmark") / "nifty50_tri.parquet"
 BENCHMARK_MAX_GAP = 5  # trading sessions missing between two consecutive rows before the import refuses
 DATE_FORMATS = ("%d %b %Y", "%d-%b-%Y", "%Y-%m-%d")
-CLOSE_NAMES = ("close", "totalreturnsindex")
+CLOSE_NAMES = ("totalreturnsindex", "close")  # in order of preference: the total-return index first, when both exist
 
 
 def out_dir(cfg: dict) -> Path:
@@ -117,9 +117,9 @@ def _date(text: str) -> str:
     raise BadInput(f"unreadable date {text!r} (expected e.g. 01 Jan 2020, 01-Jan-2020 or 2020-01-01)")
 
 
-def read_benchmark(path: Path) -> pd.DataFrame:
-    """[Date (ISO, ascending, unique), Close (float)] from a niftyindices.com CSV: a Date column and a Close or Total Returns
-    Index column (header case and spaces ignored)."""
+def read_benchmark(path: Path) -> tuple[pd.DataFrame, str]:
+    """([Date (ISO, ascending, unique), Close (float)], the source column's header) from a niftyindices.com CSV: a Date column
+    and a Total Returns Index or Close column (header case and spaces ignored). When both exist, the total-return column is used."""
     raw = pd.read_csv(path, dtype=str, skipinitialspace=True)
     cols = {_key(c): c for c in raw.columns}
     close = next((cols[k] for k in CLOSE_NAMES if k in cols), None)
@@ -137,7 +137,7 @@ def read_benchmark(path: Path) -> pd.DataFrame:
         raise BadInput(f"{path}: two different closes on {dup.iloc[0]}")
     if df.empty:
         raise BadInput(f"{path}: no rows")
-    return df
+    return df, str(close).strip()
 
 
 def benchmark_gaps(dates: list[str], cal: Calendar) -> tuple[list[tuple[str, str, int]], bool]:
@@ -159,7 +159,7 @@ def benchmark_gaps(dates: list[str], cal: Calendar) -> tuple[list[tuple[str, str
 def run_benchmark(cfg: dict, path: Path) -> Path:
     """Import the TRI CSV into backtest/data/benchmark/nifty50_tri.parquet; refuses (BadInput, nothing written) a gap over
     BENCHMARK_MAX_GAP trading sessions."""
-    df = read_benchmark(path)
+    df, column = read_benchmark(path)
     gaps, use_cal = benchmark_gaps(list(df.Date), Calendar(Path(cfg["paths"]["appConfig"]) / "nse_calendar.json"))
     if gaps:
         a, b, n = gaps[0]
@@ -171,7 +171,7 @@ def run_benchmark(cfg: dict, path: Path) -> Path:
                     df.Date.iloc[0], df.Date.iloc[-1])
     target = out_dir(cfg) / BENCHMARK_FILE
     market_common.atomic(target, lambda tmp: df.to_parquet(tmp, index=False))
-    log.info("benchmark: %d rows %s..%s -> %s", len(df), df.Date.iloc[0], df.Date.iloc[-1], target)
+    log.info("benchmark: %d rows %s..%s from column %r -> %s", len(df), df.Date.iloc[0], df.Date.iloc[-1], column, target)
     return target
 
 
