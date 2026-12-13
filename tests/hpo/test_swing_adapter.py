@@ -100,7 +100,7 @@ class TestSwingAdapter(SwingWorld):
         longest = max([s["lookback"] + sel["momentumSkipDays"] for b in analyst["strategies"].values() for s in b.values()]
                       + [s["stock_trend_ma"] for b in analyst["strategies"].values() for s in b.values()]
                       + [analyst["regime"]["smaSlow"], analyst["regime"]["momentumDays"]])
-        self.assertEqual(result.lookback_sessions, longest)
+        self.assertEqual(result.lookback_sessions, max(longest, analyst["regime"]["minRows"]))  # the purge covers the regime's data need too
         self.assertEqual(result.manifest["strategy"], "live_rules")
         self.assertGreater(result.trades, 0)
         with self.assertRaisesRegex(ValueError, "holdout"):
@@ -168,6 +168,14 @@ class TestSwingAdapter(SwingWorld):
             check_overlays("live_rules", [over], ["sizing.minNewOrderInr"])
         with pytest.raises(ValueError, match="unknown settings"):
             check_overlays("live_rules", [], ["noSuchSetting"])
+
+    def test_an_overlay_cannot_move_the_holdout(self):
+        """The guard reads the holdout from the base config, and check_overlays refuses an overlay that moves it."""
+        locked = SwingGuard([]).first_locked_day()
+        moved = self.overlay("moved", {"overrides": {}, "evaluation": {"holdoutFile": "elsewhere.json", "holdoutDays": 5}})
+        self.assertEqual(SwingGuard([moved]).first_locked_day(), locked)
+        with pytest.raises(ValueError, match="holdout"):
+            check_overlays("live_rules", [moved], [])
 
     def test_in_sample_start_takes_the_longest_look_backs(self):
         items, constraints = SwingTunable().space("live_rules")

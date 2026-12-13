@@ -93,11 +93,12 @@ class SwingTunable:
 
 class SwingGuard:
     """Where the holdout starts for the config with these overlays: the start pinned in its holdout file, else the start a run
-    would pin for the index's last date. Reads only; never pins or opens the holdout."""
+    would pin for the index's last date. Reads only; never pins or opens the holdout. The holdout file and length come from the
+    base config, so an overlay can't move the holdout (check_overlays refuses one that tries)."""
 
     def __init__(self, overlays: list[str]):
         self.cfg = backtest_run.load_config(overlays)
-        self.holdout = backtest_run.holdout_of(self.cfg)
+        self.holdout = backtest_run.holdout_of(backtest_run.load_config([]))
 
     def first_locked_day(self) -> str:
         dates = backtest_run.index_frame(self.cfg).Date
@@ -196,7 +197,8 @@ class SwingEvaluator:
         curves = result["curves"]
         curve = pd.Series(curves["navPostTax"], index=pd.Index(curves["dates"], name="date"), dtype=float)
         return TrialResult(returns=curve.pct_change().iloc[1:], metrics=_metrics(result, curve, kept[0][0].nav), trades=len(result["trades"]),
-                           try_key=try_key(self.strategy, risk, analyst), lookback_sessions=longest_lookback(analyst),
+                           try_key=try_key(self.strategy, risk, analyst),
+                           lookback_sessions=max(longest_lookback(analyst), int(analyst["regime"]["minRows"])),
                            manifest=result["manifest"])
 
 
@@ -228,12 +230,15 @@ def in_sample_start(strategy: str, overlays: list[str], space) -> str:
     index = _index_before(cfg, SwingGuard(overlays).first_locked_day())
     first = backtest_run.first_known_regime(index, analyst)
     rows = analyst["regime"]["minRows"]
-    return max(first, str(index.Date.iloc[rows - 1])) if len(index) >= rows else first
+    if len(index) < rows:
+        raise ValueError(f"{strategy}: the index holds {len(index)} sessions before the holdout, fewer than regime.minRows {rows}")
+    return max(first, str(index.Date.iloc[rows - 1]))
 
 
 def check_overlays(strategy: str, overlays: list[str], tuned: list[str]) -> None:
     """Spec call 8: ValueError when a tuned setting is unknown, or when with the overlays applied a tunable setting can't be read,
-    is outside its limits or off its step grid, or a constraint between them doesn't hold. An overlay may set a tuned setting:
+    is outside its limits or off its step grid, a constraint between them doesn't hold, or the overlays change where the holdout
+    is (evaluation.holdoutFile or evaluation.holdoutDays). An overlay may set a tuned setting:
     that value is the study's starting point, and each try writes its own value over it."""
     cls = strategy_class(strategy)
     params, constraints = cls.tunables()
@@ -241,6 +246,10 @@ def check_overlays(strategy: str, overlays: list[str], tuned: list[str]) -> None
     unknown = [key for key in tuned if key not in by_key]
     if unknown:
         raise ValueError(f"{strategy}: unknown settings {', '.join(unknown)}")
+    base, overlaid = backtest_run.load_config([])["evaluation"], backtest_run.load_config(overlays, strategy=strategy)["evaluation"]
+    moved = [key for key in ("holdoutFile", "holdoutDays") if overlaid.get(key) != base.get(key)]
+    if moved:
+        raise ValueError(f"{strategy}: the overlays change evaluation.{', evaluation.'.join(moved)}; a study can't move the holdout")
     try:
         values = cls.read_params(*app_configs(backtest_run.load_config(overlays, strategy=strategy)))
     except (KeyError, ValueError) as error:
