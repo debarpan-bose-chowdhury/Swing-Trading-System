@@ -17,6 +17,10 @@ class RegistryTest(unittest.TestCase):
         self.assertIn("no_such_strategy", message)
         self.assertIn("throwaway", message)
 
+    def test_an_empty_registry_says_none(self):
+        with patch.dict(registry.STRATEGIES, {}, clear=True), self.assertRaisesRegex(ValueError, r"known: \(none\)$"):
+            registry.strategy_for({"strategy": {"name": "live_rules"}})
+
     def test_registry_builds_live_rules(self):
         from app.strategy.live_rules import LiveRules
 

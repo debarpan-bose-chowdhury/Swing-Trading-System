@@ -44,7 +44,10 @@ class ConfigTests(unittest.TestCase):
     def test_write_off_share_is_a_ledger_setting(self):
         c = cfg()
         self.assertEqual(c["ledger"]["writeOffShare"], 0.0)  # the default run writes nothing off (spec 16.2)
-        self.assertEqual(c["universe"]["vanishHaircuts"], [0.5, 1.0])  # the legacy compare's levels only
+        self.assertNotIn("vanishHaircuts", c["universe"])  # the old engine's compare levels: removed
+        old = cfg()
+        old["universe"]["vanishHaircuts"] = [0.5, 1.0]
+        config.validate(old)  # an old overlay that still sets the key is ignored, not refused
         for v in (-0.1, 1.5, True, "0.5", None):
             self.bad(lambda c, v=v: c["ledger"].update(writeOffShare=v))
         self.bad(lambda c: c["ledger"].pop("writeOffShare"))
@@ -97,9 +100,9 @@ class OverlayFiles(unittest.TestCase):
                 self.assertTrue(_subset(ov.get("risk", {}), risk) and _subset(ov.get("analyst", {}), analyst))
                 if f.stem != "shipped":
                     self.assertNotEqual((risk, analyst), (base_risk, base_analyst))
-                for layer in (run.load_config([str(CONFIGS / "simple.json"), str(f)]),):  # stacks after another design too
-                    config.validate(layer)
-                    config.app_configs(layer)
+                layer = run.load_config([str(CONFIGS / "simple.json"), str(f)])  # stacks after another design too
+                config.validate(layer)
+                config.app_configs(layer)
         with self.assertRaisesRegex(ValueError, "overrides.analyst.costs"):  # the risk config would overwrite it with the file's costs
             config.app_configs(run.load_config(sets=["risk.costs.slippageBpsPerSide.LargeCap=1"]))
         half = config.app_configs(run.load_config([str(CONFIGS / "ablate/half_slippage.json")]))[0]["costs"]["slippageBpsPerSide"]

@@ -4,7 +4,6 @@ synthetic world, the compat and single selection paths, and a session-by-session
 state files and commit()."""
 
 import copy
-import hashlib
 import json
 import unittest
 from datetime import date
@@ -26,7 +25,7 @@ from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
 from tests.backtest.engine.test_golden import assert_same
-from tests.backtest.helpers import BUCKETS, RISK_CFG, Engine, Membership, World
+from tests.backtest.helpers import BUCKETS, RISK_CFG, Engine, Membership, World, digest
 
 HERE = Path(__file__).parent
 OLD_TARGETS = json.loads((HERE / "old_core.json").read_text(encoding="utf-8"))["targets"]  # read before the cwd changes
@@ -40,12 +39,6 @@ def view_at(feed: Feed, cal: Calendar, asof: str, book: pd.DataFrame | None = No
     return SimpleNamespace(asof=asof, store=a.store, members=a.members, panels=a.panels, bench_close=a.bench_close, index_closes=a.index_closes,
                            book=lambda: book, cash=cash, open_orders=list, cal=cal, rebalance=cal.live_rebalance_date(d) == d,
                            surveillance=surv_proxy.no_surveillance(asof))
-
-
-def digest(x) -> str:
-    """SHA-256 of x's canonical JSON (sorted keys, numpy scalars as Python), as old_core.json stores the old targets."""
-    text = json.dumps(x, sort_keys=True, separators=(",", ":"), default=lambda o: o.item() if isinstance(o, np.generic) else str(o))
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class TargetsCase(World):
@@ -249,14 +242,46 @@ class Sessions(Engine):
         self.assertTrue(any(s["weekly"]["included"] for s in r.signals))
         self.assertGreaterEqual(len({s["ladder"]["rung"] for s in r.signals}) + len({s["regime"]["active"] for s in r.signals}), 3)
 
-    def test_restart_counts_the_sessions_it_has_seen(self):
+    def tighten_ladder(self) -> None:
         self.risk["ladder"]["levels"] = [{"drawdownPct": d, "maxInvestedPct": m} for d, m in ((0.004, 0.75), (0.008, 0.5), (0.012, 0.25), (0.016, 0.0))]
         risk_common.validate(self.risk, "run")
+
+    def test_restart_counts_the_sessions_it_has_seen(self):
+        self.tighten_ladder()
         lr, r, ledger = self.run_rules(restart_after=20, end=self.days[850])
         self.assert_same("ownerRestart", lr, r, ledger)
         locked = [s["asOf"] for s in r.signals if s["ladder"]["flatLocked"]]
         self.assertTrue(locked and lr.restarts, "the tightened ladder must flat-lock and restart in this world")
         self.assertGreaterEqual(self.days.index(lr.restarts[0]) - self.days.index(locked[0]), 20)
+        self.assertIs(next(s for s in r.signals if s["asOf"] == lr.restarts[0])["ladder"]["flatLocked"], False)  # in effect that day
+
+    def test_without_a_restart_a_flat_locked_ladder_only_sells(self):
+        self.tighten_ladder()
+        lr, r, _ = self.run_rules(end=self.days[850])
+        locked = [s["asOf"] for s in r.signals if s["ladder"]["flatLocked"]]
+        self.assertTrue(locked, "the tightened ladder must flat-lock in this world")
+        self.assertEqual(lr.restarts, [])
+        after = r.fills[r.fills.trade_date > locked[0]]
+        self.assertTrue((after.side == "SELL").all())
+
+    def test_the_restart_rule_waits_for_the_lock_age_and_the_regime_recovery(self):
+        lr = LiveRules(self.risk, self.cfg, 20, single_path=False)
+        weeks = self.risk["ladder"]["reRisk"]["consecutiveWeeks"]
+        good = list(self.risk["ladder"]["reRisk"]["regimes"])[:1] * weeks
+        bad = good[:-1] + ["BEAR"]
+        self.assertNotIn("BEAR", self.risk["ladder"]["reRisk"]["regimes"])
+        lr.state["ladder"], lr._lock, lr._sessions = {"flatLocked": True, "flatLockedSince": self.days[10]}, (self.days[10], 5), 25
+        self.assertTrue(lr._restart_due(good))
+        self.assertFalse(lr._restart_due(["WEAK"] + bad))  # the regime has not recovered
+        self.assertFalse(lr._restart_due(good[:-1]))  # not enough weeks of history
+        lr._sessions = 24
+        self.assertFalse(lr._restart_due(good))  # 19 sessions since the lock: too soon
+        lr._sessions = 25
+        lr._lock = (self.days[9], 5)
+        self.assertFalse(lr._restart_due(good))  # the lock this strategy saw is not the ladder's current one
+        for ladder in (None, {"flatLocked": False, "flatLockedSince": None}, {"flatLocked": True, "flatLockedSince": None}):
+            lr.state["ladder"], lr._lock = ladder, (self.days[10], 5)
+            self.assertFalse(lr._restart_due(good), ladder)
 
 
 class ThroughFiles(Engine):
@@ -286,12 +311,12 @@ class ThroughFiles(Engine):
             pd.testing.assert_frame_equal(memory[name].reset_index(drop=True), on_disk[name], obj=f"{msg} {name}")
         self.assertEqual(memory["ladder"], on_disk["ladder"], msg)
 
-    def check(self, restart_after: int | None = None, end: str | None = None) -> tuple[list, object]:
-        fast = LiveRules(self.risk, self.cfg, restart_after, single_path=False)
-        r_fast, _ = self.new(strategy=fast, end=end or self.end, keep_signals=True)
-        slow, sessions, folder = LiveRules(self.risk, self.cfg, restart_after, single_path=False), [], Path("reference")
+    def check(self) -> tuple[list, object]:
+        fast = LiveRules(self.risk, self.cfg, None, single_path=False)
+        r_fast, _ = self.new(strategy=fast, keep_signals=True)
+        slow, sessions, folder = LiveRules(self.risk, self.cfg, None, single_path=False), [], Path("reference")
         with self.through_files(folder, sessions):
-            r_slow, _ = self.new(strategy=slow, end=end or self.end, keep_signals=True)
+            r_slow, _ = self.new(strategy=slow, keep_signals=True)
         self.assertEqual(len(sessions), len(r_fast.nav))
         pd.testing.assert_frame_equal(r_fast.nav, r_slow.nav)
         pd.testing.assert_frame_equal(r_fast.fills, r_slow.fills)
@@ -314,7 +339,7 @@ class ThroughFiles(Engine):
         sessions, r = self.check()
         self.assertGreater(len(r.fills), 10)  # the comparison is not vacuous
         self.assertGreaterEqual(len({s["ladder"]["rung"] for s in r.signals}) + len({s["regime"]["active"] for s in r.signals}), 3)
-        self.assertTrue(any(len(s[3]["positions"]) for s in sessions))  # the state tables round-trip rows, not only headers
+        self.assertTrue(any(len(on_disk["positions"]) for _, _, _, on_disk, _ in sessions))  # the state tables round-trip rows, not only headers
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ import pandas as pd
 
 from app.analyst import regime
 from app.risk import evaluator
-from backtest import config, prep, run
+from backtest import config, pit, prep, run
 from backtest.engine import analyzer
 
 
@@ -161,12 +161,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--end", help="last day (default: the day before the holdout start; a later end is refused)")
     p.add_argument("--universe", choices=["today", "pit"])
     a = p.parse_args(argv)
+    try:
+        return _check(a)
+    except prep.MissingInput as e:  # exit codes as backtest.run's
+        print(f"xcheck: {e}", file=sys.stderr)
+        return 3
+    except run.Refused as e:
+        print(f"xcheck: {e}", file=sys.stderr)
+        return 1
+
+
+def _check(a: argparse.Namespace) -> int:
     cfg = config.load()
     if a.universe:
         cfg["universe"]["mode"] = a.universe
+    index = run.index_frame(cfg)
+    if index.empty:
+        raise prep.MissingInput(f"no {pit.INDEX_KEY} index under {cfg['paths']['appData']}/market; run the Ticker Data stages first")
     # The holdout stays locked here: the start is only peeked (never pinned or recorded) and the data is cut before it, as a locked
     # run of backtest.run is. Holdout results come only from run.py's recorded --open-holdout.
-    hstart, _ = run.holdout_of(cfg).peek_start(run.index_frame(cfg).Date.iloc[-1])
+    hstart, _ = run.holdout_of(cfg).peek_start(index.Date.iloc[-1])
     for flag, day in (("--start", a.start), ("--end", a.end)):
         if day is not None and day >= hstart:
             print(f"xcheck: {flag} {day} is on or after the holdout start {hstart}: the holdout is locked (only backtest.run "
@@ -185,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{s.name}: {rows[s.name]}", flush=True)
     print(json.dumps(rows, indent=1))
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -15,7 +15,7 @@ from backtest import dividends
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
 from backtest.pit import PitData
-from tests.backtest.helpers import bars, weekdays
+from tests.backtest.helpers import bars, stored, weekdays
 
 COSTS = common.load_config()["costs"]  # read before any test changes the working directory
 DAYS = weekdays("2024-01-01", 40)
@@ -58,11 +58,6 @@ def twin(feed: Feed, orders: list[tuple[str, str, int]], day=1) -> Ledger:
     return ledger
 
 
-def stored(f: dict) -> pd.DataFrame:
-    """A frame as old_core.json holds it (columns, dtypes, rows)."""
-    return pd.DataFrame(f["rows"], columns=f["columns"]).astype(f["dtypes"])
-
-
 def last_fills(ledger: Ledger) -> dict:
     return {f"{t}|{s}": d for (t, s), d in sorted(ledger.last_fill.items())}
 
@@ -84,7 +79,7 @@ class Delisting(unittest.TestCase):
         pd.testing.assert_frame_equal(ledger.book(), before)
         self.assertEqual(ledger.cash, cash)
         self.assertEqual(ledger.reasons, ["R", "R", "R"])
-        # the old engine (grace 0) would have written STALE off on its first missing bar
+        # grace 0 (compat) writes STALE off on its first missing bar; test_grace_zero_matches_old_vanish pins it to the old engine
         self.assertEqual([v["ticker"] for v in twin(feed, orders).delist(DAYS[10], feed, 0, 0.0, DAYS)], ["STALE"])
 
     def test_the_in_grace_warning_reads_only_the_session_and_grace_zero_warns_nothing(self):
@@ -199,9 +194,9 @@ class Dividend(unittest.TestCase):
         ledger = Ledger(CAPITAL, paise=False)
         fill, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 1}, 100.0, ledger.cash, 0)
         ledger.apply(fill | {"ticker": "AAA", "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(RuntimeError):
             ledger.credit_dividends(self.divs("AAA", DAYS[1], 1.0), DAYS[1])
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(RuntimeError):
             ledger.delist(DAYS[1], make_feed({"AAA": DAYS}), 5, 0.0, DAYS)
 
 

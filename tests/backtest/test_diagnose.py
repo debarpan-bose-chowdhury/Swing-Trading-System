@@ -1,10 +1,12 @@
 """Loss report and independent cross-checks on the synthetic world, run through the engine in compat."""
 
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
 from app.analyst import regime
+from app.risk import evaluator
 from backtest import diagnose, tax, xcheck
 from backtest import run as runner
 from backtest.engine import analyzer
@@ -60,7 +62,7 @@ class Momentum(Engine):
         self.assertTrue((nav > 0).all())
         self.assertAlmostEqual(nav.iloc[0], CAPITAL, delta=CAPITAL * 0.02)
         got = xcheck.stats(nav, self.risk)
-        m = analyzer.metrics(nav, None, self.risk["evaluator"]["riskFreeRatePct"], None)
+        m = analyzer.metrics(nav, None, self.risk["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(self.risk))
         self.assertEqual(got, {k: m[k] for k in ("cagr", "vol", "sharpe", "maxDrawdown")})  # the report's own metrics
         self.assertIsInstance(nav.index, pd.DatetimeIndex)
 
@@ -87,6 +89,16 @@ class OnTheEngine(Runner):
         self.assertEqual(still.to_dict(), held[held > 0].to_dict())  # what is still held is OPEN
         rec = diagnose.reconcile(r, df, self.cfg["capital"]["inr"])
         self.assertLess(abs(rec["unexplained"]), 1.0, rec)
+
+    def test_an_open_position_without_a_row_up_to_the_end_is_an_error(self):
+        kept: list = []
+        runner.simulate(runner.prepare(self.cfg, self.days[400], None), kept)
+        r, data, risk = kept[0]
+        held = r.fills.assign(q=r.fills.qty.where(r.fills.side == "BUY", -r.fills.qty)).groupby("ticker").q.sum()
+        t = held[held > 0].index[0]
+        with patch.object(data, "cut", lambda ticker, day: 0 if ticker == t else type(data).cut(data, ticker, day)):
+            with self.assertRaisesRegex(ValueError, f"{t} is still held on .* but has no price row on or before it"):
+                diagnose.trades(r, data, risk["costs"])
 
     def test_reasons_out_of_step_with_the_fills_are_refused(self):
         kept: list = []

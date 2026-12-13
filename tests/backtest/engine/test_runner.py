@@ -407,6 +407,16 @@ class StartChecks(Runner):
         with self.assertRaisesRegex(runner.Refused, "regime.minRows: the index has 101 rows"):
             self.simulate(start=self.days[100], end=self.days[150])
 
+    def test_risk_buckets_that_differ_from_the_universe_are_refused(self):
+        real = config.app_configs
+
+        def one_bucket(cfg):
+            risk, analyst = real(cfg)
+            return {**risk, "buckets": risk["buckets"][:1]}, analyst
+
+        with patch.object(runner.config, "app_configs", one_bucket), self.assertRaisesRegex(ValueError, "differ from the universe buckets"):
+            self.simulate(end=self.days[405])
+
     def test_a_strategy_without_nav_is_an_error(self):
         class NoNav:
             name, version = "no_nav", "1"
@@ -481,8 +491,9 @@ class IndexGaps(Runner):
 
 
 class StrategyLabel(Runner):
-    """strategy.label (default strategy.name) is the holdout key, the manifest's strategy, the report title and part of the run file
-    name, so the simple designs (which run the live_rules class) meet their entries in the shipped holdout file."""
+    """strategy.label (default strategy.name) is the holdout key, the manifest's strategy, the strategy named on the line under the
+    report's verdict and part of the run file name, so the simple designs (which run the live_rules class) meet their entries in the
+    shipped holdout file."""
 
     def setUp(self):
         super().setUp()

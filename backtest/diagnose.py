@@ -46,7 +46,10 @@ def trades(result, data, c: dict) -> pd.DataFrame:
                  bucket=bucket[p.sell_row]) for p in pieces.itertuples()]
     for i in np.flatnonzero(left):
         t = f.ticker.iloc[i]
-        close = float(data.series[t].Close.iloc[data.cut(t, end) - 1])
+        n = data.cut(t, end)
+        if not n:
+            raise ValueError(f"{t} is still held on {end} but has no price row on or before it")
+        close = float(data.series[t].Close.iloc[n - 1])
         rows.append(dict(ticker=t, buy_row=i, sell_row=None, sell_date=end, qty=int(left[i]), buy_price=float(f.price.iloc[i]),
                          sell_price=close, charges=float(f.charges.iloc[i] / f.qty.iloc[i]) * int(left[i]), sell_slip=0.0, reason="OPEN",
                          bucket=bucket[i]))

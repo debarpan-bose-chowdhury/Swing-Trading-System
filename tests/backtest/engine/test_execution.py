@@ -112,6 +112,9 @@ class CircuitLockTests(unittest.TestCase):
         self.assertFalse(lock.locked("BUY", bar(150.0), 100.0, "T", "MidCap"))  # no band for the bucket or name: off
         for prev in (None, float("nan"), 0.0):
             self.assertFalse(lock.locked("BUY", bar(120.0), prev, "T", "LargeCap"))
+        for missing in (float("nan"), pd.NA):  # an unknown High or Low is not a flat bar, and never an error
+            self.assertFalse(lock.locked("BUY", bar(120.0, h=missing), 100.0, "T", "LargeCap"))
+            self.assertFalse(lock.locked("SELL", bar(80.0, low=missing), 100.0, "T", "LargeCap"))
 
     def test_bands_are_percent_as_the_surveillance_file_stores_them(self):
         lock = CircuitLock({}, lambda t: 10.0)

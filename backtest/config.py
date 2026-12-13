@@ -1,7 +1,13 @@
 """Backtest config: load backtest.json and check it. Live app/config/*.json is read as the base and never written.
 
 validate() works per section: `python -m backtest.run --check` validates every section, a run only the sections it uses
-(RUN_SECTIONS), and keys that were removed from the config are refused with a hint at their replacement.
+(RUN_SECTIONS), and keys that were removed from the config are refused with a hint at their replacement (REMOVED).
+universe.vanishHaircuts, the old engine's compare levels, was removed without a refusal: an old overlay that still sets it is
+ignored, as nothing reads it.
+
+Also here: apply_overlay (--overlay files, deep-merged in order), apply_set (--set edits of the live configs), deep_merge,
+app_configs (the live risk and analyst configs with the overrides applied), config_hash (the hash in a run's manifest and file
+name), strategy_label, and the small readers carry_over_days, restart_after and bucket_names.
 """
 
 import copy
@@ -224,16 +230,13 @@ def _universe(cfg: dict) -> None:
         and ad["volumeWindow"] >= 5
         and isinstance(ad["minPost"], int)
         and 1 <= ad["minPost"] <= ad["volumeWindow"]
-        and isinstance(un["vanishHaircuts"], list)
-        and un["vanishHaircuts"]
-        and all(_num(h, 0, 1) for h in un["vanishHaircuts"])
         and isinstance(un["excludePattern"], str)
         and isinstance(un["adjustValidated"], bool)
         and (ly is None or (set(ly["fromEnd"]) == {"old", "new", "date"} and isinstance(ly["dateFormat"], str)))
     ):
         raise ValueError(
             "universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, adjust settings in range, "
-            "vanishHaircuts a non-empty list in [0, 1], excludePattern a regex, symbolChange.layout null or {fromEnd: {old, new, date}, dateFormat}"
+            "excludePattern a regex, symbolChange.layout null or {fromEnd: {old, new, date}, dateFormat}"
         )
 
 
@@ -290,7 +293,6 @@ def restart_after(cfg: dict) -> int | None:
     """Sessions a flat-locked ladder waits before the simulated owner restarts it, None when the rule is off (the live behaviour)."""
     ar = cfg.get("ladder", {}).get("autoRestart", {})
     return ar["afterSessions"] if ar.get("enabled") else None
-
 
 
 def deep_merge(base: dict, over: dict) -> dict:

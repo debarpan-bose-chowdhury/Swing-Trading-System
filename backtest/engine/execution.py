@@ -105,8 +105,8 @@ class CircuitLock:
         band = _num(self.bands(ticker))
         if math.isnan(band):
             band = _num(self.band_pct.get(bucket))
-        o, c = bar["Open"], bar["Close"]
-        if not (_positive(band) and _positive(prev_close) and _positive(c) and _positive(o)) or not (o == bar["High"] == bar["Low"] == c):
+        o, h, low, c = (_num(bar[k]) for k in ("Open", "High", "Low", "Close"))  # None or pd.NA as NaN: never flat, never an error
+        if not (_positive(band) and _positive(prev_close) and _positive(c) and _positive(o)) or not (o == h == low == c):
             return False
         move = c / prev_close - 1
         # One tick of tolerance: the limit price prev_close * (1 +/- band) is rounded to the 0.05 tick, nearest or inward, so a

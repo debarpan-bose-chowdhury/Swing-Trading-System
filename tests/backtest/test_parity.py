@@ -4,14 +4,17 @@ import contextlib
 import copy
 import io
 import json
+import shutil
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 from app.analyst.common import Gate
 from app.market.tradingcal import Calendar
+from app.risk.common import iso
 from backtest import parity
-from tests.backtest.helpers import World
+from tests.backtest.helpers import REPO, World
 
 
 class Helpers(unittest.TestCase):
@@ -77,7 +80,8 @@ class OnTheSyntheticWorld(World):
         with self.assertRaises(KeyError):
             parity.check_targets({}, self.cfg, self.tg, 2, 0, crash)
         err = io.StringIO()
-        with (patch.object(parity.config, "load", return_value={"paths": {"data": "out"}, "universe": {}}),
+        out = self.root / "out"  # the temp directory, never the checkout
+        with (patch.object(parity.config, "load", return_value={"paths": {"data": str(out)}, "universe": {}}),
               patch.object(parity.analyst_common, "load_config", return_value=self.cfg),
               patch.object(parity.risk_common, "load_config", return_value={"paths": {"risk": str(self.root / "data/risk")}}),
               patch.object(parity.prep, "load_pit", return_value=self.data), patch.object(parity, "live_replay", side_effect=KeyError("x")),
@@ -85,7 +89,7 @@ class OnTheSyntheticWorld(World):
             code = parity.main(["--targets", "--recent", "1", "--spread", "0"])
         self.assertEqual(code, 1)
         self.assertIn("parity: FAILED: KeyError", err.getvalue())
-        self.assertFalse(Path("out/parity/report.json").exists())  # nothing written: a crash is not a report
+        self.assertFalse((out / "parity/report.json").exists())  # nothing written: a crash is not a report
 
     def test_stored_target_files_are_compared_and_numbers_get_a_tolerance(self):
         d = [x for x, a in zip(self.tg.dates, self.tg.active, strict=True) if a != "Unknown"][-1]
@@ -104,12 +108,8 @@ class OnTheSyntheticWorld(World):
 
     def test_stored_signals_are_checked_for_regime_rebalance_rule_execution_date_and_caps(self):
         cal = Calendar(self.cfg["paths"]["calendar"])
-        from datetime import date as _date
-        d = [x for x, a in zip(self.tg.dates, self.tg.active, strict=True) if a != "Unknown" and _date.fromisoformat(x).weekday() == 4][-1]  # a full week
+        d = [x for x, a in zip(self.tg.dates, self.tg.active, strict=True) if a != "Unknown" and date.fromisoformat(x).weekday() == 4][-1]  # a full week
         mine, _ = self.tg.regimes(d)
-        from datetime import date
-
-        from app.risk.common import iso
         rcfg = {"paths": {"risk": str(self.root / "data/risk")}, "exposure": {"regimeCap": {mine["active"]: 0.8}}}
         sig = {"asOf": d, "regime": dict(mine), "weekly": {"included": True}, "executionDate": iso(cal.execution_date(date.fromisoformat(d))),
                "exposure": {"regimeCap": 0.8, "ladderCap": 1.0, "finalCap": 0.8}}
@@ -138,11 +138,6 @@ class OnTheSyntheticWorld(World):
 
 class Cli(World):
     def test_check_lists_the_inputs_and_returns_ok_without_comparing(self):
-        import contextlib
-        import io
-        import shutil
-
-        REPO = Path(__file__).resolve().parents[2]
         shutil.copytree(REPO / "backtest/config", "backtest/config")
         shutil.copytree(REPO / "app/config", "app/config")
         out = io.StringIO()

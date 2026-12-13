@@ -6,7 +6,6 @@ golden.json was written once by the old engine (commit 80f3d02), before it was d
 with their dtypes), reasons, warnings, dividends, write-offs, restarts and, per session, a SHA-256 of the signal's canonical JSON."""
 
 import copy
-import hashlib
 import json
 import unittest
 from collections import Counter
@@ -22,26 +21,13 @@ from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import FILL_COLS, Ledger
-from tests.backtest.helpers import BUCKETS, CAPITAL, Engine, Membership
+from tests.backtest.helpers import BUCKETS, CAPITAL, Engine, Membership, digest, stored
 
 GOLDEN = json.loads((Path(__file__).parent / "golden.json").read_text(encoding="utf-8"))["cases"]  # read before the cwd changes
 
 
 def strip(sigs: list[dict]) -> list[dict]:
     return [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]
-
-
-def digest(x) -> str:
-    """SHA-256 of x's canonical JSON (sorted keys, numpy scalars as Python), as golden.json stores each signal."""
-    text = json.dumps(x, sort_keys=True, separators=(",", ":"), default=lambda o: o.item() if isinstance(o, np.generic) else str(o))
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def stored(f: dict) -> pd.DataFrame:
-    """A frame as golden.json holds it (columns, dtypes, rows)."""
-    if not f["rows"]:
-        return pd.DataFrame({c: pd.Series(dtype=t) for c, t in f["dtypes"].items()})
-    return pd.DataFrame(f["rows"], columns=f["columns"]).astype(f["dtypes"])
 
 
 def plain(x):

@@ -64,6 +64,16 @@ class XcheckHoldout(Runner):
         self.assertEqual(self.xcheck("--end", peek)[0], 1)
         self.assertFalse(Path("hold/unpinned.json").exists())
 
+    def test_no_index_or_no_known_regime_is_a_message_not_a_traceback(self):
+        empty = self.cfg | {"paths": {**self.cfg["paths"], "appData": "nowhere"}}
+        with patch.object(xcheck.config, "load", return_value=empty):
+            code, out, err = self.xcheck()
+        self.assertEqual(code, 3)
+        self.assertIn("xcheck: no NSEI index under nowhere/market", err)
+        with patch.object(xcheck.run, "first_known_regime", side_effect=xcheck.run.Refused("never gives a known regime")):
+            code, out, err = self.xcheck()
+        self.assertEqual((code, err), (1, "xcheck: never gives a known regime\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

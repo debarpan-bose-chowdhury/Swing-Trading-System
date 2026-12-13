@@ -7,9 +7,9 @@ Conventions (one place, so the report, the verdict and xcheck agree):
   mean(daily return - rf / days) / std(daily return, ddof=1) x sqrt(days); Sortino divides by the downside deviation of the
   daily excess return (sqrt of the mean of min(0, excess) ** 2 over all days) instead; days = trading days per year
   (risk.json evaluator.tradingDaysPerYear, 252). Every float is rounded to 6 decimals (evaluator.num), as the old report.
-- maxDrawdown comes from evaluator.perf (kept for agreement with the old report). perf compounds the daily returns from the
-  first one, so its running peak starts at the first day's close, not at the starting NAV: a drop on the first day from the
-  starting NAV is missed (NAV 100, 95, 97 gives maxDrawdown 0, not -5%).
+- maxDrawdown comes from evaluator.perf (kept for agreement with the old report). perf compounds the daily returns, so the
+  first point of its curve is the NAV after the first daily return (the second NAV), and the running peak starts there, not at
+  the starting NAV: a drop on the first day from the starting NAV is missed (NAV 100, 95, 97 gives maxDrawdown 0, not -5%).
 - maxDrawdownDays and timeUnderWaterDays are computed here on the full NAV curve (starting NAV included), in calendar days,
   with one peak/recovery rule: a spell starts on the last date the curve stood at its running peak and ends on the first later
   date it is back at or above that peak (or the last date, when never recovered). maxDrawdownDays is the spell that holds the
@@ -33,9 +33,10 @@ from app.risk.evaluator import num
 from backtest import tax
 
 TV_RF_ANNUAL = 0.02  # TradingView's documented default risk-free rate
+VS_BENCH_KEYS = ("excessCagr", "beta", "alpha", "trackingError", "informationRatio", "upCapture", "downCapture")  # metrics vs the benchmark
 
 
-def _series(x: pd.Series) -> pd.Series:
+def date_series(x: pd.Series) -> pd.Series:
     """A float series indexed by ISO date strings, ascending, without missing values."""
     s = pd.Series(np.asarray(x, dtype=float), index=x.index)
     if isinstance(s.index, pd.DatetimeIndex):
@@ -50,11 +51,11 @@ def _frame_parts(nav) -> tuple[pd.Series, pd.Series | None]:
     if isinstance(nav, pd.DataFrame):
         idx = nav.date.astype(str).to_numpy()
         pos = pd.Series(nav.positions_value.to_numpy(float), index=idx) if "positions_value" in nav else None
-        return _series(pd.Series(nav.nav.to_numpy(float), index=idx)), pos
-    return _series(nav), None
+        return date_series(pd.Series(nav.nav.to_numpy(float), index=idx)), pos
+    return date_series(nav), None
 
 
-def _cagr(curve: pd.Series, days: int) -> float | None:
+def cagr(curve: pd.Series, days: int) -> float | None:
     """evaluator.perf's CAGR, unrounded: (last / first) ** (days / number of daily returns) - 1."""
     if len(curve) < 2 or curve.iloc[0] <= 0 or curve.iloc[-1] <= 0:
         return None
@@ -104,7 +105,7 @@ def tv_ratios(nav: pd.Series) -> dict:
     mean(excess) / sqrt(mean(min(0, excess) ** 2)) over all months. Neither is annualised. None with fewer than 2 monthly returns.
     From TradingView's documentation; whether TradingView annualises, and its exact standard deviation, are not confirmed.
     """
-    s = _series(nav)
+    s = date_series(nav)
     if len(s) < 2:
         return {"sharpeTV": None, "sortinoTV": None}
     month_end = s.groupby(s.index.str[:7]).last()
@@ -140,12 +141,11 @@ def _trade_stats(fills: pd.DataFrame | None, curve: pd.Series, days: int, capita
 
 
 def _bench_stats(curve: pd.Series, bench: pd.Series | None, rf: float, days: int) -> dict:
-    keys = ("excessCagr", "beta", "alpha", "trackingError", "informationRatio", "upCapture", "downCapture")
     if bench is None:
-        return dict.fromkeys(keys)
-    j = pd.concat([curve, _series(bench)], axis=1, keys=["s", "b"], join="inner").dropna()
+        return dict.fromkeys(VS_BENCH_KEYS)
+    j = pd.concat([curve, date_series(bench)], axis=1, keys=["s", "b"], join="inner").dropna()
     r, b = j.s.pct_change().dropna(), j.b.pct_change().dropna()
-    cs, cb = _cagr(j.s, days), _cagr(j.b, days)
+    cs, cb = cagr(j.s, days), cagr(j.b, days)
     v = evaluator.versus(r, b, rf, days)
     active = r - b
     te = active.std(ddof=1) * math.sqrt(days) if len(active) > 1 else None

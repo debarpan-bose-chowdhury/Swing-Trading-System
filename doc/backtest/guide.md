@@ -159,7 +159,8 @@ label, not `live_rules` (section 6).
 ```
 
 A backtest key (for example `ledger.delistGraceSessions`) is changed with an overlay file, not `--set`. Costs (charges and
-slippage) are the analyst's cost model: change them with `overrides.analyst.costs` in an overlay (see `backtest/config/ablate/half_slippage.json`).
+slippage) are the analyst's cost model: change them with `overrides.analyst.costs` in an overlay (see
+`backtest/config/ablate/half_slippage.json`).
 
 ## 5. Compare
 
@@ -232,10 +233,10 @@ buy-and-hold of the TRI, bought with the strategy's post-tax value at the window
 | Returns per calendar year | Pre-tax, post-tax and benchmark. |
 | Rolling windows | Each 3-year window's CAGR, drawdown, the taxed benchmark's CAGR, the excess and whether it was won. |
 | Holdout | "Not opened" with its start, or the holdout's CAGR, benchmark CAGR and excess. |
-| Stress windows (pre-tax) | The `stress` spans from the config. |
+| Stress windows (pre-tax) | The `stress` spans from the config, compared with the Nifty 50 price index. |
 | Trades | Closed round trips (FIFO pieces) with entry and exit reasons, one collapsible block per year. |
 | Charges and tax | Charges (buy, sell, share of starting capital), tax, dividends. |
-| Warnings and labels | Every warning kind with its count and meaning, and every label. |
+| Warnings and labels | Every warning kind with its count, distinct items and meaning, and every label. |
 | Manifest and config | Git commit, config and data hashes, strategy and version, engine version, Python and package versions, span, wall time; the full config the run used. |
 
 Metric definitions travel with the numbers (`metrics.definitions` in the JSON). The main Sharpe and Sortino are daily returns
@@ -322,8 +323,8 @@ STRATEGIES = {"live_rules": _live_rules,
 
 and run it with an overlay such as `{"strategy": {"name": "hold_one", "ticker": "<ticker>", "bucket": "LargeCap"}}`.
 `app/strategy` must not import anything from `backtest`. Add tests under `tests/app` (they guard the app) or
-`tests/backtest/engine` (when they need the engine). Bump `version` when the rules change; the holdout lock counts per label (`strategy.label`, else `strategy.name`), so a version
-bump does not reopen it (section 6).
+`tests/backtest/engine` (when they need the engine). Bump `version` when the rules change; the holdout lock counts per label
+(`strategy.label`, else `strategy.name`), so a version bump does not reopen it (section 6).
 
 ## 9. Config reference
 
@@ -360,7 +361,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | | `adjustValidated` | `true` | `pit` is refused while false. |
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope. |
 | | `symbolMap`, `excludePattern`, `symbolChange`, `adjust` | see the file | Symbol links, excluded series, NSE symbol-change layout, split detector. |
-| | `vanishHaircuts` | `[0.5, 1.0]` | The old engine's compare levels; no run reads them since the old engine was removed. The write-off share is `ledger.writeOffShare`. |
+| | `vanishHaircuts` | removed | The old engine's compare levels; an old overlay that still sets it is ignored. The write-off share is `ledger.writeOffShare`. |
 | `compute` | `workers` | `8` | Processes for `--compare` and `--fixes` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `dividendsFrom`, `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Dividend fetch start and anomaly-scan thresholds. |
 | `bhav` | | see the file | NSE bhavcopy URLs, columns, series kept, client and cross-check settings. |
@@ -397,7 +398,8 @@ both engines ran once on Beast on the same config and span, ending 2024-12-10: t
 engine on the point-in-time universe. Pass meant final NAV within 0.1% and the same trade
 count. The result and the timing are at the end of this section. From now on the golden test keeps the compat profile equal to
 the old engine: `tests/backtest/engine/golden.json` holds the old engine's output on the synthetic world, written before it was
-deleted.
+deleted. The scripts that wrote it and `old_core.json` are kept beside them (`make_fixtures.py`, `make_fixtures_ledger.py`); they
+run only at commit 80f3d02, and their headers say how.
 
 The per-fix table (design §16.1): how much each result-changing fix moves the verdict case. `<D>` is a date before the holdout
 start (`run --check` prints "runs without --open-holdout end on <D>").
@@ -432,5 +434,6 @@ Also, once:
 - Time the full default run (`time uv run --project backtest python -m backtest.run`; the report's `manifest.wallSeconds` is
   the simulation time). The target is under 15 minutes.
 
-Timing on Beast (13 Dec 2026, 2008-07-25 to 2024-12-10): about 2 min 50 s for one run, 3 min 40 s for the six `--fixes` cases in parallel.
+Timing on Beast (13 Dec 2026, 2008-07-25 to 2024-12-10): about 2 min 50 s for one run, 3 min 40 s for the six `--fixes`
+cases in parallel.
 Result of the check on that day: both pairs matched (final NAV ratio 1.0; fills 552 and 450 on both engines; nothing written off).

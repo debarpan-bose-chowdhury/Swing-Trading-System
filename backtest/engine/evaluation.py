@@ -25,7 +25,7 @@ import pandas as pd
 
 from app.risk import evaluator
 from app.risk.evaluator import num
-from backtest.engine.analyzer import _cagr, _series
+from backtest.engine.analyzer import cagr, date_series
 from backtest.tax import buy_and_hold_after_tax
 
 HOLDOUT_DAYS = 730  # the holdout is the last 730 calendar days of data when the file's start is first set
@@ -53,7 +53,7 @@ def _spans(first: date, last: date, years: int, step: int) -> list[tuple[date, d
 
 
 def _max_drawdown(curve: pd.Series, days: int) -> float | None:
-    """The analyzer's maxDrawdown (evaluator.perf on the daily returns: the running peak starts at the first day's value)."""
+    """The analyzer's maxDrawdown (evaluator.perf on the daily returns: the running peak starts at the second value)."""
     return evaluator.perf(curve.pct_change().dropna(), 0.0, days=days).get("maxDrawdown")
 
 
@@ -68,7 +68,7 @@ def windows(post_tax: pd.Series, bench_curve: pd.Series, schedule: list[dict], y
     computed (a window with fewer than two values) is None and such a window is not won. Raises ValueError when the benchmark
     has no value in a window (from buy_and_hold_after_tax).
     """
-    curve, bench = _series(post_tax), _series(bench_curve)
+    curve, bench = date_series(post_tax), date_series(bench_curve)
     rows = []
     if len(curve):
         first, last = date.fromisoformat(curve.index[0]), date.fromisoformat(curve.index[-1])
@@ -78,7 +78,7 @@ def windows(post_tax: pd.Series, bench_curve: pd.Series, schedule: list[dict], y
                 continue
             start, end = w.index[0], w.index[-1]
             b = buy_and_hold_after_tax(bench, start, end, schedule, capital=float(w.iloc[0]))
-            cs, cb = _cagr(w, days), _cagr(b, days)
+            cs, cb = cagr(w, days), cagr(b, days)
             excess = num(cs - cb) if cs is not None and cb is not None else None
             rows.append({"start": start, "end": end, "cagr": num(cs) if cs is not None else None, "maxDrawdown": _max_drawdown(w, days),
                          "benchCagr": num(cb) if cb is not None else None, "excess": excess, "won": excess is not None and excess > 0})
@@ -115,6 +115,9 @@ class Holdout:
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
+                f.flush()
+                os.fsync(f.fileno())  # on disk before the replace, so a crash leaves the old file or the new one
+            os.chmod(tmp, 0o644)  # mkstemp creates it readable by the owner only; the file is committed and shared
             os.replace(tmp, self.path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)

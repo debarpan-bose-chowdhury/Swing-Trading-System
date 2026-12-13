@@ -1,6 +1,6 @@
 """The engine's session clock: by default the NSE calendar's trading days, carrying the previous index close over a day with no
-benchmark row, warm-up included (more than BENCHMARK_MAX_GAP such days in a row that reach the run stop it); with compat=True the benchmark's own dates, as
-the old engine picked them."""
+benchmark row, warm-up included (more than BENCHMARK_MAX_GAP such days in a row that reach the run stop it); with compat=True the
+benchmark's own dates, as the old engine picked them."""
 
 import json
 import tempfile
@@ -127,6 +127,34 @@ class ClockTest(unittest.TestCase):
         feed = make_feed([d for d in cal if d not in ok])
         self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), cal)  # exactly BENCHMARK_MAX_GAP in a row is carried
         self.assertEqual(feed.carried, set(ok))
+
+    def test_of_two_long_gaps_the_earliest_is_named(self):
+        cal = calendar_days()
+        n = BENCHMARK_MAX_GAP + 1
+        first, second = cal[1:1 + n], cal[2 + n:2 + 2 * n]
+        self.assertLess(2 + 2 * n, len(cal))  # a row after the second run too
+        feed = make_feed([d for d in cal if d not in first + second])
+        with self.assertRaisesRegex(ValueError, f"^no benchmark row for {first[0]} to {first[-1]}: "):
+            sessions(self.cal, feed, DAYS[0], None, compat=False)
+
+    def test_a_bench_row_without_a_close_is_a_missing_row(self):
+        """A stored row whose Close is NaN counts as no row: the day is carried with the previous close, as a missing row is."""
+        cal = calendar_days()
+        closes = [10000.0 + i for i in range(len(cal))]
+        closes[4] = float("nan")
+        feed = make_feed(cal, closes)
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), cal)
+        self.assertEqual(feed.carried, {cal[4]})
+        self.assertEqual(feed.bench_close(cal[4]), closes[3])
+        self.assertEqual(list(feed.data.index.Date), cal)  # the NaN row is replaced, not doubled
+
+    def test_start_and_end_must_be_iso_dates(self):
+        feed = make_feed(calendar_days())
+        for start, end in (("2026-3-2", None), ("20260302", None), (DAYS[0], "2026/03/20")):
+            with self.assertRaisesRegex(ValueError, "not an ISO date"):
+                sessions(self.cal, feed, start, end, compat=False)
+            with self.assertRaisesRegex(ValueError, "not an ISO date"):
+                sessions(self.cal, feed, start, end, compat=True)
 
     def test_range_is_clamped_to_the_bench_span(self):
         """Calendar days before the first or after the last bench date are not errors: the range is cut to the bench data."""

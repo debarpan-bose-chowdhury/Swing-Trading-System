@@ -307,6 +307,42 @@ class Spill(unittest.TestCase):
         self.assertEqual(session(broker, ledger, DAYS[2], feed)[:2], ([], []))
         self.assertEqual(broker.open_orders(), [])
 
+    def test_a_capped_stop_after_a_day_without_an_open_waits_whole_then_spills(self):
+        """T has no row on DAYS[1]: the STOP fills nothing and holds nothing back (no cap warning), so it waits whole as a plain order;
+        from DAYS[2] the cap sells 300 a session and the remainder runs out on DAYS[5], within the parent's lifetime."""
+        feed = make_feed({"T": [d for d in DAYS if d != DAYS[1]]}, volume={"T": 1000})
+        ledger, broker = holding(1000), Broker(7, self.cap(0.3))
+        broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "SELL", 1000, "STOP")])
+        fs, warnings, _ = session(broker, ledger, DAYS[1], feed)
+        self.assertEqual((sold(fs), warnings, broker.open_orders()), (0, ["SHADOW_NO_OPEN:T"], [Order("T", "LargeCap", "SELL", 1000, "STOP")]))
+        self.assertEqual([sold(session(broker, ledger, day, feed)[0]) for day in DAYS[2:7]], [300, 300, 300, 100, 0])
+        self.assertEqual((ledger.held("T"), broker.open_orders()), (0, []))
+
+    def test_a_sell_remainder_sells_only_what_is_still_held(self):
+        """A sell remainder of 700 when something else has cut the holding to 100: it sells the 100 and is done, never more."""
+        feed = make_feed({"T": DAYS}, volume={"T": 1000})
+        ledger, broker = holding(1000), Broker(7, self.cap(0.3))
+        broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "SELL", 1000, "STOP")])
+        self.assertEqual(sold(session(broker, ledger, DAYS[1], feed)[0]), 300)
+        ledger.apply({"qty": 600, "price": 100.0, "charges": 0.0, "cash_delta": 60000.0, "ticker": "T", "bucket": "LargeCap", "side": "SELL",
+                      "date": DAYS[1]}, "X")
+        ledger.close_session()
+        fs, warnings, _ = session(broker, ledger, DAYS[2], feed)
+        self.assertEqual((sold(fs), warnings, broker.open_orders(), ledger.held("T")), (100, [], [], 0))
+
+    def test_a_remainder_ahead_of_a_due_plain_order_fills_first_and_the_plain_order_is_dropped(self):
+        """B's remainder sits ahead of A (same ticker and side, due DAYS[2]) in the queue: the remainder fills on DAYS[2], and A, which
+        can no longer fill (this session already filled the pair, and the last-fill rule then holds), is dropped."""
+        feed = make_feed({"T": DAYS}, volume={"T": 1000})
+        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
+        broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 400, "B")])
+        broker.submit(DAYS[0], DAYS[2], [Order("T", "LargeCap", "BUY", 100, "A")])
+        session(broker, ledger, DAYS[1], feed)
+        self.assertEqual([o.reason for o in broker.open_orders()], ["B", "A"])
+        bought = [[(f["qty"], ledger.reasons[ledger.fills.index(f)]) for f in session(broker, ledger, day, feed)[0]] for day in DAYS[2:4]]
+        self.assertEqual(bought, [[(100, "B")], []])
+        self.assertEqual(broker.open_orders(), [])
+
     def test_circuit_lock_waits_whole_without_a_cap_warning(self):
         frame = bars("T", DAYS, 100.0)
         frame.loc[1, ["Open", "High", "Low", "Close"]] = 120.0  # flat at +20%: an upper lock

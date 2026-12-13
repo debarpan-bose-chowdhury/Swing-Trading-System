@@ -4,6 +4,7 @@ tree; World, the 900-session synthetic world with its live replay; Engine, that 
 import argparse
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import logging
@@ -54,6 +55,20 @@ def repo_config() -> dict:
     cfg["universe"]["mode"] = "today"
     config.validate(cfg)
     return cfg
+
+
+def digest(x) -> str:
+    """SHA-256 of x's canonical JSON (sorted keys, numpy scalars as Python), as golden.json and old_core.json store signals and
+    targets."""
+    text = json.dumps(x, sort_keys=True, separators=(",", ":"), default=lambda o: o.item() if isinstance(o, np.generic) else str(o))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def stored(f: dict) -> pd.DataFrame:
+    """A frame as golden.json and old_core.json hold it (columns, dtypes, rows)."""
+    if not f["rows"]:
+        return pd.DataFrame({c: pd.Series(dtype=t) for c, t in f["dtypes"].items()})
+    return pd.DataFrame(f["rows"], columns=f["columns"]).astype(f["dtypes"])
 
 
 def weekdays(start: str, n: int) -> list[str]:

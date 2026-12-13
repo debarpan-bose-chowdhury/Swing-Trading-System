@@ -20,9 +20,33 @@ once nothing is held. Two submitted orders for the same ticker and side, neither
 import math
 from dataclasses import dataclass, replace
 from datetime import date
+from typing import Protocol
 
 from app.strategy.base import Order
 from backtest.engine.execution import Models, execute
+
+
+class FillFeed(Protocol):
+    """What fill reads of the market (backtest.engine.feed.Feed)."""
+
+    def open(self, t: str, day: str) -> float | None: ...
+
+    def bar(self, t: str, day: str) -> dict[str, float] | None: ...
+
+    def prev_close(self, t: str, day: str) -> float | None: ...
+
+    def adv_value(self, t: str, day: str, n: int = 20) -> float: ...
+
+
+class FillLedger(Protocol):
+    """What fill reads and writes of the book (backtest.engine.ledger.Ledger)."""
+
+    cash: float
+    last_fill: dict[tuple[str, str], str]
+
+    def held(self, ticker: str) -> int: ...
+
+    def apply(self, fill: dict, reason: str) -> None: ...
 
 
 @dataclass
@@ -39,7 +63,10 @@ class Broker:
         self._queue: list[_Entry] = []
 
     def submit(self, asof: str, execution_date: str, orders: list[Order]) -> None:
-        """Queue a session's orders; each replaces any pending remainder of the same ticker and side."""
+        """Queue a session's orders; each replaces any pending remainder of the same ticker and side.
+
+        The replacement happens at submission, even when the new order is not due yet (its execution date is a later session than
+        the next one): the remainder then sells or buys nothing in the sessions before that date."""
         new = {(o.ticker, o.side) for o in orders}
         self._queue = [e for e in self._queue if not (e.remainder and (e.order.ticker, e.order.side) in new)]
         self._queue += [_Entry(asof, execution_date, o) for o in orders]
@@ -48,7 +75,7 @@ class Broker:
         """The orders still queued (remainders with their remaining qty), oldest submission first."""
         return [e.order for e in self._queue]
 
-    def fill(self, asof: str, feed, ledger) -> list[str]:
+    def fill(self, asof: str, feed: FillFeed, ledger: FillLedger) -> list[str]:
         """Fill the queue at asof's open into the ledger (ledger.apply; the caller then closes the session). Returns the session's
         warnings, deduplicated in first-seen order: execute's (SHADOW_NO_OPEN, SHADOW_SHORTFALL, CIRCUIT_LOCK) and VOLUME_CAP:<ticker>
         whenever the cap held shares back."""
@@ -89,7 +116,7 @@ class Broker:
         self._queue = keep
         return list(dict.fromkeys(warnings))
 
-    def _market(self, t: str, asof: str, feed) -> tuple[dict, float | None, float]:
+    def _market(self, t: str, asof: str, feed: FillFeed) -> tuple[dict, float | None, float]:
         """(bar, prev_close, adv_value) for execute, reading only what the models on need: just the open with every model off."""
         m = self.models
         if m.volume_cap is None and m.circuit is None:

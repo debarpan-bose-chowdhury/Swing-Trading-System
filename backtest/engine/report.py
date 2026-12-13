@@ -6,8 +6,8 @@ verdict and the holdout block the runner already computed, plus the analyzer's m
 JSON (backtest/data/runs/<run>.json): plain JSON types only. Dates are ISO strings, NaN and infinity are null, tuples are lists,
 so json.loads(json.dumps(rep)) == rep.
 
-HTML (the same name, .html): one self-contained file with inline CSS and inline SVG only (no scripts, no web addresses; a config
-value that holds a web address is left out of the page and stays in the JSON). Every piece of text is escaped. The first text
+HTML (the same name, .html): one self-contained file with inline CSS and inline SVG only (no scripts, no web addresses: each web
+address inside a text is replaced by "(address left out)" on the page and stays in the JSON). Every piece of text is escaped. The first text
 is the verdict line. Light and dark follow prefers-color-scheme. Charts draw at most MAX_POINTS points per line.
 """
 
@@ -44,7 +44,7 @@ VS_BENCH_LABEL = ("vs-benchmark figures compare each curve with the benchmark's 
                   "curve with a taxed buy-and-hold of the benchmark")
 
 BENCH_NAMES = {"tri": "Nifty 50 TRI", "price": "Nifty 50 price index"}
-VS_BENCH = ("excessCagr", "beta", "alpha", "trackingError", "informationRatio", "upCapture", "downCapture")
+VS_BENCH = analyzer.VS_BENCH_KEYS
 RETURN_KEYS = ("cagr", "vol", "sharpe", "sortino", "calmar", "maxDrawdown", "maxDrawdownDays", "timeUnderWaterDays", "sharpeTV", "sortinoTV")
 
 WARNING_MEANINGS = {
@@ -127,11 +127,11 @@ def warning_kinds(counts: dict) -> list[dict]:
 
 
 def round_trips(fills: pd.DataFrame, reasons: list[str]) -> list[dict]:
-    """Closed round trips: one per FIFO (buy lot, sell) piece of backtest.tax.lots, with both reasons. pnlInr is after the buy and
-    sell charges allocated to the piece; holdingDays are calendar days."""
+    """Closed round trips: one per FIFO (buy lot, sell) piece of backtest.tax.lots, with both reasons (row-aligned with fills; a
+    ValueError otherwise). pnlInr is after the buy and sell charges allocated to the piece; holdingDays are calendar days."""
     if fills.empty:
         return []
-    why = list(reasons) if len(reasons) == len(fills) else [""] * len(fills)
+    why = _reasons(fills, reasons)
     bucket = fills.bucket.tolist()
     out = []
     for p in tax.lots(fills).itertuples():
@@ -141,6 +141,12 @@ def round_trips(fills: pd.DataFrame, reasons: list[str]) -> list[dict]:
                     "holdingDays": (date.fromisoformat(str(p.sell_date)) - date.fromisoformat(str(p.buy_date))).days,
                     "longTerm": p.long, "entryReason": why[p.buy_row], "exitReason": why[p.sell_row]})
     return out
+
+
+def _reasons(fills: pd.DataFrame, reasons: list[str]) -> list[str]:
+    if len(reasons) != len(fills):
+        raise ValueError(f"{len(reasons)} reasons for {len(fills)} fills: the run's reasons must be row-aligned with its fills")
+    return list(reasons)
 
 
 def _split_metrics(m: dict) -> dict:
@@ -164,12 +170,13 @@ def build(result, *, config: dict, manifest: dict, labels: list[str], taxes: dic
     pre_m = analyzer.metrics(nav, bench_span, rf, fills, days=days, capital=capital)
     post_m = analyzer.metrics(post_frame, bench_span, rf, fills, days=days, capital=capital)
     bench_m = analyzer.metrics(bench_span, None, rf, None, days=days)
-    why = list(result.reasons) if len(result.reasons) == len(fills) else [""] * len(fills)
+    why = _reasons(fills, result.reasons)
     counts = dict(result.warnings) | dict(extra_warnings or {})
     charges = fills.charges.astype(float) if len(fills) else pd.Series(dtype=float)
     side = fills.side if len(fills) else pd.Series(dtype=str)
     total_charges = float(charges.sum())
     price_index = pd.Series(nav.bench_close.to_numpy(float), index=dates)
+    dividends = round(sum(d["amountInr"] for d in result.dividends), 2)
     rep = {
         "schemaVersion": SCHEMA_VERSION,
         "headline": None,
@@ -196,11 +203,11 @@ def build(result, *, config: dict, manifest: dict, labels: list[str], taxes: dic
                   "sellChargesInr": round(float(charges[side == "SELL"].sum()), 2),
                   "chargesShare": round(total_charges / capital, 6) if capital else None,
                   "taxInr": round(sum(t["taxInr"] for t in taxes.values()), 2),
-                  "dividendsInr": round(sum(d["amountInr"] for d in result.dividends), 2)},
+                  "dividendsInr": dividends},
         "tax": taxes,
         "warnings": {"kinds": warning_kinds(counts), "counts": counts},
         "restarts": list(result.restarts),
-        "dividendsInr": round(sum(d["amountInr"] for d in result.dividends), 2),
+        "dividendsInr": dividends,
         "delisted": list(result.delisted),
         "config": config,
     }
@@ -547,7 +554,8 @@ def _stress(rep: dict) -> str:
                              e(pct(s.get("benchmark"))), ""])
     if not rows:
         return ""
-    return "<h2>Stress windows (pre-tax)</h2>" + _table(["Window", "Span", "Days", "Strategy", "Max drawdown", "Benchmark", ""], rows, left=2)
+    return ("<h2>Stress windows (pre-tax)</h2>"
+            + _table(["Window", "Span", "Days", "Strategy", "Max drawdown", "Nifty 50 price index", ""], rows, left=2))
 
 
 def _trades(rep: dict) -> str:
@@ -593,7 +601,7 @@ def _warnings_labels(rep: dict) -> str:
     dl = rep["delisted"]
     extra = (f"<p>Restarts of a flat-locked ladder: {len(rep['restarts'])}. Names written off after their series ended: {len(dl)}"
              + (f" ({e(', '.join(str(d.get('ticker')) for d in dl[:20]))}{' ...' if len(dl) > 20 else ''})" if dl else "") + ".</p>")
-    table = _table(["Warning", "Times (per name per session)", "Names", "Examples", "What it means"], rows) if rows else \
+    table = _table(["Warning", "Times (per item per session)", "Distinct items", "Examples", "What it means"], rows) if rows else \
         "<p>No warnings.</p>"
     return "<h2>Warnings and labels</h2>" + table + extra + f"<ul>{labels}</ul>"
 

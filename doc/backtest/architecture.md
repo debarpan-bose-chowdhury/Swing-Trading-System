@@ -50,7 +50,7 @@ The engine:
 | `app/config/*.json` is never edited by the backtest; experiments use in-memory overrides (`overrides`, `--overlay`, `--set`). | Repo rule |
 | Live behaviour must not change; every edit under `app/` keeps the app's tests and parity tests green. | Design §7 |
 | Never read or commit `.env`; never place orders; never use `--force`; never push the private data branch or data archive. | Repo rule (public repo) |
-| Full price history lives only on Beast, so long runs and the parity check are Deba's to start. | Design §2 |
+| Full price history lives only on Beast, so long runs are Deba's to start (the one-time parity check ran there on 13 Dec 2026). | Design §2 |
 | Tests are offline (network faked); `ruff check` passes. | Repo rule |
 | No settlement delay, no intraday bars, no shorting, F&O or margin, no vectorised engine, no open-source engine as a dependency. | Design §5 |
 

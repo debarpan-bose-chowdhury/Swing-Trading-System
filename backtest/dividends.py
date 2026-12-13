@@ -31,3 +31,7 @@ class Dividends:
         if not path.exists():
             return cls(None, found=False)
         return cls(pd.read_csv(path, dtype={"Ticker": str, "ExDate": str}))
+
+    def cut(self, before: str) -> None:
+        """Drop every dividend dated on or after `before` (a locked run's data ends the day before the holdout start)."""
+        self.by_date = defaultdict(list, {d: v for d, v in self.by_date.items() if d < before})

@@ -34,7 +34,7 @@ rewritten. Today's live rules become the default strategy (`app/strategy/live_ru
 
 - This is the largest of the three options and carries the most risk of changing trusted results. That risk is controlled by
   the compat profile (ADR 7), a golden test on synthetic data (`tests/backtest/engine/test_golden.py`: the new core in compat
-  equals the old `replay.simulate` exactly) and the one-time Beast parity run (guide, "One-time parity check").
+  equals the old `replay.simulate` exactly) and the one-time Beast parity run (guide, section 11 "Parity check and the per-fix
+  table").
 - No new dependencies: numpy, pandas and pyarrow only.
-- The old core and its runner (`backtest/legacy_run.py`) are deleted after the parity run; until then both exist on the
-  branch.
+- The old core and its runner (`backtest/legacy_run.py`) were deleted after the parity run on Beast (13 Dec 2026) matched.

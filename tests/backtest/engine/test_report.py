@@ -5,11 +5,13 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 import unittest
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -175,6 +177,14 @@ class Report(unittest.TestCase):
         self.assertEqual(report.clean({"a": (np.float64("nan"), np.int64(3), np.bool_(True), pd.Timestamp("2024-01-05"), pd.NaT)}),
                          {"a": [None, 3, True, "2024-01-05", None]})
 
+    def test_reasons_out_of_step_with_the_fills_are_refused(self):
+        r, bench = synthetic()
+        r.reasons.pop()
+        with self.assertRaisesRegex(ValueError, "row-aligned"):
+            report.round_trips(r.fills, r.reasons)
+        with patch.object(sys.modules[__name__], "synthetic", lambda n: (r, bench)), self.assertRaisesRegex(ValueError, "row-aligned"):
+            build()
+
     def test_delist_grace_warning_in_both_outputs(self):
         rep = build()
         kinds = {k["kind"]: k for k in rep["warnings"]["kinds"]}
@@ -195,8 +205,8 @@ class Report(unittest.TestCase):
                   "benchCagr": 0.05, "excess": 0.05}
         rep = build(holdout=opened, excess=0.05)
         self.assertTrue(rep["headline"].endswith(" · holdout opening 2, reason: new data <b>"))
-        self.assertTrue(rep["headline"].startswith("Verdict: PASS — beat the Nifty 50 TRI on the holdout and in ")
-                        or rep["headline"].startswith("Verdict: FAIL — holdout: passed, windows: failed"))
+        self.assertEqual(rep["verdict"]["windows"], "passed")  # the synthetic run wins every window
+        self.assertTrue(rep["headline"].startswith("Verdict: PASS — beat the Nifty 50 TRI on the holdout and in 3 of 3 windows (need 60%)"))
         page = report.html_page(rep)
         self.assertEqual(text_of(page)[1], rep["headline"])
         self.assertIn("reason: new data &lt;b&gt;", page)

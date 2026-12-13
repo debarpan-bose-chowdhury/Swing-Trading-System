@@ -102,9 +102,10 @@ class Ledger:
     def credit_dividends(self, divs, asof: str) -> list[dict]:
         """Credit asof's cash dividends (divs: backtest.dividends.Dividends) on the positions as they stood at the previous close.
 
-        Call before the session's fills. Cash is rounded to 2 decimals after each credit.
+        Call before the session's fills (RuntimeError otherwise). Cash is rounded to 2 decimals after each credit.
         """
-        assert not self.pending, "credit_dividends runs before the session's fills"
+        if self.pending:
+            raise RuntimeError("credit_dividends runs before the session's fills")
         rows = []
         for t, amount in divs.by_date.get(asof, ()):
             p = self.pos.get(t)
@@ -128,7 +129,8 @@ class Ledger:
         off this session stays in the book (decide values it at its last close) and is listed in self.warnings as
         DELIST_GRACE:<ticker>, whether its series ended or resumes later (a one-bar gap mid-holding). grace=0 warns about nothing.
         """
-        assert not self.pending, "delist runs before the session's fills"
+        if self.pending:
+            raise RuntimeError("delist runs before the session's fills")
         out, self.warnings = [], []
         for t in sorted(self.pos):
             last_day = feed.last_date(t)

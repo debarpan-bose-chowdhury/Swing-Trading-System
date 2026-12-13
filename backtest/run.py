@@ -33,7 +33,6 @@ import platform
 import subprocess
 import sys
 import time
-from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -240,14 +239,15 @@ def _check_min_rows(data: pit.PitData, analyst: dict, first: str) -> None:
     need, have = analyst["regime"]["minRows"], int((data.index.Date <= first).sum())
     if have < need:
         ok = f"start on or after {data.index.Date.iloc[need - 1]}" if len(data.index) >= need else f"the index has only {len(data.index)} rows"
-        raise Refused(f"regime.minRows: the index has {have} rows up to the first session {first}, need {need}; {ok}")
+        raise Refused(f"regime.minRows: the index has {have} rows up to the first session {first} (index closes the clock carried over "
+                      f"a gap included), need {need}; {ok}")
 
 
 def _dividends(cfg: dict, before: str | None) -> Dividends:
     """backtest/data/dividends.csv cut before `before` (a locked run); found False (no file) puts the "no dividends file" label on the report."""
     divs = Dividends.load(Path(cfg["paths"]["data"]) / "dividends.csv")
     if before is not None:
-        divs.by_date = defaultdict(list, {d: v for d, v in divs.by_date.items() if d < before})
+        divs.cut(before)
     return divs
 
 
@@ -391,7 +391,7 @@ def _holdout_block(o: Outcome, post: pd.Series, schedule: list[dict], days: int)
              "cagr": None, "benchCagr": None, "excess": None}
     if len(w) >= 2:
         b = tax.buy_and_hold_after_tax(o.bench, w.index[0], w.index[-1], schedule, capital=float(w.iloc[0]))
-        cs, cb = analyzer._cagr(w, days), analyzer._cagr(b, days)
+        cs, cb = analyzer.cagr(w, days), analyzer.cagr(b, days)
         block.update(cagr=evaluator.num(cs) if cs is not None else None, benchCagr=evaluator.num(cb) if cb is not None else None,
                      excess=evaluator.num(cs - cb) if cs is not None and cb is not None else None)
     return block

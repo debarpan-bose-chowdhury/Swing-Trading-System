@@ -23,13 +23,18 @@ def sessions(cal: Calendar, feed: Feed, start: str, end: str | None, compat: boo
       sees the same index whatever its start; a run that starts before it stops on it.
     Runs after the range's end are not touched.
     compat=True: the benchmark's own dates within the range, as the old engine picked them; nothing is carried.
+    start and end must be ISO dates (YYYY-MM-DD): they are compared as text, so anything else raises ValueError.
     """
+    for d in (start, end):
+        if d is not None and _iso(d) != d:
+            raise ValueError(f"not an ISO date (YYYY-MM-DD): {d!r}")
     bench = feed.sessions_with_bench().tolist()
     if compat:
         return [d for d in bench if d >= start and (end is None or d <= end)]
     if not bench:
         return []
-    lo, hi = max(start, bench[0]), bench[-1] if end is None else min(end, bench[-1])
+    lo = max(start, bench[0])
+    hi = bench[-1] if end is None else min(end, bench[-1])
     if lo > hi:
         return []
     every = [d.isoformat() for d in cal.days(date.fromisoformat(bench[0]), date.fromisoformat(bench[-1]))]
@@ -45,6 +50,13 @@ def sessions(cal: Calendar, feed: Feed, start: str, end: str | None, compat: boo
         carry += [d for d in run if d <= hi]  # warm-up gaps too: the index view must not depend on start
     feed.carry_bench(carry)
     return [d for d in every if lo <= d <= hi]
+
+
+def _iso(d: str) -> str | None:
+    try:
+        return date.fromisoformat(d).isoformat()
+    except (TypeError, ValueError):
+        return None
 
 
 def _missing_runs(days: list[str], feed: Feed) -> list[list[str]]:

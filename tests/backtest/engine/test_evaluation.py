@@ -54,6 +54,13 @@ class Windows(unittest.TestCase):
         self.assertFalse(w.won.any())  # flat on both sides: excess 0 is not a win
         self.assertEqual(list(w.excess), [0.0, 0.0, 0.0])
 
+    def test_a_29_february_start_anchors_on_28_february_in_other_years(self):
+        days = weekdays_between("2016-02-29", "2020-03-02")  # 2016-02-29 is a Monday
+        nav = pd.Series(1_000_000.0, index=days)
+        w = windows(nav, pd.Series(100.0, index=days), SCHEDULE, years=3, step=1)
+        self.assertEqual(list(w.start), ["2016-02-29", "2017-02-28"])  # 2017 has no 29 February: the anchor falls back a day
+        self.assertEqual(list(w.end), ["2019-02-28", "2020-02-28"])
+
     def test_hand_checked_window_with_long_term_tax(self):
         days = weekdays_between("2019-01-01", "2022-01-03")  # one window: 2019-01-01 to 2021-12-31 (2022-01-01 is a Saturday)
         nav = pd.Series(1_000_000.0, index=days)
@@ -152,6 +159,7 @@ class HoldoutFile(unittest.TestCase):
         self.assertEqual(z[1]["reason"], "new costs model")
         self.assertEqual(Holdout(self.path).openings("zeta"), 2)
         self.assertEqual([p.name for p in self.dir.iterdir()], ["holdout.json"])  # no temp file left behind
+        self.assertEqual(self.path.stat().st_mode & 0o644, 0o644)  # readable by all, not the temp file's owner-only mode
         # Rewriting unchanged data gives the same bytes (stable order).
         Holdout(self.path)._save(Holdout(self.path)._load())
         self.assertEqual(self.path.read_text(encoding="utf-8"), text)
