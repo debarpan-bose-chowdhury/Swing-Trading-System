@@ -4,13 +4,12 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (Deba's choice, design §2 and §14). The old core stays on the branch until the one-time parity run on Beast, then it
-is deleted.
+Accepted (Deba's choice, 12 Dec 2026). The old core was deleted after the parity run on Beast on 13 Dec 2026.
 
 ## Context
 
 The old engine (`backtest/replay.py`, `fills.py`, `world.py`, `targets.py`, about 3.4k lines with its tools) replayed the live
-rules faithfully, but the review in design §3 found:
+rules faithfully, but a review of it (12 Dec 2026, profiled on synthetic data) found:
 
 - the run was close to quadratic: the live stop path was rebuilt in pandas for every held name every day, and history reads
   copied the whole series;
@@ -34,7 +33,9 @@ rewritten. Today's live rules become the default strategy (`app/strategy/live_ru
 
 - This is the largest of the three options and carries the most risk of changing trusted results. That risk is controlled by
   the compat profile (ADR 7), a golden test on synthetic data (`tests/backtest/engine/test_golden.py`: the new core in compat
-  equals the old `replay.simulate` exactly) and the one-time Beast parity run (guide, section 11 "Parity check and the per-fix
-  table").
+  equals the old `replay.simulate` exactly) and a parity run on Beast before the old core was deleted.
 - No new dependencies: numpy, pandas and pyarrow only.
-- The old core and its runner (`backtest/legacy_run.py`) were deleted after the parity run on Beast (13 Dec 2026) matched.
+- The old core and its runner (`backtest/legacy_run.py`) were deleted after the parity run on Beast on 13 Dec 2026. Both
+  engines ran the same config from 2008-07-25 to 2024-12-10, on today's names and on the point-in-time universe, the new one with
+  `compat.json`; pass meant final NAV within 0.1% and the same trade count. Both pairs matched: final NAV ratio 1.0, the same
+  fills (552 and 450), nothing written off. A full run took about 3 minutes.

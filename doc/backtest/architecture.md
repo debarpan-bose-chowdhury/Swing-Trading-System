@@ -46,13 +46,13 @@ The engine:
 | Constraint | Source |
 |---|---|
 | Python 3.12, `uv`; the backtest is its own uv project (`backtest/pyproject.toml`) that depends on the root project. | Repo |
-| Dependencies: numpy, pandas, pyarrow only. No new runtime or dev dependency (the HTML is stdlib string building). | Design §5 |
+| Dependencies: numpy, pandas, pyarrow only. No new runtime or dev dependency (the HTML is stdlib string building). | Deba's brief (12 Dec 2026) |
 | `app/config/*.json` is never edited by the backtest; experiments use in-memory overrides (`overrides`, `--overlay`, `--set`). | Repo rule |
-| Live behaviour must not change; every edit under `app/` keeps the app's tests and parity tests green. | Design §7 |
+| Live behaviour must not change; every edit under `app/` keeps the app's tests and parity tests green. | Deba's brief (12 Dec 2026) |
 | Never read or commit `.env`; never place orders; never use `--force`; never push the private data branch or data archive. | Repo rule (public repo) |
-| Full price history lives only on Beast, so long runs are Deba's to start (the one-time parity check ran there on 13 Dec 2026). | Design §2 |
+| Full price history lives only on Beast, so long runs are Deba's to start. | Deba's brief (12 Dec 2026) |
 | Tests are offline (network faked); `ruff check` passes. | Repo rule |
-| No settlement delay, no intraday bars, no shorting, F&O or margin, no vectorised engine, no open-source engine as a dependency. | Design §5 |
+| No settlement delay, no intraday bars, no shorting, F&O or margin, no vectorised engine, no open-source engine as a dependency. | Deba's brief (12 Dec 2026) |
 
 ## 3. Context and scope
 
@@ -83,7 +83,7 @@ flowchart LR
 
 A run is a local Python process started from the repo root with `uv run --project backtest python -m backtest.run`. It reads
 files, uses no network (the only subprocess is `git rev-parse HEAD` for the manifest) and writes the report files. `--compare`
-and `--fixes` run their cases in a pool of min(`compute.workers` or `--workers`, number of cases) worker processes (spawned, not
+runs its cases in a pool of min(`compute.workers` or `--workers`, number of cases) worker processes (spawned, not
 forked); with one worker the cases run one after another in the run's own process.
 
 ## 4. Solution strategy
@@ -117,7 +117,7 @@ flowchart TB
     plan[prepare: validate, lock, TRI check, pin holdout]
     sim[simulate: build engine, run loop]
     res[build_result: tax, windows, holdout, verdict]
-    cmp[compare, fixes: process pool]
+    cmp[compare: process pool]
   end
   subgraph engine["backtest/engine/"]
     clock --> loop
@@ -167,7 +167,7 @@ flowchart TB
 
 | Part | Job |
 |---|---|
-| `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--fixes`, `--check`. |
+| `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--check`. |
 | `backtest/config.py` | Validation per section; a run validates only what it uses; removed keys are refused with a hint. |
 | `backtest/tax.py` | FIFO lots, tax by sale date from the dated schedule, post-tax curve, taxed buy-and-hold of the benchmark. |
 | `backtest/pit.py`, `pituniverse.py`, `prep.py` | Load the stored prices and index (`PitData`), attach the point-in-time membership, the data stages (`--dividends`, `--scan`, `--benchmark`). |
@@ -218,7 +218,7 @@ sequenceDiagram
 
 ### Compare
 
-`--compare` (and `--fixes`, with its six cases) prepares every case in the parent (validation, lock, TRI check), runs the cases
+`--compare` prepares every case in the parent (validation, lock, TRI check), runs the cases
 in a spawned process pool (one native thread each, min(`compute.workers` or `--workers`, number of cases) processes; one means
 one after another in the parent), and the parent writes every report and prints one table.
 
@@ -304,7 +304,7 @@ and the risk and analyst configs as used.
 | Correctness | A STOP is re-issued while the volume cap spills a sale. | Never more is sold than held; the remainder is not doubled (broker test). |
 | Honesty | A run without `--open-holdout`. | Nothing on or after the holdout start is read or simulated, also through the strategy's history reads (runner test). |
 | Reproducibility | Two runs with the same manifest. | Identical results (determinism test). |
-| Reproducibility | The compat profile on synthetic data. | NAV rows, fills and cash equal the old engine's stored results exactly (golden test, `tests/backtest/engine/golden.json`); the one-time Beast parity check (final NAV within 0.1%, the same trade count) passed and is recorded in the guide. |
+| Reproducibility | The compat profile on synthetic data. | NAV rows, fills and cash equal the old engine's stored results exactly (golden test, `tests/backtest/engine/golden.json`, written by the old engine at commit 80f3d02 before it was deleted; it is never regenerated); the parity run on Beast on 13 Dec 2026 (final NAV within 0.1%, the same trade count) passed before the old engine was deleted, as ADR 1 records. |
 | Speed | A full 2008 to 2026 point-in-time default run on Beast. | Under 15 minutes. Measured on Beast on 13 Dec 2026: about 3 minutes for 2008-07-25 to 2024-12-10 (the span before the holdout). |
 
 ### Well-Architected pillars (quality)

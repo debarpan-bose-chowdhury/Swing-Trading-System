@@ -3,7 +3,7 @@ session with its state and NAV history kept here, in memory.
 
 Targets (regime and per-bucket picks) are what `python -m app.analyst.signals --as-of` builds for the date, computed from the
 View's as-of data: the regime history from index_closes(), the picks from panels() and members().
-Selection window: single_path=True (default, Design 16.1) slices the last rows of the session's panel and keeps the bucket's
+Selection window: single_path=True (default, ADR 7) slices the last rows of the session's panel and keeps the bucket's
 members; single_path=False is today's static-universe window, the last rows of the bucket's own dates (the compat profile).
 
 Not reproduced: the live data-quality gates (maxMissingShare, bucket-file age), the registry's active flag, and the

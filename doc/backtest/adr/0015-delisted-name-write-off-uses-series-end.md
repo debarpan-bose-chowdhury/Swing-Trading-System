@@ -32,7 +32,8 @@ the old engine, and it affects only names whose data stops or pauses while held.
   series resumes later or has ended for good.
 - A locked run cuts every series at the holdout start, so a held name with no bar in the last sessions before the cut has a
   series that "ends" there. Under compat (grace 0) it may be written off, while the old engine run to the same end, which sees
-  the full series, keeps it. This is a known possible difference in the parity check, not a failure.
+  the full series, keeps it. This was a known possible difference when the new engine was checked against the old one (ADR 1),
+  not a failure; that run wrote nothing off.
 - What would remove it: decide from data up to the session only (write off after N sessions without a row, whatever comes
   later), or use dated delisting events from NSE instead of the series end. Either breaks the compat equality, so it needs its
   own switch and a parity note.

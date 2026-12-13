@@ -2,8 +2,9 @@
 and the point-in-time universe, with dividends and a vanished name, against that engine's output stored in golden.json; plus
 determinism, the look-ahead canary, the accounting invariants and the delisting grace, ported to the new loop.
 
-golden.json was written once by the old engine (commit 80f3d02), before it was deleted: per case its NAV rows and fills (as frames
-with their dtypes), reasons, warnings, dividends, write-offs, restarts and, per session, a SHA-256 of the signal's canonical JSON."""
+golden.json was written by the old engine at commit 80f3d02, before it was deleted, and must not be regenerated with the new
+engine: per case its NAV rows and fills (as frames with their dtypes), reasons, warnings, dividends, write-offs, restarts and, per
+session, a SHA-256 of the signal's canonical JSON."""
 
 import copy
 import json

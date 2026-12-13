@@ -4,7 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (Deba asked for a volume cap, design §2 and §8; remainders, design §16.7). Off by default.
+Accepted (Deba asked for a volume cap, 12 Dec 2026). Off by default.
 
 ## Context
 

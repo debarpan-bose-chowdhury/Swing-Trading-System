@@ -4,7 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (design §6 and §16.1).
+Accepted (12 Dec 2026).
 
 ## Context
 

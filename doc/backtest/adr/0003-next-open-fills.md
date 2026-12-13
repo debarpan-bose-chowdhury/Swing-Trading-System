@@ -4,7 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (design §6 and §15). The TradingView behaviour cited here is from TradingView's documentation, not checked against
+Accepted (12 Dec 2026). The TradingView behaviour cited here is from TradingView's documentation, not checked against
 its trades.
 
 ## Context

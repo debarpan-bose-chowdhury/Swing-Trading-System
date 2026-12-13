@@ -4,11 +4,11 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (design §8 and §16.1).
+Accepted (12 Dec 2026).
 
 ## Context
 
-The rewrite must not change a trusted result without an explained reason (design §5). Two kinds of change are in play:
+The rewrite must not change a trusted result without an explained reason. Two kinds of change are in play:
 
 - new realism models (volume cap, circuit locks, size-based slippage), which change results by design;
 - fixes to the old engine that move numbers: cash rounded to paise per fill, a delisting grace, one selection path for both
@@ -28,12 +28,9 @@ The rewrite must not change a trusted result without an explained reason (design
 
 ## Consequences
 
-- A default run differs from the old engine by the fixes; each difference has a named switch, and a run that differs from
-  another by one switch shows that fix's effect. `python -m backtest.run --fixes` (amended 2026-12-13) runs that table on
-  the point-in-time universe with 0% write-off before the holdout: compat, compat with each fix on alone (`ledger.paise`,
-  `ledger.delistGraceSessions`, `strategy.singlePath`, `engine.compat` false for the Calendar clock) and the default, and
-  prints each case's final NAV, post-tax CAGR and drawdown, round trips, fills and change in final NAV against compat. On that
-  universe the single-path case equals compat, since the old engine already took the single path there.
+- A default run differs from the old engine by the fixes; each difference has a named switch, so two runs that differ by one
+  switch (two overlays, or `--compare` with one overlay per case) show that fix's effect. On the point-in-time universe
+  `strategy.singlePath` changes nothing against compat, since the old engine already took the single path there.
 - The golden test holds the new core in compat equal to the old `replay.simulate` on synthetic data, on both universes, with
   dividends, a vanished name and the owner's restart.
 - The report labels state the engine mode, the rounding, the grace, the write-off share, the selection path and each realism

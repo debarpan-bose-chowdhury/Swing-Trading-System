@@ -4,8 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (Deba's choice for overfitting and the verdict, design §2 and §10; holdout dates and window cutting, design §16.3 and
-§16.4).
+Accepted (Deba's choice for overfitting and the verdict, 12 Dec 2026).
 
 ## Context
 

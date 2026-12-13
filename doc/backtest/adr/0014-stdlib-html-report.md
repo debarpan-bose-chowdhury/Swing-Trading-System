@@ -4,7 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (Deba asked for an HTML report plus JSON, design §2 and §9).
+Accepted (Deba asked for an HTML report plus JSON, 12 Dec 2026).
 
 ## Context
 
@@ -24,4 +24,4 @@ elements.
 
 - No new dependency; the page opens anywhere, offline.
 - No interactive charts (zoom, hover); the JSON holds every number for other tools.
-- The page's look in a real browser, light and dark, is checked by opening a real run's `.html` (guide, parity check).
+- The page's look, light and dark, is checked by opening a real run's `.html` in a browser.

@@ -1,4 +1,4 @@
-"""The run report (backtest/engine/report.py): the JSON (schemaVersion 2, every spec section 9 item, JSON-safe) and the one-file HTML
+"""The run report (backtest/engine/report.py): the JSON (schemaVersion 2, every section a run report holds, JSON-safe) and the one-file HTML
 (self-contained, escaped, the verdict first). Built from a synthetic loop.Result; offline, no simulation."""
 
 import json

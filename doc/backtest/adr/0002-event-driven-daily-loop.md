@@ -4,14 +4,14 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (design §6).
+Accepted (12 Dec 2026).
 
 ## Context
 
 The default strategy is the live rule set: a drawdown ladder, ATR stops rebuilt from each position's track start, a heat cap,
 per-name caps and state carried from one session to the next. Every decision depends on the book and state the previous
-decisions produced, so the rules cannot be evaluated column-wise over the whole history; a vectorised engine is a non-goal
-(design §5). The old engine walked the index's own rows, so a missing index row silently skipped a trading day.
+decisions produced, so the rules cannot be evaluated column-wise over the whole history; a vectorised engine is a non-goal.
+The old engine walked the index's own rows, so a missing index row silently skipped a trading day.
 
 ## Decision
 

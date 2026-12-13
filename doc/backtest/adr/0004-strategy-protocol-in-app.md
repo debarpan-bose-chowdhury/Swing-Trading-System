@@ -4,7 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted (Deba: "the engine runs any strategy added in the strategy code"; design §7).
+Accepted (Deba: "the engine runs any strategy added in the strategy code"; 12 Dec 2026).
 
 ## Context
 
@@ -33,5 +33,5 @@ picks the strategy by `strategy.name` in `backtest.json` or `--strategy`. `app/s
 - Only `live_rules` is registered. The simple design and its variants (`backtest/config/simple*.json`) are overlays on
   `live_rules`; each sets `strategy.label` (`simple`, `simple_keep30`, `simple_no_small`), which names the run, its files and its
   holdout entry (ADR 13), while `strategy.name` stays the class.
-- Warm-up is the strategy's business (the design's `warmup_sessions` is not part of the protocol): `live_rules` sits in cash
+- Warm-up is the strategy's business (a `warmup_sessions` attribute was planned but is not part of the protocol): `live_rules` sits in cash
   while the regime is Unknown, and the runner starts at the first known regime and checks `regime.minRows` before a run.

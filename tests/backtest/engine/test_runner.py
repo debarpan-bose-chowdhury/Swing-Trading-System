@@ -415,7 +415,7 @@ class TriCoverage(Runner):
 
 
 class CircuitLocks(Runner):
-    """execution.circuitBandPct (design section 8): off by default; a per-bucket band reaches the broker as a CircuitLock, and a
+    """execution.circuitBandPct (ADR 9): off by default; a per-bucket band reaches the broker as a CircuitLock, and a
     flat bar at the band then blocks the fill that the same bar gives with locks off."""
 
     def lock(self, ticker: str, day: str) -> None:
@@ -624,90 +624,6 @@ class StrategyLabel(Runner):
                 config.validate(c)
 
 
-class Fixes(Runner):
-    """--fixes: design 16.1's table of how much each result-changing fix moves the result (Beast's first run)."""
-
-    CASES = ["compat", "paise", "delist_grace", "single_path", "calendar_clock", "default"]
-    SWITCHES = {  # engine.compat (the Calendar clock), ledger.paise, ledger.delistGraceSessions, strategy.singlePath
-        "compat": (True, False, 0, True), "paise": (True, True, 0, True), "delist_grace": (True, False, 5, True),
-        "single_path": (True, False, 0, True), "calendar_clock": (False, False, 0, True), "default": (False, True, 5, True)}
-
-    @staticmethod
-    def switches(cfg: dict) -> tuple:
-        return cfg["engine"]["compat"], cfg["ledger"]["paise"], cfg["ledger"]["delistGraceSessions"], cfg["strategy"]["singlePath"]
-
-    def test_fix_cases_switch_one_fix_at_a_time(self):
-        cases = runner.fix_cases()
-        self.assertEqual([c for c, _, _ in cases], self.CASES)
-        for case, cfg, _ in cases:
-            with self.subTest(case):
-                config.validate(cfg)
-                self.assertEqual(self.switches(cfg), self.SWITCHES[case])
-                self.assertEqual((cfg["universe"]["mode"], cfg["ledger"]["writeOffShare"]), ("pit", 0.0))  # the test config is today's names
-        sets = {c: s for c, _, s in cases}
-        compat = {"engine.compat": True, "ledger.paise": False, "ledger.delistGraceSessions": 0, "universe.mode": "pit", "ledger.writeOffShare": 0.0}
-        self.assertEqual(sets["compat"], compat)
-        self.assertEqual(sets["paise"], compat | {"ledger.paise": True})
-        self.assertEqual(sets["delist_grace"], compat | {"ledger.delistGraceSessions": 5})
-        self.assertEqual(sets["single_path"], compat | {"strategy.singlePath": True})
-        self.assertEqual(sets["calendar_clock"], compat | {"engine.compat": False})
-        self.assertEqual(sets["default"], {"universe.mode": "pit", "ledger.writeOffShare": 0.0})
-        self.assertTrue(runner.single_path(cases[0][1]))  # compat on the point-in-time universe already takes the single path
-
-    def fake(self, navs: dict[str, float]):
-        seen = []
-
-        def simulate(plan, keep=None):
-            seen.append(plan)
-            n = navs[plan.label]
-            return {"curves": {"navPreTax": [100000.0, n]}, "metrics": {"postTax": {"cagr": n / 1e6, "maxDrawdown": -0.1}},
-                    "trades": [{}] * 3, "fills": [{}] * 7, "window": {"sessions": 2},
-                    "manifest": {"start": plan.start, "end": plan.end, "configHash": "abcdef0123456789"}}
-        return seen, simulate
-
-    def test_fixes_runs_six_locked_cases_on_one_span_and_prints_every_row(self):
-        navs = dict(zip(self.CASES, (100000.0, 100010.0, 99000.0, 100000.0, 101000.0, 102500.0), strict=True))
-        seen, sim = self.fake(navs)
-        written = []
-        with patch.object(runner, "simulate", side_effect=sim), \
-                patch.object(runner, "write", side_effect=lambda cfg, res, suffix="": written.append(suffix) or Path(f"r{suffix}.json")):
-            code, out, err = self.main("--fixes", "--workers", "1")
-        self.assertEqual(code, 0, err)
-        self.assertEqual([p.label for p in seen], self.CASES)
-        self.assertEqual({(p.start, p.end, p.opened, p.holdout_start) for p in seen}, {(seen[0].start, self.days[559], False, self.hstart)})
-        self.assertIsNotNone(seen[0].start)
-        for p in seen:
-            self.assertEqual(self.switches(p.cfg), self.SWITCHES[p.label])
-        self.assertEqual(written, [f"_fixes_{c}" for c in self.CASES])
-        rows = [line for line in out.splitlines() if line.split() and line.split()[0] in self.CASES]
-        self.assertEqual([line.split()[0] for line in rows], self.CASES)
-        self.assertIn("+2,500.00", rows[-1])
-        self.assertIn("+2.500%", rows[-1])
-        self.assertIn("-1,000.00", rows[2])
-        self.assertIn("single_path: ", out)
-        self.assertIn("the same config as compat", out)
-        [table] = Path("backtest/data/runs").glob("fixes_*.json")
-        self.assertEqual(table.name, f"fixes_{seen[0].start}_{self.days[559]}_abcdef01.json")
-        got = json.loads(table.read_text())
-        self.assertEqual([c["case"] for c in got["cases"]], self.CASES)
-        self.assertEqual([c["changeInr"] for c in got["cases"]], [0.0, 10.0, -1000.0, 0.0, 1000.0, 2500.0])
-        self.assertEqual(got["cases"][4]["sets"]["engine.compat"], False)
-        self.assertEqual(got["holdoutStart"], self.hstart)
-        self.assertIn(f"run: wrote {table}", out)
-
-    def test_fixes_refuses_open_holdout(self):
-        for extra in (["--open-holdout"], ["--open-holdout", "--reopen-holdout", "why"]):
-            with patch.object(runner, "simulate") as sim:
-                code, _, err = self.main("--fixes", *extra)
-            self.assertEqual(code, 1)
-            self.assertIn("--fixes with --open-holdout is refused", err)
-            sim.assert_not_called()
-        self.assertEqual(json.loads(self.hfile.read_text())["strategies"], {})
-        code, _, err = self.main("--fixes", "--end", self.hstart)
-        self.assertEqual(code, 1)
-        self.assertIn("holdout is locked", err)
-
-
 class Designs(Runner):
     """The simple design overlays reach the live rules: monthly, ten names a bucket, no small caps, keep down to rank 30."""
 
@@ -800,7 +716,8 @@ class Help(unittest.TestCase):
         for argv, hint in ((["--single"], "one run is the only mode now"),
                            (["--universe", "today"], "--overlay backtest/config/compare/today.json"),
                            (["--universe=today"], "--overlay backtest/config/compare/today.json"),
-                           (["--no-auto-restart", "--start", "2020-01-01"], '{"ladder": {"autoRestart": {"enabled": false}}}')):
+                           (["--no-auto-restart", "--start", "2020-01-01"], '{"ladder": {"autoRestart": {"enabled": false}}}'),
+                           (["--fixes", "--end", "2020-01-01"], "use --compare with an overlay per case")):
             code, err = self.run_main(*argv)
             self.assertEqual(code, 1, argv)
             self.assertIn(hint, err)

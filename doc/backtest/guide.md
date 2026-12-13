@@ -126,8 +126,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
 | `--losses` | Also write `<run>_trades.csv` (every lot with its reasons and costs) and `<run>_losses.txt` (summary tables and an independent accounting check). Single runs only. |
 | `--compare [OVERLAY ...]` | One case per overlay, in parallel processes (section 5). |
-| `--fixes` | The per-fix table: how much each result-changing fix moves the result (section 11). Never opens the holdout. |
-| `--workers N` | `--compare`, `--fixes`: parallel processes (default `compute.workers`; 1 = one after another). |
+| `--workers N` | `--compare`: parallel processes (default `compute.workers`; 1 = one after another). |
 
 A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy). Flags of the old CLI are refused
 with what replaced them:
@@ -137,6 +136,7 @@ with what replaced them:
 | `run --single` | `run` (one run is the only mode now). |
 | `run --universe today` | `run --overlay backtest/config/compare/today.json` (the point-in-time universe is the default). |
 | `run --no-auto-restart` | `run --overlay FILE`, where FILE holds `{"ladder": {"autoRestart": {"enabled": false}}}` (`--set` edits only the live risk and analyst configs). |
+| `run --fixes` | `run --compare` with one overlay per case, or two runs with different `--overlay` files (the per-fix table was a one-time check during the engine rewrite). |
 
 ## 4. Overlays and --set
 
@@ -382,7 +382,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope. |
 | | `symbolMap`, `excludePattern`, `symbolChange`, `adjust` | see the file | Symbol links, excluded series, NSE symbol-change layout, split detector. |
 | | `vanishHaircuts` | removed | The old engine's compare levels; an old overlay that still sets it is ignored. The write-off share is `ledger.writeOffShare`. |
-| `compute` | `workers` | `8` | Processes for `--compare` and `--fixes` (1 to 8; the pool never has more processes than cases). |
+| `compute` | `workers` | `8` | Processes for `--compare` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `dividendsFrom`, `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Dividend fetch start and anomaly-scan thresholds. |
 | `bhav` | | see the file | NSE bhavcopy URLs, columns, series kept, client and cross-check settings. |
 | `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go and inputs come from. |
@@ -410,51 +410,3 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `strategy <name> records no NAV` | The strategy's `nav_row` lacks `nav`. |
 | `risk buckets ... differ from the universe buckets` | The risk config's buckets and the analyst composition (with overrides) must name the same buckets. |
 | A TRI import refused for a gap | The CSV misses more than 5 trading sessions somewhere; download the full history again. |
-
-## 11. Parity check and the per-fix table
-
-The parity check is done. Before the old core (`backtest/replay.py`, `backtest/legacy_run.py` and their modules) was deleted,
-both engines ran once on Beast on the same config and span, ending 2024-12-10: the new engine with `compat.json` and
-`compare/today.json` against the old engine on today's names, and `compat.json` and `compare/pit_0.json` against the old
-engine on the point-in-time universe. Pass meant final NAV within 0.1% and the same trade
-count. The result and the timing are at the end of this section. From now on the golden test keeps the compat profile equal to
-the old engine: `tests/backtest/engine/golden.json` holds the old engine's output on the synthetic world, written before it was
-deleted. The scripts that wrote it and `old_core.json` are kept beside them (`make_fixtures.py`, `make_fixtures_ledger.py`); they
-run only at commit 80f3d02, and their headers say how.
-
-The per-fix table (design §16.1): how much each result-changing fix moves the verdict case. `<D>` is a date before the holdout
-start (`run --check` prints "runs without --open-holdout end on <D>").
-
-```
-uv run --project backtest python -m backtest.run --fixes --end <D>
-```
-
-Six cases, all on the point-in-time universe with 0% write-off, from one start (`--start`, else `window.start`, else the
-first known regime) to `<D>` (default: the day before the holdout start; the holdout is never opened, and `--open-holdout`
-is refused). They run in parallel processes (`--workers N`, default `compute.workers`); `--overlay`, `--set` and
-`--strategy` apply to every case, and each case's own switches are applied last:
-
-| Case | Sets |
-|---|---|
-| `compat` | `compat.json`: `engine.compat` true, `ledger.paise` false, `ledger.delistGraceSessions` 0 |
-| `paise` | compat with `ledger.paise` true (cash rounded to paise per fill) |
-| `delist_grace` | compat with `ledger.delistGraceSessions` 5 |
-| `single_path` | compat with `strategy.singlePath` true. On the point-in-time universe the old engine already took the single path, so this case's config equals compat's and its row must not differ (the table says so). |
-| `calendar_clock` | compat with `engine.compat` false (NSE calendar sessions, index gaps carried) |
-| `default` | `backtest.json` with your `--overlay`, `--set` and `--strategy`, on the point-in-time universe with 0% write-off: every fix on |
-
-(Each fix takes the value of the default config.) Each case is a normal run and writes its own files
-(`run_<label>_..._fixes_<case>.json` and `.html`). The table (final NAV, post-tax CAGR, post-tax max drawdown, round trips,
-fills, and the change in final NAV against `compat` in rupees and percent) is printed and written as
-`backtest/data/runs/fixes_<start>_<end>_<config hash of the default case>.json`.
-
-Also, once:
-
-- Open one real run's `.html` in a browser in light mode and in dark mode and check that the text, tables and charts read
-  well in both.
-- Time the full default run (`time uv run --project backtest python -m backtest.run`; the report's `manifest.wallSeconds` is
-  the simulation time). The target is under 15 minutes.
-
-Timing on Beast (13 Dec 2026, 2008-07-25 to 2024-12-10): about 2 min 50 s for one run, 3 min 40 s for the six `--fixes`
-cases in parallel.
-Result of the check on that day: both pairs matched (final NAV ratio 1.0; fills 552 and 450 on both engines; nothing written off).

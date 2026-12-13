@@ -1,7 +1,7 @@
 """Backtest CLI on the event-driven engine (backtest/engine). Run from the repo root: python -m backtest.run --check
 
   python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--start D] [--end D]
-                         [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--fixes] [--workers N]
+                         [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--workers N]
 
 Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a flag of the old CLI says what replaced it),
 2 busy, 3 gate not met (run the upstream stage first).
@@ -20,9 +20,6 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a f
   With no TRI imported --open-holdout is refused (before anything is pinned or recorded): the opening is never spent against
   the price index.
 - --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
-- --fixes (design 16.1) runs compat, compat with each result-changing fix switched to its default alone (ledger.paise,
-  ledger.delistGraceSessions, strategy.singlePath, engine.compat = the Calendar clock) and the full default, all point-in-time with
-  0% write-off, one start, ending before the holdout start, in a process pool; prints the table and writes it as runs/fixes_*.json.
 - The write-off share of a held name whose series ended is ledger.writeOffShare (the compare overlays set 0, 0.5 and 1).
 - An imported Nifty 50 TRI must cover the run's first and last session (up to prep.BENCHMARK_MAX_GAP sessions short at either end);
   otherwise the run is refused before anything is opened or recorded, and --check fails, so a stale TRI cannot skew a verdict.
@@ -30,7 +27,6 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a f
 
 import argparse
 import importlib.metadata
-import json
 import multiprocessing
 import platform
 import subprocess
@@ -105,7 +101,7 @@ def execution_models(cfg: dict, risk: dict) -> Models:
     slippage = SqrtSlippage(risk["costs"], sl["k"]) if sl["model"] == "sqrt" else None  # fixed: fill_action's own per-bucket bps
     cap = VolumeCap({b: p / 100 for b, p in ex["volumeCapPct"].items()}) if ex["volumeCapPct"] else None
     bands = ex.get("circuitBandPct")
-    # Circuit locks (design section 8): no per-name band history is stored, so every name uses its bucket's default band.
+    # Circuit locks (ADR 9): no per-name band history is stored, so every name uses its bucket's default band.
     circuit = CircuitLock(dict(bands), lambda ticker: None) if bands else None
     return Models(risk["costs"], slippage, cap, circuit)
 
@@ -576,79 +572,6 @@ def _fmt(x) -> str:
     return "-" if x is None else f"{x:.3f}"
 
 
-# --- the per-fix table (design 16.1) ------------------------------------------------------------------------------------
-# Each result-changing fix and the config switch that turns it on (engine.compat is also the Calendar clock's switch).
-FIX_SWITCHES = (("paise", ("ledger", "paise")), ("delist_grace", ("ledger", "delistGraceSessions")),
-                ("single_path", ("strategy", "singlePath")), ("calendar_clock", ("engine", "compat")))
-FIXES_UNIVERSE = {"universe": {"mode": "pit"}, "ledger": {"writeOffShare": 0.0}}  # the verdict case: point-in-time, 0% write-off
-
-
-def _flat(d: dict, prefix: str = "") -> dict:
-    out = {}
-    for k, v in d.items():
-        if isinstance(v, dict):
-            out |= _flat(v, f"{prefix}{k}.")
-        elif not k.startswith("_"):
-            out[f"{prefix}{k}"] = v
-    return out
-
-
-def fix_cases(overlays=(), sets=(), strategy: str | None = None) -> list[tuple[str, dict, dict]]:
-    """The six cases of the per-fix table as [(case, config, what the case sets on top of backtest.json + overlays + sets)]:
-    compat (compat.json), compat with each fix switched to its default value (the value the default config has) one at a time,
-    and the full default; all on the point-in-time universe with 0% write-off."""
-    base = config.deep_merge(load_config(overlays, sets, strategy), FIXES_UNIVERSE)
-    compat_file = json.loads(Path(COMPAT_OVERLAY).read_text(encoding="utf-8"))
-    compat = config.deep_merge(config.deep_merge(base, compat_file), FIXES_UNIVERSE)
-    universe = _flat(FIXES_UNIVERSE)
-    cases = [("compat", compat, _flat(compat_file) | universe)]
-    for case, (block, key) in FIX_SWITCHES:
-        cases.append((case, config.deep_merge(compat, {block: {key: base[block][key]}}), _flat(compat_file) | universe
-                      | {f"{block}.{key}": base[block][key]}))
-    cases.append(("default", base, universe))
-    return cases
-
-
-def fixes(overlays: list[str], sets: list[str], strategy: str | None, start: str | None, end: str | None,
-          workers_n: int | None = None) -> tuple[str, Path, list[Path]]:
-    """Design 16.1's table: run every fix_cases case over one span (one start, an end before the holdout start: the holdout is
-    never opened) and tabulate final NAV, post-tax CAGR, post-tax max drawdown, round trips, fills and the change in final NAV
-    against compat. Each case is a normal run and writes its own files (suffix _fixes_<case>); the table is also written as
-    backtest/data/runs/fixes_<start>_<end>_<default confighash>.json. Returns (table text, table JSON path, run JSON paths)."""
-    cases = fix_cases(overlays, sets, strategy)
-    plans = [prepare(cfg, start, end, label=case) for case, cfg, _ in cases]
-    if start is None:  # one start for every case, from the index cut before the holdout start (as a locked run reads it)
-        cfg0 = plans[0].cfg
-        idx = index_frame(cfg0)
-        first = run_start(cfg0, None, idx[idx.Date < plans[0].holdout_start].reset_index(drop=True), config.app_configs(cfg0)[1])
-        for p in plans:
-            p.start = first
-    got = _run_cases("fixes", plans, workers_n)
-    paths = [write(p.cfg, got[p.label], f"_fixes_{p.label}") for p in plans]
-    base_nav = got["compat"]["curves"]["navPreTax"][-1]
-    rows = []
-    for (case, cfg, sets_), path in zip(cases, paths, strict=True):
-        r = got[case]
-        nav, post = r["curves"]["navPreTax"][-1], r["metrics"]["postTax"]
-        rows.append({"case": case, "sets": sets_, "sameConfigAsCompat": case != "compat" and cfg == cases[0][1],
-                     "start": r["manifest"]["start"], "end": r["manifest"]["end"], "sessions": r["window"]["sessions"], "finalNav": nav,
-                     "postTaxCagr": post["cagr"], "postTaxMaxDrawdown": post["maxDrawdown"], "trades": len(r["trades"]),
-                     "fills": len(r["fills"]), "changeInr": round(nav - base_nav, 2), "changePct": nav / base_nav - 1, "file": str(path)})
-    m = got["default"]["manifest"]
-    out = Path(plans[0].cfg["paths"]["data"]) / "runs" / f"fixes_{m['start']}_{m['end']}_{m['configHash'][:8]}.json"
-    report.write_json({"holdoutStart": plans[0].holdout_start, "cases": rows}, out)
-    lines = [f"fixes: {m['start']} .. {m['end']} (holdout from {plans[0].holdout_start}, not opened), point-in-time universe, 0% write-off",
-             f"{'case':<16}{'finalNav':>16}{'postTaxCagr':>12}{'maxDD':>9}{'trades':>8}{'fills':>7}{'vsCompatInr':>16}{'vsCompat%':>11}"]
-    for x in rows:
-        lines.append(f"{x['case']:<16}{x['finalNav']:>16,.2f}{_pct(x['postTaxCagr']):>12}{_pct(x['postTaxMaxDrawdown']):>9}{x['trades']:>8}"
-                     f"{x['fills']:>7}{x['changeInr']:>+16,.2f}{x['changePct']:>+11.3%}")
-    lines.append("what each case sets (over backtest.json, your overlays and sets):")
-    for x in rows:
-        same = " (the same config as compat: this fix is already on there, so the row must not differ)" if x["sameConfigAsCompat"] else ""
-        lines.append(f"  {x['case']}: " + ", ".join(f"{k}={json.dumps(v)}" for k, v in x["sets"].items()) + same)
-    return "\n".join(lines), out, paths
-
-
 # --- check and main -----------------------------------------------------------------------------------------------------
 def check(overlays=(), sets=(), strategy: str | None = None) -> int:
     """Validate everything a run and a compare would use; report where the holdout starts. No network, no writes."""
@@ -694,6 +617,8 @@ REMOVED_FLAGS = {
                   "--overlay backtest/config/compare/today.json",
     "--no-auto-restart": "--no-auto-restart was removed: put {\"ladder\": {\"autoRestart\": {\"enabled\": false}}} in a file and "
                          "pass it with --overlay FILE (--set edits only the live risk and analyst configs)",
+    "--fixes": "--fixes was removed: the per-fix table was a one-time check during the engine rewrite; to see what a switch "
+               "changes, use --compare with an overlay per case, or two runs with different --overlay files",
 }
 
 
@@ -722,10 +647,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--losses", action="store_true", help="also write the trade-by-trade loss report next to the run file")
     p.add_argument("--compare", nargs="*", metavar="OVERLAY",
                    help="one case per overlay in parallel processes (default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
-    p.add_argument("--fixes", action="store_true",
-                   help="the per-fix table: compat, compat with each fix (paise, delisting grace, single path, calendar clock) on alone, "
-                        "and the default, on the point-in-time universe before the holdout start, in parallel processes")
-    p.add_argument("--workers", type=int, help="--compare, --fixes: parallel processes (default compute.workers; 1 = one after another)")
+    p.add_argument("--workers", type=int, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
     given = sys.argv[1:] if argv is None else argv
     removed = [hint for flag, hint in REMOVED_FLAGS.items() if any(a == flag or a.startswith(flag + "=") for a in given)]
     try:
@@ -739,14 +661,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         return check(args.overlay, args.set, args.strategy)
     try:
-        if args.fixes:
-            if args.open_holdout or args.reopen_holdout:
-                raise Refused("--fixes with --open-holdout is refused: the per-fix table ends before the holdout start and never opens it")
-            if args.compare is not None or args.losses:
-                raise Refused("--fixes runs its own cases: drop --compare and --losses")
-            table, out, paths = fixes(args.overlay, args.set, args.strategy, args.start, args.end, args.workers)
-            print(table + "\n" + "\n".join(f"run: wrote {p}\nrun: wrote {p.with_suffix('.html')}" for p in paths) + f"\nrun: wrote {out}")
-            return 0
         if args.compare is not None:
             if args.open_holdout or args.reopen_holdout:
                 raise Refused("--compare with --open-holdout is refused: a holdout is opened by one run at a time "

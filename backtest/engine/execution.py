@@ -2,7 +2,7 @@
 app.risk.shadow.fill_action exactly: the open plus the bucket's fixed slippage, a sell capped at held, a buy shrunk until it and its
 charges fit in cash.
 
-- Slippage: FixedSlippage is today's per-bucket bps; SqrtSlippage adds k * sqrt(order value / ADV value) (design section 8).
+- Slippage: FixedSlippage is today's per-bucket bps; SqrtSlippage adds k * sqrt(order value / ADV value) (ADR 10).
 - VolumeCap: a fill uses at most a bucket's share of the session's volume; the rest is returned as the remaining qty, which the
   broker carries to the next session.
 - CircuitLock: a session whose bar is flat (Open = High = Low = Close) at least the band (less one 0.05 tick) away from the
