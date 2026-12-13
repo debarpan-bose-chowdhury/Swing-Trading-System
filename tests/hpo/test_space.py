@@ -1,0 +1,165 @@
+"""Search space: limits, the step grid, constraints, narrowing, subsets, neighbours and the plain-data form."""
+
+import pytest
+
+from hpo.core.space import Choice, FloatParam, IntParam, LinearConstraint, SearchSpace, SpaceError, space_from_plain
+
+
+def test_narrow_inside_limits():
+    space = SearchSpace((IntParam("a", 63, 189, 21),), ())
+    (a,) = space.narrow({"a": {"low": 84, "high": 147}}).params
+    assert (a.low, a.high, a.step) == (84, 147, 21)
+
+
+def test_narrow_empty_override_keeps_limits():
+    space = SearchSpace((IntParam("a", 63, 189, 21), FloatParam("w", 0.2, 0.6, 0.1)), ())
+    assert space.narrow({"a": {}}) == space
+    assert space.narrow({}) == space
+
+
+def test_narrow_refuses_widen_and_off_grid():
+    space = SearchSpace((IntParam("a", 63, 189, 21),), ())
+    with pytest.raises(SpaceError, match="a"):
+        space.narrow({"a": {"high": 210}})
+    with pytest.raises(SpaceError, match="a"):
+        space.narrow({"a": {"low": 70}})
+
+
+def test_narrow_refuses_other_keys_unknown_names_and_crossed_limits():
+    space = SearchSpace((IntParam("a", 63, 189, 21), Choice("c", ("x", "y"))), ())
+    with pytest.raises(SpaceError, match="a"):
+        space.narrow({"a": {"step": 42}})
+    with pytest.raises(SpaceError, match="zz"):
+        space.narrow({"zz": {"low": 1}})
+    with pytest.raises(SpaceError, match="a"):
+        space.narrow({"a": {"low": 147, "high": 84}})
+    with pytest.raises(SpaceError, match="c"):
+        space.narrow({"c": {"low": "x"}})
+
+
+def test_narrow_float_stays_on_grid_and_rounds():
+    space = SearchSpace((FloatParam("w", 0.2, 0.6, 0.1),), ())
+    (w,) = space.narrow({"w": {"low": 0.1 + 0.2, "high": 0.5}}).params
+    assert (w.low, w.high, w.step) == (0.3, 0.5, 0.1)
+    with pytest.raises(SpaceError, match="w"):
+        space.narrow({"w": {"low": 0.35}})
+
+
+def test_float_grid_tolerance():
+    space = SearchSpace((FloatParam("w", 0.2, 0.6, 0.1),), ())
+    assert space.contains({"w": 0.30000000000000004})
+    assert not space.contains({"w": 0.35})
+
+
+def test_contains_limits_types_and_names():
+    space = SearchSpace((IntParam("a", 1, 4), FloatParam("f", 0.0, 1.0), Choice("c", ("x", "y"))), ())
+    assert space.contains({"a": 4, "f": 0.37, "c": "y"})
+    assert not space.contains({"a": 5, "f": 0.37, "c": "y"})
+    assert not space.contains({"a": 2, "f": 1.5, "c": "y"})
+    assert not space.contains({"a": 2, "f": 0.5, "c": "z"})
+    assert not space.contains({"a": 2.5, "f": 0.5, "c": "x"})
+    assert not space.contains({"a": True, "f": 0.5, "c": "x"})
+    assert not space.contains({"a": 2, "f": 0.5})
+    assert not space.contains({"a": 2, "f": 0.5, "c": "x", "zz": 1})
+
+
+def test_constraint():
+    space = SearchSpace((IntParam("a", 1, 10), IntParam("b", 1, 10)), (LinearConstraint({"a": 1, "b": -1}, None, 0),))
+    assert space.contains({"a": 2, "b": 3})
+    assert not space.contains({"a": 4, "b": 3})
+
+
+def test_neighbours():
+    space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 10, 40, 5)), ())
+    assert space.neighbours({"a": 1, "b": 40}) == [{"a": 2, "b": 40}, {"a": 1, "b": 35}]
+
+    inner = space.neighbours({"a": 2, "b": 25})
+    assert inner == [{"a": 3, "b": 25}, {"a": 1, "b": 25}, {"a": 2, "b": 30}, {"a": 2, "b": 20}]
+    assert len(inner) <= 2 * len(space.names())
+
+
+def test_neighbours_drop_constraint_breakers():
+    space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 10, 40, 5)), (LinearConstraint({"a": 10, "b": -1}, None, 0),))
+    assert space.neighbours({"a": 3, "b": 30}) == [{"a": 2, "b": 30}, {"a": 3, "b": 35}]
+
+
+def test_neighbours_float_and_choice():
+    space = SearchSpace((FloatParam("g", 0.0, 1.0), FloatParam("w", 0.2, 0.6, 0.1), Choice("c", ("x", "y", "z"))), ())
+    found = space.neighbours({"g": 0.95, "w": 0.2, "c": "y"})
+    assert found == [
+        {"g": 1.0, "w": 0.2, "c": "y"},
+        {"g": 0.85, "w": 0.2, "c": "y"},
+        {"g": 0.95, "w": 0.3, "c": "y"},
+        {"g": 0.95, "w": 0.2, "c": "z"},
+        {"g": 0.95, "w": 0.2, "c": "x"},
+    ]
+
+
+def test_neighbours_refuse_a_point_outside_the_space():
+    space = SearchSpace((IntParam("a", 1, 4), Choice("c", ("x", "y"))), ())
+    with pytest.raises(SpaceError):
+        space.neighbours({"a": 5, "c": "x"})
+    with pytest.raises(SpaceError):
+        space.neighbours({"a": 1, "c": "z"})
+
+
+def test_subset_unknown_name():
+    space = SearchSpace((IntParam("a", 1, 4),), ())
+    with pytest.raises(SpaceError, match="zz"):
+        space.subset(["zz"])
+
+
+def test_subset_keeps_order_given_and_inner_constraints():
+    inner = LinearConstraint({"a": 1, "b": -1}, None, 0)
+    outer = LinearConstraint({"a": 1, "c": 1}, None, 5)
+    space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 1, 4), IntParam("c", 1, 4)), (inner, outer))
+    sub = space.subset(["b", "a"])
+    assert sub.names() == ["b", "a"]
+    assert sub.constraints == (inner,)
+
+
+def test_space_refuses_bad_definitions():
+    with pytest.raises(SpaceError, match="a"):
+        SearchSpace((IntParam("a", 1, 4), IntParam("a", 1, 4)), ())
+    with pytest.raises(SpaceError, match="zz"):
+        SearchSpace((IntParam("a", 1, 4),), (LinearConstraint({"zz": 1}, 0, 1),))
+    with pytest.raises(SpaceError, match="a"):
+        IntParam("a", 5, 1)
+    with pytest.raises(SpaceError, match="a"):
+        IntParam("a", 1, 10, 4)
+    with pytest.raises(SpaceError, match="w"):
+        FloatParam("w", 0.1, 1.0, 0.1, log=True)
+    with pytest.raises(SpaceError, match="c"):
+        Choice("c", ())
+    with pytest.raises(SpaceError):
+        LinearConstraint({"a": 1}, None, None)
+
+
+def test_space_from_plain():
+    space = space_from_plain(
+        [
+            {"name": "a", "kind": "int", "low": 63, "high": 189, "step": 21},
+            {"name": "n", "kind": "int", "low": 1, "high": 4},
+            {"name": "w", "kind": "float", "low": 0.2, "high": 0.6, "step": 0.1},
+            {"name": "r", "kind": "float", "low": 0.001, "high": 1.0, "log": True},
+            {"name": "c", "kind": "choice", "choices": ["x", "y"]},
+        ],
+        [{"terms": {"a": 1, "n": -1}, "high": 200}],
+    )
+    assert space.params == (
+        IntParam("a", 63, 189, 21),
+        IntParam("n", 1, 4, 1),
+        FloatParam("w", 0.2, 0.6, 0.1),
+        FloatParam("r", 0.001, 1.0, None, True),
+        Choice("c", ("x", "y")),
+    )
+    assert space.constraints == (LinearConstraint({"a": 1.0, "n": -1.0}, None, 200),)
+
+
+def test_space_from_plain_refuses_unknown_kind_and_keys():
+    with pytest.raises(SpaceError, match="a"):
+        space_from_plain([{"name": "a", "kind": "bool"}], [])
+    with pytest.raises(SpaceError, match="a"):
+        space_from_plain([{"name": "a", "kind": "int", "low": 1, "high": 4, "choices": ["x"]}], [])
+    with pytest.raises(SpaceError):
+        space_from_plain([{"name": "a", "kind": "int", "low": 1, "high": 4}], [{"terms": {"a": 1}, "high": 2, "op": "le"}])
