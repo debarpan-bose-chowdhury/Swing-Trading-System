@@ -1,6 +1,7 @@
 """live_rules: the app's own targets (`python -m app.analyst.signals --as-of`) through LiveRules.targets on every rebalance date of the
 synthetic world, the compat and single selection paths, and a session-by-session run that equals the old engine's stored run
-(tests/backtest/engine/golden.json) day for day, with and without the owner's restart."""
+(tests/backtest/engine/golden.json) day for day, with and without the owner's restart, and the same sessions run through the app's own
+state files and commit()."""
 
 import copy
 import hashlib
@@ -9,6 +10,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -16,6 +18,9 @@ import pandas as pd
 from app.analyst import regime
 from app.market.tradingcal import Calendar, rebalance_dates
 from app.risk import common as risk_common
+from app.risk import nav
+from app.risk import run as risk_run
+from app.risk.common import TABLES, Portfolio
 from app.strategy.live_rules import LiveRules
 from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
@@ -252,6 +257,64 @@ class Sessions(Engine):
         locked = [s["asOf"] for s in r.signals if s["ladder"]["flatLocked"]]
         self.assertTrue(locked and lr.restarts, "the tightened ladder must flat-lock and restart in this world")
         self.assertGreaterEqual(self.days.index(lr.restarts[0]) - self.days.index(locked[0]), 20)
+
+
+class ThroughFiles(Engine):
+    """LiveRules keeps decide()'s state and NAV history in memory, as "what save_state / upsert_nav and the next load would give
+    back". Here the same sessions also run with decide() fed from the app's own files: before each session the state and NAV history
+    are read with load_state and read_nav from a folder, and decide()'s output goes back through the app's real commit(). Both runs
+    must give the same NAV, fills, signals and state, so a change to the live state files that the in-memory copy does not follow
+    fails here."""
+
+    def through_files(self, folder: Path, sessions: list):
+        """decide() replaced, for the run inside the `with`, by one that reads and commits through `folder` (inside the cwd: the app
+        refuses paths outside it) and records, per session, LiveRules' in-memory state and NAV history beside what the files gave."""
+        real = risk_run.decide
+
+        def decide(ctx, pf, st, navs, flows, bench, regimes, now, run_id, untracked):
+            ref = Portfolio(pf.name, folder / "state", folder / "nav.csv", folder / "signals", pf.book, pf.cash)
+            on_disk, navs_on_disk = risk_run.load_state(ref.state), nav.read_nav(ref.nav_file)
+            sessions.append((ctx.asof, st, navs, on_disk, navs_on_disk))
+            out = real(ctx, ref, on_disk, navs_on_disk, flows, bench, regimes, now, run_id, untracked)
+            risk_run.commit(ref, out, now)
+            return out
+
+        return patch.object(risk_run, "decide", decide)
+
+    def assert_same_state(self, memory: dict, on_disk: dict, msg: str) -> None:
+        for name in TABLES:  # row labels aside: decide()'s tables keep the labels of the rows it kept, a load numbers them from 0
+            pd.testing.assert_frame_equal(memory[name].reset_index(drop=True), on_disk[name], obj=f"{msg} {name}")
+        self.assertEqual(memory["ladder"], on_disk["ladder"], msg)
+
+    def check(self, restart_after: int | None = None, end: str | None = None) -> tuple[list, object]:
+        fast = LiveRules(self.risk, self.cfg, restart_after, single_path=False)
+        r_fast, _ = self.new(strategy=fast, end=end or self.end, keep_signals=True)
+        slow, sessions, folder = LiveRules(self.risk, self.cfg, restart_after, single_path=False), [], Path("reference")
+        with self.through_files(folder, sessions):
+            r_slow, _ = self.new(strategy=slow, end=end or self.end, keep_signals=True)
+        self.assertEqual(len(sessions), len(r_fast.nav))
+        pd.testing.assert_frame_equal(r_fast.nav, r_slow.nav)
+        pd.testing.assert_frame_equal(r_fast.fills, r_slow.fills)
+        self.assertEqual(r_fast.reasons, r_slow.reasons)
+        self.assertEqual(r_fast.warnings, r_slow.warnings)
+        self.assertEqual(r_fast.restarts, r_slow.restarts)
+        strip = lambda sigs: [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]  # noqa: E731
+        self.assertEqual(strip(r_fast.signals), strip(r_slow.signals))
+        # LiveRules' in-memory copy equals what the files give back, before every session and after the last
+        for asof, st, navs, on_disk, navs_on_disk in sessions:
+            self.assert_same_state(st, on_disk, asof)
+            # an empty history's numeric columns are float in memory and int64 from read_nav; with rows the dtypes must agree too
+            pd.testing.assert_frame_equal(navs, navs_on_disk, check_dtype=len(navs) > 0, obj=f"{asof} nav")
+        self.assert_same_state(fast.state, risk_run.load_state(folder / "state"), "after the last session")
+        pd.testing.assert_frame_equal(fast._navs(), nav.read_nav(folder / "nav.csv"), obj="nav after the last session")
+        self.assertEqual(sorted(p.name for p in (folder / "signals").glob("signals_*.json")), [f"signals_{s['asOf']}.json" for s in r_slow.signals])
+        return sessions, r_fast
+
+    def test_in_memory_run_equals_the_run_through_the_apps_commit(self):
+        sessions, r = self.check()
+        self.assertGreater(len(r.fills), 10)  # the comparison is not vacuous
+        self.assertGreaterEqual(len({s["ladder"]["rung"] for s in r.signals}) + len({s["regime"]["active"] for s in r.signals}), 3)
+        self.assertTrue(any(len(s[3]["positions"]) for s in sessions))  # the state tables round-trip rows, not only headers
 
 
 if __name__ == "__main__":

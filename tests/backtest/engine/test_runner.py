@@ -651,6 +651,17 @@ class Designs(Runner):
         self.assertEqual((analyst["selector"]["keepRank"], analyst["rebalance"]["schedule"]), (30, "monthly"))
 
 
+class Progress(unittest.TestCase):
+    def test_the_cli_prints_a_line_per_five_percent_with_an_eta(self):
+        show, out = runner._progress("case"), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            for done in range(1, 201):
+                show(done, 200, "2020-01-01")
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 21)  # 0% is never printed; 5%, 10% ... 100%
+        self.assertTrue(lines[-1].startswith("[case] 100%") and "eta 0:00:00" in lines[-1])
+
+
 class Help(unittest.TestCase):
     def test_help_exits_zero(self):
         p = subprocess.run([sys.executable, "-m", "backtest.run", "--help"], cwd=REPO, capture_output=True, text=True, timeout=120, check=False)
