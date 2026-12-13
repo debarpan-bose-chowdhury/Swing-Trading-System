@@ -23,15 +23,16 @@ def row_at(schedule: list[dict], day: str) -> dict:
 
 
 def lots(fills: pd.DataFrame) -> pd.DataFrame:
-    """One row per (buy lot, sell) piece: ticker, buy_date, sell_date, qty, pnl, long (FIFO lot age), book_long (the live book's entry date)."""
-    cols = ["ticker", "buy_date", "sell_date", "qty", "pnl", "long", "book_long"]
+    """One row per (buy lot, sell) piece: ticker, buy_date, sell_date, qty, pnl, long (FIFO lot age), book_long (the live book's entry date),
+    buy_price, sell_price (the fill prices) and buy_row, sell_row (the positions of the buy and the sell in `fills`, e.g. for their reasons)."""
+    cols = ["ticker", "buy_date", "sell_date", "qty", "pnl", "long", "book_long", "buy_price", "sell_price", "buy_row", "sell_row"]
     if fills.empty:
         return pd.DataFrame(columns=cols)
     queues: dict[str, deque] = defaultdict(deque)
     out = []
-    for f in fills.itertuples():
+    for row, f in enumerate(fills.itertuples()):
         if f.side == "BUY":
-            queues[f.ticker].append([f.qty, f.price, f.trade_date, f.charges / f.qty])
+            queues[f.ticker].append([f.qty, f.price, f.trade_date, f.charges / f.qty, row])
             continue
         left, sell_cps = f.qty, f.charges / f.qty
         q = queues[f.ticker]
@@ -41,7 +42,8 @@ def lots(fills: pd.DataFrame) -> pd.DataFrame:
             out.append({"ticker": f.ticker, "buy_date": lot[2], "sell_date": f.trade_date, "qty": take,
                         "pnl": (f.price - lot[1]) * take - (lot[3] + sell_cps) * take,
                         "long": holding_is_long(lot[2], f.trade_date),
-                        "book_long": is_date(f.book_entry_date) and holding_is_long(f.book_entry_date, f.trade_date)})
+                        "book_long": is_date(f.book_entry_date) and holding_is_long(f.book_entry_date, f.trade_date),
+                        "buy_price": lot[1], "sell_price": f.price, "buy_row": lot[4], "sell_row": row})
             lot[0] -= take
             left -= take
             if lot[0] == 0:

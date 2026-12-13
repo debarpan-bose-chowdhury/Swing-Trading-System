@@ -103,7 +103,7 @@ class HoldoutLock(Runner):
         hit_open = self.simulate(opened, end=self.days[620], open_holdout=True)
         self.assertEqual(clean["manifest"]["end"], self.days[559])  # the day before the holdout start
         self.assertEqual(plain(clean), plain(hit))  # nav, fills, metrics, warnings, data hash: nothing after the start was read
-        self.assertGreater(clean["fills"], 5)
+        self.assertGreater(len(clean["fills"]), 5)
         self.assertNotEqual(clean_open["metrics"], hit_open["metrics"])  # not vacuous: an opened run does read the poisoned rows
         self.assertEqual(clean_open["manifest"]["end"], self.days[620])
 
@@ -209,7 +209,10 @@ class Cli(Runner):
         self.assertEqual([p.stem.endswith("_plain") or p.stem.endswith("_old_cash") for p in written], [True, True])
         got = {p.stem: json.loads(p.read_text()) for p in written}
         self.assertEqual(len({r["manifest"]["configHash"] for r in got.values()}), 2)
-        self.assertTrue(all(r["fills"] > 5 for r in got.values()))
+        self.assertTrue(all(len(r["fills"]) > 5 for r in got.values()))
+        self.assertEqual(sorted(Path("backtest/data/runs").glob("*.html")), [p.with_suffix(".html") for p in written])  # a page per case
+        for p in written:
+            self.assertIn(f"run: wrote {p.with_suffix('.html')}", out)
         for label in ("plain", "old_cash"):
             self.assertIn(f"\n{label}", out)
         self.assertIn("2 cases on 2 process(es)", out)
@@ -231,11 +234,21 @@ class Cli(Runner):
         self.assertEqual(m["dataHash"], cut.data_hash())
         self.assertGreaterEqual(m["wallSeconds"], 0)
         self.assertTrue(m["gitCommit"])
-        for key in ("labels", "metrics", "perYear", "stress", "windows", "verdict", "holdout", "warnings", "restarts", "dividendsInr", "delisted"):
+        for key in ("labels", "metrics", "perYear", "stress", "windows", "verdict", "holdout", "warnings", "restarts", "dividendsInr", "delisted",
+                    "config", "curves", "fills", "trades", "costs", "tax", "headline"):
             self.assertIn(key, r)
+        self.assertEqual(r["schemaVersion"], 2)
+        self.assertEqual(r["config"]["backtest"]["strategy"]["name"], "live_rules")
+        self.assertEqual(len(r["curves"]["dates"]), r["window"]["sessions"])
+        self.assertTrue(r["trades"])
+        self.assertTrue(r["headline"].startswith("Verdict: windows: "))
+        page = path.with_suffix(".html").read_text(encoding="utf-8")
+        self.assertIn(f"<title>{runner.report.e(r['headline'])}</title>", page)
+        self.assertIn(f"run: wrote {path.with_suffix('.html')}", out)
         self.assertEqual(r["holdout"], "not opened")
         self.assertEqual(r["verdict"]["holdout"], "not opened")
         self.assertTrue(r["labels"][0].startswith("Holdout locked"))
+        self.assertIn("opened 0 time(s) so far for strategy 'live_rules'", r["labels"][0])
         self.assertIn(runner.TODAY_LABEL, r["labels"])
         self.assertTrue(Path(f"{path.with_suffix('')}_trades.csv").exists())
         self.assertIn("independent accounting check", out)
@@ -256,6 +269,7 @@ class Cli(Runner):
         with patch.object(runner.loop, "run", wraps=loop.run) as run:
             r = self.simulate(end=self.days[420])
         self.assertEqual(run.call_args.kwargs["haircut"], 0.5)
+        self.assertEqual(json.loads(json.dumps(r, allow_nan=False)), r)  # a real run's report is plain JSON and round-trips
         self.assertIn("write-off of a name that stopped trading 50%", " ".join(r["labels"]))
         self.cfg["ledger"]["writeOffShare"] = 1.5
         with self.assertRaisesRegex(ValueError, "writeOffShare"):
@@ -295,7 +309,9 @@ class Benchmark(Runner):
         self.assertEqual(r["benchmark"], "tri")
         self.assertNotIn(runner.PRICE_BENCH_LABEL, r["labels"])
         self.assertTrue(r["windows"])  # a 1-year window fits in the in-sample span
-        self.assertIsNotNone(r["metrics"]["postTax"]["excessCagr"])
+        self.assertIsNotNone(r["metrics"]["postTax"]["vsBenchmark"]["excessCagr"])
+        self.assertIn(runner.report.TRI_BENCH_LABEL, r["labels"])
+        self.assertIsNotNone(r["curves"]["priceIndex"])  # the price index is the second line beside the TRI
         self.assertIsNotNone(r["verdict"]["windowShare"])
 
 
@@ -364,7 +380,8 @@ class StartChecks(Runner):
         closed = self.days[450]
         self.calendar([closed])
         r = self.simulate()
-        self.assertEqual(r["warnings"][f"INDEX_ROW_ON_CLOSED_DAY:{closed}"], 1)
+        self.assertEqual(r["warnings"]["counts"][f"INDEX_ROW_ON_CLOSED_DAY:{closed}"], 1)
+        self.assertIn("INDEX_ROW_ON_CLOSED_DAY", [k["kind"] for k in r["warnings"]["kinds"]])
         self.assertTrue(any(closed in x and "not simulated" in x for x in r["labels"]))
         self.assertEqual(r["window"]["sessions"], 159)  # 160 index days, one of them closed
         with self.assertRaisesRegex(runner.Refused, f"no sessions between {self.days[500]} and {self.days[499]}"):

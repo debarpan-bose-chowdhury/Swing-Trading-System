@@ -8,7 +8,8 @@ Exit codes as in the app: 0 ok, 1 failed or refused, 2 busy, 3 gate not met (run
 - --check validates every config section, the compat and compare overlays and the app configs, and says where the holdout
   starts (read-only: it never pins the start). No network, no writes.
 - A run simulates one config (backtest.json, then each --overlay in order, then each --set) with the strategy named by
-  strategy.name (or --strategy) and writes backtest/data/runs/run_<start>_<end>_<confighash>.json.
+  strategy.name (or --strategy) and writes backtest/data/runs/run_<start>_<end>_<confighash>.json and the same name .html
+  (backtest/engine/report.py: the JSON report and one self-contained HTML page).
 - The holdout (evaluation.holdoutFile, backtest/holdout.json) is the last evaluation.holdoutDays of data, its start pinned the
   first time a run needs it. Without --open-holdout a run ends the day before it, and the data the engine gets is cut there,
   so nothing on or after the holdout start can be read. --open-holdout runs through the data's end, scores the holdout against
@@ -21,7 +22,6 @@ Exit codes as in the app: 0 ok, 1 failed or refused, 2 busy, 3 gate not met (run
 
 import argparse
 import importlib.metadata
-import json
 import multiprocessing
 import platform
 import subprocess
@@ -37,18 +37,18 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import regime
-from app.market.common import atomic
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import evaluator
 from app.strategy import registry
-from backtest import checks, config, diagnose, pit, prep, report, surv_proxy, tax, workers, world, xcheck
+from backtest import checks, config, diagnose, pit, prep, surv_proxy, tax, workers, world, xcheck
 from backtest.dividends import Dividends
-from backtest.engine import analyzer, clock, evaluation, loop
+from backtest.engine import analyzer, clock, evaluation, loop, report
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
+from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
 
 ENGINE_VERSION = "1"
 MANIFEST_KEYS = ("gitCommit", "configHash", "dataHash", "strategy", "strategyVersion", "engineVersion", "python", "packages", "start", "end",
@@ -56,9 +56,6 @@ MANIFEST_KEYS = ("gitCommit", "configHash", "dataHash", "strategy", "strategyVer
 PACKAGES = ("numpy", "pandas", "pyarrow")
 COMPAT_OVERLAY = "backtest/config/compat.json"
 DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "pit_50", "pit_100", "today"))
-TODAY_LABEL = "today's names: biased upward (survivorship: today's bucket members with today's bucket labels)"
-PRICE_BENCH_LABEL = "benchmark: Nifty 50 price index — TRI not imported (run prep --benchmark); this understates the benchmark"
-SPLIT_LABEL = "Prices are split-adjusted (raw prices are not stored for the Yahoo names): quantities are in split-adjusted units"
 
 
 class Refused(Exception):
@@ -155,6 +152,7 @@ class Plan:
     opening: int | None = None  # the number this opening will be recorded as
     reason: str | None = None
     label: str = "run"
+    prior_openings: int = 0  # holdout openings already recorded for the strategy (shown on a locked run's label)
 
 
 def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
@@ -181,7 +179,7 @@ def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
     if open_holdout:
         opening = holdout.check_open(cfg["strategy"]["name"], reopen_reason)  # HoldoutError: before any simulation
         return Plan(cfg, start, end, hstart, True, opening, reopen_reason, label)
-    return Plan(cfg, start, end or _day_before(hstart), hstart, label=label)
+    return Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(cfg["strategy"]["name"]))
 
 
 def _check_tri(cfg: dict, index: pd.DataFrame, start: str | None, end: str, before: str | None) -> None:
@@ -326,7 +324,8 @@ def _version(name: str) -> str:
 def holdout_label(plan: Plan, opening: int | None = None) -> str:
     if not plan.opened:
         return (f"Holdout locked: simulated up to {plan.end}, the day before the holdout start {plan.holdout_start} "
-                "(open it with --open-holdout; every opening is recorded)")
+                f"(opened {plan.prior_openings} time(s) so far for strategy '{plan.cfg['strategy']['name']}'; open it with --open-holdout; "
+                "every opening is recorded)")
     reason = f"; reason: {plan.reason}" if plan.reason else ""
     return f"HOLDOUT OPENED: opening {opening or plan.opening} for strategy '{plan.cfg['strategy']['name']}' (holdout from {plan.holdout_start}){reason}"
 
@@ -336,7 +335,7 @@ def _labels(o: Outcome) -> list[str]:
     ra, ex, lg = config.restart_after(cfg), cfg["execution"], cfg["ledger"]
     sl = ex["slippage"]
     labels = [holdout_label(o.plan),
-              TODAY_LABEL if cfg["universe"]["mode"] == "today" else report.UNIVERSE_LABELS["pit"],
+              TODAY_LABEL if cfg["universe"]["mode"] == "today" else report.PIT_LABEL,
               *report.LABELS,
               (f"Owner restarts a flat-locked ladder: {len(r.restarts)} restart(s), each after {ra}+ sessions and a BULL/TREND recovery "
                "(not the live rule: live waits for a manual restartFrom)") if ra
@@ -350,11 +349,12 @@ def _labels(o: Outcome) -> list[str]:
               f"Realism: slippage {sl['model']}" + (f" (k {sl['k']} bps)" if sl["model"] == "sqrt" else " (per-bucket bps)")
               + f"; volume cap {ex['volumeCapPct'] or 'off'}" + (" % of the session's volume" if ex["volumeCapPct"] else "")
               + "; circuit locks off",
-              SPLIT_LABEL]
-    if o.bench_kind == "price":
-        labels.append(PRICE_BENCH_LABEL)
+              SPLIT_LABEL,
+              report.WINDOWS_LABEL,
+              PRICE_BENCH_LABEL if o.bench_kind == "price" else report.TRI_BENCH_LABEL,
+              report.VS_BENCH_LABEL]
     if not o.has_dividends:
-        labels.append("No dividends file (backtest/data/dividends.csv; run prep --dividends): no dividends credited")
+        labels.append(report.NO_DIVIDENDS_LABEL)
     if o.calendar_closed:
         labels.append(f"calendar: {len(o.calendar_closed)} index row(s) in the range on days the NSE calendar calls closed, "
                       + ("simulated (compat follows the index's dates)" if cfg["engine"]["compat"] else "not simulated")
@@ -378,49 +378,34 @@ def _holdout_block(o: Outcome, post: pd.Series, schedule: list[dict], days: int)
 
 
 def build_result(o: Outcome) -> dict:
-    """The run's result: manifest, labels, metrics pre and post tax, per-year, stress, rolling windows, verdict, holdout, warnings,
-    restarts, dividends and delistings. One place, so the full report (Task 15) extends it."""
+    """The run's report (backtest.engine.report.build, schemaVersion 2): the runner computes the tax, the post-tax curve, the rolling
+    windows, the holdout block and the verdict; the report formats them with the manifest, labels, metrics, curves, fills and trades."""
     cfg, r, plan = o.plan.cfg, o.result, o.plan
     nav, fills = r.nav, r.fills
     rf, days, capital, schedule = o.risk["evaluator"]["riskFreeRatePct"], evaluator.days_of(o.risk), cfg["capital"]["inr"], cfg["tax"]["schedule"]
     taxes = tax.assess(tax.lots(fills), schedule)
     post = tax.post_tax_curve(nav, taxes)
     start, end = str(nav.date.iloc[0]), str(nav.date.iloc[-1])
-    bench_span = o.bench[(o.bench.index >= start) & (o.bench.index <= end)]
     ev = cfg["evaluation"]
     win = evaluation.windows(post[post.index < plan.holdout_start], o.bench, schedule, ev["windowYears"], ev["stepYears"], days=days)
     hold = _holdout_block(o, post, schedule, days) if plan.opened else "not opened"
     excess = None if not plan.opened else (hold["excess"] if hold["excess"] is not None else 0.0)
-    warnings = dict(r.warnings) | {f"INDEX_ROW_ON_CLOSED_DAY:{d}": 1 for d in o.calendar_closed}
-    return {
-        "manifest": {"gitCommit": git_commit(), "configHash": world.config_hash(cfg, o.risk, o.analyst), "dataHash": o.data_hash,
-                     "strategy": cfg["strategy"]["name"], "strategyVersion": o.strategy_version, "engineVersion": ENGINE_VERSION,
-                     "python": platform.python_version(), "packages": {p: _version(p) for p in PACKAGES}, "start": start, "end": end,
-                     "wallSeconds": None},
-        "labels": _labels(o),
-        "window": {"start": start, "end": end, "sessions": len(nav)},
-        "benchmark": o.bench_kind,
-        "metrics": {"preTax": analyzer.metrics(nav, bench_span, rf, fills, days=days, capital=capital),
-                    "postTax": analyzer.metrics(nav.assign(nav=post.to_numpy()), bench_span, rf, fills, days=days, capital=capital)},
-        "perYear": {"preTax": analyzer.per_year(nav), "postTax": analyzer.per_year(post), "benchmark": analyzer.per_year(bench_span)},
-        "stress": analyzer.stress(nav, cfg["stress"]),
-        "windows": win.to_dict("records"),
-        "verdict": evaluation.verdict(win, excess, ev["windowPassShare"]),
-        "holdoutStart": plan.holdout_start,
-        "holdout": hold,
-        "tax": taxes,
-        "fills": len(fills),
-        "warnings": warnings,
-        "restarts": list(r.restarts),
-        "dividendsInr": round(sum(d["amountInr"] for d in r.dividends), 2),
-        "delisted": list(r.delisted),
-    }
+    manifest = {"gitCommit": git_commit(), "configHash": world.config_hash(cfg, o.risk, o.analyst), "dataHash": o.data_hash,
+                "strategy": cfg["strategy"]["name"], "strategyVersion": o.strategy_version, "engineVersion": ENGINE_VERSION,
+                "python": platform.python_version(), "packages": {p: _version(p) for p in PACKAGES}, "start": start, "end": end,
+                "wallSeconds": None}
+    return report.build(r, config={"backtest": cfg, "risk": o.risk, "analyst": o.analyst}, manifest=manifest, labels=_labels(o),
+                        taxes=taxes, post_tax=post, bench=o.bench, bench_kind=o.bench_kind, windows_df=win,
+                        verdict=evaluation.verdict(win, excess, ev["windowPassShare"]), holdout=hold, holdout_start=plan.holdout_start,
+                        rf=rf, days=days, capital=capital, extra_warnings={f"INDEX_ROW_ON_CLOSED_DAY:{d}": 1 for d in o.calendar_closed})
 
 
 def write(cfg: dict, result: dict, suffix: str = "") -> Path:
+    """The report as backtest/data/runs/run_<start>_<end>_<confighash><suffix>.json and the same name .html; returns the JSON path."""
     m = result["manifest"]
     path = Path(cfg["paths"]["data"]) / "runs" / f"run_{m['start']}_{m['end']}_{m['configHash'][:8]}{suffix}.json"
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8"))
+    report.write_json(result, path)
+    report.write_html(result, path.with_suffix(".html"))
     return path
 
 
@@ -433,6 +418,7 @@ def record_opening(plan: Plan, result: dict) -> None:
     if n != plan.opening:  # another run recorded in between: the label and block carry the number actually recorded
         h["opening"] = n
         result["labels"][0] = holdout_label(plan, n)
+        result["headline"] = report.verdict_line(result)
 
 
 def _pct(x) -> str:
@@ -443,7 +429,7 @@ def summary(result: dict) -> str:
     m, post, v = result["manifest"], result["metrics"]["postTax"], result["verdict"]
     won = sum(1 for w in result["windows"] if w["won"])
     return (f"run: {m['strategy']} {m['start']} .. {m['end']}  post-tax CAGR {_pct(post['cagr'])}  maxDD {_pct(post['maxDrawdown'])}  "
-            f"excess vs {result['benchmark']} {_pct(post['excessCagr'])}  windows {won}/{len(result['windows'])} won  "
+            f"excess vs {result['benchmark']} {_pct(post['vsBenchmark']['excessCagr'])}  windows {won}/{len(result['windows'])} won  "
             f"verdict: windows {v['windows']}, holdout {v['holdout']}\nrun: {result['labels'][0]}")
 
 
@@ -465,7 +451,7 @@ def run_one(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
         df.to_csv(f"{stem}_trades.csv", index=False)
         Path(f"{stem}_losses.txt").write_text(text, encoding="utf-8")
         print(text)
-    print(f"run: wrote {path}")
+    print(f"run: wrote {path}\nrun: wrote {path.with_suffix('.html')}")
     return path
 
 
@@ -522,9 +508,9 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
         r = got[p.label]
         post, dl = r["metrics"]["postTax"], r["delisted"]
         won = f"{sum(1 for w in r['windows'] if w['won'])}/{len(r['windows'])}"
-        lines.append(f"{p.label:<16}{_fmt(post['cagr']):>12}{_fmt(post['maxDrawdown']):>9}{_fmt(post['sharpe']):>8}{_fmt(post['excessCagr']):>9}"
-                     f"{won:>9}{len(dl):>7}{sum(v['qty'] * (v['lastClose'] - v['price']) for v in dl):>15,.0f}{len(r['restarts']):>9}{r['fills']:>7}")
-    if any(got[p.label]["fills"] == 0 for p in plans):
+        lines.append(f"{p.label:<16}{_fmt(post['cagr']):>12}{_fmt(post['maxDrawdown']):>9}{_fmt(post['sharpe']):>8}{_fmt(post['vsBenchmark']['excessCagr']):>9}"
+                     f"{won:>9}{len(dl):>7}{sum(v['qty'] * (v['lastClose'] - v['price']) for v in dl):>15,.0f}{len(r['restarts']):>9}{len(r['fills']):>7}")
+    if any(not got[p.label]["fills"] for p in plans):
         lines.append("WARNING: a case made 0 fills. At Rs 1 lakh the live sizing minimums stop every order, so the figures above are cash. "
                      "Re-run with e.g. --set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500")
     return "\n".join(lines), paths
@@ -599,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.losses:
                 raise Refused("--losses is for a single run, not --compare")
             table, paths = compare(args.overlay, args.set, args.strategy, args.compare, args.start, args.end, args.workers)
-            print(table + "\n" + "\n".join(f"run: wrote {p}" for p in paths))
+            print(table + "\n" + "\n".join(f"run: wrote {p}\nrun: wrote {p.with_suffix('.html')}" for p in paths))
             return 0
         run_one(load_config(args.overlay, args.set, args.strategy), args.start, args.end, args.open_holdout, args.reopen_holdout, args.losses)
         return 0
