@@ -1,0 +1,216 @@
+"""The engine's ledger: book-keeping identical to backtest.fills (execute, vanish) and backtest.dividends, plus a delisting
+grace so a name whose newest bar is merely missing is held, not written off."""
+
+import copy
+import unittest
+
+import numpy as np
+import pandas as pd
+
+from app.analyst import common
+from app.risk import shadow
+from backtest import dividends, fills
+from backtest.engine.feed import Feed
+from backtest.engine.ledger import Ledger
+from backtest.pit import PitData
+from tests.backtest.helpers import bars, weekdays
+
+COSTS = common.load_config()["costs"]  # read before any test changes the working directory
+DAYS = weekdays("2024-01-01", 40)
+CAPITAL = 100000.0
+
+
+def make_feed(spans: dict[str, list[str]], closes: dict[str, float] | None = None) -> Feed:
+    closes = closes or {}
+    series = {t: bars(t, days, closes.get(t, 100.0 + i * 10)) for i, (t, days) in enumerate(spans.items())}
+    return Feed.from_pit(PitData(series, bars("^NSEI", DAYS, 10000.0), {"LargeCap": sorted(spans)}))
+
+
+def session(ledger: Ledger, asof: str, signals: list[dict], open_price, carry: int) -> tuple[float, list[str]]:
+    """One session's fills through shadow.fill_action and Ledger.apply, with fills.execute's rules (what the broker will do)."""
+    warnings = []
+    for sig in signals:
+        if sig["asOf"] >= asof or sig["executionDate"] > asof or (pd.Timestamp(asof) - pd.Timestamp(sig["asOf"])).days > carry:
+            continue
+        for a in sig["actions"]:
+            t, side = a["ticker"], a["side"]
+            if ledger.last_fill.get((t, side), "") >= sig["executionDate"] or any(p["ticker"] == t and p["side"] == side for p in ledger.pending):
+                continue
+            fill, warning = shadow.fill_action(COSTS, a, open_price(t), ledger.cash, ledger.held(t))
+            if warning:
+                warnings.append(warning)
+            if fill is not None:
+                ledger.apply(fill | {"ticker": t, "side": side, "date": asof, "bucket": a["bucket"]}, a.get("reason", ""))
+    return ledger.close_session(), list(dict.fromkeys(warnings))
+
+
+def buy_signal(asof: str, execution: str, orders: list[tuple[str, str, int]], side="BUY") -> dict:
+    return {"asOf": asof, "executionDate": execution, "actions": [{"ticker": t, "bucket": b, "side": side, "qty": q, "reason": "R"} for t, b, q in orders]}
+
+
+def twin(feed: Feed, orders: list[tuple[str, str, int]], day=1) -> tuple[fills.Book, Ledger]:
+    """An old Book and a Ledger holding the same positions, bought at DAYS[day]'s Open."""
+    book, ledger = fills.Book(CAPITAL), Ledger(CAPITAL, paise=False)
+    sig = [buy_signal(DAYS[day - 1], DAYS[day], orders)]
+    fills.execute(book, COSTS, DAYS[day], copy.deepcopy(sig), lambda t: feed.open(t, DAYS[day]), 7)
+    session(ledger, DAYS[day], copy.deepcopy(sig), lambda t: feed.open(t, DAYS[day]), 7)
+    return book, ledger
+
+
+class Delisting(unittest.TestCase):
+    def test_one_missing_bar_is_not_a_delisting(self):
+        """STALE's newest bar is missing on DAYS[10] (its data stops at DAYS[9]); GAP misses DAYS[10] mid-series. With the default
+        grace of 5 neither is written off on that day or the next four: both stay in the book, cash is untouched, and the stale name is
+        flagged NO_ROW (decide then values it at its last close, as monitor.holdings does for any held name without today's row)."""
+        feed = make_feed({"STALE": DAYS[:10], "GAP": DAYS[:10] + DAYS[11:], "OK": DAYS})
+        book, ledger = twin(feed, [("STALE", "LargeCap", 10), ("GAP", "LargeCap", 10), ("OK", "LargeCap", 10)])
+        before, cash = ledger.book(), ledger.cash
+        for asof in DAYS[10:15]:
+            self.assertEqual(ledger.delist(asof, feed, 5, 0.0, DAYS), [], asof)
+            self.assertEqual(ledger.warnings, ["NO_ROW:STALE"], asof)
+        pd.testing.assert_frame_equal(ledger.book(), before)
+        self.assertEqual(ledger.cash, cash)
+        self.assertEqual(ledger.reasons, ["R", "R", "R"])
+        # today's vanish would have written STALE off on its first missing bar
+        old = fills.vanish(book, DAYS[10], lambda t: (feed.last_date(t) or DAYS[10]) < DAYS[10], feed.last_close, 0.0)
+        self.assertEqual([v["ticker"] for v in old], ["STALE"])
+
+    def test_delisting_after_grace_at_last_close_less_haircut(self):
+        feed = make_feed({"GONE": DAYS[:10], "OK": DAYS}, closes={"GONE": 120.0})
+        _, ledger = twin(feed, [("GONE", "MidCap", 7), ("OK", "LargeCap", 5)])
+        entry = ledger.book().set_index("ticker").entry_date["GONE"]
+        cash = ledger.cash
+        for asof in DAYS[10:15]:  # five sessions without a row: held
+            self.assertEqual(ledger.delist(asof, feed, 5, 0.25, DAYS), [], asof)
+        exits = ledger.delist(DAYS[15], feed, 5, 0.25, DAYS)  # the sixth: written off
+        price = round(120.0 * 0.75, 4)
+        self.assertEqual(exits, [{"trade_date": DAYS[15], "ticker": "GONE", "bucket": "MidCap", "side": "SELL", "qty": 7, "price": price,
+                                  "charges": 0.0, "book_entry_date": entry, "lastClose": 120.0, "haircut": 0.25}])
+        self.assertEqual(ledger.warnings, [])
+        self.assertEqual(ledger.cash, round(cash + 7 * price, 2))
+        self.assertEqual(list(ledger.book().ticker), ["OK"])
+        self.assertEqual((ledger.fills[-1]["ticker"], ledger.reasons[-1]), ("GONE", "VANISH"))
+        self.assertEqual(ledger.last_fill[("GONE", "SELL")], DAYS[15])
+        self.assertEqual(ledger.delist(DAYS[16], feed, 5, 0.25, DAYS), [])  # never again
+
+    def test_grace_counts_sessions_from_the_list_not_calendar_days(self):
+        feed = make_feed({"GONE": DAYS[:10], "OK": DAYS})
+        _, ledger = twin(feed, [("GONE", "LargeCap", 3)])
+        sparse = DAYS[:10] + DAYS[20:]  # the run's sessions skip DAYS[10:20]
+        self.assertEqual(ledger.delist(DAYS[21], feed, 2, 0.0, sparse), [])  # two sessions (DAYS[20], DAYS[21]) since the last row
+        self.assertEqual(len(ledger.delist(DAYS[22], feed, 2, 0.0, sparse)), 1)
+
+    def test_grace_zero_matches_old_vanish(self):
+        """Same exits, fills, reasons, book and cash as fills.vanish day by day."""
+        feed = make_feed({"AAA": DAYS[:5], "BBB": DAYS[:8], "CCC": DAYS, "DDD": DAYS[:6] + DAYS[9:], "EEE": DAYS[:8]})
+        book, ledger = twin(feed, [("AAA", "LargeCap", 10), ("BBB", "MidCap", 20), ("CCC", "LargeCap", 5), ("DDD", "SmallCap", 8), ("EEE", "MidCap", 4)])
+        more = [buy_signal(DAYS[1], DAYS[2], [("AAA", "SmallCap", 3)])]  # a second BUY in another bucket: the exit takes the last one's
+        fills.execute(book, COSTS, DAYS[2], copy.deepcopy(more), lambda t: feed.open(t, DAYS[2]), 7)
+        session(ledger, DAYS[2], copy.deepcopy(more), lambda t: feed.open(t, DAYS[2]), 7)
+        exited = 0
+        for asof in DAYS[3:20]:
+            old = fills.vanish(book, asof, lambda t, a=asof: (feed.last_date(t) or a) < a, feed.last_close, 0.3)
+            new = ledger.delist(asof, feed, 0, 0.3, DAYS)
+            self.assertEqual(new, old, asof)
+            self.assertEqual(ledger.warnings, [], asof)
+            self.assertEqual(ledger.cash, book.cash, asof)
+            self.assertEqual(ledger.fills, book.fills, asof)
+            self.assertEqual(ledger.reasons, book.reasons, asof)
+            self.assertEqual(ledger.last_fill, book.last_fill, asof)
+            pd.testing.assert_frame_equal(ledger.book(), book.frame(), obj=asof)
+            exited += len(new)
+        self.assertEqual(exited, 3)  # AAA, BBB, EEE: the comparison is not vacuous
+        self.assertEqual(next(v for v in ledger.fills if v["ticker"] == "AAA" and v["side"] == "SELL")["bucket"], "SmallCap")
+
+
+class Dividend(unittest.TestCase):
+    def test_dividend_credit_matches_old(self):
+        """Ported from test_replay.DividendWiring: a dividend on a held name lifts cash (and so that day's NAV) by exactly qty x amount,
+        and the ledger's credit equals Dividends.credit on the same book (rows and cash)."""
+        feed = make_feed({"AAA": DAYS, "BBB": DAYS})
+        book, ledger = twin(feed, [("AAA", "LargeCap", 13)])
+        divs = dividends.Dividends(pd.DataFrame({"Ticker": ["AAA", "BBB", "AAA", "AAA"], "ExDate": [DAYS[3], DAYS[3], DAYS[4], DAYS[5]],
+                                                 "Amount": [5.0, 2.0, 0.0, 1.237]}))
+        for asof in DAYS[2:7]:
+            before = ledger.cash
+            new, old = ledger.credit_dividends(divs, asof), divs.credit(book, asof)
+            self.assertEqual(new, old, asof)
+            self.assertEqual(ledger.cash, book.cash, asof)
+            if asof == DAYS[3]:
+                self.assertEqual(new, [{"date": DAYS[3], "ticker": "AAA", "qty": 13, "perShare": 5.0, "amountInr": 65.0}])
+                self.assertAlmostEqual(ledger.cash - before, 13 * 5.0, delta=0.011)
+        self.assertEqual(ledger.fills, book.fills)  # a dividend is not a fill
+
+
+class Fills(unittest.TestCase):
+    def test_apply_matches_execute_day_by_day(self):
+        """paise=False: fills, book, stored cash and the cash decide sees equal fills.execute on random signals, including sells larger
+        than held, shortfalls, missing Opens and repeated stops."""
+        rng = np.random.default_rng(5)
+        names = {"L1": "LargeCap", "L2": "LargeCap", "M1": "MidCap", "S1": "SmallCap"}
+        spans = dict.fromkeys(names, DAYS)
+        spans["M1"] = DAYS[:12] + DAYS[15:]  # no Open for a few days: retried, then filled
+        feed = make_feed(spans)
+        book, ledger = fills.Book(CAPITAL), Ledger(CAPITAL, paise=False)
+        queue, prev, count, seen = [], None, 0, set()
+        for i, day in enumerate(DAYS[:-1]):
+            new, old_warn, old_cash = fills.execute(book, COSTS, day, copy.deepcopy(queue), lambda t, d=day: feed.open(t, d), 7)
+            cash, warn = session(ledger, day, copy.deepcopy(queue), lambda t, d=day: feed.open(t, d), 7)
+            self.assertEqual(cash, old_cash, day)
+            self.assertEqual(ledger.cash, book.cash, day)
+            self.assertEqual(warn, old_warn, day)
+            self.assertEqual(ledger.fills, book.fills, day)
+            self.assertEqual(ledger.reasons, book.reasons, day)
+            pd.testing.assert_frame_equal(ledger.book(), book.frame(), obj=day)
+            count += len(new)
+            seen |= {w.split(":")[0] for w in warn}
+            acts = [{"ticker": t, "bucket": names[t], "side": "SELL", "qty": int(p["qty"] * rng.choice([0.5, 1.0, 1.5])), "reason": "S"}
+                    for t, p in sorted(book.pos.items()) if rng.random() < 0.3]
+            acts += [a for a in (prev or {"actions": []})["actions"] if a["side"] == "SELL"]
+            acts += [{"ticker": str(t), "bucket": names[t], "side": "BUY", "qty": int(rng.choice([5, 40, 300, 2000])), "reason": "B"}
+                     for t in rng.choice(sorted(names), size=2, replace=False)]
+            prev = {"asOf": day, "executionDate": DAYS[i + 1], "actions": acts}
+            queue = [s for s in queue if (pd.Timestamp(day) - pd.Timestamp(s["asOf"])).days <= 7] + [prev]
+        self.assertGreater(count, 20)
+        self.assertEqual(seen, {"SHADOW_NO_OPEN", "SHADOW_SHORTFALL"})  # both paths were exercised
+
+    def test_a_sessions_buys_reach_the_book_before_its_sells(self):
+        """A SELL then a BUY of the same name in one session: the book is built BUYs first, as ledger.replay orders a day."""
+        feed = make_feed({"AAA": DAYS})
+        book, ledger = twin(feed, [("AAA", "LargeCap", 10)])
+        sigs = [buy_signal(DAYS[1], DAYS[2], [("AAA", "LargeCap", 10)], side="SELL"), buy_signal(DAYS[1], DAYS[2], [("AAA", "LargeCap", 4)])]
+        fills.execute(book, COSTS, DAYS[2], copy.deepcopy(sigs), lambda t: 150.0, 7)
+        session(ledger, DAYS[2], copy.deepcopy(sigs), lambda t: 150.0, 7)
+        pd.testing.assert_frame_equal(ledger.book(), book.frame())
+        self.assertEqual(ledger.fills, book.fills)
+        self.assertEqual(ledger.cash, book.cash)
+
+    def test_paise_rounds_cash_after_every_fill(self):
+        ledger = Ledger(CAPITAL, paise=True)
+        a = {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 7}
+        cash = ledger.cash
+        for t, op in (("AAA", 101.37), ("BBB", 33.333)):
+            fill, _ = shadow.fill_action(COSTS, a | {"ticker": t}, op, ledger.cash, 0)
+            ledger.apply(fill | {"ticker": t, "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
+            cash = round(cash + fill["cash_delta"], 2)
+            self.assertEqual(ledger.cash, cash)
+        self.assertEqual(ledger.close_session(), cash)
+        self.assertEqual(ledger.cash, cash)
+        self.assertEqual(list(ledger.book().ticker), ["AAA", "BBB"])
+
+    def test_paise_off_rounds_only_at_the_end_of_the_session(self):
+        ledger = Ledger(CAPITAL, paise=False)
+        a = {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 7}
+        fill, _ = shadow.fill_action(COSTS, a, 101.37, ledger.cash, 0)
+        ledger.apply(fill | {"ticker": "AAA", "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
+        self.assertEqual(ledger.cash, CAPITAL + fill["cash_delta"])
+        self.assertTrue(ledger.book().empty)  # positions settle at close_session
+        self.assertEqual(ledger.held("AAA"), 7)
+        self.assertEqual(ledger.close_session(), CAPITAL + fill["cash_delta"])
+        self.assertEqual(ledger.cash, round(CAPITAL + fill["cash_delta"], 2))
+        self.assertEqual(ledger.last_fill, {("AAA", "BUY"): DAYS[1]})
+        self.assertEqual(ledger.pending, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
