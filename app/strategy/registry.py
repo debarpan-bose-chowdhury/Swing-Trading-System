@@ -3,8 +3,15 @@
 from collections.abc import Callable
 
 from app.strategy.base import Strategy
+from app.strategy.live_rules import LiveRules
 
-STRATEGIES: dict[str, Callable[[dict], Strategy]] = {}
+
+def _live_rules(cfg: dict) -> LiveRules:
+    s = cfg["strategy"]
+    return LiveRules(cfg["risk"], cfg["analyst"], s.get("restartAfter"), s.get("singlePath", True))
+
+
+STRATEGIES: dict[str, Callable[[dict], Strategy]] = {"live_rules": _live_rules}
 
 
 def strategy_for(cfg: dict) -> Strategy:
