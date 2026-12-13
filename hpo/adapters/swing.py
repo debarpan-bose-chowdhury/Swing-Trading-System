@@ -3,7 +3,8 @@ reads where backtest/holdout.json puts the holdout (never pinning or opening it)
 backtest engine (backtest/run.py) with the settings written into the run's overrides; SwingFactory builds an evaluator inside
 a spawn worker. Also the lifetime try key, the fingerprint of the configs a study runs on, the overrides a set of settings
 changes (and the candidate overlay's overrides), the study's in-sample start and the check that a study's overlays don't
-escape the strategy's limits.
+escape the strategy's limits. ENGINE puts it together for the CLI (hpo/engines.py registers it as "swing"): the study's setup,
+the backtest command that opens the holdout for a candidate, and the designs already run by hand.
 
 An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
 to a locked run, without its pin) and the engine cuts the data before the holdout start."""
@@ -16,6 +17,8 @@ import json
 import math
 import numbers
 from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -24,10 +27,15 @@ from app.strategy.registry import strategy_class
 from app.strategy.tunable import as_plain
 from backtest import config, prep, workers
 from backtest import run as backtest_run
+from backtest.engine.evaluation import HoldoutError
 from backtest.world import app_configs, deep_merge
 from hpo.core.objectives import GOALS
 from hpo.core.ports import TrialResult
+from hpo.core.runner import study_spaces
+from hpo.core.study import StudySpec
+from hpo.engines import Setup, shell_arg
 
+SIMPLE = "backtest/config/simple.json"
 CASH_SHARE = 0.05  # a session with less than this share of the NAV invested counts as in cash
 # Settings that need more history the higher they are: they push the first known regime (or the first pick) later.
 HISTORY_LEAVES = frozenset({"lookback", "stock_trend_ma", "momentumSkipDays", "volAdjustDays", "smaFast", "smaSlow", "momentumDays",
@@ -308,3 +316,46 @@ def check_overlays(strategy: str, overlays: list[str], tuned: list[str]) -> None
     for c in constraints:
         if not c.holds(values):
             raise ValueError(f"{strategy}: the overlays break the constraint {c} (total {c.total(values):g})")
+
+
+def _day_before(day: str) -> str:
+    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+
+
+class SwingEngine:
+    """The backtest engine of backtest/run.py over app/strategy, as the CLI uses it."""
+
+    errors = (prep.MissingInput, backtest_run.Refused, HoldoutError)
+
+    def build_setup(self, spec: StudySpec) -> Setup:
+        """Refuses overlays that escape the strategy's limits, a space they don't allow, and an imported TRI that doesn't cover
+        the in-sample span. With more than one worker, caps this process at one native thread, so the spawn workers it starts
+        inherit the cap (backtest/workers.py)."""
+        overlays = list(spec.overlays)
+        check_overlays(spec.strategy, overlays, list(spec.params))
+        tunable, guard = SwingTunable(), SwingGuard(overlays)
+        _, space = study_spaces(spec, tunable)
+        start = in_sample_start(spec.strategy, overlays, space)
+        check_span(spec.strategy, overlays, start, _day_before(guard.first_locked_day()))
+        if spec.workers > 1:
+            workers.limit_threads()
+        return Setup(tunable, guard, SwingFactory(spec.strategy, overlays), start,
+                     lambda params: candidate_overrides(spec.strategy, overlays, params), config_fingerprint(spec.strategy, overlays))
+
+    def holdout_command(self, spec: StudySpec, candidate: Path, openings: int) -> str:
+        """The backtest command that opens the holdout for the candidate: the study's overlays, then the candidate; a strategy
+        already opened is reopened with the study as the reason."""
+        overlays = " ".join(f"--overlay {shell_arg(path)}" for path in (*spec.overlays, Path(candidate).as_posix()))
+        command = f"uv run --project backtest python -m backtest.run {overlays} --strategy {spec.strategy} --open-holdout"
+        return command + (f' --reopen-holdout "hpo study {spec.name}"' if openings else "")
+
+    def seeds(self) -> list[tuple[str, str, str]]:
+        """The designs already run by hand on this data: live_rules alone and with each ablation overlay, and simple alone and
+        with each of its two variants."""
+        ablations = sorted(path.as_posix() for path in Path("backtest/config/ablate").glob("*.json"))
+        designs = [("live_rules", ()), *(("live_rules", (path,)) for path in ablations), ("simple", (SIMPLE,)),
+                   ("simple", (SIMPLE, "backtest/config/simple_keep30.json")), ("simple", (SIMPLE, "backtest/config/simple_no_small.json"))]
+        return [(strategy, " + ".join(overlays) or "(no overlay)", overlay_try_key(strategy, list(overlays))) for strategy, overlays in designs]
+
+
+ENGINE = SwingEngine()

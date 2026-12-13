@@ -22,12 +22,14 @@ library, numpy, pandas and optuna. It talks to the outside through three ports i
 - `HoldoutGuard.first_locked_day()` and `HoldoutGuard.openings(strategy)`: where the holdout starts, and how many times it
   was opened.
 
-`hpo/adapters/swing.py` implements them over `backtest/run.py` and `app/strategy/`. `hpo/run.py` is the command line.
+`hpo/adapters/swing.py` implements them over `backtest/run.py` and `app/strategy/`. `hpo/run.py` is the command line; it
+picks the engine a study names from `hpo/engines.py` (ADR 0020).
 
 ## Consequences
 
 - `tests/hpo/test_boundary.py` fails if a core module imports anything else.
-- Another engine plugs in by writing one adapter and an `EvaluatorFactory` that pickles (the pool uses `spawn`).
+- Another engine plugs in by writing one adapter (the three ports, an `EvaluatorFactory` that pickles, since the pool uses
+  `spawn`, and an `Engine` object) and one line in `hpo/engines.py`'s `ENGINES`; a study names it with `engine` (ADR 0020).
 - The core is tested fast and offline with fakes (`tests/hpo/fakes.py`).
 - `app/` and `backtest/` don't depend on `hpo`. The one change to `backtest/` is an optional preloaded-data argument on
   `simulate` (ADR 0018).

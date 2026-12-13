@@ -27,6 +27,7 @@ def test_study_defaults(tmp_path):
     assert spec.overlays == ()
     assert (spec.name, spec.strategy, spec.tries) == ("live_rules_sizing_v1", "live_rules", 120)
     assert spec.params == {"sizing.minNewOrderInr": {"low": 2000, "high": 6000}}
+    assert spec.engine is None  # not named: the CLI picks its default engine
 
 
 def test_study_full(tmp_path):
@@ -40,11 +41,13 @@ def test_study_full(tmp_path):
         "tries": 200,
         "seed": 7,
         "workers": 8,
+        "engine": "my_engine_2",
     }
     spec = load_study(str(_write(tmp_path, data)))
     assert spec.overlays == ("backtest/config/compare/pit_0.json",)
     assert spec.params == data["params"]
     assert (spec.goal, spec.sampler, spec.tries, spec.seed, spec.workers) == ("postTax.ulcerIndex", "cmaes", 200, 7, 8)
+    assert spec.engine == "my_engine_2"
     assert spec.caps == DEFAULT_CAPS | data["caps"]
     with pytest.raises(AttributeError):
         spec.tries = 1
@@ -78,6 +81,10 @@ def test_study_full(tmp_path):
         ({"strategy": 3}, "strategy"),
         ({"overlays": "pit_0.json"}, "overlays"),
         ({"overlays": [""]}, "overlays"),
+        ({"engine": "Swing"}, "engine"),
+        ({"engine": ""}, "engine"),
+        ({"engine": 3}, "engine"),
+        ({"engine": None}, "engine"),
     ],
 )
 def test_study_refusals(tmp_path, change, field):

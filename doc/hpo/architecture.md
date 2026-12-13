@@ -34,7 +34,7 @@ well and is strict about what it calls good.
 | 1 | No look at the holdout | No try reads a day on or after the holdout start. The core refuses any window that reaches it, and the backtest engine cuts the data there too. |
 | 2 | Honest results | Every try is logged and counted for life. A best result never shows without the number of tries behind it. Four checks must pass. |
 | 3 | Survives a crash | A stop or a crash loses no finished try and runs none twice. `resume` carries on. |
-| 4 | Independent | The core knows nothing about this repo's strategies or backtest engine. Another engine plugs in through three small interfaces. |
+| 4 | Independent | The core knows nothing about this repo's strategies or backtest engine. Another engine plugs in through three small interfaces, an `Engine` object and one line in `hpo/engines.py`. |
 | 5 | Bounded cost | At most 8 settings and 200 tries a study. The plateau check adds at most 16 runs. |
 
 ### Stakeholders
@@ -113,6 +113,7 @@ tuning strategy code.
 flowchart TB
     subgraph hpo["hpo/ (its own uv project)"]
         cli["run.py<br/>command line"]
+        engines["engines.py<br/>engines by name"]
         adapters["adapters/swing.py<br/>this repo's ports"]
         core["core/<br/>engine logic, no repo imports"]
         studies["studies/*.json<br/>example studies"]
@@ -121,15 +122,18 @@ flowchart TB
     backtest["backtest/<br/>run.py, engine, holdout"]
 
     cli --> core
-    cli --> adapters
+    cli --> engines
+    engines -. loads by name .-> adapters
+    adapters --> engines
     adapters --> core
     adapters --> strategy
     adapters --> backtest
     cli -. reads .-> studies
 ```
 
-Dependency direction: `run.py` and `adapters` depend on `core`; `core` depends on nothing in the repo; `app/` and
-`backtest/` don't depend on `hpo`.
+Dependency direction: `run.py` and `adapters` depend on `core` and `engines.py`; `run.py` reaches an adapter only through
+`load_engine`, which imports the one a study names; `core` depends on nothing in the repo; `app/` and `backtest/` don't
+depend on `hpo`.
 
 ### Level 2: the core (`hpo/core/`)
 
@@ -158,6 +162,13 @@ Dependency direction: `run.py` and `adapters` depend on `core`; `core` depends o
 | `config_fingerprint` | sha256 of what a study runs on: backtest.json with the overlays, and the overlaid risk and analyst configs, without paths and notes (ADR 0016). |
 | `check_overlays`, `check_span`, `in_sample_start` | The checks before a study starts (ADR 0014) and its first day. |
 | `candidate_overrides` | What the best try's settings change, written as the candidate overlay. |
+| `SwingEngine` (`ENGINE`) | The adapter as an engine for the command line: the study's setup, the `backtest.run` holdout command, the designs already run by hand, and the backtest's refusals (ADR 0020). |
+
+### Level 2: engines by name (`hpo/engines.py`)
+
+`Engine` (what the command line needs from an engine), `Setup` (a study's ports, first day, candidate overrides and config
+fingerprint), `ENGINES` (name to `"module:attribute"`, today only `swing`), `load_engine` (imports one engine) and
+`shell_arg` (the quoting rule for printed commands).
 
 ### Level 2: the strategy side (`app/strategy/`)
 
@@ -170,9 +181,9 @@ Dependency direction: `run.py` and `adapters` depend on `core`; `core` depends o
 
 ### Level 2: the command line (`hpo/run.py`)
 
-`--check`, `run`, `resume`, `gate`, `report` and `seed-ledger`; options `--data-dir` and `--ledger`. It builds the swing
-adapter's ports, maps errors to exit codes, installs the Ctrl-C handler, writes the candidate and the report, and prints
-the holdout command on a pass.
+`--check`, `run`, `resume`, `gate`, `report` and `seed-ledger`; options `--data-dir` and `--ledger`. It loads the engine the
+study names (default `swing`), builds the study's setup through it, maps errors to exit codes, installs the Ctrl-C handler,
+writes the candidate and the report, and prints the engine's holdout command on a pass.
 
 ## 6. Runtime view
 
@@ -358,6 +369,7 @@ Each decision has an ADR in `doc/hpo/adr/` (Nygard format: title, status, contex
 | [0017](adr/0017-what-counts-as-one-lifetime-try.md) | What counts as one lifetime try |
 | [0018](adr/0018-evaluator-skips-prepare-and-preloads-data.md) | The evaluator skips `prepare` and loads data once per worker |
 | [0019](adr/0019-busy-first-exit-codes-cmd-safe-paths.md) | Busy first, four exit codes, and paths safe for `cmd` |
+| [0020](adr/0020-engines-are-chosen-by-name.md) | Engines are chosen by name |
 
 ## 10. Quality requirements
 

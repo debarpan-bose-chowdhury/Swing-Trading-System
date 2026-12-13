@@ -1,5 +1,6 @@
 """The study file: a JSON object naming the strategy, its overlays, the settings to tune (each may narrow low/high), the goal,
-caps, sampler, number of tries, seed and workers. load_study checks its shape and the hard caps, and puts the study's caps over
+caps, sampler, number of tries, seed, workers and the engine that runs it (a name, None when the file names none; which
+names exist is the caller's business). load_study checks its shape and the hard caps, and puts the study's caps over
 the default caps (a cap the study names replaces the default one for that metric); narrowing against the strategy's own limits
 happens in the runner."""
 
@@ -20,7 +21,7 @@ SAMPLERS = tuple(_SAMPLER_REGISTRY)
 
 _NAME = re.compile(r"[a-z0-9_]+")
 _REQUIRED = ("name", "strategy", "params", "tries")
-_KEYS = set(_REQUIRED) | {"overlays", "goal", "caps", "sampler", "seed", "workers"}
+_KEYS = set(_REQUIRED) | {"overlays", "goal", "caps", "sampler", "seed", "workers", "engine"}
 _NARROW_KEYS = {"low", "high"}
 _CAP_KEYS = {"min", "max"}
 
@@ -41,6 +42,7 @@ class StudySpec:
     tries: int
     seed: int
     workers: int
+    engine: str | None = None
 
 
 def _is_int(value) -> bool:
@@ -66,10 +68,10 @@ def _text(data: dict, key: str) -> str:
     return value
 
 
-def _name(data: dict) -> str:
-    value = data["name"]
+def _name(data: dict, key: str) -> str:
+    value = data[key]
     if not isinstance(value, str) or not _NAME.fullmatch(value):
-        raise StudyError(f"name: must match [a-z0-9_]+ (got {value!r})")
+        raise StudyError(f"{key}: must match [a-z0-9_]+ (got {value!r})")
     return value
 
 
@@ -139,7 +141,7 @@ def load_study(path) -> StudySpec:
     if missing:
         raise StudyError(f"missing required keys {', '.join(missing)}")
     return StudySpec(
-        name=_name(data),
+        name=_name(data, "name"),
         strategy=_text(data, "strategy"),
         overlays=_overlays(data),
         params=_params(data),
@@ -149,4 +151,5 @@ def load_study(path) -> StudySpec:
         tries=_int(data, "tries", None, 1, MAX_TRIES),
         seed=_int(data, "seed", 0, 0),
         workers=_int(data, "workers", 1, 1),
+        engine=_name(data, "engine") if "engine" in data else None,
     )

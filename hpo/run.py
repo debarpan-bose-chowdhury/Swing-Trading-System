@@ -1,32 +1,36 @@
 """The HPO command line, run from the repo root with `uv run --project hpo python -m hpo.run ...`:
 
-  --check STUDY   build everything a run needs (the study, its narrowed space, the overlay checks, the in-sample span, the
-                  TRI's cover) and print the span, the holdout start, the strategy's lifetime tries and the study's tries;
-                  reads configs and the index, writes nothing
+  --check STUDY   build everything a run needs (the study, its engine's setup: for the swing engine its narrowed space, the
+                  overlay checks, the in-sample span and the TRI's cover) and print the span, the holdout start, the
+                  strategy's lifetime tries and the study's tries; reads configs and the index, writes nothing
   run STUDY       start a study (refused when its store already holds tries), then gate it
   resume STUDY    carry a stopped or crashed study on, or extend it to more tries, then gate it
   gate STUDY      judge the study again without searching (only plateau runs it doesn't hold yet are run)
   report STUDY    rebuild the report from the store, running nothing
-  seed-ledger     add the designs already run by hand to the lifetime ledger (idempotent; reads configs only)
+  seed-ledger     add the designs already run by hand, with every registered engine, to the lifetime ledger (idempotent;
+                  reads configs only)
 
-STUDY is a study file's path or the name of one in hpo/studies/. A study keeps its store, report and candidate in
-<data-dir>/<study name>/ (default hpo/data); --ledger is the lifetime try ledger (default hpo/tries.json). Exit codes: 0 ok,
-1 failed, refused or stopped, 2 busy (another run holds the study's lock or the ledger's), 3 gate not met. A refusal is one
-line on stderr. A busy study is reported as busy before anything else about its store is judged.
+STUDY is a study file's path or the name of one in hpo/studies/. The study file's "engine" names the backtest engine that
+runs it (default swing, the engine of backtest/run.py); hpo/engines.py lists the engines and imports only the one a study
+names. A study keeps its store, report and candidate in <data-dir>/<study name>/ (default hpo/data); --ledger is the
+lifetime try ledger (default hpo/tries.json). Exit codes: 0 ok, 1 failed, refused or stopped, 2 busy (another run holds the
+study's lock or the ledger's), 3 gate not met. A refusal is one line on stderr. A busy study is reported as busy before
+anything else about its store is judged.
 
-A study's store records what its tries were scored under (the in-sample span, the caps, the study file's strategy,
-overlays, params with their narrowing, goal, sampler and seed, and a fingerprint of the configs it runs on: backtest.json
-with the overlays' contents and the app's risk and analyst configs with the overlays applied, without paths and notes);
-resume, gate and report refuse a store whose study changed, naming what changed. Only tries and workers may change on
-resume. A resume with another worker count is accepted but is not bit-identical to a straight run: each batch asks the
-sampler for `workers` points from the tries finished before it, so other workers move the batch boundaries and the sampler
-sees another history.
+A study's store records what its tries were scored under (the in-sample span, the caps, the study file's strategy, overlays,
+params with their narrowing, goal, sampler, seed and engine, and the engine's fingerprint of the configs it runs on: for the
+swing engine backtest.json with the overlays' contents and the app's risk and analyst configs with the overlays applied,
+without paths and notes); resume, gate and report refuse a store whose study changed, naming what changed. Only tries and
+workers may change on resume. A resume with another worker count is accepted but is not bit-identical to a straight run:
+each batch asks the sampler for `workers` points from the tries finished before it, so other workers move the batch
+boundaries and the sampler sees another history.
 
-run, resume and gate write report.json and report.html and, when the gate passes, candidate.json (a backtest overlay
-holding what the best try's settings change, stacked after the study's overlays) and print the command that opens the
-holdout with it; any other result removes an old candidate.json, so the file is there only while the last gate passed. The
-HPO engine never opens or pins the holdout: the printed command is for Deba to run. A study file, overlay, data dir or ledger
-path holding a double quote or % is refused, since the printed commands could not quote it (cmd expands %VAR% inside quotes).
+run, resume and gate write report.json and report.html and, when the gate passes, candidate.json (an overlay holding what
+the best try's settings change, stacked after the study's overlays) and print the engine's command that opens the holdout
+with it (none for an engine without a holdout); any other result removes an old candidate.json, so the file is there only
+while the last gate passed. The HPO engine never opens or pins the holdout: the printed command is for Deba to run. A study
+file, overlay, data dir or ledger path holding a double quote or % is refused, since the printed commands could not quote it
+(cmd expands %VAR% inside quotes).
 
 Ctrl-C: the first sets the runner's stop event, so the study stops once the running tries are recorded (a stop during the
 last search batch still gates what finished); a second stops now: a try running in this process is dropped, a worker pool
@@ -46,89 +50,25 @@ import json
 import signal
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 
-from backtest import prep, workers
-from backtest import run as backtest_run
-from backtest.engine.evaluation import HoldoutError
-from hpo.adapters.swing import (
-    SwingFactory,
-    SwingGuard,
-    SwingTunable,
-    candidate_overrides,
-    check_overlays,
-    check_span,
-    config_fingerprint,
-    in_sample_start,
-    overlay_try_key,
-)
 from hpo.core import report
 from hpo.core.files import write_text_atomic
-from hpo.core.ports import EvaluatorFactory, HoldoutGuard, Tunable
-from hpo.core.runner import Outcome, StudyNotStarted, StudyStarted, gate_study, run_study, study_spaces
+from hpo.core.runner import Outcome, StudyNotStarted, StudyStarted, gate_study, run_study
 from hpo.core.store import Busy, TrialStore
 from hpo.core.study import StudyError, StudySpec, load_study
 from hpo.core.tries import TryLedger, read_counts
+from hpo.engines import DEFAULT, ENGINES, Engine, Setup, load_engine, shell_arg
 
 DATA_DIR = "hpo/data"
 LEDGER = "hpo/tries.json"
 STUDIES = Path("hpo/studies")
 COMMANDS = ("run", "resume", "gate", "report", "seed-ledger")
 ME = "uv run --project hpo python -m hpo.run"
-SIMPLE = "backtest/config/simple.json"
-SHELL_SPECIAL = set('&^|%<>()";')
-
-
-def seeds() -> list[tuple[str, tuple[str, ...]]]:
-    """The designs already run by hand on this data: live_rules alone and with each ablation overlay, and simple alone and
-    with each of its two variants."""
-    ablations = sorted(path.as_posix() for path in Path("backtest/config/ablate").glob("*.json"))
-    return [("live_rules", ()), *(("live_rules", (path,)) for path in ablations), ("simple", (SIMPLE,)),
-            ("simple", (SIMPLE, "backtest/config/simple_keep30.json")), ("simple", (SIMPLE, "backtest/config/simple_no_small.json"))]
-
-
-@dataclass(frozen=True)
-class Setup:
-    """What a study needs from the engine: its ports, its in-sample start, the overrides a set of settings changes and the
-    fingerprint of the configs it runs on."""
-
-    tunable: Tunable
-    guard: HoldoutGuard
-    factory: EvaluatorFactory
-    start: str
-    candidate: Callable[[dict], dict]
-    fingerprint: str | None = None
-
-
-def build_setup(spec: StudySpec) -> Setup:
-    """The swing engine's setup for a study: refuses overlays that escape the strategy's limits, a space they don't allow,
-    and an imported TRI that doesn't cover the in-sample span."""
-    overlays = list(spec.overlays)
-    check_overlays(spec.strategy, overlays, list(spec.params))
-    tunable, guard = SwingTunable(), SwingGuard(overlays)
-    _, space = study_spaces(spec, tunable)
-    start = in_sample_start(spec.strategy, overlays, space)
-    check_span(spec.strategy, overlays, start, _day_before(guard.first_locked_day()))
-    return Setup(tunable, guard, SwingFactory(spec.strategy, overlays), start, lambda params: candidate_overrides(spec.strategy, overlays, params),
-                 config_fingerprint(spec.strategy, overlays))
-
-
-def holdout_command(spec: StudySpec, candidate: Path, openings: int) -> str:
-    """The backtest command that opens the holdout for the candidate: the study's overlays, then the candidate; a strategy
-    already opened is reopened with the study as the reason."""
-    overlays = " ".join(f"--overlay {_arg(path)}" for path in (*spec.overlays, Path(candidate).as_posix()))
-    command = f"uv run --project backtest python -m backtest.run {overlays} --strategy {spec.strategy} --open-holdout"
-    return command + (f' --reopen-holdout "hpo study {spec.name}"' if openings else "")
-
-
-def _arg(text: str) -> str:
-    """text as one shell argument: quoted when it holds whitespace or a character a shell (cmd.exe included) treats as
-    special. A double quote can't be quoted this way; _context refuses the paths that would need it."""
-    return f'"{text}"' if any(c.isspace() or c in SHELL_SPECIAL for c in text) else text
 
 
 def _day_before(day: str) -> str:
@@ -171,14 +111,15 @@ def _parser() -> argparse.ArgumentParser:
 class _Context:
     args: argparse.Namespace
     spec: StudySpec
+    engine: Engine
     setup: Setup
     folder: Path
 
     def again(self, command: str) -> str:
         """The command line that runs `command` on this study with the same options."""
-        options = "".join(f" --{name.replace('_', '-')} {_arg(value)}" for name, value, default in
+        options = "".join(f" --{name.replace('_', '-')} {shell_arg(value)}" for name, value, default in
                           (("data_dir", self.args.data_dir, DATA_DIR), ("ledger", self.args.ledger, LEDGER)) if value != default)
-        return f"{ME} {command} {_arg(self.args.study)}{options}"
+        return f"{ME} {command} {shell_arg(self.args.study)}{options}"
 
     def ledger(self) -> TryLedger:
         return TryLedger(Path(self.args.ledger))
@@ -193,28 +134,40 @@ def _study_path(study: str) -> Path:
     return path if path.suffix == ".json" or len(path.parts) > 1 else STUDIES / f"{study}.json"
 
 
-def _context(args: argparse.Namespace) -> _Context:
+def _study(args: argparse.Namespace) -> tuple[StudySpec, Engine]:
+    """The study (its engine named, the default when the file names none) and its engine, loaded now."""
     for what, path in (("study file", args.study), ("ledger", args.ledger)):
         if '"' in str(path) or "%" in str(path):
             raise _Refused(f"the {what} {path} holds a double quote or %, which the printed commands can't quote in cmd; rename it")
     spec = load_study(_study_path(args.study))
+    spec = replace(spec, engine=spec.engine or DEFAULT)
     for what, path in [*(("overlay", overlay) for overlay in spec.overlays), ("data dir", args.data_dir)]:
         if '"' in path or "%" in path:
             raise _Refused(f"the {what} {path} holds a double quote or %, which the printed holdout command can't quote in cmd; rename it")
-    return _Context(args, spec, build_setup(spec), Path(args.data_dir) / spec.name)
+    return spec, load_engine(spec.engine)
 
 
-def _check(args: argparse.Namespace) -> int:
-    ctx = _context(args)
+@contextlib.contextmanager
+def _refusing(errors: tuple[type[Exception], ...]) -> Iterator[None]:
+    """An engine's own refusals as the CLI's (exit 1, the message alone); a busy lock stays busy."""
+    try:
+        yield
+    except Busy:
+        raise
+    except errors as error:
+        raise _Refused(_line(error)) from None
+
+
+def _check(ctx: _Context) -> int:
     spec, locked = ctx.spec, ctx.setup.guard.first_locked_day()
     finished = sum(r["status"] != "asked" for r in TrialStore(ctx.folder).records() if not r["plateau"])
-    print(f"study {spec.name}: strategy {spec.strategy}, {len(spec.params)} settings ({', '.join(spec.params)}), goal {spec.goal}, "
+    print(f"study {spec.name}: engine {spec.engine}, strategy {spec.strategy}, {len(spec.params)} settings ({', '.join(spec.params)}), goal {spec.goal}, "
           f"sampler {spec.sampler}, seed {spec.seed}, {spec.workers} workers")
     print(f"overlays: {', '.join(spec.overlays) or 'none'}")
     print(f"caps: {json.dumps(spec.caps, sort_keys=True)}")
     print(f"in-sample: {ctx.setup.start} to {_day_before(locked)} (holdout starts {locked}; opened "
           f"{ctx.setup.guard.openings(spec.strategy)} times for {spec.strategy})")
-    print(f"lifetime tries for {spec.strategy}: {read_counts(Path(args.ledger)).get(spec.strategy, 0)}")
+    print(f"lifetime tries for {spec.strategy}: {read_counts(Path(ctx.args.ledger)).get(spec.strategy, 0)}")
     print(f"tries: {spec.tries} ({finished} finished in {ctx.folder.as_posix()})")
     print("check ok: nothing written")
     return 0
@@ -275,8 +228,6 @@ def _wrong_store(ctx: _Context) -> Iterator[None]:
 
 
 def _search(ctx: _Context, first: bool) -> int:
-    if ctx.spec.workers > 1:
-        workers.limit_threads()
     stop = threading.Event()
     with _ctrl_c(stop), _study_lock(ctx.folder), _wrong_store(ctx), _interrupted(ctx):
         outcome = run_study(ctx.spec, **ctx.ports(), stop=stop, fresh=first)
@@ -312,10 +263,15 @@ def _set() -> threading.Event:
     return event
 
 
+def _passed(outcome: Outcome) -> bool:
+    return outcome.gate is not None and bool(outcome.gate.passed)
+
+
 def _holdout_command(ctx: _Context, outcome: Outcome) -> str | None:
-    """The holdout command when the gate passed, else None."""
-    passed = outcome.gate is not None and bool(outcome.gate.passed)
-    return holdout_command(ctx.spec, ctx.folder / "candidate.json", ctx.setup.guard.openings(ctx.spec.strategy)) if passed else None
+    """The engine's holdout command when the gate passed, else None (and None for an engine without a holdout)."""
+    if not _passed(outcome):
+        return None
+    return ctx.engine.holdout_command(ctx.spec, ctx.folder / "candidate.json", ctx.setup.guard.openings(ctx.spec.strategy))
 
 
 def _write_report(ctx: _Context, outcome: Outcome, command: str | None) -> None:
@@ -329,22 +285,23 @@ def _write_report(ctx: _Context, outcome: Outcome, command: str | None) -> None:
 
 def _finish(ctx: _Context, outcome: Outcome) -> int:
     """On a pass the candidate overlay, else no candidate; then the report (so a report naming the candidate never stands
-    without it); the holdout command on a pass; the exit code."""
-    command = _holdout_command(ctx, outcome)
+    without it); the candidate and the engine's holdout command on a pass; the exit code."""
+    passed, command = _passed(outcome), _holdout_command(ctx, outcome)
     candidate = ctx.folder / "candidate.json"
-    if command is not None:
+    if passed:
         best = outcome.best
+        where = "the holdout command is in report.json" if command is not None else f"the {ctx.spec.engine} engine has no holdout command"
         note = (f"Candidate of hpo study {ctx.spec.name} (strategy {ctx.spec.strategy}): try {best['number']}'s settings, which passed "
-                f"the four checks. Stack it after the study's overlays ({', '.join(ctx.spec.overlays) or 'none'}); the holdout command "
-                "is in report.json.")
+                f"the four checks. Stack it after the study's overlays ({', '.join(ctx.spec.overlays) or 'none'}); {where}.")
         write_text_atomic(candidate, json.dumps({"_note": note, "overrides": ctx.setup.candidate(best["params"])}, indent=2) + "\n")
     else:
         candidate.unlink(missing_ok=True)
     _write_report(ctx, outcome, command)
     print(outcome.message)
     print(f"report: {(ctx.folder / 'report.html').as_posix()}")
-    if command is not None:
+    if passed:
         print(f"candidate: {candidate.as_posix()}")
+    if command is not None:
         print("open the holdout with:")
         print(command)
     if outcome.exit_code == 1:
@@ -353,12 +310,15 @@ def _finish(ctx: _Context, outcome: Outcome) -> int:
 
 
 def _seed_ledger(args: argparse.Namespace) -> int:
-    ledger = TryLedger(Path(args.ledger))
-    for strategy, overlays in seeds():
-        key = overlay_try_key(strategy, list(overlays))
-        print(f"{strategy} {' + '.join(overlays) or '(no overlay)'}: {key[:12]}")
-        ledger.add(strategy, [key])
-    counts = {strategy: ledger.count(strategy) for strategy in sorted({strategy for strategy, _ in seeds()})}
+    ledger, strategies = TryLedger(Path(args.ledger)), set()
+    for name in ENGINES:
+        engine = load_engine(name)
+        with _refusing(engine.errors):
+            for strategy, label, key in engine.seeds():
+                print(f"{strategy} {label}: {key[:12]}")
+                ledger.add(strategy, [key])
+                strategies.add(strategy)
+    counts = {strategy: ledger.count(strategy) for strategy in sorted(strategies)}
     print(f"{args.ledger}: " + ", ".join(f"{strategy} {count} distinct tries" for strategy, count in counts.items()))
     return 0
 
@@ -368,19 +328,22 @@ def _dispatch(args: argparse.Namespace) -> int:
         if args.command is not None:
             raise _Refused("--check takes a study and no command")
         args.study = args.check
-        return _check(args)
-    if args.command is None:
+    elif args.command is None:
         raise _Refused(f"name a command ({', '.join(COMMANDS)}) or --check STUDY (see --help)")
-    if args.command == "seed-ledger":
+    elif args.command == "seed-ledger":
         if args.study is not None:
             raise _Refused("seed-ledger takes no study")
         return _seed_ledger(args)
-    if args.study is None:
+    elif args.study is None:
         raise _Refused(f"{args.command} needs a study")
-    ctx = _context(args)
-    if args.command in ("run", "resume"):
-        return _search(ctx, first=args.command == "run")
-    return _gate(ctx) if args.command == "gate" else _report(ctx)
+    spec, engine = _study(args)
+    with _refusing(engine.errors):
+        ctx = _Context(args, spec, engine, engine.build_setup(spec), Path(args.data_dir) / spec.name)
+        if args.check is not None:
+            return _check(ctx)
+        if args.command in ("run", "resume"):
+            return _search(ctx, first=args.command == "run")
+        return _gate(ctx) if args.command == "gate" else _report(ctx)
 
 
 def _line(error: BaseException) -> str:
@@ -398,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     except _Interrupted as error:
         print(error, file=sys.stderr)
         return 1
-    except (_Refused, StudyError, ValueError, OSError, RuntimeError, BrokenProcessPool, prep.MissingInput, backtest_run.Refused, HoldoutError) as error:
+    except (_Refused, StudyError, ValueError, OSError, RuntimeError, BrokenProcessPool) as error:
         print(f"error: {_line(error)}", file=sys.stderr)
         return 1
 

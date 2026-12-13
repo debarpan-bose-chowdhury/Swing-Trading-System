@@ -71,7 +71,7 @@ def _run(tmp_path, spec=SPEC, factory=None, stop=None, start=START, name="study"
 def _conditions(spec=SPEC, start=START, end="2025-12-31", fingerprint=None) -> dict:
     """The conditions a first run of spec records."""
     study = {"strategy": spec.strategy, "overlays": list(spec.overlays), "params": spec.params, "goal": spec.goal, "sampler": spec.sampler,
-             "seed": spec.seed}
+             "seed": spec.seed, "engine": spec.engine}
     return {"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps, "study": study, "fingerprint": fingerprint}
 
 
@@ -528,12 +528,12 @@ def test_narrow_refused(tmp_path):
 
 
 def test_the_store_records_the_span_caps_and_study(tmp_path):
-    spec = replace(SPEC, tries=3, caps={"postTax.maxDrawdown": {"min": -0.5}}, params={"a": {"low": 2, "high": 9}, "b": {}})
+    spec = replace(SPEC, tries=3, caps={"postTax.maxDrawdown": {"min": -0.5}}, params={"a": {"low": 2, "high": 9}, "b": {}}, engine="fake")
     _run(tmp_path, spec=spec, fingerprint="f" * 64)
     assert TrialStore(tmp_path / "study").conditions() == {
         "inSampleStart": START, "inSampleEnd": "2025-12-31", "caps": {"postTax.maxDrawdown": {"min": -0.5}},
         "study": {"strategy": "fake", "overlays": [], "params": {"a": {"low": 2, "high": 9}, "b": {}}, "goal": "windows.medianExcess",
-                  "sampler": "tpe", "seed": 1},
+                  "sampler": "tpe", "seed": 1, "engine": "fake"},
         "fingerprint": "f" * 64}
 
 
@@ -574,6 +574,7 @@ def test_a_store_without_tries_takes_the_new_conditions(tmp_path):
     ({"seed": 2}, "the study's seed changed from 1 to 2"),
     ({"params": {"a": {"low": 3}, "b": {}}}, "the study's params changed from {\"a\": {}, \"b\": {}} to {\"a\": {\"low\": 3}, \"b\": {}}"),
     ({"overlays": ("more.json",)}, "the study's overlays changed from [] to [\"more.json\"]"),
+    ({"engine": "other"}, "the study's engine changed from None to other"),
 ])
 def test_resume_refuses_another_study(tmp_path, change, named):
     _run(tmp_path, spec=replace(SPEC, tries=3))

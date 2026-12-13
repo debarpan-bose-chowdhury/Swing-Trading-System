@@ -1,4 +1,5 @@
-"""The command line (hpo/run.py): --check writes nothing; a second run of a busy study exits 2 and writes nothing (Review
+"""The command line (hpo/run.py): engines chosen by name (the fake engine runs a study end to end, an unknown one is
+refused); --check writes nothing; a second run of a busy study exits 2 and writes nothing (Review
 Focus 4); run, resume, gate and report on the synthetic world and on the fakes; the holdout command, with --reopen-holdout
 only for a strategy already opened; the candidate overlay; Ctrl-C; exit codes and one-line errors; the shipped study files;
 the seeded ledger."""
@@ -16,7 +17,9 @@ import pandas as pd
 import pytest
 
 from backtest import run as backtest_run
+from hpo import engines
 from hpo import run as cli
+from hpo.adapters.swing import ENGINE as SWING
 from hpo.adapters.swing import SwingTunable, check_overlays, overlay_try_key
 from hpo.core import runner
 from hpo.core.gate import CHECK_LABELS, GateResult
@@ -25,7 +28,8 @@ from hpo.core.store import TrialStore
 from hpo.core.study import load_study
 from hpo.core.tries import TryLedger
 from tests.backtest.engine import test_runner as tr
-from tests.hpo.fakes import START, FakeEvaluator, FakeGuard, FakeTunable
+from tests.hpo import fakes
+from tests.hpo.fakes import FakeEvaluator, FakeGuard
 
 REPO = Path(__file__).resolve().parents[2]
 STUDIES = REPO / "hpo/studies"
@@ -66,6 +70,7 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertIn(f"holdout starts {self.hstart}", out)
         self.assertIn(f"to {self.days[559]}", out)
         self.assertIn("lifetime tries for live_rules: 0", out)
+        self.assertIn("study tiny: engine swing, strategy live_rules", out)
         self.assertIn("tries: 3", out)
 
     def test_review_focus_4_busy(self):
@@ -145,16 +150,13 @@ class _Gate:
 
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
-    """The CLI over the fakes: a study file, --data-dir and --ledger in tmp_path, a guard opened `opened` times."""
-    state = {"guard": FakeGuard(), "factory": FakeEvaluator, "fingerprint": "a" * 64}
-
-    def setup(spec):
-        return cli.Setup(tunable=FakeTunable(), guard=state["guard"], factory=state["factory"], start=START,
-                         candidate=lambda params: {"risk": {"a": params["a"]}, "analyst": {}}, fingerprint=state["fingerprint"])
-
-    monkeypatch.setattr(cli, "build_setup", setup)
+    """The CLI over the fakes: a fresh fake engine registered as "fake", a study file naming it, --data-dir and --ledger in
+    tmp_path."""
+    engine = fakes.FakeEngine()
+    monkeypatch.setattr(fakes, "ENGINE", engine)
+    monkeypatch.setitem(engines.ENGINES, "fake", "tests.hpo.fakes:ENGINE")
     path = tmp_path / "fake_study.json"
-    study = {"name": "fake_study", "strategy": "fake", "params": {"a": {}, "b": {}}, "tries": 6, "seed": 1}
+    study = {"name": "fake_study", "strategy": "fake", "params": {"a": {}, "b": {}}, "tries": 6, "seed": 1, "engine": "fake"}
     path.write_text(json.dumps(study))
     options = ("--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "tries.json"))
 
@@ -168,33 +170,103 @@ def fake(tmp_path, monkeypatch):
 
         @staticmethod
         def edit(**fields) -> None:
-            path.write_text(json.dumps(study | fields))
+            """Rewrite the study file with these fields; a field given as None is left out."""
+            path.write_text(json.dumps({key: value for key, value in (study | fields).items() if value is not None}))
 
-    Fake.state = state
+    Fake.engine = engine
     return Fake
+
+
+def test_an_unknown_engine_is_refused_naming_the_known_ones(fake):
+    fake.edit(engine="nope")
+    for command in ("--check", "run"):
+        code, out, err = fake.call(command)
+        assert (code, err) == (1, "error: engine: unknown engine 'nope' (known: fake, swing)\n"), command
+    assert fake.engine.specs == []
+    assert not fake.folder.exists()
+
+
+def test_a_second_engine_runs_a_study_end_to_end(fake, monkeypatch):
+    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setitem(engines.ENGINES, "swing", "tests.hpo.nowhere:ENGINE")  # the CLI path must not touch the swing engine
+    code, out, err = fake.call("run")
+    assert (code, err) == (0, ""), err
+    assert TrialStore(fake.folder).conditions()["study"]["engine"] == "fake"
+    assert [spec.engine for spec in fake.engine.specs] == ["fake"]
+    assert len([r for r in TrialStore(fake.folder).records() if not r["plateau"]]) == 6
+    assert (fake.folder / "candidate.json").exists()
+    command = f"fake-backtest --overlay {(fake.folder / 'candidate.json').as_posix()} --strategy fake --open-holdout"
+    assert out.splitlines()[-1] == command
+    assert json.loads((fake.folder / "report.json").read_text(encoding="utf-8"))["holdoutCommand"] == command
+    assert (fake.call("gate")[0], fake.call("report")[0]) == (0, 0)
+
+
+def test_an_engine_without_a_holdout_prints_no_command(fake, monkeypatch):
+    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setattr(fake.engine, "holdout_command", lambda spec, candidate, openings: None)
+    code, out, err = fake.call("run")
+    assert (code, err) == (0, "")
+    assert "open the holdout" not in out
+    assert json.loads((fake.folder / "report.json").read_text(encoding="utf-8"))["holdoutCommand"] is None
+    assert (fake.folder / "candidate.json").exists()
+
+
+def test_a_study_without_an_engine_runs_on_the_default(fake, monkeypatch):
+    monkeypatch.setitem(engines.ENGINES, engines.DEFAULT, "tests.hpo.fakes:ENGINE")
+    fake.edit(engine=None)
+    assert fake.call("run")[0] in (0, 3)
+    assert [spec.engine for spec in fake.engine.specs] == [engines.DEFAULT]
+    assert TrialStore(fake.folder).conditions()["study"]["engine"] == engines.DEFAULT
+    fake.edit(engine=engines.DEFAULT)  # naming the default is the same study
+    assert fake.call("gate")[0] in (0, 3)
+
+
+def test_resume_refuses_another_engine(fake, monkeypatch):
+    assert fake.call("run")[0] in (0, 3)
+    records = TrialStore(fake.folder).records()
+    monkeypatch.setitem(engines.ENGINES, "fake_two", "tests.hpo.fakes:ENGINE")
+    fake.edit(engine="fake_two")
+    code, out, err = fake.call("resume")
+    assert code == 1
+    assert len(err.strip().splitlines()) == 1 and "the study's engine changed from fake to fake_two" in err
+    assert TrialStore(fake.folder).records() == records
+
+
+def test_an_engine_refusal_is_one_line(fake, monkeypatch):
+    class NoData(Exception):
+        pass
+
+    def refuse(spec):
+        raise NoData("no index under app/data/market")
+
+    monkeypatch.setattr(fake.engine, "errors", (NoData,))
+    monkeypatch.setattr(fake.engine, "build_setup", refuse)
+    for command in ("--check", "run"):
+        assert fake.call(command)[1:] == ("", "error: no index under app/data/market\n"), command
+    assert fake.call("run")[0] == 1
 
 
 def test_holdout_command():
     spec = load_study(STUDIES / "live_rules_sizing_v1.json")
     candidate = Path("hpo/data/live_rules_sizing_v1/candidate.json")
-    first = cli.holdout_command(spec, candidate, openings=0)
+    first = SWING.holdout_command(spec, candidate, openings=0)
     assert first == ("uv run --project backtest python -m backtest.run --overlay backtest/config/compare/pit_0.json "
                      "--overlay hpo/data/live_rules_sizing_v1/candidate.json --strategy live_rules --open-holdout")
-    again = cli.holdout_command(spec, candidate, openings=1)
+    again = SWING.holdout_command(spec, candidate, openings=1)
     assert again == first + ' --reopen-holdout "hpo study live_rules_sizing_v1"'
 
 
 @pytest.mark.parametrize("opened", [0, 1])
 def test_a_pass_writes_the_candidate_and_prints_the_holdout_command(fake, monkeypatch, opened):
     monkeypatch.setattr(runner, "Gate", _Gate)
-    fake.state["guard"] = FakeGuard(opened=opened)
+    fake.engine.guard = FakeGuard(opened=opened)
     code, out, err = fake.call("run")
     assert (code, err) == (0, "")
     best = runner_best(fake.folder)
     candidate = json.loads((fake.folder / "candidate.json").read_text(encoding="utf-8"))
     assert candidate["overrides"] == {"risk": {"a": best["params"]["a"]}, "analyst": {}}
     assert "fake_study" in candidate["_note"]
-    command = [line for line in out.splitlines() if line.startswith("uv run --project backtest")]
+    command = [line for line in out.splitlines() if line.startswith("fake-backtest")]
     assert len(command) == 1
     assert command[0].endswith("--strategy fake --open-holdout" + (' --reopen-holdout "hpo study fake_study"' if opened else ""))
     assert (fake.folder / "candidate.json").as_posix() in command[0]
@@ -217,7 +289,7 @@ def test_gate_not_met_exits_3_and_removes_an_old_candidate(fake, monkeypatch):
     assert code == 3
     assert "plateau share" in out
     assert not (fake.folder / "candidate.json").exists()
-    assert "uv run --project backtest" not in out
+    assert "fake-backtest" not in out
 
 
 def test_no_setting_qualified_exits_3(fake):
@@ -225,7 +297,7 @@ def test_no_setting_qualified_exits_3(fake):
         def evaluate(self, params, start, end):
             raise ValueError("rejected")
 
-    fake.state["factory"] = Boom
+    fake.engine.factory = Boom
     code, out, err = fake.call("run")
     assert code == 3
     assert "no setting qualified" in out
@@ -243,14 +315,14 @@ def test_ctrl_c_stops_after_the_running_try_and_resume_finishes(fake):
                 signal.raise_signal(signal.SIGINT)
             return super().evaluate(params, start, end)
 
-    fake.state["factory"] = CtrlC
+    fake.engine.factory = CtrlC
     before = signal.getsignal(signal.SIGINT)
     code, out, err = fake.call("run")
     assert code == 1
     assert "stopped; resume with: uv run --project hpo python -m hpo.run resume" in err
     assert signal.getsignal(signal.SIGINT) is before
     assert [r["status"] for r in TrialStore(fake.folder).records()] == ["ok", "ok"]
-    fake.state["factory"] = FakeEvaluator
+    fake.engine.factory = FakeEvaluator
     code, out, err = fake.call("resume")
     assert code in (0, 3)
     assert len([r for r in TrialStore(fake.folder).records() if not r["plateau"]]) == 6
@@ -263,7 +335,7 @@ def test_a_second_ctrl_c_stops_now(fake):
             signal.raise_signal(signal.SIGINT)
             return super().evaluate(params, start, end)
 
-    fake.state["factory"] = Twice
+    fake.engine.factory = Twice
     code, out, err = fake.call("run")
     assert code == 1
     assert "interrupted; resume with" in err
@@ -284,7 +356,7 @@ def test_run_and_resume_refuse_the_wrong_store(fake):
 
 def test_resume_refuses_a_moved_holdout(fake):
     assert fake.call("run")[0] in (0, 3)
-    fake.state["guard"] = FakeGuard("2025-07-01")
+    fake.engine.guard = FakeGuard("2025-07-01")
     code, out, err = fake.call("resume")
     assert code == 1
     assert "in-sample end moved from 2025-12-31 to 2025-06-30" in err
@@ -322,7 +394,7 @@ def test_resume_refuses_an_edited_study(fake, fields, named):
 
 def test_resume_refuses_edited_configs(fake):
     assert fake.call("run")[0] in (0, 3)
-    fake.state["fingerprint"] = "b" * 64
+    fake.engine.fingerprint = "b" * 64
     code, out, err = fake.call("resume")
     assert code == 1
     assert f"the configs it runs on changed (fingerprint {'a' * 12} to {'b' * 12})" in err
@@ -332,7 +404,6 @@ def test_resume_takes_more_tries_and_other_workers(fake, monkeypatch):
     monkeypatch.setattr(runner, "_pool", lambda workers, make_evaluator: ThreadPoolExecutor(
         max_workers=workers, initializer=runner._start_worker, initargs=(make_evaluator,)))
     monkeypatch.setattr(runner, "_WORKER", {})
-    monkeypatch.setattr(cli.workers, "limit_threads", lambda: None)
     assert fake.call("run")[0] in (0, 3)
     fake.edit(tries=9, workers=2)
     code, out, err = fake.call("resume")
@@ -370,7 +441,7 @@ def test_report_runs_nothing(fake):
         def evaluate(self, params, start, end):
             raise AssertionError("report ran a try")
 
-    fake.state["factory"] = Refuse
+    fake.engine.factory = Refuse
     assert fake.call("report")[0] == 0
     assert (fake.folder / "report.json").exists()
     assert TrialStore(fake.folder).records() == records
@@ -385,7 +456,7 @@ def test_help_returns_0():
 def test_arguments_are_quoted_for_a_shell(tmp_path):
     spec = load_study(STUDIES / "live_rules_sizing_v1.json")
     for odd in ("a b", "a&b", "a^b", "a|b", "100%", "a<b", "a>b", "(a)", "a;b"):
-        command = cli.holdout_command(replace(spec, overlays=(f"cfg/{odd}.json",)), Path("hpo/data/x/candidate.json"), openings=0)
+        command = SWING.holdout_command(replace(spec, overlays=(f"cfg/{odd}.json",)), Path("hpo/data/x/candidate.json"), openings=0)
         assert f'--overlay "cfg/{odd}.json" ' in command, odd
     assert "--overlay hpo/data/x/candidate.json " in command
 

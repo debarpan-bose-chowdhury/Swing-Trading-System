@@ -12,9 +12,9 @@ process pool (one evaluator per worker, built by the picklable factory); with wo
 evaluator that raises makes its try failed, with the error text, and the study goes on. Workers ignore Ctrl-C, so a stop
 lets the running batch finish.
 
-The store records the conditions its tries were scored under on the first run: the in-sample start and end, the study's
-caps (the default caps included), the study itself (strategy, overlays, params as written with their narrowing, goal,
-sampler and seed) and the caller's fingerprint of the configs it runs on (so an edited overlay file shows). A later run or
+The store records the conditions its tries were scored under on the first run: the in-sample start and end, the study's caps
+(the default caps included), the study itself (strategy, overlays, params as written with their narrowing, goal, sampler,
+seed and engine) and the caller's fingerprint of the configs it runs on (so an edited overlay file shows). A later run or
 gate of a store whose tries were scored under other conditions (an unpinned holdout moves as the data grows; a study file
 may be edited) is refused, naming what changed, rather than mixing scores. The study's tries and workers stay free: more
 tries extend a study, and other workers only move the batch boundaries.
@@ -167,12 +167,12 @@ class StudyNotStarted(StudyError):
 
 
 _SPAN = (("inSampleStart", "the in-sample start"), ("inSampleEnd", "the in-sample end"))
-_STUDY = ("strategy", "overlays", "params", "goal", "sampler", "seed")
+_STUDY = ("strategy", "overlays", "params", "goal", "sampler", "seed", "engine")
 
 
 def _conditions(spec: StudySpec, start: str, end: str, fingerprint: str | None) -> dict:
     study = {"strategy": spec.strategy, "overlays": list(spec.overlays), "params": spec.params, "goal": spec.goal, "sampler": spec.sampler,
-             "seed": spec.seed}
+             "seed": spec.seed, "engine": spec.engine}
     return json.loads(json.dumps({"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps, "study": study, "fingerprint": fingerprint}))
 
 

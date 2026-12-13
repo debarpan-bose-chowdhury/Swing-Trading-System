@@ -72,6 +72,7 @@ drawdown cap of -35%.
 | `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (walks the step grid in order) or `cmaes` (a search that shifts and reshapes around the best tries; needs 10 finished tries first). |
 | `seed` | no | A whole number, default 0. The same seed gives the same tries. |
 | `workers` | no | How many backtests run at once, default 1. Use 8 on Beast. |
+| `engine` | no | The backtest engine that runs the study, default `swing` (this repo's `backtest/run.py`). Section 14 adds one. |
 
 Any other key is refused.
 
@@ -361,23 +362,42 @@ part is in `HISTORY_LEAVES` in `hpo/adapters/swing.py`, so the study's start all
 
 ## 14. Add an engine adapter
 
-The core (`hpo/core/`) knows nothing about this repo's backtest. Another engine plugs in by implementing the three ports
-in `hpo/core/ports.py`:
+The core (`hpo/core/`) knows nothing about this repo's backtest, and the command line picks the engine a study names. To
+let a study run on another backtest engine:
 
-| Port | Methods | Must |
-|---|---|---|
-| `Evaluator` | `evaluate(params, start, end) -> TrialResult` | Run one backtest with the settings over the ISO dates `start` to `end`. Return daily post-tax returns indexed by ISO session date (one row per session), flat metrics with every goal key (None when it can't be computed), the trade count, the lifetime try key, the longest look-back in sessions, and a manifest. Never read a day on or after the holdout. Raise on a bad combination; the runner logs it as a failed try. |
-| `Tunable` | `space(strategy)`, `defaults(strategy, overlays)` | Give the settings, limits and constraints as plain data (`{"name", "kind", "low", "high", "step"}` and `{"terms", "low", "high"}`), and each setting's current value. |
-| `HoldoutGuard` | `first_locked_day()`, `openings(strategy)` | Give the holdout's first day as an ISO date and the count of openings. Read only. |
+1. Write an adapter module outside `hpo/core/`, for example `hpo/adapters/other.py`, that implements the three ports in
+   `hpo/core/ports.py`:
 
-Also give an `EvaluatorFactory`: a callable with no arguments that builds the evaluator inside a worker. It must pickle,
-because the pool uses `spawn`. Load the engine's data in the factory's call, not per try.
+   | Port | Methods | Must |
+   |---|---|---|
+   | `Evaluator` | `evaluate(params, start, end) -> TrialResult` | Run one backtest with the settings over the ISO dates `start` to `end`. Return daily post-tax returns indexed by ISO session date (one row per session), flat metrics with every goal key (None when it can't be computed), the trade count, the lifetime try key, the longest look-back in sessions, and a manifest. Never read a day on or after the holdout. Raise on a bad combination; the runner logs it as a failed try. |
+   | `Tunable` | `space(strategy)`, `defaults(strategy, overlays)` | Give the settings, limits and constraints as plain data (`{"name", "kind", "low", "high", "step"}` and `{"terms", "low", "high"}`), and each setting's current value. |
+   | `HoldoutGuard` | `first_locked_day()`, `openings(strategy)` | Give the holdout's first day as an ISO date and the count of openings. Read only. |
 
-Then call `run_study` or `gate_study` from `hpo/core/runner.py` with the ports, the study's first day, a store folder and a
-`TryLedger`. Today `hpo/run.py` is wired to the swing adapter (`build_setup`), so a second engine needs its own small
-command line or a change there. Keep the new adapter outside `hpo/core/`: `tests/hpo/test_boundary.py` fails if a core
-module imports anything but the standard library, numpy, pandas and optuna. `tests/hpo/fakes.py` shows the smallest
-working ports.
+   Also give an `EvaluatorFactory`: a callable with no arguments that builds the evaluator inside a worker. It must pickle,
+   because the pool uses `spawn`, so make it a module-level class. Load the engine's data in the factory's call, not per try.
+2. In the same module, write an `Engine` object (the protocol is in `hpo/engines.py`) and name it `ENGINE`:
+
+   | Member | Gives |
+   |---|---|
+   | `build_setup(spec)` | A `Setup`: the three ports, the factory, the study's first day, a function from a try's settings to the candidate overlay's overrides, and a fingerprint of the configs the study runs on (so an edited config file stops a resume). Refuse a study the engine can't run with `ValueError`. |
+   | `holdout_command(spec, candidate, openings)` | The command you run to open the holdout with the candidate overlay, quoting paths with `shell_arg`; or None when the engine has no holdout, and then nothing is printed. |
+   | `seeds()` | The designs already run by hand, as `(strategy, label, try key)`, for `seed-ledger`; `[]` when there are none. |
+   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. |
+
+   `SwingEngine` at the end of `hpo/adapters/swing.py` is the full example; `FakeEngine` in `tests/hpo/fakes.py` is the
+   smallest one.
+3. Add one line to `ENGINES` in `hpo/engines.py`: `"other": "hpo.adapters.other:ENGINE"`. Engine names are lower case
+   letters, digits and `_`. The command line imports an engine only when a study names it.
+4. Set `"engine": "other"` in the study file. A study that names no engine runs on `swing`; an unknown name is refused,
+   listing the known ones.
+
+The store records the engine with the study, so a study started on one engine can't be resumed on another. The lifetime
+ledger counts tries per strategy name, so a strategy of the same name on two engines shares one count.
+
+Keep the adapter outside `hpo/core/`: `tests/hpo/test_boundary.py` fails if a core module imports anything but the
+standard library, numpy, pandas and optuna. Test it the way `tests/hpo/test_cli.py` tests the fake engine: register it
+with `monkeypatch.setitem(engines.ENGINES, ...)` and run a small study through `hpo.run.main`.
 
 ## 15. Run the tests
 

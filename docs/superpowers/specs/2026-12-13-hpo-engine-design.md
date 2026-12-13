@@ -291,7 +291,7 @@ Module internals, exact Protocol signatures, HTML layout, the parquet layout of 
 
 ## 14. Changed during the build
 
-The code is the reference; these points replace the text above where they differ. Items 1 to 6 each have an ADR in `doc/hpo/adr/`.
+The code is the reference; these points replace the text above where they differ. Items 1 to 6 and 8 each have an ADR in `doc/hpo/adr/`.
 
 1. **Overlays (call 8, ADR 0014).** An overlay may set a tuned setting: that value is the study's starting point and every try
    writes over it (`simple.json` sets every `simple` setting, so the first rule refused every `simple` study). `check_overlays`
@@ -326,3 +326,8 @@ The code is the reference; these points replace the text above where they differ
    - 6.1: the core also has `files.py` (atomic writes shared by the ledger and the report).
    - 6.5: the sampler is rebuilt from the store for every batch and never asks a tried point; when it has no new point the
      study ends short ("the search space ran out").
+8. **Engines chosen by name (ADR 0020).** Deba asked that any strategy and any backtest engine can use the HPO engine. A study
+   file may name its `engine` (default `swing`); `hpo/engines.py` maps names to adapter modules (`ENGINES`) and defines the
+   `Engine` the command line uses (`build_setup`, `holdout_command`, `seeds`, `errors`). The core accepts any engine name and
+   records it with the study's conditions; the command line refuses an unknown one. The swing setup and holdout command moved
+   from `hpo/run.py` into `hpo/adapters/swing.py`.
