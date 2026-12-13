@@ -1,21 +1,38 @@
-"""The sampler: every asked point is on the space's grid and meets its constraints, the same seed, history and batch give
-the same asks, a study resumed from its history asks what a straight run asks, the grid covers every point once, and
-history that the space no longer holds is refused."""
+"""The sampler: every asked point is on the space's grid, meets its constraints and is new (never a tried point or one
+already asked in the batch), the same seed, history and batch give the same asks, a study resumed from its history asks
+what a straight run asks, a used-up space gives fewer points (possibly none) instead of repeats, failed tries are told as
+failed and cap-breaking tries as infeasible, and history that the space no longer holds is refused."""
 
 import json
 import math
 
 import pytest
+from optuna.trial import TrialState
 
 from hpo.core.sampler import SAMPLERS, OptunaSampler, make_sampler
 from hpo.core.space import Choice, FloatParam, IntParam, LinearConstraint, SearchSpace, SpaceError
 
 THREE = SearchSpace((IntParam("a", 63, 189, 21), FloatParam("w", 0.2, 0.6, 0.1), Choice("c", ("x", "y", "z"))), ())
 W_GRID = [0.2, 0.3, 0.4, 0.5, 0.6]
+SIX = SearchSpace((FloatParam("w", 0.1, 0.2, 0.1), Choice("c", ("x", "y", "z"))), ())
+SIX_POINTS = {(w, c) for w in (0.1, 0.2) for c in ("x", "y", "z")}
+LOWER = SearchSpace((IntParam("a", 0, 6), IntParam("b", 0, 6), Choice("c", ("x", "y"))), (LinearConstraint({"a": 1.0, "b": -1.0}, None, 0.0),))
 
 
 def _objective(point: dict) -> float:
     return -abs(point["a"] - 126) / 63 - abs(point["w"] - 0.4) + (0.2 if point["c"] == "y" else 0.0)
+
+
+def _six(point: dict) -> tuple:
+    return (point["w"], point["c"])
+
+
+def _lower(point: dict) -> float | None:
+    if point["a"] == 1:
+        return None
+    if point["b"] == 5:
+        return -math.inf
+    return float(point["a"] + point["b"]) - (0.5 if point["c"] == "y" else 0.0)
 
 
 def _run(space, kind, seed, batches, size, history=None, first=0, objective=_objective):
@@ -29,8 +46,8 @@ def _run(space, kind, seed, batches, size, history=None, first=0, objective=_obj
 
 
 def test_points_on_grid():
-    asked, _ = _run(THREE, "tpe", 1, 10, 10)
-    assert len(asked) == 100
+    asked, _ = _run(THREE, "tpe", 1, 10, 8)
+    assert len(asked) == 80
     for point in asked:
         assert THREE.contains(point), point
         assert point["w"] in W_GRID and repr(point["w"]) in {repr(v) for v in W_GRID}
@@ -50,22 +67,60 @@ def test_seed_and_batch_change_the_asks():
 
 
 def test_resume_equals_straight():
+    for space, objective in ((THREE, _objective), (LOWER, _lower)):
+        for kind in SAMPLERS:
+            straight, _ = _run(space, kind, 5, 4, 3, objective=objective)
+            half, history = _run(space, kind, 5, 2, 3, objective=objective)
+            stored = json.loads(json.dumps([[p, v] for p, v in history]))
+            rest, _ = _run(space, kind, 5, 2, 3, history=[(p, v) for p, v in stored], first=2, objective=objective)
+            assert len(straight) == 12 and half + rest == straight, (kind, space)
+
+
+def test_no_repeats_within_a_batch_or_against_history():
     for kind in SAMPLERS:
-        straight, _ = _run(THREE, kind, 5, 4, 3)
-        half, history = _run(THREE, kind, 5, 2, 3)
-        stored = json.loads(json.dumps([[p, v] for p, v in history]))
-        rest, _ = _run(THREE, kind, 5, 2, 3, history=[(p, v) for p, v in stored], first=2)
-        assert half + rest == straight, kind
+        first = make_sampler(SIX, kind, 3, [], 0).ask(4)
+        assert len(first) == 4 and len({_six(p) for p in first}) == 4, (kind, first)
+        history = [(first[0], None), (first[1], -math.inf), (first[2], 0.5), (first[3], 0.2)]
+        second = make_sampler(SIX, kind, 3, history, 1).ask(4)
+        assert 1 <= len(second) == len({_six(p) for p in second}), (kind, second)
+        assert {_six(p) for p in second} <= SIX_POINTS - {_six(p) for p in first}, kind
+        if kind in ("grid", "random"):
+            assert len(second) == 2, kind
+
+
+def test_a_used_up_space_gives_fewer_points_instead_of_repeats():
+    for kind in SAMPLERS:
+        asked, history = [], []
+        for batch in range(4):
+            points = make_sampler(SIX, kind, 1, history, batch).ask(4)
+            assert len({_six(p) for p in points}) == len(points), (kind, points)
+            asked += points
+            history += [(p, float(p["w"])) for p in points]
+        assert len(asked) == len({_six(p) for p in asked}) <= 6, (kind, asked)
+        full = [({"w": w, "c": c}, 1.0) for w, c in sorted(SIX_POINTS)]
+        assert make_sampler(SIX, kind, 1, full, 9).ask(3) == [], kind
+
+
+def test_repeats_are_found_after_grid_rounding():
+    history = [({"w": 0.1000000000001, "c": c}, 1.0) for c in ("x", "y", "z")] + [({"w": 0.19999999999999998, "c": c}, 1.0) for c in ("x", "y")]
+    for kind in SAMPLERS:
+        assert make_sampler(SIX, kind, 2, history, 0).ask(3) in ([], [{"w": 0.2, "c": "z"}]), kind
+    assert make_sampler(SIX, "grid", 2, history, 0).ask(3) == [{"w": 0.2, "c": "z"}]
+    space = SearchSpace((FloatParam("x", 0.0, 1.0),), ())
+    sampler = make_sampler(space, "random", 1, [], 0)
+    (point,) = sampler.ask(1)
+    sampler.tell({"x": point["x"] + 1e-13}, 0.5)
+    assert sampler.ask(1) != [point]
 
 
 def test_grid_covers_all():
     space = SearchSpace((IntParam("a", 1, 2), Choice("c", ("x", "y", "z"))), ())
-    points = make_sampler(space, "grid", 1, [], 0).ask(6)
+    points = make_sampler(space, "grid", 1, [], 0).ask(7)
     assert sorted((p["a"], p["c"]) for p in points) == [(a, c) for a in (1, 2) for c in ("x", "y", "z")]
-    with pytest.raises(SpaceError, match="grid"):
-        make_sampler(space, "grid", 1, [(p, 1.0) for p in points], 1).ask(1)
-    with pytest.raises(SpaceError, match="grid"):
-        make_sampler(space, "grid", 1, [], 0).ask(7)
+    assert make_sampler(space, "grid", 1, [(p, 1.0) for p in points], 1).ask(1) == []
+    sampler = make_sampler(space, "grid", 1, [(p, 1.0) for p in points[:4]], 1)
+    assert sorted(map(str, sampler.ask(3))) == sorted(map(str, points[4:]))
+    assert sampler.ask(1) == []
 
 
 def test_grid_order_follows_seed():
@@ -113,14 +168,39 @@ def test_constraint_respected():
     space = SearchSpace((IntParam("a", 0, 10), IntParam("b", 0, 10)), (LinearConstraint({"a": 1.0, "b": -1.0}, None, 0.0),))
     for kind in ("tpe", "random", "cmaes"):
         asked, _ = _run(space, kind, 2, 5, 10, objective=lambda p: float(p["a"] + p["b"]))
-        assert len(asked) == 50
+        assert 10 <= len(asked) == len({(p["a"], p["b"]) for p in asked}), kind
         assert all(p["a"] - p["b"] <= 0 for p in asked), kind
 
 
 def test_constraint_that_no_point_meets():
     space = SearchSpace((IntParam("a", 0, 10), IntParam("b", 0, 10)), (LinearConstraint({"a": 1.0, "b": 1.0}, 0.2, 0.8),))
-    with pytest.raises(SpaceError, match="could not find a point that meets the constraints"):
-        make_sampler(space, "random", 1, [], 0).ask(1)
+    for kind in SAMPLERS:
+        with pytest.raises(SpaceError, match="could not find a point that meets the constraints"):
+            make_sampler(space, kind, 1, [], 0).ask(1)
+
+
+def test_rejected_points_rank_below_every_finished_try_by_violation():
+    history = [({"a": 0, "b": 3, "c": "x"}, 0.5), ({"a": 2, "b": 2, "c": "y"}, -0.2)]
+    for kind in ("tpe", "random", "cmaes"):
+        sampler = make_sampler(LOWER, kind, 4, history, 0)
+        sampler.ask(10)
+        rejected = [t for t in sampler._study.trials if "space" in t.constraints]
+        assert rejected, kind
+        for t in rejected:
+            assert t.constraints["space"] > 0 and t.value == pytest.approx(-0.2 - t.constraints["space"]), kind
+    sampler = make_sampler(LOWER, "random", 4, [], 0)
+    sampler.ask(10)
+    assert all(t.value == pytest.approx(-t.constraints["space"]) for t in sampler._study.trials if "space" in t.constraints)
+
+
+def test_history_values_are_told_by_kind():
+    points = [{"a": 0, "b": b, "c": "x"} for b in (1, 2, 3)] + [{"a": 1, "b": 3, "c": "x"}]
+    history = list(zip(points, (None, -math.inf, 0.5, -0.2), strict=True))
+    for kind in SAMPLERS:
+        failed, capped, scored, low = make_sampler(LOWER, kind, 1, history, 0)._study.trials[:4]
+        assert failed.state == TrialState.FAIL, kind
+        assert capped.state == TrialState.COMPLETE and capped.constraints == {"cap": 1.0} and capped.value < -0.2, kind
+        assert (scored.state, scored.value, scored.constraints, low.value) == (TrialState.COMPLETE, 0.5, {}, -0.2), kind
 
 
 def test_cmaes_runs():

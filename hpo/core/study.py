@@ -10,10 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hpo.core.objectives import DEFAULT_GOAL, GOALS, METRIC_KEYS
+from hpo.core.sampler import SAMPLERS as _SAMPLER_REGISTRY
 
 MAX_PARAMS = 8
 MAX_TRIES = 200
-SAMPLERS = ("tpe", "random", "grid", "cmaes")
+SAMPLERS = tuple(_SAMPLER_REGISTRY)
 
 _NAME = re.compile(r"[a-z0-9_]+")
 _REQUIRED = ("name", "strategy", "params", "tries")
