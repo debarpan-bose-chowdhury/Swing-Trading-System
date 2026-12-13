@@ -5,7 +5,6 @@ from typing import Literal, Protocol
 
 import pandas as pd
 
-from app.market.store import Store
 from app.market.tradingcal import Calendar
 
 
@@ -31,12 +30,24 @@ class Decision:
     signal: dict | None = None
 
 
+class StoreLike(Protocol):
+    """The two storage tiers app.risk.common.history reads: the live Store, or the backtest's as-of view of it."""
+
+    def read_fresh(self, key: str) -> pd.DataFrame:
+        """Recent rows of one key."""
+        ...
+
+    def read_archive(self, key: str) -> pd.DataFrame:
+        """Older rows of one key."""
+        ...
+
+
 class View(Protocol):
     """Read-only, as-of view of one session handed to a strategy; nothing in it reaches past `asof`."""
 
     asof: str
     rebalance: bool
-    store: Store
+    store: StoreLike
     cash: float
     cal: Calendar
     surveillance: dict
