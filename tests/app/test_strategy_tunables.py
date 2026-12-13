@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = Path(__file__).parent / "fixtures" / "params_main.json"  # an exact copy of origin/main:backtest/config/params.json
 OVERLAYS = ROOT / "backtest" / "config"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR")
-BASE_REF = "origin/claude/backtest-core-rewrite"  # the branch the HPO work builds on
+BASE_REF = "origin/refactor-layers"  # the branch the HPO work builds on (the backtest rewrite merged into it)
 WIDENED = {"sizing.minNewOrderInr": (10000, 30000), "sizing.minAdjustmentInr": (5000, 15000)}  # spec call 7: old high, new high
 
 

@@ -22,3 +22,5 @@ cleanup run; a pull request only after Deba says yes.
 - The branch carries the backtest branch's changes until that merges.
 - Each step's decisions are kept in the build ledger and, where they shape the design, in ADRs 0014 to 0019.
 - Nothing is pushed until Deba agrees.
+- The backtest branch merged into `refactor-layers` (pull request 31) while the HPO work was being built, and the remote
+  branch was deleted. The HPO branch was moved onto `refactor-layers`, so its pull request goes there.

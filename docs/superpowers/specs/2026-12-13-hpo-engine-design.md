@@ -1,6 +1,6 @@
 # HPO engine: design
 
-Status: approved by Deba on 13 Dec 2026. Base branch: `claude/backtest-core-rewrite`. Work branch: `claude/hpo-engine`. What changed while it was
+Status: approved by Deba on 13 Dec 2026. Base branch: `claude/backtest-core-rewrite`, now `refactor-layers` (section 14). Work branch: `claude/hpo-engine`. What changed while it was
 built is in section 14; the as-built description is `doc/hpo/architecture.md`.
 
 ## 1. Intent and why
@@ -331,3 +331,6 @@ The code is the reference; these points replace the text above where they differ
    `Engine` the command line uses (`build_setup`, `holdout_command`, `seeds`, `errors`). The core accepts any engine name and
    records it with the study's conditions; the command line refuses an unknown one. The swing setup and holdout command moved
    from `hpo/run.py` into `hpo/adapters/swing.py`.
+9. **New base branch.** The backtest rewrite merged into `refactor-layers` (pull request 31) with later changes, and its
+   branch was deleted. The HPO work was moved onto `refactor-layers`; the adapter now takes `app_configs` and `deep_merge`
+   from `backtest.config`. app/config is unchanged from that base.
