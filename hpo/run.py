@@ -25,7 +25,7 @@ run, resume and gate write report.json and report.html and, when the gate passes
 holding what the best try's settings change, stacked after the study's overlays) and print the command that opens the
 holdout with it; any other result removes an old candidate.json, so the file is there only while the last gate passed. The
 HPO engine never opens or pins the holdout: the printed command is for Deba to run. An overlay path or data dir holding a
-double quote is refused, since the printed command could not quote it.
+double quote or % is refused, since the printed command could not quote it (cmd expands %VAR% inside quotes).
 
 Ctrl-C: the first sets the runner's stop event, so the study stops once the running tries are recorded (a stop during the
 last search batch still gates what finished); a second stops now: a try running in this process is dropped, a worker pool
@@ -195,8 +195,8 @@ def _study_path(study: str) -> Path:
 def _context(args: argparse.Namespace) -> _Context:
     spec = load_study(_study_path(args.study))
     for what, path in [*(("overlay", overlay) for overlay in spec.overlays), ("data dir", args.data_dir)]:
-        if '"' in path:
-            raise _Refused(f"the {what} {path} holds a double quote, which the printed holdout command can't quote; rename it")
+        if '"' in path or "%" in path:
+            raise _Refused(f"the {what} {path} holds a double quote or %, which the printed holdout command can't quote in cmd; rename it")
     return _Context(args, spec, build_setup(spec), Path(args.data_dir) / spec.name)
 
 

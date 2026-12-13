@@ -65,9 +65,13 @@ def _unnoted(value):
 
 
 def config_fingerprint(strategy: str, overlays: list[str]) -> str:
-    """sha256 of the canonical JSON of the backtest config a study runs on (backtest.json, then its overlays, with the
-    strategy's name), without "paths" and without notes: an edited overlay file changes it, where the data lives doesn't."""
-    cfg = {k: v for k, v in backtest_run.load_config(overlays, strategy=strategy).items() if k != "paths"}
+    """sha256 of the canonical JSON of what a study runs on: the backtest config (backtest.json, then its overlays, with the
+    strategy's name) and the app's risk and analyst configs with the overlays applied, without "paths" and without notes. An
+    edited overlay or app config file changes it; where the data lives doesn't."""
+    full = backtest_run.load_config(overlays, strategy=strategy)
+    risk, analyst = app_configs(full)
+    cfg = {"backtest": {k: v for k, v in full.items() if k != "paths"},
+           "risk": {k: v for k, v in risk.items() if k != "paths"}, "analyst": {k: v for k, v in analyst.items() if k != "paths"}}
     text = json.dumps(_canonical(_unnoted(cfg)), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 

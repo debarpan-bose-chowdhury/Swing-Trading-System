@@ -91,6 +91,19 @@ def test_config_fingerprint_sees_an_overlay_s_contents_not_its_notes_or_paths(tm
     assert config_fingerprint("simple", []) != config_fingerprint("live_rules", [])
 
 
+def test_config_fingerprint_sees_the_app_configs(monkeypatch):
+    """An edit to app/config between a run and its resume changes the fingerprint."""
+    first = config_fingerprint("live_rules", [])
+    real = swing.app_configs
+
+    def edited(cfg):
+        risk, analyst = real(cfg)
+        return {**risk, "edited": True}, analyst
+
+    monkeypatch.setattr(swing, "app_configs", edited)
+    assert config_fingerprint("live_rules", []) != first
+
+
 @pytest.mark.parametrize(("strategy", "overlays", "params"), [
     ("live_rules", ["backtest/config/compare/pit_0.json"], {"sizing.minNewOrderInr": 12000, "sizing.minAdjustmentInr": 6000}),
     ("simple", ["backtest/config/simple.json"], {"topN": 12, "keepRank": 30, "nameCap": 0.08}),
