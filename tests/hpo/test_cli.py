@@ -399,6 +399,8 @@ def test_a_double_quote_in_an_overlay_or_the_data_dir_is_refused(fake, tmp_path)
     code, out, err = call("run", fake.study, "--data-dir", str(tmp_path / 'da"ta'), "--ledger", str(tmp_path / "tries.json"))
     assert code == 1 and "double quote" in err
     assert not (tmp_path / "data").exists() and not (tmp_path / 'da"ta').exists()
+    code, out, err = call("run", fake.study, "--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "t%ries.json"))
+    assert code == 1 and "ledger" in err and not (tmp_path / "data").exists()
     fake.edit(overlays=["100%.json"])  # cmd expands %VAR% even inside quotes
     code, out, err = call("run", fake.study, "--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "tries.json"))
     assert code == 1 and "%" in err

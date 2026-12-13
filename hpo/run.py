@@ -16,16 +16,17 @@ line on stderr. A busy study is reported as busy before anything else about its 
 
 A study's store records what its tries were scored under (the in-sample span, the caps, the study file's strategy,
 overlays, params with their narrowing, goal, sampler and seed, and a fingerprint of the configs it runs on: backtest.json
-and the overlays' contents, without paths and notes); resume, gate and report refuse a store whose study changed, naming
-what changed. Only tries and workers may change on resume. A resume with another worker count is accepted but is not
-bit-identical to a straight run: each batch asks the sampler for `workers` points from the tries finished before it, so
-other workers move the batch boundaries and the sampler sees another history.
+with the overlays' contents and the app's risk and analyst configs with the overlays applied, without paths and notes);
+resume, gate and report refuse a store whose study changed, naming what changed. Only tries and workers may change on
+resume. A resume with another worker count is accepted but is not bit-identical to a straight run: each batch asks the
+sampler for `workers` points from the tries finished before it, so other workers move the batch boundaries and the sampler
+sees another history.
 
 run, resume and gate write report.json and report.html and, when the gate passes, candidate.json (a backtest overlay
 holding what the best try's settings change, stacked after the study's overlays) and print the command that opens the
 holdout with it; any other result removes an old candidate.json, so the file is there only while the last gate passed. The
-HPO engine never opens or pins the holdout: the printed command is for Deba to run. An overlay path or data dir holding a
-double quote or % is refused, since the printed command could not quote it (cmd expands %VAR% inside quotes).
+HPO engine never opens or pins the holdout: the printed command is for Deba to run. A study file, overlay, data dir or ledger
+path holding a double quote or % is refused, since the printed commands could not quote it (cmd expands %VAR% inside quotes).
 
 Ctrl-C: the first sets the runner's stop event, so the study stops once the running tries are recorded (a stop during the
 last search batch still gates what finished); a second stops now: a try running in this process is dropped, a worker pool
@@ -193,6 +194,9 @@ def _study_path(study: str) -> Path:
 
 
 def _context(args: argparse.Namespace) -> _Context:
+    for what, path in (("study file", args.study), ("ledger", args.ledger)):
+        if '"' in str(path) or "%" in str(path):
+            raise _Refused(f"the {what} {path} holds a double quote or %, which the printed commands can't quote in cmd; rename it")
     spec = load_study(_study_path(args.study))
     for what, path in [*(("overlay", overlay) for overlay in spec.overlays), ("data dir", args.data_dir)]:
         if '"' in path or "%" in path:
