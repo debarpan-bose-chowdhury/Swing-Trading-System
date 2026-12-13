@@ -6,12 +6,14 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
+from app.risk import stops
 from app.risk.common import history
 from backtest.engine.feed import Feed
 from backtest.pit import PitData, PitStore
 from tests.backtest.helpers import bars, weekdays
 
 NUMERIC = ["Open", "High", "Low", "Close", "AdjClose", "Volume"]
+K, LO, HI, PERIOD = 3.5, 0.18, 0.28, 20  # the stop parameters tests/app/test_risk_stops.py uses
 
 
 def back(day: str, days: int) -> str:
@@ -19,11 +21,18 @@ def back(day: str, days: int) -> str:
 
 
 def make_data() -> PitData:
-    """About seven years of weekdays: AAA trades throughout, BBB lists late, the index has every day."""
+    """About seven years of weekdays (t = row 1701): AAA trades throughout, BBB lists ~280 days before t, DDD lists ~980
+    days before t (inside 6 years), EEE trades only rows 1000-1299 (stale: no row in the 400 days up to t); the index
+    has every day. DDD and EEE swing, so their true ranges (and ATRs) vary."""
     days = weekdays("2018-01-01", 1850)
+    swing = 100 + 10 * np.sin(np.arange(len(days)) / 7) + np.linspace(0, 40, len(days))
+    eee = bars("EEE", days[1000:1300], swing[1000:1300])
+    eee["High"] = eee.Close + 1 + (np.arange(300) % 5)
     series = {
         "AAA": bars("AAA", days, np.linspace(100, 300, len(days)), volume=np.arange(len(days)) + 1000),
         "BBB": bars("BBB", days[1500:], np.linspace(50, 80, len(days) - 1500)),
+        "DDD": bars("DDD", days[1000:], swing[1000:], adj_factor=0.5),
+        "EEE": eee,
     }
     index = bars("^NSEI", days, np.linspace(10000, 20000, len(days)))
     return PitData(series, index, {"LargeCap": ["AAA", "BBB", "CCC"]})
@@ -44,13 +53,13 @@ class FeedTests(unittest.TestCase):
         self.data = make_data()
         self.feed = Feed.from_pit(self.data)
         self.days = list(self.data.index.Date)
-        self.t = self.days[1700]
+        self.t = self.days[1701]  # a Tuesday: t - 400 days is a Monday with a row, so the seam is pinned
 
     def reads(self, feed: Feed, t: str) -> dict:
         a = feed.at(t)
         adj, value = a.panels()
         out = {"adj": adj, "value": value, "index": a.index_closes(), "bench": a.bench_close(), "members": a.members()}
-        for k in ("AAA", "BBB", "CCC"):
+        for k in ("AAA", "BBB", "CCC", "DDD", "EEE"):
             out[f"fresh_{k}"], out[f"archive_{k}"] = a.store.read_fresh(k), a.store.read_archive(k)
         return out
 
@@ -75,7 +84,13 @@ class FeedTests(unittest.TestCase):
         self.assertGreater(fresh.Date.min(), back(self.t, 400))
         self.assertLessEqual(archive.Date.max(), back(self.t, 400))
         self.assertEqual(list(archive.Date) + list(fresh.Date), [d for d in self.days if d <= self.t])
+        seam = back(self.t, 400)  # the fresh window is (t - 400d, t]: a row dated exactly t - 400d is archive
+        self.assertIn(seam, self.days)
+        self.assertEqual(archive.Date.iloc[-1], seam)
+        self.assertGreater(fresh.Date.iloc[0], seam)
+        self.assertEqual(fresh.Date.iloc[0], self.days[self.days.index(seam) + 1])
         self.assertTrue(store.read_fresh("CCC").empty and store.read_archive("CCC").empty)
+        self.assertTrue(store.read_fresh("EEE").empty and not store.read_archive("EEE").empty)
         self.assertTrue(self.feed.at("2000-01-01").store.read_fresh("AAA").empty)
 
     def test_reads_are_slices_of_the_stored_frame_not_copies(self):
@@ -97,21 +112,50 @@ class FeedTests(unittest.TestCase):
 
     def test_history_through_store_equals_full_history(self):
         """A long `since` reads the archive and gets PitStore's whole result; a short one stops at the 400-day fresh tier,
-        so it gets the newest rows of PitStore's result (same rows, values and dtypes), reaching back past `since`."""
+        so it gets the newest rows of PitStore's result (same rows, values and dtypes), reaching back past `since`.
+
+        dtypes for since = 6y: PitStore's fresh tier is the whole history and its archive the untyped empty frame, so a
+        ticker whose first row is after `since` comes back object there. The Feed's archive is a typed slice whenever it
+        has rows, so DDD (listed between 400 days and 6 years back) and EEE (stale) stay typed, as with the live parquet
+        archive; the values are equal, and ATR and the stop path are identical on both.
+        """
         old = PitStore(self.data)
         old.asof = self.t
         store = self.feed.at(self.t).store
         for years, since in (("120d", back(self.t, 120)), ("6y", back(self.t, 6 * 365))):
-            for k in ("AAA", "BBB", "CCC"):
+            for k in ("AAA", "BBB", "CCC", "DDD", "EEE"):
                 with self.subTest(since=years, ticker=k):
                     new, today = history(store, k, since, self.t), history(old, k, since, self.t)
-                    pd.testing.assert_frame_equal(new, today.iloc[len(today) - len(new):].reset_index(drop=True))
-                    pd.testing.assert_frame_equal(new[new.Date >= since].reset_index(drop=True), today[today.Date >= since].reset_index(drop=True))
+                    typed_only = years == "6y" and k in ("DDD", "EEE")
+                    pd.testing.assert_frame_equal(new, today.iloc[len(today) - len(new):].reset_index(drop=True), check_dtype=not typed_only)
+                    recent = new[new.Date >= since].reset_index(drop=True), today[today.Date >= since].reset_index(drop=True)
+                    pd.testing.assert_frame_equal(*recent, check_dtype=not typed_only)
                     if len(today):
                         self.assertLessEqual(new.Date.iloc[0], max(since, today.Date.iloc[0]))
                     if years == "6y":
-                        pd.testing.assert_frame_equal(new, today)
+                        pd.testing.assert_frame_equal(new, today, check_dtype=not typed_only)
+                    if typed_only:
+                        self.assertEqual(new.Close.dtype, np.float64)
+                        self.assertEqual(today.Close.dtype, object)  # the mismatch is PitStore's, values aside
         self.assertGreater(len(history(store, "AAA", back(self.t, 6 * 365), self.t)), len(store.read_fresh("AAA")))
+
+    def test_atr_and_stop_path_agree_on_typed_and_object_history(self):
+        """For NaN-free frames the dtype difference above changes nothing the risk code computes."""
+        old = PitStore(self.data)
+        old.asof = self.t
+        store, since = self.feed.at(self.t).store, back(self.t, 6 * 365)
+        for k in ("DDD", "EEE"):
+            with self.subTest(ticker=k):
+                new, today = history(store, k, since, self.t), history(old, k, since, self.t)
+                self.assertFalse(new[NUMERIC].isna().any().any())
+                np.testing.assert_array_equal(stops.atr(stops.adjusted(new), PERIOD).to_numpy(float),
+                                              stops.atr(stops.adjusted(today), PERIOD).to_numpy(float))
+                self.assertTrue(np.isfinite(stops.atr(stops.adjusted(new), PERIOD).iloc[-1]))
+                start = new.Date.iloc[30]
+                a, b = stops.stop_path(new, start, K, LO, HI, PERIOD), stops.stop_path(today, start, K, LO, HI, PERIOD)
+                for field in stops.StopPath._fields:
+                    np.testing.assert_array_equal(getattr(a, field), getattr(b, field), err_msg=field)
+                self.assertGreater(len(a.dates), 200)
 
     def test_bench_close_is_a_dict_lookup(self):
         day = self.days[42]

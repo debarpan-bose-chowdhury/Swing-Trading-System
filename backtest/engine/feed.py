@@ -20,46 +20,54 @@ class AsOfStore:
     """The two-tier Store that app.risk.common.history reads, as of one date: fresh = (asof - 400d, asof], archive = older."""
 
     def __init__(self, data: PitData, asof: str):
-        self.data, self.asof = data, asof
+        self._data, self.asof = data, asof
         self.boundary = (date.fromisoformat(asof) - timedelta(days=FRESH_DAYS)).isoformat()
 
     def _bounds(self, key: str) -> tuple[int, int] | None:
-        dates = self.data.dates.get(key)
+        dates = self._data.dates.get(key)
         if dates is None:
             return None
         return int(np.searchsorted(dates, self.boundary, side="right")), int(np.searchsorted(dates, self.asof, side="right"))
 
     def read_fresh(self, key: str) -> pd.DataFrame:
         b = self._bounds(key)
-        return _empty() if b is None else self.data.series[key].iloc[b[0]:b[1]]
+        return _empty() if b is None else self._data.series[key].iloc[b[0]:b[1]]
 
     def read_archive(self, key: str) -> pd.DataFrame:
-        """No older rows gives the untyped empty frame, as the live Store and PitStore do: history() concatenates it, and
-        its object dtype then carries into the result exactly as in today's replay."""
+        """Rows dated on or before asof - 400d, as a typed `iloc` slice of the stored frame.
+
+        Only when there is no such row (unknown key, a listing inside the last 400 days, or an asof before the first row)
+        is the result the untyped empty `DataFrame(columns=COLS)`, as the live Store and PitStore return for a missing
+        archive; history() concatenating it then gives object columns, exactly as PitStore does. Whenever the archive has
+        rows the result is typed, so history() stays typed where PitStore's (whose fresh tier is the whole history and
+        whose archive is always the untyped empty frame) turns object: a listing between 400 days and `since` before
+        asof, or a ticker with no row in the last 400 days. The values are the same; the dtypes match the live parquet
+        archive, which is typed too.
+        """
         b = self._bounds(key)
-        return _empty() if b is None or min(b) == 0 else self.data.series[key].iloc[:min(b)]
+        return _empty() if b is None or min(b) == 0 else self._data.series[key].iloc[:min(b)]
 
 
 class AsOf:
     """The data parts of a strategy's View for one session; nothing in it reaches past `asof`."""
 
     def __init__(self, feed: "Feed", asof: str):
-        self.feed, self.asof = feed, asof
+        self._feed, self.asof = feed, asof
         self.store = AsOfStore(feed.data, asof)
 
     def members(self) -> dict[str, set[str]]:
-        return self.feed.data.members(self.asof)
+        return self._feed.data.members(self.asof)
 
     def panels(self) -> tuple[pd.DataFrame, pd.DataFrame]:
-        adj, value = self.feed.data.panels()
+        adj, value = self._feed.data.panels()
         n = int(adj.index.searchsorted(pd.Timestamp(self.asof), side="right"))
         return adj.iloc[:n], value.iloc[:n]
 
     def bench_close(self) -> float | None:
-        return self.feed.bench_close(self.asof)
+        return self._feed.bench_close(self.asof)
 
     def index_closes(self) -> pd.Series:
-        s = self.feed.index_close
+        s = self._feed.index_close
         return s.iloc[:int(s.index.searchsorted(pd.Timestamp(self.asof), side="right"))]
 
 
