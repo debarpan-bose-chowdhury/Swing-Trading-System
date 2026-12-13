@@ -287,16 +287,17 @@ class Outcome:
     bench_gaps: list[str] = field(default_factory=list)  # trading days the index had no row for (its previous close was carried)
 
 
-def simulate(plan: Plan, keep: list | None = None) -> dict:
+def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = None) -> dict:
     """One case: build the engine on the (cut) data, run it and return the result dict (build_result). Runs in a worker for compare.
 
-    keep: when a list, (loop.Result, data, risk) is appended (for the loss report)."""
+    keep: when a list, (loop.Result, data, risk) is appended (for the loss report).
+    data: already loaded data used instead of prep.load_pit(plan.cfg); it goes through the same holdout cut and is not changed."""
     t0 = time.perf_counter()
     cfg = plan.cfg
     risk, analyst = config.app_configs(cfg)
     models = execution_models(cfg, risk)
     strategy = build_strategy(cfg, risk, analyst)
-    full = prep.load_pit(cfg)
+    full = prep.load_pit(cfg) if data is None else data
     data = full if plan.opened else cut_data(full, plan.holdout_start)  # nothing on or after the holdout start
     if list(risk["buckets"]) != list(data.buckets):
         raise ValueError(f"risk buckets {risk['buckets']} differ from the universe buckets {list(data.buckets)}")
