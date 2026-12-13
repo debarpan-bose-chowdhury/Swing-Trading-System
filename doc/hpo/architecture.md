@@ -303,7 +303,7 @@ taken for every read and add and waits up to 10 seconds.
 ### Recorded conditions (WAF: reliability)
 
 The first run records the in-sample span, the caps, the study (strategy, overlays, settings with their narrowing, goal,
-sampler, seed) and a fingerprint of the configs. Every later command refuses a store whose conditions changed, naming the
+sampler, seed) and a fingerprint of the configs. `run`, `resume`, `gate` and `report` refuse a store whose conditions changed, naming the
 change. Only `tries` and `workers` may change (ADR 0016).
 
 ### Determinism (WAF: reliability)

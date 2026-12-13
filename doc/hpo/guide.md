@@ -69,7 +69,7 @@ drawdown cap of -35%.
 | `overlays` | no | Backtest overlays applied in order, for example `backtest/config/compare/pit_0.json`. A `simple` study must list `backtest/config/simple.json`. |
 | `goal` | no | What to aim for (table below). Default `windows.medianExcess`. |
 | `caps` | no | Limits on metrics, for example `{"postTax.maxDrawdown": {"min": -0.35}}`. A try that breaks a cap scores worst. |
-| `sampler` | no | `tpe` (default), `random`, `grid` or `cmaes`. |
+| `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (walks the step grid in order) or `cmaes` (a search that shifts and reshapes around the best tries; needs 10 finished tries first). |
 | `seed` | no | A whole number, default 0. The same seed gives the same tries. |
 | `workers` | no | How many backtests run at once, default 1. Use 8 on Beast. |
 
@@ -93,7 +93,8 @@ Any other key is refused.
 MidCap gets what is left, which must be between 0.2 and 0.5.
 
 `live_rules` has 43, listed with their limits in `app/strategy/live_rules_tunables.py` (the first column is the name to
-use, for example `sizing.minNewOrderInr` or `selector.lookback.BULL`). To print either list:
+use, for example `sizing.minNewOrderInr` or `selector.lookback.BULL`). To print a list (change `live_rules` to `simple`
+for the other):
 
 ```
 uv run --project hpo python -c "from app.strategy.registry import strategy_class; [print(p.key, p.low, p.high, p.step) for p in strategy_class('live_rules').tunables()[0]]"
@@ -164,7 +165,7 @@ On a PC with no market data it stops with `error: no index under app/data/market
 uv run --project hpo python -m hpo.run run simple_core_v1
 ```
 
-It searches, then gates the best try, then writes the report. At the end it prints one line with the result, the report's
+It searches, then gates the best try, then writes the report. At the end it prints a few lines: the result, the report's
 path, and on a pass the candidate's path and the holdout command.
 
 Exit codes:
@@ -180,16 +181,25 @@ Exit codes:
 
 Timing on Beast: not measured yet. After the first real study, write the time per try and per study here.
 
-Before the first long run, do a small smoke test on Beast: copy a study with `"tries": 4` and `"workers": 2` under a new
-name, run it, press Ctrl-C once while it runs, then resume it (section 7). This is the first real test of several worker
-processes on Windows.
+Before the first long run, do a small smoke test on Beast. Copy a study, then open the copy and change its `"name"` to
+`smoke`, `"tries"` to 4 and `"workers"` to 2 (the folder the results go to comes from `"name"`, not from the file name):
+
+```
+copy hpo\studies\simple_core_v1.json hpo\studies\smoke.json
+uv run --project hpo python -m hpo.run run smoke --data-dir hpo/data/smoke --ledger hpo/data/smoke/tries.json
+```
+
+Press Ctrl-C once while it runs, then resume it with the same two options (section 7). The two options keep the smoke
+test's tries out of the real lifetime ledger, so they don't count against the real studies. This is the first real test
+of several worker processes on Windows. Delete `hpo\studies\smoke.json` afterwards.
 
 ## 6. Stop a study
 
 - Press Ctrl-C once: the study stops after the running tries finish and are saved. It prints the resume command and
   exits 1.
-- Press Ctrl-C twice: it stops at once. Tries still running are dropped and run again on resume, with the same settings.
-  Finished tries are never lost.
+- Press Ctrl-C twice: with one worker it stops at once. With several workers it waits for the backtests already running
+  to end, then drops their results; on Beast that can take a few minutes, so wait. Those tries run again on resume, with
+  the same settings. Finished tries are never lost. Don't press a third time.
 
 ## 7. Resume a study
 
@@ -202,8 +212,8 @@ To run more tries, raise `tries` in the study file (at most 200) and `resume`. Y
 is accepted, but it won't give exactly the same tries as a straight run.
 
 Nothing else may change. If you edit the strategy, overlays, settings, narrowing, goal, sampler, seed or caps, or an
-overlay or app config file, or if new data moved the holdout start, every command refuses the study and names the
-change, for example:
+overlay or app config file, or if new data moved the holdout start, `run`, `resume`, `gate` and `report` refuse the study
+and name the change (`--check` doesn't test this), for example:
 
 ```
 error: hpo/data/tiny: the conditions changed since its tries were scored (the study's goal changed from postTax.cagr to postTax.sharpe); start a new study under another name to tune on the new conditions
@@ -374,15 +384,16 @@ working ports.
 ```
 uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo
 uv run --project hpo pytest tests/app -o addopts=""
-ruff check hpo tests/hpo
 ```
+
+(The lint check `ruff check hpo tests/hpo` needs ruff installed; it isn't part of the HPO project.)
 
 Tests are offline and need no market data. The first is the HPO suite; the second checks the strategy side and that live
 behaviour is unchanged.
 
 ## 16. Known limits
 
-- The first run with several workers (the `spawn` pool) and Ctrl-C with several workers on Windows are untested until the
+- The first run with several workers (each worker is a separate Python process started fresh, which Windows requires) and Ctrl-C with several workers on Windows are untested until the
   Beast smoke test (section 5).
 - A second Ctrl-C drops the results of tries still running in the worker pool. They run again on resume.
 - The holdout is not pinned until it is first opened, so its start moves as new data arrives. After a data update, an old

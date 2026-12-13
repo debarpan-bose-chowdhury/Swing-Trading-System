@@ -291,7 +291,7 @@ Module internals, exact Protocol signatures, HTML layout, the parquet layout of 
 
 ## 14. Changed during the build
 
-The code is the reference; these points replace the text above where they differ. Each has an ADR in `doc/hpo/adr/`.
+The code is the reference; these points replace the text above where they differ. Items 1 to 6 each have an ADR in `doc/hpo/adr/`.
 
 1. **Overlays (call 8, ADR 0014).** An overlay may set a tuned setting: that value is the study's starting point and every try
    writes over it (`simple.json` sets every `simple` setting, so the first rule refused every `simple` study). `check_overlays`
