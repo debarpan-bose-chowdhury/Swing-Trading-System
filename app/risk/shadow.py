@@ -37,13 +37,16 @@ def seed(cfg: dict, actual: Portfolio, asof: str) -> None:
     write_csv(pd.DataFrame([{"date": asof, "cash": round(actual.cash, 2)}]), root(cfg) / "cash.csv")
 
 
-def fill_action(c: dict, action: dict, open_price: float | None, cash: float, held: int) -> tuple[dict | None, str | None]:
+def fill_action(c: dict, action: dict, open_price: float | None, cash: float, held: int,
+                bps: float | None = None) -> tuple[dict | None, str | None]:
     """Fill one action at open_price plus slippage and charges; pure. A sell is capped at held, a buy shrinks until it and its charges
-    fit in cash. Returns ({qty, price (rounded to 4), charges, cash_delta (from the unrounded price)} or None, warning or None)."""
+    fit in cash. Returns ({qty, price (rounded to 4), charges, cash_delta (from the unrounded price)} or None, warning or None).
+    bps overrides the slippage fraction (the backtest's size-based model); None is the bucket's fixed costs.slippage."""
     t, side = action["ticker"], action["side"]
     if open_price is None or not math.isfinite(open_price) or open_price <= 0:
         return None, f"SHADOW_NO_OPEN:{t}"
-    bps = costs.slippage(c, action["bucket"], 1.0)
+    if bps is None:
+        bps = costs.slippage(c, action["bucket"], 1.0)
     price = open_price * (1 + bps) if side == "BUY" else open_price * (1 - bps)
     qty, warning = int(action["qty"]), None
     if side == "SELL":
