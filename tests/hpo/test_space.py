@@ -111,11 +111,48 @@ def test_subset_unknown_name():
 
 def test_subset_keeps_order_given_and_inner_constraints():
     inner = LinearConstraint({"a": 1, "b": -1}, None, 0)
-    outer = LinearConstraint({"a": 1, "c": 1}, None, 5)
-    space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 1, 4), IntParam("c", 1, 4)), (inner, outer))
+    space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 1, 4), IntParam("c", 1, 4)), (inner,))
     sub = space.subset(["b", "a"])
     assert sub.names() == ["b", "a"]
     assert sub.constraints == (inner,)
+
+
+def test_subset_folds_untuned_terms_into_bounds():
+    mixed = LinearConstraint({"a": 1, "b": 2, "c": -1}, 4, 9)
+    space = SearchSpace((IntParam("a", 1, 10), IntParam("b", 1, 4), IntParam("c", 1, 4)), (mixed,))
+    sub = space.subset(["a"], fixed={"b": 2, "c": 3})
+    assert sub.constraints == (LinearConstraint({"a": 1}, 3, 8),)
+    assert not sub.contains({"a": 2})
+    assert sub.contains({"a": 3})
+    assert sub.contains({"a": 8})
+    assert not sub.contains({"a": 9})
+
+
+def test_subset_folds_one_sided_bound():
+    mixed = LinearConstraint({"a": 1, "b": -1}, None, 0)
+    space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 1, 4)), (mixed,))
+    sub = space.subset(["a"], fixed={"b": 2})
+    assert sub.constraints == (LinearConstraint({"a": 1}, None, 2),)
+    assert sub.contains({"a": 2})
+    assert not sub.contains({"a": 3})
+
+
+def test_subset_mixed_constraint_needs_fixed_values():
+    mixed = LinearConstraint({"a": 1, "b": -1, "c": 1}, None, 0)
+    space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 1, 4), IntParam("c", 1, 4)), (mixed,))
+    with pytest.raises(SpaceError, match="a, b, c"):
+        space.subset(["a"])
+    with pytest.raises(SpaceError, match="a, b, c"):
+        space.subset(["a"], fixed={"b": 2})
+    with pytest.raises(SpaceError, match="c"):
+        space.subset(["a"], fixed={"b": 2, "c": "x"})
+
+
+def test_subset_drops_constraint_wholly_outside():
+    outside = LinearConstraint({"b": 1, "c": 1}, None, 5)
+    space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 1, 4), IntParam("c", 1, 4)), (outside,))
+    assert space.subset(["a"]).constraints == ()
+    assert space.subset(["a"], fixed={"b": 4, "c": 4}).constraints == ()
 
 
 def test_space_refuses_bad_definitions():

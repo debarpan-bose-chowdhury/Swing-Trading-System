@@ -1,6 +1,6 @@
 """Search space for a study: integer, float and choice settings with hard limits and a step grid, linear constraints across
-settings, narrowing (never widening) a strategy's limits, subsets of settings, one-step neighbours, and the plain-data form
-the Tunable port returns."""
+settings, narrowing (never widening) a strategy's limits, subsets of settings (constraints that reach untuned settings are
+folded onto their fixed values), one-step neighbours, and the plain-data form the Tunable port returns."""
 
 import math
 import numbers
@@ -171,6 +171,18 @@ class LinearConstraint:
         return self.high is None or total <= self.high + _slack(self.high)
 
 
+def _fold(c: LinearConstraint, untuned: list[str], fixed: dict) -> LinearConstraint:
+    missing = [name for name in untuned if name not in fixed]
+    if missing:
+        raise SpaceError(f"constraint over {', '.join(c.terms)}: no fixed value for untuned {', '.join(missing)}")
+    bad = [name for name in untuned if not _is_real(fixed[name])]
+    if bad:
+        raise SpaceError(f"constraint over {', '.join(c.terms)}: fixed value of {', '.join(bad)} is not a number")
+    offset = sum(c.terms[name] * fixed[name] for name in untuned)
+    terms = {name: coef for name, coef in c.terms.items() if name not in untuned}
+    return LinearConstraint(terms, None if c.low is None else c.low - offset, None if c.high is None else c.high - offset)
+
+
 Param = IntParam | FloatParam | Choice
 
 
@@ -225,15 +237,26 @@ class SearchSpace:
             params.append(p.narrowed(override.get("low", p.low), override.get("high", p.high)) if override else p)
         return SearchSpace(tuple(params), self.constraints)
 
-    def subset(self, names: list[str]) -> "SearchSpace":
+    def subset(self, names: list[str], fixed: dict | None = None) -> "SearchSpace":
+        """The named settings, in the order given. A constraint over named settings only is kept; one over unnamed settings
+        only is dropped; one that mixes them has each unnamed term folded into its bounds using that setting's value in
+        `fixed`, so the study can't step outside the strategy's limits. A mixed constraint with an unnamed setting missing
+        from `fixed` raises SpaceError."""
         by_name = {p.name: p for p in self.params}
         unknown = [name for name in names if name not in by_name]
         if unknown:
             raise SpaceError(f"unknown settings: {', '.join(unknown)}")
         if len(set(names)) != len(names):
             raise SpaceError(f"settings named twice: {names}")
-        kept = tuple(c for c in self.constraints if set(c.terms) <= set(names))
-        return SearchSpace(tuple(by_name[name] for name in names), kept)
+        tuned, fixed = set(names), fixed or {}
+        kept = []
+        for c in self.constraints:
+            untuned = [name for name in c.terms if name not in tuned]
+            if not untuned:
+                kept.append(c)
+            elif len(untuned) < len(c.terms):
+                kept.append(_fold(c, untuned, fixed))
+        return SearchSpace(tuple(by_name[name] for name in names), tuple(kept))
 
     def neighbours(self, values: dict) -> list[dict]:
         if not self.contains(values):
