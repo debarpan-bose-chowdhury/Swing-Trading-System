@@ -2,9 +2,13 @@
 zero, a malformed one is refused, and every add re-reads the file under the lock."""
 
 import json
+import multiprocessing
+import os
+import time
 
 import pytest
 
+from hpo.core import tries as tries_module
 from hpo.core.store import Busy, exclusive_lock
 from hpo.core.tries import TryLedger
 
@@ -110,15 +114,141 @@ def test_add_merges_what_another_run_added(tmp_path):
     assert TryLedger(path).keys("LiveRules") == {A, B, C}
 
 
-def test_add_is_refused_while_the_lock_is_held(tmp_path):
+def test_add_is_refused_at_once_while_this_process_holds_the_lock(tmp_path):
     path = tmp_path / "tries.json"
     ledger = TryLedger(path)
     with exclusive_lock(tmp_path / "tries.json.lock"):
-        with pytest.raises(Busy):
+        started = time.monotonic()
+        with pytest.raises(Busy, match="tries ledger"):
             ledger.add("LiveRules", [A])
+        assert time.monotonic() - started < 1.0
     assert not path.exists()
     assert ledger.add("LiveRules", [A]) == 1
     assert not (tmp_path / "tries.json.lock").exists()
+
+
+def _add_each(path, worker, count, results):
+    try:
+        ledger = TryLedger(path)
+        for i in range(count):
+            ledger.add("LiveRules", [f"{worker}-{i}"])
+    except BaseException as error:
+        results.put(f"{worker}: {error!r}")
+    else:
+        results.put("ok")
+
+
+def _hold_lock(lock, held, release, seconds):
+    with exclusive_lock(lock):
+        held.set()
+        release.wait(seconds)
+
+
+def _spawn(target, *args):
+    process = multiprocessing.get_context("spawn").Process(target=target, args=args)
+    process.start()
+    return process
+
+
+def test_adds_from_several_processes_all_land(tmp_path):
+    path = tmp_path / "tries.json"
+    context = multiprocessing.get_context("spawn")
+    results = context.Queue()
+    workers, each = 4, 25
+    processes = [_spawn(_add_each, path, worker, each, results) for worker in range(workers)]
+    outcomes = [results.get(timeout=60) for _ in processes]
+    for process in processes:
+        process.join(timeout=60)
+
+    assert outcomes == ["ok"] * workers
+    assert TryLedger(path).count("LiveRules") == workers * each
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["tries.json"]
+
+
+def test_add_waits_for_another_process_to_release_the_lock(tmp_path):
+    path = tmp_path / "tries.json"
+    context = multiprocessing.get_context("spawn")
+    held, release = context.Event(), context.Event()
+    holder = _spawn(_hold_lock, tmp_path / "tries.json.lock", held, release, 0.3)
+    try:
+        assert held.wait(30)
+        assert TryLedger(path).add("LiveRules", [A]) == 1
+    finally:
+        release.set()
+        holder.join(timeout=30)
+    assert holder.exitcode == 0
+    assert not (tmp_path / "tries.json.lock").exists()
+
+
+def test_add_gives_up_naming_the_ledger_when_the_lock_stays_held(tmp_path):
+    path = tmp_path / "tries.json"
+    context = multiprocessing.get_context("spawn")
+    held, release = context.Event(), context.Event()
+    holder = _spawn(_hold_lock, tmp_path / "tries.json.lock", held, release, 60)
+    try:
+        assert held.wait(30)
+        started = time.monotonic()
+        with pytest.raises(Busy, match="tries ledger") as caught:
+            TryLedger(path, wait=0.3).add("LiveRules", [A])
+        assert 0.3 <= time.monotonic() - started < 5
+        assert str(path) in str(caught.value)
+        with pytest.raises(Busy, match="tries ledger"):
+            TryLedger(path, wait=0.1).count("LiveRules")
+    finally:
+        release.set()
+        holder.join(timeout=30)
+    assert not path.exists()
+
+
+def test_replace_is_retried_while_the_file_is_in_use(tmp_path, monkeypatch):
+    path = tmp_path / "tries.json"
+    real_replace = os.replace
+    failures = [PermissionError("in use"), PermissionError("in use")]
+    sleeps = []
+
+    def flaky(source, target):
+        if failures:
+            raise failures.pop()
+        real_replace(source, target)
+
+    monkeypatch.setattr(tries_module.os, "replace", flaky)
+    monkeypatch.setattr(tries_module.time, "sleep", sleeps.append)
+    assert TryLedger(path).add("LiveRules", [A]) == 1
+    assert len(sleeps) == 2
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["tries.json"]
+
+
+def test_replace_gives_up_naming_the_ledger(tmp_path, monkeypatch):
+    path = tmp_path / "tries.json"
+    sleeps = []
+
+    def denied(source, target):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(tries_module.os, "replace", denied)
+    monkeypatch.setattr(tries_module.time, "sleep", sleeps.append)
+    with pytest.raises(PermissionError, match="tries.json"):
+        TryLedger(path).add("LiveRules", [A])
+    assert len(sleeps) == 9
+    assert 2 <= sum(sleeps) <= 3.5
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"strategies": {"LiveRules": ["abc"], "LiveRules": ["abd"]}}',
+        '{"strategies": {"LiveRules": ["abc"]}, "strategies": {"LiveRules": ["abc"]}}',
+    ],
+)
+def test_duplicate_names_are_refused(tmp_path, text):
+    path = tmp_path / "tries.json"
+    path.write_text(text, encoding="ascii")
+    with pytest.raises(ValueError, match="tries.json.*twice"):
+        TryLedger(path).count("LiveRules")
+    with pytest.raises(ValueError, match="tries.json.*twice"):
+        TryLedger(path).add("LiveRules", [A])
+    assert path.read_text(encoding="ascii") == text
 
 
 @pytest.mark.parametrize(

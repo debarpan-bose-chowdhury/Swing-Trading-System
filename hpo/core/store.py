@@ -2,13 +2,16 @@
 appended and synced; returns/<number>.parquet holds a finished try's daily post-tax returns, written to a temp name and
 moved into place. records() folds the events into one record per try. exclusive_lock is the run lock: a file created
 exclusively that holds the owner's process id; a lock whose process is gone, or that holds this process's id without this
-process holding it (a reused id after a restart), is taken over."""
+process holding it (a reused id after a restart), is taken over. Given a wait, it retries a busy lock until the wait runs out,
+except one this process already holds."""
 
 import json
 import math
 import os
+import random
 import re
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import UTC, datetime
@@ -34,14 +37,24 @@ class Busy(RuntimeError):
 
 
 @contextmanager
-def exclusive_lock(path: Path) -> Iterator[None]:
+def exclusive_lock(path: Path, wait: float = 0.0) -> Iterator[None]:
     """Hold the lock file at path for the block; raises Busy when another running process holds it, or this process
-    already does."""
+    already does. With wait > 0 a busy lock is retried for up to wait seconds (not when this process holds it), and the
+    last Busy is raised when the time runs out."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     key = path.resolve()
-    with _GUARD:
-        _acquire(path, key)
+    deadline = time.monotonic() + wait
+    while True:
+        with _GUARD:
+            try:
+                _acquire(path, key)
+                break
+            except Busy:
+                left = deadline - time.monotonic()
+                if left <= 0 or key in _HELD:
+                    raise
+        time.sleep(min(left, random.uniform(0.02, 0.1)))
     try:
         yield
     finally:

@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 
 import pandas as pd
 import pytest
@@ -234,8 +236,6 @@ def test_failed_pid_write_leaves_no_lock(tmp_path, monkeypatch):
 
 
 def test_lock_is_exclusive_across_threads(tmp_path):
-    import threading
-
     lock = tmp_path / ".lock"
     outcomes = []
     start = threading.Barrier(8)
@@ -316,3 +316,37 @@ def test_exclusive_lock_helper(tmp_path):
             with exclusive_lock(path):
                 pass
     assert not path.exists()
+
+
+def test_waiting_on_a_lock_this_process_holds_fails_at_once(tmp_path):
+    path = tmp_path / "ledger.lock"
+    with exclusive_lock(path):
+        started = time.monotonic()
+        with pytest.raises(Busy, match=str(os.getpid())):
+            with exclusive_lock(path, wait=5):
+                pass
+        assert time.monotonic() - started < 0.5
+
+
+def test_waiting_outlasts_a_lock_with_no_process_id(tmp_path):
+    path = tmp_path / "ledger.lock"
+    path.write_text("", encoding="utf-8")
+    remover = threading.Timer(0.2, path.unlink)
+    remover.start()
+    try:
+        with exclusive_lock(path, wait=5):
+            assert path.read_text(encoding="utf-8") == str(os.getpid())
+    finally:
+        remover.join()
+    assert not path.exists()
+
+
+def test_waiting_gives_up_with_the_last_busy(tmp_path):
+    path = tmp_path / "ledger.lock"
+    path.write_text("", encoding="utf-8")
+    started = time.monotonic()
+    with pytest.raises(Busy, match="no process id"):
+        with exclusive_lock(path, wait=0.2):
+            pass
+    assert 0.2 <= time.monotonic() - started < 2
+    assert path.read_text(encoding="utf-8") == ""
