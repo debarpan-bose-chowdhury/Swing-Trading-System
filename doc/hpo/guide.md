@@ -112,7 +112,9 @@ uv run --project hpo python -c "from app.strategy.registry import strategy_class
 
 An overlay may set a tuned setting. That value is just the starting point (the "Default" column in the report); every
 try writes its own value over it. `--check` refuses an overlay that leaves a setting outside its limits or off its grid,
-breaks a constraint, or changes where the holdout is (`evaluation.holdoutFile` or `evaluation.holdoutDays`).
+breaks a constraint, or changes where the holdout is (`evaluation.holdoutFile` or `evaluation.holdoutDays`). It also
+refuses an overlay that sets `strategy.label`, since the backtest records holdout openings under the label and the study
+counts them under the strategy's name.
 
 ### Goals
 

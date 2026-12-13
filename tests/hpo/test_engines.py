@@ -1,6 +1,7 @@
 """Engines chosen by name (hpo/engines.py): every registered engine loads and is an Engine, an unknown name or a broken entry
 is refused naming it, the CLI imports no engine until a study asks for one, and the shell quoting rule."""
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,7 +20,8 @@ def test_every_registered_engine_loads():
 
 
 def test_an_unknown_name_is_refused_naming_the_known_ones():
-    with pytest.raises(engines.UnknownEngine, match=r"unknown engine 'nope' \(known: swing\)"):
+    known = re.escape(", ".join(sorted(engines.ENGINES)))
+    with pytest.raises(engines.UnknownEngine, match=rf"unknown engine 'nope' \(known: {known}\)"):
         engines.load_engine("nope")
 
 

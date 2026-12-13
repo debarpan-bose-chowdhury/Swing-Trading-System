@@ -294,7 +294,7 @@ def in_sample_start(strategy: str, overlays: list[str], space) -> str:
 def check_overlays(strategy: str, overlays: list[str], tuned: list[str]) -> None:
     """Spec call 8: ValueError when a tuned setting is unknown, or when with the overlays applied a tunable setting can't be read,
     is outside its limits or off its step grid, a constraint between them doesn't hold, or the overlays change where the holdout
-    is (evaluation.holdoutFile or evaluation.holdoutDays). An overlay may set a tuned setting:
+    is (evaluation.holdoutFile or evaluation.holdoutDays) or what its holdout entry is called (strategy.label). An overlay may set a tuned setting:
     that value is the study's starting point, and each try writes its own value over it."""
     cls = strategy_class(strategy)
     params, constraints = cls.tunables()
@@ -302,12 +302,15 @@ def check_overlays(strategy: str, overlays: list[str], tuned: list[str]) -> None
     unknown = [key for key in tuned if key not in by_key]
     if unknown:
         raise ValueError(f"{strategy}: unknown settings {', '.join(unknown)}")
-    base, overlaid = backtest_run.load_config([])["evaluation"], backtest_run.load_config(overlays, strategy=strategy)["evaluation"]
+    cfg = backtest_run.load_config(overlays, strategy=strategy)
+    base, overlaid = backtest_run.load_config([])["evaluation"], cfg["evaluation"]
     moved = [key for key in ("holdoutFile", "holdoutDays") if overlaid.get(key) != base.get(key)]
     if moved:
         raise ValueError(f"{strategy}: the overlays change evaluation.{', evaluation.'.join(moved)}; a study can't move the holdout")
+    if config.strategy_label(cfg) != strategy:  # the backtest keys holdout openings by the label, the HPO by the name
+        raise ValueError(f"{strategy}: the overlays set strategy.label {config.strategy_label(cfg)!r}; a study's holdout entry is its strategy name")
     try:
-        values = cls.read_params(*app_configs(backtest_run.load_config(overlays, strategy=strategy)))
+        values = cls.read_params(*app_configs(cfg))
     except (KeyError, ValueError) as error:
         raise ValueError(f"{strategy}: with the overlays {overlays} a tunable setting can't be read: {error}") from error
     for p in params:

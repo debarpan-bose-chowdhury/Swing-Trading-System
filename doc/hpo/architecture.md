@@ -286,7 +286,8 @@ hpo/tries.json.lock        while a run reads or adds keys
 ### Holdout safety (WAF: security)
 
 - The guard reads the holdout's start and length from the base `backtest.json` only. An overlay that changes
-  `evaluation.holdoutFile` or `evaluation.holdoutDays` is refused.
+  `evaluation.holdoutFile` or `evaluation.holdoutDays` is refused, and so is one that sets `strategy.label` (the backtest
+  records holdout openings under the label; the study counts them under the strategy's name).
 - The core refuses a span that reaches the holdout, and refuses a try whose returns reach it (logged as failed).
 - The evaluator never calls `backtest.run.prepare`, which would pin an unpinned holdout. It repeats prepare's checks for a
   locked run and the engine cuts the data at the holdout start.

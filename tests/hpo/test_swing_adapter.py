@@ -253,6 +253,12 @@ class TestSwingAdapter(SwingWorld):
         with pytest.raises(ValueError, match="holdout"):
             check_overlays("live_rules", [moved], [])
 
+    def test_an_overlay_cannot_relabel_the_strategy(self):
+        """The backtest keys holdout openings by strategy.label; the HPO counts them by the strategy's name, so a label is refused."""
+        labelled = self.overlay("labelled", {"overrides": {}, "strategy": {"label": "renamed"}})
+        with pytest.raises(ValueError, match="strategy.label"):
+            check_overlays("live_rules", [labelled], [])
+
     def test_in_sample_start_takes_the_longest_look_backs(self):
         items, constraints = SwingTunable().space("live_rules")
         limits = space_from_plain(items, constraints)

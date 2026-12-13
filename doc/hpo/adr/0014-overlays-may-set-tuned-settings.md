@@ -22,7 +22,9 @@ it), and every try writes its own value over it. Before a study starts, `check_o
 - a tunable setting that can't be read with the overlays applied;
 - a tunable setting the overlays leave outside its limits or off its step grid;
 - a constraint the overlays break;
-- an overlay that changes `evaluation.holdoutFile` or `evaluation.holdoutDays`.
+- an overlay that changes `evaluation.holdoutFile` or `evaluation.holdoutDays`;
+- an overlay that sets `strategy.label` (added when the backtest started keying holdout openings by the label, so the
+  study's count of openings and its printed holdout command stay right).
 
 The guard reads the holdout file and length from the base `backtest.json` only, so no overlay can move the holdout.
 
