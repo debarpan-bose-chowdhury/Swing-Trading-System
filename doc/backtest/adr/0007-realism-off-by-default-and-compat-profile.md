@@ -17,7 +17,7 @@ The rewrite must not change a trusted result without an explained reason (design
 ## Decision
 
 - Every realism model is off in `backtest/config/backtest.json` (`execution.slippage.model: "fixed"`, `execution.volumeCapPct:
-  null`, `execution.circuitLocks: false`). Each is switched on by config and named in the report's "Realism" label.
+  null`, `execution.circuitBandPct: null`). Each is switched on by config and named in the report's "Realism" label.
 - Every fix is on by default and has a switch: `engine.compat` (calendar sessions vs the index's dates), `ledger.paise`,
   `ledger.delistGraceSessions` (default 5), `strategy.singlePath`.
 - `backtest/config/compat.json` sets `engine.compat: true`, `ledger.paise: false` and `ledger.delistGraceSessions: 0`. On

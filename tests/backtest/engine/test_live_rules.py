@@ -44,7 +44,7 @@ def view_at(feed: Feed, cal: Calendar, asof: str, book: pd.DataFrame | None = No
 class TargetsCase(World):
     def setUp(self):
         super().setUp()
-        self.feed, self.cal, self.risk = Feed.from_pit(self.data), Calendar(self.cfg["paths"]["calendar"]), copy.deepcopy(RISK_CFG)
+        self.feed, self.cal, self.risk = Feed(self.data), Calendar(self.cfg["paths"]["calendar"]), copy.deepcopy(RISK_CFG)
         self.assertEqual(self.risk["buckets"], list(BUCKETS))
 
     def rules(self, single_path: bool = False) -> LiveRules:
@@ -129,7 +129,7 @@ class BehaviourTests(TargetsCase):
             df.loc[df.Date > d, ["AdjClose", "Close"]] *= 50
         index = self.data.index.copy()
         index.loc[index.Date > d, "Close"] *= 0.1
-        after = self.rules().targets(self.at(d, Feed.from_pit(pit.PitData(poisoned, index, self.data.buckets))))
+        after = self.rules().targets(self.at(d, Feed(pit.PitData(poisoned, index, self.data.buckets))))
         self.assertEqual(before, after)
 
     def test_unknown_regime_selects_nothing(self):
@@ -141,7 +141,7 @@ class BehaviourTests(TargetsCase):
         short = pit.PitData(self.data.series, self.data.index.iloc[:50].reset_index(drop=True), self.data.buckets)
         d = self.dates(short)[5]
         with self.assertRaises(ValueError):
-            self.rules().targets(self.at(d, Feed.from_pit(short)))
+            self.rules().targets(self.at(d, Feed(short)))
 
 
 class SelectionPathTests(TargetsCase):
@@ -155,7 +155,7 @@ class SelectionPathTests(TargetsCase):
         gaps = set(self.days[i - 170:i - 1:6])  # 28 sessions no SmallCap name traded, inside the selection window before `found`
         series = {k: (df[~df.Date.isin(gaps)].reset_index(drop=True) if k in BUCKETS["SmallCap"] else df) for k, df in self.data.series.items()}
         data = pit.PitData(series, self.data.index, self.data.buckets)
-        feed = Feed.from_pit(data)
+        feed = Feed(data)
         compat, single = self.rules(single_path=False), self.rules(single_path=True)
         differs, dates = 0, [d for d in self.dates() if d >= self.days[210]]
         self.assertEqual(dates, list(OLD_TARGETS["targets"]))
@@ -171,7 +171,7 @@ class SelectionPathTests(TargetsCase):
         moved = pit.PitData(self.data.series, self.data.index, self.data.buckets)
         moved.add_pit({}, Membership(BUCKETS))
         self.assertIsNotNone(moved.membership)
-        static, pitmode, moved_feed = self.rules(single_path=True), self.rules(single_path=True), Feed.from_pit(moved)
+        static, pitmode, moved_feed = self.rules(single_path=True), self.rules(single_path=True), Feed(moved)
         picked = 0
         for d in [d for d in self.dates() if d >= self.days[210]]:
             a, b = static.targets(self.at(d)), pitmode.targets(self.at(d, moved_feed))

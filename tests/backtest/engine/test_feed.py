@@ -51,7 +51,7 @@ def poison_after(data: PitData, t: str) -> PitData:
 class FeedTests(unittest.TestCase):
     def setUp(self):
         self.data = make_data()
-        self.feed = Feed.from_pit(self.data)
+        self.feed = Feed(self.data)
         self.days = list(self.data.index.Date)
         self.t = self.days[1701]  # a Tuesday: t - 400 days is a Monday with a row, so the seam is pinned
 
@@ -64,7 +64,7 @@ class FeedTests(unittest.TestCase):
         return out
 
     def test_no_row_after_asof_is_visible(self):
-        clean, poisoned = self.reads(self.feed, self.t), self.reads(Feed.from_pit(poison_after(self.data, self.t)), self.t)
+        clean, poisoned = self.reads(self.feed, self.t), self.reads(Feed(poison_after(self.data, self.t)), self.t)
         self.assertEqual(clean.keys(), poisoned.keys())
         for name, value in clean.items():
             with self.subTest(read=name):
@@ -168,7 +168,7 @@ class FeedTests(unittest.TestCase):
     def test_sessions_with_bench_skip_a_missing_close(self):
         index = self.data.index.copy()
         index.loc[5, "Close"] = np.nan
-        feed = Feed.from_pit(PitData(self.data.series, index, self.data.buckets))
+        feed = Feed(PitData(self.data.series, index, self.data.buckets))
         sessions = feed.sessions_with_bench()
         self.assertIsInstance(sessions, np.ndarray)
         self.assertEqual(list(sessions), self.days[:5] + self.days[6:])
@@ -202,7 +202,7 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(self.feed.has_row("EEE", self.days[1299]))
         self.assertFalse(self.feed.has_row("EEE", self.days[1300]))  # after its last row
         gap = PitData({"G": self.data.series["AAA"].drop(index=10).reset_index(drop=True)}, self.data.index, self.data.buckets)
-        feed = Feed.from_pit(gap)
+        feed = Feed(gap)
         self.assertEqual([feed.has_row("G", d) for d in self.days[9:12]], [True, False, True])  # a mid-series gap
 
     def test_prev_close_is_the_last_close_strictly_before_the_day(self):
@@ -224,7 +224,7 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(np.isnan(self.feed.adv_value("CCC", self.t)))
         # no look-ahead: every value on or after t poisoned (NaN) leaves the ADV, prev_close and earlier bars unchanged
         day_before = self.days[1700]
-        poisoned = Feed.from_pit(poison_after(self.data, day_before))
+        poisoned = Feed(poison_after(self.data, day_before))
         for k in ("AAA", "BBB", "DDD"):
             self.assertEqual(poisoned.adv_value(k, self.t), self.feed.adv_value(k, self.t), k)
             self.assertEqual(poisoned.prev_close(k, self.t), self.feed.prev_close(k, self.t), k)

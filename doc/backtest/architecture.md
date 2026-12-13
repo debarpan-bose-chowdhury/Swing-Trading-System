@@ -283,7 +283,7 @@ and the risk and analyst configs as used.
 | [0006](adr/0006-numpy-stop-path-rebuilt-daily.md) | Numpy stop path, rebuilt every session. |
 | [0007](adr/0007-realism-off-by-default-and-compat-profile.md) | Realism models off by default, and a compat profile. |
 | [0008](adr/0008-volume-cap-and-remainder-replacement.md) | Volume cap with spill-over, and remainder replacement. |
-| [0009](adr/0009-circuit-locks-inferred-from-prices.md) | Circuit locks inferred from prices (model built, refused by validation for lack of a band source). |
+| [0009](adr/0009-circuit-locks-inferred-from-prices.md) | Circuit locks inferred from prices, with a default band per bucket (`execution.circuitBandPct`, off by default). |
 | [0010](adr/0010-square-root-slippage.md) | Size-based (square-root) slippage (available, off, needs k per bucket). |
 | [0011](adr/0011-paise-rounding.md) | Cash rounded to paise per transaction. |
 | [0012](adr/0012-point-in-time-verdict-universe.md) | The point-in-time universe is the verdict case. |
@@ -322,14 +322,15 @@ and the risk and analyst configs as used.
 | Risk or debt | Effect | Mitigation |
 |---|---|---|
 | Delisted-name write-off uses the series end (ADR 15). | A known look-ahead on names whose data stops or pauses. | Documented; the write-off share cases (0, 50, 100%) bound its effect; removing it needs its own switch. |
-| Circuit locks cannot be enabled (ADR 9). | Locked days are fillable. | Needs a dated band source. |
+| Circuit locks use a band per bucket, not each name's dated band (ADR 9). | Off by default, so locked days are fillable; when on, a name whose real band differs from its bucket's is judged against the wrong band. | `execution.circuitBandPct` names the bands and the report labels them; dated per-name bands would plug into `CircuitLock`'s per-name lookup. |
+| The verdict's tax is not like for like (ADR 13). | The benchmark is taxed as if sold at each window or holdout end (`buy_and_hold_after_tax`), but the strategy's post-tax curve (`tax.post_tax_curve`) is charged only the tax realised by each 31 March, so its unrealised gains and the current year's realised tax are not charged at a window end. This tilts pass/fail toward the strategy: small for short holds, larger for long ones. | Disclosed on every report (beside the windows and the holdout, and as a label) and in the guide. The proper fix: value the strategy as if liquidated at each window's start and end (tax on its open lots and on the year's realised gains), as the benchmark is. |
 | No calibrated `k` for square-root slippage (ADR 10). | Size-based slippage is a modelling choice per study. | The report names `k`. |
 | A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row that reach the run stop a default run (one wholly before its start does not). | Each carried day is a `BENCH_GAP` warning and is listed in a label; `prep --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, start after it, or use the compat engine for that run. |
 | The live rules can get stuck in cash (not an engine fault). | After a drop of 15% or more, a small account's orders fall under the fixed ₹25,000 minimum, nothing is bought, the NAV stays flat and the ladder never steps back; the run then shows years of flat NAV. | Seen on Beast (calendar clock, from April 2013) and described in the guide's troubleshooting; changing the live minimum is a live-trading decision outside this engine. |
 | Rolling windows come from one continuous run. | Windows are not independent tests. | Stated on every report; the holdout is the out-of-sample test. |
 | Holdout lock depends on the committed file. | Editing or deleting `backtest/holdout.json` resets it. | The file is committed, so changes show in git history. |
 | Charges at today's rates for all years; tax simplified. | Older years' costs are approximate. | Labelled on every report. |
-| Prices are split-adjusted. | Quantities are in adjusted units; a circuit-lock tolerance would widen before a big split. | Labelled; locks are off. |
+| Prices are split-adjusted. | Quantities are in adjusted units; a circuit-lock tolerance would widen before a big split. | Labelled; locks are off by default. |
 | Surveillance is not modelled unless the proxy is calibrated. | Entries into flagged names are allowed. | Labelled; `backtest.surv_proxy --calibrate`. |
 | The simple design is an overlay on `live_rules`. | It runs the `live_rules` class. | Each simple overlay sets `strategy.label` (`simple`, `simple_keep30`, `simple_no_small`), the holdout key, so it has its own holdout record; an overlay without a label shares `live_rules`'s. |
 

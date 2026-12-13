@@ -26,7 +26,7 @@ OLD = json.loads((Path(__file__).parent / "old_core.json").read_text(encoding="u
 def make_feed(spans: dict[str, list[str]], closes: dict[str, float] | None = None) -> Feed:
     closes = closes or {}
     series = {t: bars(t, days, closes.get(t, 100.0 + i * 10)) for i, (t, days) in enumerate(spans.items())}
-    return Feed.from_pit(PitData(series, bars("^NSEI", DAYS, 10000.0), {"LargeCap": sorted(spans)}))
+    return Feed(PitData(series, bars("^NSEI", DAYS, 10000.0), {"LargeCap": sorted(spans)}))
 
 
 def session(ledger: Ledger, asof: str, signals: list[dict], open_price, carry: int) -> tuple[float, list[str]]:

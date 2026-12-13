@@ -4,10 +4,12 @@ The old backtest/fills.py is read from commit 80f3d02 with `git show` (it import
 module, so the references are the old code's output. As a check, its fills.vanish run again must give old_core.json's stored vanish
 case. Run it after make_fixtures.py.
 
-This script runs only at commit 80f3d02, where the old core (backtest/replay.py, fills.py, targets.py) and the tests it reads
-still exist; at any later commit its imports fail. It is kept as the record of how the stored fixtures were made, not to be run
-again: the old core is gone, so the fixtures cannot be regenerated, only read. pytest does not collect it (the name does not
-start with test_). To run it anyway, in a full clone (not a shallow one, which may lack 80f3d02), with no worktree:
+This script is meant for commit 80f3d02: it reads the old fills.py from that commit and uses test_ledger's helpers as they were
+there. Its imports also succeed at later commits (it imports only the current engine's Ledger and test_ledger), so main refuses
+to run unless `git rev-parse HEAD` starts with 80f3d02: elsewhere it would rewrite old_core.json's ledger cases against other
+tests. It is kept as the record of how the stored fixtures were made, not to be run again: the old core is gone, so the
+fixtures cannot be regenerated, only read. pytest does not collect it (the name does not start with test_). To run it anyway,
+in a full clone (not a shallow one, which may lack 80f3d02), with no worktree:
   git clone <this repo> /tmp/old-core && cd /tmp/old-core && git checkout 80f3d02
   cp <this repo>/tests/backtest/engine/make_fixtures_ledger.py tests/backtest/engine/
   uv run --project backtest python tests/backtest/engine/make_fixtures_ledger.py
@@ -31,6 +33,18 @@ import backtest  # noqa: E402
 from backtest.engine.ledger import Ledger  # noqa: E402
 
 OLD_COMMIT = "80f3d02"
+
+
+def require_old_commit() -> None:
+    """Exit with a message unless HEAD is commit 80f3d02: at any other commit a run would rewrite the tracked fixtures from other
+    code."""
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        head = ""
+    if not head.startswith(OLD_COMMIT):
+        sys.exit(f"{Path(__file__).name}: refused: HEAD is {head or 'unknown'}, not {OLD_COMMIT}. It writes the tracked fixtures from "
+                 f"the old core and runs only in a checkout of {OLD_COMMIT} (see the module text).")
 
 
 def old_fills():
@@ -115,6 +129,7 @@ def buys_first_case(fills) -> dict:
 
 
 def main() -> None:
+    require_old_commit()
     global tl  # noqa: PLW0603 -- the old test_ledger module, imported once the old fills module is in place
     fills = old_fills()
     sys.modules["backtest.fills"], backtest.fills = fills, fills  # test_ledger at 80f3d02 imports it for its helpers

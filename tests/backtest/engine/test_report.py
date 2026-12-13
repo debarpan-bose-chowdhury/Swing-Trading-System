@@ -164,6 +164,10 @@ class Report(unittest.TestCase):
                         "Trades", "Charges and tax", "Warnings and labels", "Manifest and config"):
             self.assertIn(f"<h2>{heading}</h2>", page)
         self.assertIn("<details><summary>2020:", page)  # trades grouped by exit year
+        # the verdict's tax asymmetry is disclosed beside the windows (and the holdout section) on every page
+        windows = page[page.index("<h2>Rolling windows</h2>"):page.index("<h2>Holdout</h2>")]
+        self.assertIn("taxed as if sold at each window or holdout end", windows)
+        self.assertIn("tilts pass/fail toward the strategy", windows)
 
     def test_nan_becomes_null(self):
         rep = build(bench_gap=True)

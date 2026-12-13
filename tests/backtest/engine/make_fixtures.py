@@ -1,7 +1,8 @@
 """Task 17: write the old core's outputs (commit 80f3d02) as stored fixtures, before the old core is deleted.
 
 This script runs only at commit 80f3d02, where the old core (backtest/replay.py, fills.py, targets.py) and the tests it reads
-still exist; at any later commit its imports fail. It is kept as the record of how the stored fixtures were made, not to be run
+still exist; at any later commit its imports fail, and main refuses to run unless `git rev-parse HEAD` starts with 80f3d02, so
+it cannot rewrite the tracked golden.json and old_core.json from other code. It is kept as the record of how the stored fixtures were made, not to be run
 again: the old core is gone, so the fixtures cannot be regenerated, only read. pytest does not collect it (the name does not
 start with test_). To run it anyway, in a full clone (not a shallow one, which may lack 80f3d02), with no worktree:
   git clone <this repo> /tmp/old-core && cd /tmp/old-core && git checkout 80f3d02
@@ -20,11 +21,31 @@ import copy
 import hashlib
 import json
 import math
+import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
+
+OLD_COMMIT = "80f3d02"
+
+
+def require_old_commit() -> None:
+    """Exit with a message unless HEAD is commit 80f3d02: at any other commit a run would rewrite the tracked fixtures from other
+    code."""
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        head = ""
+    if not head.startswith(OLD_COMMIT):
+        sys.exit(f"{Path(__file__).name}: refused: HEAD is {head or 'unknown'}, not {OLD_COMMIT}. It writes the tracked fixtures from "
+                 f"the old core and runs only in a checkout of {OLD_COMMIT} (see the module text).")
+
+
+if __name__ == "__main__":
+    require_old_commit()  # before the old core's imports, which fail at later commits
+
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -257,7 +278,7 @@ def targets_case() -> dict:
         gaps = set(t.days[i - 170:i - 1:6])
         series = {k: (df[~df.Date.isin(gaps)].reset_index(drop=True) if k in BUCKETS["SmallCap"] else df) for k, df in t.data.series.items()}
         old = Targets(pit.PitData(series, t.data.index, t.data.buckets), t.cfg)
-        feed, compat = Feed.from_pit(pit.PitData(series, t.data.index, t.data.buckets)), t.rules(single_path=False)
+        feed, compat = Feed(pit.PitData(series, t.data.index, t.data.buckets)), t.rules(single_path=False)
         out = {d: digest(old.build(d)) for d in t.dates() if d >= t.days[210]}
         for d, v in out.items():
             assert digest(compat.targets(t.at(d, feed))) == v, d
@@ -267,6 +288,7 @@ def targets_case() -> dict:
 
 
 def main() -> None:
+    require_old_commit()
     here = REPO / "tests/backtest/engine"
     g = golden()
     (here / "golden.json").write_text(json.dumps(g, indent=None, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")

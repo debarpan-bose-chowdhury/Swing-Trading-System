@@ -5,7 +5,7 @@
   "strategy": { "name": "live_rules", "singlePath": true },
   "engine": { "compat": false },
   "ledger": { "paise": true, "delistGraceSessions": 5, "writeOffShare": 0.0 },
-  "execution": { "slippage": { "model": "fixed", "k": null }, "volumeCapPct": null, "circuitLocks": false },
+  "execution": { "slippage": { "model": "fixed", "k": null }, "volumeCapPct": null, "circuitBandPct": null },
   "evaluation": { "windowPassShare": 0.6, "windowYears": 3, "stepYears": 1, "holdoutDays": 730, "holdoutFile": "backtest/holdout.json" },
   "tax": { "schedule": [
     { "from": "2008-04-01", "stcgPct": 0.15, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.03 },

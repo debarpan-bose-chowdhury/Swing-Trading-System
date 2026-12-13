@@ -3,7 +3,8 @@
   python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--start D] [--end D]
                          [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--fixes] [--workers N]
 
-Exit codes as in the app: 0 ok, 1 failed or refused, 2 busy, 3 gate not met (run the upstream stage first).
+Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a flag of the old CLI says what replaced it),
+2 busy, 3 gate not met (run the upstream stage first).
 
 - --check validates every config section, the compat and compare overlays and the app configs, and says where the holdout
   starts (read-only: it never pins the start). No network, no writes.
@@ -16,6 +17,8 @@ Exit codes as in the app: 0 ok, 1 failed or refused, 2 busy, 3 gate not met (run
   first time a run needs it. Without --open-holdout a run ends the day before it, and the data the engine gets is cut there,
   so nothing on or after the holdout start can be read. --open-holdout runs through the data's end, scores the holdout against
   the taxed Nifty 50 TRI and records the opening; a second opening of the same strategy needs --reopen-holdout "<reason>".
+  With no TRI imported --open-holdout is refused (before anything is pinned or recorded): the opening is never spent against
+  the price index.
 - --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
 - --fixes (design 16.1) runs compat, compat with each result-changing fix switched to its default alone (ledger.paise,
   ledger.delistGraceSessions, strategy.singlePath, engine.compat = the Calendar clock) and the full default, all point-in-time with
@@ -50,7 +53,7 @@ from backtest import checks, config, diagnose, pit, prep, surv_proxy, tax, worke
 from backtest.dividends import Dividends
 from backtest.engine import analyzer, clock, evaluation, loop, report
 from backtest.engine.broker import Broker
-from backtest.engine.execution import Models, SqrtSlippage, VolumeCap
+from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
 from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
@@ -101,7 +104,10 @@ def execution_models(cfg: dict, risk: dict) -> Models:
     sl = ex["slippage"]
     slippage = SqrtSlippage(risk["costs"], sl["k"]) if sl["model"] == "sqrt" else None  # fixed: fill_action's own per-bucket bps
     cap = VolumeCap({b: p / 100 for b, p in ex["volumeCapPct"].items()}) if ex["volumeCapPct"] else None
-    return Models(risk["costs"], slippage, cap, None)  # circuit locks: no band source (config refuses circuitLocks true)
+    bands = ex.get("circuitBandPct")
+    # Circuit locks (design section 8): no per-name band history is stored, so every name uses its bucket's default band.
+    circuit = CircuitLock(dict(bands), lambda ticker: None) if bands else None
+    return Models(risk["costs"], slippage, cap, circuit)
 
 
 def holdout_of(cfg: dict) -> evaluation.Holdout:
@@ -171,7 +177,8 @@ class Plan:
 def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
             label: str = "run") -> Plan:
     """Validate what a run uses, apply the lock, check the TRI covers the span, then pin the holdout start. Raises Refused (or
-    HoldoutError) before any simulation; a refused run writes nothing."""
+    HoldoutError) before any simulation; a refused run writes nothing. An opening needs an imported TRI: the pass rule is "beats
+    the Nifty 50 TRI", so the one-time opening is never spent against the price index."""
     config.validate(cfg, config.RUN_SECTIONS)
     idx = index_frame(cfg)
     dates = list(idx.Date)
@@ -187,6 +194,10 @@ def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
     if not open_holdout and end is not None and end >= hstart:
         raise Refused(f"the end {end} is on or after the holdout start {hstart}: the holdout is locked; add --open-holdout to open it "
                       f"(each opening is recorded in {holdout.path})")
+    if open_holdout and tri_dates(cfg) is None:
+        raise Refused("--open-holdout needs the Nifty 50 TRI: none is imported, so the holdout would be scored against the price index "
+                      "and the one-time opening spent on the weaker benchmark; import the TRI first with "
+                      "`python -m backtest.prep --benchmark FILE`")
     _check_tri(cfg, idx, start, end or (dates[-1] if open_holdout else _day_before(hstart)), None if open_holdout else hstart)
     holdout.start(dates[-1])
     if open_holdout:
@@ -296,7 +307,7 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
     if data.index.empty:
         raise Refused(f"no index rows before the holdout start {plan.holdout_start}")
     data_hash = data.data_hash()  # the stored data, before the clock carries index closes over its gaps
-    feed, cal = Feed.from_pit(data), Calendar(risk["paths"]["calendar"])
+    feed, cal = Feed(data), Calendar(risk["paths"]["calendar"])
     start = run_start(cfg, plan.start, data.index, analyst)
     sessions = clock.sessions(cal, feed, start, plan.end, compat=cfg["engine"]["compat"])  # may add carried rows to data.index
     if not sessions:
@@ -323,12 +334,23 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
 
 # --- the result ---------------------------------------------------------------------------------------------------------
 def git_commit() -> str:
+    """HEAD's commit, with "-dirty" appended when the work tree has changes (git status --porcelain is not empty; git-ignored
+    files such as backtest/data do not count). "unknown" when git cannot say; a failed status check keeps the bare commit."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=Path(__file__).resolve().parent, capture_output=True, text=True, check=True,
+                              timeout=10).stdout.strip()
+
     try:
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent, capture_output=True, text=True, check=True,
-                             timeout=10).stdout.strip()
-        return sha or "unknown"
+        sha = git("rev-parse", "HEAD")
     except (OSError, subprocess.SubprocessError):
         return "unknown"
+    if not sha:
+        return "unknown"
+    try:
+        dirty = bool(git("status", "--porcelain"))
+    except (OSError, subprocess.SubprocessError):
+        dirty = False
+    return sha + ("-dirty" if dirty else "")
 
 
 def _version(name: str) -> str:
@@ -365,11 +387,12 @@ def _labels(o: Outcome) -> list[str]:
               + ("single path" if o.single_path else "per-bucket window (compat)"),
               f"Realism: slippage {sl['model']}" + (f" (k {sl['k']} bps)" if sl["model"] == "sqrt" else " (per-bucket bps)")
               + f"; volume cap {ex['volumeCapPct'] or 'off'}" + (" % of the session's volume" if ex["volumeCapPct"] else "")
-              + "; circuit locks off",
+              + (f"; circuit locks on (band {ex['circuitBandPct']} % per bucket)" if ex.get("circuitBandPct") else "; circuit locks off"),
               SPLIT_LABEL,
               report.WINDOWS_LABEL,
               PRICE_BENCH_LABEL if o.bench_kind == "price" else report.TRI_BENCH_LABEL,
-              report.VS_BENCH_LABEL]
+              report.VS_BENCH_LABEL,
+              report.VERDICT_TAX_LABEL]
     if not o.has_dividends:
         labels.append(report.NO_DIVIDENDS_LABEL)
     if o.bench_gaps:
@@ -538,9 +561,14 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
         won = f"{sum(1 for w in r['windows'] if w['won'])}/{len(r['windows'])}"
         lines.append(f"{p.label:<16}{_fmt(post['cagr']):>12}{_fmt(post['maxDrawdown']):>9}{_fmt(post['sharpe']):>8}{_fmt(post['vsBenchmark']['excessCagr']):>9}"
                      f"{won:>9}{len(dl):>7}{sum(v['qty'] * (v['lastClose'] - v['price']) for v in dl):>15,.0f}{len(r['restarts']):>9}{len(r['fills']):>7}")
-    if any(not got[p.label]["fills"] for p in plans):
-        lines.append("WARNING: a case made 0 fills. At Rs 1 lakh the live sizing minimums stop every order, so the figures above are cash. "
-                     "Re-run with e.g. --set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500")
+    idle = [p for p in plans if not got[p.label]["fills"]]
+    if idle:
+        capital = idle[0].cfg["capital"]["inr"]
+        lines.append(f"WARNING: 0 fills in {', '.join(p.label for p in idle)}: those figures are cash. With Rs {capital:,.0f} of "
+                     "capital the orders can fall under the live minimum order size (risk.sizing.minNewOrderInr) once the drawdown "
+                     "ladder caps investment; see doc/backtest/guide.md section 10, the row on a run that sits in cash. To see the "
+                     "run without that, lower the minimums for it, e.g. --set risk.sizing.minNewOrderInr=3000 "
+                     "--set risk.sizing.minAdjustmentInr=1500")
     return "\n".join(lines), paths
 
 
@@ -648,7 +676,7 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
         else:
             notes.append(f"no {pit.INDEX_KEY} index under {cfg['paths']['appData']}/market: the holdout start is not computed here")
         if not benchmark_path(cfg).exists():
-            notes.append("no Nifty 50 TRI imported: runs compare with the price index (run prep --benchmark)")
+            notes.append("no Nifty 50 TRI imported: runs compare with the price index and --open-holdout is refused (run prep --benchmark)")
         elif dates:  # the widest span a run uses: an opened run's, from the default start to the end of the data (or window.end)
             _check_tri(cfg, idx, None, cfg["window"]["end"] or dates[-1], None)
             notes.append(f"Nifty 50 TRI covers the runs' span (up to {prep.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
@@ -659,8 +687,27 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
     return 0
 
 
+# Flags of the old CLI, refused with what to use instead (argparse alone would exit 2, the code that means "busy").
+REMOVED_FLAGS = {
+    "--single": "--single was removed: one run is the only mode now; drop the flag",
+    "--universe": "--universe was removed: the point-in-time universe is the default; for today's names use "
+                  "--overlay backtest/config/compare/today.json",
+    "--no-auto-restart": "--no-auto-restart was removed: put {\"ladder\": {\"autoRestart\": {\"enabled\": false}}} in a file and "
+                         "pass it with --overlay FILE (--set edits only the live risk and analyst configs)",
+}
+
+
+class _UsageError(Exception):
+    """A command line argparse rejects: main prints it with the usage and exits 1, not argparse's 2 (2 means busy)."""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):
+        raise _UsageError(message)
+
+
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="backtest.run", description="Backtest on the event-driven engine.")
+    p = _Parser(prog="backtest.run", description="Backtest on the event-driven engine.")
     p.add_argument("--check", action="store_true", help="validate the config, overlays and app configs only (no network, no writes)")
     p.add_argument("--overlay", action="append", default=[], metavar="FILE",
                    help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/compat.json")
@@ -679,7 +726,16 @@ def main(argv: list[str] | None = None) -> int:
                    help="the per-fix table: compat, compat with each fix (paise, delisting grace, single path, calendar clock) on alone, "
                         "and the default, on the point-in-time universe before the holdout start, in parallel processes")
     p.add_argument("--workers", type=int, help="--compare, --fixes: parallel processes (default compute.workers; 1 = one after another)")
-    args = p.parse_args(argv)
+    given = sys.argv[1:] if argv is None else argv
+    removed = [hint for flag, hint in REMOVED_FLAGS.items() if any(a == flag or a.startswith(flag + "=") for a in given)]
+    try:
+        if removed:
+            raise _UsageError("; ".join(removed))
+        args = p.parse_args(argv)
+    except _UsageError as e:
+        p.print_usage(sys.stderr)
+        print(f"run: {e}", file=sys.stderr)
+        return 1
     if args.check:
         return check(args.overlay, args.set, args.strategy)
     try:

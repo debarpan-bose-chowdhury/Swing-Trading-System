@@ -9,7 +9,8 @@ Every command runs from the repo root with the backtest's own uv project:
 uv run --project backtest python -m backtest.<module> <flags>
 ```
 
-Exit codes: 0 ok, 1 failed or refused (the message says why), 3 an input is missing (run the upstream stage it names).
+Exit codes: 0 ok, 1 failed or refused (the message says why; a bad command line too), 3 an input is missing (run the upstream
+stage it names).
 
 ## 1. Install
 
@@ -87,7 +88,9 @@ trading sessions between two rows.
 
 A run also refuses a TRI that is too short or stale: the TRI must cover the run's first and last session, at most 5 sessions
 short at either end; otherwise the run stops before anything is opened or recorded. Re-import a newer CSV when you add data.
-With no TRI imported, runs compare with the Nifty 50 price index and say so ("this understates the benchmark").
+With no TRI imported, runs compare with the Nifty 50 price index and say so ("this understates the benchmark"), and
+`--open-holdout` is refused: the pass rule is "beats the Nifty 50 TRI", so the one-time opening is never spent against the
+price index. Import the TRI first.
 
 ### 2.5 Optional: the surveillance proxy
 
@@ -125,6 +128,15 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--compare [OVERLAY ...]` | One case per overlay, in parallel processes (section 5). |
 | `--fixes` | The per-fix table: how much each result-changing fix moves the result (section 11). Never opens the holdout. |
 | `--workers N` | `--compare`, `--fixes`: parallel processes (default `compute.workers`; 1 = one after another). |
+
+A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy). Flags of the old CLI are refused
+with what replaced them:
+
+| Old command | New command |
+|---|---|
+| `run --single` | `run` (one run is the only mode now). |
+| `run --universe today` | `run --overlay backtest/config/compare/today.json` (the point-in-time universe is the default). |
+| `run --no-auto-restart` | `run --overlay FILE`, where FILE holds `{"ladder": {"autoRestart": {"enabled": false}}}` (`--set` edits only the live risk and analyst configs). |
 
 ## 4. Overlays and --set
 
@@ -193,7 +205,8 @@ the first time a run needs it and does not move as data grows. `run --check` sho
   are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.
 - **Open once per strategy.** `--open-holdout` runs through the end of the data, scores the holdout against the taxed Nifty 50
   TRI and records the opening (date, strategy version, config hash, result) under the strategy's label (`strategy.label`,
-  else `strategy.name`).
+  else `strategy.name`). It needs the imported TRI (section 2.4): without it the opening is refused before anything is pinned
+  or recorded.
 - **Reopen with a reason.** A second opening for the same label is refused unless you give
   `--reopen-holdout "<reason>"`. The opening number and the reason appear on the report's first line.
 - **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. `live_rules`, `simple`,
@@ -224,6 +237,12 @@ An opened run adds `· holdout opening <n>, reason: <reason>`. A strategy passes
 taxed benchmark on the holdout and in at least `evaluation.windowPassShare` of the rolling windows. Each window's benchmark is a
 buy-and-hold of the TRI, bought with the strategy's post-tax value at the window's start and taxed when sold at its end.
 
+The two sides are not taxed alike. The benchmark is taxed as if sold at each window or holdout end, but the strategy's post-tax
+curve is charged only the tax it has realised by each 31 March: at a window end its unrealised gains carry no tax, and neither
+does tax on sales made since the last 31 March. This tilts pass/fail toward the strategy: a little for a strategy that holds for
+weeks and sells often, more for one that holds positions for years. Every report says so beside the windows and the holdout,
+and as a label. A close pass deserves a second look (architecture section 11).
+
 ### The sections
 
 | Section | What it shows |
@@ -237,7 +256,7 @@ buy-and-hold of the TRI, bought with the strategy's post-tax value at the window
 | Trades | Closed round trips (FIFO pieces) with entry and exit reasons, one collapsible block per year. |
 | Charges and tax | Charges (buy, sell, share of starting capital), tax, dividends. |
 | Warnings and labels | Every warning kind with its count, distinct items and meaning, and every label. |
-| Manifest and config | Git commit, config and data hashes, strategy and version, engine version, Python and package versions, span, wall time; the full config the run used. |
+| Manifest and config | Git commit (ending in `-dirty` when the work tree had uncommitted changes), config and data hashes, strategy and version, engine version, Python and package versions, span, wall time; the full config the run used. |
 
 Metric definitions travel with the numbers (`metrics.definitions` in the JSON). The main Sharpe and Sortino are daily returns
 times the square root of 252, with the risk-free rate from the risk config (`evaluator.riskFreeRatePct`). `sharpeTV` and
@@ -252,8 +271,9 @@ Labels say which modelling choices produced the numbers, so two reports can be c
 (point-in-time with its residual bias, or today's names "biased upward"), charges at current Angel One rates, tax simplifications
 and whether the tax table is confirmed, the owner's ladder restart, surveillance, the engine mode (calendar or compat sessions,
 paise rounding, delisting grace, write-off share, selection path), the realism models, split-adjusted prices, that windows are
-cut from one run, the benchmark (TRI or price index), "No dividends file" when it applies, index rows on days the calendar
-calls closed, and trading days the index has no row for ("index gaps").
+cut from one run, the benchmark (TRI or price index), that the verdict's tax is not like for like (the verdict line above),
+"No dividends file" when it applies, index rows on days the calendar calls closed, and trading days the index has no row for
+("index gaps").
 
 ### Warnings in plain words
 
@@ -346,7 +366,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the analyst's costs; `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
 | | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
 | | `volumeCapPct` | `null` | `null` (off) or `{bucket: percent of the session's volume}`, e.g. `{"SmallCap": 1}`. |
-| | `circuitLocks` | `false` | Must stay `false`: `true` is refused (no historical price-band source). |
+| | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. The old `circuitLocks` switch is gone: `true` is refused with a hint to this key, `false` is ignored. |
 | `evaluation` | `windowPassShare` | `0.6` | Share of rolling windows the strategy must win. |
 | | `windowYears`, `stepYears` | `3`, `1` | Rolling window length and step. |
 | | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
@@ -374,17 +394,18 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `no benchmark row for <first> to <last>: <n> consecutive trading days, more than BENCHMARK_MAX_GAP (5)` | The stored `^NSEI` index misses more than 5 NSE trading days in a row (shorter gaps are carried with `BENCH_GAP`). `prep --scan` lists every missing day (`calendar.noIndexRow`). Fill the index data through the Ticker Data System, start after the gap (`--start`), or, for that run only, use the old engine's dates (an overlay with `{"engine": {"compat": true}}`; the report labels it). |
 | `the end <date> is on or after the holdout start <date>: the holdout is locked` | Pick an earlier `--end`, or open the holdout (section 6). |
 | `the holdout has already been opened <n> time(s) for strategy '<label>'` | Add `--reopen-holdout "<reason>"`, or run under a new `strategy.label`. |
+| `--open-holdout needs the Nifty 50 TRI: none is imported ...` | Import the TRI first (`prep --benchmark FILE`, section 2.4), then open the holdout. |
 | `the imported Nifty 50 TRI (...) does not cover the run's span` | Re-import a TRI CSV that covers the data (`prep --benchmark`), or choose `--start`/`--end` inside it. |
 | `no point-in-time universe: run ... --build-pit first` (exit 3) | Build the universe (section 2.1), or run today's names with `--overlay backtest/config/compare/today.json`. |
 | `universe.mode is 'pit' but universe.adjustValidated is false` | Run `backtest.universe --validate-adjust`, then set it true. |
 | `broker was removed: ...` | Charges and slippage come from the analyst's costs: edit them through `overrides.analyst.costs` in an overlay. The other removed keys (`fill.mode`, `fill.realism`, `capital.composition`) print their replacement the same way. |
-| `execution.circuitLocks: no price-band history is available ...` | Keep `circuitLocks` false (ADR 9). |
+| `execution.circuitLocks: true was replaced by execution.circuitBandPct ...` | Set `execution.circuitBandPct` to a band per bucket (section 9) and drop `circuitLocks` (ADR 9). |
 | `execution.slippage: model sqrt needs k ...` | Give `k` in bps for every bucket. |
 | `unknown strategy '<name>'; known: ...` | Register the strategy (section 8) or fix `strategy.name`. |
 | `--set expects risk.<path>=value or analyst.<path>=value` | `--set` edits the live configs only; change backtest keys in an overlay. |
 | `regime.minRows: the index has <n> rows up to the first session ...` | Start later; the message names the first possible day. |
 | `--compare: two overlays share a file name` | Rename one overlay. |
-| A case or run with 0 fills | The live sizing minimums are above what the capital allows; lower them with `--set` (section 5). |
+| A case or run with 0 fills (`--compare` prints a WARNING naming the case) | The orders fall under the live minimum order size for the capital; see the next row, and lower the minimums for that run with `--set` (section 5). |
 | A run stops trading and sits in cash for years (flat NAV, no fills) | Not an engine fault: the live rules can get stuck. After a drop of 15% or more the ladder caps investment at 50%; with about ₹3 lakh that budget split across the picks gives orders under `sizing.minNewOrderInr` (₹25,000), so every buy is `BELOW_MIN_NOTIONAL`. Once the book is all cash the NAV cannot rise, the drawdown stays above 15% and the ladder never steps back. The Beast run of 13 Dec 2026 hit this on the calendar clock from April 2013; compat avoided it only because it held stocks when it crossed 15%. To see how a run behaves without it, lower the minimum for that run (`--set risk.sizing.minNewOrderInr=...`); the live value is unchanged. |
 | `strategy <name> records no NAV` | The strategy's `nav_row` lacks `nav`. |
 | `risk buckets ... differ from the universe buckets` | The risk config's buckets and the analyst composition (with overrides) must name the same buckets. |

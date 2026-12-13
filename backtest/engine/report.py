@@ -42,6 +42,10 @@ WINDOWS_LABEL = ("Rolling windows are cut from one run (one continuous post-tax 
 NO_DIVIDENDS_LABEL = "No dividends file (backtest/data/dividends.csv; run prep --dividends): no dividends credited"
 VS_BENCH_LABEL = ("vs-benchmark figures compare each curve with the benchmark's pre-tax curve; the verdict compares the post-tax "
                   "curve with a taxed buy-and-hold of the benchmark")
+VERDICT_TAX_LABEL = ("The verdict's tax is not like for like: the benchmark is taxed as if sold at each window or holdout end, but the "
+                     "strategy is charged only the tax it has realised by each 31 March, so its unrealised gains and the current "
+                     "year's realised tax are not charged at a window end. This tilts pass/fail toward the strategy (a little for "
+                     "short holds, more for long ones)")
 
 BENCH_NAMES = {"tri": "Nifty 50 TRI", "price": "Nifty 50 price index"}
 VS_BENCH = analyzer.VS_BENCH_KEYS
@@ -524,7 +528,7 @@ def _windows(rep: dict) -> str:
              _signed(w["excess"], pct(w["excess"])) if w["excess"] is not None else "–", "yes" if w["won"] else "no"] for w in ws]
     head = (f"<p>Won {won} of {len(ws)} windows ({e(pct(v['windowShare'], 0))}); passing needs {e(pct(need, 0))}: windows "
             f"{e(v['windows'])}. Each window's benchmark is a taxed buy-and-hold of the {e(rep['benchmarkName'])}, bought with the "
-            "strategy's post-tax value at the window start.</p>")
+            f"strategy's post-tax value at the window start.</p><p class=\"note\">{e(VERDICT_TAX_LABEL)}.</p>")
     table = _table(["Start", "End", "CAGR", "Max drawdown", "Benchmark CAGR", "Excess", "Won"], rows, left=2) if ws else \
         '<p class="note">No window fits in the in-sample span.</p>'
     return "<h2>Rolling windows</h2>" + head + table
@@ -539,7 +543,7 @@ def _holdout(rep: dict) -> str:
     rows = [["Holdout start", e(h["start"])], ["Span", e(span)], ["Opening", e(h.get("opening"))], ["Reason", e(h.get("reason") or "–")],
             ["Strategy post-tax CAGR", e(pct(h.get("cagr")))], ["Taxed benchmark CAGR", e(pct(h.get("benchCagr")))],
             ["Excess", e(pct(h.get("excess")))], ["Result", e(rep["verdict"]["holdout"])]]
-    return "<h2>Holdout</h2>" + _table(["", ""], rows)
+    return "<h2>Holdout</h2>" + _table(["", ""], rows) + f'<p class="note">{e(VERDICT_TAX_LABEL)}.</p>'
 
 
 def _stress(rep: dict) -> str:

@@ -1,6 +1,6 @@
 # Backtest engine upgrade: design
 
-Status: draft for Deba's approval. Base branch: `refactor-layers`. Work branch: `claude/backtest-core-rewrite`.
+Status: approved and implemented (13 Dec 2026). Base branch: `refactor-layers`. Work branch: `claude/backtest-core-rewrite`.
 
 ## 1. Intent and why
 

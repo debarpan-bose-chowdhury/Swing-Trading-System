@@ -61,7 +61,7 @@ class Backtest:
     the calendar calls over (the data's unfinished last week is not a rebalance date), oldest first."""
 
     def __init__(self, data: PitData, acfg: dict):
-        self.data, self.feed, self.cal = data, Feed.from_pit(data), Calendar(acfg["paths"]["calendar"])
+        self.data, self.feed, self.cal = data, Feed(data), Calendar(acfg["paths"]["calendar"])
         self.rules = LiveRules({"buckets": list(data.buckets)}, acfg, None, single_path=False)  # targets() reads only the buckets
         close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
         h = regime.regime_history(close, acfg["regime"]["persistenceWeeks"], regime.windows_of(acfg), **regime.shape_of(acfg))

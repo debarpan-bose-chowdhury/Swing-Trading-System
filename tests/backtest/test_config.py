@@ -37,9 +37,29 @@ class ConfigTests(unittest.TestCase):
         self.bad(lambda c: c["stress"].update(x=[["2020-02-01", "2019-01-01"]]))
         self.bad(lambda c: c["compute"].update(workers=9))
 
-    def test_realism_layers_must_stay_off_until_implemented(self):
+    def test_old_realism_switches_are_refused(self):
         self.bad(lambda c: c["fill"].update(realism={"bands": False}))  # removed: the realism models are the execution block
-        self.bad(lambda c: c["execution"].update(circuitLocks=True))  # no band source to detect a lock
+        self.bad(lambda c: c["execution"].update(circuitLocks=True))  # replaced by execution.circuitBandPct
+
+    def test_circuit_band_pct_is_off_by_default_and_a_per_bucket_band(self):
+        self.assertIsNone(cfg()["execution"]["circuitBandPct"])  # off: the default run has no circuit locks
+        with self.assertRaisesRegex(ValueError, "circuitBandPct"):
+            c = cfg()
+            c["execution"]["circuitLocks"] = True
+            config.validate(c)  # the refusal points to the new key
+        for bad in (0, 20, {}, {"LargeCap": 0}, {"LargeCap": -5}, {"LargeCap": 120}, {"LargeCap": True}, {"LargeCap": "20"}):
+            self.bad(lambda c, bad=bad: c["execution"].update(circuitBandPct=bad))
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            c = cfg()
+            c["execution"]["circuitBandPct"] = {"Mega": 20}
+            config.validate(c, buckets=["LargeCap", "MidCap", "SmallCap"])
+        for good in (None, {"LargeCap": 20}, {"LargeCap": 20, "MidCap": 20, "SmallCap": 10}, {"SmallCap": 2.5}):
+            c = cfg()
+            c["execution"]["circuitBandPct"] = good
+            config.validate(c, buckets=["LargeCap", "MidCap", "SmallCap"])  # a bucket left out has no band (no lock)
+        c = cfg()
+        c["execution"]["circuitLocks"] = False  # the old switch set false is accepted: it changes nothing
+        config.validate(c)
 
     def test_write_off_share_is_a_ledger_setting(self):
         c = cfg()

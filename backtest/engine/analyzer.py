@@ -201,7 +201,8 @@ def per_year(nav) -> dict[str, float]:
 
 
 def stress(nav: pd.DataFrame, windows: dict) -> dict:
-    """Pre-tax strategy vs benchmark for each stress span that overlaps the simulated range. nav: the loop's NAV frame."""
+    """Pre-tax strategy vs the Nifty 50 price index (the NAV frame's bench_close) for each stress span that overlaps the simulated
+    range. nav: the loop's NAV frame."""
     s = nav.set_index("date")
     strat, bench = s.nav.pct_change().dropna(), s.bench_close.pct_change().dropna()
     out = {}

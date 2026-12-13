@@ -31,7 +31,7 @@ def make_calendar(test: unittest.TestCase) -> Calendar:
 
 
 def make_feed(bench_days: list[str], closes=10000.0) -> Feed:
-    return Feed.from_pit(PitData({"AAA": bars("AAA", DAYS)}, bars("^NSEI", bench_days, closes), {"LargeCap": ["AAA"]}))
+    return Feed(PitData({"AAA": bars("AAA", DAYS)}, bars("^NSEI", bench_days, closes), {"LargeCap": ["AAA"]}))
 
 
 def calendar_days() -> list[str]:

@@ -4,8 +4,8 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted; the model exists but cannot be switched on. `execution.circuitLocks: true` is refused by config validation because
-no historical price-band source exists.
+Accepted. Off by default; switched on by `execution.circuitBandPct`, a default band per bucket (updated 13 Dec 2026: the model
+was first built but refused by validation for lack of a band source).
 
 ## Context
 
@@ -21,13 +21,18 @@ lock usually moves slightly less than the band). A buy does not fill at an upper
 whole order waits like a volume-cap remainder (`CIRCUIT_LOCK:<ticker>`). The band is the name's own when known, else the
 bucket's default.
 
-The runner never builds a `CircuitLock` today: `config.validate` refuses `circuitLocks: true` with the reason that there is no
-band source (`NO_BAND_SOURCE` in `backtest/config.py`), and the report's realism label always says "circuit locks off".
+The band source is the config: `execution.circuitBandPct` is `null` (off, the default) or `{bucket: band in percent}`. When it
+is set, the runner's `execution_models` builds `CircuitLock(circuitBandPct, a per-name lookup that answers None)`, so every name
+uses its bucket's default band (no dated per-name bands are stored); a bucket left out has no locks. The report's realism
+label names the bands. The first switch, `execution.circuitLocks`, is gone: `true` is refused with a hint to the new key,
+`false` is ignored.
 
 ## Consequences
 
-- Results do not model locked days; a strategy that trades small, volatile names may be filled on days it could not be.
-- Switching it on needs a band source: dated per-name bands, or a per-bucket default band in the config, then the runner
-  wiring `CircuitLock` into `execution_models`.
+- By default results do not model locked days; a strategy that trades small, volatile names may be filled on days it could
+  not be. Setting `circuitBandPct` models them.
+- A bucket band is an approximation: a name whose real band differs from its bucket's (NSE moves names between 2%, 5%, 10% and
+  20% bands) is judged against the wrong band. Dated per-name bands would remove that, through the lookup `CircuitLock` already
+  takes.
 - Known limit of the model when it is enabled: the tolerance uses the split-adjusted previous close, so before a large split
   the one-tick tolerance widens; a flat bar near the band could then read as a lock.

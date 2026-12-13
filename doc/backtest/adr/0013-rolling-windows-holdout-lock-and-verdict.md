@@ -47,3 +47,13 @@ The simple designs run the `live_rules` class, so keyed by `strategy.name` their
 A label names the class it was set with: `--strategy NAME` that changes the class away from the config's `strategy.name` drops
 the config's label, so the run is keyed by NAME (to key another class under its own label, set both `strategy.name` and
 `strategy.label` in an overlay).
+
+## Amendment (2026-12-13): an opening needs the TRI, and the verdict's tax asymmetry is disclosed
+
+- The pass rule is "beats the Nifty 50 TRI", so `--open-holdout` is refused when no TRI is imported (the run would fall back
+  to the price index and spend the one-time opening on the weaker benchmark). The refusal comes before anything is pinned or
+  recorded.
+- The two sides of the verdict are not taxed alike: the benchmark is taxed as if sold at each window or holdout end, while the
+  strategy's post-tax curve is charged only the tax realised by each 31 March. This tilts pass/fail toward the strategy (small
+  for short holds, larger for long ones). Every report says so; the computation is unchanged. The proper fix, valuing the
+  strategy as if liquidated at each window's start and end, is listed under the risks (architecture section 11).

@@ -29,15 +29,16 @@ CONFIG_PATH = "backtest/config/backtest.json"
 REMOVED = {
     ("broker",): "charges come from the risk config's costs (read from the Analyst's costs; edit them through overrides.analyst.costs)",
     ("fill", "mode"): "fills are always at the next session's open",
-    ("fill", "realism"): "the realism models are the execution block (slippage, volumeCapPct, circuitLocks)",
+    ("fill", "realism"): "the realism models are the execution block (slippage, volumeCapPct, circuitBandPct)",
     ("capital", "composition"): "the analyst composition is used (set overrides.analyst.composition to change it)",
 }
 # Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
 SECTIONS = ("removed", "window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "bhav", "universe", "compute",
             "strategy", "engine", "ledger", "execution", "evaluation")
 RUN_SECTIONS = tuple(s for s in SECTIONS if s not in ("prep", "bhav"))
-NO_BAND_SOURCE = ("execution.circuitLocks: no price-band history is available (the surveillance proxy and the stored data carry no "
-                  "bandPct, and there is no per-bucket default band), so a lock cannot be detected; keep it false")
+CIRCUIT_LOCKS_MOVED = ("execution.circuitLocks: true was replaced by execution.circuitBandPct, a band in percent per bucket "
+                       "(e.g. {\"LargeCap\": 20, \"MidCap\": 20, \"SmallCap\": 10}); null keeps circuit locks off. "
+                       "Remove circuitLocks or set it false")
 
 
 def _is_date(v) -> bool:
@@ -96,10 +97,10 @@ def _execution(cfg: dict, buckets: list[str] | None) -> None:
         raise ValueError("execution.slippage: model sqrt needs k (basis points, greater than 0) for every bucket")
     _per_bucket(sl.get("k"), "execution.slippage.k", None, buckets, every=sl["model"] == "sqrt")
     _per_bucket(ex.get("volumeCapPct"), "execution.volumeCapPct (percent of the session's volume)", 100, buckets, every=False)
-    if not isinstance(ex.get("circuitLocks"), bool):
-        raise ValueError("execution.circuitLocks: true or false")
-    if ex["circuitLocks"]:
-        raise ValueError(NO_BAND_SOURCE)
+    # circuitBandPct: null (off) or {bucket: band %}; a bucket left out has no band, so no lock for its names (CircuitLock).
+    _per_bucket(ex.get("circuitBandPct"), "execution.circuitBandPct (the price band in percent, e.g. 20)", 100, buckets, every=False)
+    if ex.get("circuitLocks") not in (None, False):  # the old switch: absent or false is accepted (it changes nothing)
+        raise ValueError(CIRCUIT_LOCKS_MOVED)
 
 
 def _strategy(cfg: dict) -> None:
@@ -319,7 +320,11 @@ def app_configs(cfg: dict) -> tuple[dict, dict]:
 
 
 def config_hash(cfg: dict, risk: dict, analyst: dict) -> str:
-    """Hash of everything that decides a result (paths excluded: they say where, not what)."""
+    """The first 16 hex digits of a SHA-256 over the whole backtest config and the risk and analyst configs as the run used them.
+
+    Only the risk and analyst configs' own `paths` blocks are left out. Everything in the backtest config is hashed, including
+    keys that do not change a result: its `paths` block, `evaluation.holdoutFile` and any overlay's `_note` text, so two runs
+    that differ only there get different hashes."""
     blob = json.dumps({"backtest": cfg, "risk": {k: v for k, v in risk.items() if k != "paths"},
                        "analyst": {k: v for k, v in analyst.items() if k != "paths"}}, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]

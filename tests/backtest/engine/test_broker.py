@@ -36,7 +36,7 @@ LOG = logging.getLogger("test.broker")
 def make_feed(spans: dict[str, list[str]], close: dict | None = None, volume: dict | None = None) -> Feed:
     close, volume = close or {}, volume or {}
     series = {t: bars(t, days, close.get(t, 100.0 + i * 10), volume=volume.get(t, 1000)) for i, (t, days) in enumerate(spans.items())}
-    return Feed.from_pit(PitData(series, bars("^NSEI", DAYS, 10000.0), {"LargeCap": sorted(spans)}))
+    return Feed(PitData(series, bars("^NSEI", DAYS, 10000.0), {"LargeCap": sorted(spans)}))
 
 
 class OpenOnly:
@@ -182,7 +182,7 @@ class ShadowParity(unittest.TestCase):
         return {"asOf": self.days[i], "executionDate": nxt, "actions": acts}
 
     def test_day_by_day_against_shadow_apply(self):
-        ledger, broker, feed = Ledger(100000.0, paise=False), Broker(shadow.LOOKBACK_DAYS, OFF), Feed.from_pit(self.data)
+        ledger, broker, feed = Ledger(100000.0, paise=False), Broker(shadow.LOOKBACK_DAYS, OFF), Feed(self.data)
         shadow.seed(self.cfg, Portfolio("actual", Path("s"), Path("n"), Path("g"), ledger.book(), 100000.0), self.days[0])
         sig_dir = shadow.root(self.cfg) / "signals"
         sig_dir.mkdir(parents=True)
@@ -346,7 +346,7 @@ class Spill(unittest.TestCase):
     def test_circuit_lock_waits_whole_without_a_cap_warning(self):
         frame = bars("T", DAYS, 100.0)
         frame.loc[1, ["Open", "High", "Low", "Close"]] = 120.0  # flat at +20%: an upper lock
-        feed = Feed.from_pit(PitData({"T": frame}, bars("^NSEI", DAYS, 10000.0), {"LargeCap": ["T"]}))
+        feed = Feed(PitData({"T": frame}, bars("^NSEI", DAYS, 10000.0), {"LargeCap": ["T"]}))
         ledger = Ledger(CAPITAL, paise=False)
         broker = Broker(7, Models(COSTS, circuit=CircuitLock({"LargeCap": 20}, lambda t: None)))
         broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 50, "B")])

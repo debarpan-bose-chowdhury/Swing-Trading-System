@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -55,6 +56,14 @@ class Runner(World):
         loader.start()
         self.addCleanup(loader.stop)
 
+    def tri(self, first: int = 0, last: int = 899) -> None:
+        """An imported Nifty 50 TRI over days[first] .. days[last]: the price index scaled (an opening needs one)."""
+        idx = pit.PitData.load(self.data_dir, list(BUCKETS)).index
+        idx = idx[(idx.Date >= self.days[first]) & (idx.Date <= self.days[last])]
+        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"Date": idx.Date, "Close": idx.Close * 1.5}).to_parquet(path, index=False)
+
     def calendar(self, holidays: list[str]) -> None:
         Path("app/config/nse_calendar.json").write_text(json.dumps({"holidays": ["2021-01-01", *holidays], "specialSessions": []}))
 
@@ -94,6 +103,7 @@ class HoldoutLock(Runner):
         """Review Focus 4: rows from the holdout start on are poisoned; a locked run is identical, an opened one is not."""
         opened = self.cfg | {"evaluation": {**self.cfg["evaluation"], "holdoutFile": "hold/open.json"}}
         self.pin(Path("hold/open.json"), self.hstart)
+        self.tri()  # an opening needs the TRI
         clean = self.simulate()
         clean_open = self.simulate(opened, end=self.days[620], open_holdout=True)
         self.poison_from(self.hstart)
@@ -141,6 +151,7 @@ class HoldoutLock(Runner):
         self.assertLess(r["manifest"]["end"], start)
 
     def test_a_second_opening_needs_a_reason_and_is_refused_before_simulating(self):
+        self.tri()  # an opening needs the TRI
         h = Holdout(self.hfile)
         args = ("--start", self.days[400], "--end", self.days[580], "--open-holdout")
         real_write = runner.write
@@ -183,6 +194,25 @@ class HoldoutLock(Runner):
         sim.assert_not_called()
         self.assertEqual(json.loads(self.hfile.read_text())["strategies"], {})
 
+    def test_an_opening_without_the_tri_is_refused_before_anything_is_pinned_or_recorded(self):
+        """The pass rule is "beats the Nifty 50 TRI": with no TRI imported, the one-time opening is refused rather than spent
+        against the price index (a locked run still falls back to the price index)."""
+        self.pin(self.hfile, None)  # not pinned yet: the refusal must not pin it
+        before = self.hfile.read_bytes()
+        with patch.object(runner, "simulate") as sim, patch.object(Holdout, "check_open") as check_open, \
+                patch.object(Holdout, "record") as record:
+            code, _, err = self.main("--start", self.days[400], "--open-holdout")
+        self.assertEqual(code, 1, err)
+        self.assertIn("--open-holdout needs the Nifty 50 TRI", err)
+        self.assertIn("prep --benchmark FILE", err)
+        for m in (sim, check_open, record):
+            m.assert_not_called()
+        self.assertEqual(self.hfile.read_bytes(), before)
+        self.assertEqual(self.runs(), [])
+        with self.assertRaisesRegex(runner.Refused, "needs the Nifty 50 TRI"):
+            runner.prepare(self.cfg, self.days[400], None, open_holdout=True)
+        self.assertEqual(self.hfile.read_bytes(), before)
+
 
 class Cli(Runner):
     def test_overlays_stack_in_order(self):
@@ -218,6 +248,16 @@ class Cli(Runner):
         for label in ("plain", "old_cash"):
             self.assertIn(f"\n{label}", out)
         self.assertIn("2 cases on 2 process(es)", out)
+        self.assertNotIn("0 fills", out)
+
+    def test_compare_warns_on_a_case_with_no_fills(self):
+        Path("cases").mkdir()
+        Path("cases/idle.json").write_text(json.dumps({"overrides": {"risk": {"sizing": {"minNewOrderInr": 10**9}}}}))
+        code, out, err = self.main("--compare", "cases/idle.json", "--start", self.days[400], "--workers", "1")
+        self.assertEqual(code, 0, err)
+        self.assertIn("WARNING: 0 fills in idle: those figures are cash", out)
+        self.assertIn(f"With Rs {self.cfg['capital']['inr']:,.0f} of capital", out)  # the configured capital, not a fixed amount
+        self.assertIn("guide.md section 10", out)
 
     def test_manifest_fields(self):
         code, out, err = self.main("--start", self.days[400], "--losses")
@@ -302,6 +342,7 @@ class Benchmark(Runner):
         r = self.simulate()
         self.assertEqual(r["benchmark"], "price")
         self.assertIn(runner.PRICE_BENCH_LABEL, r["labels"])
+        self.assertIn(report.VERDICT_TAX_LABEL, r["labels"])  # the verdict's tax asymmetry is disclosed on every run
 
     def test_the_imported_tri_is_the_benchmark(self):
         idx = pit.PitData.load(self.data_dir, list(BUCKETS)).index
@@ -323,13 +364,6 @@ class Benchmark(Runner):
 class TriCoverage(Runner):
     """An imported TRI that does not cover the run's span (beyond prep.BENCHMARK_MAX_GAP sessions at either end) is refused before
     the holdout is checked, opened, pinned or recorded, and before anything is simulated; --check fails on it too."""
-
-    def tri(self, first: int, last: int) -> None:
-        idx = pit.PitData.load(self.data_dir, list(BUCKETS)).index
-        idx = idx[(idx.Date >= self.days[first]) & (idx.Date <= self.days[last])]
-        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({"Date": idx.Date, "Close": idx.Close * 1.5}).to_parquet(path, index=False)
 
     def refused(self, *argv: str) -> str:
         before = self.hfile.read_bytes()
@@ -378,6 +412,40 @@ class TriCoverage(Runner):
         code, out, err = self.main("--check")
         self.assertEqual(code, 0, err)
         self.assertIn("Nifty 50 TRI covers", out)
+
+
+class CircuitLocks(Runner):
+    """execution.circuitBandPct (design section 8): off by default; a per-bucket band reaches the broker as a CircuitLock, and a
+    flat bar at the band then blocks the fill that the same bar gives with locks off."""
+
+    def lock(self, ticker: str, day: str) -> None:
+        """Make `ticker`'s stored bar on `day` flat (Open = High = Low = Close) 20% above the previous close: an upper circuit."""
+        [f] = [f for f in Path(self.data_dir, "market").rglob("fresh/*.csv") if f.stem == ticker]
+        df = pd.read_csv(f, dtype={"Ticker": str, "Date": str})
+        [i] = df.index[df.Date == day]
+        price = round(df.Close.iloc[i - 1] * 1.2, 2)
+        df.loc[i, "AdjClose"] *= price / df.Close.iloc[i]
+        df.loc[i, ["Open", "High", "Low", "Close"]] = price
+        df.to_csv(f, index=False)
+
+    def test_a_set_band_reaches_the_broker_and_a_locked_bar_blocks_the_fill(self):
+        first = next(f for f in self.simulate()["fills"] if f["side"] == "BUY")
+        t, day = first["ticker"], first["trade_date"]
+        self.lock(t, day)
+        filled = lambda r: [f for f in r["fills"] if (f["ticker"], f["trade_date"], f["side"]) == (t, day, "BUY")]  # noqa: E731
+        off = self.simulate()
+        self.assertTrue(filled(off), "with locks off the flat bar still fills")
+        self.assertNotIn(f"CIRCUIT_LOCK:{t}", off["warnings"]["counts"])
+        self.assertIn("circuit locks off", " ".join(off["labels"]))
+        bands = dict.fromkeys(BUCKETS, 20)
+        self.cfg["execution"]["circuitBandPct"] = bands
+        with patch.object(runner, "Broker", wraps=runner.Broker) as broker:
+            on = self.simulate()
+        models = broker.call_args.args[1]
+        self.assertEqual(models.circuit.band_pct, bands)  # the band reached the broker
+        self.assertEqual(filled(on), [])  # the upper lock blocks the buy that day
+        self.assertIn(f"CIRCUIT_LOCK:{t}", on["warnings"]["counts"])
+        self.assertIn("circuit locks on (band", " ".join(on["labels"]))
 
 
 class DividendsFile(Runner):
@@ -510,6 +578,7 @@ class StrategyLabel(Runner):
         self.assertIn("opened 1 time(s) so far for strategy 'simple'", r["labels"][0])
         self.assertIn('<p class="sub">simple (live_rules, version 1) · ', path.with_suffix(".html").read_text(encoding="utf-8"))
         self.assertIn("run: simple ", out)
+        self.tri()  # an opening needs the TRI
         before = self.hfile.read_bytes()
         with patch.object(runner, "simulate") as sim:
             code, _, err = self.main("--overlay", "backtest/config/simple.json", "--start", self.days[400], "--end", self.days[580],
@@ -673,11 +742,78 @@ class Progress(unittest.TestCase):
         self.assertTrue(lines[-1].startswith("[case] 100%") and "eta 0:00:00" in lines[-1])
 
 
+class GitCommit(unittest.TestCase):
+    """The manifest's gitCommit: HEAD, plus "-dirty" when git status --porcelain lists a change; failure-tolerant."""
+
+    @staticmethod
+    def git(head: str | Exception, status: str | Exception):
+        def run(cmd, **_kw):
+            out = head if cmd[1] == "rev-parse" else status
+            if isinstance(out, Exception):
+                raise out
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+        return patch.object(runner.subprocess, "run", side_effect=run)
+
+    def test_clean_dirty_and_failures(self):
+        sha = "a" * 40
+        cases = ((sha + "\n", "", sha),
+                 (sha + "\n", " M backtest/run.py\n?? new.py\n", sha + "-dirty"),
+                 (sha, subprocess.CalledProcessError(128, "git"), sha),  # status failed: the bare commit
+                 (subprocess.CalledProcessError(128, "git"), "", "unknown"),
+                 (FileNotFoundError("git"), "", "unknown"),
+                 (subprocess.TimeoutExpired("git", 10), "", "unknown"),
+                 ("", "", "unknown"))
+        for head, status, want in cases:
+            with self.git(head, status) as run:
+                self.assertEqual(runner.git_commit(), want, (head, status))
+            if want.startswith(sha):
+                self.assertEqual([c.args[0][1:] for c in run.call_args_list], [["rev-parse", "HEAD"], ["status", "--porcelain"]])
+
+
 class Help(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = t.name
+
     def test_help_exits_zero(self):
         p = subprocess.run([sys.executable, "-m", "backtest.run", "--help"], cwd=REPO, capture_output=True, text=True, timeout=120, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("usage:", p.stdout)
+
+    def run_main(self, *argv: str) -> tuple[int, str]:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), patch.object(runner, "run_one") as run_one, patch.object(runner, "check") as check:
+            code = runner.main(list(argv))
+        run_one.assert_not_called()
+        check.assert_not_called()
+        return code, err.getvalue()
+
+    def test_a_bad_command_line_exits_1_not_2(self):
+        """argparse's own exit code 2 is the documented "busy" code, so a bad command line exits 1 with the usage."""
+        for argv in (["--bogus"], ["--start"], ["--workers", "x"]):
+            code, err = self.run_main(*argv)
+            self.assertEqual(code, 1, argv)
+            self.assertIn("usage:", err)
+
+    def test_removed_flags_say_what_replaced_them(self):
+        for argv, hint in ((["--single"], "one run is the only mode now"),
+                           (["--universe", "today"], "--overlay backtest/config/compare/today.json"),
+                           (["--universe=today"], "--overlay backtest/config/compare/today.json"),
+                           (["--no-auto-restart", "--start", "2020-01-01"], '{"ladder": {"autoRestart": {"enabled": false}}}')):
+            code, err = self.run_main(*argv)
+            self.assertEqual(code, 1, argv)
+            self.assertIn(hint, err)
+            self.assertIn("was removed", err)
+        self.assertTrue(Path(REPO, "backtest/config/compare/today.json").exists())  # the path the hint names
+        p = subprocess.run([sys.executable, "-m", "backtest.run", "--single"], cwd=REPO, capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(p.returncode, 1, p.stderr)  # the process's exit code too, not argparse's 2
+        self.assertIn("--single was removed", p.stderr)
+
+    def test_the_no_auto_restart_overlay_in_the_hint_turns_the_restart_off(self):
+        Path(self.tmp, "o.json").write_text(json.dumps({"ladder": {"autoRestart": {"enabled": False}}}))
+        cfg = runner.load_config([str(Path(self.tmp, "o.json"))])
+        self.assertIsNone(config.restart_after(cfg))
 
 
 class ConfigBlocks(unittest.TestCase):
@@ -698,7 +834,9 @@ class ConfigBlocks(unittest.TestCase):
         self.bad(lambda c: c["execution"]["slippage"].update(model="sqrt"), "sqrt needs k")
         self.bad(lambda c: c["execution"]["slippage"].update(model="sqrt", k={"LargeCap": 5}), "missing", buckets)
         self.bad(lambda c: c["execution"]["slippage"].update(model="sqrt", k={"LargeCap": 0, "MidCap": 5, "SmallCap": 5}), "slippage.k")
-        self.bad(lambda c: c["execution"].update(circuitLocks=True), "no price-band history")
+        self.bad(lambda c: c["execution"].update(circuitLocks=True), "replaced by execution.circuitBandPct")
+        self.bad(lambda c: c["execution"].update(circuitBandPct={"LargeCap": 0}), "circuitBandPct")
+        self.bad(lambda c: c["execution"].update(circuitBandPct={"Mega": 20}), "unknown", buckets)
         self.bad(lambda c: c["evaluation"].update(windowPassShare=0), "evaluation")
         self.bad(lambda c: c["ledger"].update(delistGraceSessions=-1), "ledger")
         for v in (-0.01, 1.01, True, "0.5"):
@@ -713,6 +851,10 @@ class ConfigBlocks(unittest.TestCase):
         self.assertEqual(m.volume_cap.pct, {"LargeCap": 0.01, "SmallCap": 0.005})  # percent in the config, a fraction in the model
         self.assertEqual(m.slippage.k["MidCap"], 10)
         self.assertIsNone(m.circuit)
+        ok["execution"]["circuitBandPct"] = {"LargeCap": 20, "SmallCap": 10}
+        m = runner.execution_models(ok, risk)
+        self.assertEqual(m.circuit.band_pct, {"LargeCap": 20, "SmallCap": 10})
+        self.assertIsNone(m.circuit.bands("ANY"))  # no per-name band history: the bucket's default band is used
         plain_models = runner.execution_models(self.cfg, risk)
         self.assertEqual((plain_models.slippage, plain_models.volume_cap, plain_models.circuit), (None, None, None))  # defaults off
 

@@ -209,7 +209,7 @@ class Engine(World):
     def new(self, data: pit.PitData | None = None, *, single_path: bool = False, end=END, divs=None, haircut: float = 0.0,
             grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None) -> tuple[loop.Result, Ledger]:
         data = data or self.data
-        feed, cal = Feed.from_pit(data), Calendar(self.risk["paths"]["calendar"])
+        feed, cal = Feed(data), Calendar(self.risk["paths"]["calendar"])
         ledger = Ledger(CAPITAL, paise=False)
         broker = Broker(shadow.carry_over_days(self.risk), Models(self.risk["costs"]))
         strategy = strategy or LiveRules(self.risk, self.cfg, restart_after, single_path)

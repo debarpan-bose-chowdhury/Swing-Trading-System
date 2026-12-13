@@ -89,10 +89,6 @@ class Feed:
         self._sessions = idx.Date.to_numpy(str)[known]
         self._bench = dict(zip(self._sessions.tolist(), idx.Close.to_numpy(float)[known].tolist(), strict=True))
 
-    @classmethod
-    def from_pit(cls, data: PitData) -> "Feed":
-        return cls(data)
-
     def carry_bench(self, days: list[str]) -> None:
         """Give each of `days` (trading days the benchmark index has no close for) a row that carries the previous available close
         forward: Open, High, Low and Close are that close, AdjClose is copied, Volume is 0. The rows go into data.index itself, so
