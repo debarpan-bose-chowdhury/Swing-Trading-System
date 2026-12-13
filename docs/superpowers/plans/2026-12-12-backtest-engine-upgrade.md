@@ -26,7 +26,7 @@
 
 ## Review Focus
 
-1. A held name with one missing bar mid-holding (stale data, not a delisting) must not be written off; it is held and valued at its last close, with a `NO_ROW` warning. (Task 8 test.)
+1. A held name with one missing bar mid-holding (stale data, not a delisting) must not be written off; it is held and valued at its last close, with a `DELIST_GRACE` warning (the ledger's in-grace warning; the data monitor still says `NO_ROW`). (Task 8 test.)
 2. A session in the NSE calendar with no benchmark row must stop the run with an error naming the date, not skip it. (Task 7 test.)
 3. A STOP re-issued every day while a volume cap spills the sell over several sessions must never sell more than is held and must not double the remainder. (Task 10 test.)
 4. A run without `--open-holdout` must not read or simulate any date on or after the holdout start, including through the strategy's history reads. (Task 14 test.)
