@@ -1,0 +1,187 @@
+"""The trial store: asked/finished events round-trip through trials.jsonl, a torn last line is dropped, returns live in
+parquet, and the run lock refuses a second holder but takes over one whose process is gone."""
+
+import json
+import os
+import subprocess
+import sys
+
+import pandas as pd
+import pytest
+
+from hpo.core.ports import TrialResult
+from hpo.core.store import Busy, TrialStore, exclusive_lock
+
+METRICS = {"windows.medianExcess": 0.1234567890123456, "postTax.cagr": 0.0712, "postTax.sharpe": None}
+
+
+def _result(dates=("2020-01-01", "2020-01-02", "2020-01-03"), values=(0.01, -0.002, 0.0037), metrics=None):
+    returns = pd.Series(list(values), index=pd.Index(list(dates), name="date"), dtype="float64")
+    return TrialResult(
+        returns=returns,
+        metrics=dict(METRICS if metrics is None else metrics),
+        trades=42,
+        try_key="abc123",
+        lookback_sessions=250,
+        manifest={"engine": "v2", "seed": 7},
+    )
+
+
+def test_round_trip(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={"sizing.minNewOrderInr": 3000, "exit.atrMult": 2.5})
+    store.asked(1, batch=0, params={"sizing.minNewOrderInr": 4000, "exit.atrMult": 3.0})
+    store.finished(0, "ok", 0.1234567890123456, _result(), None)
+
+    records = TrialStore(tmp_path).records()
+    assert [r["number"] for r in records] == [0, 1]
+    assert [r["status"] for r in records] == ["ok", "asked"]
+    first, second = records
+    assert first["metrics"] == METRICS
+    assert first["value"] == 0.1234567890123456
+    assert first["params"] == {"sizing.minNewOrderInr": 3000, "exit.atrMult": 2.5}
+    assert (first["batch"], first["plateau"], first["trades"], first["tryKey"], first["lookbackSessions"]) == (0, False, 42, "abc123", 250)
+    assert first["manifest"] == {"engine": "v2", "seed": 7}
+    assert first["error"] is None
+    assert second["params"] == {"sizing.minNewOrderInr": 4000, "exit.atrMult": 3.0}
+    assert (second["value"], second["metrics"], second["trades"]) == (None, None, None)
+    assert "event" not in first and isinstance(first["at"], str)
+
+    lines = (tmp_path / "trials.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["event"] for line in lines] == ["asked", "asked", "finished"]
+
+
+def test_failed_and_plateau_kept(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(3, batch=2, params={"a": 1}, plateau=True)
+    store.finished(3, "failed", float("-inf"), None, "ValueError: topN must be positive")
+    (record,) = store.records()
+    assert (record["status"], record["plateau"], record["batch"]) == ("failed", True, 2)
+    assert record["error"] == "ValueError: topN must be positive"
+    assert record["value"] is None
+    assert record["metrics"] is None and record["tryKey"] is None
+
+
+def test_non_finite_metrics_stored_as_none(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={})
+    store.finished(0, "infeasible", 0.5, _result(metrics={"postTax.cagr": float("nan"), "postTax.calmar": float("inf"), "postTax.sharpe": 1.5}), None)
+    assert store.records()[0]["metrics"] == {"postTax.cagr": None, "postTax.calmar": None, "postTax.sharpe": 1.5}
+    assert "NaN" not in (tmp_path / "trials.jsonl").read_text(encoding="utf-8")
+
+
+def test_reasked_number_takes_latest_status(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={"a": 1})
+    store.asked(1, batch=0, params={"a": 2})
+    store.finished(1, "ok", 0.2, _result(), None)
+    store.asked(0, batch=0, params={"a": 1})
+    store.finished(0, "ok", 0.3, _result(), None)
+    assert [(r["number"], r["status"], r["value"]) for r in store.records()] == [(0, "ok", 0.3), (1, "ok", 0.2)]
+
+
+def test_finished_refuses_unknown_status_and_ok_without_result(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={})
+    with pytest.raises(ValueError, match="status"):
+        store.finished(0, "done", 0.1, _result(), None)
+    with pytest.raises(ValueError, match="result"):
+        store.finished(0, "ok", 0.1, None, None)
+    assert store.records()[0]["status"] == "asked"
+
+
+def test_empty_store(tmp_path):
+    store = TrialStore(tmp_path / "new")
+    assert store.records() == []
+    assert store.returns_matrix([]).empty
+
+
+def test_torn_last_line_ignored(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={"a": 1})
+    store.finished(0, "ok", 0.1, _result(), None)
+    with open(tmp_path / "trials.jsonl", "a", encoding="utf-8") as f:
+        f.write('{"event": "asked", "number": 1, "batch": 0, "par')
+
+    records = TrialStore(tmp_path).records()
+    assert [(r["number"], r["status"]) for r in records] == [(0, "ok")]
+
+    store.asked(1, batch=0, params={"a": 2})
+    assert [(r["number"], r["status"]) for r in TrialStore(tmp_path).records()] == [(0, "ok"), (1, "asked")]
+
+
+def test_complete_last_line_without_newline_kept(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={"a": 1})
+    path = tmp_path / "trials.jsonl"
+    path.write_text(path.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+    store.asked(1, batch=0, params={"a": 2})
+    assert [r["number"] for r in store.records()] == [0, 1]
+
+
+def test_corrupt_middle_line_raises(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(0, batch=0, params={})
+    path = tmp_path / "trials.jsonl"
+    path.write_text("not json\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(ValueError, match="line 1"):
+        store.records()
+
+
+def test_returns_parquet(tmp_path):
+    store = TrialStore(tmp_path)
+    store.asked(5, batch=1, params={})
+    result = _result()
+    store.finished(5, "ok", 0.1, result, None)
+    assert (tmp_path / "returns" / "5.parquet").is_file()
+    assert list((tmp_path / "returns").iterdir()) == [tmp_path / "returns" / "5.parquet"]
+    pd.testing.assert_series_equal(TrialStore(tmp_path).returns(5), result.returns.rename(5))
+
+
+def test_returns_matrix_inner_join(tmp_path):
+    store = TrialStore(tmp_path)
+    store.finished(0, "ok", 0.1, _result(dates=("2020-01-01", "2020-01-02", "2020-01-03"), values=(0.1, 0.2, 0.3)), None)
+    store.finished(1, "ok", 0.2, _result(dates=("2020-01-02", "2020-01-03", "2020-01-06"), values=(1.0, 2.0, 3.0)), None)
+    matrix = store.returns_matrix([1, 0])
+    assert list(matrix.columns) == [1, 0]
+    assert list(matrix.index) == ["2020-01-02", "2020-01-03"]
+    assert matrix[0].tolist() == [0.2, 0.3]
+    assert matrix[1].tolist() == [1.0, 2.0]
+
+
+def test_lock_busy(tmp_path):
+    first, second = TrialStore(tmp_path), TrialStore(tmp_path)
+    with first.lock():
+        assert (tmp_path / ".lock").read_text(encoding="utf-8") == str(os.getpid())
+        with pytest.raises(Busy, match=str(os.getpid())):
+            with second.lock():
+                pass
+        assert (tmp_path / ".lock").exists()
+    assert not (tmp_path / ".lock").exists()
+    with second.lock():
+        pass
+
+
+def test_stale_lock_taken_over(tmp_path):
+    pid = int(subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True, check=True).stdout)
+    (tmp_path / ".lock").write_text(str(pid), encoding="utf-8")
+    with TrialStore(tmp_path).lock():
+        assert (tmp_path / ".lock").read_text(encoding="utf-8") == str(os.getpid())
+    assert not (tmp_path / ".lock").exists()
+
+
+def test_unreadable_lock_is_busy(tmp_path):
+    (tmp_path / ".lock").write_text("", encoding="utf-8")
+    with pytest.raises(Busy, match="remove"):
+        with TrialStore(tmp_path).lock():
+            pass
+    assert (tmp_path / ".lock").exists()
+
+
+def test_exclusive_lock_helper(tmp_path):
+    path = tmp_path / "sub" / "ledger.lock"
+    with exclusive_lock(path):
+        with pytest.raises(Busy):
+            with exclusive_lock(path):
+                pass
+    assert not path.exists()
