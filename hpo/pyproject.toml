@@ -12,6 +12,10 @@ dependencies = ["swing-trading-backtest", "numpy", "pandas>=3.0", "pyarrow>=20",
 [dependency-groups]
 dev = ["pytest"]
 
+[tool.uv]
+# Same numpy, pandas and pyarrow as the backtest lock, so the engine behaves as it does under backtest/.
+constraint-dependencies = ["numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1"]
+
 [tool.uv.sources]
 swing-trading-backtest = { path = "../backtest", editable = true }
 swing-trading-system = { path = "..", editable = true }
