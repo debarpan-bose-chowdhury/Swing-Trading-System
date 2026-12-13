@@ -126,6 +126,31 @@ class BuildTests(TreeCase):
         self.assertEqual(data.members("2019-01-01")["LargeCap"], set())
         self.assertNotEqual(h0, data.data_hash())
 
+    def test_attach_keeps_pre_rename_history(self):
+        """OLDN was renamed NEWN on day 100 and Yahoo has NEWN only from then: the bhavcopy rows before Yahoo's first date stay in
+        front of the Yahoo series (AdjClose scaled to Yahoo's first adjusted/raw ratio), for the ranking and after attach."""
+        bhav_file = Path("backtest/data/bhav/bhav_2020.parquet")
+        rows = [("OLDN" if i < 100 else "NEWN", d, "EQ", 50.0, 51.0, 49.0, 50.0, 50.0, 1000.0, 2e9, "") for i, d in enumerate(self.days)]
+        extra = pd.DataFrame(rows, columns=["Ticker", "Date", "Series", "Open", "High", "Low", "Close", "PrevClose", "Volume", "Value", "Isin"])
+        pd.concat([pd.read_parquet(bhav_file), extra], ignore_index=True).to_parquet(bhav_file, index=False)
+        pd.DataFrame([{"Old": "OLDN", "New": "NEWN", "Date": self.days[100], "Source": "MANUAL", "GapDays": 0}]).to_csv(
+            "backtest/data/symbol_links.csv", index=False)
+        yahoo_new = bars("NEWN", self.days[100:], 50.0, volume=1000, adj_factor=0.9)
+        yahoo = {**self.yahoo, "NEWN": yahoo_new}
+        r = pu.build(self.cfg, yahoo, self.index_dates)
+        self.assertEqual(r["renamedHistoryKept"], 1)
+        mem = pd.read_parquet("backtest/data/pit/membership.parquet")
+        early = mem[mem.Date == mem.Date[mem.Date <= self.days[90]].max()]
+        self.assertIn("NEWN", set(early[early.Bucket == "LargeCap"].Symbol))  # ranked (usable) before Yahoo's first date
+        data = pit.PitData(copy.deepcopy(yahoo), self.yahoo["BIG"].assign(Ticker="^NSEI"), {"LargeCap": ["BIG"], "MidCap": [], "SmallCap": []})
+        pu.attach(data, self.cfg)
+        s = data.series["NEWN"]
+        self.assertEqual(list(s.Date), self.days)  # the pre-rename history, then Yahoo's rows
+        pd.testing.assert_frame_equal(s.iloc[100:].reset_index(drop=True), yahoo_new, check_dtype=False)  # Yahoo's rows untouched
+        self.assertEqual(set(s.Ticker), {"NEWN"})
+        self.assertAlmostEqual(float(s.AdjClose.iloc[99] / s.Close.iloc[99]), 0.9)  # no step in the adjusted series at the join
+        self.assertIn("NEWN", data.members(self.days[90])["LargeCap"])
+
     def test_pit_mode_is_refused_until_the_adjustment_is_validated(self):
         shutil_cfg = copy.deepcopy(self.cfg)
         shutil_cfg["universe"]["mode"] = "pit"
@@ -141,18 +166,22 @@ class BuildTests(TreeCase):
             prep.load_pit(shutil_cfg)  # validated, but the layer has not been built
 
 
-from backtest import replay  # noqa: E402
-from backtest.targets import Targets  # noqa: E402
-from tests.backtest.test_replay import Replay  # noqa: E402
-from tests.backtest.test_targets import BUCKETS  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from app.market.tradingcal import Calendar  # noqa: E402
+from app.strategy.live_rules import LiveRules  # noqa: E402
+from backtest.engine.feed import Feed  # noqa: E402
+from backtest.parity import Backtest  # noqa: E402
+from tests.backtest.helpers import BUCKETS, Engine  # noqa: E402
 
 
-class PitModeEngine(Replay):
+class PitModeEngine(Engine):
     """The engine in point-in-time mode, on the synthetic world: with a membership that equals the static buckets it must reproduce
-    today-mode results exactly; with a different membership only members can be picked."""
+    today-mode results exactly (each with its compat selection window: the per-bucket one on today's names, the single path on the
+    point-in-time universe); with a different membership only members can be picked."""
 
     def membership(self, drop=(), move=None) -> pu.Membership:
-        dates = Targets(self.data, self.cfg).dates
+        dates = Backtest(self.data, self.cfg).dates
         rows = []
         for d in dates:
             for b, syms in BUCKETS.items():
@@ -168,30 +197,36 @@ class PitModeEngine(Replay):
         d.add_pit({}, mem)
         return d
 
+    def targets(self, data: pit.PitData, single_path: bool):
+        """date -> the default strategy's targets on `data` (LiveRules.targets with the parts of a View it reads)."""
+        feed, cal = Feed(data), Calendar(self.cfg["paths"]["calendar"])
+        rules = LiveRules({"buckets": list(data.buckets)}, self.cfg, None, single_path)
+
+        def build(d: str) -> dict | None:
+            a = feed.at(d)
+            return rules.targets(SimpleNamespace(asof=d, cal=cal, index_closes=a.index_closes, members=a.members, panels=a.panels))
+        return build
+
     def test_static_equivalent_membership_reproduces_the_static_engine(self):
         d = self.pit_data(self.membership())
-        a = Targets(self.data, self.cfg)
-        b = Targets(d, self.cfg)
-        for day in [x for x in a.dates if x >= self.days[300]][::7]:
-            self.assertEqual(a.build(day)["buckets"], b.build(day)["buckets"], day)
-        start, end = self.days[400], self.days[470]
-        s1 = replay.simulate(self.data, a, self.risk, start, end, 700000.0)
-        s2 = replay.simulate(d, b, self.risk, start, end, 700000.0)
+        a, b = self.targets(self.data, False), self.targets(d, True)
+        for day in [x for x in Backtest(self.data, self.cfg).dates if x >= self.days[300]][::7]:
+            self.assertEqual(a(day)["buckets"], b(day)["buckets"], day)
+        self.end = self.days[470]
+        s1, _ = self.new(self.data, single_path=False)
+        s2, _ = self.new(d, single_path=True)
         pd.testing.assert_frame_equal(s1.nav, s2.nav)
         pd.testing.assert_frame_equal(s1.fills, s2.fills)
         self.assertGreater(len(s1.fills), 0)
 
     def test_only_members_can_be_picked_and_labels_can_change_over_time(self):
-        picks_all = {
-            p["ticker"]
-            for day in Targets(self.data, self.cfg).dates[100:140]
-            for e in Targets(self.data, self.cfg).build(day)["buckets"].values()
-            for p in e["selected"]
-        }
+        dates = Backtest(self.data, self.cfg).dates[100:140]
+        static = self.targets(self.data, False)
+        picks_all = {p["ticker"] for day in dates for e in static(day)["buckets"].values() for p in e["selected"]}
         drop = sorted(picks_all)[:2]
         mem = self.membership(drop=drop)
-        tg = Targets(self.pit_data(mem), self.cfg)
-        got = {p["ticker"] for day in tg.dates[100:140] for e in tg.build(day)["buckets"].values() for p in e["selected"]}
+        tg = self.targets(self.pit_data(mem), True)
+        got = {p["ticker"] for day in dates for e in tg(day)["buckets"].values() for p in e["selected"]}
         self.assertTrue(got and not (got & set(drop)))
         later = self.membership(move=("S1", "LargeCap", self.days[500]))
         self.assertIn("S1", later.at(self.days[600])["LargeCap"])

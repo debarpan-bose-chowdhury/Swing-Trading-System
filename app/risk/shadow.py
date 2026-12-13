@@ -5,7 +5,6 @@ import math
 from datetime import date
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from app.analyst import costs
@@ -38,6 +37,33 @@ def seed(cfg: dict, actual: Portfolio, asof: str) -> None:
     write_csv(pd.DataFrame([{"date": asof, "cash": round(actual.cash, 2)}]), root(cfg) / "cash.csv")
 
 
+def fill_action(c: dict, action: dict, open_price: float | None, cash: float, held: int,
+                bps: float | None = None) -> tuple[dict | None, str | None]:
+    """Fill one action at open_price plus slippage and charges; pure. A sell is capped at held, a buy shrinks until it and its charges
+    fit in cash. Returns ({qty, price (rounded to 4), charges, cash_delta (from the unrounded price)} or None, warning or None).
+    bps overrides the slippage fraction (the backtest's size-based model); None is the bucket's fixed costs.slippage."""
+    t, side = action["ticker"], action["side"]
+    if open_price is None or not math.isfinite(open_price) or open_price <= 0:
+        return None, f"SHADOW_NO_OPEN:{t}"
+    if bps is None:
+        bps = costs.slippage(c, action["bucket"], 1.0)
+    price = open_price * (1 + bps) if side == "BUY" else open_price * (1 - bps)
+    qty, warning = int(action["qty"]), None
+    if side == "SELL":
+        qty = min(qty, held)
+    else:
+        qty = min(qty, math.floor(cash / price))
+        while qty and qty * price + costs.buy_charges(c, qty * price) > cash:
+            qty -= 1
+        if qty < action["qty"]:
+            warning = f"SHADOW_SHORTFALL:{t}"
+    if qty <= 0:
+        return None, warning
+    n = qty * price
+    charges = costs.sell_charges(c, n) if side == "SELL" else costs.buy_charges(c, n)
+    return {"qty": qty, "price": round(price, 4), "charges": charges, "cash_delta": n - charges if side == "SELL" else -(n + charges)}, warning
+
+
 def apply(ctx: Context) -> Portfolio:
     """Apply the previous run's shadow signals at asOf's Open; returns the shadow portfolio valued from its replayed book."""
     cfg, asof, c = ctx.cfg, ctx.asof, ctx.cfg["costs"]
@@ -61,27 +87,16 @@ def apply(ctx: Context) -> Portfolio:
                 continue  # already executed (a STOP repeats daily until the position is gone)
             df = ctx.hist(t)
             op = float(df.Open.iloc[-1]) if len(df) and df.Date.iloc[-1] == asof else float("nan")
-            if not np.isfinite(op) or op <= 0:
-                ctx.warn(f"SHADOW_NO_OPEN:{t}")
+            fill, warning = fill_action(c, a, op, cash, held.get(t, 0))
+            if warning:
+                ctx.warn(warning)
+            if fill is None:
                 continue
-            bps = costs.slippage(c, a["bucket"], 1.0)
-            price = op * (1 + bps) if side == "BUY" else op * (1 - bps)
-            qty = int(a["qty"])
-            if side == "SELL":
-                qty = min(qty, held.get(t, 0))
-            else:
-                qty = min(qty, math.floor(cash / price))
-                while qty and qty * price + costs.buy_charges(c, qty * price) > cash:
-                    qty -= 1
-                if qty < a["qty"]:
-                    ctx.warn(f"SHADOW_SHORTFALL:{t}")
-            if qty <= 0:
-                continue
-            n = qty * price
-            cash += n - costs.sell_charges(c, n) if side == "SELL" else -(n + costs.buy_charges(c, n))
+            qty = fill["qty"]
+            cash += fill["cash_delta"]
             held[t] = held.get(t, 0) + (qty if side == "BUY" else -qty)
             new.append({"fill_key": f"shadow-{asof}-{t}-{side}", "trade_date": asof, "ticker": t, "broker_symbol": t, "side": side, "qty": qty,
-                        "price": round(price, 4), "fill_time": "", "order_id": "", "run_id": f"shadow-{asof}", "kind": "FILL"})
+                        "price": fill["price"], "fill_time": "", "order_id": "", "run_id": f"shadow-{asof}", "kind": "FILL"})
     fills = pd.concat([fills, pd.DataFrame(new, columns=FILL_COLS)], ignore_index=True) if new else fills
     write_csv(fills.astype({"qty": "int64"}), r / "fills.csv")
     cash_rows = cash_rows[cash_rows.date != asof]
