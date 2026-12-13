@@ -130,6 +130,25 @@ def test_returns_reaching_the_holdout_fail_the_try(tmp_path):
         assert (record["error"] or "").startswith("HoldoutError") == leaked
 
 
+def test_returns_without_dates_fail_the_try_and_the_study_goes_on(tmp_path):
+    class Undated(FakeEvaluator):
+        def evaluate(self, params, start, end):
+            result = super().evaluate(params, start, end)
+            if params["a"] % 2:
+                return replace(result, returns=result.returns.reset_index(drop=True))
+            return result
+
+    _run(tmp_path, spec=replace(SPEC, tries=6), factory=Undated)
+    records = TrialStore(tmp_path / "study").records()
+    search = [r for r in records if not r.get("plateau")]
+    assert len(search) == 6 and all(r["status"] != "asked" for r in records)
+    for record in records:
+        undated = record["params"]["a"] % 2 == 1
+        assert (record["status"] == "failed") == undated
+        assert (record["error"] or "").startswith("ContractError") == undated
+    assert _run(tmp_path, spec=replace(SPEC, tries=6), factory=Undated).tries_this_run == 6
+
+
 def test_rerun_of_a_finished_study_evaluates_nothing(tmp_path):
     first = _run(tmp_path)
     before = _state(tmp_path / "study")

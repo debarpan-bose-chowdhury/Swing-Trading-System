@@ -181,7 +181,11 @@ class _Study:
             self._record(number, result, error)
 
     def _record(self, number: int, result: TrialResult | None, error: str | None) -> None:
-        last = None if result is None else _last_day(result.returns)
+        try:
+            last = None if result is None else _last_day(result.returns)
+        except (TypeError, ValueError):
+            index = result.returns.index
+            result, error, last = None, f"ContractError: the returns' index must hold ISO session dates (got {index[-1]!r})", None
         if last is not None and last >= self.locked:
             result, error = None, f"HoldoutError: the returns reach {last}, on or after the holdout start {self.locked}"
         if result is None:
