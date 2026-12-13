@@ -252,7 +252,7 @@ class Cli(Runner):
 
     def test_compare_warns_on_a_case_with_no_fills(self):
         Path("cases").mkdir()
-        Path("cases/idle.json").write_text(json.dumps({"overrides": {"risk": {"sizing": {"minNewOrderInr": 10**9}}}}))
+        Path("cases/idle.json").write_text(json.dumps({"overrides": {"risk": {"sizing": {"minNewOrderInr": 10**9, "minNewOrderPct": None}}}}))
         code, out, err = self.main("--compare", "cases/idle.json", "--start", self.days[400], "--workers", "1")
         self.assertEqual(code, 0, err)
         self.assertIn("WARNING: 0 fills in idle: those figures are cash", out)

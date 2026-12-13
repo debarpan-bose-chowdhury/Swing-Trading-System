@@ -248,6 +248,7 @@ class Sessions(Engine):
 
     def test_restart_counts_the_sessions_it_has_seen(self):
         self.tighten_ladder()
+        self.risk["sizing"].update(minNewOrderPct=None, minAdjustmentPct=None)  # the old replay was recorded with the rupee-only minimum
         lr, r, ledger = self.run_rules(restart_after=20, end=self.days[850])
         self.assert_same("ownerRestart", lr, r, ledger)
         locked = [s["asOf"] for s in r.signals if s["ladder"]["flatLocked"]]

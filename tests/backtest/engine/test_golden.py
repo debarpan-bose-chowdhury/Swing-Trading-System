@@ -118,6 +118,7 @@ class Golden(Engine):
 
     def test_owner_restart_equals_old_replay(self):
         self.risk["ladder"]["levels"] = [{"drawdownPct": d, "maxInvestedPct": m} for d, m in ((0.004, 0.75), (0.008, 0.5), (0.012, 0.25), (0.016, 0.0))]
+        self.risk["sizing"].update(minNewOrderPct=None, minAdjustmentPct=None)  # the old replay was recorded with the rupee-only minimum
         end = self.days[850]
         self.assertEqual(pd.Timestamp(end).weekday(), 4)  # the run ends on a complete week
         new, ledger = self.new(restart_after=20, end=end, keep_signals=True)
