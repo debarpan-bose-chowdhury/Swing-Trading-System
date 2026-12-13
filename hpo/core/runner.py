@@ -10,7 +10,11 @@ ledger before its result is recorded, so a crash in between re-runs the try and 
 come back to the main process, which alone writes the store and the ledger. With workers > 1 the tries run in a spawn
 process pool (one evaluator per worker, built by the picklable factory); with workers == 1 they run in this process. An
 evaluator that raises makes its try failed, with the error text, and the study goes on. Workers ignore Ctrl-C, so a stop
-lets the running batch finish."""
+lets the running batch finish.
+
+The store records the conditions its tries were scored under (the in-sample start and end and the study's caps, the default
+caps included) on the first run; a later run or gate of a store whose tries were scored under other conditions (an unpinned
+holdout moves as the data grows; a study file's caps may change) is refused rather than mixing scores."""
 
 import json
 import math
@@ -117,7 +121,7 @@ def _history_value(record: dict) -> float | None:
     return record["value"]
 
 
-def _spaces(spec: StudySpec, tunable: Tunable) -> tuple[SearchSpace, SearchSpace]:
+def study_spaces(spec: StudySpec, tunable: Tunable) -> tuple[SearchSpace, SearchSpace]:
     """The strategy's limits for the tuned settings (untuned ones fixed at their defaults), and the study's box within them."""
     try:
         limits = space_from_plain(*tunable.space(spec.strategy)).subset(list(spec.params), fixed=tunable.defaults(spec.strategy, list(spec.overlays)))
@@ -145,6 +149,33 @@ def _in_sample_end(start: str, locked: str) -> str:
     if first >= holdout:
         raise StudyError(f"start {first} is on or after the holdout start {locked}; the study must end before the holdout")
     return (holdout - timedelta(days=1)).isoformat()
+
+
+_CONDITIONS = (("inSampleStart", "in-sample start"), ("inSampleEnd", "in-sample end"), ("caps", "caps"))
+
+
+def _settle_conditions(store: TrialStore, conditions: dict) -> None:
+    """Record the conditions in a store that holds no try yet; refuse a store whose tries were scored under other ones."""
+    conditions = json.loads(json.dumps(conditions))
+    recorded = store.conditions()
+    if not store.records():
+        if recorded != conditions:
+            store.set_conditions(conditions)
+        return
+    if recorded is None:
+        raise StudyError(f"{store.folder} holds tries but no record of the in-sample span and caps they were scored under (a store "
+                         "from before they were recorded); start a new study under another name")
+    changed = [(key, label) for key, label in _CONDITIONS if recorded.get(key) != conditions[key]]
+    if changed:
+        what = "the caps changed" if [key for key, _ in changed] == ["caps"] else "the span moved"
+        moves = "; ".join(f"the {label} {'changed' if key == 'caps' else 'moved'} from {_shown(recorded.get(key))} to {_shown(conditions[key])}"
+                          for key, label in changed)
+        raise StudyError(f"{store.folder}: {what} since its tries were scored ({moves}); start a new study under another name to "
+                         "tune on the new conditions")
+
+
+def _shown(value) -> str:
+    return json.dumps(value, sort_keys=True) if isinstance(value, dict) else str(value)
 
 
 def _last_day(returns: pd.Series) -> str | None:
@@ -325,12 +356,13 @@ def _run(
     stop: threading.Event | None,
     search: bool,
 ) -> Outcome:
-    limits, space = _spaces(spec, tunable)
+    limits, space = study_spaces(spec, tunable)
     locked = _locked_day(guard)
     end = _in_sample_end(start, locked)
     store = TrialStore(folder)
     evaluations = _Evaluations(spec.workers, make_evaluator, start, end)
     with store.lock():
+        _settle_conditions(store, {"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps})
         try:
             study = _Study(spec, limits, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop)
             ending = study.search() if search else study.settled()

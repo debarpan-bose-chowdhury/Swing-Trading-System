@@ -421,3 +421,12 @@ def test_waiting_gives_up_with_the_last_busy(tmp_path):
             pass
     assert 0.2 <= time.monotonic() - started < 2
     assert path.read_text(encoding="utf-8") == ""
+
+
+def test_conditions_round_trip(tmp_path):
+    store = TrialStore(tmp_path / "s")
+    assert store.conditions() is None
+    conditions = {"inSampleStart": "2014-01-01", "inSampleEnd": "2024-12-31", "caps": {"postTax.maxDrawdown": {"min": -0.35}}}
+    store.set_conditions(conditions)
+    assert TrialStore(tmp_path / "s").conditions() == conditions
+    assert sorted(p.name for p in (tmp_path / "s").iterdir()) == ["conditions.json"]

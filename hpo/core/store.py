@@ -1,6 +1,7 @@
 """The trial store, a study's one source of truth: trials.jsonl holds one line per event (a try asked, a try finished), each
 appended and synced, a batch's asked lines in one append; returns/<number>.parquet holds a finished try's daily post-tax
-returns, written to a temp name and moved into place. records() folds the events into one record per try. exclusive_lock
+returns, written to a temp name and moved into place; conditions.json holds the in-sample span and caps the tries are scored under,
+written atomically. records() folds the events into one record per try. exclusive_lock
 is the run lock: a file created exclusively that holds the owner's process id; a lock whose process is gone, or that holds
 this process's id without this process holding it (a reused id after a restart), is taken over. Given a wait, it retries a
 busy lock until the wait runs out, except one this process already holds."""
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from hpo.core.files import write_text_atomic
 from hpo.core.ports import TrialResult
 
 STATUSES = ("ok", "failed", "infeasible")
@@ -161,6 +163,7 @@ class TrialStore:
         self.folder = Path(folder)
         self._log = self.folder / "trials.jsonl"
         self._returns = self.folder / "returns"
+        self._conditions = self.folder / "conditions.json"
 
     def lock(self) -> AbstractContextManager[None]:
         return exclusive_lock(self.folder / ".lock")
@@ -205,6 +208,17 @@ class TrialStore:
         if result is not None:
             self._write_returns(number, result.returns)
         self._append_line(line)
+
+    def conditions(self) -> dict | None:
+        """The conditions the study's tries are scored under, as recorded (None before any were)."""
+        try:
+            return json.loads(self._conditions.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+
+    def set_conditions(self, conditions: dict) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(self._conditions, json.dumps(conditions, indent=2, sort_keys=True, allow_nan=False) + "\n")
 
     def records(self) -> list[dict]:
         """One record per try number in number order, carrying its latest event's status."""

@@ -377,6 +377,7 @@ def test_used_up_study_stays_done(tmp_path, monkeypatch, threads):
 
 def test_a_torn_batch_is_not_taken_for_a_used_up_space(tmp_path, threads):
     folder = tmp_path / "study"
+    TrialStore(folder).set_conditions({"inSampleStart": START, "inSampleEnd": "2025-12-31", "caps": {}})  # as a first run records them
     TrialStore(folder).asked_batch([(0, {"a": 6, "b": 0.5}), (1, {"a": 5, "b": 0.5}), (2, {"a": 7, "b": 0.5})], batch=0, want=3)
     log = folder / "trials.jsonl"
     log.write_text("".join(log.read_text(encoding="utf-8").splitlines(keepends=True)[:2]), encoding="utf-8")
@@ -516,3 +517,40 @@ def test_narrow_refused(tmp_path):
     with pytest.raises(StudyError, match="outside the strategy's limits"):
         _run(tmp_path, spec=replace(SPEC, params={"a": {"low": -5, "high": 3}}))
     assert not (tmp_path / "study").exists()
+
+
+def test_the_store_records_the_span_and_caps(tmp_path):
+    _run(tmp_path, spec=replace(SPEC, tries=3, caps={"postTax.maxDrawdown": {"min": -0.5}}))
+    assert TrialStore(tmp_path / "study").conditions() == {
+        "inSampleStart": START, "inSampleEnd": "2025-12-31", "caps": {"postTax.maxDrawdown": {"min": -0.5}}}
+
+
+def test_resume_refuses_a_moved_span(tmp_path):
+    _run(tmp_path, spec=replace(SPEC, tries=3))
+    before = _state(tmp_path / "study")
+    with pytest.raises(StudyError, match="in-sample end moved from 2025-12-31 to 2025-06-30"):
+        _run(tmp_path, spec=replace(SPEC, tries=6), guard=FakeGuard("2025-07-01"))
+    with pytest.raises(StudyError, match="in-sample start moved from 2018-01-01 to 2018-02-01"):
+        _run(tmp_path, spec=replace(SPEC, tries=6), start="2018-02-01")
+    with pytest.raises(StudyError, match="span moved"):
+        gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard("2025-07-01"), make_evaluator=fake_factory(),
+                   start=START, folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"))
+    assert _state(tmp_path / "study") == before
+
+
+def test_resume_refuses_other_caps(tmp_path):
+    _run(tmp_path, spec=replace(SPEC, tries=3))
+    with pytest.raises(StudyError, match="caps"):
+        _run(tmp_path, spec=replace(SPEC, tries=6, caps={"postTax.maxDrawdown": {"min": -0.35}}))
+
+
+def test_a_store_without_recorded_conditions_is_refused(tmp_path):
+    TrialStore(tmp_path / "study").asked(0, batch=0, params={"a": 6, "b": 0.5})
+    with pytest.raises(StudyError, match="no record of the in-sample span and caps"):
+        _run(tmp_path)
+
+
+def test_a_store_without_tries_takes_the_new_conditions(tmp_path):
+    TrialStore(tmp_path / "study").set_conditions({"inSampleStart": "2010-01-01", "inSampleEnd": "2011-01-01", "caps": {}})
+    _run(tmp_path, spec=replace(SPEC, tries=3))
+    assert TrialStore(tmp_path / "study").conditions()["inSampleStart"] == START

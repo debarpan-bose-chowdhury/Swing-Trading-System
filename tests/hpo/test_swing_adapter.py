@@ -13,7 +13,17 @@ import pytest
 from backtest import run as backtest_run
 from backtest import world
 from hpo.adapters import swing
-from hpo.adapters.swing import SwingEvaluator, SwingFactory, SwingGuard, SwingTunable, changed_overrides, check_overlays, in_sample_start, try_key
+from hpo.adapters.swing import (
+    SwingEvaluator,
+    SwingFactory,
+    SwingGuard,
+    SwingTunable,
+    candidate_overrides,
+    changed_overrides,
+    check_overlays,
+    in_sample_start,
+    try_key,
+)
 from hpo.core.objectives import DEFAULT_CAPS, GOALS, score
 from hpo.core.ports import TrialResult
 from hpo.core.space import space_from_plain
@@ -68,6 +78,23 @@ def test_try_key_is_canonical():
     assert len(key) == 64
 
 
+@pytest.mark.parametrize(("strategy", "overlays", "params"), [
+    ("live_rules", ["backtest/config/compare/pit_0.json"], {"sizing.minNewOrderInr": 12000, "sizing.minAdjustmentInr": 6000}),
+    ("simple", ["backtest/config/simple.json"], {"topN": 12, "keepRank": 30, "nameCap": 0.08}),
+])
+def test_candidate_overrides_stack_on_the_study_overlays(tmp_path, strategy, overlays, params):
+    """The candidate holds only what the settings change; stacked after the study's overlays it reads back as the settings."""
+    overrides = candidate_overrides(strategy, overlays, params)
+    candidate = tmp_path / "candidate.json"
+    candidate.write_text(json.dumps({"_note": "test", "overrides": overrides}), encoding="utf-8")
+    cls = swing.strategy_class(strategy)
+    read = cls.read_params(*world.app_configs(backtest_run.load_config([*overlays, str(candidate)], strategy=strategy)))
+    assert {key: read[key] for key in params} == params
+    base = cls.read_params(*world.app_configs(backtest_run.load_config(overlays, strategy=strategy)))
+    assert {key: value for key, value in read.items() if key not in params} == {key: value for key, value in base.items() if key not in params}
+    assert candidate_overrides(strategy, overlays, {}) == {"risk": {}, "analyst": {}}
+
+
 class SwingWorld(tr.Runner):
     """The runner tests' synthetic world (holdout pinned at days[560]), with the overlays written where a study names them."""
 
@@ -105,6 +132,29 @@ class TestSwingAdapter(SwingWorld):
         self.assertGreater(result.trades, 0)
         with self.assertRaisesRegex(ValueError, "holdout"):
             evaluator.evaluate({}, self.days[400], self.hstart)
+
+    def test_evaluate_refuses_a_tri_that_does_not_cover_the_span(self):
+        index = backtest_run.index_frame(backtest_run.load_config([]))
+        index = index[index.Date <= self.days[340]]
+        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"Date": index.Date, "Close": index.Close * 1.5}).to_parquet(path, index=False)
+        evaluator = SwingEvaluator("live_rules", [])
+        with pytest.raises(backtest_run.Refused, match="TRI"):
+            evaluator.evaluate({}, self.days[400], self.days[559])
+        self.assertIsNotNone(evaluator.evaluate({}, self.days[230], self.days[330]).metrics["postTax.cagr"])
+
+    def test_evaluate_simple(self):
+        overlays = ["backtest/config/simple.json"]
+        result = SwingFactory("simple", overlays)().evaluate({"keepRank": 25, "topN": 6}, self.days[400], self.days[559])
+        self.assertLessEqual(GOAL_KEYS | EXPOSURE_KEYS, set(result.metrics))
+        self.assertEqual(list(result.returns.index), self.days[401:560])
+        self.assertEqual(result.manifest["strategy"], "simple")
+        self.assertGreater(result.trades, 0)
+        cfg = backtest_run.load_config(overlays, strategy="simple")
+        risk, analyst = swing.strategy_class("simple").apply_params({"keepRank": 25, "topN": 6}, *world.app_configs(cfg))
+        self.assertEqual(analyst["selector"]["keepRank"], 25)
+        self.assertEqual(result.try_key, try_key("simple", risk, analyst))
 
     def test_evaluate_applies_the_params(self):
         evaluator = SwingEvaluator("live_rules", [])

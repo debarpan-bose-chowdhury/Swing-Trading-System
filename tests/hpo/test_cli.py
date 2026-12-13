@@ -1,0 +1,347 @@
+"""The command line (hpo/run.py): --check writes nothing; a second run of a busy study exits 2 and writes nothing (Review
+Focus 4); run, resume, gate and report on the synthetic world and on the fakes; the holdout command, with --reopen-holdout
+only for a strategy already opened; the candidate overlay; Ctrl-C; exit codes and one-line errors; the shipped study files;
+the seeded ledger."""
+
+import contextlib
+import io
+import json
+import os
+import signal
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from backtest import run as backtest_run
+from hpo import run as cli
+from hpo.adapters.swing import SwingTunable, check_overlays
+from hpo.core import runner
+from hpo.core.gate import CHECK_LABELS, GateResult
+from hpo.core.runner import study_spaces
+from hpo.core.store import TrialStore
+from hpo.core.study import load_study
+from hpo.core.tries import TryLedger
+from tests.backtest.engine import test_runner as tr
+from tests.hpo.fakes import START, FakeEvaluator, FakeGuard, FakeTunable
+
+REPO = Path(__file__).resolve().parents[2]
+STUDIES = REPO / "hpo/studies"
+
+
+def call(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+def files(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+# --- the synthetic world -----------------------------------------------------------------------------------------------
+class CliWorld(tr.Runner):
+    """The runner tests' synthetic world (holdout pinned at days[560]) with a small live_rules study file in it."""
+
+    def study(self, name: str = "tiny", **fields) -> str:
+        data = {"name": name, "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 4000}},
+                "goal": "postTax.cagr", "sampler": "grid", "tries": 3, "seed": 1, "workers": 1} | fields
+        path = Path("hpo/studies") / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return str(path)
+
+
+class TestCliOnTheSyntheticWorld(CliWorld):
+    def test_check_writes_nothing(self):
+        study = self.study()
+        before = files(self.root)
+        code, out, err = call("--check", study)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(files(self.root), before)
+        self.assertFalse(Path("hpo/data").exists())
+        self.assertIn(f"holdout starts {self.hstart}", out)
+        self.assertIn(f"to {self.days[559]}", out)
+        self.assertIn("lifetime tries for live_rules: 0", out)
+        self.assertIn("tries: 3", out)
+
+    def test_review_focus_4_busy(self):
+        study = self.study()
+        lock = Path("hpo/data/tiny/.lock")
+        lock.parent.mkdir(parents=True)
+        lock.write_text(str(os.getppid()))  # a running process that isn't this one holds the study
+        before = files(self.root)
+        code, out, err = call("run", study)
+        self.assertEqual(code, 2)
+        self.assertEqual(err.strip(), "busy: another run holds hpo/data/tiny/.lock")
+        self.assertEqual(files(self.root), before)
+
+    def test_run_resume_gate_and_report(self):
+        study = self.study()
+        code, out, err = call("run", study)
+        self.assertIn(code, (0, 3), err)
+        self.assertEqual(err, "")
+        folder = Path("hpo/data/tiny")
+        records = TrialStore(folder).records()
+        self.assertEqual(len([r for r in records if not r["plateau"]]), 3)
+        self.assertTrue(all(r["status"] in ("ok", "infeasible") for r in records), [r["error"] for r in records])
+        rep = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual((rep["exitCode"], rep["summary"]["holdoutOpenings"]), (code, 0))
+        self.assertTrue((folder / "report.html").exists())
+        self.assertEqual((folder / "candidate.json").exists(), code == 0)
+        lifetime = TryLedger(Path("hpo/tries.json")).count("live_rules")
+        self.assertEqual(lifetime, len({r["tryKey"] for r in records}))
+        self.assertEqual(TrialStore(folder).conditions()["inSampleEnd"], self.days[559])
+        state = files(folder / "returns")
+        again, out, err = call("run", study)
+        self.assertEqual(again, 1)
+        self.assertIn("resume with: uv run --project hpo python -m hpo.run resume", err)
+        self.assertEqual((call("resume", study)[0], call("gate", study)[0], call("report", study)[0]), (code, code, 0))
+        self.assertEqual(TrialStore(folder).records(), records)
+        self.assertEqual(files(folder / "returns"), state)
+
+    def test_a_tri_short_of_the_span_is_refused_before_any_try(self):
+        index = backtest_run.index_frame(backtest_run.load_config([]))
+        index = index[index.Date <= self.days[340]]
+        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"Date": index.Date, "Close": index.Close * 1.5}).to_parquet(path, index=False)
+        study = self.study()
+        for argv in (("--check", study), ("run", study)):
+            code, out, err = call(*argv)
+            self.assertEqual(code, 1)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+            self.assertIn("TRI", err)
+        self.assertFalse(Path("hpo/data").exists())
+
+
+# --- the fakes ---------------------------------------------------------------------------------------------------------
+def _checks(passed: bool) -> GateResult:
+    checks = {name: {"value": 1.0, "limit": 0.5, "passed": True, "reason": None} for name in CHECK_LABELS}
+    if not passed:
+        checks["plateau"] = {"value": 0.1, "limit": 0.8, "passed": False, "reason": "plateau share 0.1 is below 0.8"}
+    return GateResult(checks, passed)
+
+
+class _Gate:
+    passed = True
+
+    def judge(self, **_):
+        return _checks(self.passed)
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    """The CLI over the fakes: a study file, --data-dir and --ledger in tmp_path, a guard opened `opened` times."""
+    state = {"guard": FakeGuard(), "factory": FakeEvaluator}
+
+    def setup(spec):
+        return cli.Setup(tunable=FakeTunable(), guard=state["guard"], factory=state["factory"], start=START,
+                         candidate=lambda params: {"risk": {"a": params["a"]}, "analyst": {}})
+
+    monkeypatch.setattr(cli, "build_setup", setup)
+    path = tmp_path / "fake_study.json"
+    path.write_text(json.dumps({"name": "fake_study", "strategy": "fake", "params": {"a": {}, "b": {}}, "tries": 6, "seed": 1}))
+    options = ("--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "tries.json"))
+
+    class Fake:
+        folder = tmp_path / "data/fake_study"
+        study = str(path)
+
+        @staticmethod
+        def call(command: str, *more: str) -> tuple[int, str, str]:
+            return call(command, str(path), *options, *more)
+
+    Fake.state = state
+    return Fake
+
+
+def test_holdout_command():
+    spec = load_study(STUDIES / "live_rules_sizing_v1.json")
+    candidate = Path("hpo/data/live_rules_sizing_v1/candidate.json")
+    first = cli.holdout_command(spec, candidate, openings=0)
+    assert first == ("uv run --project backtest python -m backtest.run --overlay backtest/config/compare/pit_0.json "
+                     "--overlay hpo/data/live_rules_sizing_v1/candidate.json --strategy live_rules --open-holdout")
+    again = cli.holdout_command(spec, candidate, openings=1)
+    assert again == first + ' --reopen-holdout "hpo study live_rules_sizing_v1"'
+
+
+@pytest.mark.parametrize("opened", [0, 1])
+def test_a_pass_writes_the_candidate_and_prints_the_holdout_command(fake, monkeypatch, opened):
+    monkeypatch.setattr(runner, "Gate", _Gate)
+    fake.state["guard"] = FakeGuard(opened=opened)
+    code, out, err = fake.call("run")
+    assert (code, err) == (0, "")
+    best = runner_best(fake.folder)
+    candidate = json.loads((fake.folder / "candidate.json").read_text(encoding="utf-8"))
+    assert candidate["overrides"] == {"risk": {"a": best["params"]["a"]}, "analyst": {}}
+    assert "fake_study" in candidate["_note"]
+    command = [line for line in out.splitlines() if line.startswith("uv run --project backtest")]
+    assert len(command) == 1
+    assert command[0].endswith("--strategy fake --open-holdout" + (' --reopen-holdout "hpo study fake_study"' if opened else ""))
+    assert (fake.folder / "candidate.json").as_posix() in command[0]
+    rep = json.loads((fake.folder / "report.json").read_text(encoding="utf-8"))
+    assert rep["holdoutCommand"] == command[0]
+    assert rep["summary"]["holdoutOpenings"] == opened
+
+
+def runner_best(folder: Path) -> dict:
+    search = [r for r in TrialStore(folder).records() if not r["plateau"] and r["status"] == "ok"]
+    return max(search, key=lambda r: (r["value"], -r["number"]))
+
+
+def test_gate_not_met_exits_3_and_removes_an_old_candidate(fake, monkeypatch):
+    monkeypatch.setattr(runner, "Gate", _Gate)
+    assert fake.call("run")[0] == 0
+    assert (fake.folder / "candidate.json").exists()
+    monkeypatch.setattr(_Gate, "passed", False)
+    code, out, err = fake.call("gate")
+    assert code == 3
+    assert "plateau share" in out
+    assert not (fake.folder / "candidate.json").exists()
+    assert "uv run --project backtest" not in out
+
+
+def test_no_setting_qualified_exits_3(fake):
+    class Boom(FakeEvaluator):
+        def evaluate(self, params, start, end):
+            raise ValueError("rejected")
+
+    fake.state["factory"] = Boom
+    code, out, err = fake.call("run")
+    assert code == 3
+    assert "no setting qualified" in out
+    assert not (fake.folder / "candidate.json").exists()
+    assert (fake.folder / "report.json").exists()
+
+
+def test_ctrl_c_stops_after_the_running_try_and_resume_finishes(fake):
+    calls = []
+
+    class CtrlC(FakeEvaluator):
+        def evaluate(self, params, start, end):
+            calls.append(params)
+            if len(calls) == 2:
+                signal.raise_signal(signal.SIGINT)
+            return super().evaluate(params, start, end)
+
+    fake.state["factory"] = CtrlC
+    before = signal.getsignal(signal.SIGINT)
+    code, out, err = fake.call("run")
+    assert code == 1
+    assert "stopped; resume with: uv run --project hpo python -m hpo.run resume" in err
+    assert signal.getsignal(signal.SIGINT) is before
+    assert [r["status"] for r in TrialStore(fake.folder).records()] == ["ok", "ok"]
+    fake.state["factory"] = FakeEvaluator
+    code, out, err = fake.call("resume")
+    assert code in (0, 3)
+    assert len([r for r in TrialStore(fake.folder).records() if not r["plateau"]]) == 6
+
+
+def test_a_second_ctrl_c_stops_now(fake):
+    class Twice(FakeEvaluator):
+        def evaluate(self, params, start, end):
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
+            return super().evaluate(params, start, end)
+
+    fake.state["factory"] = Twice
+    code, out, err = fake.call("run")
+    assert code == 1
+    assert "interrupted; resume with" in err
+    assert [r["status"] for r in TrialStore(fake.folder).records()] == ["asked"]
+    assert not (fake.folder / ".lock").exists()
+
+
+def test_run_and_resume_refuse_the_wrong_store(fake):
+    code, out, err = fake.call("resume")
+    assert code == 1 and "start it with: uv run --project hpo python -m hpo.run run" in err
+    for command in ("gate", "report"):
+        assert fake.call(command)[0] == 1
+    assert not fake.folder.exists()
+    assert fake.call("run")[0] in (0, 3)
+    code, out, err = fake.call("run")
+    assert code == 1 and "already holds" in err
+
+
+def test_resume_refuses_a_moved_holdout(fake):
+    assert fake.call("run")[0] in (0, 3)
+    fake.state["guard"] = FakeGuard("2025-07-01")
+    code, out, err = fake.call("resume")
+    assert code == 1
+    assert "in-sample end moved from 2025-12-31 to 2025-06-30" in err
+    assert len(err.strip().splitlines()) == 1
+
+
+def test_gate_warns_about_unfinished_tries(fake):
+    assert fake.call("run")[0] in (0, 3)
+    TrialStore(fake.folder).asked_batch([(99, {"a": 1, "b": 0.1})], batch=50, want=1)
+    code, out, err = fake.call("gate")
+    assert code in (0, 3)
+    assert "1 try was asked but never finished" in err
+
+
+def test_report_runs_nothing(fake):
+    assert fake.call("run")[0] in (0, 3)
+    records = TrialStore(fake.folder).records()
+    (fake.folder / "report.json").unlink()
+
+    class Refuse(FakeEvaluator):
+        def evaluate(self, params, start, end):
+            raise AssertionError("report ran a try")
+
+    fake.state["factory"] = Refuse
+    assert fake.call("report")[0] == 0
+    assert (fake.folder / "report.json").exists()
+    assert TrialStore(fake.folder).records() == records
+
+
+def test_errors_are_one_line(fake, tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"name": "bad", "strategy": "fake", "params": {}, "tries": 6}))
+    for argv in (("run", str(bad)), ("--check", str(tmp_path / "missing.json")), ("dance", str(bad)), ("run",)):
+        code, out, err = call(*argv)
+        assert code == 1, argv
+        assert len(err.strip().splitlines()) == 1 and "Traceback" not in err, argv
+
+
+# --- the shipped files -------------------------------------------------------------------------------------------------
+def test_examples_valid():
+    sizing = load_study(STUDIES / "live_rules_sizing_v1.json")
+    assert (sizing.strategy, sizing.overlays, list(sizing.params)) == (
+        "live_rules", ("backtest/config/compare/pit_0.json",), ["sizing.minNewOrderInr", "sizing.minAdjustmentInr"])
+    assert sizing.caps["postTax.maxDrawdown"] == {"min": -0.35}
+    assert {"exposure.investedShare", "exposure.longestCashSessions"} <= set(sizing.caps)  # the default caps are kept
+    simple = load_study(STUDIES / "simple_core_v1.json")
+    assert (simple.strategy, simple.overlays, list(simple.params)) == (
+        "simple", ("backtest/config/simple.json",), ["topN", "lookback", "keepRank", "volAdjustDays"])
+    for spec in (sizing, simple):
+        assert (spec.goal, spec.sampler, spec.tries, spec.seed, spec.workers) == ("windows.medianExcess", "tpe", 120, 1, 8)
+        check_overlays(spec.strategy, list(spec.overlays), list(spec.params))
+        limits, space = study_spaces(spec, SwingTunable())
+        assert space.names() == limits.names()
+
+
+def test_seed_ledger_idempotent(tmp_path):
+    ledger = tmp_path / "tries.json"
+    code, out, err = call("seed-ledger", "--ledger", str(ledger))
+    assert (code, err) == (0, "")
+    first = ledger.read_bytes()
+    assert call("seed-ledger", "--ledger", str(ledger))[0] == 0
+    assert ledger.read_bytes() == first
+    assert first.endswith(b"\n") and b"\r" not in first
+    data = json.loads(first)
+    assert set(data["strategies"]) == {"live_rules", "simple"}
+    assert len(data["strategies"]["simple"]) == 3
+    assert 2 <= len(data["strategies"]["live_rules"]) <= 9
+    assert data["strategies"]["live_rules"] == sorted(data["strategies"]["live_rules"])
+    assert "live_rules" in out and "simple" in out
+
+
+def test_the_committed_ledger_holds_the_seeds(tmp_path):
+    ledger = tmp_path / "tries.json"
+    call("seed-ledger", "--ledger", str(ledger))
+    committed = json.loads((REPO / "hpo/tries.json").read_text(encoding="utf-8"))["strategies"]
+    for strategy, keys in json.loads(ledger.read_text(encoding="utf-8"))["strategies"].items():
+        assert set(keys) <= set(committed[strategy])

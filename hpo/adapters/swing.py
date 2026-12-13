@@ -1,8 +1,8 @@
 """The core's three ports over this repo: SwingTunable reads a strategy's limits and defaults from app/strategy, SwingGuard
 reads where backtest/holdout.json puts the holdout (never pinning or opening it), and SwingEvaluator runs one try on the
 backtest engine (backtest/run.py) with the settings written into the run's overrides; SwingFactory builds an evaluator inside
-a spawn worker. Also the lifetime try key, the overrides a set of settings changes, the study's in-sample start and the
-check that a study's overlays don't escape the strategy's limits.
+a spawn worker. Also the lifetime try key, the overrides a set of settings changes (and the candidate overlay's overrides),
+the study's in-sample start and the check that a study's overlays don't escape the strategy's limits.
 
 An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
 to a locked run, without its pin) and the engine cuts the data before the holdout start."""
@@ -76,9 +76,39 @@ def changed_overrides(base_risk: dict, base_analyst: dict, risk: dict, analyst: 
     return {"risk": _diff(base_risk, risk, "risk"), "analyst": _diff(base_analyst, analyst, "analyst")}
 
 
+def candidate_overrides(strategy: str, overlays: list[str], params: dict) -> dict:
+    """The overrides of a candidate overlay: what the settings change in the configs with the study's overlays applied, so the
+    candidate stacked after those overlays gives the configs the try ran on."""
+    risk, analyst = app_configs(backtest_run.load_config(overlays, strategy=strategy))
+    return changed_overrides(risk, analyst, *strategy_class(strategy).apply_params(params, risk, analyst))
+
+
 def _index_before(cfg: dict, locked: str) -> pd.DataFrame:
     index = backtest_run.index_frame(cfg)
     return index[index.Date < locked].reset_index(drop=True)
+
+
+def _check_run(cfg: dict, index_dates: list[str], start: str, end: str) -> None:
+    """backtest.run.prepare's checks for a locked run: the run sections are valid and the imported TRI (if any) covers the
+    index's sessions from start to end; raises Refused (or ValueError for the config)."""
+    config.validate(cfg, config.RUN_SECTIONS)
+    tri = backtest_run.tri_dates(cfg)
+    why = backtest_run.tri_gap(tri, index_dates, start, end) if tri is not None else None
+    if why:
+        raise backtest_run.Refused(why)
+
+
+def check_span(strategy: str, overlays: list[str], start: str, end: str) -> None:
+    """The checks every try's run makes, made once before the study starts (each try would fail on them): Refused when the
+    imported TRI doesn't cover the in-sample span start..end, ValueError when the run config is invalid."""
+    cfg = backtest_run.load_config(overlays, strategy=strategy)
+    _check_run(cfg, list(_index_before(cfg, SwingGuard(overlays).first_locked_day()).Date.astype(str)), start, end)
+
+
+def overlay_try_key(strategy: str, overlays: list[str]) -> str:
+    """The lifetime try key of the strategy's configs with the overlays applied and no setting changed: a design run by hand."""
+    cls = strategy_class(strategy)
+    return try_key(strategy, *cls.apply_params({}, *app_configs(backtest_run.load_config(overlays, strategy=strategy))))
 
 
 class SwingTunable:
@@ -178,11 +208,7 @@ class SwingEvaluator:
 
     def _plan(self, cfg: dict, start: str, end: str) -> backtest_run.Plan:
         """backtest.run.prepare's checks for a locked run (the run sections, the imported TRI covering the span), without pinning."""
-        config.validate(cfg, config.RUN_SECTIONS)
-        tri = backtest_run.tri_dates(cfg)
-        why = backtest_run.tri_gap(tri, self.index_dates, start, end) if tri is not None else None
-        if why:
-            raise backtest_run.Refused(why)
+        _check_run(cfg, self.index_dates, start, end)
         return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.strategy}", prior_openings=self.openings)
 
     def evaluate(self, params: dict, start: str, end: str) -> TrialResult:
