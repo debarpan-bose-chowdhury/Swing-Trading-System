@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
+import pyarrow.compute as pc
 
 
 def adjusted(df: pd.DataFrame) -> pd.DataFrame:
@@ -56,17 +57,45 @@ def _atr(h: np.ndarray, low: np.ndarray, c: np.ndarray, period: int) -> np.ndarr
     return pd.Series(tr).rolling(period).mean().to_numpy()
 
 
+def _dates_from(col: pd.Series, start: str) -> tuple[np.ndarray, np.ndarray]:
+    """(col.to_numpy()[keep], keep) with keep = col.to_numpy() >= start. A text column with no missing date is compared in Arrow
+    and only the kept dates become Python strings; anything else takes the numpy route (which raises on a missing date)."""
+    if isinstance(start, str) and isinstance(col.dtype, pd.StringDtype) and col.dtype.storage == "pyarrow":
+        a = col.array.__arrow_array__()
+        if a.null_count == 0:
+            mask = pc.greater_equal(a, start)
+            return a.filter(mask).to_numpy(), mask.to_numpy()
+    dates = col.to_numpy()
+    keep = dates >= start
+    return dates[keep], keep
+
+
+def last_atr(df: pd.DataFrame, period: int) -> tuple[float, float]:
+    """(atr(adjusted(df), period).iloc[-1], adjusted(df).C.iloc[-1]) for a frame with at least one row.
+
+    When High, Low, Close and AdjClose are float64 this is the same arithmetic on numpy arrays (bit-identical); any other
+    dtype goes through the pandas frames, whose object-dtype NaN handling _atr does not copy.
+    """
+    h, low, close, c = (df[col] for col in ("High", "Low", "Close", "AdjClose"))
+    if all(x.dtype == np.float64 for x in (h, low, close, c)):
+        c = c.to_numpy()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f = c / close.to_numpy()
+            return _atr(h.to_numpy() * f, low.to_numpy() * f, c, period)[-1], c[-1]
+    a = adjusted(df)
+    return atr(a, period).iloc[-1], a.C.iloc[-1]
+
+
 def stop_path(df: pd.DataFrame, start: str, k: float, lo: float, hi: float, period: int) -> StopPath:
     """dates, close (AdjClose), hwm, atr and stop for every bar from `start` (a bar before the first row starts at the first row).
 
     width = max(lo x hwm, min(k x ATR, hi x hwm)); stop = ratchet of hwm - width. Without ATR the width is hi x hwm.
     """
-    c = df.AdjClose.to_numpy(float)
-    f = c / df.Close.to_numpy(float)
-    a = _atr(df.High.to_numpy(float) * f, df.Low.to_numpy(float) * f, c, period)
-    dates = df.Date.to_numpy()
-    keep = dates >= start
-    dates, c, a = dates[keep], c[keep], a[keep]
+    c = df["AdjClose"].to_numpy(float)  # df[...] rather than df.<name>: the same column, without the attribute lookup's cost
+    f = c / df["Close"].to_numpy(float)
+    a = _atr(df["High"].to_numpy(float) * f, df["Low"].to_numpy(float) * f, c, period)
+    dates, keep = _dates_from(df["Date"], start)
+    c, a = c[keep], a[keep]
     hwm = _cummax(c)
     width = np.maximum(lo * hwm, np.minimum(k * np.where(np.isnan(a), np.inf, a), hi * hwm))
     return StopPath(dates, c, hwm, a, _cummax(hwm - width))

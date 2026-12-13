@@ -14,11 +14,12 @@ import logging
 from datetime import date, datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from app.analyst import regime, selector
 from app.market.common import IST
-from app.market.tradingcal import scheduled
+from app.market.tradingcal import rebalance_dates, scheduled
 from app.risk import nav
 from app.risk import run as risk_run
 from app.risk.common import TABLES, Context, Portfolio
@@ -27,6 +28,27 @@ from app.strategy.base import Decision, Order, View
 LOG = logging.getLogger("app.strategy.live_rules")
 NO_PATH = Path("-")  # decide() reads and writes no file; the Portfolio's paths are never used
 UNKNOWN = {"raw": "Unknown", "active": "Unknown"}
+STR = pd.Series(["x"]).dtype  # the dtype pandas infers for a column of text
+
+
+def _kind(v) -> str:
+    """How pandas infers a column made of this one value: f float64, i int64, s text, n None; o anything else."""
+    t = type(v)
+    return "f" if t in (float, np.float64) else "i" if t in (int, np.int64) else "s" if t is str else "n" if v is None else "o"
+
+
+def _column(values: list, kinds: set[str]):
+    """The column pd.DataFrame(rows) infers from `values` whose value kinds are `kinds`; None when that is not one of the
+    cases below (the caller then lets pandas infer it)."""
+    if kinds <= {"f", "n"} and "f" in kinds:
+        return np.array(values, dtype=np.float64)  # None becomes NaN, as the inference makes it
+    if kinds == {"i"} and all(-2**63 <= v < 2**63 for v in values):
+        return np.array(values, dtype=np.int64)
+    if kinds == {"s"}:
+        return pd.array(values, dtype=STR)
+    if kinds == {"n"}:
+        return np.array(values, dtype=object)
+    return None
 
 
 class LiveRules:
@@ -41,11 +63,14 @@ class LiveRules:
         self.rows = selector.rows_needed(analyst_cfg)
         self.state = {name: pd.DataFrame(columns=cols, dtype=str) for name, (_, cols) in TABLES.items()} | {"ladder": None}
         self.nav_rows: list[dict] = []
+        self._nav_cols: dict[str, list] = {c: [] for c in nav.NAV_COLS}  # nav_rows by column
+        self._nav_kinds: dict[str, set[str]] = {c: set() for c in nav.NAV_COLS}  # the _kind of every value in each column
         self.restarts: list[str] = []  # sessions on which the simulated owner restarted a flat-locked ladder
         self._sessions = 0  # on_session calls so far
         self._lock: tuple[str, int] | None = None  # (flatLockedSince, the session number of that day)
         self._last_good: str | None = None
         self._hist_key, self._hist, self._active = None, pd.DataFrame(columns=regime.HISTORY_COLS), []
+        self._regime_cache = None  # _regime_history's kept weeks: (closes they cover, those closes, their dates, rows, state after)
 
     # --- regime and targets ------------------------------------------------------------------------------------------
     def _history(self, view: View) -> pd.DataFrame:
@@ -57,12 +82,35 @@ class LiveRules:
         key = view.asof if final else week  # Monday to Thursday of one week see the same rows
         if key != self._hist_key:
             close = view.index_closes()
-            h = (regime.regime_history(close, self.cfg["regime"]["persistenceWeeks"], regime.windows_of(self.cfg), **regime.shape_of(self.cfg))
-                 if len(close) else pd.DataFrame(columns=regime.HISTORY_COLS))
+            h = self._regime_history(close) if len(close) else pd.DataFrame(columns=regime.HISTORY_COLS)
             if not final and len(h) and date.fromisoformat(h.date.iloc[-1]).isocalendar()[:2] == week:
                 h = h.iloc[:-1]  # this week's row is not written before its last session
             self._hist_key, self._hist, self._active = key, h, list(h.active_regime)
         return self._hist
+
+    def _regime_history(self, close: pd.Series) -> pd.DataFrame:
+        """regime.regime_history(close) for this config, without running the weekly state through every week again.
+
+        Each weekly row reads only the closes up to its own date, so the rows of the ISO weeks before close's last one are kept
+        from the previous call when close starts with the closes that call saw (checked value by value), and only the newer weeks
+        are computed; the last week, which may still gain sessions, is computed every time. Anything else is computed afresh."""
+        persistence, windows, shape = self.cfg["regime"]["persistenceWeeks"], regime.windows_of(self.cfg), regime.shape_of(self.cfg)
+        idx = close.index
+        if not (isinstance(idx, pd.DatetimeIndex) and idx.is_monotonic_increasing and idx.is_unique):
+            self._regime_cache = None
+            return regime.regime_history(close, persistence, windows, **shape)
+        values, stamps = close.to_numpy(), idx.asi8
+        k, seen, seen_at, rows, state = self._regime_cache or (0, None, None, [], regime.START)
+        if k and not (len(values) >= k and np.array_equal(values[:k], seen, equal_nan=True) and np.array_equal(stamps[:k], seen_at)):
+            k, rows, state = 0, [], regime.START
+        raw = regime.raw_regimes(close, windows, **shape)
+        last = idx[-1].normalize()
+        m = max(k, int(idx.searchsorted(last - pd.Timedelta(days=last.weekday()))))  # the first close of the last ISO week
+        new, state = regime.weekly_rows(raw[rebalance_dates(idx[k:m])], persistence, state)
+        rows = rows + new
+        self._regime_cache = (m, values[:m].copy(), stamps[:m].copy(), rows, state)
+        tail, _ = regime.weekly_rows(raw[rebalance_dates(idx[m:])], persistence, state)
+        return pd.DataFrame(rows + tail, columns=regime.HISTORY_COLS)
 
     def regimes(self, view: View) -> tuple[dict, list[str]]:
         """({raw, active} of the newest weekly row, the active regimes of all rows oldest first), as app.risk.run.regime_now reads them."""
@@ -73,9 +121,11 @@ class LiveRules:
         return {"raw": row.raw_regime, "active": row.active_regime}, list(self._active)
 
     def _window(self, adj: pd.DataFrame, value: pd.DataFrame, names) -> tuple[pd.DataFrame, pd.DataFrame]:
-        cols = sorted(c for c in names if c in adj.columns)
+        have = set(adj.columns)
+        cols = sorted(c for c in names if c in have)
+        k = self.rows
         if self.single_path:
-            a = adj.iloc[-self.rows:][cols].dropna(how="all")
+            a = adj.iloc[-k:][cols].dropna(how="all")
         else:
             # the last `rows` rows of adj[cols].dropna(how="all"): dropna keeps or drops each row on its own, so a tail holding at least
             # `rows` kept rows (or the whole panel) gives the same rows; only that tail is copied, not the whole history every week
@@ -86,6 +136,8 @@ class LiveRules:
                     break
                 k *= 4
             a = a.iloc[-self.rows:]
+        if value.index.equals(adj.index) and adj.index.is_unique:  # a's rows lie in the last k rows: look them up there only
+            return a, value.iloc[-k:][cols].loc[a.index]
         return a, value.loc[a.index, cols]
 
     def targets(self, view: View) -> dict | None:
@@ -123,9 +175,20 @@ class LiveRules:
         rr = self.risk["ladder"]["reRisk"]
         return len(history) >= rr["consecutiveWeeks"] and all(r in rr["regimes"] for r in history[-rr["consecutiveWeeks"]:])
 
+    def _add_nav(self, row: dict) -> None:
+        self.nav_rows.append(row)
+        for c in nav.NAV_COLS:
+            self._nav_cols[c].append(row.get(c))
+            self._nav_kinds[c].add(_kind(row.get(c)) if c in row else "o")
+
     def _navs(self) -> pd.DataFrame:
+        """pd.DataFrame(self.nav_rows, columns=NAV_COLS), built column by column with the dtype pandas would infer when every
+        column is of one of _column's kinds (the same frame, without inferring each value again every session)."""
         if self.nav_rows:
-            return pd.DataFrame(self.nav_rows, columns=nav.NAV_COLS)
+            cols = {c: _column(self._nav_cols[c], self._nav_kinds[c]) for c in nav.NAV_COLS}
+            if any(v is None for v in cols.values()):
+                return pd.DataFrame(self.nav_rows, columns=nav.NAV_COLS)
+            return pd.DataFrame(cols, columns=nav.NAV_COLS)
         return pd.DataFrame({c: pd.Series(dtype=float) for c in nav.NAV_COLS}).astype({"date": str, "active_regime": str})
 
     def on_session(self, view: View) -> Decision:
@@ -149,7 +212,7 @@ class LiveRules:
         lad = self.state["ladder"]
         if lad and lad.get("flatLocked") and lad.get("flatLockedSince") == asof:
             self._lock = (asof, self._sessions)
-        self.nav_rows.append(out["nav_row"])
+        self._add_nav(out["nav_row"])
         self._last_good = asof
         sig = out["signal"]
         orders = [Order(a["ticker"], a["bucket"], a["side"], int(a["qty"]), a["reason"], a["priority"]) for a in sig["actions"]]

@@ -32,9 +32,18 @@ class Ledger:
         self.last_fill: dict[tuple[str, str], str] = {}  # (ticker, side) -> date of its last fill
         self.pending: list[dict] = []  # this session's fills, not yet in the positions
         self.warnings: list[str] = []  # from the last delist(): DELIST_GRACE for a held name without a row on asof (grace > 0)
+        self._book: tuple[tuple, pd.DataFrame] | None = None  # (the positions it was built from, the frame)
 
     def book(self) -> pd.DataFrame:
-        """The open book in the layout app.risk.run.Portfolio expects (as fills.Book.frame); the session's pending fills are not in it."""
+        """The open book in the layout app.risk.run.Portfolio expects (as fills.Book.frame); the session's pending fills are not in it.
+
+        Built again only when the positions changed since the last call; each caller gets its own (copy-on-write) frame."""
+        key = tuple((t, p["qty"], p["avg"], p["entry_date"]) for t, p in sorted(self.pos.items()))
+        if self._book is None or self._book[0] != key:
+            self._book = (key, self._frame())
+        return self._book[1].copy(deep=False)
+
+    def _frame(self) -> pd.DataFrame:
         rows = [{"ticker": t, "qty": int(p["qty"]), "avg_price": round(p["avg"], 4), "entry_date": p["entry_date"], "entry_source": "FILLS"}
                 for t, p in sorted(self.pos.items())]
         return pd.DataFrame(rows, columns=COLS).astype({"qty": "int64", "avg_price": "float64"})
