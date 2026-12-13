@@ -196,6 +196,10 @@ class SimpleTests(unittest.TestCase):
             Simple.check_fixed(*live_configs())
         self.assertIn("rebalance", str(ctx.exception))
         self.assertTrue(str(ctx.exception).startswith("simple: "))
+        risk, analyst = overlaid("simple.json")
+        analyst["selector"]["rankers"]["BULL"] = "bearComposite"  # every regime it names must rank by momentum
+        with self.assertRaisesRegex(ValueError, "selector.rankers.BULL"):
+            Simple.check_fixed(risk, analyst)
 
     def test_every_fixed_setting_of_simple_json_is_checked(self):
         """Each leaf simple.json sets that is not a tunable's path is fixed: changing it alone fails check_fixed, naming it."""
@@ -213,9 +217,9 @@ class SimpleTests(unittest.TestCase):
                 node[path[-1]] = "changed" if not isinstance(value, list) else value[:-1]
                 with self.subTest(path=".".join(path)), self.assertRaises(ValueError) as ctx:
                     Simple.check_fixed(*cfgs)
-                self.assertIn(".".join(path[:2]), str(ctx.exception))
+                self.assertIn(".".join(path[:2]), str(ctx.exception))  # wildcard entries name the concrete key from the third part
                 checked += 1
-        self.assertGreaterEqual(checked, 20)
+        self.assertEqual(checked, 31)
 
     def test_simple_small_share_zero(self):
         risk, analyst = overlaid("simple.json")
@@ -231,6 +235,11 @@ class SimpleTests(unittest.TestCase):
         _, d = Simple.apply_params({"smallShare": 0.1}, *overlaid("simple.json", "simple_no_small.json"))  # SmallCap back at topN
         self.assertEqual([d["strategies"][r]["SmallCap"]["top_n"] for r in REGIMES], [10, 10, 10, 10])
         self.assertEqual(d["composition"], {"LargeCap": 0.6, "MidCap": 0.3, "SmallCap": 0.1})
+
+    def test_simple_float_settings_are_written_as_floats(self):
+        risk, analyst = overlaid("simple.json")
+        _, a = Simple.apply_params({"smallShare": 0}, risk, analyst)  # an int on a float setting is the same try as 0.0
+        self.assertIsInstance(a["composition"]["SmallCap"], float)
 
     def test_simple_apply_writes_only_what_it_is_given(self):
         risk, analyst = overlaid("simple.json")

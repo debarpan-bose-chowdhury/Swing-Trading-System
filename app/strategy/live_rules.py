@@ -99,7 +99,8 @@ class LiveRules:
         """Write each given setting's paths in the (copied) configs."""
         by_key = {p.key: p for p in cls.tunables()[0]}
         for key, value in values.items():
-            write_paths(cfgs[by_key[key].target], by_key[key].paths, value)
+            p = by_key[key]
+            write_paths(cfgs[p.target], p.paths, float(value) if p.kind == "float" else value)  # 0 and 0.0 are one try
 
     @classmethod
     def apply_params(cls, values: dict, risk: dict, analyst: dict) -> tuple[dict, dict]:

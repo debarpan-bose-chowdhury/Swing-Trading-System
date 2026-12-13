@@ -30,6 +30,7 @@ FIXED: tuple[tuple[str, str, object], ...] = (
     ("analyst", "rebalance.schedule", "monthly"),
     ("analyst", "strategies.*.*.stock_trend_ma", 0),
     ("analyst", "selector.rankers.BEAR", "momentum"),
+    ("analyst", "selector.rankers.*", "momentum"),  # every regime it names (one not named uses momentum, BEAR above excepted)
     ("analyst", "selector.minMomentum", -1.0),
     ("risk", "sizing.riskPerPositionPct", 1.0),
     ("risk", "sizing.minNewOrderInr", 2000),

@@ -86,6 +86,7 @@ class Strategy(Protocol):
     - read_params(risk, analyst) -> dict: each setting's value in the configs.
     - apply_params(values, risk, analyst) -> (risk, analyst): copies of the configs with the given settings written, checked
       against the constraints and by app.analyst.common.validate and app.risk.common.validate(risk, "run"); ValueError if invalid.
+      It may also raise settings the values imply, as live_rules raises regime.minRows to what its slowest regime window needs.
     """
 
     name: str
