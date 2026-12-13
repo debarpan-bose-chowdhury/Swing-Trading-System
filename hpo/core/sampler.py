@@ -11,10 +11,17 @@ never 0.6000000000000001); a float without a step is rounded to 12 decimals and 
 When Optuna asks a point that breaks a constraint, it is told as infeasible (Optuna's constraint value set to how far it
 breaks them, scored as the worst finished try minus that amount) so TPE learns to avoid that region and CMA-ES ranks it
 below every finished try. When Optuna asks a repeat, it is told what that point scored (as failed when the earlier ask is
-still running) and asked again. Both share 50 re-asks per point. When they run out on repeats, the batch ends short:
-`ask(n)` returning fewer than n points, possibly none, means the space is used up (exactly so for the grid; TPE and
-CMA-ES can also end short on a small whole-number space when they keep re-finding tried points). When nothing asked so
-far meets the constraints, it refuses with SpaceError.
+still running) and asked again. Both share 50 re-asks per point. When they run out (TPE and CMA-ES converge and keep
+re-finding tried points), the slot takes a fallback point picked from the batch seed, which is enqueued in the Optuna
+study and asked there so the study holds it like any other ask:
+- a fully discrete space of at most 100,000 grid points: its grid is listed once per sampler (constraints applied),
+  shuffled by the seed, and the slot takes the first point that is neither tried nor asked in the batch. When there is
+  none, the batch ends short, so `ask(n)` returning fewer than n points (possibly none) means the space is used up.
+- a bigger grid, or a float without a step: up to 1,000 seeded random draws (on the grid; uniform, or log-uniform, for
+  a float without a step) for a feasible point that is neither tried nor asked. When none is found, the batch ends short,
+  and fewer than n points means the space is probably used up.
+The grid sampler never needs the fallback: it asks the next untried grid point directly. Every kind refuses with
+SpaceError when no point of the space meets the constraints (nothing asked, tried or found by the fallback does).
 
 History values: None is a failed try (told as failed, like NaN), -inf is a try that broke a cap (told as infeasible with
 the worst finished score minus one, so TPE learns to avoid it), a finite number is a score. A tried point that the space
@@ -25,11 +32,12 @@ the first ones not yet tried; when none is left, the batch ends with what was fo
 of one Optuna study, which a fresh study per batch loses, so from 10 finished tries on it starts each batch from the
 distribution of the best tenth of them (Optuna's warm start, `source_trials`)."""
 
+import functools
 import itertools
 import math
 import random
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 import optuna
@@ -42,6 +50,7 @@ from hpo.core.space import Choice, FloatParam, IntParam, Param, SearchSpace, Spa
 _DECIMALS = 12
 _REASKS = 50
 _MAX_GRID = 100_000
+_DRAWS = 1_000
 _WARM_START = 10
 _SPACE = "space"
 _CAP = "cap"
@@ -51,8 +60,9 @@ _CAP_VIOLATION = 1.0
 class Sampler(Protocol):
     def ask(self, n: int) -> list[dict]:
         """Up to n new points of the space (never a tried point or a repeat within the batch), each on its grid and meeting
-        its constraints; fewer than n (possibly none) means the space is used up. Raises SpaceError when no point meets
-        the constraints."""
+        its constraints. Fewer than n (possibly none) means the space is used up: exactly so for a fully discrete space
+        of at most 100,000 grid points, probably so for a bigger grid or a float without a step. Raises SpaceError when
+        no point meets the constraints."""
         ...
 
     def tell(self, params: dict, value: float | None) -> None:
@@ -65,13 +75,49 @@ def _distribution(p: Param) -> BaseDistribution:
         return IntDistribution(p.low, p.high, step=p.step)
     if isinstance(p, FloatParam):
         if p.step is not None:
-            return IntDistribution(0, _grid_size(p) - 1)
+            return IntDistribution(0, _steps(p) - 1)
         return FloatDistribution(p.low, p.high, log=p.log)
     return CategoricalDistribution(p.choices)
 
 
-def _grid_size(p: FloatParam) -> int:
+def _steps(p: FloatParam) -> int:
     return round((p.high - p.low) / p.step) + 1
+
+
+def _axis(p: Param) -> Sequence | None:
+    """The values Optuna sees for a setting on its grid (a range for numbers, so a wide setting costs nothing to hold);
+    None for a float without a step, which has no grid."""
+    if isinstance(p, IntParam):
+        return range(p.low, p.high + 1, p.step)
+    if isinstance(p, FloatParam):
+        return None if p.step is None else range(_steps(p))
+    return p.choices
+
+
+def _grid_size(space: SearchSpace) -> int | None:
+    """How many grid points the space has (constraints ignored); None when a float setting has no step."""
+    axes = [_axis(p) for p in space.params]
+    return None if any(axis is None for axis in axes) else math.prod(len(axis) for axis in axes)
+
+
+def _feasible_grid(space: SearchSpace, seed: int) -> list[tuple]:
+    """Every grid point of a fully discrete space that meets its constraints, as the values Optuna sees, shuffled by the
+    seed."""
+    params = space.params
+    points = [v for v in itertools.product(*(_axis(p) for p in params)) if space.contains(_point(params, v))]
+    random.Random(seed).shuffle(points)
+    return points
+
+
+def _point(params: tuple[Param, ...], values) -> dict:
+    return {p.name: _from_optuna(p, x) for p, x in zip(params, values, strict=True)}
+
+
+def _draw(p: Param, rng: random.Random):
+    """A random value of a setting as Optuna sees it: on the grid, or uniform (log-uniform) for a float without a step."""
+    if isinstance(p, FloatParam) and p.step is None:
+        return math.exp(rng.uniform(math.log(p.low), math.log(p.high))) if p.log else rng.uniform(p.low, p.high)
+    return rng.choice(_axis(p))
 
 
 def _to_optuna(p: Param, value):
@@ -101,23 +147,13 @@ class _GridSampler(BaseSampler):
     def __init__(self, space: SearchSpace, seed: int):
         self._names = space.names()
         self._distributions = {p.name: _distribution(p) for p in space.params}
-        axes = [self._axis(p) for p in space.params]
-        size = math.prod(len(axis) for axis in axes)
+        for p in space.params:
+            if _axis(p) is None:
+                raise SpaceError(f"{p.name}: the grid sampler needs a step on every float setting")
+        size = _grid_size(space)
         if size > _MAX_GRID:
             raise SpaceError(f"the grid has {size} points, more than {_MAX_GRID}; narrow the settings or use another sampler")
-        params = space.params
-        self._points = [v for v in itertools.product(*axes) if space.contains({p.name: _from_optuna(p, x) for p, x in zip(params, v, strict=True)})]
-        random.Random(seed).shuffle(self._points)
-
-    @staticmethod
-    def _axis(p: Param) -> list:
-        if isinstance(p, IntParam):
-            return list(range(p.low, p.high + 1, p.step))
-        if isinstance(p, FloatParam):
-            if p.step is None:
-                raise SpaceError(f"{p.name}: the grid sampler needs a step on every float setting")
-            return list(range(_grid_size(p)))
-        return list(p.choices)
+        self._points = _feasible_grid(space, seed)
 
     def infer_relative_search_space(self, study, trial) -> dict[str, BaseDistribution]:
         return dict(self._distributions)
@@ -181,6 +217,7 @@ class OptunaSampler:
             raise SpaceError(f"unknown sampler {kind!r} (allowed: {', '.join(SAMPLERS)})")
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         self._space = space
+        self._seed = seed
         self._distributions = {p.name: _distribution(p) for p in space.params}
         self._tried: dict[tuple, float | None] = {}
         worst = min((float(v) for _, v in history if _finite(v)), default=0.0)
@@ -196,6 +233,8 @@ class OptunaSampler:
         for trial in told:
             self._study.add_trial(trial)
         self._pending: list[tuple[optuna.trial.Trial, dict, tuple]] = []
+        self._next = 0
+        self._draws = random.Random(seed)
 
     def ask(self, n: int) -> list[dict]:
         points = []
@@ -238,9 +277,40 @@ class OptunaSampler:
             else:
                 self._pending.append((trial, point, key))
                 return point
+        point = self._fallback()
+        if point is not None:
+            self._study.enqueue_trial({p.name: _to_optuna(p, point[p.name]) for p in self._space.params})
+            self._pending.append((self._study.ask(self._distributions), point, self._key(point)))
+            return point
         if self._tried or self._pending:
             return None
         raise SpaceError("could not find a point that meets the constraints")
+
+    @functools.cached_property
+    def _grid(self) -> list[tuple] | None:
+        """The space's feasible grid shuffled by the seed, listed on first use; None when it is too big to list or a float
+        setting has no step."""
+        size = _grid_size(self._space)
+        return _feasible_grid(self._space, self._seed) if size is not None and size <= _MAX_GRID else None
+
+    def _fallback(self) -> dict | None:
+        """A feasible point that is neither tried nor asked in this batch, for a slot whose re-asks ran out, picked from the
+        seed: the next such point of the shuffled grid, or else the first of up to 1,000 random draws; None when there is
+        none (for the grid: the space is used up)."""
+        taken = self._tried.keys() | {key for _, _, key in self._pending}
+        params = self._space.params
+        if self._grid is not None:
+            while self._next < len(self._grid):
+                point = _point(params, self._grid[self._next])
+                self._next += 1
+                if self._key(point) not in taken:
+                    return point
+            return None
+        for _ in range(_DRAWS):
+            point = _point(params, [_draw(p, self._draws) for p in params])
+            if self._space.contains(point) and self._key(point) not in taken:
+                return point
+        return None
 
     def _finish(self, trial: optuna.trial.Trial, value: float | None) -> None:
         if _finite(value):

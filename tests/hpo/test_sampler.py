@@ -1,8 +1,11 @@
 """The sampler: every asked point is on the space's grid, meets its constraints and is new (never a tried point or one
 already asked in the batch), the same seed, history and batch give the same asks, a study resumed from its history asks
-what a straight run asks, a used-up space gives fewer points (possibly none) instead of repeats, failed tries are told as
-failed and cap-breaking tries as infeasible, and history that the space no longer holds is refused."""
+what a straight run asks (also when the fallback to an untried grid point fires), every kind reaches every feasible point
+of a small space before it gives fewer points, a used-up space gives fewer points (possibly none) instead of repeats,
+failed tries are told as failed and cap-breaking tries as infeasible, and history that the space no longer holds is
+refused."""
 
+import itertools
 import json
 import math
 
@@ -17,6 +20,7 @@ W_GRID = [0.2, 0.3, 0.4, 0.5, 0.6]
 SIX = SearchSpace((FloatParam("w", 0.1, 0.2, 0.1), Choice("c", ("x", "y", "z"))), ())
 SIX_POINTS = {(w, c) for w in (0.1, 0.2) for c in ("x", "y", "z")}
 LOWER = SearchSpace((IntParam("a", 0, 6), IntParam("b", 0, 6), Choice("c", ("x", "y"))), (LinearConstraint({"a": 1.0, "b": -1.0}, None, 0.0),))
+TRIANGLE = SearchSpace((IntParam("a", 0, 10), IntParam("b", 0, 10)), (LinearConstraint({"a": 1.0, "b": -1.0}, None, 0.0),))
 
 
 def _objective(point: dict) -> float:
@@ -35,6 +39,14 @@ def _lower(point: dict) -> float | None:
     return float(point["a"] + point["b"]) - (0.5 if point["c"] == "y" else 0.0)
 
 
+def _triangle(point: dict) -> float:
+    return float(point["a"] + point["b"])
+
+
+def _key(point: dict) -> tuple:
+    return tuple(sorted(point.items()))
+
+
 def _run(space, kind, seed, batches, size, history=None, first=0, objective=_objective):
     history = list(history or [])
     asked = []
@@ -45,9 +57,14 @@ def _run(space, kind, seed, batches, size, history=None, first=0, objective=_obj
     return asked, history
 
 
+def _fallbacks(sampler) -> list[dict]:
+    """The points a sampler took from its fallback: the trials it enqueued in its Optuna study."""
+    return [t.params for t in sampler._study.trials if "fixed_params" in t.system_attrs]
+
+
 def test_points_on_grid():
-    asked, _ = _run(THREE, "tpe", 1, 10, 8)
-    assert len(asked) == 80
+    asked, _ = _run(THREE, "tpe", 1, 10, 10)
+    assert len(asked) == len({_key(p) for p in asked}) == 100
     for point in asked:
         assert THREE.contains(point), point
         assert point["w"] in W_GRID and repr(point["w"]) in {repr(v) for v in W_GRID}
@@ -74,6 +91,60 @@ def test_resume_equals_straight():
             stored = json.loads(json.dumps([[p, v] for p, v in history]))
             rest, _ = _run(space, kind, 5, 2, 3, history=[(p, v) for p, v in stored], first=2, objective=objective)
             assert len(straight) == 12 and half + rest == straight, (kind, space)
+
+
+def _values(p) -> list:
+    if isinstance(p, IntParam):
+        return list(range(p.low, p.high + 1, p.step))
+    if isinstance(p, FloatParam):
+        return [round(p.low + i * p.step, 12) for i in range(round((p.high - p.low) / p.step) + 1)]
+    return list(p.choices)
+
+
+def test_tpe_and_cmaes_reach_every_feasible_point_before_ending_short():
+    for space, objective in ((THREE, _objective), (TRIANGLE, _triangle)):
+        params = space.params
+        grid = [dict(zip(space.names(), v, strict=True)) for v in itertools.product(*(_values(p) for p in params))]
+        feasible = {_key(p) for p in grid if space.contains(p)}
+        for kind in ("tpe", "cmaes"):
+            asked, history, batch = [], [], 0
+            while points := make_sampler(space, kind, 1, history, batch).ask(8):
+                assert all(space.contains(p) for p in points), kind
+                asked += points
+                history += [(p, objective(p)) for p in points]
+                batch += 1
+                assert len(points) == 8 or len(asked) == len(feasible), (kind, len(asked))
+            assert len(asked) == len({_key(p) for p in asked}) and {_key(p) for p in asked} == feasible, (kind, len(asked))
+
+
+def test_fallback_resume_equals_straight():
+    for kind in ("tpe", "cmaes"):
+        straight, history = _run(TRIANGLE, kind, 3, 4, 8, objective=_triangle)
+        stored = [(p, v) for p, v in json.loads(json.dumps([[p, v] for p, v in history[:16]]))]
+        resumed, fired = [], 0
+        for batch in (2, 3):
+            sampler = make_sampler(TRIANGLE, kind, 3, stored, batch)
+            points = sampler.ask(8)
+            assert all(params in points for params in _fallbacks(sampler)), kind
+            fired += len(_fallbacks(sampler))
+            resumed += points
+            stored += [(p, _triangle(p)) for p in points]
+        assert fired > 0 and len(straight) == 32 and straight[16:] == resumed, (kind, fired)
+
+
+def test_fallback_on_a_space_too_big_to_list():
+    big = SearchSpace(tuple(IntParam(f"p{i}", 0, 99) for i in range(4)), ())
+    history = [({f"p{i}": i for i in range(4)}, 1.0)]
+    first = OptunaSampler(big, "tpe", 3, history)._fallback()
+    assert first == OptunaSampler(big, "tpe", 3, history)._fallback() and big.contains(first) and first != history[0][0]
+    assert OptunaSampler(big, "tpe", 4, history)._fallback() != first
+    floats = SearchSpace((FloatParam("x", 0.0, 1.0), FloatParam("y", 0.01, 10.0, log=True)), ())
+    point = OptunaSampler(floats, "cmaes", 3)._fallback()
+    assert floats.contains(point) and point == {k: round(v, 12) for k, v in point.items()}
+    corner = SearchSpace(big.params, (LinearConstraint({f"p{i}": 1.0 for i in range(4)}, None, 0.0),))
+    zeros = {f"p{i}": 0 for i in range(4)}
+    assert OptunaSampler(corner, "tpe", 3, [(zeros, 1.0)])._fallback() is None
+    assert make_sampler(corner, "tpe", 3, [(zeros, 1.0)], 0).ask(2) == []
 
 
 def test_no_repeats_within_a_batch_or_against_history():
