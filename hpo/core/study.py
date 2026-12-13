@@ -1,0 +1,149 @@
+"""The study file: a JSON object naming the strategy, its overlays, the settings to tune (each may narrow low/high), the goal,
+caps, sampler, number of tries, seed and workers. load_study checks its shape and the hard caps; narrowing against the
+strategy's own limits happens in the runner."""
+
+import json
+import math
+import numbers
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from hpo.core.objectives import DEFAULT_GOAL, GOALS, METRIC_KEYS
+
+MAX_PARAMS = 8
+MAX_TRIES = 200
+SAMPLERS = ("tpe", "random", "grid", "cmaes")
+
+_NAME = re.compile(r"[a-z0-9_]+")
+_REQUIRED = ("name", "strategy", "params", "tries")
+_KEYS = set(_REQUIRED) | {"overlays", "goal", "caps", "sampler", "seed", "workers"}
+_NARROW_KEYS = {"low", "high"}
+_CAP_KEYS = {"min", "max"}
+
+
+class StudyError(ValueError):
+    """A study file the engine refuses; the message names the field."""
+
+
+@dataclass(frozen=True)
+class StudySpec:
+    name: str
+    strategy: str
+    overlays: tuple[str, ...]
+    params: dict[str, dict]
+    goal: str
+    caps: dict[str, dict]
+    sampler: str
+    tries: int
+    seed: int
+    workers: int
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+
+def _is_real(value) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _int(data: dict, key: str, default: int | None, low: int, high: int | None = None) -> int:
+    value = data.get(key, default)
+    span = f"{low}..{high}" if high is not None else f">= {low}"
+    if not _is_int(value) or value < low or (high is not None and value > high):
+        raise StudyError(f"{key}: must be a whole number {span} (got {value!r})")
+    return int(value)
+
+
+def _text(data: dict, key: str) -> str:
+    value = data[key]
+    if not isinstance(value, str) or not value:
+        raise StudyError(f"{key}: must be a non-empty string (got {value!r})")
+    return value
+
+
+def _name(data: dict) -> str:
+    value = data["name"]
+    if not isinstance(value, str) or not _NAME.fullmatch(value):
+        raise StudyError(f"name: must match [a-z0-9_]+ (got {value!r})")
+    return value
+
+
+def _overlays(data: dict) -> tuple[str, ...]:
+    value = data.get("overlays", [])
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise StudyError(f"overlays: must be a list of non-empty strings (got {value!r})")
+    return tuple(value)
+
+
+def _params(data: dict) -> dict[str, dict]:
+    value = data["params"]
+    if not isinstance(value, dict) or not 1 <= len(value) <= MAX_PARAMS:
+        count = len(value) if isinstance(value, dict) else type(value).__name__
+        raise StudyError(f"params: must be an object of 1 to {MAX_PARAMS} settings (got {count})")
+    params = {}
+    for name, narrow in value.items():
+        if not name:
+            raise StudyError("params: a setting name is empty")
+        if not isinstance(narrow, dict):
+            raise StudyError(f"params.{name}: must be an object holding at most low and high (got {narrow!r})")
+        stray = set(narrow) - _NARROW_KEYS
+        if stray:
+            raise StudyError(f"params.{name}: unknown keys {', '.join(sorted(stray))} (only low and high)")
+        params[name] = dict(narrow)
+    return params
+
+
+def _choice(data: dict, key: str, default: str, allowed) -> str:
+    value = data.get(key, default)
+    if value not in allowed:
+        raise StudyError(f"{key}: must be one of {', '.join(allowed)} (got {value!r})")
+    return value
+
+
+def _caps(data: dict) -> dict[str, dict]:
+    value = data.get("caps", {})
+    if not isinstance(value, dict):
+        raise StudyError(f"caps: must be an object of metric -> {{min, max}} (got {value!r})")
+    caps = {}
+    for key, cap in value.items():
+        if key not in METRIC_KEYS:
+            raise StudyError(f"caps: unknown metric {key!r} (one of {', '.join(sorted(METRIC_KEYS))})")
+        if not isinstance(cap, dict) or not cap or set(cap) - _CAP_KEYS:
+            raise StudyError(f"caps.{key}: must be an object holding min and/or max (got {cap!r})")
+        if not all(_is_real(bound) for bound in cap.values()):
+            raise StudyError(f"caps.{key}: min and max must be finite numbers (got {cap!r})")
+        if "min" in cap and "max" in cap and cap["min"] > cap["max"]:
+            raise StudyError(f"caps.{key}: min {cap['min']} is above max {cap['max']}")
+        caps[key] = dict(cap)
+    return caps
+
+
+def load_study(path) -> StudySpec:
+    """Read and check a study file; raise StudyError naming the field on any problem."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise StudyError(f"{path}: can't read the study file ({error})") from error
+    if not isinstance(data, dict):
+        raise StudyError(f"{path}: a study file must hold a JSON object (got {type(data).__name__})")
+    stray = set(data) - _KEYS
+    if stray:
+        raise StudyError(f"unknown keys {', '.join(sorted(stray))} (allowed: {', '.join(sorted(_KEYS))})")
+    missing = [key for key in _REQUIRED if key not in data]
+    if missing:
+        raise StudyError(f"missing required keys {', '.join(missing)}")
+    return StudySpec(
+        name=_name(data),
+        strategy=_text(data, "strategy"),
+        overlays=_overlays(data),
+        params=_params(data),
+        goal=_choice(data, "goal", DEFAULT_GOAL, tuple(GOALS)),
+        caps=_caps(data),
+        sampler=_choice(data, "sampler", "tpe", SAMPLERS),
+        tries=_int(data, "tries", None, 1, MAX_TRIES),
+        seed=_int(data, "seed", 0, 0),
+        workers=_int(data, "workers", 1, 1),
+    )
