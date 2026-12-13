@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import threading
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import UTC, datetime
@@ -22,8 +23,10 @@ _FINISH_KEYS = ("status", "value", "metrics", "trades", "tryKey", "lookbackSessi
 _WINDOWS_ACCESS_DENIED = 5
 _WINDOWS_STILL_ACTIVE = 259
 _WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000
-_DIGITS = re.compile("[0-9]+")
+_DIGITS = re.compile("[0-9]{1,10}")
+_MAX_PID = 2**31 - 1
 _HELD: set[Path] = set()
+_GUARD = threading.Lock()  # makes taking and releasing atomic within this process, across threads
 
 
 class Busy(RuntimeError):
@@ -37,14 +40,16 @@ def exclusive_lock(path: Path) -> Iterator[None]:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     key = path.resolve()
-    _acquire(path, key)
+    with _GUARD:
+        _acquire(path, key)
     try:
         yield
     finally:
-        _HELD.discard(key)
-        if _holder(path) == os.getpid():
-            with suppress(FileNotFoundError, PermissionError):
-                path.unlink()
+        with _GUARD:
+            _HELD.discard(key)
+            if _holder(path) == os.getpid():
+                with suppress(FileNotFoundError, PermissionError):
+                    path.unlink()
 
 
 def _acquire(path: Path, key: Path) -> None:
@@ -64,6 +69,8 @@ def _acquire(path: Path, key: Path) -> None:
                     os.fsync(f.fileno())
             except BaseException:
                 _HELD.discard(key)
+                with suppress(OSError):
+                    path.unlink()  # ours, created just above: never leave an empty lock behind
                 raise
             return
         try:
@@ -93,7 +100,10 @@ def _holder(path: Path) -> int | None:
 
 def _pid(text: str) -> int | None:
     text = text.strip()
-    return int(text) if _DIGITS.fullmatch(text) else None
+    if not _DIGITS.fullmatch(text):
+        return None
+    pid = int(text)
+    return pid if pid <= _MAX_PID else None
 
 
 def _running(pid: int) -> bool:

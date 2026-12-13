@@ -208,6 +208,57 @@ def test_garbage_lock_is_busy_not_value_error(tmp_path):
     assert (tmp_path / ".lock").read_text(encoding="utf-8") == "\u00b2"
 
 
+@pytest.mark.parametrize("text", ["99999999999999999999", "9" * 5000, "4294967296"])
+def test_oversized_pid_is_busy_not_an_error(tmp_path, text):
+    (tmp_path / ".lock").write_text(text, encoding="utf-8")
+    with pytest.raises(Busy, match="remove"):
+        with TrialStore(tmp_path).lock():
+            pass
+
+
+def test_failed_pid_write_leaves_no_lock(tmp_path, monkeypatch):
+    lock = tmp_path / ".lock"
+
+    def broken_fdopen(fd, *args, **kwargs):
+        os.close(fd)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store_module.os, "fdopen", broken_fdopen)
+    with pytest.raises(OSError, match="disk full"):
+        with exclusive_lock(lock):
+            pass
+    monkeypatch.undo()
+    assert not lock.exists()
+    with exclusive_lock(lock):
+        assert lock.exists()
+
+
+def test_lock_is_exclusive_across_threads(tmp_path):
+    import threading
+
+    lock = tmp_path / ".lock"
+    outcomes = []
+    start = threading.Barrier(8)
+
+    def worker():
+        start.wait()
+        try:
+            with exclusive_lock(lock):
+                outcomes.append("held")
+                threading.Event().wait(0.05)
+        except Busy:
+            outcomes.append("busy")
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(outcomes) == 8
+    assert "held" in outcomes
+    assert not lock.exists()
+
+
 def test_lock_held_by_live_process_is_busy(tmp_path):
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
