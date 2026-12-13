@@ -481,6 +481,21 @@ def test_gate_study_regates_without_searching(tmp_path):
     assert again.gate.checks == first.gate.checks and again.exit_code == first.exit_code
 
 
+def test_gate_study_on_a_used_up_study_says_so(tmp_path, threads):
+    first = _run(tmp_path, spec=USED_UP)
+    again = gate_study(
+        USED_UP,
+        tunable=FakeTunable(),
+        guard=FakeGuard(),
+        make_evaluator=FakeEvaluator,
+        start=START,
+        folder=tmp_path / "study",
+        ledger=TryLedger(tmp_path / "study-tries.json"),
+    )
+    assert first.used_up and again.used_up
+    assert again.message == first.message
+
+
 @pytest.mark.parametrize("start", [LOCKED, "2026-03-02"])
 def test_refuses_holdout(tmp_path, start):
     with pytest.raises(StudyError, match="holdout"):

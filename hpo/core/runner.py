@@ -318,7 +318,7 @@ def _run(
     with store.lock():
         try:
             study = _Study(spec, limits, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop)
-            ending = study.search() if search else "done"
+            ending = study.search() if search else ("short" if _used_up([r for r in store.records() if not r["plateau"]]) else "done")
             if ending == "stopped":
                 tries = sum(1 for r in store.records() if not r["plateau"] and r["status"] != "asked")
                 message = f"Stopped after {tries} of {spec.tries} tries; resume the study to carry on."
