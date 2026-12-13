@@ -91,5 +91,5 @@ class FakeGuard:
     def first_locked_day(self) -> str:
         return self.day
 
-    def openings(self) -> int:
+    def openings(self, strategy: str) -> int:
         return self.opened

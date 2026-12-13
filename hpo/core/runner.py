@@ -213,19 +213,34 @@ class _Study:
             if ran and self.stopped():
                 return "stopped"
             if not jobs:
-                batch = 1 + max((r["batch"] for r in search), default=-1)
-                want = min(self.spec.workers, self.spec.tries - len(search))
-                history = [(r["params"], _history_value(r)) for r in search]
-                try:
-                    points = make_sampler(self.space, self.spec.sampler, self.spec.seed, history, batch).ask(want)
-                except SpaceError as error:
-                    raise StudyError(str(error)) from error
+                batch, want, points = self._ask(search)
                 if not points:
                     return "short"
                 jobs = list(enumerate(points, 1 + max((r["number"] for r in records), default=-1)))
                 self.store.asked_batch(jobs, batch=batch, want=want)
             self.evaluate(jobs)
             ran = True
+
+    def _ask(self, search: list[dict]) -> tuple[int, int, list[dict]]:
+        """The next search batch's index, the points it wants and the sampler's new points (asks only, runs nothing)."""
+        batch = 1 + max((r["batch"] for r in search), default=-1)
+        want = min(self.spec.workers, self.spec.tries - len(search))
+        history = [(r["params"], _history_value(r)) for r in search]
+        try:
+            points = make_sampler(self.space, self.spec.sampler, self.spec.seed, history, batch).ask(want)
+        except SpaceError as error:
+            raise StudyError(str(error)) from error
+        return batch, want, points
+
+    def settled(self) -> str:
+        """How the search ended, without running or recording a try: "short" when the space is used up (a recorded short
+        batch, or the sampler has no new point for the next batch), else "done"."""
+        search = [r for r in self.store.records() if not r["plateau"]]
+        if _used_up(search):
+            return "short"
+        if len(search) >= self.spec.tries or any(r["status"] == "asked" for r in search):
+            return "done"
+        return "short" if not self._ask(search)[2] else "done"
 
     def plateau(self, best: dict) -> list[float] | None:
         """The goal values of the best try's neighbours one step either side within the strategy's limits (not the study's
@@ -318,7 +333,7 @@ def _run(
     with store.lock():
         try:
             study = _Study(spec, limits, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop)
-            ending = study.search() if search else ("short" if _used_up([r for r in store.records() if not r["plateau"]]) else "done")
+            ending = study.search() if search else study.settled()
             if ending == "stopped":
                 tries = sum(1 for r in store.records() if not r["plateau"] and r["status"] != "asked")
                 message = f"Stopped after {tries} of {spec.tries} tries; resume the study to carry on."

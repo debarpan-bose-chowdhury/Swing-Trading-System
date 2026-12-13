@@ -254,8 +254,8 @@ def test_used_up_comes_from_the_runner(tmp_path):
 
 def test_holdout_openings_show_in_the_summary(tmp_path):
     guard = FakeGuard(opened=3)
-    assert isinstance(guard, HoldoutGuard) and FakeGuard().openings() == 0
-    rep = report.build(SPEC, RECORDS, _outcome(), DEFAULTS, 860, COMMAND, openings=guard.openings())
+    assert isinstance(guard, HoldoutGuard) and FakeGuard().openings("live_rules") == 0
+    rep = report.build(SPEC, RECORDS, _outcome(), DEFAULTS, 860, COMMAND, openings=guard.openings(SPEC.strategy))
     assert rep["summary"]["holdoutOpenings"] == 3
     assert "860 lifetime tries for live_rules, holdout opened 3 times · all four checks passed" in rep["summary"]["line"]
     page = report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")

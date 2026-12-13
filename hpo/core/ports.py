@@ -48,8 +48,8 @@ class HoldoutGuard(Protocol):
         """The ISO date the holdout starts; no window may reach it."""
         ...
 
-    def openings(self) -> int:
-        """How many times the holdout has been opened; read-only (the HPO engine never opens it)."""
+    def openings(self, strategy: str) -> int:
+        """How many times the holdout has been opened for `strategy`; read-only (the HPO engine never opens it)."""
         ...
 
 

@@ -481,10 +481,13 @@ def test_gate_study_regates_without_searching(tmp_path):
     assert again.gate.checks == first.gate.checks and again.exit_code == first.exit_code
 
 
-def test_gate_study_on_a_used_up_study_says_so(tmp_path, threads):
-    first = _run(tmp_path, spec=USED_UP)
+@pytest.mark.parametrize("workers", [1, 3, 4])
+def test_gate_study_on_a_used_up_study_says_so(tmp_path, threads, workers):
+    spec = replace(USED_UP, workers=workers)
+    first = _run(tmp_path, spec=spec)
+    before = _state(tmp_path / "study")
     again = gate_study(
-        USED_UP,
+        spec,
         tunable=FakeTunable(),
         guard=FakeGuard(),
         make_evaluator=FakeEvaluator,
@@ -494,6 +497,7 @@ def test_gate_study_on_a_used_up_study_says_so(tmp_path, threads):
     )
     assert first.used_up and again.used_up
     assert again.message == first.message
+    assert _state(tmp_path / "study") == before
 
 
 @pytest.mark.parametrize("start", [LOCKED, "2026-03-02"])
