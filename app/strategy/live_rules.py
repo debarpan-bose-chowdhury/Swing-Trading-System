@@ -74,8 +74,19 @@ class LiveRules:
 
     def _window(self, adj: pd.DataFrame, value: pd.DataFrame, names) -> tuple[pd.DataFrame, pd.DataFrame]:
         cols = sorted(c for c in names if c in adj.columns)
-        a = adj.iloc[-self.rows:][cols].dropna(how="all") if self.single_path else adj[cols].dropna(how="all").iloc[-self.rows:]
-        return a, value[cols].loc[a.index]
+        if self.single_path:
+            a = adj.iloc[-self.rows:][cols].dropna(how="all")
+        else:
+            # the last `rows` rows of adj[cols].dropna(how="all"): dropna keeps or drops each row on its own, so a tail holding at least
+            # `rows` kept rows (or the whole panel) gives the same rows; only that tail is copied, not the whole history every week
+            k = 2 * self.rows
+            while True:
+                a = adj.iloc[-k:][cols].dropna(how="all")
+                if len(a) >= self.rows or k >= len(adj):
+                    break
+                k *= 4
+            a = a.iloc[-self.rows:]
+        return a, value.loc[a.index, cols]
 
     def targets(self, view: View) -> dict | None:
         """The targets dict for the session, None when it is not a weekly row date (live: the Gate)."""

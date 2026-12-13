@@ -6,6 +6,7 @@ import unittest
 from datetime import date
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 
 from app.analyst import regime
@@ -179,6 +180,28 @@ class SelectionPathTests(TargetsCase):
             self.assertEqual(a, b, d)
             picked += sum(len(e["selected"]) for e in a["buckets"].values())
         self.assertGreater(picked, 50)
+
+    def test_window_equals_the_reference_slices(self):
+        """_window's tail-only dropna gives exactly the frames of the plain expressions, also when the tail is too sparse (the
+        search widens) and when the bucket has fewer kept rows than the window (the whole panel)."""
+        rng = np.random.default_rng(3)
+        dates = pd.DatetimeIndex(pd.bdate_range("2020-01-01", periods=300), name="Date")
+        adj = pd.DataFrame(rng.normal(100, 5, (300, 5)), index=dates, columns=pd.Index(["A", "B", "C", "D", "E"], name="Ticker"))
+        value = adj * 1e6
+        adj.loc[adj.index[40:290], ["A", "B"]] = np.nan  # A and B trade only at the start and in the last 10 rows
+        adj.loc[adj.index[::7], "A"] = np.nan
+        lr = self.rules()
+        cases = [(["A", "B", "Z"], 25), (["A", "B"], 49), (["A"], 80), (["C", "D", "A"], 25), (["B"], 300)]
+        for names, rows in cases:
+            lr.rows = rows
+            cols = sorted(c for c in names if c in adj.columns)
+            for single, ref in ((False, adj[cols].dropna(how="all").iloc[-rows:]), (True, adj.iloc[-rows:][cols].dropna(how="all"))):
+                lr.single_path = single
+                a, v = lr._window(adj, value, names)
+                pd.testing.assert_frame_equal(a, ref, obj=f"{names} {rows} {single}")
+                pd.testing.assert_frame_equal(v, value[cols].loc[ref.index], obj=f"{names} {rows} {single}")
+        lr.rows, lr.single_path = 25, False
+        self.assertEqual(len(lr._window(adj, value, ["A", "B"])[0]), 25)  # 10 tail rows and 15 from the start: the search widened
 
 
 class Sessions(Replay):

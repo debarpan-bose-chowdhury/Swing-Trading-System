@@ -11,7 +11,7 @@ from app.analyst import common
 from app.strategy.base import Order
 from backtest import fills
 from backtest.engine.broker import Broker
-from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
+from backtest.engine.execution import CircuitLock, FixedSlippage, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
 from backtest.pit import PitData
@@ -242,6 +242,16 @@ class Slippage(unittest.TestCase):
         adv = float(np.mean([100.0 * v for v in volume[5:25]]))
         self.assertEqual(fs[0]["price"], round(100.0 * (1 + slip.bps("LargeCap", 100.0 * 100, adv)), 4))
         self.assertNotEqual(fs[0]["price"], round(100.0 * (1 + slip.bps("LargeCap", 100.0 * 100, feed.adv_value("T", DAYS[26]))), 4))
+
+    def test_fixed_slippage_reads_only_the_open(self):
+        """FixedSlippage ignores ADV, so the broker does not compute it (speed): the fill is the models-off fill."""
+        feed = make_feed({"T": DAYS})
+        fixed, off = Broker(7, Models(COSTS, slippage=FixedSlippage(COSTS))), Broker(7, OFF)
+        for broker in (fixed, off):
+            broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 100, "B")])
+        got = session(fixed, Ledger(CAPITAL, paise=False), DAYS[1], OpenOnly(feed))
+        self.assertEqual(got, session(off, Ledger(CAPITAL, paise=False), DAYS[1], feed))
+        self.assertEqual(len(got[0]), 1)
 
 
 if __name__ == "__main__":
