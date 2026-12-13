@@ -1,0 +1,4 @@
+{
+  "_note": "Ablation: cash in BEAR (regime cap 0 instead of risk.json's 1.0).",
+  "overrides": {"risk": {"exposure": {"regimeCap": {"BEAR": 0.0}}}}
+}

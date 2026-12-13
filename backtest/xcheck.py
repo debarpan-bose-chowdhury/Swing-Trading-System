@@ -5,8 +5,11 @@
 2. momentum(): a plain weekly momentum portfolio on the same point-in-time universe, prices and charges. No stops, no ladder, no
    regime-dependent parameters. It answers "is there anything to earn in this universe with this data?" and gives a yardstick for
    each layer the real system adds. Positions are held in adjusted shares (AdjClose), so dividends on Yahoo names are reinvested.
+   Its figures are backtest.engine.analyzer.metrics, the run report's own conventions (only the portfolio is independent).
 
 CLI, from the repo root: python -m backtest.xcheck [--start D] [--end D] [--universe pit]
+Like a locked run of backtest.run it reads nothing on or after the holdout start (evaluation.holdoutFile) and refuses a later
+--start/--end; it has no way to open the holdout.
 """
 
 import argparse
@@ -17,7 +20,10 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from backtest import config, world
+from app.analyst import regime
+from app.risk import evaluator
+from backtest import config, pit, prep, run
+from backtest.engine import analyzer
 
 
 def charges(c: dict, side: str, n: float) -> float:
@@ -135,12 +141,10 @@ def momentum(data, history: pd.DataFrame, comp: dict, c: dict, start: str, end: 
     return pd.Series(out)
 
 
-def stats(nav: pd.Series) -> dict:
-    years = (nav.index[-1] - nav.index[0]).days / 365.25
-    dd = nav / nav.cummax() - 1
-    r = nav.pct_change().dropna()
-    return {"total": round(nav.iloc[-1] / nav.iloc[0] - 1, 4), "cagr": round((nav.iloc[-1] / nav.iloc[0]) ** (1 / years) - 1, 4) if years > 0 else None,
-            "maxDD": round(dd.min(), 4), "vol": round(r.std() * 252 ** 0.5, 4), "sharpe": round(r.mean() / r.std() * 252 ** 0.5, 3) if r.std() else None}
+def stats(nav: pd.Series, risk: dict) -> dict:
+    """The headline figures of a NAV series, from analyzer.metrics (the run report's conventions; no benchmark, no trades)."""
+    m = analyzer.metrics(nav, None, risk["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(risk))
+    return {k: m[k] for k in ("cagr", "vol", "sharpe", "maxDrawdown")}
 
 
 SPECS = [
@@ -153,21 +157,45 @@ SPECS = [
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="backtest.xcheck")
-    p.add_argument("--start")
-    p.add_argument("--end")
+    p.add_argument("--start", help="first day (default: the first known regime)")
+    p.add_argument("--end", help="last day (default: the day before the holdout start; a later end is refused)")
     p.add_argument("--universe", choices=["today", "pit"])
     a = p.parse_args(argv)
+    try:
+        return _check(a)
+    except prep.MissingInput as e:  # exit codes as backtest.run's
+        print(f"xcheck: {e}", file=sys.stderr)
+        return 3
+    except run.Refused as e:
+        print(f"xcheck: {e}", file=sys.stderr)
+        return 1
+
+
+def _check(a: argparse.Namespace) -> int:
     cfg = config.load()
     if a.universe:
         cfg["universe"]["mode"] = a.universe
-    w = world.World.build(cfg)
-    start = a.start or w.first_known_regime()
-    end = a.end or w.data.index.Date.iloc[-1]
-    c, cap = w.risk["costs"], cfg["capital"]["inr"]
-    bench = pd.Series(w.data.index.Close.to_numpy(float), index=pd.DatetimeIndex(w.data.index.Date)).loc[start:end]
-    rows = {"Nifty 50 (price)": stats(bench)}
+    index = run.index_frame(cfg)
+    if index.empty:
+        raise prep.MissingInput(f"no {pit.INDEX_KEY} index under {cfg['paths']['appData']}/market; run the Ticker Data stages first")
+    # The holdout stays locked here: the start is only peeked (never pinned or recorded) and the data is cut before it, as a locked
+    # run of backtest.run is. Holdout results come only from run.py's recorded --open-holdout.
+    hstart, _ = run.holdout_of(cfg).peek_start(index.Date.iloc[-1])
+    for flag, day in (("--start", a.start), ("--end", a.end)):
+        if day is not None and day >= hstart:
+            print(f"xcheck: {flag} {day} is on or after the holdout start {hstart}: the holdout is locked (only backtest.run "
+                  "--open-holdout opens it)", file=sys.stderr)
+            return 1
+    risk, analyst = config.app_configs(cfg)
+    data = run.cut_data(prep.load_pit(cfg), hstart)
+    close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
+    history = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))
+    start = a.start or run.first_known_regime(data.index, analyst)
+    end = a.end or data.index.Date.iloc[-1]
+    c, cap = risk["costs"], cfg["capital"]["inr"]
+    rows = {"Nifty 50 (price)": stats(close.loc[start:end], risk)}
     for s in SPECS:
-        rows[s.name] = stats(momentum(w.data, w.targets.history, w.analyst["composition"], c, start, end, cap, s))
+        rows[s.name] = stats(momentum(data, history, analyst["composition"], c, start, end, cap, s), risk)
         print(f"{s.name}: {rows[s.name]}", flush=True)
     print(json.dumps(rows, indent=1))
     return 0

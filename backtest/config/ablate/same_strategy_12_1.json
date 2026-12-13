@@ -1,0 +1,14 @@
+{
+  "_note": "Ablation: 12-1 momentum (252-session lookback, 21-session skip), 5 names a bucket, the same in every regime.",
+  "overrides": {
+    "analyst": {
+      "strategies": {
+        "BULL": {"LargeCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "MidCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "SmallCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}},
+        "TREND": {"LargeCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "MidCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "SmallCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}},
+        "WEAK": {"LargeCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "MidCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "SmallCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}},
+        "BEAR": {"LargeCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "MidCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "SmallCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}}
+      },
+      "selector": {"momentumSkipDays": 21}
+    }
+  }
+}

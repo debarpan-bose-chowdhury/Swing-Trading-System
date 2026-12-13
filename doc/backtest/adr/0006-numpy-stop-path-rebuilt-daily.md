@@ -1,0 +1,30 @@
+# 6. Numpy stop path, rebuilt every session
+
+Date: 2026-12-12
+
+## Status
+
+Accepted (12 Dec 2026).
+
+## Context
+
+Profiling the old engine on synthetic data found 86% of run time inside `decide()`, mostly `monitor.holdings` rebuilding each
+held name's ATR stop path from its track start every day in pandas (about 12 ms per position-day, growing with holding
+length). Live must rebuild the path from the track start every day, because Yahoo's adjusted history is rewritten on ex-dates;
+a carried-forward stop state would drift from the adjusted prices.
+
+## Decision
+
+Keep the algorithm and its output, change the arithmetic: `app/risk/stops.py` computes the stop path and the last ATR on numpy
+arrays, and the sizer uses the last ATR value only. The path is still rebuilt from the track start every session, live and in
+the backtest. Property tests compare old and new code for exact equality (`tests/app/test_risk_stops_numpy.py`,
+`tests/app/test_risk_speedups.py`).
+
+## Consequences
+
+- Live behaviour is unchanged and live gets the same speed-up.
+- The per-session cost still grows with how long names are held; a strategy that holds for months costs more per session.
+- Data with NaN cells inside a series now propagates NaN through the numpy path where the old object-dtype pandas code skipped
+  it. Live is not affected (ingest quarantines rows with a NaN number); in the backtest it can only touch such names.
+- A further large gain would need a carried-forward stop state, which this ADR rules out for live; it would be acceptable only
+  in a backtest-only path with its own parity test.

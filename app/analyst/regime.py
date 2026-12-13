@@ -50,13 +50,24 @@ def raw_regimes(close: pd.Series, windows: tuple[int, int, int] = DEFAULT_WINDOW
     return pd.Series(raw, index=close.index)
 
 
+START = ("Unknown", None, 0)  # weekly_rows' state before the first week: (active regime, previous raw regime, weeks it has run)
+
+
 def weekly_state(raw: pd.Series, persistence: int) -> pd.DataFrame:
     """Active / pending regime per rebalance date from the weekly raw regimes.
 
     BEAR activates at once; any other regime activates on its `persistence`-th consecutive week. The raw regime
     is always the pending one; the countdown is zero while it equals the active regime.
     """
-    active, prev, run, rows = "Unknown", None, 0, []
+    return pd.DataFrame(weekly_rows(raw, persistence, START)[0], columns=HISTORY_COLS)
+
+
+def weekly_rows(raw: pd.Series, persistence: int, state: tuple = START) -> tuple[list[tuple], tuple]:
+    """weekly_state's rows (HISTORY_COLS order) for `raw`, carrying on from `state`, and the state after the last row.
+
+    Splitting `raw` and feeding each part the state the previous part returned gives the rows of the whole."""
+    active, prev, run = state
+    rows = []
     for day, r in raw.items():
         run = run + 1 if r == prev else 1
         prev = r
@@ -64,7 +75,7 @@ def weekly_state(raw: pd.Series, persistence: int) -> pd.DataFrame:
             active = r
         left = 0 if r == active else max(0, persistence - run) * 7
         rows.append((day.date().isoformat(), r, active, r, left))
-    return pd.DataFrame(rows, columns=HISTORY_COLS)
+    return rows, (active, prev, run)
 
 
 def regime_history(close: pd.Series, persistence: int, windows: tuple[int, int, int] = DEFAULT_WINDOWS, **shape) -> pd.DataFrame:

@@ -45,16 +45,16 @@ def holdings(ctx: Context, pf: Portfolio, st: dict) -> tuple[list[dict], pd.Data
         else:
             lo, hi = sc["clampPct"][bucket]
             path = stops.stop_path(df, start, sc["atrMultiplier"], lo, hi, sc["atrPeriod"])
-            p["stop"], p["hwm"] = float(path.stop.iloc[-1]), float(path.hwm.iloc[-1])
-            if not np.isfinite(path.atr.iloc[-1]):
+            p["stop"], p["hwm"] = float(path.stop[-1]), float(path.hwm[-1])
+            if not np.isfinite(path.atr[-1]):
                 ctx.warn(f"ATR_UNAVAILABLE:{t}")
             b = stops.first_breach(path, scan_after, asof)
             if b:
                 p["breach"] = {**b, "lateBreach": b["breachDate"] < asof}
             elif t in cooldown.index and cooldown.trigger_date[t] >= start:  # a STOP repeats until the book no longer holds the ticker
                 day = cooldown.trigger_date[t]
-                at = path[path.Date == day].stop
-                p["breach"] = {"breachDate": day, "stopPrice": float(at.iloc[0]) if len(at) else p["stop"], "lateBreach": False}
+                at = stops.stop_at(path, day)
+                p["breach"] = {"breachDate": day, "stopPrice": at if at is not None else p["stop"], "lateBreach": False}
         held.append(p)
         rows.append({"ticker": t, "bucket": bucket, "track_start": start, "track_source": source, "last_seen": asof})
     return held, pd.DataFrame(rows, columns=["ticker", "bucket", "track_start", "track_source", "last_seen"])

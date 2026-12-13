@@ -1,0 +1,88 @@
+"""Strategy interface shared by the backtest engine and the live run: a strategy sees one session and returns a decision."""
+
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+import pandas as pd
+
+from app.market.tradingcal import Calendar
+
+
+@dataclass(frozen=True)
+class Order:
+    """One order a strategy wants placed: ticker, sizing bucket, side, whole-share quantity, why, and priority (lower first)."""
+
+    ticker: str
+    bucket: str
+    side: Literal["BUY", "SELL"]
+    qty: int
+    reason: str
+    priority: int = 9
+
+
+@dataclass
+class Decision:
+    """What a strategy returns for one session: its orders, the NAV row it records, warnings, and an optional signal record."""
+
+    orders: list[Order]
+    nav_row: dict
+    warnings: list[str]
+    signal: dict | None = None
+
+
+class StoreLike(Protocol):
+    """The two storage tiers app.risk.common.history reads: the live Store, or the backtest's as-of view of it."""
+
+    def read_fresh(self, key: str) -> pd.DataFrame:
+        """Recent rows of one key."""
+        ...
+
+    def read_archive(self, key: str) -> pd.DataFrame:
+        """Older rows of one key."""
+        ...
+
+
+class View(Protocol):
+    """Read-only, as-of view of one session handed to a strategy; nothing in it reaches past `asof`."""
+
+    asof: str
+    rebalance: bool
+    store: StoreLike
+    cash: float
+    cal: Calendar
+    surveillance: dict
+
+    def members(self) -> dict[str, set[str]]:
+        """Index membership as of the session: index name to its tickers."""
+        ...
+
+    def panels(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Price panels sliced to the session."""
+        ...
+
+    def bench_close(self) -> float:
+        """The benchmark's close on the session."""
+        ...
+
+    def index_closes(self) -> pd.Series:
+        """Index closes up to and including the session."""
+        ...
+
+    def book(self) -> pd.DataFrame:
+        """Open positions, with the columns of app.analyst.ledger.BOOK_COLS."""
+        ...
+
+    def open_orders(self) -> list[Order]:
+        """Orders placed earlier that have not filled yet."""
+        ...
+
+
+class Strategy(Protocol):
+    """A named, versioned strategy: called once per session with a View, it returns a Decision."""
+
+    name: str
+    version: str
+
+    def on_session(self, view: View) -> Decision:
+        """Decide this session's orders from the view."""
+        ...

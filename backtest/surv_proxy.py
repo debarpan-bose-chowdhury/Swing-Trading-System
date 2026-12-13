@@ -23,9 +23,14 @@ import numpy as np
 import pandas as pd
 
 from backtest import config, pit
-from backtest.replay import no_surveillance
 
 KEYS = ("circuit", "thin")
+
+
+def no_surveillance(asof: str) -> dict:
+    """The 'proxy off' surveillance dict: new buys allowed, nothing flagged."""
+    data = {"asOf": asof, "fetchedAt": asof, "sources": {}, "asm": {"LT": {}, "ST": {}}, "gsm": {}, "t2t": [], "bandPct": {}}
+    return {"data": data, "status": "ok", "asOf": asof, "entries": True, "exits": data}
 
 
 def circuit_hits(df: pd.DataFrame, move: float, rng: float) -> np.ndarray:

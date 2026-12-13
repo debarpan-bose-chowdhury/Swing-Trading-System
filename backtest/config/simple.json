@@ -1,5 +1,6 @@
 {
-  "_note": "Simple design: monthly 12-1 month momentum divided by 6-month volatility, 10 names a bucket (50/30/20), a held name stays while it ranks in the top 20, the same rules in every regime, no ATR stops, heat cap, drawdown ladder or BEAR cap. Test it with: python -m backtest.run --single --overlay backtest/config/simple.json --losses. app/config is not changed.",
+  "_note": "Simple design: monthly 12-1 month momentum divided by 6-month volatility, 10 names a bucket (50/30/20), a held name stays while it ranks in the top 20, the same rules in every regime, no ATR stops, heat cap, drawdown ladder or BEAR cap. Test it with: python -m backtest.run --overlay backtest/config/simple.json --losses. app/config is not changed.",
+  "strategy": {"label": "simple"},
   "overrides": {
     "analyst": {
       "rebalance": {

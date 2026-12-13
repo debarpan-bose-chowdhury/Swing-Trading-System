@@ -54,9 +54,8 @@ def targets(ctx: Context, nav: float, caps: dict) -> list[dict]:
             if df.empty or df.Date.iloc[-1] != ctx.asof:
                 ctx.warn(f"NO_ROW:{t}")
                 continue
-            a = stops.adjusted(df)
-            atr = stops.atr(a, sc["atrPeriod"]).iloc[-1]
-            s = stops.width_pct(atr, a.C.iloc[-1], sc["atrMultiplier"], lo, hi)
+            atr, adj_close = stops.last_atr(df, sc["atrPeriod"])
+            s = stops.width_pct(atr, adj_close, sc["atrMultiplier"], lo, hi)
             n = sz["riskPerPositionPct"] * nav / s
             cap = sz["nameCapPct"][b] * nav
             adv = float((df.Close * df.Volume).tail(cfg["liquidity"]["advDays"]).median())

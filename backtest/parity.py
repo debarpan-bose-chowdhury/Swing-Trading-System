@@ -6,10 +6,13 @@
   python -m backtest.parity --targets --signals     both; writes backtest/data/parity/report.json
 
 --targets
-  replay  For sampled past rebalance dates the app's own `python -m app.analyst.signals --as-of <date>` logic is run in this process
-          (read-only) and compared with backtest.targets.Targets.build. Recent dates share the live universe, so any difference there is
-          a real logic or data difference. Older dates can differ legitimately because the app replays with today's bucket files and its
-          data-quality gates; the replay may also refuse a date (bucket-file age, missing data): that is reported, not counted as a mismatch.
+  replay  For sampled past rebalance dates the app's own target building (app.analyst.signals.build_targets, as
+          `python -m app.analyst.signals --as-of <date>` runs it) is called in this process (read-only) and compared with the
+          backtest's: the default strategy's own targets (app.strategy.live_rules.LiveRules.targets) on the stored data as of the
+          date. Recent dates share the live universe, so any difference there is a real logic or data difference. Older dates can
+          differ legitimately because the app replays with today's bucket files and its data-quality gates. A replay the app refuses
+          with its Gate (data not ready) is reported as LIVE_REFUSED and not counted; any other error stops the check with
+          "parity: FAILED" (exit 1), so a crash is never mistaken for a refusal.
   stored  Every stored app/data/analyst/targets/targets_<date>.json is compared with the backtest's targets for the same date: regime,
           composition, tickers and ranks must agree; numbers are compared with a tolerance because Yahoo revises adjusted closes.
 
@@ -22,31 +25,60 @@ Exit codes: 0 ok, 1 a parity mismatch or failure, 3 inputs missing.
 """
 
 import argparse
-import contextlib
-import io
 import json
 import logging
 import sys
 from contextlib import nullcontext
 from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
 
 from app.analyst import common as analyst_common
-from app.analyst import selector, signals
+from app.analyst import regime, selector, signals
+from app.analyst.common import Gate
 from app.market import registry
 from app.market.common import IST, atomic, newest_dated, read_symbols
 from app.market.tradingcal import Calendar
 from app.risk import common as risk_common
 from app.risk.common import iso
+from app.strategy.live_rules import LiveRules
 from backtest import config, prep
-from backtest.targets import PICK_KEYS, Targets
+from backtest.engine.feed import Feed
+from backtest.pit import PitData
 
 LOG = logging.getLogger("backtest.parity")
 REPLAY_TOL = 1e-9  # the same code on the same files: floating-point noise only
 STORED_TOL = 0.02  # a stored file was computed on the data of its day; adjusted closes have been revised since
+PICK_KEYS = ("ticker", "rank", "momentum", "price", "trendMa", "score")  # the parts of a pick that decide trades
+
+
+class Backtest:
+    """The backtest's side: the default strategy's own target building (LiveRules.targets, with the per-bucket window of today's
+    names, as the compat profile runs it) on the stored data, as of each date. dates / active: the weekly regime rows whose week
+    the calendar calls over (the data's unfinished last week is not a rebalance date), oldest first."""
+
+    def __init__(self, data: PitData, acfg: dict):
+        self.data, self.feed, self.cal = data, Feed(data), Calendar(acfg["paths"]["calendar"])
+        self.rules = LiveRules({"buckets": list(data.buckets)}, acfg, None, single_path=False)  # targets() reads only the buckets
+        close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
+        h = regime.regime_history(close, acfg["regime"]["persistenceWeeks"], regime.windows_of(acfg), **regime.shape_of(acfg))
+        h = h[[self.cal.live_rebalance_date(date.fromisoformat(d)) == date.fromisoformat(d) for d in h.date]]
+        self.dates, self.active = list(h.date), list(h.active_regime)
+
+    def _view(self, asof: str) -> SimpleNamespace:
+        """The parts of a session's View that targets() and regimes() read."""
+        a = self.feed.at(asof)
+        return SimpleNamespace(asof=asof, cal=self.cal, index_closes=a.index_closes, members=a.members, panels=a.panels)
+
+    def build(self, asof: str) -> dict | None:
+        """The strategy's targets for the date, None when it makes none (not a weekly row date)."""
+        return self.rules.targets(self._view(asof))
+
+    def regimes(self, asof: str) -> tuple[dict, list[str]]:
+        return self.rules.regimes(self._view(asof))
 
 
 def view(t: dict) -> dict:
@@ -109,16 +141,25 @@ def newest_universe(cfg: dict, bucket: str, rebalance: str) -> tuple[str, list[s
 
 
 def live_replay(acfg: dict, asof: str, app_universe: bool = False) -> dict:
-    """The app's own read-only replay of the rebalance date on or before asof, as the targets dict it would print.
+    """The app's own read-only targets for the rebalance date on or before asof: signals.build_targets called directly, as
+    `signals --as-of` calls it (regime history from the app's index, no holdings).
 
     By default the newest bucket file is the universe (see newest_universe); app_universe=True keeps the app's own rule (the newest
-    file dated on or before the date, refused when absent or too old), which the app's storage retention usually cannot satisfy for past dates.
+    file dated on or before the date, an error when absent or too old), which the app's storage retention usually cannot satisfy for
+    past dates. build_targets takes no universe argument (it calls selector.bucket_universe itself), so the default swaps that one
+    function for the duration of the call.
     """
-    out = io.StringIO()
-    now = datetime.now(IST)
-    with contextlib.redirect_stdout(out), (nullcontext() if app_universe else patch.object(selector, "bucket_universe", newest_universe)):
-        signals.run(acfg, now, LOG, analyst_common.Report("signals"), argparse.Namespace(force=False, as_of=asof, check=False))
-    return json.loads(out.getvalue())
+    close = regime.index_close(acfg)
+    history = regime.regime_history(close, acfg["regime"]["persistenceWeeks"], regime.windows_of(acfg), **regime.shape_of(acfg))
+    before = history.date[history.date <= asof]
+    if before.empty:
+        raise ValueError(f"{asof} is before the first rebalance date {history.date.iloc[0]}")
+    rebalance = before.max()
+    row = history[history.date == rebalance].iloc[0]
+    reg = registry.load(Path(acfg["paths"]["market"]) / "registry.csv")
+    cal = Calendar(acfg["paths"]["calendar"])
+    with nullcontext() if app_universe else patch.object(selector, "bucket_universe", newest_universe):
+        return signals.build_targets(acfg, cal, LOG, analyst_common.Report("signals"), rebalance, row, datetime.now(IST), None, reg)
 
 
 def pick_gaps(mine: dict, live: dict) -> dict[str, tuple[list[str], list[str]]]:
@@ -132,7 +173,7 @@ def pick_gaps(mine: dict, live: dict) -> dict[str, tuple[list[str], list[str]]]:
     return out
 
 
-def explain_gaps(gaps: dict, tg: Targets, acfg: dict, asof: str) -> list[str]:
+def explain_gaps(gaps: dict, tg: Backtest, acfg: dict, asof: str) -> list[str]:
     """Why a pick is on one side only: universe membership, the registry's status, stored history, and which bucket files exist."""
     storage = Path(acfg["paths"]["upstreamStorage"])
     reg_path = Path(acfg["paths"]["market"]) / "registry.csv"
@@ -163,16 +204,17 @@ def _status(reg, t: str) -> str:
     return "unknown" if reg is None or t not in reg.index else str(reg.at[t, "status"])
 
 
-def check_targets(cfg: dict, acfg: dict, tg: Targets, recent: int, spread: int, replay=live_replay) -> dict:
-    """replay(acfg, date) -> the app's targets for the date; see live_replay."""
+def check_targets(cfg: dict, acfg: dict, tg: Backtest, recent: int, spread: int, replay=live_replay) -> dict:
+    """replay(acfg, date) -> the app's targets for the date; see live_replay. The app's Gate is a refusal (LIVE_REFUSED, not
+    counted); any other error from the replay propagates, so the check fails (exit 1) instead of calling a crash a refusal."""
     known = [d for d, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"]
     rows = []
     for d, kind in sample_dates(known, recent, spread):
         mine = tg.build(d)
         try:
             live = replay(acfg, d)
-        except Exception as e:  # the app refuses (Gate, stale bucket file, missing data): say so and move on
-            rows.append({"date": d, "kind": kind, "source": "replay", "status": "LIVE_REFUSED", "detail": f"{type(e).__name__}: {str(e)[:160]}"})
+        except Gate as e:  # data not ready for the app (its own retry rule): say so and move on; anything else stops the check
+            rows.append({"date": d, "kind": kind, "source": "replay", "status": "LIVE_REFUSED", "detail": f"Gate: {str(e)[:160]}"})
             continue
         diffs, worst = diff(mine, live, REPLAY_TOL)
         row = {"date": d, "kind": kind, "source": "replay", "status": "DIFF" if diffs else "MATCH", "detail": diffs[:8], "worstRelDiff": worst}
@@ -199,7 +241,7 @@ def check_targets(cfg: dict, acfg: dict, tg: Targets, recent: int, spread: int, 
     return {"rows": rows}
 
 
-def check_signals(cfg: dict, rcfg: dict, tg: Targets, cal: Calendar) -> dict:
+def check_signals(cfg: dict, rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
     folder = Path(rcfg["paths"]["risk"]) / "signals"
     rows = []
     for f in sorted(folder.glob("signals_*.json")) if folder.exists() else []:
@@ -257,7 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--app-universe",
         action="store_true",
-        help="--targets: replay with the app's own bucket-file date rule (usually refused for past dates: older files are purged)",
+        help="--targets: replay with the app's own bucket-file date rule (a past date whose bucket file is purged fails the check; "
+        "use it with --spread 0)",
     )
     parser.add_argument("--recent", type=int, default=8, help="--targets: newest rebalance dates replayed (the live universe still applies)")
     parser.add_argument("--spread", type=int, default=8, help="--targets: older dates, evenly spaced over the history")
@@ -274,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         cfg["universe"]["mode"] = "today"  # the app replays with its own bucket files, which the static universe mirrors
         data = prep.load_pit(cfg)
-        tg = Targets(data, acfg)  # the live analyst config, no backtest overrides
+        tg = Backtest(data, acfg)  # the live analyst config, no backtest overrides
         report: dict = {"generatedAt": datetime.now(IST).isoformat(timespec="seconds"), "inputs": found}
         lines: list[str] = []
         if args.targets:

@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.compute as pc
 
 from app.market.common import IST, Busy, atomic, iso, read_json, require_parquet_engine, safe_path, write_csv
 from app.market.store import Store
@@ -330,8 +331,25 @@ def history(store: Store, ticker: str, since: str, asof: str) -> pd.DataFrame:
     df = store.read_fresh(ticker)
     if df.empty or df.Date.min() > since:
         df = pd.concat([store.read_archive(ticker), df], ignore_index=True)
-    df = df[df.Date <= asof].drop_duplicates("Date", keep="last").sort_values("Date")
+    if not _ascending_through(df.Date, asof):  # else the filter, drop_duplicates and sort_values keep every row in place
+        df = df[df.Date <= asof].drop_duplicates("Date", keep="last").sort_values("Date")
     return df.reset_index(drop=True)
+
+
+def _ascending_through(dates: pd.Series, asof: str) -> bool:
+    """Whether the dates are text without a missing one, strictly ascending, and none is after asof (text too)."""
+    if not isinstance(asof, str) or not (dates.dtype == object or isinstance(dates.dtype, pd.StringDtype)):
+        return False  # e.g. a numeric or categorical column, which the general path may refuse
+    if len(dates) < 2:
+        return not len(dates) or (isinstance(dates.iloc[0], str) and dates.iloc[0] <= asof)
+    if isinstance(dates.dtype, pd.StringDtype) and dates.dtype.storage == "pyarrow":  # compared in Arrow, without a Python object per row
+        a = dates.array.__arrow_array__()
+        return a.null_count == 0 and bool(pc.all(pc.greater(a[1:], a[:-1])).as_py()) and bool(pc.less_equal(a[-1], asof).as_py())
+    v = dates.to_numpy()
+    try:
+        return isinstance(v[0], str) and bool((v[1:] > v[:-1]).all()) and v[-1] <= asof
+    except TypeError:  # a missing date (NaN, None) or one that is not text: the general path decides
+        return False
 
 
 @dataclass
