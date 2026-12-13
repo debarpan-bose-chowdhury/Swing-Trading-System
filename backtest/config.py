@@ -13,7 +13,7 @@ from app.risk import shadow
 CONFIG_PATH = "backtest/config/backtest.json"
 
 REMOVED = {
-    ("broker",): "charges come from the risk config's costs (app/config, edited through overrides.risk)",
+    ("broker",): "charges come from the risk config's costs (read from the Analyst's costs; edit them through overrides.analyst.costs)",
     ("fill", "mode"): "fills are always at the next session's open",
     ("fill", "realism"): "the realism models are the execution block (slippage, volumeCapPct, circuitLocks)",
     ("capital", "composition"): "the analyst composition is used (set overrides.analyst.composition to change it)",

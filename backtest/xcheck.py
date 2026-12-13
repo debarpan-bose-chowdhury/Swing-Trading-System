@@ -8,6 +8,8 @@
    Its figures are backtest.engine.analyzer.metrics, the run report's own conventions (only the portfolio is independent).
 
 CLI, from the repo root: python -m backtest.xcheck [--start D] [--end D] [--universe pit]
+Like a locked run of backtest.run it reads nothing on or after the holdout start (evaluation.holdoutFile) and refuses a later
+--start/--end; it has no way to open the holdout.
 """
 
 import argparse
@@ -20,7 +22,7 @@ import pandas as pd
 
 from app.analyst import regime
 from app.risk import evaluator
-from backtest import config, prep, world
+from backtest import config, prep, run, world
 from backtest.engine import analyzer
 
 
@@ -155,18 +157,26 @@ SPECS = [
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="backtest.xcheck")
-    p.add_argument("--start")
-    p.add_argument("--end")
+    p.add_argument("--start", help="first day (default: the first known regime)")
+    p.add_argument("--end", help="last day (default: the day before the holdout start; a later end is refused)")
     p.add_argument("--universe", choices=["today", "pit"])
     a = p.parse_args(argv)
     cfg = config.load()
     if a.universe:
         cfg["universe"]["mode"] = a.universe
+    # The holdout stays locked here: the start is only peeked (never pinned or recorded) and the data is cut before it, as a locked
+    # run of backtest.run is. Holdout results come only from run.py's recorded --open-holdout.
+    hstart, _ = run.holdout_of(cfg).peek_start(run.index_frame(cfg).Date.iloc[-1])
+    for flag, day in (("--start", a.start), ("--end", a.end)):
+        if day is not None and day >= hstart:
+            print(f"xcheck: {flag} {day} is on or after the holdout start {hstart}: the holdout is locked (only backtest.run "
+                  "--open-holdout opens it)", file=sys.stderr)
+            return 1
     risk, analyst = world.app_configs(cfg)
-    data = prep.load_pit(cfg)
+    data = run.cut_data(prep.load_pit(cfg), hstart)
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
     history = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))
-    start = a.start or str(history[history.active_regime != "Unknown"].date.iloc[0])  # the first known regime
+    start = a.start or run.first_known_regime(data.index, analyst)
     end = a.end or data.index.Date.iloc[-1]
     c, cap = risk["costs"], cfg["capital"]["inr"]
     rows = {"Nifty 50 (price)": stats(close.loc[start:end], risk)}
@@ -175,7 +185,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{s.name}: {rows[s.name]}", flush=True)
     print(json.dumps(rows, indent=1))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
