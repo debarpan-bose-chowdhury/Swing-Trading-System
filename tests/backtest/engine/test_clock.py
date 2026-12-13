@@ -1,5 +1,5 @@
 """The engine's session clock: by default the NSE calendar's trading days, carrying the previous index close over a day with no
-benchmark row (more than BENCHMARK_MAX_GAP such days in a row stop the run); with compat=True the benchmark's own dates, as
+benchmark row, warm-up included (more than BENCHMARK_MAX_GAP such days in a row that reach the run stop it); with compat=True the benchmark's own dates, as
 backtest/replay.py simulate picks them today."""
 
 import json
@@ -72,7 +72,42 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), calendar_days())  # a second call carries nothing more
         part = make_feed(bench, closes)
         self.assertEqual(sessions(self.cal, part, "2026-03-11", "2026-03-13", compat=False), ["2026-03-11", "2026-03-12", "2026-03-13"])
-        self.assertEqual(part.carried, {"2026-03-12"})  # only the range's gap days
+        self.assertEqual(part.carried, set(missing))  # the warm-up gap (03-05) too; nothing after the range's end
+        early = make_feed(bench, closes)
+        self.assertEqual(sessions(self.cal, early, DAYS[0], "2026-03-09", compat=False)[-1], "2026-03-09")
+        self.assertEqual(early.carried, {"2026-03-05"})  # the gap after the range's end (03-12) is not touched
+
+    def test_a_sessions_index_view_does_not_depend_on_the_start(self):
+        """A gap in the warm-up is carried as one inside the range is, so the regime's input on a later session is the same frame
+        for a start before the gap and a start after it; only the range's own gap days are BENCH_GAP sessions."""
+        cal = calendar_days()
+        gap, day = cal[4], cal[10]
+        bench = [d for d in cal if d != gap]
+        closes = [10000.0 + 7 * i for i in range(len(bench))]
+        views = {}
+        for start in (cal[2], cal[6]):
+            feed = make_feed(bench, closes)
+            run = sessions(self.cal, feed, start, None, compat=False)
+            self.assertEqual(feed.carried, {gap})
+            self.assertEqual(gap in run, start < gap)  # a BENCH_GAP session only when the gap is in the range
+            views[start] = (feed.at(day).index_closes(), feed.at(day).bench_close(), feed.data.index[feed.data.index.Date <= day])
+        (a_closes, a_bench, a_rows), (b_closes, b_bench, b_rows) = views.values()
+        pd.testing.assert_series_equal(a_closes, b_closes)
+        self.assertEqual(a_bench, b_bench)
+        pd.testing.assert_frame_equal(a_rows.reset_index(drop=True), b_rows.reset_index(drop=True))
+        self.assertIn(pd.Timestamp(gap), a_closes.index)
+        self.assertEqual(float(a_closes[pd.Timestamp(gap)]), float(a_closes[pd.Timestamp(cal[3])]))  # the previous close, carried
+
+    def test_separated_short_gaps_are_carried_even_when_their_total_exceeds_the_max(self):
+        """BENCHMARK_MAX_GAP limits one run of consecutive missing days: two full-length runs with one row between them are both
+        carried."""
+        cal = calendar_days()
+        n = BENCHMARK_MAX_GAP
+        first, second = cal[1:1 + n], cal[2 + n:2 + 2 * n]
+        self.assertLess(2 + 2 * n, len(cal))  # a row after the second run too
+        feed = make_feed([d for d in cal if d not in first + second])
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), cal)
+        self.assertEqual(feed.carried, set(first + second))
 
     def test_more_than_benchmark_max_gap_missing_rows_in_a_row_stop_the_run(self):
         cal = calendar_days()
@@ -85,6 +120,9 @@ class ClockTest(unittest.TestCase):
             sessions(self.cal, feed, run[-1], None, compat=False)
         self.assertEqual(sessions(self.cal, feed, DAYS[0], cal[2], compat=False), cal[:3])  # a range that stops before the gap runs
         self.assertEqual(feed.carried, set())
+        self.assertEqual(sessions(self.cal, feed, cal[4 + BENCHMARK_MAX_GAP], None, compat=False),  # a range after the long gap runs
+                         cal[4 + BENCHMARK_MAX_GAP:])
+        self.assertEqual(feed.carried, set())  # the long gap before it is left as stored, whatever the later start
         ok = cal[3:3 + BENCHMARK_MAX_GAP]
         feed = make_feed([d for d in cal if d not in ok])
         self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), cal)  # exactly BENCHMARK_MAX_GAP in a row is carried

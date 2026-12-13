@@ -83,7 +83,8 @@ flowchart LR
 
 A run is a local Python process started from the repo root with `uv run --project backtest python -m backtest.run`. It reads
 files, uses no network (the only subprocess is `git rev-parse HEAD` for the manifest) and writes the report files. `--compare`
-starts one worker process per case (spawned, not forked).
+and `--fixes` run their cases in a pool of min(`compute.workers` or `--workers`, number of cases) worker processes (spawned, not
+forked); with one worker the cases run one after another in the run's own process.
 
 ## 4. Solution strategy
 
@@ -91,7 +92,7 @@ starts one worker process per case (spawned, not forked).
 |---|---|
 | Replay the live rules exactly | The default strategy calls the live `app.risk.run.decide()` with its state and NAV history passed in (ADR 5); fills use the live shadow book's own `fill_action` (ADR 3). |
 | No look-ahead | The strategy sees only an as-of `View` whose reads are slices cut at the session; a locked run's data is cut before the holdout start; a canary test poisons all data after a day and requires every decision up to it to stay the same. |
-| Fail loudly | A calendar session without an index row stops the run; a TRI that does not cover the run's span is refused; a missing dividends file is a report label. |
+| Fail loudly | More than 5 (`prep.BENCHMARK_MAX_GAP`) consecutive trading days without an index row that reach the run stop it; shorter gaps are carried and labelled (`BENCH_GAP`); a TRI that does not cover the run's span is refused; a missing dividends file is a report label. |
 | Trust a rewrite | A compat profile reproduces the old engine; a golden test proves it on synthetic data; a one-time parity run on Beast checks it on real data (ADR 1, ADR 7). |
 | Speed | Same algorithms on numpy arrays with identical output (ADR 6); cached per-session work in the strategy and ledger; `--compare` in a process pool. |
 | Overfitting | Rolling windows plus a holdout opened once per strategy and recorded (ADR 13). |
@@ -116,7 +117,7 @@ flowchart TB
     plan[prepare: validate, lock, TRI check, pin holdout]
     sim[simulate: build engine, run loop]
     res[build_result: tax, windows, holdout, verdict]
-    cmp[compare: process pool]
+    cmp[compare, fixes: process pool]
   end
   subgraph engine["backtest/engine/"]
     clock --> loop
@@ -152,7 +153,7 @@ flowchart TB
 
 | Module | Job | Key points |
 |---|---|---|
-| `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); more than `prep.BENCHMARK_MAX_GAP` (5) such days in a row raise `no benchmark row for <first> to <last>: ...`; compat returns the index's own dates and carries nothing. |
+| `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `prep.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored; compat returns the index's own dates and carries nothing. |
 | `feed.py` | Point-in-time market data. | Built once from `PitData`; `at(asof)` gives an `AsOf` view whose `store` has the two tiers the live code reads (`read_fresh`: the last 400 calendar days, `read_archive`: older), both `iloc` slices cut at the session; `open`, `bar`, `prev_close`, `adv_value` (strictly before the session), `has_row`, `last_date`, `last_close`, `bench_close`. |
 | `broker.py` | The order queue and the fill at each session's open. | Order lifetime `fill.carryOverDays`; oldest submission first; a ticker and side fills at most once per session; remainders from the cap or a lock, replaced by a new order of the same ticker and side (ADR 8). |
 | `execution.py` | Fill models. | `execute()` wraps `app.risk.shadow.fill_action`; `FixedSlippage`, `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
@@ -166,7 +167,7 @@ flowchart TB
 
 | Part | Job |
 |---|---|
-| `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--check`. |
+| `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--fixes`, `--check`. |
 | `backtest/config.py` | Validation per section; a run validates only what it uses; removed keys are refused with a hint. |
 | `backtest/tax.py` | FIFO lots, tax by sale date from the dated schedule, post-tax curve, taxed buy-and-hold of the benchmark. |
 | `backtest/pit.py`, `pituniverse.py`, `prep.py` | Load the stored prices and index (`PitData`), attach the point-in-time membership, the data stages (`--dividends`, `--scan`, `--benchmark`). |
@@ -217,8 +218,9 @@ sequenceDiagram
 
 ### Compare
 
-`--compare` prepares every case in the parent (validation, lock, TRI check), runs the cases in a spawned process pool (one
-native thread each, `compute.workers` processes), and the parent writes every report and prints one table.
+`--compare` (and `--fixes`, with its six cases) prepares every case in the parent (validation, lock, TRI check), runs the cases
+in a spawned process pool (one native thread each, min(`compute.workers` or `--workers`, number of cases) processes; one means
+one after another in the parent), and the parent writes every report and prints one table.
 
 ## 7. Deployment view
 
@@ -263,7 +265,7 @@ and the risk and analyst configs as used.
 
 | Pillar | How the backtest meets it |
 |---|---|
-| Reliability | Deterministic runs (same inputs, same result; tested); fail loudly on data gaps (a calendar session without an index row, a TRI that does not cover the span, `regime.minRows` not met before the first session); labels for the gaps that do not stop a run; resumable data steps (the bhavcopy download keeps a raw cache; outputs are written atomically). |
+| Reliability | Deterministic runs (same inputs, same result; tested); fail loudly on data gaps (more than 5 consecutive trading days without an index row that reach the run; shorter gaps are carried and labelled `BENCH_GAP`, so a finished run is not proof of a gap-free index; a TRI that does not cover the span, `regime.minRows` not met before the first session); labels for the gaps that do not stop a run; resumable data steps (the bhavcopy download keeps a raw cache; outputs are written atomically). |
 | Security | No secrets: the backtest reads no `.env` and has no broker block; it never places orders; no network during a run; the HTML has no scripts and no web addresses; data and results stay in git-ignored `backtest/data/`; public-repo rules (no data archive, no private branch pushed). |
 | Cost optimization | Run time is the main cost: numpy hot paths, cached per-session work, parallel compare; the charges model (Angel One, current rates) and tax are part of every result, so a strategy's own costs are never left out. |
 | Operational excellence | A manifest in every report (git commit, config hash, data hash, strategy and version, engine version, Python and package versions, span, wall time); a progress line per 5% with an ETA; `--check` before a run; exit codes; offline tests; this document, the ADRs and the guide. |
@@ -297,7 +299,7 @@ and the risk and analyst configs as used.
 |---|---|---|
 | Correctness | Data after day t is multiplied by 37. | Every decision, fill and NAV row up to t is unchanged (look-ahead canary test). |
 | Correctness | A held name misses one bar mid-holding. | It is held at its last close with `DELIST_GRACE`, not written off (golden test). |
-| Correctness | A calendar session has no index row. | It is simulated with the previous index close and a `BENCH_GAP` warning naming the date; more than 5 such sessions in a row stop the run with an error naming the range (clock and runner tests). |
+| Correctness | A calendar session has no index row. | It is simulated with the previous index close and a `BENCH_GAP` warning naming the date; a gap in the warm-up is carried too, without a warning, so the index view does not depend on the start; more than 5 such days in a row that reach the run stop it with an error naming the range (clock and runner tests). |
 | Correctness | A buy's slippage pushes cost over cash. | The buy shrinks to what cash covers after charges; cash never goes negative (execution test). |
 | Correctness | A STOP is re-issued while the volume cap spills a sale. | Never more is sold than held; the remainder is not doubled (broker test). |
 | Honesty | A run without `--open-holdout`. | Nothing on or after the holdout start is read or simulated, also through the strategy's history reads (runner test). |
@@ -322,7 +324,7 @@ and the risk and analyst configs as used.
 | Delisted-name write-off uses the series end (ADR 15). | A known look-ahead on names whose data stops or pauses. | Documented; the write-off share cases (0, 50, 100%) bound its effect; removing it needs its own switch. |
 | Circuit locks cannot be enabled (ADR 9). | Locked days are fillable. | Needs a dated band source. |
 | No calibrated `k` for square-root slippage (ADR 10). | Size-based slippage is a modelling choice per study. | The report names `k`. |
-| A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row stop a default run. | Each carried day is a `BENCH_GAP` warning and is listed in a label; `prep --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, start after it, or use the compat engine for that run. |
+| A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row that reach the run stop a default run (one wholly before its start does not). | Each carried day is a `BENCH_GAP` warning and is listed in a label; `prep --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, start after it, or use the compat engine for that run. |
 | Speed target not yet measured on real data. | A run may take longer than 15 minutes. | Time the first Beast run; the next step if it is over is a per-ticker numpy history in the feed so the live history read is not handed a DataFrame per name per session. |
 | Rolling windows come from one continuous run. | Windows are not independent tests. | Stated on every report; the holdout is the out-of-sample test. |
 | Holdout lock depends on the committed file. | Editing or deleting `backtest/holdout.json` resets it. | The file is committed, so changes show in git history. |

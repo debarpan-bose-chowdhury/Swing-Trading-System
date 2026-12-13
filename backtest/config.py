@@ -101,8 +101,9 @@ def _strategy(cfg: dict) -> None:
 
 
 def strategy_label(cfg: dict) -> str:
-    """The strategy's label: strategy.label, else strategy.name. It is the holdout key, the manifest's strategy, the report's title
-    and part of the run file name; strategy.name stays the class the registry builds."""
+    """The strategy's label: strategy.label, else strategy.name. It is the holdout key, the manifest's strategy, the report's line
+    under the verdict (the <title> and <h1> stay the verdict) and part of the run file name; strategy.name stays the class the
+    registry builds. --strategy NAME that changes the class drops an overlay's label (run.load_config)."""
     s = cfg["strategy"]
     return s.get("label") or s["name"]
 

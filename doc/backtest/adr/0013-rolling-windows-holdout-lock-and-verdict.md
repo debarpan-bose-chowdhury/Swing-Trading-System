@@ -21,9 +21,9 @@ keeping the best variant overfits it. One overall CAGR also hides whether a stra
   (committed) the first time a run needs it and fixed afterwards. A run without `--open-holdout` ends the day before the start,
   and the data, dividends and TRI it gets are cut there, so nothing on or after the start can be read. `--open-holdout` runs
   through the end of the data, scores the holdout and records the opening (date, version, config hash, result) under the
-  strategy's label (`strategy.label`, default `strategy.name`; amended 2026-12-13, see below); a later opening needs `--reopen-holdout "<reason>"`, and the opening number and reason are on the report's
-  first line. `live_rules`, `simple`, `simple_keep30` and `simple_no_small` are recorded as already opened, because their
-  earlier runs went through 2026.
+  strategy's label (`strategy.label`, default `strategy.name`; amended 2026-12-13, see below); a later opening needs
+  `--reopen-holdout "<reason>"`, and the opening number and reason are on the report's first line. `live_rules`, `simple`,
+  `simple_keep30` and `simple_no_small` are recorded as already opened, because their earlier runs went through 2026.
 - **Verdict.** Pass only when, after charges and tax, the strategy beats the taxed benchmark on the holdout AND in at least
   `evaluation.windowPassShare` (0.6) of the windows. Until the holdout is opened the verdict reads "windows: passed/failed,
   holdout: not opened".
@@ -44,3 +44,6 @@ The simple designs run the `live_rules` class, so keyed by `strategy.name` their
 `-`; default `strategy.name`). The label is also the manifest's `strategy` (the manifest's `strategyClass` keeps
 `strategy.name`), the strategy named under the report's verdict line and part of the run file name
 (`run_<label>_<start>_<end>_<hash>`). `simple.json`, `simple_keep30.json` and `simple_no_small.json` set their own labels.
+A label names the class it was set with: `--strategy NAME` that changes the class away from the config's `strategy.name` drops
+the config's label, so the run is keyed by NAME (to key another class under its own label, set both `strategy.name` and
+`strategy.label` in an overlay).

@@ -28,7 +28,8 @@ the old engine, and it affects only names whose data stops or pauses while held.
 ## Consequences
 
 - A long mid-holding suspension that resumes is held at its last close for the whole gap; a delisting is written off on the
-  session the grace runs out. Neither waits for information a live trader would have.
+  session the grace runs out. Both decisions use information a live trader would not have on that session: whether the
+  series resumes later or has ended for good.
 - A locked run cuts every series at the holdout start, so a held name with no bar in the last sessions before the cut has a
   series that "ends" there. Under compat (grace 0) it may be written off, while the old engine run to the same end, which sees
   the full series, keeps it. This is a known possible difference in the parity check, not a failure.

@@ -459,6 +459,20 @@ class IndexGaps(Runner):
         self.assertFalse(any(k.startswith("BENCH_GAP") for k in c["warnings"]["counts"]))
         self.assertTrue(set(gaps).isdisjoint(c["curves"]["dates"]))
 
+    def test_warm_up_gaps_are_carried_without_bench_gap_and_a_long_one_before_the_start_does_not_stop_the_run(self):
+        """A short gap before the run's start is carried (the regime's index view does not depend on --start) but is not a session,
+        so it raises no BENCH_GAP and no index-gap label; a gap longer than BENCHMARK_MAX_GAP wholly before the start is left as
+        stored, and the run that starts after it finishes."""
+        before = self.simulate()
+        short, long = [self.days[350]], self.days[200:201 + prep.BENCHMARK_MAX_GAP]
+        self.drop_index(short + long)
+        r = self.simulate()
+        self.assertEqual(r["window"]["sessions"], before["window"]["sessions"])
+        self.assertFalse(any(k.startswith("BENCH_GAP") for k in r["warnings"]["counts"]))
+        self.assertFalse(any(label.startswith("index gaps") for label in r["labels"]))
+        with self.assertRaisesRegex(ValueError, f"no benchmark row for {long[0]} to {long[-1]}"):
+            self.simulate(start=self.days[150])  # a start before the long gap stops on it
+
     def test_more_than_benchmark_max_gap_in_a_row_is_refused(self):
         n = prep.BENCHMARK_MAX_GAP
         gap = self.days[450:451 + n]
@@ -503,6 +517,25 @@ class StrategyLabel(Runner):
             self.assertEqual(Holdout(self.hfile).openings(config.strategy_label(cfg)), 1)
         self.assertEqual(config.strategy_label(runner.load_config()), "live_rules")
         self.assertEqual(config.strategy_label(runner.load_config(strategy="other")), "other")
+
+    def test_strategy_flag_that_changes_the_class_drops_the_overlays_label(self):
+        """--strategy NAME that changes the class away from the config's strategy.name runs under the label NAME, not an overlay's
+        label (which named the class it was set with); the same class keeps the label, and an overlay naming both keeps both."""
+        simple = "backtest/config/simple.json"
+        cfg = runner.load_config([simple], strategy="other")
+        self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), ("other", "other"))
+        self.assertNotIn("label", cfg["strategy"])
+        cfg = runner.load_config([simple, "backtest/config/simple_keep30.json"], strategy="other")
+        self.assertEqual(config.strategy_label(cfg), "other")
+        cfg = runner.load_config([simple], strategy="live_rules")  # the class the label was set with: kept
+        self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), ("simple", "live_rules"))
+        Path("both.json").write_text(json.dumps({"strategy": {"name": "other", "label": "other_v2"}}))
+        for strategy in (None, "other"):
+            cfg = runner.load_config(["both.json"], strategy=strategy)
+            self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), ("other_v2", "other"))
+        self.assertEqual(config.strategy_label(runner.load_config(["both.json"], strategy="live_rules")), "live_rules")
+        cfg = runner.load_config([simple], strategy="other")
+        self.assertEqual(cfg["strategy"]["singlePath"], self.cfg["strategy"]["singlePath"])  # the rest of the block stays
 
     def test_label_is_validated(self):
         for bad in ("", "a/b", 3, "two words"):

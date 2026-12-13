@@ -11,6 +11,7 @@ Exit codes as in the app: 0 ok, 1 failed or refused, 2 busy, 3 gate not met (run
   strategy.name (or --strategy) and writes backtest/data/runs/run_<label>_<start>_<end>_<confighash>.json and the same name .html
   (backtest/engine/report.py: the JSON report and one self-contained HTML page). The label is strategy.label, else strategy.name:
   the holdout key, the manifest's strategy (strategyClass keeps strategy.name) and the strategy the report names under its verdict.
+  --strategy NAME that changes the class away from strategy.name drops an overlay's label, so the label becomes NAME.
 - The holdout (evaluation.holdoutFile, backtest/holdout.json) is the last evaluation.holdoutDays of data, its start pinned the
   first time a run needs it. Without --open-holdout a run ends the day before it, and the data the engine gets is cut there,
   so nothing on or after the holdout start can be read. --open-holdout runs through the data's end, scores the holdout against
@@ -69,10 +70,18 @@ class Refused(Exception):
 
 # --- config -------------------------------------------------------------------------------------------------------------
 def load_config(overlays=(), sets=(), strategy: str | None = None) -> dict:
-    """backtest.json, then each overlay deep-merged in order (a later file wins), then each --set; not validated yet."""
+    """backtest.json, then each overlay deep-merged in order (a later file wins), then each --set; not validated yet.
+
+    `strategy` (--strategy NAME) sets strategy.name last. When it changes the class away from the config's strategy.name, the
+    config's strategy.label (an overlay's, e.g. simple.json's "simple") is dropped, so the run's label, holdout key and file name
+    become NAME: a label names the class it was set with. To run a class under another label, put both strategy.name and
+    strategy.label in an overlay (--set edits only risk.* and analyst.* keys)."""
     cfg = world.apply_set(world.apply_overlay(config.load(sections=()), list(overlays)), list(sets))
     if strategy:
-        cfg["strategy"] = {**cfg.get("strategy", {}), "name": strategy}
+        s = cfg.get("strategy", {})
+        if s.get("name") != strategy:
+            s = {k: v for k, v in s.items() if k != "label"}
+        cfg["strategy"] = {**s, "name": strategy}
     return cfg
 
 
@@ -307,7 +316,7 @@ def simulate(plan: Plan, keep: list | None = None) -> dict:
         keep.append((r, data, risk))
     bench, kind = benchmark(cfg, r.nav, None if plan.opened else plan.holdout_start)
     out = build_result(Outcome(plan, risk, analyst, str(strategy.version), r, data_hash, bench, kind, closed, divs.found, single_path(cfg),
-                               sorted(feed.carried)))
+                               [d for d in sessions if d in feed.carried]))  # warm-up days are carried too, but are not sessions
     out["manifest"]["wallSeconds"] = round(time.perf_counter() - t0, 3)
     return out
 
@@ -657,7 +666,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/compat.json")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                    help="in-memory edit of a live config key after the overlays, e.g. --set risk.sizing.minNewOrderInr=3000 (repeatable)")
-    p.add_argument("--strategy", metavar="NAME", help="the strategy to run (default strategy.name in backtest.json)")
+    p.add_argument("--strategy", metavar="NAME", help="the strategy to run (default strategy.name in backtest.json); when it changes "
+                   "the class, the run's label is NAME, not an overlay's strategy.label")
     p.add_argument("--start", help="first simulated day (default: window.start, else the first known regime)")
     p.add_argument("--end", help="last simulated day (default: the day before the holdout start; with --open-holdout the end of the data)")
     p.add_argument("--open-holdout", action="store_true", help="run through the end of the data and score the locked holdout (recorded)")

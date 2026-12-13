@@ -68,7 +68,8 @@ uv run --project backtest python -m backtest.prep --scan
 Offline. Writes `backtest/data/data_report.json` and `backtest/data/anomalies.csv`. Read `calendar.noIndexRow` in the JSON:
 these are NSE trading days with no `^NSEI` row (the real data lacks 2019-02-13 and 2019-03-29, and may lack Muhurat sessions). A
 default run still simulates such a day, using the previous index close, and lists it as a `BENCH_GAP` warning (section 7);
-more than 5 such days in a row stop the run ("no benchmark row for <first> to <last>", see Troubleshooting).
+a gap before the run's start (in the warm-up) is carried too, without a warning. More than 5 such days in a row that reach the
+run stop it ("no benchmark row for <first> to <last>", see Troubleshooting); such a gap wholly before `--start` does not.
 `calendar.notTrading` lists index rows on days the calendar calls closed; a run skips them and lists them on the report.
 
 ### 2.4 The benchmark: Nifty 50 TRI
@@ -116,7 +117,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--check` | Validate everything a run and a compare would use; say where the holdout starts. No network, no writes. |
 | `--overlay FILE` | Deep-merge a partial `backtest.json` over the config; repeatable, merged in order (a later file wins). |
 | `--set KEY=VALUE` | Edit one key of the live risk or analyst config in memory, after the overlays; repeatable. |
-| `--strategy NAME` | The strategy to run (default `strategy.name`). |
+| `--strategy NAME` | The strategy to run (default `strategy.name`). When it changes the class away from the config's `strategy.name`, the run's label is NAME, not an overlay's `strategy.label`. |
 | `--start D`, `--end D` | First and last simulated day (ISO dates). Default start: `window.start`, else the first known regime. Default end: the day before the holdout start. |
 | `--open-holdout` | Run through the end of the data and score the holdout (recorded, see section 6). |
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
@@ -203,7 +204,8 @@ uv run --project backtest python -m backtest.run --open-holdout
 uv run --project backtest python -m backtest.run --open-holdout --reopen-holdout "new strategy version 2 after review"
 ```
 
-A changed config or strategy version counts as the same strategy unless its label changes. The simple designs are opened
+A changed config or strategy version counts as the same strategy unless its label changes. `--strategy NAME` that runs another
+class than the config's `strategy.name` runs under the label NAME, not an overlay's label. The simple designs are opened
 under `simple`, `simple_keep30` and `simple_no_small`; the ablations and any overlay without a label run under `live_rules`.
 An opened run's files end in `_holdout`.
 
@@ -263,7 +265,7 @@ calls closed, and trading days the index has no row for ("index gaps").
 | `SHADOW_NO_OPEN:<name>` | No usable open on the fill session; the order is retried until it expires. |
 | `SHADOW_SHORTFALL:<name>` | A buy cost more than the cash after charges and was cut to what cash covered. |
 | `INDEX_ROW_ON_CLOSED_DAY:<date>` | The index has a row on a day the NSE calendar calls closed (not simulated). |
-| `BENCH_GAP:<date>` | The Nifty index has no row for this trading day; the previous close was used (for the benchmark, the regime and the NAV row). The day is still simulated. A label lists the dates. More than 5 in a row stop the run. |
+| `BENCH_GAP:<date>` | The Nifty index has no row for this trading day; the previous close was used (for the price-index benchmark, the regime and the NAV row; an imported TRI keeps its own dates). The day is still simulated. A label lists the dates. Gaps before the run's start are carried too but are not sessions, so they raise no warning. More than 5 in a row that reach the run stop it. |
 | `ATR_UNAVAILABLE`, `LIQUIDITY`, `CAP_NOT_REACHED` | Raised by the live rules: no ATR stop that session; a sell above the liquidity limit; a cap needed a trim below the minimum order size. |
 
 ## 8. Adding a strategy
@@ -320,7 +322,8 @@ STRATEGIES = {"live_rules": _live_rules,
 
 and run it with an overlay such as `{"strategy": {"name": "hold_one", "ticker": "<ticker>", "bucket": "LargeCap"}}`.
 `app/strategy` must not import anything from `backtest`. Add tests under `tests/app` (they guard the app) or
-`tests/backtest/engine` (when they need the engine). Bump `version` when the rules change; the holdout lock counts per name.
+`tests/backtest/engine` (when they need the engine). Bump `version` when the rules change; the holdout lock counts per label (`strategy.label`, else `strategy.name`), so a version
+bump does not reopen it (section 6).
 
 ## 9. Config reference
 
@@ -333,9 +336,9 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `capital` | `inr` | `300000` | Starting cash. |
 | `fill` | `carryOverDays` | `null` | Calendar days an unfilled order is retried; `null` uses the live `shadow.carryOverDays` (7). |
 | `strategy` | `name` | `"live_rules"` | A name in `app.strategy.registry`. Other keys in the block are passed to the strategy's factory. |
-| | `label` | `name` | The strategy's label: the holdout key, the manifest's `strategy` (the manifest's `strategyClass` keeps `name`), the strategy named on the report's second line and part of the run file name. Letters, digits, `.`, `_` and `-`. The simple designs set `simple`, `simple_keep30`, `simple_no_small`. |
+| | `label` | `name` | The strategy's label: the holdout key, the manifest's `strategy` (the manifest's `strategyClass` keeps `name`), the strategy named on the report's second line and part of the run file name. Letters, digits, `.`, `_` and `-`. The simple designs set `simple`, `simple_keep30`, `simple_no_small`. `--strategy NAME` that changes the class drops it (the label becomes NAME); to run a class under its own label, set both `name` and `label` in an overlay. |
 | | `singlePath` | `true` | `live_rules`: one selection window for both universe modes; compat on today's names forces `false`. |
-| `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a day without an index row uses the previous close (`BENCH_GAP`), more than 5 in a row stop the run. |
+| `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a day without an index row uses the previous close (`BENCH_GAP`; warm-up gaps are carried too), more than 5 in a row that reach the run stop it. |
 | `ledger` | `paise` | `true` | Round cash to paise after every fill; `false`: once a session (compat). |
 | | `delistGraceSessions` | `5` | Sessions a held name may go without a row before it is written off; 0 writes off on the first session after the last row (compat). |
 | | `writeOffShare` | `0.0` | Share of the last close lost when a held name's series ends (0 to 1). |
@@ -358,7 +361,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope. |
 | | `symbolMap`, `excludePattern`, `symbolChange`, `adjust` | see the file | Symbol links, excluded series, NSE symbol-change layout, split detector. |
 | | `vanishHaircuts` | `[0.5, 1.0]` | The old engine's compare levels (used by `legacy_run --compare` only); the new engine uses `ledger.writeOffShare`. |
-| `compute` | `workers` | `8` | Processes for `--compare` (1 to 8). |
+| `compute` | `workers` | `8` | Processes for `--compare` and `--fixes` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `dividendsFrom`, `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Dividend fetch start and anomaly-scan thresholds. |
 | `bhav` | | see the file | NSE bhavcopy URLs, columns, series kept, client and cross-check settings. |
 | `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go and inputs come from. |
@@ -428,6 +431,11 @@ Beast on the same config and span. Pass: final NAV within 0.1% and the same trad
    " <new run .json> <old run .json>
    ```
 
+Known possible difference in steps 2 and 3, not a failure: a locked run cuts every series at the holdout start, so under compat (grace 0) a held
+name with no bar in the last sessions before the cut may be written off, while the old engine run to the same end, which sees
+the full series, keeps it (ADR 15). Check the new report's `delisted` list for such names before calling a difference a
+failure.
+
 5. The per-fix table (design §16.1), after the parity check passes: how much each result-changing fix moves the verdict case.
 
    ```
@@ -446,17 +454,12 @@ Beast on the same config and span. Pass: final NAV within 0.1% and the same trad
    | `delist_grace` | compat with `ledger.delistGraceSessions` 5 |
    | `single_path` | compat with `strategy.singlePath` true. On the point-in-time universe the old engine already took the single path, so this case's config equals compat's and its row must not differ (the table says so). |
    | `calendar_clock` | compat with `engine.compat` false (NSE calendar sessions, index gaps carried) |
-   | `default` | `backtest.json` as it is: every fix on |
+   | `default` | `backtest.json` with your `--overlay`, `--set` and `--strategy`, on the point-in-time universe with 0% write-off: every fix on |
 
    (Each fix takes the value of the default config.) Each case is a normal run and writes its own files
    (`run_<label>_..._fixes_<case>.json` and `.html`). The table (final NAV, post-tax CAGR, post-tax max drawdown, round trips,
    fills, and the change in final NAV against `compat` in rupees and percent) is printed and written as
    `backtest/data/runs/fixes_<start>_<end>_<config hash of the default case>.json`.
-
-Known possible difference, not a failure: a locked run cuts every series at the holdout start, so under compat (grace 0) a held
-name with no bar in the last sessions before the cut may be written off, while the old engine run to the same end, which sees
-the full series, keeps it (ADR 15). Check the new report's `delisted` list for such names before calling a difference a
-failure.
 
 Also, once:
 

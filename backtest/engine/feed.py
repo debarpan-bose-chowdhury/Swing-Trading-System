@@ -97,7 +97,8 @@ class Feed:
         """Give each of `days` (trading days the benchmark index has no close for) a row that carries the previous available close
         forward: Open, High, Low and Close are that close, AdjClose is copied, Volume is 0. The rows go into data.index itself, so
         bench_close, the strategy's index_closes (its regime), the recorded NAV rows and everything that reads the run's index later
-        see the same carried value. The days are remembered in `carried` (the loop raises BENCH_GAP:<date> on each)."""
+        see the same carried value. The days are remembered in `carried` (warm-up days too; the loop raises BENCH_GAP:<date> on each
+        that is a session)."""
         days = sorted(set(days) - self.carried)
         if not days:
             return
