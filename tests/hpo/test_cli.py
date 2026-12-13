@@ -2,7 +2,8 @@
 refused); --check writes nothing; a second run of a busy study exits 2 and writes nothing (Review
 Focus 4); run, resume, gate and report on the synthetic world and on the fakes; the holdout command, with --reopen-holdout
 only for a strategy already opened; the candidate overlay; Ctrl-C; exit codes and one-line errors; the shipped study files;
-the seeded ledger."""
+the seeded ledger; and the acceptance runs (Task 13): a 12-try study stopped after its first batch, resumed, finished,
+gated and reported, on the synthetic world in this process and on the fake engine in a spawn pool."""
 
 import contextlib
 import io
@@ -12,6 +13,7 @@ import signal
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -44,6 +46,61 @@ def call(*argv: str) -> tuple[int, str, str]:
 
 def files(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+@contextlib.contextmanager
+def ctrl_c_after_the_first_try():
+    """One Ctrl-C, sent right after the first try's result is recorded (in the main process, which alone writes the store)."""
+    finished = TrialStore.finished
+    calls = []
+
+    def record(store, *args, **kwargs):
+        finished(store, *args, **kwargs)
+        calls.append(args[0])
+        if len(calls) == 1:
+            signal.raise_signal(signal.SIGINT)
+
+    with patch.object(TrialStore, "finished", record):
+        yield calls
+
+
+def counted(records: list[dict]) -> set[str]:
+    """The try keys the lifetime ledger counts: finished tries that didn't fail, plateau runs included."""
+    return {r["tryKey"] for r in records if r["status"] in ("ok", "infeasible")}
+
+
+def check_acceptance(test, folder: Path, ledger: Path, strategy: str, study: str, workers: int, more: tuple[str, ...] = ()) -> None:
+    """Run a 12-try study, stop it once its first batch (`workers` tries) is recorded, resume it to the end and check that it
+    judged the four checks (with plateau runs) and wrote both reports, that no finished try was run again and that the
+    ledger counts each distinct try once."""
+    with ctrl_c_after_the_first_try():
+        code, out, err = call("run", study, *more)
+    test.assertEqual(code, 1, err)
+    test.assertIn("stopping once the running tries are recorded", err)
+    test.assertIn("stopped; resume with: uv run --project hpo python -m hpo.run resume", err)
+    stopped = TrialStore(folder).records()
+    test.assertEqual([(r["number"], r["batch"], r["status"] != "asked") for r in stopped], [(n, 0, True) for n in range(workers)])
+    test.assertEqual(json.loads((folder / "report.json").read_text(encoding="utf-8"))["exitCode"], 1)  # the stopped run reports too
+    test.assertFalse((folder / "candidate.json").exists())
+    code, out, err = call("resume", study, *more)
+    test.assertIn(code, (0, 3), err)
+    test.assertEqual(err, "")
+    records = TrialStore(folder).records()
+    search = [r for r in records if not r["plateau"]]
+    test.assertEqual([r["number"] for r in search], list(range(12)))
+    test.assertTrue(all(r["status"] != "asked" for r in records))
+    test.assertEqual(records[:workers], stopped)
+    test.assertEqual(len({json.dumps(r["params"], sort_keys=True) for r in records}), len(records))
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    test.assertEqual((report["exitCode"], report["summary"]["triesThisStudy"]), (code, 12))
+    test.assertEqual(set(report["gate"]["checks"]), set(CHECK_LABELS))  # all four checks were judged
+    test.assertEqual(report["gate"]["passed"], code == 0)
+    test.assertTrue(any(r["plateau"] for r in records))
+    test.assertTrue((folder / "report.html").read_text(encoding="utf-8").startswith("<!DOCTYPE html>"))
+    test.assertEqual((folder / "candidate.json").exists(), code == 0)
+    test.assertEqual(code == 0, "open the holdout with:" in out)
+    test.assertEqual(TryLedger(ledger).count(strategy), len(counted(records)))
+    test.assertEqual(report["summary"]["lifetimeTries"], len(counted(records)))
 
 
 # --- the synthetic world -----------------------------------------------------------------------------------------------
@@ -117,6 +174,20 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual(len(err.strip().splitlines()), 1)
         self.assertIn("the configs it runs on changed (fingerprint", err)
         self.assertEqual(TrialStore(folder).records(), records)
+
+    def test_acceptance_e2e(self):
+        """A 12-try live_rules study on the swing engine with one worker: stopped after the first batch, resumed, finished,
+        gated and reported; the holdout file is unchanged and the holdout is never opened. The goal is postTax.cagr because the
+        synthetic world's span is too short for the yearly windows, so windows.medianExcess has no value there."""
+        study = self.study("acceptance", params={"sizing.minNewOrderInr": {}, "sizing.minAdjustmentInr": {}}, goal="postTax.cagr",
+                           sampler="tpe", tries=12)
+        holdout = self.hfile.read_bytes()
+        folder = Path("hpo/data/acceptance")
+        check_acceptance(self, folder, Path("hpo/tries.json"), "live_rules", study, workers=1)
+        self.assertEqual(TrialStore(folder).conditions()["study"]["engine"], "swing")
+        self.assertEqual(self.hfile.read_bytes(), holdout)
+        self.assertEqual(json.loads(holdout)["strategies"], {})
+        self.assertFalse(Path("backtest/holdout.json").exists())
 
     def test_a_tri_short_of_the_span_is_refused_before_any_try(self):
         index = backtest_run.index_frame(backtest_run.load_config([]))
@@ -527,3 +598,30 @@ def test_the_committed_ledger_holds_the_seeds(tmp_path):
     committed = json.loads((REPO / "hpo/tries.json").read_text(encoding="utf-8"))["strategies"]
     for strategy, keys in json.loads(ledger.read_text(encoding="utf-8"))["strategies"].items():
         assert set(keys) <= set(committed[strategy])
+
+
+def test_acceptance_spawn_pool(fake, tmp_path):
+    """The same flow with two workers in the spawn pool, on the fake engine (its factory pickles): each batch runs in worker
+    processes, the stop lets the running batch finish, and resume runs the rest."""
+    fake.engine.factory = fakes.fake_factory()
+    fake.edit(tries=12, workers=2)
+    check_acceptance(_Asserts(), fake.folder, tmp_path / "tries.json", "fake", fake.study, workers=2,
+                     more=("--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "tries.json")))
+    pids = {r["manifest"]["pid"] for r in TrialStore(fake.folder).records()}
+    assert os.getpid() not in pids and len(pids) >= 2
+
+
+class _Asserts:
+    """unittest's assert names over plain asserts, so check_acceptance serves a pytest function too."""
+
+    def assertEqual(self, first, second, msg=None):
+        assert first == second, msg
+
+    def assertIn(self, member, container, msg=None):
+        assert member in container, msg
+
+    def assertTrue(self, value, msg=None):
+        assert value, msg
+
+    def assertFalse(self, value, msg=None):
+        assert not value, msg
