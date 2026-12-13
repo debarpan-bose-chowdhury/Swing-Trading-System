@@ -21,6 +21,7 @@ from hpo.adapters.swing import (
     candidate_overrides,
     changed_overrides,
     check_overlays,
+    config_fingerprint,
     in_sample_start,
     try_key,
 )
@@ -76,6 +77,18 @@ def test_try_key_is_canonical():
     assert key != try_key("simple", risk, analyst)
     assert key != try_key("live_rules", risk, {"regime": {"smaSlow": 225}})
     assert len(key) == 64
+
+
+def test_config_fingerprint_sees_an_overlay_s_contents_not_its_notes_or_paths(tmp_path):
+    overlay = tmp_path / "overlay.json"
+    overlay.write_text(json.dumps({"ledger": {"writeOffShare": 0.0}}), encoding="utf-8")
+    first = config_fingerprint("live_rules", [str(overlay)])
+    assert len(first) == 64 and first == config_fingerprint("live_rules", [str(overlay)])
+    overlay.write_text(json.dumps({"_note": "why", "ledger": {"_note": "why", "writeOffShare": 0}, "paths": {"data": "elsewhere"}}), encoding="utf-8")
+    assert config_fingerprint("live_rules", [str(overlay)]) == first
+    overlay.write_text(json.dumps({"ledger": {"writeOffShare": 0.01}}), encoding="utf-8")
+    assert config_fingerprint("live_rules", [str(overlay)]) != first
+    assert config_fingerprint("simple", []) != config_fingerprint("live_rules", [])
 
 
 @pytest.mark.parametrize(("strategy", "overlays", "params"), [

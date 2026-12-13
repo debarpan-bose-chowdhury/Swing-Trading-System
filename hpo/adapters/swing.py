@@ -1,8 +1,9 @@
 """The core's three ports over this repo: SwingTunable reads a strategy's limits and defaults from app/strategy, SwingGuard
 reads where backtest/holdout.json puts the holdout (never pinning or opening it), and SwingEvaluator runs one try on the
 backtest engine (backtest/run.py) with the settings written into the run's overrides; SwingFactory builds an evaluator inside
-a spawn worker. Also the lifetime try key, the overrides a set of settings changes (and the candidate overlay's overrides),
-the study's in-sample start and the check that a study's overlays don't escape the strategy's limits.
+a spawn worker. Also the lifetime try key, the fingerprint of the configs a study runs on, the overrides a set of settings
+changes (and the candidate overlay's overrides), the study's in-sample start and the check that a study's overlays don't
+escape the strategy's limits.
 
 An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
 to a locked run, without its pin) and the engine cuts the data before the holdout start."""
@@ -51,6 +52,23 @@ def try_key(strategy: str, risk: dict, analyst: dict) -> str:
     blob = {"strategy": strategy, "risk": {k: v for k, v in risk.items() if k not in ("paths", "costs")},
             "analyst": {k: v for k, v in analyst.items() if k != "paths"}}
     text = json.dumps(_canonical(blob), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _unnoted(value):
+    """value without its "_note" keys, at every level."""
+    if isinstance(value, dict):
+        return {k: _unnoted(v) for k, v in value.items() if k != "_note"}
+    if isinstance(value, list):
+        return [_unnoted(v) for v in value]
+    return value
+
+
+def config_fingerprint(strategy: str, overlays: list[str]) -> str:
+    """sha256 of the canonical JSON of the backtest config a study runs on (backtest.json, then its overlays, with the
+    strategy's name), without "paths" and without notes: an edited overlay file changes it, where the data lives doesn't."""
+    cfg = {k: v for k, v in backtest_run.load_config(overlays, strategy=strategy).items() if k != "paths"}
+    text = json.dumps(_canonical(_unnoted(cfg)), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 

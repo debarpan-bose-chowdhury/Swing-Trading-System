@@ -4,7 +4,7 @@
                   TRI's cover) and print the span, the holdout start, the strategy's lifetime tries and the study's tries;
                   reads configs and the index, writes nothing
   run STUDY       start a study (refused when its store already holds tries), then gate it
-  resume STUDY    carry a stopped or crashed study on, then gate it
+  resume STUDY    carry a stopped or crashed study on, or extend it to more tries, then gate it
   gate STUDY      judge the study again without searching (only plateau runs it doesn't hold yet are run)
   report STUDY    rebuild the report from the store, running nothing
   seed-ledger     add the designs already run by hand to the lifetime ledger (idempotent; reads configs only)
@@ -12,12 +12,20 @@
 STUDY is a study file's path or the name of one in hpo/studies/. A study keeps its store, report and candidate in
 <data-dir>/<study name>/ (default hpo/data); --ledger is the lifetime try ledger (default hpo/tries.json). Exit codes: 0 ok,
 1 failed, refused or stopped, 2 busy (another run holds the study's lock or the ledger's), 3 gate not met. A refusal is one
-line on stderr.
+line on stderr. A busy study is reported as busy before anything else about its store is judged.
+
+A study's store records what its tries were scored under (the in-sample span, the caps, the study file's strategy,
+overlays, params with their narrowing, goal, sampler and seed, and a fingerprint of the configs it runs on: backtest.json
+and the overlays' contents, without paths and notes); resume, gate and report refuse a store whose study changed, naming
+what changed. Only tries and workers may change on resume. A resume with another worker count is accepted but is not
+bit-identical to a straight run: each batch asks the sampler for `workers` points from the tries finished before it, so
+other workers move the batch boundaries and the sampler sees another history.
 
 run, resume and gate write report.json and report.html and, when the gate passes, candidate.json (a backtest overlay
 holding what the best try's settings change, stacked after the study's overlays) and print the command that opens the
 holdout with it; any other result removes an old candidate.json, so the file is there only while the last gate passed. The
-HPO engine never opens or pins the holdout: the printed command is for Deba to run.
+HPO engine never opens or pins the holdout: the printed command is for Deba to run. An overlay path or data dir holding a
+double quote is refused, since the printed command could not quote it.
 
 Ctrl-C: the first sets the runner's stop event, so the study stops once the running tries are recorded (a stop during the
 last search batch still gates what finished); a second stops now: a try running in this process is dropped, a worker pool
@@ -46,11 +54,21 @@ from pathlib import Path
 from backtest import prep, workers
 from backtest import run as backtest_run
 from backtest.engine.evaluation import HoldoutError
-from hpo.adapters.swing import SwingFactory, SwingGuard, SwingTunable, candidate_overrides, check_overlays, check_span, in_sample_start, overlay_try_key
+from hpo.adapters.swing import (
+    SwingFactory,
+    SwingGuard,
+    SwingTunable,
+    candidate_overrides,
+    check_overlays,
+    check_span,
+    config_fingerprint,
+    in_sample_start,
+    overlay_try_key,
+)
 from hpo.core import report
 from hpo.core.files import write_text_atomic
 from hpo.core.ports import EvaluatorFactory, HoldoutGuard, Tunable
-from hpo.core.runner import Outcome, gate_study, run_study, study_spaces
+from hpo.core.runner import Outcome, StudyNotStarted, StudyStarted, gate_study, run_study, study_spaces
 from hpo.core.store import Busy, TrialStore
 from hpo.core.study import StudyError, StudySpec, load_study
 from hpo.core.tries import TryLedger, read_counts
@@ -61,6 +79,7 @@ STUDIES = Path("hpo/studies")
 COMMANDS = ("run", "resume", "gate", "report", "seed-ledger")
 ME = "uv run --project hpo python -m hpo.run"
 SIMPLE = "backtest/config/simple.json"
+SHELL_SPECIAL = set('&^|%<>()";')
 
 
 def seeds() -> list[tuple[str, tuple[str, ...]]]:
@@ -73,13 +92,15 @@ def seeds() -> list[tuple[str, tuple[str, ...]]]:
 
 @dataclass(frozen=True)
 class Setup:
-    """What a study needs from the engine: its ports, its in-sample start and the overrides a set of settings changes."""
+    """What a study needs from the engine: its ports, its in-sample start, the overrides a set of settings changes and the
+    fingerprint of the configs it runs on."""
 
     tunable: Tunable
     guard: HoldoutGuard
     factory: EvaluatorFactory
     start: str
     candidate: Callable[[dict], dict]
+    fingerprint: str | None = None
 
 
 def build_setup(spec: StudySpec) -> Setup:
@@ -91,7 +112,8 @@ def build_setup(spec: StudySpec) -> Setup:
     _, space = study_spaces(spec, tunable)
     start = in_sample_start(spec.strategy, overlays, space)
     check_span(spec.strategy, overlays, start, _day_before(guard.first_locked_day()))
-    return Setup(tunable, guard, SwingFactory(spec.strategy, overlays), start, lambda params: candidate_overrides(spec.strategy, overlays, params))
+    return Setup(tunable, guard, SwingFactory(spec.strategy, overlays), start, lambda params: candidate_overrides(spec.strategy, overlays, params),
+                 config_fingerprint(spec.strategy, overlays))
 
 
 def holdout_command(spec: StudySpec, candidate: Path, openings: int) -> str:
@@ -103,7 +125,9 @@ def holdout_command(spec: StudySpec, candidate: Path, openings: int) -> str:
 
 
 def _arg(text: str) -> str:
-    return f'"{text}"' if any(c.isspace() for c in text) else text
+    """text as one shell argument: quoted when it holds whitespace or a character a shell (cmd.exe included) treats as
+    special. A double quote can't be quoted this way; _context refuses the paths that would need it."""
+    return f'"{text}"' if any(c.isspace() or c in SHELL_SPECIAL for c in text) else text
 
 
 def _day_before(day: str) -> str:
@@ -114,9 +138,22 @@ class _Refused(Exception):
     """A command refused as asked (exit 1, the message alone)."""
 
 
+class _Done(Exception):
+    """The parser finished the command itself (--help): exit with this code."""
+
+    def __init__(self, code: int):
+        super().__init__(code)
+        self.code = code
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise _Refused(f"{message} (see --help)")
+
+    def exit(self, status=0, message=None):
+        if message:
+            print(message, file=sys.stderr, end="")
+        raise _Done(status)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -147,7 +184,7 @@ class _Context:
 
     def ports(self) -> dict:
         return {"tunable": self.setup.tunable, "guard": self.setup.guard, "make_evaluator": self.setup.factory, "start": self.setup.start,
-                "folder": self.folder, "ledger": self.ledger()}
+                "folder": self.folder, "ledger": self.ledger(), "fingerprint": self.setup.fingerprint}
 
 
 def _study_path(study: str) -> Path:
@@ -157,6 +194,9 @@ def _study_path(study: str) -> Path:
 
 def _context(args: argparse.Namespace) -> _Context:
     spec = load_study(_study_path(args.study))
+    for what, path in [*(("overlay", overlay) for overlay in spec.overlays), ("data dir", args.data_dir)]:
+        if '"' in path:
+            raise _Refused(f"the {what} {path} holds a double quote, which the printed holdout command can't quote; rename it")
     return _Context(args, spec, build_setup(spec), Path(args.data_dir) / spec.name)
 
 
@@ -219,46 +259,44 @@ def _interrupted(ctx: _Context) -> Iterator[None]:
         raise _Interrupted(f"interrupted; resume with: {ctx.again('resume')}") from None
 
 
+@contextlib.contextmanager
+def _wrong_store(ctx: _Context) -> Iterator[None]:
+    """The runner's refusal of a started store for run, or an empty one for the rest, with the command to use instead."""
+    try:
+        yield
+    except StudyStarted as error:
+        raise _Refused(f"{error}; resume with: {ctx.again('resume')}") from None
+    except StudyNotStarted as error:
+        raise _Refused(f"{error}; start it with: {ctx.again('run')}") from None
+
+
 def _search(ctx: _Context, first: bool) -> int:
-    records = TrialStore(ctx.folder).records()
-    if first and records:
-        raise _Refused(f"{ctx.folder.as_posix()} already holds {len(records)} tries; resume with: {ctx.again('resume')}")
-    if not first and not records:
-        raise _Refused(f"{ctx.folder.as_posix()} holds no tries; start it with: {ctx.again('run')}")
     if ctx.spec.workers > 1:
         workers.limit_threads()
     stop = threading.Event()
-    with _ctrl_c(stop), _study_lock(ctx.folder), _interrupted(ctx):
-        outcome = run_study(ctx.spec, **ctx.ports(), stop=stop)
+    with _ctrl_c(stop), _study_lock(ctx.folder), _wrong_store(ctx), _interrupted(ctx):
+        outcome = run_study(ctx.spec, **ctx.ports(), stop=stop, fresh=first)
     return _finish(ctx, outcome)
 
 
-def _started(ctx: _Context) -> list[dict]:
-    records = TrialStore(ctx.folder).records()
-    if not records:
-        raise _Refused(f"{ctx.folder.as_posix()} holds no tries; start it with: {ctx.again('run')}")
-    return records
-
-
 def _gate(ctx: _Context) -> int:
-    unfinished = sum(r["status"] == "asked" for r in _started(ctx) if not r["plateau"])
-    if unfinished:
+    def warn(unfinished: int) -> None:
         tries = "1 try was" if unfinished == 1 else f"{unfinished} tries were"
         print(f"warning: {tries} asked but never finished; the gate judges the finished ones (run them with: {ctx.again('resume')})",
               file=sys.stderr)
+
     stop = threading.Event()
-    with _ctrl_c(stop), _study_lock(ctx.folder), _interrupted(ctx):
-        outcome = gate_study(ctx.spec, **ctx.ports(), stop=stop)
+    with _ctrl_c(stop), _study_lock(ctx.folder), _wrong_store(ctx), _interrupted(ctx):
+        outcome = gate_study(ctx.spec, **ctx.ports(), stop=stop, fresh=False, warn_unfinished=warn)
     return _finish(ctx, outcome)
 
 
 def _report(ctx: _Context) -> int:
-    _started(ctx)
-    with _study_lock(ctx.folder):
-        outcome = gate_study(ctx.spec, **ctx.ports(), stop=_set())  # a set stop: no plateau run is started
+    with _study_lock(ctx.folder), _wrong_store(ctx):
+        outcome = gate_study(ctx.spec, **ctx.ports(), stop=_set(), fresh=False)  # a set stop: no plateau run is started
     if outcome.exit_code == 1:
         outcome = replace(outcome, message=f"The gate isn't finished (plateau runs are missing); finish it with: {ctx.again('gate')}")
-    _write_report(ctx, outcome)
+    _write_report(ctx, outcome, _holdout_command(ctx, outcome))
     print(outcome.message)
     print(f"report: {(ctx.folder / 'report.html').as_posix()}")
     return 0
@@ -270,21 +308,25 @@ def _set() -> threading.Event:
     return event
 
 
-def _write_report(ctx: _Context, outcome: Outcome) -> str | None:
-    """Write report.json and report.html; the holdout command when the gate passed, else None."""
-    spec, openings = ctx.spec, ctx.setup.guard.openings(ctx.spec.strategy)
+def _holdout_command(ctx: _Context, outcome: Outcome) -> str | None:
+    """The holdout command when the gate passed, else None."""
     passed = outcome.gate is not None and bool(outcome.gate.passed)
-    command = holdout_command(spec, ctx.folder / "candidate.json", openings) if passed else None
+    return holdout_command(ctx.spec, ctx.folder / "candidate.json", ctx.setup.guard.openings(ctx.spec.strategy)) if passed else None
+
+
+def _write_report(ctx: _Context, outcome: Outcome, command: str | None) -> None:
+    """Write report.json and report.html."""
+    spec, openings = ctx.spec, ctx.setup.guard.openings(ctx.spec.strategy)
     rep = report.build(spec, TrialStore(ctx.folder).records(), outcome, ctx.setup.tunable.defaults(spec.strategy, list(spec.overlays)),
                        outcome.lifetime, command, openings=openings)
     report.write_json(rep, ctx.folder / "report.json")
     report.write_html(rep, ctx.folder / "report.html")
-    return command
 
 
 def _finish(ctx: _Context, outcome: Outcome) -> int:
-    """The report; on a pass the candidate overlay and the holdout command, else no candidate; the exit code."""
-    command = _write_report(ctx, outcome)
+    """On a pass the candidate overlay, else no candidate; then the report (so a report naming the candidate never stands
+    without it); the holdout command on a pass; the exit code."""
+    command = _holdout_command(ctx, outcome)
     candidate = ctx.folder / "candidate.json"
     if command is not None:
         best = outcome.best
@@ -294,6 +336,7 @@ def _finish(ctx: _Context, outcome: Outcome) -> int:
         write_text_atomic(candidate, json.dumps({"_note": note, "overrides": ctx.setup.candidate(best["params"])}, indent=2) + "\n")
     else:
         candidate.unlink(missing_ok=True)
+    _write_report(ctx, outcome, command)
     print(outcome.message)
     print(f"report: {(ctx.folder / 'report.html').as_posix()}")
     if command is not None:
@@ -343,6 +386,8 @@ def _line(error: BaseException) -> str:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _dispatch(_parser().parse_args(argv))
+    except _Done as done:
+        return done.code
     except Busy as error:
         print(_line(error), file=sys.stderr)
         return 2

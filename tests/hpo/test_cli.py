@@ -8,6 +8,8 @@ import io
 import json
 import os
 import signal
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -15,7 +17,7 @@ import pytest
 
 from backtest import run as backtest_run
 from hpo import run as cli
-from hpo.adapters.swing import SwingTunable, check_overlays
+from hpo.adapters.swing import SwingTunable, check_overlays, overlay_try_key
 from hpo.core import runner
 from hpo.core.gate import CHECK_LABELS, GateResult
 from hpo.core.runner import study_spaces
@@ -78,7 +80,9 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual(files(self.root), before)
 
     def test_run_resume_gate_and_report(self):
-        study = self.study()
+        overlay = Path("ledger_overlay.json")
+        overlay.write_text(json.dumps({"ledger": {"writeOffShare": 0.0}}), encoding="utf-8")
+        study = self.study(overlays=[overlay.as_posix()])
         code, out, err = call("run", study)
         self.assertIn(code, (0, 3), err)
         self.assertEqual(err, "")
@@ -100,6 +104,14 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual((call("resume", study)[0], call("gate", study)[0], call("report", study)[0]), (code, code, 0))
         self.assertEqual(TrialStore(folder).records(), records)
         self.assertEqual(files(folder / "returns"), state)
+        overlay.write_text(json.dumps({"_note": "a note changes nothing", "ledger": {"writeOffShare": 0.0}}), encoding="utf-8")
+        self.assertEqual(call("report", study)[0], 0)
+        overlay.write_text(json.dumps({"ledger": {"writeOffShare": 0.01}}), encoding="utf-8")
+        code, out, err = call("resume", study)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertIn("the configs it runs on changed (fingerprint", err)
+        self.assertEqual(TrialStore(folder).records(), records)
 
     def test_a_tri_short_of_the_span_is_refused_before_any_try(self):
         index = backtest_run.index_frame(backtest_run.load_config([]))
@@ -134,15 +146,16 @@ class _Gate:
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     """The CLI over the fakes: a study file, --data-dir and --ledger in tmp_path, a guard opened `opened` times."""
-    state = {"guard": FakeGuard(), "factory": FakeEvaluator}
+    state = {"guard": FakeGuard(), "factory": FakeEvaluator, "fingerprint": "a" * 64}
 
     def setup(spec):
         return cli.Setup(tunable=FakeTunable(), guard=state["guard"], factory=state["factory"], start=START,
-                         candidate=lambda params: {"risk": {"a": params["a"]}, "analyst": {}})
+                         candidate=lambda params: {"risk": {"a": params["a"]}, "analyst": {}}, fingerprint=state["fingerprint"])
 
     monkeypatch.setattr(cli, "build_setup", setup)
     path = tmp_path / "fake_study.json"
-    path.write_text(json.dumps({"name": "fake_study", "strategy": "fake", "params": {"a": {}, "b": {}}, "tries": 6, "seed": 1}))
+    study = {"name": "fake_study", "strategy": "fake", "params": {"a": {}, "b": {}}, "tries": 6, "seed": 1}
+    path.write_text(json.dumps(study))
     options = ("--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "tries.json"))
 
     class Fake:
@@ -152,6 +165,10 @@ def fake(tmp_path, monkeypatch):
         @staticmethod
         def call(command: str, *more: str) -> tuple[int, str, str]:
             return call(command, str(path), *options, *more)
+
+        @staticmethod
+        def edit(**fields) -> None:
+            path.write_text(json.dumps(study | fields))
 
     Fake.state = state
     return Fake
@@ -274,6 +291,68 @@ def test_resume_refuses_a_moved_holdout(fake):
     assert len(err.strip().splitlines()) == 1
 
 
+def test_a_busy_started_study_is_busy_first(fake):
+    assert fake.call("run")[0] in (0, 3)
+    TrialStore(fake.folder).asked_batch([(99, {"a": 1, "b": 0.1})], batch=50, want=1)
+    fake.edit(goal="postTax.cagr")  # conditions that would be refused, were the store judged
+    (fake.folder / ".lock").write_text(str(os.getppid()))  # a running process that isn't this one holds the study
+    before = files(fake.folder)
+    busy = f"busy: another run holds {(fake.folder / '.lock').as_posix()}"
+    for command in ("run", "resume", "gate", "report"):
+        code, out, err = fake.call(command)
+        assert (code, err.splitlines()) == (2, [busy]), command
+    assert files(fake.folder) == before
+
+
+@pytest.mark.parametrize(("fields", "named"), [
+    ({"goal": "postTax.cagr"}, "the study's goal changed from windows.medianExcess to postTax.cagr"),
+    ({"sampler": "random", "seed": 2}, "the study's sampler changed from tpe to random; the study's seed changed from 1 to 2"),
+    ({"params": {"a": {"low": 3}, "b": {}}}, "the study's params changed from"),
+])
+def test_resume_refuses_an_edited_study(fake, fields, named):
+    assert fake.call("run")[0] in (0, 3)
+    records = TrialStore(fake.folder).records()
+    fake.edit(**fields)
+    for command in ("resume", "gate", "report"):
+        code, out, err = fake.call(command)
+        assert code == 1, command
+        assert len(err.strip().splitlines()) == 1 and named in err, (command, err)
+    assert TrialStore(fake.folder).records() == records
+
+
+def test_resume_refuses_edited_configs(fake):
+    assert fake.call("run")[0] in (0, 3)
+    fake.state["fingerprint"] = "b" * 64
+    code, out, err = fake.call("resume")
+    assert code == 1
+    assert f"the configs it runs on changed (fingerprint {'a' * 12} to {'b' * 12})" in err
+
+
+def test_resume_takes_more_tries_and_other_workers(fake, monkeypatch):
+    monkeypatch.setattr(runner, "_pool", lambda workers, make_evaluator: ThreadPoolExecutor(
+        max_workers=workers, initializer=runner._start_worker, initargs=(make_evaluator,)))
+    monkeypatch.setattr(runner, "_WORKER", {})
+    monkeypatch.setattr(cli.workers, "limit_threads", lambda: None)
+    assert fake.call("run")[0] in (0, 3)
+    fake.edit(tries=9, workers=2)
+    code, out, err = fake.call("resume")
+    assert code in (0, 3) and err == ""
+    assert len([r for r in TrialStore(fake.folder).records() if not r["plateau"]]) == 9
+
+
+def test_the_candidate_is_written_before_the_report(fake, monkeypatch):
+    monkeypatch.setattr(runner, "Gate", _Gate)
+
+    def fail(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli.report, "write_json", fail)
+    code, out, err = fake.call("run")
+    assert code == 1 and "disk full" in err
+    assert (fake.folder / "candidate.json").exists()
+    assert not (fake.folder / "report.json").exists()
+
+
 def test_gate_warns_about_unfinished_tries(fake):
     assert fake.call("run")[0] in (0, 3)
     TrialStore(fake.folder).asked_batch([(99, {"a": 1, "b": 0.1})], batch=50, want=1)
@@ -295,6 +374,31 @@ def test_report_runs_nothing(fake):
     assert fake.call("report")[0] == 0
     assert (fake.folder / "report.json").exists()
     assert TrialStore(fake.folder).records() == records
+
+
+def test_help_returns_0():
+    code, out, err = call("--help")
+    assert (code, err) == (0, "")
+    assert "seed-ledger" in out
+
+
+def test_arguments_are_quoted_for_a_shell(tmp_path):
+    spec = load_study(STUDIES / "live_rules_sizing_v1.json")
+    for odd in ("a b", "a&b", "a^b", "a|b", "100%", "a<b", "a>b", "(a)", "a;b"):
+        command = cli.holdout_command(replace(spec, overlays=(f"cfg/{odd}.json",)), Path("hpo/data/x/candidate.json"), openings=0)
+        assert f'--overlay "cfg/{odd}.json" ' in command, odd
+    assert "--overlay hpo/data/x/candidate.json " in command
+
+
+def test_a_double_quote_in_an_overlay_or_the_data_dir_is_refused(fake, tmp_path):
+    fake.edit(overlays=['say"hi.json'])
+    for command in ("--check", "run"):
+        code, out, err = call(command, fake.study, "--data-dir", str(tmp_path / "data"), "--ledger", str(tmp_path / "tries.json"))
+        assert code == 1 and "double quote" in err, (command, err)
+    fake.edit()
+    code, out, err = call("run", fake.study, "--data-dir", str(tmp_path / 'da"ta'), "--ledger", str(tmp_path / "tries.json"))
+    assert code == 1 and "double quote" in err
+    assert not (tmp_path / "data").exists() and not (tmp_path / 'da"ta').exists()
 
 
 def test_errors_are_one_line(fake, tmp_path):
@@ -334,7 +438,8 @@ def test_seed_ledger_idempotent(tmp_path):
     data = json.loads(first)
     assert set(data["strategies"]) == {"live_rules", "simple"}
     assert len(data["strategies"]["simple"]) == 3
-    assert 2 <= len(data["strategies"]["live_rules"]) <= 9
+    assert len(data["strategies"]["live_rules"]) == 8  # no overlay and ablate/shipped.json are one design
+    assert overlay_try_key("live_rules", ["backtest/config/ablate/shipped.json"]) == overlay_try_key("live_rules", [])
     assert data["strategies"]["live_rules"] == sorted(data["strategies"]["live_rules"])
     assert "live_rules" in out and "simple" in out
 

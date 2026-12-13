@@ -12,16 +12,23 @@ process pool (one evaluator per worker, built by the picklable factory); with wo
 evaluator that raises makes its try failed, with the error text, and the study goes on. Workers ignore Ctrl-C, so a stop
 lets the running batch finish.
 
-The store records the conditions its tries were scored under (the in-sample start and end and the study's caps, the default
-caps included) on the first run; a later run or gate of a store whose tries were scored under other conditions (an unpinned
-holdout moves as the data grows; a study file's caps may change) is refused rather than mixing scores."""
+The store records the conditions its tries were scored under on the first run: the in-sample start and end, the study's
+caps (the default caps included), the study itself (strategy, overlays, params as written with their narrowing, goal,
+sampler and seed) and the caller's fingerprint of the configs it runs on (so an edited overlay file shows). A later run or
+gate of a store whose tries were scored under other conditions (an unpinned holdout moves as the data grows; a study file
+may be edited) is refused, naming what changed, rather than mixing scores. The study's tries and workers stay free: more
+tries extend a study, and other workers only move the batch boundaries.
+
+Everything that judges the store happens under its lock, so a second run of a busy study is told it is busy before anything
+else: whether the store must be new (run) or started (resume, gate, report), the conditions, and the gate's note of tries
+asked but never finished."""
 
 import json
 import math
 import multiprocessing
 import signal
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -151,12 +158,44 @@ def _in_sample_end(start: str, locked: str) -> str:
     return (holdout - timedelta(days=1)).isoformat()
 
 
-_CONDITIONS = (("inSampleStart", "in-sample start"), ("inSampleEnd", "in-sample end"), ("caps", "caps"))
+class StudyStarted(StudyError):
+    """A fresh run asked of a store that already holds tries."""
+
+
+class StudyNotStarted(StudyError):
+    """A resume, gate or report asked of a store that holds no tries."""
+
+
+_SPAN = (("inSampleStart", "the in-sample start"), ("inSampleEnd", "the in-sample end"))
+_STUDY = ("strategy", "overlays", "params", "goal", "sampler", "seed")
+
+
+def _conditions(spec: StudySpec, start: str, end: str, fingerprint: str | None) -> dict:
+    study = {"strategy": spec.strategy, "overlays": list(spec.overlays), "params": spec.params, "goal": spec.goal, "sampler": spec.sampler,
+             "seed": spec.seed}
+    return json.loads(json.dumps({"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps, "study": study, "fingerprint": fingerprint}))
+
+
+def _changes(recorded: dict, now: dict) -> list[str]:
+    """What differs between the recorded conditions and these, one phrase each."""
+    changes = [f"{label} moved from {recorded.get(key)} to {now[key]}" for key, label in _SPAN if recorded.get(key) != now[key]]
+    if recorded.get("caps") != now["caps"]:
+        changes.append(f"the caps changed from {_shown(recorded.get('caps'))} to {_shown(now['caps'])}")
+    study = recorded.get("study") or {}
+    changes += [f"the study's {key} changed from {_shown(study.get(key))} to {_shown(now['study'][key])}" for key in _STUDY
+                if study.get(key) != now["study"][key]]
+    then, fingerprint = recorded.get("fingerprint"), now["fingerprint"]
+    if then != fingerprint:
+        changes.append(f"the configs it runs on changed (fingerprint {_short(then)} to {_short(fingerprint)})")
+    return changes
+
+
+def _short(fingerprint: str | None) -> str:
+    return "none" if fingerprint is None else fingerprint[:12]
 
 
 def _settle_conditions(store: TrialStore, conditions: dict) -> None:
     """Record the conditions in a store that holds no try yet; refuse a store whose tries were scored under other ones."""
-    conditions = json.loads(json.dumps(conditions))
     recorded = store.conditions()
     if not store.records():
         if recorded != conditions:
@@ -165,17 +204,25 @@ def _settle_conditions(store: TrialStore, conditions: dict) -> None:
     if recorded is None:
         raise StudyError(f"{store.folder} holds tries but no record of the in-sample span and caps they were scored under (a store "
                          "from before they were recorded); start a new study under another name")
-    changed = [(key, label) for key, label in _CONDITIONS if recorded.get(key) != conditions[key]]
-    if changed:
-        what = "the caps changed" if [key for key, _ in changed] == ["caps"] else "the span moved"
-        moves = "; ".join(f"the {label} {'changed' if key == 'caps' else 'moved'} from {_shown(recorded.get(key))} to {_shown(conditions[key])}"
-                          for key, label in changed)
-        raise StudyError(f"{store.folder}: {what} since its tries were scored ({moves}); start a new study under another name to "
-                         "tune on the new conditions")
+    changes = _changes(recorded, conditions)
+    if changes:
+        raise StudyError(f"{store.folder}: the conditions changed since its tries were scored ({'; '.join(changes)}); start a new study "
+                         "under another name to tune on the new conditions")
+
+
+def _settle_store(store: TrialStore, fresh: bool | None) -> list[dict]:
+    """The store's records; refuses a started store when fresh, an empty one when fresh is False."""
+    records = store.records()
+    where = Path(store.folder).as_posix()
+    if fresh and records:
+        raise StudyStarted(f"{where} already holds {len(records)} tries")
+    if fresh is False and not records:
+        raise StudyNotStarted(f"{where} holds no tries")
+    return records
 
 
 def _shown(value) -> str:
-    return json.dumps(value, sort_keys=True) if isinstance(value, dict) else str(value)
+    return json.dumps(value, sort_keys=True) if isinstance(value, dict | list) else str(value)
 
 
 def _last_day(returns: pd.Series) -> str | None:
@@ -355,14 +402,23 @@ def _run(
     ledger: TryLedger,
     stop: threading.Event | None,
     search: bool,
+    fresh: bool | None,
+    fingerprint: str | None,
+    warn_unfinished: Callable[[int], None] | None = None,
 ) -> Outcome:
     limits, space = study_spaces(spec, tunable)
     locked = _locked_day(guard)
     end = _in_sample_end(start, locked)
     store = TrialStore(folder)
+    if fresh is False and not store.folder.exists():  # no folder, no lock in it: nothing to wait for, and nothing is written
+        _settle_store(store, fresh)
     evaluations = _Evaluations(spec.workers, make_evaluator, start, end)
     with store.lock():
-        _settle_conditions(store, {"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps})
+        records = _settle_store(store, fresh)
+        _settle_conditions(store, _conditions(spec, start, end, fingerprint))
+        unfinished = sum(r["status"] == "asked" for r in records if not r["plateau"])
+        if unfinished and warn_unfinished is not None:
+            warn_unfinished(unfinished)
         try:
             study = _Study(spec, limits, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop)
             ending = study.search() if search else study.settled()
@@ -385,11 +441,15 @@ def run_study(
     folder: Path,
     ledger: TryLedger,
     stop: threading.Event | None = None,
+    fresh: bool | None = None,
+    fingerprint: str | None = None,
 ) -> Outcome:
-    """Run or resume the study in folder over start..the day before the holdout, then gate its best try. Raises StudyError
-    for a space the strategy's limits refuse or a start on or after the holdout, and Busy when another run holds the
-    study."""
-    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, search=True)
+    """Run or resume the study in folder over start..the day before the holdout, then gate its best try. fresh True refuses a
+    store that already holds tries (StudyStarted), False one that holds none (StudyNotStarted), None either way; fingerprint
+    is recorded with the conditions and must match on resume. Raises StudyError for a space the strategy's limits refuse, a
+    start on or after the holdout or changed conditions, and Busy (before any of the store's checks) when another run holds
+    the study."""
+    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, True, fresh, fingerprint)
 
 
 def gate_study(
@@ -402,6 +462,11 @@ def gate_study(
     folder: Path,
     ledger: TryLedger,
     stop: threading.Event | None = None,
+    fresh: bool | None = None,
+    fingerprint: str | None = None,
+    warn_unfinished: Callable[[int], None] | None = None,
 ) -> Outcome:
-    """Gate the study in folder again without searching: only plateau runs it doesn't hold yet are run."""
-    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, search=False)
+    """Gate the study in folder again without searching: only plateau runs it doesn't hold yet are run. fresh and
+    fingerprint as for run_study; warn_unfinished is called under the lock with the number of search tries asked but never
+    finished, when there are any."""
+    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, False, fresh, fingerprint, warn_unfinished)

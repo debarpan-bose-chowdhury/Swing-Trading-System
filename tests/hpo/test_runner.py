@@ -17,7 +17,7 @@ import pytest
 from hpo.core import runner
 from hpo.core.runner import gate_study, run_study
 from hpo.core.space import space_from_plain
-from hpo.core.store import TrialStore
+from hpo.core.store import Busy, TrialStore
 from hpo.core.study import StudyError, StudySpec
 from hpo.core.tries import TryLedger
 from tests.hpo.fakes import LOCKED, START, FakeEvaluator, FakeGuard, FakeTunable, fake_factory
@@ -54,7 +54,7 @@ class Hooked(FakeEvaluator):
         return super().evaluate(params, start, end)
 
 
-def _run(tmp_path, spec=SPEC, factory=None, stop=None, start=START, name="study", guard=None):
+def _run(tmp_path, spec=SPEC, factory=None, stop=None, start=START, name="study", guard=None, **more):
     return run_study(
         spec,
         tunable=FakeTunable(),
@@ -64,7 +64,15 @@ def _run(tmp_path, spec=SPEC, factory=None, stop=None, start=START, name="study"
         folder=tmp_path / name,
         ledger=TryLedger(tmp_path / f"{name}-tries.json"),
         stop=stop,
+        **more,
     )
+
+
+def _conditions(spec=SPEC, start=START, end="2025-12-31", fingerprint=None) -> dict:
+    """The conditions a first run of spec records."""
+    study = {"strategy": spec.strategy, "overlays": list(spec.overlays), "params": spec.params, "goal": spec.goal, "sampler": spec.sampler,
+             "seed": spec.seed}
+    return {"inSampleStart": start, "inSampleEnd": end, "caps": spec.caps, "study": study, "fingerprint": fingerprint}
 
 
 def _state(folder):
@@ -377,7 +385,7 @@ def test_used_up_study_stays_done(tmp_path, monkeypatch, threads):
 
 def test_a_torn_batch_is_not_taken_for_a_used_up_space(tmp_path, threads):
     folder = tmp_path / "study"
-    TrialStore(folder).set_conditions({"inSampleStart": START, "inSampleEnd": "2025-12-31", "caps": {}})  # as a first run records them
+    TrialStore(folder).set_conditions(_conditions())  # as a first run records them
     TrialStore(folder).asked_batch([(0, {"a": 6, "b": 0.5}), (1, {"a": 5, "b": 0.5}), (2, {"a": 7, "b": 0.5})], batch=0, want=3)
     log = folder / "trials.jsonl"
     log.write_text("".join(log.read_text(encoding="utf-8").splitlines(keepends=True)[:2]), encoding="utf-8")
@@ -519,10 +527,14 @@ def test_narrow_refused(tmp_path):
     assert not (tmp_path / "study").exists()
 
 
-def test_the_store_records_the_span_and_caps(tmp_path):
-    _run(tmp_path, spec=replace(SPEC, tries=3, caps={"postTax.maxDrawdown": {"min": -0.5}}))
+def test_the_store_records_the_span_caps_and_study(tmp_path):
+    spec = replace(SPEC, tries=3, caps={"postTax.maxDrawdown": {"min": -0.5}}, params={"a": {"low": 2, "high": 9}, "b": {}})
+    _run(tmp_path, spec=spec, fingerprint="f" * 64)
     assert TrialStore(tmp_path / "study").conditions() == {
-        "inSampleStart": START, "inSampleEnd": "2025-12-31", "caps": {"postTax.maxDrawdown": {"min": -0.5}}}
+        "inSampleStart": START, "inSampleEnd": "2025-12-31", "caps": {"postTax.maxDrawdown": {"min": -0.5}},
+        "study": {"strategy": "fake", "overlays": [], "params": {"a": {"low": 2, "high": 9}, "b": {}}, "goal": "windows.medianExcess",
+                  "sampler": "tpe", "seed": 1},
+        "fingerprint": "f" * 64}
 
 
 def test_resume_refuses_a_moved_span(tmp_path):
@@ -532,7 +544,7 @@ def test_resume_refuses_a_moved_span(tmp_path):
         _run(tmp_path, spec=replace(SPEC, tries=6), guard=FakeGuard("2025-07-01"))
     with pytest.raises(StudyError, match="in-sample start moved from 2018-01-01 to 2018-02-01"):
         _run(tmp_path, spec=replace(SPEC, tries=6), start="2018-02-01")
-    with pytest.raises(StudyError, match="span moved"):
+    with pytest.raises(StudyError, match="the in-sample end moved"):
         gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard("2025-07-01"), make_evaluator=fake_factory(),
                    start=START, folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"))
     assert _state(tmp_path / "study") == before
@@ -551,6 +563,82 @@ def test_a_store_without_recorded_conditions_is_refused(tmp_path):
 
 
 def test_a_store_without_tries_takes_the_new_conditions(tmp_path):
-    TrialStore(tmp_path / "study").set_conditions({"inSampleStart": "2010-01-01", "inSampleEnd": "2011-01-01", "caps": {}})
+    TrialStore(tmp_path / "study").set_conditions(_conditions(start="2010-01-01", end="2011-01-01"))
     _run(tmp_path, spec=replace(SPEC, tries=3))
     assert TrialStore(tmp_path / "study").conditions()["inSampleStart"] == START
+
+
+@pytest.mark.parametrize(("change", "named"), [
+    ({"goal": "postTax.cagr"}, "the study's goal changed from windows.medianExcess to postTax.cagr"),
+    ({"sampler": "random"}, "the study's sampler changed from tpe to random"),
+    ({"seed": 2}, "the study's seed changed from 1 to 2"),
+    ({"params": {"a": {"low": 3}, "b": {}}}, "the study's params changed from {\"a\": {}, \"b\": {}} to {\"a\": {\"low\": 3}, \"b\": {}}"),
+    ({"overlays": ("more.json",)}, "the study's overlays changed from [] to [\"more.json\"]"),
+])
+def test_resume_refuses_another_study(tmp_path, change, named):
+    _run(tmp_path, spec=replace(SPEC, tries=3))
+    before = _state(tmp_path / "study")
+    with pytest.raises(StudyError, match="changed since its tries were scored") as raised:
+        _run(tmp_path, spec=replace(SPEC, tries=6, **change))
+    assert named in str(raised.value)
+    assert _state(tmp_path / "study") == before
+
+
+def test_resume_refuses_other_configs(tmp_path):
+    _run(tmp_path, spec=replace(SPEC, tries=3), fingerprint="a" * 64)
+    with pytest.raises(StudyError, match=f"fingerprint {'a' * 12} to {'b' * 12}"):
+        _run(tmp_path, spec=replace(SPEC, tries=6), fingerprint="b" * 64)
+    with pytest.raises(StudyError, match="fingerprint"):
+        gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
+                   folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"))
+
+
+def test_resume_with_more_tries_or_other_workers_is_accepted(tmp_path, threads):
+    _run(tmp_path, spec=replace(SPEC, tries=3), fingerprint="a" * 64)
+    _run(tmp_path, spec=replace(SPEC, tries=6, workers=2), fingerprint="a" * 64)
+    assert len([r for r in TrialStore(tmp_path / "study").records() if not r["plateau"]]) == 6
+
+
+def test_fresh_refuses_a_started_store_and_writes_nothing(tmp_path):
+    _run(tmp_path, spec=replace(SPEC, tries=3))
+    before = _state(tmp_path / "study")
+    with pytest.raises(runner.StudyStarted, match="already holds"):
+        _run(tmp_path, spec=replace(SPEC, tries=6), fresh=True)
+    assert _state(tmp_path / "study") == before
+
+
+def test_not_fresh_refuses_an_empty_store_and_writes_nothing(tmp_path):
+    with pytest.raises(runner.StudyNotStarted, match="holds no tries"):
+        _run(tmp_path, fresh=False)
+    with pytest.raises(runner.StudyNotStarted, match="holds no tries"):
+        gate_study(SPEC, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START, folder=tmp_path / "study",
+                   ledger=TryLedger(tmp_path / "study-tries.json"), fresh=False)
+    assert not (tmp_path / "study").exists()
+    (tmp_path / "study").mkdir()
+    with pytest.raises(runner.StudyNotStarted):
+        _run(tmp_path, fresh=False)
+    assert list((tmp_path / "study").iterdir()) == []
+
+
+def test_a_busy_store_is_busy_before_it_is_judged(tmp_path):
+    _run(tmp_path, spec=replace(SPEC, tries=3))
+    (tmp_path / "study/.lock").write_text(str(os.getppid()))
+    for fresh in (True, False, None):
+        with pytest.raises(Busy):
+            _run(tmp_path, spec=replace(SPEC, tries=6, goal="postTax.cagr"), fresh=fresh)
+    with pytest.raises(Busy):
+        gate_study(SPEC, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START, folder=tmp_path / "study",
+                   ledger=TryLedger(tmp_path / "study-tries.json"), warn_unfinished=lambda count: pytest.fail("warned before the lock"))
+
+
+def test_gate_warns_about_unfinished_tries_under_the_lock(tmp_path):
+    _run(tmp_path, spec=replace(SPEC, tries=3))
+    TrialStore(tmp_path / "study").asked_batch([(99, {"a": 1, "b": 0.1})], batch=50, want=1)
+    seen = []
+
+    def warn(count):
+        seen.append((count, (tmp_path / "study/.lock").exists()))
+
+    gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
+               folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"), warn_unfinished=warn)
+    assert seen == [(1, True)]
