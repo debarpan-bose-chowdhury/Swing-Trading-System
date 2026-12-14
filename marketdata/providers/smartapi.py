@@ -8,10 +8,11 @@ Secrets come from ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_MPIN and ANGEL_TOTP_SE
 They, the session token and the TOTP never reach a log, an exception, a call record or a repr: the API key and the bearer token travel
 in headers HttpClient redacts (X-PrivateKey, Authorization), and SmartAPI's error answers give only their code and message.
 
-A refused login is never repeated: it latches the instance (every later call raises Paused, which the router neither retries nor
-asks again this run), so a wrong MPIN can't lock the account. The one exception, as app.analyst.broker: an invalid TOTP (AB1050) waits
-for the next 30 s step and tries once more. A session error (AG8001, AG8002, AB8051) logs in again once per instance; another one
-after that latches too. A malformed ANGEL_TOTP_SECRET latches without any login.
+A refused login (an error answer that isn't a rate limit, any HTTP 4xx, or no token) is never repeated: it latches the instance (every
+later call raises Paused, which the router neither retries nor asks again this run), so a wrong MPIN can't lock the account. The one
+exception, as app.analyst.broker: an invalid TOTP (AB1050) waits for the next 30 s step and tries once more. A session error (AG8001,
+AG8002, AB8051) logs in again once per instance; another one after that latches too. Every login POST counts, failed ones and transport
+errors too, and an instance sends at most MAX_LOGIN_POSTS: then it latches. Missing or malformed credentials latch before any call.
 
 Candle dates are the IST date of each candle's timestamp; prices are raw. Requests go in chunks of at most 400 days. The scrip master
 gives tick sizes in paise; Instrument.tick_size is in rupees.
@@ -29,7 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 
 from marketdata.core.models import BAR_COLS, Instrument, SourceLimits
-from marketdata.errors import BodyError, Paused, SourceError
+from marketdata.errors import BodyError, Paused, RateLimited, SourceError
 from marketdata.providers.http import HttpClient
 
 NAME = "smartapi"
@@ -47,6 +48,7 @@ HEADERS = {"Content-Type": "application/json", "Accept": "application/json", "X-
 SESSION_ERRORS = {"AG8001", "AG8002", "AB8051"}  # invalid or expired token: log in again once
 INVALID_TOTP = {"AB1050"}  # wait for the next TOTP step and try once more
 TOTP_STEP = 30
+MAX_LOGIN_POSTS = 3  # per instance, as app.analyst.broker's loginAttempts: the first login, its one AB1050 retry, one re-login after a session error
 SERIES = ("EQ", "BE", "BZ")  # scrip master symbols carry the series as a suffix, e.g. SBIN-EQ
 CHUNK_DAYS = 400
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -111,6 +113,7 @@ class SmartApi:
         self._jwt: str | None = None
         self._refused: str | None = None  # why the instance is latched: no login, no call, for the rest of the run
         self._relogged = False
+        self._logins = 0  # login POSTs sent, failed ones included
         self._scrips: list[dict] | None = None
         self._tokens: dict[str, str] | None = None  # scrip master symbol -> token, NSE rows
 
@@ -166,54 +169,58 @@ class SmartApi:
         if self._jwt is None:
             return
         try:
-            self._send(LOGOUT, {"clientcode": self._secret("ANGEL_CLIENT_CODE")})
+            self._send(LOGOUT, {"clientcode": self._secrets()["ANGEL_CLIENT_CODE"]})
         except SourceError:
             pass
         finally:
             self._jwt = None
 
     def _secrets(self) -> dict[str, str]:
+        """The credentials, read now. Paused if the instance is latched, or if they are missing or malformed, which latches it: no call
+        goes out without them, and the message names only the variables."""
+        if self._refused is not None:
+            raise Paused(NAME, self._refused)
         missing = [n for n in CREDENTIALS if _unset(self.env.get(n))]
         if missing:
-            raise SourceError(NAME, f"credentials not set: {', '.join(missing)}")
-        return {n: self.env[n].strip() for n in CREDENTIALS}
-
-    def _secret(self, name: str) -> str:
-        return self._secrets()[name]
+            raise self._latch(f"credentials not set: {', '.join(missing)}")
+        secrets: dict[str, str] | None = {n: self.env[n].strip() for n in CREDENTIALS}
+        try:
+            totp(secrets["ANGEL_TOTP_SECRET"], 0)
+        except ValueError:
+            secrets = None
+        if secrets is None:  # raised outside the except, so the decoder's error (which may quote the secret) is not chained
+            raise self._latch("ANGEL_TOTP_SECRET is not valid base32")
+        return secrets
 
     def _headers(self) -> dict:
-        headers = {**HEADERS, "X-PrivateKey": self._secret("ANGEL_API_KEY")}
+        headers = {**HEADERS, "X-PrivateKey": self._secrets()["ANGEL_API_KEY"]}
         if self._jwt is not None:
             headers["Authorization"] = f"Bearer {self._jwt}"
         return headers
-
-    def _check(self) -> None:
-        if self._refused is not None:
-            raise Paused(NAME, self._refused)
 
     def _latch(self, reason: str) -> Paused:
         self._refused, self._jwt = reason, None
         return Paused(NAME, reason)
 
     def _login(self) -> None:
-        """loginByPassword. A refusal (an error answer that isn't a rate limit, or no token) latches; an invalid TOTP first waits for
-        the next step and tries once more. Rate limits and transport errors are raised as they are, for the router to retry."""
-        self._check()
+        """loginByPassword. A refusal latches; an invalid TOTP first waits for the next step and tries once more. At MAX_LOGIN_POSTS
+        sent the instance latches instead of sending. Rate limits, 5xx answers and transport errors are raised as they are, for the
+        router to retry within that cap."""
         secrets, clock = self._secrets(), self._clock or time.time
         now = clock()
         for attempt in range(2):
+            if self._logins >= MAX_LOGIN_POSTS:
+                raise self._latch(f"login stopped after {MAX_LOGIN_POSTS} tries")
+            self._jwt, self._logins = None, self._logins + 1
+            body = {"clientcode": secrets["ANGEL_CLIENT_CODE"], "password": secrets["ANGEL_MPIN"], "totp": totp(secrets["ANGEL_TOTP_SECRET"], now)}
             try:
-                code = totp(secrets["ANGEL_TOTP_SECRET"], now)
-            except ValueError:
-                code = None
-            if code is None:  # raised outside the except, so the decoder's error is not chained
-                self._latch("ANGEL_TOTP_SECRET is not valid base32")
-                raise SourceError(NAME, self._refused) from None
-            self._jwt = None
-            try:
-                data = self._send(LOGIN, {"clientcode": secrets["ANGEL_CLIENT_CODE"], "password": secrets["ANGEL_MPIN"], "totp": code})
-            except BodyError as exc:  # rate limits are RateLimited, not BodyError: raised as they are
-                refused = _code(exc)
+                data = self._send(LOGIN, body)
+            except RateLimited:
+                raise
+            except SourceError as exc:
+                if not isinstance(exc, BodyError) and not 400 <= (exc.status or 0) < 500:
+                    raise
+                refused = _code(exc) if isinstance(exc, BodyError) else f"HTTP {exc.status}"
             else:
                 token = data.get("jwtToken") if isinstance(data, dict) else None
                 if token:
@@ -229,7 +236,7 @@ class SmartApi:
 
     def _post(self, url: str, body: dict):
         """POST with the session. A session error logs in again and repeats the call, once per instance; another one latches."""
-        self._check()
+        self._secrets()
         while True:
             if self._jwt is None:
                 self._login()
@@ -277,7 +284,7 @@ class SmartApi:
         return out[list(BAR_COLS)]
 
     def _scrip_rows(self) -> list[dict]:
-        self._check()
+        self._secrets()  # a latched instance, or one without credentials, makes no call
         if self._scrips is None:
             try:
                 data = json.loads(self.http.get(SCRIP_MASTER))

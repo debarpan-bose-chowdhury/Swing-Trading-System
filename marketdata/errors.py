@@ -28,7 +28,7 @@ class NotPublished(SourceError):
 
 
 class Paused(SourceError):
-    """The source's circuit breaker is open: it is not called again this run."""
+    """The source is not called again this run: its circuit breaker opened, or the provider stopped itself (e.g. a refused login)."""
 
 
 class Busy(MarketDataError):

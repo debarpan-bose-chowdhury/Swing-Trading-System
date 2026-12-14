@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
+import requests
 
 from marketdata.errors import Paused, RateLimited, SourceError
 from marketdata.providers import smartapi
@@ -64,6 +65,8 @@ class SmartSession:
             got = self.candles.pop(0) if self.candles else ok_json(weekday_candles(json["fromdate"][:10], json["todate"][:10]))
         else:
             got = 404
+        if isinstance(got, BaseException):
+            raise got
         if isinstance(got, tuple):
             return Response(*got)
         return Response(got, b"") if isinstance(got, int) else Response(200, got)
@@ -96,8 +99,8 @@ def scrip_master(symbols: list[str]) -> bytes:
                         "tick_size": "5.000000"} for i, s in enumerate(symbols)]).encode()
 
 
-def router(src) -> Router:
-    return Router({"smartapi": src}, {"dailyBars": ["smartapi"]}, quality={"minStocksPerDay": 1}, sleep=lambda s: None)
+def router(src, sleep=lambda s: None) -> Router:
+    return Router({"smartapi": src}, {"dailyBars": ["smartapi"]}, quality={"minStocksPerDay": 1}, sleep=sleep)
 
 
 def chain(exc: BaseException) -> list[str]:
@@ -198,21 +201,23 @@ def test_instruments_from_the_scrip_master():
     assert got["RELIANCE"].tick_size == 0.10
 
 
-def test_missing_credentials_names_vars_only():
+def test_missing_credentials_pause_without_a_call_or_a_retry():
     src, session = make(env={"ANGEL_API_KEY": "FAKE-API-KEY-7f3a", "ANGEL_MPIN": "<your mpin>"})
-    with pytest.raises(SourceError) as err:
+    sleeps = []
+    assert router(src, sleep=sleeps.append).fetch("dailyBars", "SBIN", "2024-01-01", "2024-01-05").data is None
+    with pytest.raises(Paused) as err:
         src.history("SBIN", "2024-01-01", "2024-01-05")
     assert str(err.value) == "smartapi: credentials not set: ANGEL_CLIENT_CODE, ANGEL_MPIN, ANGEL_TOTP_SECRET"
     assert "FAKE-API-KEY-7f3a" not in str(err.value)
-    assert not session.urls(LOGIN) and not session.urls(CANDLES)
+    with pytest.raises(Paused):
+        src.instruments("2026-12-14")
+    assert not sleeps and not session.calls
 
 
-def test_env_is_read_at_call_time():
+def test_env_is_read_at_the_first_call():
     env: dict[str, str] = {}
     src, _ = make(env=env)
-    with pytest.raises(SourceError):
-        src.history("SBIN", "2024-01-01", "2024-01-05")
-    env.update(ENV)
+    env.update(ENV)  # set after the source was built, before its first call
     assert not src.history("SBIN", "2024-01-01", "2024-01-05").empty
 
 
@@ -274,6 +279,38 @@ def test_refused_login_latches_through_the_router(refusal):
     with pytest.raises(Paused):
         src.instruments("2026-12-14")
     assert len(session.urls(LOGIN)) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "posts", "reason"),
+    [
+        ((401, b"Unauthorized"), 1, "login refused: HTTP 401"),  # a 4xx that isn't a rate limit is a refusal, whatever the body
+        ((503, b"<html><body>Service Unavailable</body></html>"), 3, "login stopped after 3 tries"),
+        (requests.Timeout("timed out"), 3, "login stopped after 3 tries"),
+    ],
+)
+def test_login_posts_are_capped_through_the_router(answer, posts, reason):
+    src, session = make(SmartSession(logins=[answer] * 100))  # more than 20 fetches x 3 router tries
+    route = router(src)
+    for i in range(20):
+        assert route.fetch("dailyBars", ("SBIN", "RELIANCE")[i % 2], "2024-01-01", "2024-01-05").data is None
+    assert len(session.urls(LOGIN)) == posts and not session.urls(CANDLES)
+    calls = len(session.calls)
+    with pytest.raises(Paused, match=reason):
+        src.history("SBIN", "2024-01-01", "2024-01-05")
+    with pytest.raises(Paused):
+        src.instruments("2026-12-14")
+    assert len(session.calls) == calls
+
+
+def test_login_posts_are_capped_per_instance():
+    src, session = make(SmartSession(logins=[error("AB1050", "Invalid totp")], candles=[error("AG8001", "Invalid Token")]), sleep=lambda s: None)
+    assert not src.history("SBIN", "2024-01-01", "2024-01-05").empty  # first login, its AB1050 retry, the re-login: 3 POSTs
+    assert len(session.urls(LOGIN)) == smartapi.MAX_LOGIN_POSTS == 3
+    src.close()
+    with pytest.raises(Paused, match="login stopped after 3 tries"):
+        src.history("SBIN", "2024-01-01", "2024-01-05")
+    assert len(session.urls(LOGIN)) == 3
 
 
 def test_refused_login_latches_for_a_whole_day():
@@ -338,17 +375,17 @@ def test_session_error_shapes_and_401_log_in_again(answer):
     assert len(session.urls(LOGIN)) == 2 and len(session.urls(CANDLES)) == 2
 
 
-def test_bad_totp_secret_latches_without_a_login():
+def test_bad_totp_secret_pauses_without_a_call_or_a_retry():
     bad = "GEZD-GNBV!GY3T"
     src, session = make(env={**ENV, "ANGEL_TOTP_SECRET": bad})
-    with pytest.raises(SourceError) as err:
+    sleeps = []
+    assert router(src, sleep=sleeps.append).fetch("dailyBars", "SBIN", "2024-01-01", "2024-01-05").data is None
+    with pytest.raises(Paused) as err:
         src.history("SBIN", "2024-01-01", "2024-01-05")
-    assert type(err.value) is SourceError and str(err.value) == "smartapi: ANGEL_TOTP_SECRET is not valid base32"
-    assert err.value.__cause__ is None and err.value.__suppress_context__
+    assert str(err.value) == "smartapi: ANGEL_TOTP_SECRET is not valid base32"
+    assert err.value.__cause__ is None and err.value.__context__ is None
     assert not [t for t in chain(err.value) if bad in t or "GEZDGNBV" in t]
-    with pytest.raises(Paused):
-        src.history("SBIN", "2024-01-01", "2024-01-05")
-    assert not session.urls(LOGIN)
+    assert not sleeps and not session.calls
 
 
 def test_totp_secret_clean_up():
