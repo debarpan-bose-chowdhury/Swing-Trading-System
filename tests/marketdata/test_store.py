@@ -806,14 +806,15 @@ def test_a_reused_symbol_splits_at_the_later_holders_start(store):
         w.upsert_instruments([equity("AAA", isin="INE999Z01010", listed=None)])
     assert raw(store, "select instrument_id, cast(first_seen as varchar) from instruments order by 1") == [(old, "2010-01-04"), (new, "2021-03-01")]
 
-    with store.write("2024-01-02", 4) as w:  # the link first, the old company later with no listing date: add_links had nothing to
-        new2 = w.upsert_instruments([equity("NEW2", isin="INE444D01011", listed="2020-02-03")])["NEW2"]  # refuse, so the link holds
-        w.add_links(links(("OLD2", "NEW2", "2020-02-03")))
+    with store.write("2024-01-02", 4) as w:  # the link first, the old company later with no listing date: the link is judged when the
+        new2 = w.upsert_instruments([equity("NEW2", isin="INE444D01011", listed="2020-02-03")])["NEW2"]  # old company arrives, and two
+        w.add_links(links(("OLD2", "NEW2", "2020-02-03")))  # issuers refuse it, so OLD2's rows stay on OLD2
         old2 = w.upsert_instruments([equity("OLD2", isin="INE333C01011", listed=None)])["OLD2"]
         w.upsert_bars(bars("OLD2", ["2020-01-02", "2024-01-02"]))
     got = store.bars(None, None, None)
-    assert got[got.instrument_id.isin([old2, new2])][["instrument_id", "date"]].values.tolist() == [[new2, "2020-01-02"], [old2, "2024-01-02"]]
-    assert store.issues().kind.tolist() == ["link_ambiguous", "link_ambiguous"]
+    assert got[got.instrument_id.isin([old2, new2])][["instrument_id", "date"]].values.tolist() == [[old2, "2020-01-02"], [old2, "2024-01-02"]]
+    assert raw(store, "select refused from symbol_links where old = 'OLD2'") == [(True,)]
+    assert store.issues().kind.tolist() == ["link_ambiguous", "merge_refused"]
 
 
 def test_writes_load_only_the_instruments_of_the_kinds_involved(store, monkeypatch):
@@ -859,3 +860,55 @@ def test_another_security_of_the_same_issuer_under_one_symbol_is_refused(store):
     with store.write(None, 3) as w:
         w.upsert_bars(bars("XYZ", ["2020-03-03", "2020-03-04"]))
     assert store.bars(None, None, None).instrument_id.tolist() == [eq, eq]
+
+
+def test_holders_of_a_reused_symbol_are_ordered_by_listing_not_by_storing(store):
+    with store.write(None, 1) as w:  # the reuser stored first, then the old company: gone (delisted), its listing unknown
+        new = w.upsert_instruments([equity("AAA", isin="INE999Z01010", listed="2020-03-02")])["AAA"]
+        old = w.upsert_instruments([equity("AAA", isin="INE111A01011", listed=None, delisted="2019-05-01")])["AAA"]
+        w.upsert_bars(bars("AAA", ["2018-06-01", "2021-06-01"]))
+    assert old != new
+    assert store.bars(None, None, None)[["instrument_id", "date"]].values.tolist() == [[new, "2021-06-01"], [old, "2018-06-01"]]
+    assert store.issues().kind.tolist() == []  # the split is the reuser's known listing: nothing ambiguous
+
+    with store.write(None, 2) as w:  # the same with both listings known
+        new2 = w.upsert_instruments([equity("CCC", isin="INE888Y01010", listed="2020-03-02")])["CCC"]
+        old2 = w.upsert_instruments([equity("CCC", isin="INE222B01011", listed="2001-01-01")])["CCC"]
+        w.upsert_bars(bars("CCC", ["2018-06-01", "2021-06-01"]))
+    got = store.bars(None, None, None)
+    assert got[got.symbol == "CCC"][["instrument_id", "date"]].values.tolist() == [[new2, "2021-06-01"], [old2, "2018-06-01"]]
+    assert store.issues().kind.tolist() == []
+
+
+def test_a_link_stored_before_its_instruments_is_judged_when_they_arrive(store):
+    with store.write("2023-07-14", 1) as w:  # the HDFC probe in the other order: the link first, then the old company of another issuer
+        bank = w.upsert_instruments([equity("HDFCBANK", isin="INE040A01034", listed="1995-11-08")])["HDFCBANK"]
+        w.upsert_bars(bars("HDFCBANK", ["2023-07-03"], close=1600.0))
+        w.add_links(links(("HDFC", "HDFCBANK", "2023-07-13")))
+        hdfc = w.upsert_instruments([equity("HDFC", isin="INE001A01036", listed=None, delisted="2023-07-13")])["HDFC"]
+        w.upsert_bars(bars("HDFC", ["2023-07-03"], close=2700.0))
+    assert hdfc != bank
+    got = store.bars(None, None, None)
+    assert got[["instrument_id", "date", "close"]].values.tolist() == [[bank, "2023-07-03", 1600.0], [hdfc, "2023-07-03", 2700.0]]
+    assert raw(store, "select refused from symbol_links where old = 'HDFC'") == [(True,)]
+    assert store.issues().kind.tolist() == ["merge_refused"]
+
+    with store.write("2021-01-05", 2) as w:  # the mirror: the old company, then the link, then the new side (another issuer)
+        old3 = w.upsert_instruments([equity("OLD3", isin="INE555E01011")])["OLD3"]
+        w.add_links(links(("OLD3", "NEW3", "2021-01-04")))
+        new3 = w.upsert_instruments([equity("NEW3", isin="INE666F01011", listed="2021-01-04")])["NEW3"]
+        w.upsert_bars(bars("OLD3", ["2020-06-01", "2021-02-01"]))
+        w.upsert_bars(bars("NEW3", ["2021-02-01"]))
+    got = store.bars([old3, new3], None, None)
+    assert got[["instrument_id", "date"]].values.tolist() == [[old3, "2020-06-01"], [old3, "2021-02-01"], [new3, "2021-02-01"]]
+    assert raw(store, "select refused from symbol_links where old = 'OLD3'") == [(True,)]
+    assert store.issues().kind.tolist() == ["merge_refused", "merge_refused"]
+
+    with store.write("2022-01-03", 3) as w:  # a link add_links would merge (ISIN-sourced) merges when its old side arrives
+        new4 = w.upsert_instruments([equity("NEW4", isin="INE777G01011", listed="2022-01-03")])["NEW4"]
+        w.add_links(links(("OLD4", "NEW4", "2022-01-03"), source="ISIN"))
+        assert w.upsert_instruments([equity("OLD4", isin="INE888H01011", listed=None)])["OLD4"] == new4
+        w.upsert_bars(bars("OLD4", ["2021-06-01"]))
+    assert store.bars([new4], None, None)[["instrument_id", "date", "symbol"]].values.tolist() == [[new4, "2021-06-01", "NEW4"]]
+    assert "OLD4" not in set(store.instruments().symbol)
+    assert store.issues().kind.tolist() == ["merge_refused", "merge_refused", "merge"]
