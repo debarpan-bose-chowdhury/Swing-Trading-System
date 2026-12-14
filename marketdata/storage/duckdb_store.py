@@ -823,6 +823,13 @@ class Writer:
             raise ValueError(f"{what} repeat a key {key} (a renamed symbol counts as its newest): {out.loc[dup, ['symbol', *key[1:]]].head(5).values.tolist()}")
         return out
 
+    def unknown(self, symbols: Iterable[str], kind: str = "equity") -> list[str]:
+        """The symbols of kind no instrument answers to (its symbol, or an older one linked to it), sorted: rows of them would make
+        upsert_bars refuse the frame. Sees this write's own changes."""
+        self._open()
+        idx = self._index((_kind(kind),))
+        return sorted({str(s) for s in symbols if not idx.spans(kind, s)})
+
     def upsert_bars(self, df: pd.DataFrame, source: str | None = None, *, kind: str = "equity") -> None:
         """BAR_COLS (+ source) of instruments of one kind. A stored (instrument, date) is replaced, values and source; its first_seen
         keeps the earliest."""

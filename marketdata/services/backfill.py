@@ -10,8 +10,8 @@ then once over the whole range from the per-stock sources (first_seen is each ac
 lock is held throughout; every write commits on its own, so a stopped backfill keeps what it stored and the next call goes on from
 there, and a later call from an earlier start fills the earlier span.
 
-A backfill that ends with no failed step sets run mark backfillFrom to the earliest start it has covered; until that reaches config
-historyStart the update reports behind.
+A backfill that ends with no failed step moves run mark backfillFrom down to its start when its range joins the span already covered
+(history_mark: never over a hole between them); until the mark reaches config historyStart the update reports behind.
 
 Symbol links come from the ISIN chain in the day files as each day is stored; the point-in-time membership is computed at read time
 from the stored bars' traded value, so neither needs a pass of its own once the bars are stored.
@@ -31,7 +31,7 @@ from marketdata.services import mailer, reference, steps
 from marketdata.services.actions import fetch_actions, store_actions
 from marketdata.services.daypass import day_pass
 from marketdata.services.run import CallLog, Run, RunResult, StepFailed, busy
-from marketdata.services.steps import day_before
+from marketdata.services.steps import day_before, shift
 from marketdata.services.update import _aware, open_store, sources_for
 from marketdata.storage.duckdb_store import Store
 
@@ -101,13 +101,28 @@ def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources, st
         if stored is not None and stored < run.newest and not any(b.startswith("dailyBars") for b in run.behind):
             run.behind.append(f"dailyBars: stored through {stored}; python -m marketdata update fetches the rest")
         if not run.failed:
-            done = store.mark("backfillFrom")
-            with run.write(None, data=False) as w:
-                w.set_mark("backfillFrom", min(start, done) if done else start)
+            history_mark(run, start)
         return run.finish("backfill")
     finally:
         if close:
             built.close()
+
+
+def history_mark(run: Run, start: str) -> None:
+    """Move run mark backfillFrom down to start only when this run's range joins the span it already covers (it ends on or after the
+    session before the mark), or, with no mark yet, when no stock bar is stored after the run's newest session (the update goes on
+    from there). Otherwise the sessions between are a hole the mark must not claim: it stays, with a note."""
+    done, last = run.store.mark("backfillFrom"), run.store.last_session("bars")
+    if done and start >= done:
+        return
+    joins = run.newest >= shift(run.calendar, done, 1) if done else last is not None and last <= run.newest
+    if not joins:
+        between = f"the span backfilled from {done}" if done else f"the bars stored through {last}" if last else "any stored stock bar"
+        run.notes.append(f"history: {start} .. {run.newest} doesn't reach {between}; backfillFrom stays {done or 'unset'}"
+                         f" (backfill --from {start} with no --to fills the sessions between)")  # fmt: skip
+        return
+    with run.write(None, data=False) as w:
+        w.set_mark("backfillFrom", start)
 
 
 def years(store: Store, start: str, end: str) -> list[int]:
@@ -228,8 +243,10 @@ def index_pass(run: Run, names: list[str], start: str) -> None:
 def actions_pass(run: Run, start: str) -> None:
     """Corporate actions from start through the newest stored stock bars: the whole-market and site sources a year at a time over the
     span not checked yet (run mark backfillActions: "from through", the one span checked; an earlier start extends it back, newest
-    year first, so it stays one span), then the per-stock sources once over the whole range, adding only actions not stored. Each
-    action's first_seen is its ex-date. Sets the update's mark corporateActions, so the update goes on from here."""
+    year first, so it stays one span), then the per-stock sources over the span they haven't checked (run mark backfillPerStock:
+    "from through"; an earlier start asks only the span before it, a later newest session nothing, as the update's actions go on from
+    there), adding only actions not stored. Each action's first_seen is its ex-date. Sets the update's mark corporateActions, so the
+    update goes on from here."""
     through = run.store.last_session("bars")
     order = run.order.get("corporateActions", [])
     if not order or through is None or through < start:
@@ -262,17 +279,20 @@ def actions_pass(run: Run, start: str) -> None:
         if checked:
             first, last = min(c[0] for c in checked), max(c[1] for c in checked)
             run.caught.setdefault("corporateActions", []).append(f"{first} .. {last}: {found} action(s)")
-    if per and run.store.mark("backfillPerStock") != f"{start} {through}":
-        actions, rejections, answered = fetch_actions(run, start, through, symbols, names=per, replace=False)
+    span = (run.store.mark("backfillPerStock") or "").split()
+    checked = (span[0], span[1]) if len(span) == 2 else None
+    upto = min(day_before(checked[0]), through) if checked else through  # never keyed on the newest session, which moves daily
+    if per and start <= upto:
+        actions, rejections, answered = fetch_actions(run, start, upto, symbols, names=per, replace=False)
         with run.write(None, data=answered > 0) as w:
             run.log_rejections(w, rejections)
             if answered:
                 store_actions(run, w, actions, None)
-                w.set_mark("backfillPerStock", f"{start} {through}")
+                w.set_mark("backfillPerStock", f"{start} {checked[1] if checked else through}")
         if answered:
-            run.caught.setdefault("corporateActions", []).append(f"{', '.join(per)} {start} .. {through}: {len(actions)} action(s)")
+            run.caught.setdefault("corporateActions", []).append(f"{', '.join(per)} {start} .. {upto}: {len(actions)} action(s)")
         else:
-            failed.append(f"{', '.join(per)} {start} .. {through}")
+            failed.append(f"{', '.join(per)} {start} .. {upto}")
     if failed:
         raise StepFailed("no source gave corporate actions for " + "; ".join(failed))
     with run.write(None, data=False) as w:

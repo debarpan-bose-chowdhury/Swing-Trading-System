@@ -8,7 +8,12 @@ instruments order, whose first source may serve today's list only. With no list,
 
 A session no source has any bar for, followed by one that has, is an issue (day_missing: a holiday the calendar lacks, most likely);
 empty sessions at the end fail the pass and are asked again next run. A day mostly rejected (quality rejectShareRollback) is stored
-without bars (day_rolled_back) and fails the pass, so it is asked again; the update stops there, so it never stores past a hole.
+without bars (day_rolled_back) and fails the pass, so it is asked again; the update stops there, so it never stores past a hole. A day
+every source keeps rejecting stays stuck until quality.rejectShareRollback is raised (in the file MARKETDATA_CONFIG names) and the run
+is repeated; the failure says so.
+
+Rows of a symbol the store doesn't hold once the day's list is stored (refused, or not adopted: e.g. a rename the store judged the
+wrong way round) are left out with a bars_refused issue, so one symbol can't fail the day.
 """
 
 from collections.abc import Sequence
@@ -114,9 +119,14 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
                     equity = run.store.instruments("equity")
                 if listed.data and day == final:
                     w.set_mark("instruments", day)  # the instruments step has nothing left to do this session
-            for symbol in sorted(refused & set(keep.symbol)):
+            out = refused & set(keep.symbol)
+            for symbol in sorted(out):
                 run.issue(w, "bars_refused", f"{symbol}: its instrument was refused (instrument_refused); its bar of {day} left out", symbol=symbol, day=day)
-            keep = keep[~keep.symbol.isin(refused)]
+            odd = set(keep.symbol) - set(equity.symbol) - out  # only a symbol not held under its own name is looked up
+            for symbol in w.unknown(odd) if odd else []:
+                out.add(symbol)
+                run.issue(w, "bars_refused", f"{symbol}: the store holds no instrument under it on {day}; its bar left out", symbol=symbol, day=day)
+            keep = keep[~keep.symbol.isin(out)]
             if roll:
                 run.issue(w, "day_rolled_back", f"{lost} of {lost + len(got.rows)} bars rejected: none of {day} stored", day=day)
             else:
@@ -140,5 +150,8 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
                     run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
         raise StepFailed(f"no source gave any bar for {empty[0][0]} .. {empty[-1][0]}")
     if rolled:
-        raise StepFailed(f"{len(rolled)} session(s) mostly rejected and not stored ({', '.join(rolled[:5])}): asked again next run")
+        raise StepFailed(
+            f"{len(rolled)} session(s) mostly rejected and not stored ({', '.join(rolled[:5])}): asked again next run; if every source keeps"
+            " rejecting it, raise quality.rejectShareRollback in the file MARKETDATA_CONFIG names and rerun"
+        )
     return newest

@@ -39,7 +39,11 @@ def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = Tr
 def instruments_step(run: Run) -> None:
     """The instrument list as of the newest final session, once per session (run mark instruments; the day pass sets it when it
     stores that session's list). It waits while a whole-market day pass hasn't stored the sessions before the newest: stored first,
-    today's list would date a rename inside the gap on today, and the pass would then see the old symbol as the newer one."""
+    today's list would date a rename inside the gap on today, and the pass would then see the old symbol as the newer one.
+
+    A run whose newest session is before the newest final one (a backfill --to a past day) asks only the sources that serve a past
+    day's list (whole_market: the day files); a today-only list (EQUITY_L, the scrip master) is stored only as of the newest final
+    session, never on a past date, where it would rename stored stocks before their time."""
     if not run.order.get("instruments") or run.store.mark("instruments") == run.newest:
         return
     reg = run.sources.registry
@@ -48,7 +52,14 @@ def instruments_step(run: Run) -> None:
     if whole and stored is not None and stored < shift(run.calendar, run.newest, 1):
         run.notes.append(f"instruments: the {run.newest} list waits until the stock bars are caught up (stored through {stored})")
         return
-    got = run.router.fetch("instruments", run.newest)
+    router = run.router
+    if run.newest < run.calendar.last_final_session(run.now, run.cfg["session"]["finalAfterIST"]).isoformat():
+        past = [n for n in run.order["instruments"] if getattr(reg[n], "whole_market", False)]
+        if not past:
+            run.notes.append(f"instruments: no source serves the {run.newest} list (today's list is stored only as of the newest session)")
+            return
+        router = run.router_for({"instruments": past})
+    got = router.fetch("instruments", run.newest)
     if not got.data:
         with run.write(None, data=False) as w:
             run.log_rejections(w, got.rejections)
