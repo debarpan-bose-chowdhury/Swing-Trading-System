@@ -1,0 +1,113 @@
+"""The writer lock: one writer at a time, a lock left by a dead or long-gone run is reclaimed, and Windows never sees os.kill."""
+
+import json
+import logging
+import os
+import socket
+import time
+
+import pytest
+
+from marketdata.errors import Busy
+from marketdata.storage import lock as lock_mod
+from marketdata.storage.lock import LOCK_NAME, WriterLock, pid_alive
+
+HOST = socket.gethostname()
+
+
+def plant(home, pid: int, host: str = HOST, age_hours: float = 0.0, text: str | None = None):
+    """A lock file left by another run, its mtime age_hours in the past."""
+    path = home / LOCK_NAME
+    path.write_text(text if text is not None else json.dumps({"pid": pid, "host": host, "started": "2026-12-14T20:30:00+05:30"}), encoding="utf-8")
+    then = time.time() - age_hours * 3600
+    os.utime(path, (then, then))
+    return path
+
+
+def test_lock_busy_and_stale(tmp_path, caplog):
+    with WriterLock(tmp_path, stale_after_hours=6):
+        with pytest.raises(Busy):
+            with WriterLock(tmp_path, stale_after_hours=6):
+                pass
+    assert not (tmp_path / LOCK_NAME).exists()
+
+    plant(tmp_path, pid=424242)
+    with caplog.at_level(logging.WARNING, logger="marketdata.storage"):
+        with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
+            held = json.loads((tmp_path / LOCK_NAME).read_text(encoding="utf-8"))
+            assert held["pid"] == os.getpid() and held["host"] == HOST and held["started"]
+    assert "424242" in caplog.text
+
+    plant(tmp_path, pid=424242, age_hours=7)
+    with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: True):
+        pass
+    assert not (tmp_path / LOCK_NAME).exists()
+
+
+def test_live_pid_on_this_host_is_busy(tmp_path):
+    plant(tmp_path, pid=424242, age_hours=1)
+    with pytest.raises(Busy, match="424242"):
+        with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: True):
+            pass
+    assert (tmp_path / LOCK_NAME).exists()
+
+
+def test_other_host_reclaimed_only_by_age(tmp_path):
+    seen = []
+    plant(tmp_path, pid=424242, host="another-pc", age_hours=1)
+    with pytest.raises(Busy):
+        with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: seen.append(pid) or False):
+            pass
+    assert seen == []  # another host's PID means nothing here
+    plant(tmp_path, pid=424242, host="another-pc", age_hours=6.5)
+    with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
+        pass
+
+
+def test_unreadable_lock_reclaimed_only_by_age(tmp_path):
+    plant(tmp_path, pid=0, text="")  # a run killed between create and write
+    with pytest.raises(Busy):
+        with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
+            pass
+    plant(tmp_path, pid=0, text="", age_hours=7)
+    with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
+        pass
+
+
+def test_exit_leaves_a_lock_that_is_no_longer_ours(tmp_path):
+    with WriterLock(tmp_path, stale_after_hours=6):
+        plant(tmp_path, pid=424242)  # another run reclaimed ours (we ran past stale_after_hours)
+    assert json.loads((tmp_path / LOCK_NAME).read_text(encoding="utf-8"))["pid"] == 424242
+
+
+def test_lock_released_on_exception(tmp_path):
+    with pytest.raises(RuntimeError):
+        with WriterLock(tmp_path, stale_after_hours=6):
+            raise RuntimeError("boom")
+    assert not (tmp_path / LOCK_NAME).exists()
+
+
+def test_pid_alive_posix_branch():
+    def gone(pid, sig):
+        raise ProcessLookupError
+
+    def denied(pid, sig):
+        raise PermissionError
+
+    assert pid_alive(1, platform="linux", kill=gone) is False
+    assert pid_alive(1, platform="linux", kill=denied) is True
+    assert pid_alive(1, platform="linux", kill=lambda pid, sig: None) is True
+    assert pid_alive(os.getpid()) is True
+
+
+def test_pid_alive_never_calls_os_kill_on_windows(monkeypatch):
+    def kill(pid, sig):
+        raise AssertionError("os.kill on Windows terminates the process")
+
+    monkeypatch.setattr(os, "kill", kill)
+    probed = []
+    assert pid_alive(77, platform="win32", probe=lambda pid: probed.append(pid) or True) is True
+    assert pid_alive(78, platform="win32", probe=lambda pid: probed.append(pid) or False) is False
+    monkeypatch.setattr(lock_mod, "_windows_alive", lambda pid: probed.append(pid) or True)
+    assert pid_alive(79, platform="win32") is True  # the default probe on Windows is the OpenProcess one
+    assert probed == [77, 78, 79]
