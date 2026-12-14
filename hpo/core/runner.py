@@ -31,7 +31,7 @@ import os
 import signal
 import threading
 from collections.abc import Callable, Iterator
-from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Executor, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -64,6 +64,7 @@ class Outcome:
 
 
 _WORKER: dict[str, Evaluator] = {}
+_POLL_SECONDS = 0.5  # how often the main process wakes while it waits for the pool, so Ctrl-C is seen promptly
 
 
 def _start_worker(make_evaluator: EvaluatorFactory) -> None:
@@ -112,8 +113,13 @@ class _Evaluations:
         if self._executor is None:
             self._executor = _pool(self._workers, self._make)
         futures = {self._executor.submit(_evaluate_in_worker, params, self._start, self._end): number for number, params in jobs}
-        for future in as_completed(futures):
-            yield futures[future], *future.result()
+        pending = set(futures)
+        while pending:
+            # A short timed wait, not one long block: on Windows a Ctrl-C handler only runs once the main thread's wait
+            # returns, so an untimed wait would hold the "stopping" message (and a second Ctrl-C) until a try finished.
+            done, pending = wait(pending, timeout=_POLL_SECONDS, return_when=FIRST_COMPLETED)
+            for future in done:
+                yield futures[future], *future.result()
 
     def close(self) -> None:
         if self._executor is not None:

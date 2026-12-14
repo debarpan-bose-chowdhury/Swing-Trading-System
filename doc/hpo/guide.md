@@ -200,7 +200,8 @@ Press Ctrl-C once while it runs, then resume it with the same two options (secti
 test's tries out of the real lifetime ledger, so they don't count against the real studies. Because of that, a smoke study
 never yields a candidate: with any ledger other than `hpo/tries.json` the study writes no `candidate.json`, prints no
 holdout command, and its report and output warn that its tries aren't in the lifetime ledger. This is the first real test
-of several worker processes on Windows. Delete `hpo\studies\smoke.json` afterwards.
+of several worker processes on Windows. Its files land in `hpo\data\smoke\smoke`, because the study's name is added
+to `--data-dir`. Delete `hpo\studies\smoke.json` afterwards.
 
 ## 6. Stop a study
 
@@ -351,9 +352,9 @@ hpo/data/<study>/          not in git
 hpo/tries.json             in git: the lifetime ledger
 ```
 
-`--data-dir FOLDER` and `--ledger FILE` move these, for tests. A study counted in any ledger other than `hpo/tries.json`
-never yields a candidate, and the store records which ledger it used, so it can't be resumed, gated or reported under
-another one. Paths with `"` or `%` in them are refused, because the printed commands couldn't be pasted into `cmd`.
+`--data-dir FOLDER` and `--ledger FILE` move these, for tests. The study's own folder is then `FOLDER/<study>`. A study
+counted in any ledger other than `hpo/tries.json` never yields a candidate, and the store records which ledger it used, so
+it can't be resumed, gated or reported under another one. Paths with `"` or `%` in them are refused, because the printed commands couldn't be pasted into `cmd`.
 
 ## 13. Add a strategy's tunables
 
@@ -435,8 +436,9 @@ behaviour is unchanged.
 
 ## 16. Known limits
 
-- The first run with several workers (each worker is a separate Python process started fresh, which Windows requires) and Ctrl-C with several workers on Windows are untested until the
-  Beast smoke test (section 5).
+- Several workers (each a separate Python process started fresh, which Windows requires), Ctrl-C with several workers,
+  resume and the study lock were tested on Beast on 14 Dec 2026 (section 5). Each worker used about 0.9 GB there, so on a
+  16 GB laptop keep `workers` to what free memory allows rather than one per CPU.
 - A second Ctrl-C drops the results of tries still running in the worker pool. They run again on resume.
 - With `"workers": 1` the backtests run in the command's own process, and that process caps pyarrow at one thread as
   every worker does (`init_worker` in `backtest/workers.py`), so a try runs as it would in a worker.
