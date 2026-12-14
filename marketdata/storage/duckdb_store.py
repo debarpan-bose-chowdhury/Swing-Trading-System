@@ -374,7 +374,8 @@ class Store:
             yield
         finally:
             con, self._con = self._con, None
-            self._release(con, read_only=True)
+            if con is not None:  # close() inside the block released it already
+                self._release(con, read_only=True)
 
     def generation(self) -> int:
         """How many writes have committed to the store (each moves it in its own transaction); 0 before the first."""

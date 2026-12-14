@@ -146,3 +146,14 @@ def test_pit_views_answer_from_one_store_wide_membership(tmp_path, monkeypatch):
         assert early.days[-1] <= T and set(early.table.symbol) <= set(md.as_of(T).instruments().symbol) and len(calls) == 1
         md.as_of(T).membership({**PIT, "scopeTop": 5})  # a scope is ranked on the month ends up to the view's day: its own
         assert len(calls) == 2
+
+
+def test_close_inside_reading_ends_the_block_cleanly(tmp_path):
+    build(tmp_path, BEFORE)
+    md = MarketData.open(tmp_path, config())
+    with md.reading() as same:
+        same.bars(["S01"])
+        md.close()  # the connection goes now; leaving the block must not fail
+    with pytest.raises(RuntimeError, match="closed"):
+        md.bars(["S01"])
+    Store.open(tmp_path, read_only=False, wait_seconds=0).close()  # nothing is left holding the file
