@@ -12,6 +12,10 @@ dependencies = ["duckdb>=2,<3", "pandas>=3.0", "numpy", "pyarrow>=20", "requests
 [dependency-groups]
 dev = ["pytest"]
 
+[tool.uv]
+# Same numpy, pandas, pyarrow and yfinance as the root uv.lock, so the module runs here as it does in the app and backtest envs that import it.
+constraint-dependencies = ["numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1", "yfinance==1.7.0"]
+
 [tool.pytest.ini_options]
 testpaths = ["../tests/marketdata"]
 pythonpath = [".."]
