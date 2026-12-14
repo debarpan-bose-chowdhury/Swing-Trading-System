@@ -1,0 +1,80 @@
+"""A holiday the calendar lacks (a session no source has any bar for) never stops the backfill mark: a day already logged day_missing
+is not asked again, and an empty day ending a pass is day_missing when the next session's stock bars are already stored. A chunked
+first fill done later chunk first leaves one link for a rename, on its own day."""
+
+import pytest
+
+from marketdata.config import load_config
+from marketdata.services.backfill import run_backfill
+from marketdata.services.update import run_update
+from marketdata.storage.duckdb_store import Store
+from tests.marketdata.fakes import FIRST, INDICES, LAST, NEW, OLD, RENAMED, Market, ist, sources
+
+
+@pytest.fixture
+def cfg():
+    c = load_config(env={})
+    c["quality"]["minStocksPerDay"] = 10
+    c["sampleCheck"]["stocks"] = 5
+    c["indices"] = list(INDICES)
+    return c
+
+
+def setup(tmp_path, missing=()):
+    market = Market(ist(LAST), stocks=12)
+    market.bars = market.bars[~market.bars.date.isin(list(missing))].reset_index(drop=True)  # no source has a bar for these
+    return Store.open(tmp_path / "home", read_only=False), sources(market)
+
+
+def logged(store):
+    return sorted(store.issues(kinds=["day_missing"]).date)
+
+
+def clear(src):
+    for s in src.values():
+        s.calls.clear()
+
+
+def test_a_logged_missing_day_after_the_last_hole_doesnt_stop_the_mark(tmp_path, cfg):
+    cfg["historyStart"] = "2026-09-01"
+    store, src = setup(tmp_path, ["2026-11-10"])
+    first = run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
+    assert first.status == "ok" and store.mark("backfillFrom") == "2026-11-02" and logged(store) == ["2026-11-10"]
+    clear(src)
+    r = run_backfill(cfg, "2026-09-01", None, src, store, now=ist(LAST), env={})  # the note's remedy: no --to
+    assert (r.status, r.exit_code) == ("ok", 0) and store.mark("backfillFrom") == "2026-09-01"
+    assert "2026-11-10" not in [a[0] for a in src["nse_files"].asked("bars")]  # logged day_missing: not asked again
+    u = run_update(cfg, ist(LAST, "23:00"), src, store, env={})
+    assert (u.status, u.exit_code) == ("ok", 0)
+
+    clear(src)  # the complete backfill again: nothing to fetch, and ok
+    again = run_backfill(cfg, "2026-09-01", None, src, store, now=ist(LAST), env={})
+    assert (again.status, again.exit_code, again.sessions) == ("ok", 0, [])
+    assert not any(s.asked("bars") or s.asked("history") for s in src.values() if hasattr(s, "history"))
+
+
+def test_a_chunk_ending_on_a_missing_day_joins_once_the_next_session_is_stored(tmp_path, cfg):
+    cfg["historyStart"] = "2026-09-01"
+    store, src = setup(tmp_path, ["2026-10-30"])
+    early = run_backfill(cfg, "2026-09-01", "2026-10-30", src, store, now=ist(LAST), env={})
+    assert early.status == "partial" and store.mark("backfillFrom") is None  # 11-02 not stored yet: 10-30 may only be late
+    assert logged(store) == []
+    assert run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={}).status == "ok"
+    assert store.mark("backfillFrom") == "2026-11-02"
+    r = run_backfill(cfg, "2026-09-01", "2026-10-30", src, store, now=ist(LAST), env={})
+    assert (r.status, r.exit_code) == ("ok", 0) and store.mark("backfillFrom") == "2026-09-01"
+    assert logged(store) == ["2026-10-30"]
+    assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}).status == "ok"
+    clear(src)
+    again = run_backfill(cfg, "2026-09-01", None, src, store, now=ist(LAST), env={})
+    assert (again.status, again.sessions) == ("ok", []) and not src["nse_files"].asked("bars")
+
+
+def test_later_chunk_first_leaves_one_link_on_the_rename_day(tmp_path, cfg):
+    cfg["historyStart"] = FIRST
+    store, src = setup(tmp_path)
+    assert run_backfill(cfg, RENAMED, None, src, store, now=ist(LAST), env={}).status == "ok"
+    assert run_backfill(cfg, FIRST, "2026-08-31", src, store, now=ist(LAST), env={}).status == "ok"
+    assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}).status == "ok"
+    links = store.links()
+    assert links[["old", "new", "date"]].values.tolist() == [[OLD, NEW, RENAMED]]

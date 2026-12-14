@@ -7,10 +7,11 @@ A past day's list comes from the whole-market instrument sources (each day's fil
 instruments order, whose first source may serve today's list only. With no list, the stored stocks listed that day are asked.
 
 A session no source has any bar for, followed by one that has, is an issue (day_missing: a holiday the calendar lacks, most likely);
-empty sessions at the end fail the pass and are asked again next run. A day mostly rejected (quality rejectShareRollback) is stored
+empty sessions at the end fail the pass and are asked again next run, unless (backfill) the session after them has stored stock bars,
+which makes them day_missing too (the same rule, on what is stored). A day mostly rejected (quality rejectShareRollback) is stored
 without bars (day_rolled_back) and fails the pass, so it is asked again; the update stops there, so it never stores past a hole. A day
-every source keeps rejecting stays stuck until quality.rejectShareRollback is raised (in the file MARKETDATA_CONFIG names) and the run
-is repeated; the failure says so.
+every source keeps rejecting stays stuck until quality.rejectShareRollback is raised (in the file MARKETDATA_CONFIG names; point it at
+an override file if none is set) and the run is repeated; the failure says so.
 
 Rows of a symbol the store doesn't hold once the day's list is stored (refused, or not adopted: e.g. a rename the store judged the
 wrong way round) are left out with a bars_refused issue, so one symbol can't fail the day.
@@ -26,7 +27,8 @@ from marketdata.core.validate import too_many_rejects
 from marketdata.errors import NotPublished
 from marketdata.services.routing import DayBars, Fetched, Router
 from marketdata.services.run import Run, StepFailed
-from marketdata.services.steps import shift, store_instruments
+from marketdata.services.steps import next_session, shift, store_instruments
+from marketdata.storage.duckdb_store import Writer
 
 DORMANT_AFTER = 5  # sessions; config quality.dormantAfterSessions overrides
 
@@ -107,10 +109,7 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
         roll = too_many_rejects(lost, lost + len(got.rows), rollback)
         keep = got.rows
         with run.write(day) as w:
-            for missing, answer in empty:
-                run.issue(w, "day_missing", f"no source gave any bar for {missing} though {day} has bars: a holiday the calendar lacks?", day=missing)
-                if answer is not None:
-                    run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
+            _missing(run, w, empty, f"{day} has bars")
             if listed is not None:
                 run.log_rejections(w, listed.rejections)
                 if listed.data and set(listed.data) != seen:  # the list rarely changes from one day to the next
@@ -143,6 +142,11 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
             continue
         last, last_rows, newest = day, keep[list(BAR_COLS)], (router, day, got)
         run.caught.setdefault("dailyBars", []).append(day)
+    after = next_session(run.calendar, empty[-1][0]) if empty and not update else None
+    if after is not None and run.store.bar_dates(after, after):  # the next session is stored: these are a holiday the calendar lacks
+        with run.write(None, data=False) as w:
+            _missing(run, w, empty, f"{after} has stored bars")
+        empty = []
     if empty:
         with run.write(None, data=False) as w:
             for _, answer in empty:
@@ -152,6 +156,15 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
     if rolled:
         raise StepFailed(
             f"{len(rolled)} session(s) mostly rejected and not stored ({', '.join(rolled[:5])}): asked again next run; if every source keeps"
-            " rejecting it, raise quality.rejectShareRollback in the file MARKETDATA_CONFIG names and rerun"
+            " rejecting it, raise quality.rejectShareRollback in the file MARKETDATA_CONFIG names (point MARKETDATA_CONFIG at an override"
+            " file if none is set) and rerun"
         )
     return newest
+
+
+def _missing(run: Run, w: Writer, empty: Sequence[tuple[str, DayBars | None]], why: str) -> None:
+    """A day_missing issue for each empty session (a holiday the calendar lacks, most likely), with its answer's rejections."""
+    for missing, answer in empty:
+        run.issue(w, "day_missing", f"no source gave any bar for {missing} though {why}: a holiday the calendar lacks?", day=missing)
+        if answer is not None:
+            run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")

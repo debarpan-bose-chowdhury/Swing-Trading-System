@@ -533,6 +533,16 @@ def test_add_links_merges_only_what_its_own_links_join(store):
     assert store.issues().kind.tolist() == ["merge"]
 
 
+def test_keep_latest_links_drops_only_a_pairs_earlier_links_from_that_source(store):
+    with store.write(None, 1) as w:
+        w.add_links(links(("AAA", "BBB", "2020-02-03"), ("AAA", "BBB", "2020-06-01"), ("CCC", "DDD", "2020-02-03"), source="ISIN"))
+        w.add_links(links(("AAA", "BBB", "2020-01-06"), ("CCC", "DDD", "2020-01-06")))
+        w.keep_latest_links([("AAA", "BBB"), ("CCC", "DDD")], "ISIN")
+    kept = store.links()[["old", "new", "date", "source"]].values.tolist()
+    assert kept == [["AAA", "BBB", "2020-01-06", "manual"], ["CCC", "DDD", "2020-01-06", "manual"], ["CCC", "DDD", "2020-02-03", "ISIN"],
+                    ["AAA", "BBB", "2020-06-01", "ISIN"]]  # fmt: skip
+
+
 def test_links_never_merge_different_companies_unless_isin_linked(store):
     with store.write(None, 1) as w:
         ids = w.upsert_instruments([equity("OLD1", isin="INE111A01011"), equity("NEW1", isin="INE222B01011", listed="2020-02-03")])

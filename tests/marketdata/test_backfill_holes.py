@@ -57,7 +57,7 @@ def test_backfill_from_an_earlier_start_fills_the_earlier_span(tmp_path, cfg):
     assert list(equity.symbol[equity["isin"] == isin(3)]) == [NEW] and OLD not in set(equity.symbol)
     assert len(dates(store, NEW)) == len(stock_days(store))
     links = store.links()
-    assert not len(links[links.old == NEW]) and links[links.old == OLD].date.max() == RENAMED
+    assert links[["old", "new", "date"]].values.tolist() == [[OLD, NEW, RENAMED]]  # the early link the 08-27 list gave is dropped
 
 
 def test_span_no_source_reaches_is_not_ok(tmp_path, cfg):
@@ -98,6 +98,7 @@ def test_rolled_back_day_is_not_ok_and_the_next_backfill_asks_it_again(tmp_path,
     r = run_backfill(cfg, "2026-12-07", "2026-12-11", src, store, now=ist(LAST), env={})
     assert r.status == "partial" and r.exit_code == 1 and "2026-12-09" not in r.sessions
     assert "raise quality.rejectShareRollback" in r.summary and "MARKETDATA_CONFIG" in r.summary  # the way out if it never passes
+    assert "point MARKETDATA_CONFIG at an override file if none is set" in r.summary
     rolled = store.issues().query("kind == 'day_rolled_back'")
     assert list(rolled.date) == ["2026-12-09"] and "2026-12-09" not in stock_days(store)
     src["nse_files"].bad_rows.clear()

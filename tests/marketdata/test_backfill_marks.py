@@ -78,7 +78,7 @@ def test_backfill_to_a_past_day_then_an_update_across_a_rename(tmp_path, cfg):
     u = run_update(cfg, now, src, store, env={})
     assert (u.status, u.exit_code) == ("ok", 0) and u.sessions == ["2026-08-31", RENAMED, "2026-09-02", "2026-09-03", "2026-09-04"]
     links = store.links()
-    assert links[links.old == OLD].date.max() == RENAMED and not len(links[links.old == NEW])
+    assert links[["old", "new", "date"]].values.tolist() == [[OLD, NEW, RENAMED]]
     assert len(dates(store, NEW)) == 10
 
 

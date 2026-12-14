@@ -50,8 +50,8 @@ def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: s
     - before (ISIN -> symbol on the session before, from a pass over days) has the ISIN under another symbol: renamed on day.
     - else the store holds the ISIN under another symbol. When the store knew that instrument after day (a bar dated after it, or, with
       no bar yet, first seen after it: a backfill filling an earlier span), day's symbol is an older one: linked old -> stored from the next session, a
-      date the pass moves to the rename's own day when it gets there (the latest link of a symbol is the one used). Else the stock was
-      renamed on day.
+      date the pass moves to the rename's own day when it gets there (the latest link of a symbol is the one used; the pair's earlier
+      links are dropped). Else the stock was renamed on day.
     Instruments the store refuses (ValueError, e.g. another security of a stored issuer under the same symbol) are left out with an
     issue. Returns (the symbols stored, the symbols refused)."""
     if not instruments:
@@ -88,6 +88,8 @@ def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: s
                 run.issue(w, "instrument_refused", str(exc), symbol=inst.symbol, day=day)
     if renamed:
         w.add_links(pd.DataFrame(renamed, columns=["old", "new", "date"]), ISIN_SOURCE)
+    if renamed or older:  # a pair linked again on a later (truer) day keeps that link only
+        w.keep_latest_links([(o, n) for o, n, _ in renamed + older], ISIN_SOURCE)
     return stored, refused
 
 

@@ -21,7 +21,9 @@ class Source(Protocol):
 
 @runtime_checkable
 class DailyBars(Source, Protocol):
-    """Raw daily OHLCV and traded value (BAR_COLS). whole_market says bars() is cheap (one call for the market) rather than history()."""
+    """Raw daily OHLCV and traded value (BAR_COLS). whole_market says bars() is cheap (one call for the market) rather than history();
+    on a source that is also Instruments it also says instruments(as_of) serves a past day's list (each day's file), not today's only,
+    so a backfill and the day pass ask only such sources for a day before the newest final session."""
 
     whole_market: bool
 
@@ -51,7 +53,7 @@ class CorporateActions(Source, Protocol):
 @runtime_checkable
 class Instruments(Source, Protocol):
     def instruments(self, as_of: str) -> list[Instrument]:
-        """The instruments listed on as_of."""
+        """The instruments listed on as_of. A source that serves today's list whatever as_of is must not set whole_market True (DailyBars)."""
         ...
 
 

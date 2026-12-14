@@ -1000,6 +1000,19 @@ class Writer:
         if fresh:
             self._settle(fresh, before)
 
+    def keep_latest_links(self, pairs: Iterable[tuple[str, str]], source: str) -> None:
+        """Delete the links of each (old, new) pair from source but the latest (an old symbol follows its latest link, so nothing
+        resolves differently): a link dated early because the day it was seen came before a span stored later leaves no stray."""
+        self._open()
+        frame = pd.DataFrame(list(pairs), columns=["old", "new"]).drop_duplicates()
+        if not frame.empty:
+            self._insert(
+                frame,
+                "DELETE FROM symbol_links s USING _md_in p WHERE s.old = p.old AND s.new = p.new AND s.source = ?"
+                " AND s.date < (SELECT max(t.date) FROM symbol_links t WHERE t.old = s.old AND t.new = s.new AND t.source = ?)",
+                [source, source],
+            )
+
     def _merge(self, members: list[int], idx: _Ids) -> None:
         keep, drop = members[0], members[1:]
         symbol = {i: idx.rows[i]["symbol"] for i in members}

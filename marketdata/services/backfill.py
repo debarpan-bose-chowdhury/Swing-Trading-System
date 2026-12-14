@@ -154,14 +154,14 @@ def _per_stock(run: Run) -> list[str]:
 
 def bars_by_day(run: Run, start: str) -> None:
     """Every session from start (or the whole-market sources' history start) through the newest final session that has no stock
-    bars, oldest first, by the day pass over the whole-market sources."""
+    bars and no day_missing issue (a holiday the calendar lacks isn't asked again), oldest first, by the day pass over the whole-market sources."""
     names = _whole(run, "dailyBars", DailyBars)
     if not names:
         return
     first = max(start, min(run.sources.registry[n].limits.history_start for n in names))
     if first > run.newest:
         return
-    have = run.store.bar_dates(first, run.newest)
+    have = run.store.bar_dates(first, run.newest) | set(run.store.issues(first, kinds=["day_missing"]).date)
     days = [d for d in run.calendar.sessions_between(day_before(first), run.newest) if d not in have]
     day_pass(run, days, run.router_for({"dailyBars": names}))
 
