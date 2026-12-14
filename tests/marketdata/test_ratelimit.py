@@ -76,9 +76,10 @@ def test_hourly_budget_blocks():
     fake = FakeTime()
     bucket = TokenBucket(SourceLimits(calls_per_second=100, hourly_budget=100), clock=fake.clock, sleep=fake.sleep)
     first = take_times(bucket, fake, 1, cost=60)[0]
+    fake.now += 100  # keep the two candidate answers (first + 3600, second + 3600) far apart
     second = take_times(bucket, fake, 1, cost=30)[0]
-    assert second - first < 1
-    assert take_times(bucket, fake, 1, cost=50)[0] == pytest.approx(first + 3600)
+    assert second - first == pytest.approx(100)
+    assert take_times(bucket, fake, 1, cost=50)[0] == pytest.approx(first + 3600, abs=1e-6)
 
 
 def test_gap_measured_from_end_of_call():
