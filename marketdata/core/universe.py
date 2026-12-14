@@ -12,7 +12,7 @@ have taken are counted as holes. The old build's file reading, pricing and splic
 import re
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -169,15 +169,15 @@ def _recent_rows(values: pd.DataFrame, final: dict[str, str] | None, dates: Sequ
     sym = values.symbol.map(final).fillna(values.symbol) if final else values.symbol
     symbols = pd.Index(pd.unique(sym))
     days = pd.Index(np.sort(pd.unique(values.date)))
-    present = np.zeros((len(days), len(symbols)), dtype=bool)
+    present = np.zeros((len(days), len(symbols)), dtype=bool)  # one byte a cell: no int64 grid, no sentinel to overflow
     present[days.get_indexer(values.date), symbols.get_indexer(sym)] = True
-    ordinal = pd.to_datetime(days, format="%Y-%m-%d").to_numpy().astype("datetime64[D]").astype(np.int64)
-    last = np.maximum.accumulate(np.where(present, ordinal[:, None], np.iinfo(np.int64).min), axis=0)  # last row date so far
-    pos = days.searchsorted(list(dates), side="right") - 1
-    want = pd.to_datetime(pd.Index(list(dates)), format="%Y-%m-%d").to_numpy().astype("datetime64[D]").astype(np.int64)
+    dates = list(dates)
+    hi = days.searchsorted(dates, side="right")  # rows on or before each date
+    lo = days.searchsorted([(date.fromisoformat(d) - timedelta(days=gap)).isoformat() for d in dates], side="left")
     ok = np.zeros((len(dates), len(symbols)), dtype=bool)
-    has = pos >= 0
-    ok[has] = (want[has][:, None] - last[pos[has]]) <= gap
+    for k, (a, b) in enumerate(zip(lo, hi, strict=True)):
+        if b > a:
+            ok[k] = present[a:b].any(axis=0)  # a row within gap calendar days on or before the date
     row, col = {d: i for i, d in enumerate(dates)}, {s: j for j, s in enumerate(symbols)}
     return lambda s, d: s in col and bool(ok[row[d], col[s]])
 

@@ -52,12 +52,12 @@ RUN_STATUSES = ("ok", "failed", "partial", "behind")
 MARK = "mark."  # meta keys of the run marks (Store.mark, Writer.set_mark)
 UNDERLYING_KINDS = ("index", "equity", "future")
 
-LAST_SESSION = {
-    "bars": "SELECT max(b.date) FROM bars b JOIN instruments i USING (instrument_id) WHERE i.kind = 'equity'",  # the whole stock market
-    "caps": "SELECT max(date) FROM market_caps",
-    "surveillance": "SELECT max(date) FROM surveillance",
-    "tri": "SELECT max(date) FROM tri",
-    "calendar": "SELECT max(date) FROM calendar",
+LAST_SESSION = {  # dataset -> (table, the date column, a fixed condition or None)
+    "bars": ("bars b JOIN instruments i USING (instrument_id)", "b.date", "i.kind = 'equity'"),  # the whole stock market
+    "caps": ("market_caps", "date", None),
+    "surveillance": ("surveillance", "date", None),
+    "tri": ("tri", "date", None),
+    "calendar": ("calendar", "date", None),
 }
 # The tables a merge of two ids moves: (key columns besides instrument_id, value columns).
 KEYED_TABLES = {
@@ -617,11 +617,16 @@ class Store:
         where, params = _where(('"index" = ?', name), ("date >= ?::DATE", start), ("date <= ?::DATE", end))
         return self._frame(f'SELECT "index", CAST(date AS VARCHAR) AS date, value, source FROM tri{where} ORDER BY date', params)
 
-    def last_session(self, dataset: str) -> str | None:
-        """The newest date stored for dataset ("bars": the stock market; "caps", "surveillance", "tri", "calendar"), None when empty."""
+    def last_session(self, dataset: str, as_of: str | None = None) -> str | None:
+        """The newest date stored for dataset ("bars": the stock market; "caps", "surveillance", "tri", "calendar") on or before as_of
+        (None = the newest), None when there is none."""
         if dataset not in LAST_SESSION:
             raise ValueError(f"dataset must be one of {sorted(LAST_SESSION)}, got {dataset!r}")
-        newest = self._scalar(LAST_SESSION[dataset])
+        _iso("as_of", as_of)
+        table, col, fixed = LAST_SESSION[dataset]
+        conds = [c for c in (fixed, f"{col} <= ?::DATE" if as_of else None) if c]
+        where = " WHERE " + " AND ".join(conds) if conds else ""
+        newest = self._scalar(f"SELECT max({col}) FROM {table}{where}", [as_of] if as_of else None)
         return None if newest is None else newest.isoformat()
 
     def bar_dates(self, start: str, end: str, ids: Iterable[int] | None = None) -> set[str]:
@@ -632,6 +637,67 @@ class Store:
         where, params = _where(who, ("b.date >= ?::DATE", start), ("b.date <= ?::DATE", end))
         rows = self._frame(f"SELECT DISTINCT CAST(b.date AS VARCHAR) AS date FROM bars b JOIN instruments i USING (instrument_id){where}", params)
         return set(rows.date)
+
+    def bar_spans(self, as_of: str | None = None) -> pd.DataFrame:
+        """instrument_id, kind, first, last, newest for each instrument with a bar: its first bar, its newest bar on or before as_of (None
+        when it has none by then; as_of None: the newest) and its newest bar of all (ISO text)."""
+        _iso("as_of", as_of)
+        cut = "b.date <= ?::DATE" if as_of else "true"
+        return self._frame(
+            f"SELECT b.instrument_id, i.kind, CAST(min(b.date) AS VARCHAR) AS first, CAST(max(b.date) FILTER (WHERE {cut}) AS VARCHAR) AS last,"
+            " CAST(max(b.date) AS VARCHAR) AS newest FROM bars b JOIN instruments i USING (instrument_id) GROUP BY b.instrument_id, i.kind"
+            " ORDER BY b.instrument_id",
+            [as_of] if as_of else None,
+        )
+
+    def bar_arrays(self, ids: Iterable[int] | None, start: str | None, end: str | None, fields: Iterable[str]) -> dict[str, np.ndarray]:
+        """Bars as numpy arrays, in no particular order, for a fast wide read: instrument_id (int64), day (int32, days since 1970-01-01)
+        and each of fields (open, high, low, close, prev_close, volume, value) as float64; start, end inclusive (None = open)."""
+        fields = list(fields)
+        bad = [f for f in fields if f not in ("open", "high", "low", "close", "prev_close", "volume", "value")]
+        if bad:
+            raise ValueError(f"bar_arrays fields must be bar columns, got {bad}")
+        _iso("start", start)
+        _iso("end", end)
+        where, params = _where(("instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)), ("date >= ?::DATE", start), ("date <= ?::DATE", end))
+        cols = "".join(f", CAST({f} AS DOUBLE) AS {f}" for f in fields)
+        with self._reading() as con:
+            got = con.sql(f"SELECT instrument_id, CAST(date - DATE '1970-01-01' AS INTEGER) AS day{cols} FROM bars{where}", params=params or None).fetchnumpy()
+        return {k: np.asarray(v) for k, v in got.items()}
+
+    def action_frame(self, ids: Iterable[int] | None, start: str | None, end: str | None, as_of: str | None = None) -> pd.DataFrame:
+        """As actions(), as a frame keyed by instrument_id: instrument_id, ex_date, kind, ratio, amount, source (two instruments may
+        share a current symbol, so ids, not symbols, say whose an action is)."""
+        for f, v in (("start", start), ("end", end), ("as_of", as_of)):
+            _iso(f, v)
+        where, params = _where(
+            ("instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)),
+            ("ex_date >= ?::DATE", start),
+            ("ex_date <= ?::DATE", _cut(end, as_of)),
+            ("first_seen <= ?::DATE", as_of),
+        )
+        return self._frame(
+            f"SELECT instrument_id, CAST(ex_date AS VARCHAR) AS ex_date, kind, ratio, amount, source FROM actions{where}"
+            " ORDER BY instrument_id, ex_date, kind",
+            params,
+        )
+
+    def factor_rows(self, ids: Iterable[int] | None, as_of: str | None = None) -> pd.DataFrame:
+        """instrument_id, date, close (raw): the only bars an adjustment factor depends on, for the instruments of ids with an action
+        visible as of as_of (action_frame's cut): their first and newest bar on or before as_of, and for each such action the bar before
+        its ex-date and the first bar on or after it. Factors computed on these rows equal those of the whole series on them."""
+        _iso("as_of", as_of)
+        acts, params = _where(("instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)), ("ex_date <= ?::DATE", as_of), ("first_seen <= ?::DATE", as_of))
+        cut = " WHERE date <= ?::DATE" if as_of else ""
+        return self._frame(
+            f"""WITH a AS (SELECT DISTINCT instrument_id, ex_date FROM actions{acts}),
+                b AS (SELECT instrument_id, date, close FROM bars{cut}{" AND" if cut else " WHERE"} instrument_id IN (SELECT instrument_id FROM a)),
+                d AS (SELECT instrument_id, min(date) AS date FROM b GROUP BY 1 UNION SELECT instrument_id, max(date) FROM b GROUP BY 1
+                      UNION SELECT a.instrument_id, b.date FROM a ASOF JOIN b ON a.instrument_id = b.instrument_id AND a.ex_date > b.date
+                      UNION SELECT a.instrument_id, b.date FROM a ASOF JOIN b ON a.instrument_id = b.instrument_id AND a.ex_date <= b.date)
+            SELECT b.instrument_id, CAST(b.date AS VARCHAR) AS date, b.close FROM b JOIN d USING (instrument_id, date) ORDER BY 1, 2""",
+            params + ([as_of] if as_of else []),
+        )
 
     def newest_bar(self, instrument_id: int) -> str | None:
         """The date of an instrument's newest stored bar, None when it has none."""

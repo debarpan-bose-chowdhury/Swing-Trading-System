@@ -3,6 +3,7 @@ backtest/pituniverse.py's ranking). Parity cases call the old functions on the s
 
 import logging
 import tempfile
+import tracemalloc
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -14,7 +15,16 @@ from app.metadata import common as old_common
 from app.metadata import filter as old_filter
 from backtest import pituniverse as old_pu
 from marketdata.core.calendar import rebalance_dates
-from marketdata.core.universe import Membership, live_buckets, pit_membership, scope_symbols, trailing_median, value_panel
+from marketdata.core.universe import (
+    USABLE_GAP_DAYS,
+    Membership,
+    _recent_rows,
+    live_buckets,
+    pit_membership,
+    scope_symbols,
+    trailing_median,
+    value_panel,
+)
 
 AS_OF = "2026-09-28"
 RULES = {
@@ -269,6 +279,32 @@ class RankingTests(unittest.TestCase):
         self.assertIn("S0", on[self.days[101]])  # a day later: still usable
         self.assertIn("S0", on[self.days[102]])  # two sessions (and a weekend at most) later
         self.assertNotIn("S0", on[self.days[110]])  # more than 5 calendar days: skipped, though its median is still there
+
+    def test_recent_rows_before_a_first_row_is_not_usable(self):
+        """A name with no row yet on a date is not usable then (an int64 sentinel once overflowed into "usable")."""
+        values = long(self.days, {"A": np.full(300, 5.0), "LATE": np.r_[np.full(200, np.nan), np.full(100, 5.0)]})
+        usable = _recent_rows(values, None, [self.days[10], self.days[199], self.days[200], self.days[250]], USABLE_GAP_DAYS)
+        self.assertEqual([usable("LATE", d) for d in (self.days[10], self.days[199], self.days[200], self.days[250])], [False, False, True, True])
+        self.assertTrue(usable("A", self.days[10]))
+        self.assertFalse(usable("NOPE", self.days[10]))
+
+    def test_recent_rows_never_builds_a_dense_int64_grid(self):
+        """Memory stays near one byte a (day, symbol) cell: at full NSE size (4,700 days x 4,000 names) a dense int64 grid was ~0.6 GB."""
+        days, n = weekdays("2008-01-01", 1500), 1000
+        rng = np.random.default_rng(1)
+        sym = rng.integers(0, n, 60000)
+        values = pd.DataFrame({"symbol": [f"S{i}" for i in sym], "date": np.array(days)[rng.integers(0, len(days), 60000)], "value": 1.0})
+        dates = days[::5]
+        tracemalloc.start()
+        usable = _recent_rows(values, None, dates, USABLE_GAP_DAYS)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(peak, len(days) * n * 4)  # a dense int64 days x symbols grid alone is 8 bytes a cell
+        expect = values.groupby("symbol").date.apply(set)
+        for d in dates[::20]:
+            lo = (date.fromisoformat(d) - timedelta(days=USABLE_GAP_DAYS)).isoformat()
+            for s in ("S0", "S1", "S999"):
+                self.assertEqual(usable(s, d), any(lo <= x <= d for x in expect.get(s, set())), (s, d))
 
     def test_dead_names_are_ranked_while_alive_and_rights_are_excluded(self):
         """Ported from BuildTests: values priced from the bhavcopy rank dead names by liquidity while they trade."""

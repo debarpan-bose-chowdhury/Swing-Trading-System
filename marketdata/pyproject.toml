@@ -19,6 +19,7 @@ constraint-dependencies = ["numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1", "
 [tool.pytest.ini_options]
 testpaths = ["../tests/marketdata"]
 pythonpath = [".."]
+markers = ["slow: a long test, skipped unless MARKETDATA_SLOW=1"]
 
 [tool.setuptools]
 packages = []
