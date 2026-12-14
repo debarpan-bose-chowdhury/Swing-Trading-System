@@ -759,43 +759,61 @@ def test_migrate_keeps_the_original_error_when_rollback_fails(monkeypatch, tmp_p
         migrations.migrate(Con())
 
 
-def test_refused_link_keeps_the_old_holders_rows_when_its_listing_is_unknown(store):
-    with store.write(None, 1) as w:  # the link comes after both instruments: add_links refuses the merge
-        ids = w.upsert_instruments([equity("OLD1", isin="INE111A01011", listed=None), equity("NEW1", isin="INE222B01011", listed="2020-02-03")])
+def test_a_refused_link_is_never_used_for_routing(store):
+    with store.write(None, 1) as w:  # the reviewer's probe: HDFC merged into HDFCBANK, another issuer; HDFC's listing unknown
+        ids = w.upsert_instruments(
+            [equity("HDFC", isin="INE001A01036", listed=None, delisted="2023-07-13"), equity("HDFCBANK", isin="INE040A01034", listed="1995-11-08")]
+        )
+        w.upsert_bars(bars("HDFCBANK", ["2023-07-03"], close=1600.0))
     with store.write(None, 2) as w:
-        w.add_links(links(("OLD1", "NEW1", "2020-02-03")))
-        w.upsert_bars(bars("OLD1", ["2020-01-02"]))
-        w.upsert_bars(bars("NEW1", ["2020-02-03"]))
-    assert store.bars(None, None, None)[["instrument_id", "date"]].values.tolist() == [[ids["OLD1"], "2020-01-02"], [ids["NEW1"], "2020-02-03"]]
-    assert store.issues().kind.tolist() == ["merge_refused"]
-
-    with store.write(None, 3) as w:  # the link comes first, then the old company with no listing date: the same decision
-        new2 = w.upsert_instruments([equity("NEW2", isin="INE444D01011", listed="2020-02-03")])["NEW2"]
-        w.add_links(links(("OLD2", "NEW2", "2020-02-03")))
-        old2 = w.upsert_instruments([equity("OLD2", isin="INE333C01011", listed=None)])["OLD2"]
-        w.upsert_bars(bars("OLD2", ["2020-01-02"]))
-    assert old2 != new2
+        w.add_links(links(("HDFC", "HDFCBANK", "2023-07-13")))  # manual, two issuers: refused, so it never routes a row
+        w.upsert_bars(bars("HDFC", ["2023-07-03"], close=2700.0))
     got = store.bars(None, None, None)
-    assert got[got.date == "2020-01-02"].instrument_id.tolist() == [ids["OLD1"], old2]
+    assert got[["instrument_id", "date", "close"]].values.tolist() == [[ids["HDFC"], "2023-07-03", 2700.0], [ids["HDFCBANK"], "2023-07-03", 1600.0]]
+    assert raw(store, "select old, new, refused from symbol_links") == [("HDFC", "HDFCBANK", True)]
+    assert store.issues().kind.tolist() == ["merge_refused"]
+    with store.write(None, 3) as w:  # nor does it make HDFC an older symbol of HDFCBANK
+        assert w.upsert_instruments([equity("HDFC", listed="2000-01-03")])["HDFC"] == ids["HDFC"]
+
+    with store.write(None, 4) as w:  # a link refused in one kind is refused in all: the indexes under the same symbols aren't merged
+        eq = w.upsert_instruments([equity("OLD3", isin="INE555E01011"), equity("NEW3", isin="INE666F01011")])
+        ix = w.upsert_instruments([Instrument(symbol="OLD3", kind="index"), Instrument(symbol="NEW3", kind="index")])
+        w.add_links(links(("OLD3", "NEW3", "2021-01-04")))
+        w.upsert_bars(bars("OLD3", ["2021-02-01"]), kind="index")
+    assert {*eq.values(), *ix.values()} <= set(store.instruments().instrument_id)
+    assert store.bars(ix.values(), None, None).instrument_id.tolist() == [ix["OLD3"]]
 
 
-def test_reuser_without_a_listing_date_still_follows_the_link_dates(store):
-    with store.write(None, 1) as w:  # AAA renamed to BBB on 2020-02-03; a new company reuses AAA, its listing unknown
+def test_a_reused_symbol_splits_at_the_later_holders_start(store):
+    with store.write("2010-01-04", 1) as w:  # AAA renamed to BBB on 2020-02-03
         old = w.upsert_instruments([equity("AAA", isin="INE111A01011")])["AAA"]
         w.add_links(links(("AAA", "BBB", "2020-02-03")))
         assert w.upsert_instruments([equity("BBB", isin="INE111A01011")])["BBB"] == old
+    with store.write("2021-03-01", 2) as w:  # a new company reuses AAA, its listing unknown: it starts the day the store first saw it
         new = w.upsert_instruments([equity("AAA", isin="INE999Z01010", listed=None)])["AAA"]
-        w.upsert_bars(bars("AAA", ["2020-01-06", "2021-03-01"]))
+        w.upsert_bars(bars("AAA", ["2019-06-03", "2020-06-01", "2021-03-01", "2021-03-02"]))
     assert new != old
-    assert store.bars(None, None, None)[["instrument_id", "date"]].values.tolist() == [[old, "2020-01-06"], [new, "2021-03-01"]]
+    assert store.bars(None, None, None)[["instrument_id", "date"]].values.tolist() == [
+        [old, "2019-06-03"],
+        [old, "2020-06-01"],
+        [new, "2021-03-01"],
+        [new, "2021-03-02"],
+    ]
+    issues = store.issues()
+    assert issues.kind.tolist() == ["link_ambiguous"]
+    assert f"id {old}" in issues.detail.iloc[0] and f"id {new}" in issues.detail.iloc[0]
+    with store.write("2021-06-01", 3) as w:  # first_seen is set once, on insert
+        w.upsert_instruments([equity("AAA", isin="INE999Z01010", listed=None)])
+    assert raw(store, "select instrument_id, cast(first_seen as varchar) from instruments order by 1") == [(old, "2010-01-04"), (new, "2021-03-01")]
 
-    with store.write(None, 2) as w:  # the reuser stored before the link: the chain listed long before the move, so it is the reuser
-        old = w.upsert_instruments([equity("DDD", isin="INE555E01011")])["DDD"]
-        new = w.upsert_instruments([equity("CCC", isin="INE666F01011", listed=None)])["CCC"]
-        w.add_links(links(("CCC", "DDD", "2020-02-03")))
-        w.upsert_bars(bars("CCC", ["2020-01-06", "2021-03-01"]))
+    with store.write("2024-01-02", 4) as w:  # the link first, the old company later with no listing date: add_links had nothing to
+        new2 = w.upsert_instruments([equity("NEW2", isin="INE444D01011", listed="2020-02-03")])["NEW2"]  # refuse, so the link holds
+        w.add_links(links(("OLD2", "NEW2", "2020-02-03")))
+        old2 = w.upsert_instruments([equity("OLD2", isin="INE333C01011", listed=None)])["OLD2"]
+        w.upsert_bars(bars("OLD2", ["2020-01-02", "2024-01-02"]))
     got = store.bars(None, None, None)
-    assert got[got.instrument_id.isin([old, new])][["instrument_id", "date"]].values.tolist() == [[old, "2020-01-06"], [new, "2021-03-01"]]
+    assert got[got.instrument_id.isin([old2, new2])][["instrument_id", "date"]].values.tolist() == [[new2, "2020-01-02"], [old2, "2024-01-02"]]
+    assert store.issues().kind.tolist() == ["link_ambiguous", "link_ambiguous"]
 
 
 def test_writes_load_only_the_instruments_of_the_kinds_involved(store, monkeypatch):
@@ -829,12 +847,15 @@ def test_writes_load_only_the_instruments_of_the_kinds_involved(store, monkeypat
             w.upsert_instruments([Instrument(symbol="ZZZ IDX", kind="index", isin="INE777G01011")])
 
 
-def test_another_security_of_the_same_issuer_gets_its_own_id(store):
+def test_another_security_of_the_same_issuer_under_one_symbol_is_refused(store):
     with store.write(None, 1) as w:
         eq = w.upsert_instruments([equity("XYZ", isin="INE333C01011", name="XYZ Ltd")])["XYZ"]
-    with store.write(None, 2) as w:  # rights entitlements of the same issuer, security type 20, listed under the same symbol
-        re = w.upsert_instruments([Instrument(symbol="XYZ", kind="equity", series="RE", isin="INE333C20011", listed="2020-03-02")])["XYZ"]
-    assert re != eq
-    inst = store.instruments("equity").set_index("instrument_id")
-    assert inst.loc[eq, ["isin", "series", "name"]].tolist() == ["INE333C01011", "EQ", "XYZ Ltd"]
-    assert inst.loc[re, ["isin", "series"]].tolist() == ["INE333C20011", "RE"]
+    with pytest.raises(ValueError, match="INE333C01011") as err:
+        with store.write(None, 2) as w:  # rights entitlements of the same issuer, security type 20, under the same symbol
+            w.upsert_instruments([Instrument(symbol="XYZ", kind="equity", series="RE", isin="INE333C20011", listed="2020-03-02")])
+    assert "INE333C20011" in str(err.value)
+    inst = store.instruments("equity")
+    assert inst[["instrument_id", "isin", "series", "name"]].values.tolist() == [[eq, "INE333C01011", "EQ", "XYZ Ltd"]]
+    with store.write(None, 3) as w:
+        w.upsert_bars(bars("XYZ", ["2020-03-03", "2020-03-04"]))
+    assert store.bars(None, None, None).instrument_id.tolist() == [eq, eq]

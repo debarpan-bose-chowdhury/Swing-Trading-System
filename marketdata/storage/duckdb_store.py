@@ -5,12 +5,13 @@ and a stock may share a symbol) and map each row's symbol to its instrument_id; 
 current symbol. Dates are ISO text in and out; prices come back float64 and volume int64.
 
 Symbols to ids. An instrument with an ISIN is found by its ISIN first (a new symbol under a known ISIN is a rename), and a stored
-instrument whose ISIN names another security is never reused for it, so a retired symbol that NSE hands to a new company gets a new
-id. A face-value split keeps the security (issuer and security type, the first nine characters: INE009A01013 -> INE009A01021) and the
-id; rights entitlements (type 20) of the same issuer don't. Rows resolve by date: a link old -> new on day L sends rows of the old
-symbol dated before L to new's instrument, and rows dated on or after L to the instrument that now holds the old symbol, if one does;
-two instruments holding one symbol split its rows at the later one's listing. A link recorded in link_refusals as not describing the
-old symbol's earlier holder (another security) leaves that holder's rows on its own id.
+instrument of another issuer (the first seven characters of the ISIN) is never reused for it, so a retired symbol that NSE hands to a
+new company gets a new id. A face-value split keeps the security (issuer and security type, the first nine characters: INE009A01013
+-> INE009A01021) and the id; another security of the same issuer under the same symbol (rights entitlements, type 20) is refused.
+Rows resolve by date: a link old -> new on day L sends rows of the old symbol dated before L to new's instrument, and rows dated on
+or after L to the instrument that now holds the old symbol, if one does. Two instruments holding one symbol split its rows at the
+start of the one stored later: its listing, else the day the store first saw it (instruments.first_seen). A link that add_links
+refused (it joins two securities) is kept but never used to resolve a symbol.
 
 Connections. DuckDB allows one read-write connection per file, and while it is open no other process may open the file (on Windows a
 read-write connection blocks every other open). So a writing Store opens its read-write connection only inside write() (and briefly
@@ -77,7 +78,7 @@ INSTRUMENT_ATTRS = (
     "name",
     "delisted",
 )
-ROW_FIELDS = ("instrument_id", *INSTRUMENT_ATTRS, "listed")
+ROW_FIELDS = ("instrument_id", *INSTRUMENT_ATTRS, "listed", "first_seen")
 
 log = logging.getLogger("marketdata.storage")
 
@@ -150,22 +151,22 @@ def _text(value: str | None) -> str | None:
     return None if value is None else str(value)[:TEXT_MAX]
 
 
-def _same_issuer(a: str | None, b: str | None) -> bool:
-    """False only when both ISINs are known and name different securities. An Indian ISIN is INE + a four-character issuer code + a
-    two-character security type (01 equity, 20 rights entitlements, ...) + a two-character serial + a check digit; a face-value
-    split changes the serial only (INE009A01013 -> INE009A01021), so the first nine characters name the security."""
+def _same_isin_prefix(a: str | None, b: str | None, n: int) -> bool:
+    """False only when both ISINs are known and differ in their first n characters. An Indian ISIN is INE + a four-character issuer
+    code + a two-character security type (01 equity, 20 rights entitlements, ...) + a two-character serial + a check digit: the first
+    seven characters name the issuer, the first nine the security (a face-value split changes the serial only, INE009A01013 ->
+    INE009A01021)."""
     if a is None or b is None or a == b:
         return True
-    return len(a) == len(b) == 12 and a[:9] == b[:9]
+    return len(a) == len(b) == 12 and a[:n] == b[:n]
 
 
-def _before_move(listed: str | None, chain_listed: str | None, moved: str) -> bool:
-    """True when an instrument holding a link's old symbol is taken to have held it before the move (so a link to another security
-    is refused for it): it listed before the move, or, its listing unknown, the chain didn't list before the move either (had it,
-    the chain held the old symbol then, and this one is a later reuser)."""
-    if listed is not None:
-        return listed < moved
-    return chain_listed is None or chain_listed >= moved
+def _same_issuer(a: str | None, b: str | None) -> bool:
+    return _same_isin_prefix(a, b, 7)
+
+
+def _same_security(a: str | None, b: str | None) -> bool:
+    return _same_isin_prefix(a, b, 9)
 
 
 def _day_before(day: str) -> str:
@@ -173,11 +174,10 @@ def _day_before(day: str) -> str:
 
 
 class _Ids:
-    """The stored instruments and symbol links, to map (kind, symbol, date) to an instrument_id. rows: id -> instrument fields
-    (listed as ISO text or None); links: old, new, date (ISO text); refused: (old, new, date, kind, instrument_id) of link_refusals."""
+    """The stored instruments and the symbol links add_links didn't refuse, to map (kind, symbol, date) to an instrument_id. rows: id
+    -> instrument fields (listed as ISO text or None, first_seen as ISO text); links: old, new, date (ISO text)."""
 
-    def __init__(self, rows: dict[int, dict], links: pd.DataFrame, refused: set[tuple] | None = None):
-        self.refused = set(refused or ())
+    def __init__(self, rows: dict[int, dict], links: pd.DataFrame):
         chains = combine(links.sort_values(["date", "old", "new"], ascending=[False, True, True]))  # an old symbol follows its latest link
         self.newest = resolve(chains)
         self.next = dict(zip(chains.old, chains.new, strict=True))
@@ -186,7 +186,7 @@ class _Ids:
         for old, head in self.newest.items():
             self.olds.setdefault(head, []).append(old)
         self.rows: dict[int, dict] = {}
-        self.held: dict[tuple[str, str], list[int]] = {}  # (kind, symbol) -> the ids holding it now, oldest listing first
+        self.held: dict[tuple[str, str], list[int]] = {}  # (kind, symbol) -> the ids holding it now, in the order stored
         self.by_isin: dict[str, int] = {}
         for iid in sorted(rows):
             self.put(iid, rows[iid])
@@ -201,7 +201,7 @@ class _Ids:
         self.rows[iid] = row
         ids = self.held.setdefault((row["kind"], row["symbol"]), [])
         ids.append(iid)
-        ids.sort(key=lambda i: (self.rows[i]["listed"] or "", i))
+        ids.sort()  # ids are given in the order instruments are stored
         if row["isin"] is not None:
             self.by_isin.setdefault(row["isin"], iid)
 
@@ -216,7 +216,7 @@ class _Ids:
         return False
 
     def head(self, kind: str, symbol: str) -> int | None:
-        """The id of the chain whose newest symbol is symbol: the instrument holding it (the newest listing), else the oldest one
+        """The id of the chain whose newest symbol is symbol: the instrument holding it (the last stored), else the oldest one
         still under an older symbol of the chain that listed before that symbol moved (a later listing is a new company)."""
         holders = self.held.get((kind, symbol))
         if holders:
@@ -230,27 +230,19 @@ class _Ids:
         return min(members) if members else None
 
     def spans(self, kind: str, symbol: str) -> list[tuple[str, int]]:
-        """(first day, id) spans, sorted by day, that rows of symbol go to; "" is the first day of all. Empty when unknown."""
+        """(first day, id) spans, sorted by day, that rows of symbol go to; "" is the first day of all. Empty when unknown. Of the
+        instruments holding symbol, the first stored takes it from the start and each later one from its start (listed, else
+        first_seen). A symbol that moved goes to its chain before the move; its holders now take it from their start or the move."""
         holders = self.held.get((kind, symbol), [])
-        own = [("", holders[0])] + [(self.rows[i]["listed"] or "", i) for i in holders[1:]] if holders else []
+        start = lambda i: self.rows[i]["listed"] or self.rows[i]["first_seen"]
         if symbol in self.newest:
             chain, moved = self.head(kind, self.newest[symbol]), self.since[symbol]
-            if chain is not None and chain not in holders and not self._disowned(kind, symbol, holders):
-                return [("", chain)] + sorted(((max(day, moved), i) for day, i in own), key=lambda s: s[0])  # before the move: the chain
-        if own:
-            return own
+            if chain is not None and chain not in holders:
+                return sorted([("", chain)] + [(max(start(i), moved), i) for i in holders], key=lambda s: s[0])
+        if holders:
+            return sorted([("", holders[0])] + [(start(i), i) for i in holders[1:]], key=lambda s: s[0])
         chain = self.head(kind, symbol)
         return [("", chain)] if chain is not None else []
-
-    def link_of(self, kind: str, symbol: str) -> tuple[str, str, str, str]:
-        """The link that moved symbol (its latest), as a link_refusals key without the id."""
-        return (symbol, self.next[symbol], self.since[symbol], kind)
-
-    def _disowned(self, kind: str, symbol: str, holders: list[int]) -> bool:
-        """True when the link that moved symbol was refused for one of its holders (link_refusals, as add_links or
-        upsert_instruments decided): the link doesn't describe that company, so its rows stay its own."""
-        key = self.link_of(kind, symbol)
-        return any((*key, i) in self.refused for i in holders)
 
     def pick(self, kind: str, symbol: str, day: str | None) -> int | None:
         """The id a row of symbol dated day goes to (day None: the newest span), None when unknown."""
@@ -628,28 +620,18 @@ class Writer:
             self._con.unregister("_md_in")
 
     def _index(self, kinds: Iterable[str] = KINDS) -> _Ids:
-        """The instruments of these kinds (a symbol resolves within its kind, so a write of stocks needn't load 500k options), every
-        link, and the refusals of these kinds."""
-        kinds = sorted(set(kinds))
+        """The instruments of these kinds (a symbol resolves within its kind, so a write of stocks needn't load 500k options) and every
+        link add_links didn't refuse."""
         rows = {
-            iid: {"kind": kind, "symbol": symbol, "isin": isin, "listed": listed}
-            for iid, kind, symbol, isin, listed in self._con.execute(
-                "SELECT instrument_id, kind, symbol, isin, CAST(listed AS VARCHAR) FROM instruments WHERE kind IN (SELECT unnest(?::VARCHAR[]))", [kinds]
+            iid: {"kind": kind, "symbol": symbol, "isin": isin, "listed": listed, "first_seen": first_seen}
+            for iid, kind, symbol, isin, listed, first_seen in self._con.execute(
+                "SELECT instrument_id, kind, symbol, isin, CAST(listed AS VARCHAR), CAST(first_seen AS VARCHAR) FROM instruments"
+                " WHERE kind IN (SELECT unnest(?::VARCHAR[]))",
+                [sorted(set(kinds))],
             ).fetchall()
         }
-        links = self._con.sql("SELECT old, new, CAST(date AS VARCHAR) AS date FROM symbol_links").to_arrow_table().to_pandas()
-        refused = self._con.execute(
-            "SELECT old, new, CAST(date AS VARCHAR), kind, instrument_id FROM link_refusals WHERE kind IN (SELECT unnest(?::VARCHAR[]))", [kinds]
-        ).fetchall()
-        return _Ids(rows, links, set(refused))
-
-    def _refuse(self, refusals: list[tuple]) -> None:
-        """Record links that don't describe an old symbol's earlier holder: (old, new, date, kind, instrument_id)."""
-        if refusals:
-            self._insert(
-                pd.DataFrame(refusals, columns=["old", "new", "date", "kind", "instrument_id"], dtype=object),
-                "INSERT INTO link_refusals SELECT old, new, CAST(date AS DATE), kind, CAST(instrument_id AS BIGINT) FROM _md_in ON CONFLICT DO NOTHING",
-            )
+        links = self._con.sql("SELECT old, new, CAST(date AS VARCHAR) AS date FROM symbol_links WHERE NOT refused").to_arrow_table().to_pandas()
+        return _Ids(rows, links)
 
     def _ids(self, symbols: pd.Series, days: pd.Series, kind: str) -> np.ndarray:
         """The instrument_id of each row: its symbol of this kind, on its day (see the module docstring)."""
@@ -747,11 +729,12 @@ class Writer:
     def upsert_instruments(self, instruments: list[Instrument]) -> dict[str, int]:
         """Store instruments; returns symbol -> instrument_id. An instrument with an ISIN takes the id of the stored one with that
         ISIN (a new symbol renames it); otherwise its symbol finds the id (through symbol_links, on its listing day), unless that
-        instrument's ISIN names another issuer: a reused symbol gets the next id. An older symbol of a stored instrument changes
-        nothing; any other match replaces the row's fields, but listed keeps the earliest date and a missing ISIN keeps the stored one.
-        An old company given its own id because a link from its symbol leads to another security, and that held the symbol before the
-        link (see _before_move), gets the link recorded as refused for it, so its rows stay its own. An ISIN can't move an id to
-        another kind (ValueError). Underlyings (an index, a stock or a future) must be stored or given."""
+        instrument's ISIN names another issuer: a reused symbol gets the next id, and when its listing is unknown an issue
+        "link_ambiguous" names both ids (its rows split at its first_seen). Another security of the same issuer under the symbol (same
+        first seven ISIN characters, not the first nine) raises ValueError: it needs its own symbol. An older symbol of a stored
+        instrument changes nothing; any other match replaces the row's fields, but listed keeps the earliest date, a missing ISIN keeps
+        the stored one, and first_seen (the write's day, else today) is set once. An ISIN can't move an id to another kind
+        (ValueError). Underlyings (an index, a stock or a future) must be stored or given."""
         self._open()
         if not instruments:
             return {}
@@ -768,7 +751,6 @@ class Writer:
             elsewhere.setdefault(isin, tuple(held))
         out: dict[str, int] = {}
         rows: dict[int, dict] = {}
-        refusals: list[tuple] = []
         for inst in sorted(instruments, key=lambda i: i.kind in ("future", "option")):  # stable: underlyings before contracts
             iid = idx.by_isin.get(inst.isin) if inst.isin is not None else None
             held = (iid, idx.rows[iid]["kind"], idx.rows[iid]["symbol"]) if iid is not None else elsewhere.get(inst.isin)
@@ -776,23 +758,31 @@ class Writer:
                 raise ValueError(
                     f"{inst.symbol} ({inst.kind}) has the ISIN {inst.isin} of {held[2]} (id {held[0]}, {held[1]}): an instrument can't change kind"
                 )
-            refused_chain = None
+            reused = None
             if iid is None:
                 iid = idx.pick(inst.kind, inst.symbol, inst.listed)
-                if iid is not None and not _same_issuer(idx.rows[iid]["isin"], inst.isin):
-                    if inst.symbol in idx.newest and iid not in idx.held.get((inst.kind, inst.symbol), ()):
-                        refused_chain = iid  # the symbol's link leads to another security
-                    iid = None  # a retired symbol another company now uses
+                other = idx.rows[iid]["isin"] if iid is not None else None
+                if iid is not None and not _same_security(other, inst.isin):
+                    if _same_issuer(other, inst.isin):
+                        raise ValueError(
+                            f"{inst.symbol} ({inst.kind}) has the ISIN {inst.isin}, another security of the issuer of {idx.rows[iid]['symbol']}"
+                            f" (id {iid}, ISIN {other}): give it its own symbol"
+                        )
+                    reused, iid = iid, None  # a retired symbol another company now uses
             stored = idx.rows.get(iid) if iid is not None else None
             if stored is not None and inst.symbol != stored["symbol"] and idx.reaches(inst.symbol, stored["symbol"]):
                 out[inst.symbol] = iid  # an older symbol of a stored instrument
                 continue
+            first_seen = stored["first_seen"] if stored is not None else self.day or self._store._today()
             if iid is None:
                 iid, next_id = next_id, next_id + 1
-                if refused_chain is not None and _before_move(inst.listed, idx.rows[refused_chain]["listed"], idx.since[inst.symbol]):
-                    refusal = (*idx.link_of(inst.kind, inst.symbol), iid)
-                    idx.refused.add(refusal)
-                    refusals.append(refusal)
+                if reused is not None and inst.listed is None:
+                    self._note(
+                        "link_ambiguous",
+                        f"{inst.symbol} ({inst.kind}) is held by id {reused} ({idx.rows[reused]['isin']}) and id {iid} ({inst.isin}), whose listing"
+                        f" is unknown: id {iid} takes it from {first_seen}, the day the store first saw it",
+                        inst.symbol,
+                    )
             under = None
             if inst.underlying is not None:
                 found = {i for i in (idx.pick(k, inst.underlying, None) for k in UNDERLYING_KINDS) if i is not None}
@@ -803,12 +793,12 @@ class Writer:
                 under = found.pop()
             listed = min((d for d in (inst.listed, stored and stored["listed"]) if d), default=None)
             isin = inst.isin if inst.isin is not None else stored and stored["isin"]
-            idx.put(iid, {"kind": inst.kind, "symbol": inst.symbol, "isin": isin, "listed": listed})
+            idx.put(iid, {"kind": inst.kind, "symbol": inst.symbol, "isin": isin, "listed": listed, "first_seen": first_seen})
             rows[iid] = {
                 "instrument_id": iid, "kind": inst.kind, "segment": inst.segment, "symbol": inst.symbol, "underlying_id": under,
                 "expiry": inst.expiry, "strike": inst.strike, "option_type": inst.option_type, "lot_size": inst.lot_size,
                 "tick_size": inst.tick_size, "isin": isin, "series": inst.series, "name": inst.name, "listed": listed,
-                "delisted": inst.delisted,
+                "delisted": inst.delisted, "first_seen": first_seen,
             }  # fmt: skip
             out[inst.symbol] = iid
         if rows:
@@ -818,20 +808,19 @@ class Writer:
                 f"""INSERT INTO instruments SELECT CAST(instrument_id AS BIGINT), kind, segment, symbol, CAST(underlying_id AS BIGINT),
                       CAST(expiry AS DATE), CAST(strike AS DOUBLE), CAST(option_type AS VARCHAR), CAST(lot_size AS INTEGER),
                       CAST(tick_size AS DOUBLE), CAST(isin AS VARCHAR), CAST(series AS VARCHAR), CAST(name AS VARCHAR), CAST(listed AS DATE),
-                      CAST(delisted AS DATE) FROM _md_in
+                      CAST(delisted AS DATE), CAST(first_seen AS DATE) FROM _md_in
                     ON CONFLICT (instrument_id) DO UPDATE SET {sets}, listed = least(instruments.listed, excluded.listed)""",
             )
-        self._refuse(refusals)
         return out
 
     def add_links(self, df: pd.DataFrame, source: str | None = None) -> None:
         """Store symbol links (old, new, date + source). Instruments that this call's new links join (old's instrument the day before
         the link, new's on its day, of the same kind) are merged into the oldest id: their rows move to it (where two have the same
         key the newest symbol's row wins, and one "merge_conflict" issue counts the rows dropped), the row takes the newest symbol's
-        fields and the earliest listing, and an issue of kind "merge" records it. Instruments whose ISINs name different securities
-        are not merged unless the link's source is "ISIN" (issue "merge_refused"); when the old symbol's instrument held it before the
-        link (see _before_move), the refusal is recorded in link_refusals and its rows stay its own. Merge issues are kept only if the
-        write commits."""
+        fields and the earliest listing and first_seen, and an issue of kind "merge" records it. A new link that would join two
+        instruments whose ISINs name different securities, in any kind, is refused unless its source is "ISIN" (issue "merge_refused"):
+        it merges nothing, and it is stored as refused, so it never resolves a symbol (each symbol's rows stay on its own ids). Merge
+        issues are kept only if the write commits."""
         self._open()
         _need(df, ("old", "new", "date"), "links")
         frame = df[["old", "new", "date"]].copy()
@@ -848,7 +837,7 @@ class Writer:
         before = self._index()
         self._insert(
             frame,
-            "INSERT INTO symbol_links SELECT old, new, CAST(date AS DATE), source FROM _md_in"
+            "INSERT INTO symbol_links (old, new, date, source) SELECT old, new, CAST(date AS DATE), source FROM _md_in"
             " ON CONFLICT (old, new, date) DO UPDATE SET source = excluded.source",
         )
         parent: dict[int, int] = {}
@@ -860,22 +849,30 @@ class Writer:
             return i
 
         for link in sorted(fresh, key=lambda r: (r.date, r.old, r.new)):
+            joins, refused = [], False
             for kind in KINDS:
                 a, b = before.pick(kind, link.old, _day_before(link.date)), before.pick(kind, link.new, link.date)
                 if a is None or b is None or root(a) == root(b):
                     continue
                 ia, ib = before.rows[a]["isin"], before.rows[b]["isin"]
-                if link.source != ISIN_SOURCE and not _same_issuer(ia, ib):
+                if link.source != ISIN_SOURCE and not _same_security(ia, ib):
                     self._note(
                         "merge_refused",
                         f"link {link.old} -> {link.new} ({link.date}, {link.source}) joins two securities, {ia} (id {a}) and {ib} (id {b}): not merged",
                         link.new,
                     )
-                    if _before_move(before.rows[a]["listed"], before.rows[b]["listed"], link.date):
-                        refusals.append((link.old, link.new, link.date, kind, a))
-                    continue
+                    refused = True
+                joins.append((a, b))
+            if refused:
+                refusals.append((link.old, link.new, link.date))
+                continue
+            for a, b in joins:
                 parent[root(b)] = root(a)
-        self._refuse(refusals)
+        if refusals:
+            self._insert(
+                pd.DataFrame(refusals, columns=["old", "new", "date"], dtype=object),
+                "UPDATE symbol_links AS s SET refused = true FROM _md_in AS r WHERE s.old = r.old AND s.new = r.new AND s.date = CAST(r.date AS DATE)",
+            )
         groups: dict[int, list[int]] = {}
         for i in list(parent):
             groups.setdefault(root(i), []).append(i)
@@ -926,16 +923,11 @@ class Writer:
             sets = ", ".join(f"{c} = coalesce(s.{c}, t.{c})" if c == "isin" else f"{c} = s.{c}" for c in INSTRUMENT_ATTRS)
             self._con.execute(f"UPDATE instruments AS t SET {sets} FROM instruments AS s WHERE t.instrument_id = ? AND s.instrument_id = ?", [keep, head])
         self._con.execute(
-            "UPDATE instruments SET listed = (SELECT min(listed) FROM instruments WHERE instrument_id IN (SELECT unnest(?::BIGINT[]))) WHERE instrument_id = ?",
+            "UPDATE instruments AS t SET listed = s.listed, first_seen = s.first_seen FROM (SELECT min(listed) AS listed, min(first_seen) AS first_seen"
+            " FROM instruments WHERE instrument_id IN (SELECT unnest(?::BIGINT[]))) AS s WHERE t.instrument_id = ?",
             [members, keep],
         )
         self._con.execute("UPDATE instruments SET underlying_id = ? WHERE underlying_id IN (SELECT unnest(?::BIGINT[]))", [keep, drop])
-        self._con.execute(
-            "INSERT INTO link_refusals SELECT old, new, date, kind, ?::BIGINT FROM link_refusals WHERE instrument_id IN (SELECT unnest(?::BIGINT[]))"
-            " ON CONFLICT DO NOTHING",
-            [keep, drop],
-        )
-        self._con.execute("DELETE FROM link_refusals WHERE instrument_id IN (SELECT unnest(?::BIGINT[]))", [drop])
         self._con.execute("DELETE FROM instruments WHERE instrument_id IN (SELECT unnest(?::BIGINT[]))", [drop])
         merged = ", ".join(f"{symbol[i]} ({i})" for i in members)
         self._note("merge", f"one chain ending in {symbol[head]}: {merged} merged into id {keep}", symbol[head])

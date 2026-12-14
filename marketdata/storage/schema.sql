@@ -18,7 +18,8 @@ CREATE TABLE instruments (
     series VARCHAR,
     name VARCHAR,
     listed DATE,
-    delisted DATE
+    delisted DATE,
+    first_seen DATE NOT NULL  -- the day the store first stored it (the write's day, else today): a reuser's start when listed is unknown
 );
 
 CREATE TABLE bars (
@@ -53,18 +54,8 @@ CREATE TABLE symbol_links (
     new VARCHAR NOT NULL,
     date DATE NOT NULL,
     source VARCHAR NOT NULL,
+    refused BOOLEAN NOT NULL DEFAULT false,  -- add_links found it joins two securities: kept, never used to resolve a symbol
     PRIMARY KEY (old, new, date)
-);
-
--- A link that doesn't describe the instrument that held its old symbol before the move (another issuer: add_links refused to merge
--- them, or upsert_instruments gave the old company its own id): that holder's rows stay its own.
-CREATE TABLE link_refusals (
-    old VARCHAR NOT NULL,
-    new VARCHAR NOT NULL,
-    date DATE NOT NULL,
-    kind VARCHAR NOT NULL,
-    instrument_id BIGINT NOT NULL,
-    PRIMARY KEY (old, new, date, kind, instrument_id)
 );
 
 CREATE TABLE market_caps (
