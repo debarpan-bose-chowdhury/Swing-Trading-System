@@ -48,16 +48,16 @@
 
 ### Task 0: Environment
 
-**Files:** Create `marketdata/pyproject.toml`, `marketdata/__init__.py`, `tests/marketdata/__init__.py`. Modify root `pyproject.toml`, `backtest/pyproject.toml`, `.gitignore`.
+**Files:** Create `marketdata/pyproject.toml`, `marketdata/__init__.py`, `tests/marketdata/__init__.py`. Modify root `pyproject.toml`.
 
-- [ ] **Step 1:** `marketdata/pyproject.toml`: project `swing-trading-marketdata`, `requires-python >=3.12`, dependencies `duckdb>=2,<3`, `pandas>=3.0`, `numpy`, `pyarrow>=20`, `requests>=2.31`, `yfinance>=1.7`; dev group `pytest`; pytest `testpaths = ["../tests/marketdata"]`, `pythonpath = [".."]`; `packages = ["marketdata"]` with `package-dir = {"" = ".."}`. Root `pyproject.toml` and `backtest/pyproject.toml` gain the path dependency `swing-trading-marketdata` (editable). Deba's "Use DuckDB" is the yes for `duckdb`; no other new package.
-- [ ] **Step 2:** `uv sync --project marketdata`, `uv sync`, `uv sync --project backtest`; record the resolved duckdb version in the working notes.
+- [ ] **Step 1:** `marketdata/pyproject.toml` follows `hpo/pyproject.toml`'s pattern: project `swing-trading-marketdata`, `requires-python >=3.12`, dependencies `duckdb>=2,<3`, `pandas>=3.0`, `numpy`, `pyarrow>=20`, `requests>=2.31`, `yfinance>=1.7`; dev group `pytest`; pytest `testpaths = ["../tests/marketdata"]`, `pythonpath = [".."]`; `[tool.setuptools] packages = []`. The root `pyproject.toml` (which `backtest` and `hpo` already depend on) adds `duckdb>=2,<3` to its dependencies and `marketdata*` to `packages.find.include`, so `app`, `backtest` and `hpo` import `marketdata` from the repo root. Deba's "Use DuckDB" is the yes for `duckdb`; no other new package.
+- [ ] **Step 2:** `uv lock && uv sync`, `uv sync --project marketdata`, `uv sync --project backtest`, `uv sync --project hpo`; record the resolved duckdb version in the report.
 - [ ] **Step 3:** Baseline pass counts: `uv run pytest -q`, `uv run --project backtest pytest -c backtest/pyproject.toml -q`, `uv run --project hpo pytest -c hpo/pyproject.toml -q`. Record them.
-- [ ] **Step 4:** Commit the three pyproject files, the three lock files, `marketdata/__init__.py`, `tests/marketdata/__init__.py`.
+- [ ] **Step 4:** Commit `pyproject.toml`, `uv.lock`, `marketdata/pyproject.toml`, `marketdata/uv.lock`, any other lock file the syncs changed, `marketdata/__init__.py`, `tests/marketdata/__init__.py`.
 
 ### Task 1: Move the generic helpers to `app/shared`
 
-**Files:** Create `app/shared/__init__.py`, `app/shared/files.py`, `app/shared/clock.py`, `app/shared/runs.py`, `app/shared/mailer.py`. Modify every importer listed by `grep -rn "app.market.common\|app.market import mailer" app backtest hpo`; `app/market/common.py` re-exports from `app/shared` until Task 18.
+**Files:** Create `app/shared/__init__.py`, `app/shared/files.py`, `app/shared/clock.py`, `app/shared/runs.py`, `app/shared/mailer.py`. Modify every importer listed by `grep -rn "app.market.common\|app.market import mailer" app backtest hpo`; `app/market/common.py` re-exports from `app/shared` until Task 19.
 
 **Interfaces:**
 - Produces: `app.shared.files`: `safe_path`, `atomic`, `write_csv`, `read_json`, `newest_dated`, `read_symbols`; `app.shared.clock`: `IST`, `iso`, `shift`; `app.shared.runs`: `Busy`, `run_lock`, `setup_logging`, `Report`; `app.shared.mailer`: as `app/market/mailer.py`. Same signatures and behaviour as today.
@@ -307,6 +307,7 @@
 
 **Files:** Delete `app/metadata/`, `app/market/`, `app/config/market.json` sections that `marketdata/config.json` now owns, `app/config/nse_calendar.json` (calendar is in the store), the `paths.rawData`/`storage`/`health` and `nse`/`schedule` blocks of `app/config/config.json` (the `filter` block stays), `backtest/{bhav,pituniverse,universe,prep,adjust,links}.py`, the data parts of `backtest/dividends.py` loading, `tests/app/{test_metadata,test_market_core,test_market_data,test_market_stages,test_calendar_sync,test_stage_check}.py`, `tests/backtest/{test_bhav,test_pituniverse,test_universe,test_prep}.py`, `doc/Ticker_Data_System_TDD.md`, `doc/NSE Ticker Metadata Pipeline - TDD.docx`. Modify `Dockerfile.market` (`CMD ["python", "-m", "marketdata", "update"]`, copies `marketdata/`), `README.md`, `CLAUDE.md`, `doc/LOCAL_SETUP.md`. Create `doc/marketdata/architecture.md`, `doc/marketdata/how-to.md`.
 
+- [ ] **Step 0:** Before deleting anything, freeze every test that compares the new code with the old code (Task 4 `test_matches_old_adjuster`, Task 6 `test_live_buckets_matches_filter` and the ported link cases, Task 11 `test_tri_csv_import_matches_old`, Task 17 `test_marketdata_parity`): run the old side once, save its output as a fixture under `tests/marketdata/fixtures/frozen/` or `tests/backtest/fixtures/frozen/`, and change the test to compare with the fixture, so it keeps passing after the old code is gone.
 - [ ] **Step 1:** Delete; `grep -rn "app.market\|app.metadata\|backtest.bhav\|pituniverse\|backtest.prep" --include=*.py --include=*.md --include=*.toml --include=Dockerfile* .` returns nothing outside `docs/superpowers/`.
 - [ ] **Step 2:** Docs: `architecture.md` (ports table, routing, store tables, read API, at-least-once and missed runs, derivatives path, WAF/SOLID); `how-to.md` (first fill on Beast, set `MARKETDATA_HOME`, set the four `ANGEL_*` variables in Windows user environment variables, `schedule --install`, `status`, `verify`, add a source in 5 steps, change source order); README replaces the metadata and market stage sections with one market data section and the new daily order (Ledger 16:30, MarketData 20:30 + catch-up, Signals 21:30 Fri, Run 21:45, Evaluate 22:30); CLAUDE.md gains the `marketdata` rules (core boundary, no secrets, read-only broker, `MARKETDATA_HOME` outside OneDrive).
 - [ ] **Step 3:** All four test suites pass; `ruff check .`; coverage reported for `marketdata`.
