@@ -204,8 +204,8 @@ class SmartApi:
 
     def _login(self) -> None:
         """loginByPassword. A refusal latches; an invalid TOTP first waits for the next step and tries once more. At MAX_LOGIN_POSTS
-        sent the instance latches instead of sending. Rate limits, 5xx answers (with or without an error body) and transport errors are raised as they are, for the
-        router to retry within that cap."""
+        sent the instance latches instead of sending. Rate limits, 5xx answers (with or without an error body) and transport errors
+        are raised as they are, for the router to retry within that cap."""
         secrets, clock = self._secrets(), self._clock or time.time
         now = clock()
         for attempt in range(2):
