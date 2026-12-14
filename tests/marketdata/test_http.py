@@ -49,6 +49,9 @@ class CountingBucket:
     def take(self, cost: int = 1) -> None:
         self.taken += 1
 
+    def done(self) -> None:
+        pass
+
 
 def client(session, source="test", headers=None, breaker=None, records=None, **kw) -> HttpClient:
     return HttpClient(
@@ -88,13 +91,98 @@ def test_transport_error_message_has_no_secrets():
     http = client(FakeSession(boom), records=records)
     with pytest.raises(SourceError) as err:
         http.get("https://api.example.test/data?api_key=FAKE-QUERYKEY-333")
-    assert "FAKE-QUERYKEY-333" not in str(err.value) and "ConnectionError" in str(err.value)
-    assert err.value.__suppress_context__
+    assert "ConnectionError" in str(err.value)
+    assert err.value.__cause__ is None and err.value.__context__ is None, "the transport error, with its URL, is not chained"
+    chain, exc = [], err.value
+    while exc is not None:
+        chain += [str(exc), repr(exc)]
+        exc = exc.__cause__ or exc.__context__
+    assert not any("FAKE-QUERYKEY-333" in text for text in chain)
     assert records[0].outcome == "error" and records[0].status is None
+
+
+class EventBucket:
+    """Logs take and done into a shared list, so tests can see their order against the requests."""
+
+    def __init__(self, events: list, on_take=None):
+        self.events = events
+        self.on_take = on_take
+
+    def take(self, cost: int = 1) -> None:
+        self.events.append("take")
+        if self.on_take:
+            self.on_take()
+
+    def done(self) -> None:
+        self.events.append("done")
+
+
+class EventSession(FakeSession):
+    def __init__(self, events: list, *responses):
+        super().__init__(*responses)
+        self.events = events
+
+    def request(self, *args, **kw):
+        self.events.append("request")
+        return super().request(*args, **kw)
+
+
+def test_done_after_every_request():
+    events = []
+    session = EventSession(events, FakeResponse(200, b"ok"), FakeResponse(500, "broken"), requests.Timeout("slow"), FakeResponse(429, "slow down"))
+    http = client(session, bucket=EventBucket(events))
+    assert http.get("https://api.example.test/a") == b"ok"
+    for error in (SourceError, SourceError, RateLimited):
+        with pytest.raises(error):
+            http.get("https://api.example.test/a")
+    assert events == ["take", "request", "done"] * 4, "the gap runs from the end of every call, failed ones too"
+
+
+def test_breaker_rechecked_after_waiting_for_a_token():
+    events, breaker = [], Breaker(trip_after=1)
+    session = EventSession(events, FakeResponse(200, b"never sent"))
+    http = client(session, breaker=breaker, bucket=EventBucket(events, on_take=lambda: breaker.record(ok=False, rate_limited=True)))
+    with pytest.raises(Paused):
+        http.get("https://api.example.test/a")
+    assert session.calls == [] and events == ["take"], "the breaker opened while this call waited: it is not sent"
+
+
+def test_body_error_is_an_error_but_not_a_rate_limit():
+    def smartapi_error(body: dict) -> str | None:
+        return None if body.get("status") else f"{body.get('errorcode')}: {body.get('message')}"
+
+    records, breaker = [], Breaker(trip_after=5)
+    rate_limited = FakeResponse(429, "slow down")
+    answers = [rate_limited] * 4 + [FakeResponse(200, '{"status": false, "errorcode": "AG8001", "message": "Invalid Token"}'), rate_limited]
+    session = FakeSession(*answers, FakeResponse(200, '{"status": true, "data": [1]}'))
+    http = client(session, source="smartapi", breaker=breaker, records=records, body_error=smartapi_error)
+    for _ in range(4):
+        with pytest.raises(RateLimited):
+            http.get("https://api.example.test/candles")
+    with pytest.raises(SourceError) as err:
+        http.post_json("https://api.example.test/candles", {"symboltoken": "1"}, {})
+    assert type(err.value) is SourceError and err.value.reason == "AG8001: Invalid Token"
+    assert records[-1].outcome == "error" and not breaker.open
+    with pytest.raises(RateLimited):
+        http.get("https://api.example.test/candles")
+    assert breaker.open, "the body error neither counted nor reset the rate-limit streak"
+
+    records, breaker = [], Breaker(trip_after=2)
+    session = FakeSession(rate_limited, FakeResponse(200, '{"status": true, "data": [1]}'), rate_limited)
+    http = client(session, source="smartapi", breaker=breaker, records=records, body_error=smartapi_error)
+    with pytest.raises(RateLimited):
+        http.get("https://api.example.test/candles")
+    assert http.post_json("https://api.example.test/candles", {}, {}) == {"status": True, "data": [1]}
+    with pytest.raises(RateLimited):
+        http.get("https://api.example.test/candles")
+    assert not breaker.open and [r.outcome for r in records] == ["rate_limited", "ok", "rate_limited"], "a real success resets the streak"
 
 
 def test_redact_url():
     assert redact_url("https://user:FAKE-PASSWORD-555@h.test/p?apiKey=FAKE-QUERYKEY-333&a=1", {"b": 2}) == "https://h.test/p?apiKey=redacted&a=1&b=2"
+    as_dict = redact_url("https://h.test/p", {"a": 1, "skip": None, "many": ["x", None, "y"], "token": "FAKE-PARAMTOKEN-444"})
+    as_list = redact_url("https://h.test/p", [("a", 1), ("skip", None), ("many", "x"), ("many", "y"), ("token", "FAKE-PARAMTOKEN-444")])
+    assert as_dict == as_list == "https://h.test/p?a=1&many=x&many=y&token=redacted"
     assert redact_url("https://h.test/p") == "https://h.test/p"
     assert redact_url("http://h.test:8080/p?Auth=FAKE-BEARER-111#frag") == "http://h.test:8080/p?Auth=redacted"
 
@@ -127,14 +215,16 @@ def test_rate_limits_trip_breaker_then_fail_fast():
 
 
 def test_post_json_merges_headers_and_returns_dict():
+    records = []
     session = FakeSession(FakeResponse(200, '{"status": true, "data": [[1, 2]]}'), FakeResponse(200, "<html>not json</html>"))
-    http = client(session, headers={"Accept": "application/json"}, timeout=12)
+    http = client(session, headers={"Accept": "application/json"}, timeout=12, records=records)
     assert http.post_json("https://api.example.test/x", {"a": 1}, {"X-PrivateKey": "FAKE-PRIVATEKEY-222"}) == {"status": True, "data": [[1, 2]]}
     sent = session.calls[0]
     assert sent["method"] == "POST" and sent["json"] == {"a": 1} and sent["timeout"] == 12
     assert sent["headers"] == {"Accept": "application/json", "X-PrivateKey": "FAKE-PRIVATEKEY-222"}
-    with pytest.raises(SourceError, match="not JSON"):
+    with pytest.raises(SourceError, match="not JSON") as err:
         http.post_json("https://api.example.test/x", {}, {})
+    assert err.value.__context__ is None and [r.outcome for r in records] == ["ok", "error"]
 
 
 def test_nse_warm_up_only_when_asked():
@@ -163,8 +253,22 @@ def test_nse_warm_up_only_when_asked():
     assert len(session.calls) == 1 and "User-Agent" not in session.calls[0]["headers"]
 
 
+def test_warm_up_sends_no_secret_headers():
+    session = FakeSession(FakeResponse(401, "no cookie"), FakeResponse(403, "home"), FakeResponse(200, '{"ok": true}'))
+    headers = {"Authorization": "Bearer FAKE-BEARER-111", "X-Api-Key": "FAKE-QUERYKEY-333", "Accept": "application/json", "X-SourceID": "WEB"}
+    http = client(session, source="nse_site", headers=headers, home_url="https://www.nseindia.com")
+    call_headers = {"X-PrivateKey": "FAKE-PRIVATEKEY-222", "Authorization": "Bearer FAKE-BEARER-111"}
+    assert http.post_json("https://www.nseindia.com/api/x", {}, call_headers) == {"ok": True}
+    first, warm, again = (c["headers"] for c in session.calls)
+    assert session.calls[1]["url"] == "https://www.nseindia.com"
+    assert warm == {**http_mod.NSE_HEADERS, "Accept": "application/json", "X-SourceID": "WEB"}, "browser headers and only the non-secret client headers"
+    assert first == again and again["Authorization"] == "Bearer FAKE-BEARER-111" and again["X-PrivateKey"] == "FAKE-PRIVATEKEY-222"
+
+
 def test_default_session_created_at_call_time(monkeypatch):
-    fake = FakeSession(FakeResponse(200, b"x"))
-    monkeypatch.setattr(http_mod.requests, "Session", lambda: fake)
+    fake, made = FakeSession(FakeResponse(200, b"x"), FakeResponse(200, b"y")), []
+    monkeypatch.setattr(http_mod.requests, "Session", lambda: made.append(1) or fake)
     http = HttpClient("test", bucket=CountingBucket(), breaker=Breaker(), recorder=None, headers={})
-    assert http.get("https://api.example.test/") == b"x" and len(fake.calls) == 1
+    assert made == [], "no session until the first call"
+    assert http.get("https://api.example.test/") == b"x" and http.get("https://api.example.test/") == b"y"
+    assert made == [1] and len(fake.calls) == 2

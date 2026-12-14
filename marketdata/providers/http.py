@@ -2,7 +2,9 @@
 
 import logging
 import re
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -43,12 +45,13 @@ def redact_headers(headers: dict) -> dict:
     return {name: ("redacted" if is_secret(name) else value) for name, value in headers.items()}
 
 
-def redact_url(url: str, params: dict | None = None) -> str:
-    """The URL with params merged in, user info dropped and secret query values replaced."""
+def redact_url(url: str, params: dict | list[tuple] | None = None) -> str:
+    """The URL with params (a dict or (name, value) pairs) merged in as requests sends them (None values skipped), user info dropped
+    and secret query values replaced."""
     parts = urlsplit(url)
     query = parse_qsl(parts.query, keep_blank_values=True)
-    for name, value in (params or {}).items():
-        query.extend((name, v) for v in (value if isinstance(value, list | tuple) else [value]))
+    for name, value in params.items() if isinstance(params, dict) else params or []:
+        query.extend((name, v) for v in (value if isinstance(value, list | tuple) else [value]) if v is not None)
     query = [(name, "redacted" if is_secret(name) else value) for name, value in query]
     host = (parts.hostname or "") + (f":{parts.port}" if parts.port else "")
     return urlunsplit((parts.scheme, host, parts.path, urlencode(query, safe="/:"), ""))
@@ -68,10 +71,26 @@ class HttpClient:
     """GET and POST for one source through its bucket and breaker; every call goes to `recorder` as a CallRecord.
 
     NSE hosts get a browser user agent, and a cookie warm-up on home_url only when a 401/403 asks for it (the NSE home page
-    itself answers 403, so the warm-up's own status is ignored). A None session is a requests.Session made at first use.
+    itself answers 403, so the warm-up's own status is ignored); the warm-up carries no secret header. A None session is a
+    requests.Session made at first use.
+
+    `body_error(json)` names an error a source reports inside an HTTP 200 answer (SmartAPI's {"status": false, "errorcode": ...}), or
+    returns None. Its text goes into the SourceError, so it must return only codes and messages taken from the body, never a secret.
     """
 
-    def __init__(self, source: str, bucket, breaker, recorder, headers: dict, timeout: float = 30, session=None, home_url: str = NSE_HOME, clock=None):
+    def __init__(
+        self,
+        source: str,
+        bucket,
+        breaker,
+        recorder,
+        headers: dict,
+        timeout: float = 30,
+        session=None,
+        home_url: str = NSE_HOME,
+        clock=None,
+        body_error: Callable[[dict], str | None] | None = None,
+    ):
         self.source = source
         self.bucket = bucket
         self.breaker = breaker
@@ -79,26 +98,42 @@ class HttpClient:
         self.headers = dict(headers)
         self.timeout = timeout
         self.home_url = home_url
+        self.body_error = body_error
         self._session = session
+        self._session_lock = threading.Lock()
         self._clock = clock
 
     @property
     def session(self):
-        if self._session is None:
-            self._session = requests.Session()
-        return self._session
+        with self._session_lock:
+            if self._session is None:
+                self._session = requests.Session()
+            return self._session
 
-    def get(self, url: str, params: dict | None = None) -> bytes:
-        return self._call("GET", url, params=params).content
+    def get(self, url: str, params: dict | list[tuple] | None = None) -> bytes:
+        resp, safe, seconds = self._call("GET", url, params=params)
+        self._succeeded(resp, safe, seconds)
+        return resp.content
 
     def post_json(self, url: str, body, headers: dict) -> dict:
-        resp = self._call("POST", url, body=body, headers=headers, check_body=True)
+        resp, safe, seconds = self._call("POST", url, body=body, headers=headers, check_body=True)
         try:
-            return resp.json()
+            data = resp.json()
         except ValueError:
-            raise SourceError(self.source, f"POST {redact_url(url)}: answer is not JSON", resp.status_code) from None
+            error = f"POST {safe}: answer is not JSON"  # raised below, so the parse error (which quotes the body) isn't chained
+        else:
+            error = self.body_error(data) if self.body_error else None
+        if error:
+            self._record(resp, safe, seconds, "error")  # an error, but not a rate limit: the breaker's streak stays as it is
+            raise SourceError(self.source, error, resp.status_code)
+        self._succeeded(resp, safe, seconds)
+        return data
 
     def _call(self, method: str, url: str, params=None, body=None, headers=None, check_body=False):
+        """Send through the breaker and bucket: (response, safe URL, seconds) for an HTTP answer below 400 that isn't a rate limit.
+
+        Rate limits and HTTP errors are recorded and raised here; the caller records the outcome of an answer it accepts.
+        """
         safe = redact_url(url, params)
         if self.breaker.open:
             raise Paused(self.source, "paused: too many rate-limit refusals this run")
@@ -106,7 +141,7 @@ class HttpClient:
         resp, seconds = self._send(method, url, safe, params, body, sent)
         if resp.status_code in (401, 403) and _is_nse(url) and not is_rate_limited(resp.status_code, resp.text):
             self._record(resp, safe, seconds, "error")
-            self._warm_up(sent)
+            self._warm_up()
             resp, seconds = self._send(method, url, safe, params, body, sent)
         text = resp.text if (check_body or resp.status_code >= 400) else ""
         if is_rate_limited(resp.status_code, text):
@@ -117,27 +152,42 @@ class HttpClient:
             self.breaker.record(ok=False)
             self._record(resp, safe, seconds, "error")
             raise SourceError(self.source, f"{method} {safe}: HTTP {resp.status_code}", resp.status_code)
+        return resp, safe, seconds
+
+    def _succeeded(self, resp, safe: str, seconds: float) -> None:
         self.breaker.record(ok=True)
         self._record(resp, safe, seconds, "ok")
-        return resp
 
     def _send(self, method, url, safe, params, body, headers):
-        """One request through the bucket: (response, seconds). A transport error is recorded and raised without its message."""
+        """One request through the bucket: (response, seconds). A transport error is recorded and raised without its message.
+
+        The breaker is checked again once the token comes, as another thread may have opened it meanwhile. The bucket hears when the
+        request ends, failed or not, so the source's gap runs from the end of each call.
+        """
         clock = self._clock or time.monotonic
         self.bucket.take()
+        if self.breaker.open:
+            raise Paused(self.source, "paused: too many rate-limit refusals this run")
         start = clock()
         log.debug("%s %s %s headers=%s", self.source, method, safe, redact_headers(headers))
+        failure = None
         try:
             resp = self.session.request(method, url, params=params, json=body, headers=headers, timeout=self.timeout)
         except requests.RequestException as exc:
+            failure = type(exc).__name__  # only the name: the message may hold the URL and its secrets
+        finally:
+            self.bucket.done()
+        if failure is not None:  # raised outside the except, so the transport error is neither cause nor context
             self._emit(CallRecord(self.source, safe, None, 0, clock() - start, "error"))
             self.breaker.record(ok=False)
-            raise SourceError(self.source, f"{method} {safe}: {type(exc).__name__}") from None
+            raise SourceError(self.source, f"{method} {safe}: {failure}")
         return resp, clock() - start
 
-    def _warm_up(self, headers: dict) -> None:
-        """Fetch the NSE home page for its cookies; its status (403 as often as not) doesn't matter."""
+    def _warm_up(self) -> None:
+        """Fetch the NSE home page for its cookies, with browser headers and only the non-secret client headers; its status
+        (403 as often as not) doesn't matter."""
         safe = redact_url(self.home_url)
+        headers = {**NSE_HEADERS, **{name: value for name, value in self.headers.items() if not is_secret(name)}}
         try:
             resp, seconds = self._send("GET", self.home_url, safe, None, None, headers)
         except SourceError:

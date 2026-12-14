@@ -59,7 +59,7 @@ def test_hourly_budget_blocks():
     bucket = TokenBucket(SourceLimits(calls_per_second=100, hourly_budget=5), clock=fake.clock, sleep=fake.sleep)
     times = take_times(bucket, fake, 6)
     assert times[4] - times[0] < 1
-    assert times[5] >= times[0] + 3600 - 1e-9
+    assert times[5] == pytest.approx(times[0] + 3600)
 
     # Yahoo: one batch of 50 every 15 s and 2,000 requests an hour, so the 41st batch waits for the hour to roll.
     fake = FakeTime()
@@ -67,10 +67,54 @@ def test_hourly_budget_blocks():
     times = take_times(yahoo, fake, 41, cost=50)
     assert min(b - a for a, b in zip(times, times[1:], strict=False)) >= 15 - 1e-9
     assert times[39] - times[0] < 3600
-    assert times[40] >= times[0] + 3600 - 1e-9
+    assert times[40] == pytest.approx(times[0] + 3600)
 
     with pytest.raises(ValueError):
         yahoo.take(2001)
+
+    # Mixed costs: a call of 50 needs only the 60-cost call to expire, not the later 30-cost one.
+    fake = FakeTime()
+    bucket = TokenBucket(SourceLimits(calls_per_second=100, hourly_budget=100), clock=fake.clock, sleep=fake.sleep)
+    first = take_times(bucket, fake, 1, cost=60)[0]
+    second = take_times(bucket, fake, 1, cost=30)[0]
+    assert second - first < 1
+    assert take_times(bucket, fake, 1, cost=50)[0] == pytest.approx(first + 3600)
+
+
+def test_gap_measured_from_end_of_call():
+    fake = FakeTime()
+    yahoo = TokenBucket(SourceLimits(calls_per_second=1 / 15, rows_per_call=50, hourly_budget=2000), clock=fake.clock, sleep=fake.sleep)
+    yahoo.take(50)
+    fake.now += 10  # the batch takes 10 s
+    yahoo.done()
+    yahoo.take(50)
+    assert fake.now == pytest.approx(1000 + 10 + 15), "the next batch waits a full gap after the previous one ended"
+
+    fake = FakeTime()
+    quick = TokenBucket(SourceLimits(calls_per_second=2), clock=fake.clock, sleep=fake.sleep)
+    quick.take()
+    fake.now += 0.1
+    quick.done()
+    quick.take()
+    assert fake.now == pytest.approx(1000.6), "a quick call: the gap runs from its end"
+
+    fake = FakeTime()
+    idle = TokenBucket(SourceLimits(calls_per_second=2), clock=fake.clock, sleep=fake.sleep)
+    idle.done()  # done before any take only sets the gap from now
+    idle.take()
+    assert fake.now == pytest.approx(1000.5)
+
+
+def test_bad_arguments_rejected():
+    bucket = TokenBucket(SourceLimits(calls_per_second=2), clock=FakeTime().clock, sleep=lambda s: pytest.fail("slept"))
+    with pytest.raises(ValueError):
+        bucket.take(-1)
+    calls = []
+    for kw in ({"jitter": 1.0}, {"jitter": -0.1}, {"jitter": 1.5}, {"attempts": 0}, {"attempts": -2}):
+        with pytest.raises(ValueError):
+            retry(lambda: calls.append(1), sleep=lambda s: pytest.fail("slept"), **kw)
+    assert calls == [], "bad arguments are rejected before any call"
+    assert retry(lambda: "ok", jitter=0.0, attempts=1) == "ok"
 
 
 def test_breaker_trips_after_five_rate_limits():
