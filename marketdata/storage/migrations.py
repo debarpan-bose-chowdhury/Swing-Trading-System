@@ -1,5 +1,6 @@
-"""Numbered schema migrations. Migration 1 is schema.sql; a later change adds the next number and never edits an applied one."""
+"""Numbered schema migrations. Migration 1 is schema.sql; once shipped, a change adds the next number and never edits an applied one."""
 
+from contextlib import suppress
 from pathlib import Path
 
 import duckdb
@@ -29,6 +30,7 @@ def migrate(con: duckdb.DuckDBPyConnection) -> int:
         con.execute("INSERT INTO meta VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [str(pending[-1])])
         con.execute("COMMIT")
     except BaseException:
-        con.execute("ROLLBACK")
+        with suppress(duckdb.Error):  # a failed statement may have ended the transaction: keep the original error
+            con.execute("ROLLBACK")
         raise
     return pending[-1]

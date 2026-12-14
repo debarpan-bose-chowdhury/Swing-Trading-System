@@ -193,7 +193,7 @@ def test_option_rows_fit(store):
     )
     with store.write(None, 1) as w:
         ids = w.upsert_instruments([opt, nifty])
-        w.upsert_bars(bars("NIFTY26DEC24000CE", ["2026-12-14"], close=210.5, oi=12345))
+        w.upsert_bars(bars("NIFTY26DEC24000CE", ["2026-12-14"], close=210.5, oi=12345), kind="option")
     got = store.instruments("option")
     row = got.iloc[0]
     assert (row.symbol, row.underlying, row.underlying_id, row.expiry, row.strike, row.option_type, row.lot_size) == (
@@ -260,7 +260,7 @@ def test_last_session(store):
     with store.write(None, 2) as w:
         w.upsert_instruments([Instrument(symbol="NIFTY 50", kind="index")])
         w.upsert_bars(bars("AAA", ["2020-01-02", "2020-01-03"]))
-        w.upsert_bars(bars("NIFTY 50", ["2020-01-06"]))  # an index day ahead of the stocks doesn't make the market current
+        w.upsert_bars(bars("NIFTY 50", ["2020-01-06"]), kind="index")  # an index day ahead of the stocks doesn't make the market current
         w.upsert_caps(pd.DataFrame({"symbol": ["AAA"], "date": ["2020-01-03"], "market_cap": [1e9]}), source="nse_site")
         w.set_calendar({"2020-12-25": "holiday"})
         w.upsert_tri(pd.DataFrame({"index": ["NIFTY 50 TRI"], "date": ["2020-01-02"], "value": [1.0]}), source="niftyindices")
@@ -405,7 +405,7 @@ def test_second_writer_is_busy(store):
                 pass
 
 
-def test_two_thousand_symbols_a_year_under_two_seconds(store):
+def test_two_thousand_symbols_a_year_well_under_five_seconds(store):
     symbols = [f"S{i:04d}" for i in range(2000)]
     days = weekdays("2020-01-01", 250)
     n = len(symbols) * len(days)
@@ -432,5 +432,328 @@ def test_two_thousand_symbols_a_year_under_two_seconds(store):
         w.upsert_bars(frame)
     got = store.bars(list(ids.values()), None, None)
     took = time.perf_counter() - start
+    print(f"2,000 x 250 write + read: {took:.2f} s")
     assert len(got) == n
-    assert took < 2.0, f"{took:.2f} s"
+    assert took < 5.0, f"{took:.2f} s"  # about 1.3 s here; the loose bound keeps a busy Beast from flaking
+
+
+# ---------------------------------------------------------------- review fixes: ids, kinds, links and merges
+
+
+def links(*rows, source="manual") -> pd.DataFrame:
+    return pd.DataFrame([{"old": o, "new": n, "date": d, "source": source} for o, n, d in rows])
+
+
+def raw(store, sql: str, params=None):
+    con = duckdb.connect(str(store.path), read_only=True)
+    try:
+        return con.execute(sql, params or []).fetchall()
+    finally:
+        con.close()
+
+
+def test_reused_symbol_with_a_new_isin_gets_a_new_id(store):
+    with store.write(None, 1) as w:
+        old = w.upsert_instruments([equity("AAA", isin="INE111A01011")])["AAA"]
+        w.upsert_bars(bars("AAA", weekdays("2020-01-01", 3), close=10.0))
+    with store.write(None, 2) as w:  # AAA renamed to BBB on 2020-02-03; the same ISIN renames the row
+        w.add_links(links(("AAA", "BBB", "2020-02-03")))
+        assert w.upsert_instruments([equity("BBB", isin="INE111A01011")])["BBB"] == old
+        w.upsert_bars(bars("BBB", weekdays("2020-02-03", 2), close=11.0))
+    with store.write(None, 3) as w:  # a new company lists as AAA a year later
+        new = w.upsert_instruments([equity("AAA", isin="INE999Z01010", listed="2021-03-01")])["AAA"]
+        assert new != old
+        w.upsert_bars(bars("AAA", weekdays("2021-03-01", 2), close=50.0))
+        w.upsert_bars(bars("AAA", ["2020-01-06"], close=12.0))  # a late correction of the old company's day still lands on the old id
+    got = store.bars(None, None, None)
+    assert got[got.instrument_id == old].date.tolist() == ["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-06", "2020-02-03", "2020-02-04"]
+    assert set(got[got.instrument_id == old].symbol) == {"BBB"}
+    assert got[got.instrument_id == new].date.tolist() == ["2021-03-01", "2021-03-02"] and set(got[got.instrument_id == new].symbol) == {"AAA"}
+    with store.write(None, 4) as w:  # the old company upserted under its old symbol and ISIN changes nothing
+        assert w.upsert_instruments([equity("AAA", isin="INE111A01011")])["AAA"] == old
+    assert store.instruments("equity").set_index("instrument_id").symbol.to_dict() == {old: "BBB", new: "AAA"}
+
+
+def test_reused_symbol_held_by_both_companies_routes_by_listing(store):
+    with store.write(None, 1) as w:  # no link: the old company still holds the symbol when the new one lists
+        old = w.upsert_instruments([equity("AAA", isin="INE111A01011", listed="2010-01-04", delisted="2019-06-01")])["AAA"]
+        new = w.upsert_instruments([equity("AAA", isin="INE999Z01010", listed="2021-03-01")])["AAA"]
+        w.upsert_bars(bars("AAA", ["2019-05-31", "2021-03-01"]))
+    assert old != new
+    got = store.bars(None, None, None)
+    assert got[["instrument_id", "date"]].values.tolist() == [[old, "2019-05-31"], [new, "2021-03-01"]]
+
+
+def test_isin_match_renames_and_a_face_value_split_keeps_the_id(store):
+    with store.write(None, 1) as w:
+        iid = w.upsert_instruments([equity("INFY", isin="INE009A01013")])["INFY"]
+    with store.write(None, 2) as w:
+        assert w.upsert_instruments([equity("INFOSYS", isin="INE009A01013")])["INFOSYS"] == iid  # a rename known only by ISIN
+        assert w.upsert_instruments([equity("INFOSYS", isin="INE009A01021")])["INFOSYS"] == iid  # a face-value split: same issuer, new serial
+    inst = store.instruments("equity")
+    assert inst[["instrument_id", "symbol", "isin"]].values.tolist() == [[iid, "INFOSYS", "INE009A01021"]]
+
+
+def test_two_kinds_share_a_symbol(store):
+    with store.write(None, 1) as w:
+        ids = w.upsert_instruments([equity("NIFTY", isin="INE000N01011")])
+        ids |= {"index": w.upsert_instruments([Instrument(symbol="NIFTY", kind="index")])["NIFTY"]}
+        w.upsert_bars(bars("NIFTY", ["2020-01-02"], close=100.0))
+        w.upsert_bars(bars("NIFTY", ["2020-01-02"], close=12000.0), kind="index")
+        w.upsert_caps(pd.DataFrame({"symbol": ["NIFTY"], "date": ["2020-01-02"], "market_cap": [1e9]}), source="nse_site")
+        w.upsert_actions([Action("NIFTY", "2020-01-02", "dividend", None, 1.0, "nse_site")], first_seen="2020-01-01")
+    assert ids["NIFTY"] != ids["index"]
+    inst = store.instruments()
+    assert sorted(inst.kind) == ["equity", "index"]
+    got = store.bars(None, None, None).set_index("instrument_id").close.to_dict()
+    assert got == {ids["NIFTY"]: 100.0, ids["index"]: 12000.0}
+    assert store.caps().instrument_id.tolist() == [ids["NIFTY"]]
+    assert len(store.actions([ids["NIFTY"]], None, None)) == 1 and store.actions([ids["index"]], None, None) == []
+    with pytest.raises(ValueError, match="kind"):
+        with store.write(None, 2) as w:  # an ISIN can't move an id to another kind
+            w.upsert_instruments([Instrument(symbol="NIFTYX", kind="index", isin="INE000N01011")])
+    with pytest.raises(ValueError, match="kind"):
+        with store.write(None, 3) as w:
+            w.upsert_bars(bars("NIFTY", ["2020-01-03"]), kind="stock")
+
+
+def test_add_links_merges_only_what_its_own_links_join(store):
+    with store.write(None, 1) as w:
+        old_a = w.upsert_instruments([equity("AAA", isin="INE111A01011")])["AAA"]
+    with store.write(None, 2) as w:
+        w.add_links(links(("AAA", "BBB", "2020-02-03")))
+        assert w.upsert_instruments([equity("BBB", isin="INE111A01011")])["BBB"] == old_a
+        new_a = w.upsert_instruments([equity("AAA", isin="INE999Z01010", listed="2021-03-01")])["AAA"]
+        ccc, ddd = w.upsert_instruments([equity("CCC"), equity("DDD", listed="2022-01-03")]).values()
+    with store.write(None, 3) as w:
+        w.add_links(links(("CCC", "DDD", "2022-01-03")))
+        w.add_links(links(("AAA", "BBB", "2020-02-03")))  # the same link again joins nothing new
+    inst = store.instruments("equity").set_index("instrument_id").symbol.to_dict()
+    assert inst == {old_a: "BBB", new_a: "AAA", ccc: "DDD"} and ddd not in inst
+    assert store.issues().kind.tolist() == ["merge"]
+
+
+def test_links_never_merge_different_companies_unless_isin_linked(store):
+    with store.write(None, 1) as w:
+        ids = w.upsert_instruments([equity("OLD1", isin="INE111A01011"), equity("NEW1", isin="INE222B01011", listed="2020-02-03")])
+        more = w.upsert_instruments([equity("OLD2", isin="INE333C01011"), equity("NEW2", isin="INE444D01011", listed="2020-02-03")])
+        idx = w.upsert_instruments([Instrument(symbol="OLD1", kind="index")])
+    with store.write(None, 2) as w:
+        w.add_links(links(("OLD1", "NEW1", "2020-02-03")))  # a manual link between two issuers: kept, but no merge
+        w.add_links(links(("OLD2", "NEW2", "2020-02-03"), source="ISIN"))  # an ISIN link merges
+    with store.write(None, 3) as w:
+        w.upsert_bars(bars("OLD1", ["2020-01-02"]))  # the refused link doesn't carry the other company's rows away either
+    left = set(store.instruments().instrument_id)
+    assert {ids["OLD1"], ids["NEW1"], idx["OLD1"]} <= left
+    assert len({more["OLD2"], more["NEW2"]} & left) == 1
+    assert store.bars(None, None, None).instrument_id.tolist() == [ids["OLD1"]]
+    assert store.issues().kind.tolist() == ["merge_refused", "merge"]
+
+
+def test_merge_conflict_newest_symbol_wins_and_is_logged(store):
+    with store.write(None, 1) as w:
+        ids = w.upsert_instruments([equity("OLDNAME"), equity("NEWNAME", listed="2020-02-03")])
+        w.upsert_bars(bars("OLDNAME", ["2020-02-03", "2020-02-04", "2020-01-31"], close=10.0))
+        w.upsert_bars(bars("NEWNAME", ["2020-02-03", "2020-02-04"], close=20.0, source="yahoo"))
+        w.upsert_actions([Action("OLDNAME", "2020-02-04", "split", 2.0, None, "nse_site")], first_seen="2020-01-20")
+        w.upsert_actions([Action("NEWNAME", "2020-02-04", "split", 5.0, None, "yahoo")], first_seen="2020-02-01")
+    with store.write("2020-02-05", 2) as w:
+        w.add_links(links(("OLDNAME", "NEWNAME", "2020-02-03")))
+    keep = min(ids.values())
+    got = store.bars(None, None, None)
+    assert got[["instrument_id", "date", "close", "source"]].values.tolist() == [
+        [keep, "2020-01-31", 10.0, "nse_files"],
+        [keep, "2020-02-03", 20.0, "yahoo"],
+        [keep, "2020-02-04", 20.0, "yahoo"],
+    ]
+    assert store.actions(None, None, None) == [Action("NEWNAME", "2020-02-04", "split", 5.0, None, "yahoo")]
+    assert raw(store, "select cast(first_seen as varchar) from actions") == [("2020-01-20",)]  # the earliest knowledge is kept
+    issues = store.issues()
+    assert issues.kind.tolist() == ["merge", "merge_conflict"]
+    detail = issues.detail.iloc[1]
+    assert "3 rows" in detail and "2020-02-03" in detail and "2020-02-04" in detail and "NEWNAME" in detail
+
+
+def test_rolled_back_merge_logs_nothing(store):
+    with store.write(None, 1) as w:
+        w.upsert_instruments([equity("OLDNAME"), equity("NEWNAME", listed="2020-02-03")])
+    with pytest.raises(RuntimeError, match="later step"):
+        with store.write(None, 2) as w:
+            w.add_links(links(("OLDNAME", "NEWNAME", "2020-02-03")))
+            w.log_issue("gap", "kept: an audit row of the failed write", date="2020-02-03")
+            raise RuntimeError("later step")
+    assert len(store.instruments()) == 2
+    assert store.issues().kind.tolist() == ["gap"]
+
+
+# ---------------------------------------------------------------- review fixes: run-level hold and run status
+
+
+def test_hold_takes_the_lock_once_for_several_writes(store, monkeypatch):
+    from marketdata.storage import duckdb_store
+
+    entered = []
+
+    class Counting(duckdb_store.WriterLock):
+        def __enter__(self):
+            entered.append(1)
+            return super().__enter__()
+
+    monkeypatch.setattr(duckdb_store, "WriterLock", Counting)
+    seed(store)
+    entered.clear()
+    other = Store.open(store.home, read_only=True)
+    other.close()
+    with store.hold():
+        with store.write("2020-01-02", 2) as w:
+            w.upsert_bars(bars("AAA", ["2020-01-02"]))
+        with store.hold():  # re-entrant on the same store
+            with store.write("2020-01-03", 2) as w:
+                w.upsert_bars(bars("AAA", ["2020-01-03"]))
+        assert (store.home / "writer.lock").exists()
+        with pytest.raises(Busy):
+            with Store.open(store.home, read_only=False, wait_seconds=0).hold():
+                pass
+    assert len(entered) == 2  # one for the hold, one for the refused second hold
+    assert not (store.home / "writer.lock").exists()
+    assert store.bars(None, None, None).date.tolist() == ["2020-01-02", "2020-01-03"]
+
+
+def test_write_inside_a_hold_refreshes_the_lock_age(store):
+    import os
+
+    lock = store.home / "writer.lock"
+    with store.hold():
+        os.utime(lock, (time.time() - 3600, time.time() - 3600))
+        with store.write(None, 1):
+            pass
+        assert time.time() - lock.stat().st_mtime < 60
+
+
+def test_write_inside_a_reclaimed_hold_is_busy(store):
+    import json
+    import socket
+
+    seed(store)
+    with store.hold():
+        (store.home / "writer.lock").write_text(json.dumps({"pid": 424242, "host": socket.gethostname(), "started": "x"}), encoding="utf-8")
+        with pytest.raises(Busy, match="reclaimed"):
+            with store.write("2020-01-02", 2) as w:
+                w.upsert_bars(bars("AAA", ["2020-01-02"]))
+    assert store.bars(None, None, None).empty
+    assert json.loads((store.home / "writer.lock").read_text(encoding="utf-8"))["pid"] == 424242  # not ours to remove
+
+
+def test_finish_run_records_behind_and_a_later_write_keeps_it(store):
+    seed(store, run_id=8)
+    store.finish_run(8, "behind", error="NSE file for 2020-01-03 missing")
+    with store.write("2020-01-02", 8):
+        pass
+    run = store.runs(1).iloc[0]
+    assert (run.status, run.writes, run.error) == ("behind", 2, "NSE file for 2020-01-03 missing")
+    store.finish_run(9, "behind")  # a run that wrote nothing still gets its row
+    assert store.runs(1)[["run_id", "status", "writes"]].values.tolist() == [[9, "behind", 0]]
+    with pytest.raises(ValueError, match="status"):
+        store.finish_run(9, "busy")
+    con = duckdb.connect(str(store.path))
+    try:
+        with pytest.raises(duckdb.ConstraintException):
+            con.execute("update runs set status = 'busy' where run_id = 9")
+    finally:
+        con.close()
+
+
+def test_keyboard_interrupt_rolls_back(store):
+    seed(store)
+    with pytest.raises(KeyboardInterrupt):
+        with store.write("2020-01-02", 4) as w:
+            w.upsert_bars(bars("AAA", ["2020-01-02"]))
+            raise KeyboardInterrupt
+    assert store.bars(None, None, None).empty
+    assert not (store.home / "writer.lock").exists()
+    run = store.runs(1).iloc[0]
+    assert (run.run_id, run.status) == (4, "failed") and "KeyboardInterrupt" in run.error
+
+
+# ---------------------------------------------------------------- review fixes: opening, migrations
+
+
+def test_different_configuration_retried_only_while_this_process_holds_the_other_mode(store):
+    seed(store)
+
+    def connect(path, read_only):
+        raise duckdb.ConnectionException("Connection Error: Can't open a connection to same database file with a different configuration")
+
+    with pytest.raises(duckdb.ConnectionException):  # no read-write connection of ours is open: a real mismatch, not a lock
+        Store.open(store.home, read_only=True, connect=connect, sleep=lambda s: pytest.fail("retried"))
+
+    reader = Store.open(store.home, read_only=True)
+    waits = []
+
+    def sleep(seconds):  # our own reader blocks the writer: close it, and the retry opens
+        waits.append(seconds)
+        reader.close()
+
+    store._sleep = sleep
+    with store.write("2020-01-02", 2) as w:
+        w.upsert_bars(bars("AAA", ["2020-01-02"]))
+    assert waits and len(store.bars(None, None, None)) == 1
+
+
+def test_reader_retries_a_lock_held_by_another_process(store):
+    import subprocess
+    import sys
+
+    seed(store)
+    code = "import duckdb, sys\ncon = duckdb.connect(sys.argv[1])\nprint('ready', flush=True)\nsys.stdin.readline()\ncon.close()"
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, str(store.path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        errors = []
+
+        def connect(path, read_only):
+            try:
+                return duckdb.connect(path, read_only=read_only)
+            except duckdb.Error as exc:
+                errors.append(str(exc))
+                raise
+
+        def sleep(seconds):  # release the other process's connection, then let the retry open
+            if child.poll() is None:
+                child.stdin.write("go\n")
+                child.stdin.flush()
+                child.wait(10)
+
+        with Store.open(store.home, read_only=True, wait_seconds=30, connect=connect, sleep=sleep) as reader:
+            assert len(reader.instruments()) == 1
+        assert errors and "lock" in errors[0].lower()
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(10)
+
+
+def test_migrate_keeps_the_original_error_when_rollback_fails(monkeypatch, tmp_path):
+    from marketdata.storage import migrations
+
+    bad = tmp_path / "bad.sql"
+    bad.write_text("CREATE TABLE broken (", encoding="utf-8")
+    monkeypatch.setattr(migrations, "MIGRATIONS", {1: bad})
+
+    class Con:
+        def sql(self, q):
+            return duckdb.connect().sql("select 1 where false")
+
+        def execute(self, q, params=None):
+            if q == "ROLLBACK":
+                raise duckdb.TransactionException("cannot rollback - no transaction is active")
+            if q.startswith("CREATE"):
+                raise duckdb.ParserException("syntax error at end of input")
+
+    with pytest.raises(duckdb.ParserException, match="syntax error"):
+        migrations.migrate(Con())

@@ -1,8 +1,10 @@
 """The writer lock: one writer at a time across processes, by a lock file made with O_CREAT | O_EXCL (no fcntl: Beast is Windows).
 
 The file holds the writer's PID, host and start time as JSON. A lock left behind is reclaimed when its PID is dead on this host, or
-when the file is older than stale_after_hours (the only test for a lock written by another host). Never os.kill(pid, 0) on Windows:
-there it calls TerminateProcess and kills the process; Windows asks OpenProcess and GetExitCodeProcess instead.
+when the file is older than stale_after_hours (the only test for a lock written by another host); a long holder calls refresh() to
+reset that age. Reclaiming happens under a second O_EXCL file, writer.lock.reclaim (itself reclaimed after 60 s), so two writers
+that both judge a lock stale can't both take it over. Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills
+the process; Windows asks OpenProcess and GetExitCodeProcess instead.
 """
 
 import json
@@ -11,13 +13,16 @@ import os
 import socket
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from marketdata.errors import Busy
 
 LOCK_NAME = "writer.lock"
+GUARD_SUFFIX = ".reclaim"
+GUARD_STALE_SECONDS = 60  # a reclaim guard older than this was left by a crash mid-reclaim
 STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 ERROR_ACCESS_DENIED = 5
@@ -64,40 +69,94 @@ def pid_alive(pid: int, *, platform: str | None = None, kill: Callable | None = 
 
 
 class WriterLock:
-    """Context manager holding home/writer.lock; raises Busy when another live writer holds it."""
+    """Context manager holding home/writer.lock; raises Busy when another live writer holds it. pause is a test hook, called inside the
+    reclaim guard before the stale lock is re-read and removed."""
 
-    def __init__(self, home: Path, stale_after_hours: float, *, alive: Callable[[int], bool] | None = None, clock: Callable[[], float] | None = None):
+    def __init__(
+        self,
+        home: Path,
+        stale_after_hours: float,
+        *,
+        alive: Callable[[int], bool] | None = None,
+        clock: Callable[[], float] | None = None,
+        pause: Callable[[], None] | None = None,
+    ):
         self.path = Path(home) / LOCK_NAME
+        self.guard = self.path.with_name(LOCK_NAME + GUARD_SUFFIX)
         self.stale_after_hours = stale_after_hours
         self._alive = alive
         self._clock = clock
+        self._pause = pause
         self._mine: dict | None = None
 
     def __enter__(self) -> "WriterLock":
         self.path.parent.mkdir(parents=True, exist_ok=True)
         mine = {"pid": os.getpid(), "host": socket.gethostname(), "started": datetime.now(UTC).astimezone().isoformat(timespec="seconds")}
-        for attempt in range(2):
-            try:
-                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                held = self._read()
-                why = self._stale(held) if attempt == 0 else None
-                if why is None:
-                    raise Busy(f"another writer holds {self.path}: {held or 'unreadable lock file'}") from None
-                if self._read() == held:  # still the lock we judged stale, not one a racing writer just made
-                    log.warning("Reclaiming the writer lock %s (%s): %s", self.path, why, held or "unreadable")
-                    self.path.unlink(missing_ok=True)
-                continue
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(mine, f)
-            self._mine = mine
-            return self
-        raise Busy(f"another writer holds {self.path}")  # pragma: no cover - the second attempt either creates or raises above
+        try:
+            self._create(mine)
+        except FileExistsError:
+            held = self._read()
+            if self._stale(held) is None:
+                raise Busy(f"another writer holds {self.path}: {held or 'unreadable lock file'}") from None
+            self._reclaim(held, mine)
+        self._mine = mine
+        return self
 
     def __exit__(self, *exc) -> None:
         if self._mine is not None and self._read() == self._mine:  # not one another writer reclaimed from us after stale_after_hours
             self.path.unlink(missing_ok=True)
         self._mine = None
+
+    def refresh(self) -> None:
+        """Check the lock file still holds this lock (Busy if another writer reclaimed it) and reset its age to now."""
+        held = self._read()
+        if self._mine is None or held != self._mine:
+            raise Busy(f"the writer lock {self.path} was reclaimed by another writer: {held or 'gone or unreadable'}")
+        os.utime(self.path)
+
+    def _create(self, mine: dict) -> None:
+        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(mine, f)
+
+    def _reclaim(self, held: dict | None, mine: dict) -> None:
+        """Take over the stale lock held, under the reclaim guard: re-read it, remove it and create ours, or raise Busy."""
+        with self._guarded():
+            if self._pause is not None:
+                self._pause()
+            now = self._read()
+            why = self._stale(now)
+            if now != held or why is None:  # a racing writer took it over first, or it came alive
+                raise Busy(f"another writer holds {self.path}: {now or 'unreadable lock file'}")
+            log.warning("Reclaiming the writer lock %s (%s): %s", self.path, why, held or "unreadable")
+            self.path.unlink(missing_ok=True)
+            try:
+                self._create(mine)
+            except FileExistsError:  # a fresh writer created it between our unlink and create
+                raise Busy(f"another writer holds {self.path}") from None
+
+    @contextmanager
+    def _guarded(self) -> Iterator[None]:
+        for attempt in range(2):
+            try:
+                os.close(os.open(self.guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                break
+            except FileExistsError:
+                try:
+                    age = (self._clock or time.time)() - self.guard.stat().st_mtime
+                except FileNotFoundError:
+                    continue  # the other reclaimer just finished: try again
+                if attempt == 0 and age > GUARD_STALE_SECONDS:
+                    log.warning("Removing the reclaim guard %s left %.0f s ago", self.guard, age)
+                    self.guard.unlink(missing_ok=True)
+                    continue
+                raise Busy(f"another writer is reclaiming {self.path}") from None
+        else:
+            raise Busy(f"another writer is reclaiming {self.path}")
+        try:
+            yield
+        finally:
+            self.guard.unlink(missing_ok=True)
 
     def _read(self) -> dict | None:
         try:

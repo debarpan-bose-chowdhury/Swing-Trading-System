@@ -1,29 +1,39 @@
 """The DuckDB store, the only code that knows DuckDB: one file, <home>/marketdata.duckdb, never inside the repository.
 
-Symbols in, ids inside: writers take frames keyed by symbol (BAR_COLS, CAP_COLS, SURV_COLS) and map each symbol to its instrument_id
-through instruments and symbol_links (an old symbol resolves to its newest); reads take ids and return both instrument_id and the
+Symbols in, ids inside: writers take frames keyed by symbol (BAR_COLS, CAP_COLS, SURV_COLS) of one kind (equity by default; an index
+and a stock may share a symbol) and map each row's symbol to its instrument_id; reads take ids and return both instrument_id and the
 current symbol. Dates are ISO text in and out; prices come back float64 and volume int64.
 
+Symbols to ids. An instrument with an ISIN is found by its ISIN first (a new symbol under a known ISIN is a rename), and a stored
+instrument whose ISIN names another issuer is never reused for it, so a retired symbol that NSE hands to a new company gets a new id.
+A face-value split keeps the issuer (the first seven characters, INE009A01013 -> INE009A01021) and the id. Rows resolve by date: a
+link old -> new on day L sends rows of the old symbol dated before L to new's instrument, and rows dated on or after L to the
+instrument that now holds the old symbol, if one does; two instruments holding one symbol split its rows at the later one's listing.
+
 Connections. DuckDB allows one read-write connection per file, and while it is open no other process may open the file (on Windows a
-read-write connection blocks every other open). So a writing Store opens its read-write connection only inside write(), after taking
-the WriterLock, and closes it when the write ends. A read-only Store keeps its connection until close(): a long-lived reader blocks
-writers (on Windows completely), so close it, or use the Store as a context manager, as soon as the reads are done. Opening (either
-way) retries with bounded backoff while the file is locked, then raises Busy. A Store and its connection are for one thread.
+read-write connection blocks every other open). So a writing Store opens its read-write connection only inside write() (and briefly
+in migrate() and finish_run()), after taking the WriterLock, and closes it when the write ends. hold() keeps the lock across the
+writes of a whole run. A read-only Store keeps its connection until close(): a long-lived reader blocks writers (on Windows
+completely), so close it, or use the Store as a context manager, as soon as the reads are done. Opening (either way) retries with
+bounded backoff while the file is locked, then raises Busy. A Store and its connection are for one thread.
 """
 
 import logging
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, suppress
-from datetime import UTC, date, datetime
+from contextlib import ExitStack, contextmanager, suppress
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 import duckdb
+import numpy as np
 import pandas as pd
 
 from marketdata.core.calendar import IST, STATUSES
-from marketdata.core.links import combine, resolve
-from marketdata.core.models import BAR_COLS, CAP_COLS, SURV_COLS, TRI_COLS, Action, Instrument
+from marketdata.core.links import ISIN_SOURCE, combine, resolve
+from marketdata.core.models import BAR_COLS, CAP_COLS, SURV_COLS, TRI_COLS, Action, Instrument, Kind
 from marketdata.errors import Busy
 from marketdata.storage import migrations
 from marketdata.storage.lock import WriterLock
@@ -32,6 +42,9 @@ DB_NAME = "marketdata.duckdb"
 REPO = Path(__file__).resolve().parents[2]
 TEXT_MAX = 500  # longest error or detail text kept in runs, calls and issues
 FIRST_WAIT, LONGEST_WAIT = 0.05, 2.0  # seconds between open attempts: doubling from the first, capped at the longest
+KINDS = get_args(Kind)
+RUN_STATUSES = ("ok", "failed", "partial", "behind")
+UNDERLYING_KINDS = ("index", "equity", "future")
 
 LAST_SESSION = {
     "bars": "SELECT max(b.date) FROM bars b JOIN instruments i USING (instrument_id) WHERE i.kind = 'equity'",  # the whole stock market
@@ -40,12 +53,12 @@ LAST_SESSION = {
     "tri": "SELECT max(date) FROM tri",
     "calendar": "SELECT max(date) FROM calendar",
 }
-# Columns besides instrument_id of the tables a merge of two ids moves.
+# The tables a merge of two ids moves: (key columns besides instrument_id, value columns).
 KEYED_TABLES = {
-    "bars": "date, open, high, low, close, prev_close, volume, value, open_interest, source, first_seen",
-    "actions": "ex_date, kind, ratio, amount, source, first_seen",
-    "market_caps": "date, market_cap, source",
-    "surveillance": "date, list, stage, source",
+    "bars": (("date",), ("open", "high", "low", "close", "prev_close", "volume", "value", "open_interest", "source", "first_seen")),
+    "actions": (("ex_date", "kind"), ("ratio", "amount", "source", "first_seen")),
+    "market_caps": (("date",), ("market_cap", "source")),
+    "surveillance": (("date", "list"), ("stage", "source")),
 }
 INSTRUMENT_ATTRS = (
     "kind",
@@ -62,8 +75,25 @@ INSTRUMENT_ATTRS = (
     "name",
     "delisted",
 )
+ROW_FIELDS = ("instrument_id", *INSTRUMENT_ATTRS, "listed")
 
 log = logging.getLogger("marketdata.storage")
+
+# The connections this process has open, by database path: [read-write, read-only]. DuckDB refuses, in one process, a connection
+# whose read_only differs from one already open ("different configuration"); only then is that error a lock worth waiting out.
+_OPEN: dict[str, list[int]] = {}
+_OPEN_GUARD = threading.Lock()
+
+
+def _count(path: str, read_only: bool, delta: int) -> None:
+    with _OPEN_GUARD:
+        counts = _OPEN.setdefault(path, [0, 0])
+        counts[int(read_only)] = max(0, counts[int(read_only)] + delta)
+
+
+def _open_here(path: str, read_only: bool) -> bool:
+    with _OPEN_GUARD:
+        return _OPEN.get(path, [0, 0])[int(read_only)] > 0
 
 
 def _iso(field: str, value: str | None) -> None:
@@ -77,16 +107,25 @@ def _iso(field: str, value: str | None) -> None:
         raise ValueError(f"{field} must be an ISO date YYYY-MM-DD, got {value!r}")
 
 
+def _kind(kind: str) -> str:
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
+    return kind
+
+
 def _need(frame: pd.DataFrame, cols: Iterable[str], what: str) -> None:
     missing = [c for c in cols if c not in frame.columns]
     if missing:
         raise ValueError(f"{what} lacks columns {missing}")
 
 
-def _locked(exc: Exception) -> bool:
-    """True when opening failed only because another connection holds the file."""
+def _retryable(exc: Exception, path: str, read_only: bool) -> bool:
+    """True when opening failed only because another connection holds the file: another process's lock, or (in this process) an
+    open connection of the other read_only mode."""
     text = str(exc).lower()
-    return any(s in text for s in ("could not set lock", "conflicting lock", "being used by another process", "different configuration"))
+    if any(s in text for s in ("could not set lock", "conflicting lock", "being used by another process")):
+        return True
+    return "different configuration" in text and _open_here(path, not read_only)
 
 
 def _where(*conds: tuple[str, object]) -> tuple[str, list]:
@@ -109,17 +148,118 @@ def _text(value: str | None) -> str | None:
     return None if value is None else str(value)[:TEXT_MAX]
 
 
+def _same_issuer(a: str | None, b: str | None) -> bool:
+    """False only when both ISINs are known and name different issuers. An Indian ISIN is INE + a four-character issuer code + the
+    security type and serial; a face-value split changes the serial, never the issuer (INE009A01013 -> INE009A01021)."""
+    if a is None or b is None or a == b:
+        return True
+    return len(a) == len(b) == 12 and a[:7] == b[:7]
+
+
+def _day_before(day: str) -> str:
+    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+
+
+class _Ids:
+    """The stored instruments and symbol links, to map (kind, symbol, date) to an instrument_id. rows: id -> instrument fields
+    (listed as ISO text or None); links: old, new, date (ISO text)."""
+
+    def __init__(self, rows: dict[int, dict], links: pd.DataFrame):
+        chains = combine(links.sort_values(["date", "old", "new"], ascending=[False, True, True]))  # an old symbol follows its latest link
+        self.newest = resolve(chains)
+        self.next = dict(zip(chains.old, chains.new, strict=True))
+        self.since = dict(zip(chains.old, chains.date, strict=True))  # old symbol -> the day it moved
+        self.olds: dict[str, list[str]] = {}  # newest symbol -> the older symbols that resolve to it
+        for old, head in self.newest.items():
+            self.olds.setdefault(head, []).append(old)
+        self.rows: dict[int, dict] = {}
+        self.held: dict[tuple[str, str], list[int]] = {}  # (kind, symbol) -> the ids holding it now, oldest listing first
+        self.by_isin: dict[str, int] = {}
+        for iid in sorted(rows):
+            self.put(iid, rows[iid])
+
+    def put(self, iid: int, row: dict) -> None:
+        """Add or replace one instrument's row."""
+        old = self.rows.get(iid)
+        if old is not None:
+            self.held[(old["kind"], old["symbol"])].remove(iid)
+            if old["isin"] is not None and self.by_isin.get(old["isin"]) == iid:
+                del self.by_isin[old["isin"]]
+        self.rows[iid] = row
+        ids = self.held.setdefault((row["kind"], row["symbol"]), [])
+        ids.append(iid)
+        ids.sort(key=lambda i: (self.rows[i]["listed"] or "", i))
+        if row["isin"] is not None:
+            self.by_isin.setdefault(row["isin"], iid)
+
+    def reaches(self, old: str, new: str) -> bool:
+        """True when the links lead from old to new (old is an older symbol of new)."""
+        cur, seen = old, {old}
+        while cur in self.next and self.next[cur] not in seen:
+            cur = self.next[cur]
+            if cur == new:
+                return True
+            seen.add(cur)
+        return False
+
+    def head(self, kind: str, symbol: str) -> int | None:
+        """The id of the chain whose newest symbol is symbol: the instrument holding it (the newest listing), else the oldest one
+        still under an older symbol of the chain that listed before that symbol moved (a later listing is a new company)."""
+        holders = self.held.get((kind, symbol))
+        if holders:
+            return holders[-1]
+        members = [
+            iid
+            for old in self.olds.get(symbol, ())
+            for iid in self.held.get((kind, old), ())
+            if self.rows[iid]["listed"] is None or self.rows[iid]["listed"] < self.since[old]
+        ]
+        return min(members) if members else None
+
+    def spans(self, kind: str, symbol: str) -> list[tuple[str, int]]:
+        """(first day, id) spans, sorted by day, that rows of symbol go to; "" is the first day of all. Empty when unknown."""
+        holders = self.held.get((kind, symbol), [])
+        own = [("", holders[0])] + [(self.rows[i]["listed"] or "", i) for i in holders[1:]] if holders else []
+        if symbol in self.newest:
+            chain, moved = self.head(kind, self.newest[symbol]), self.since[symbol]
+            if chain is not None and chain not in holders and not self._disowned(holders, chain, moved):
+                return [("", chain)] + sorted(((max(day, moved), i) for day, i in own), key=lambda s: s[0])  # before the move: the chain
+        if own:
+            return own
+        chain = self.head(kind, symbol)
+        return [("", chain)] if chain is not None else []
+
+    def _disowned(self, holders: list[int], chain: int, moved: str) -> bool:
+        """True when a holder listed before the move is of another issuer than the chain: the link doesn't describe that company
+        (add_links refuses to merge them too), so its rows stay its own."""
+        isin = self.rows[chain]["isin"]
+        return any(self.rows[i]["listed"] is not None and self.rows[i]["listed"] < moved and not _same_issuer(self.rows[i]["isin"], isin) for i in holders)
+
+    def pick(self, kind: str, symbol: str, day: str | None) -> int | None:
+        """The id a row of symbol dated day goes to (day None: the newest span), None when unknown."""
+        spans = self.spans(kind, symbol)
+        if not spans:
+            return None
+        if day is None:
+            return spans[-1][1]
+        return [i for start, i in spans if start <= day][-1]
+
+
 class Store:
-    """The market data store. Open with Store.open(); write inside write(); read with the read methods."""
+    """The market data store. Open with Store.open(); write inside write() (a run's writes inside hold()); read with the read
+    methods."""
 
     def __init__(self, home: Path, read_only: bool, wait_seconds: float, stale_after_hours: float, connect, sleep, clock, now, alive):
         self.home = home
         self.path = home / DB_NAME
+        self._key = str(self.path.resolve())  # this file in the registry of open connections
         self.read_only = read_only
         self.wait_seconds = wait_seconds
         self.stale_after_hours = stale_after_hours
         self._connect_fn, self._sleep, self._clock, self._now, self._alive = connect, sleep, clock, now, alive
         self._con: duckdb.DuckDBPyConnection | None = None  # the reader's connection, or the writer's inside write()
+        self._lock: WriterLock | None = None  # the lock of an open hold()
+        self._hold_depth = 0
 
     @classmethod
     def open(
@@ -155,7 +295,7 @@ class Store:
     def close(self) -> None:
         """Close the reader's connection, so a writer may open the file."""
         if self._con is not None and self.read_only:
-            self._con.close()
+            self._release(self._con, read_only=True)
             self._con = None
 
     def __enter__(self) -> "Store":
@@ -164,7 +304,7 @@ class Store:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    # ---------------------------------------------------------------- connections, time
+    # ---------------------------------------------------------------- connections, locks, time
 
     def _connect(self, read_only: bool) -> duckdb.DuckDBPyConnection:
         connect = self._connect_fn or duckdb.connect
@@ -173,15 +313,24 @@ class Store:
         start, wait = clock(), FIRST_WAIT
         while True:
             try:
-                return connect(str(self.path), read_only=read_only)
+                con = connect(str(self.path), read_only=read_only)
             except duckdb.Error as exc:
-                if not _locked(exc):
+                if not _retryable(exc, self._key, read_only):
                     raise
                 left = self.wait_seconds - (clock() - start)
                 if left <= 0:
                     raise Busy(f"{self.path} stayed locked by another connection for {self.wait_seconds:g} s") from exc
                 sleep(min(wait, left))
                 wait = min(wait * 2, LONGEST_WAIT)
+            else:
+                _count(self._key, read_only, +1)
+                return con
+
+    def _release(self, con: duckdb.DuckDBPyConnection, read_only: bool) -> None:
+        try:
+            con.close()
+        finally:
+            _count(self._key, read_only, -1)
 
     @contextmanager
     def _reading(self) -> Iterator[duckdb.DuckDBPyConnection]:
@@ -192,7 +341,24 @@ class Store:
         try:
             yield con
         finally:
-            con.close()
+            self._release(con, read_only=True)
+
+    @contextmanager
+    def _writing(self) -> Iterator[duckdb.DuckDBPyConnection]:
+        """A read-write connection under the writer lock: the hold's (checked and refreshed), else one taken for this write."""
+        self._writable()
+        if self._con is not None:
+            raise RuntimeError("a write is already open on this store")
+        with ExitStack() as stack:
+            if self._lock is not None:
+                self._lock.refresh()
+            else:
+                stack.enter_context(WriterLock(self.home, self.stale_after_hours, alive=self._alive))
+            con = self._connect(read_only=False)
+            try:
+                yield con
+            finally:
+                self._release(con, read_only=False)
 
     def _frame(self, sql: str, params: list | None = None) -> pd.DataFrame:
         with self._reading() as con:
@@ -213,17 +379,32 @@ class Store:
         if self.read_only:
             raise ValueError(f"the store at {self.path} was opened read-only")
 
+    @contextmanager
+    def hold(self) -> Iterator[None]:
+        """Hold the writer lock across several writes (a whole run), so no other writer slips in between them. Taken once and
+        re-entrant on this Store; another Store's hold() or write() meanwhile raises Busy. Each write() inside checks the lock file
+        still holds this lock (Busy if another writer reclaimed it) and refreshes its age, so a long backfill isn't reclaimed as stale."""
+        self._writable()
+        if self._lock is not None:
+            self._hold_depth += 1
+            try:
+                yield
+            finally:
+                self._hold_depth -= 1
+            return
+        with WriterLock(self.home, self.stale_after_hours, alive=self._alive) as lock:
+            self._lock, self._hold_depth = lock, 1
+            try:
+                yield
+            finally:
+                self._lock, self._hold_depth = None, 0
+
     # ---------------------------------------------------------------- schema and writes
 
     def migrate(self) -> int:
         """Apply the missing numbered migrations in one transaction (under the writer lock); returns the schema version."""
-        self._writable()
-        with WriterLock(self.home, self.stale_after_hours, alive=self._alive):
-            con = self._connect(read_only=False)
-            try:
-                return migrations.migrate(con)
-            finally:
-                con.close()
+        with self._writing() as con:
+            return migrations.migrate(con)
 
     def schema_version(self) -> int:
         with self._reading() as con:
@@ -233,13 +414,10 @@ class Store:
     def write(self, day: str | None, run_id: int) -> Iterator["Writer"]:
         """One transaction under the writer lock: every row written inside lands at the end, or none does (rollback on any exception,
         Ctrl-C included). day is the session written (None for writes not tied to one, e.g. a backfill: then a bar's first_seen is its
-        own date). The run's runs row counts the write as ok or failed; calls and issues logged inside are kept even when it fails."""
-        self._writable()
+        own date). The run's runs row counts the write as ok or failed; calls and issues logged inside are kept even when it fails
+        (the merge issues of add_links only when it commits)."""
         _iso("day", day)
-        if self._con is not None:
-            raise RuntimeError("a write is already open on this store")
-        with WriterLock(self.home, self.stale_after_hours, alive=self._alive):
-            con = self._connect(read_only=False)
+        with self._writing() as con:
             self._con = con
             writer = Writer(self, con, day, run_id)
             started = self._utcnow()
@@ -247,7 +425,7 @@ class Store:
                 con.execute("BEGIN TRANSACTION")
                 try:
                     yield writer
-                    writer._flush()
+                    writer._flush(committing=True)
                     self._record_run(con, run_id, started, day, None)
                     con.execute("COMMIT")
                 except BaseException as exc:
@@ -257,7 +435,20 @@ class Store:
             finally:
                 writer._closed = True
                 self._con = None
-                con.close()
+
+    def finish_run(self, run_id: int, status: str, error: str | None = None) -> None:
+        """Set a run's status: ok, failed, partial or behind (upstream input missing or the store behind). A run that wrote nothing
+        gets its row now. A later write in the run recounts ok, failed or partial but leaves behind alone."""
+        if status not in RUN_STATUSES:
+            raise ValueError(f"run status must be one of {RUN_STATUSES}, got {status!r}")
+        with self._writing() as con:
+            now = self._utcnow()
+            con.execute(
+                """INSERT INTO runs VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
+                   ON CONFLICT (run_id) DO UPDATE SET finished = excluded.finished, status = excluded.status,
+                     error = coalesce(excluded.error, runs.error)""",
+                [int(run_id), now, now, status, _text(error)],
+            )
 
     @staticmethod
     def _rollback(con) -> None:
@@ -270,7 +461,8 @@ class Store:
             """INSERT INTO runs VALUES (?, ?, ?, ?, ?, 1, ?, ?)
                ON CONFLICT (run_id) DO UPDATE SET finished = excluded.finished, day = coalesce(excluded.day, runs.day),
                  writes = runs.writes + 1, failed = runs.failed + excluded.failed, error = coalesce(excluded.error, runs.error),
-                 status = CASE WHEN runs.failed + excluded.failed = 0 THEN 'ok'
+                 status = CASE WHEN runs.status = 'behind' THEN 'behind'
+                               WHEN runs.failed + excluded.failed = 0 THEN 'ok'
                                WHEN runs.failed + excluded.failed = runs.writes + 1 THEN 'failed' ELSE 'partial' END""",
             [int(run_id), started, self._utcnow(), "failed" if failed else "ok", day, failed, error],
         )
@@ -278,7 +470,7 @@ class Store:
     def _record_failure(self, con, writer: "Writer", run_id: int, started: datetime, day: str | None, exc: BaseException) -> None:
         try:
             con.execute("BEGIN TRANSACTION")
-            writer._flush()
+            writer._flush(committing=False)
             self._record_run(con, run_id, started, day, _text(f"{type(exc).__name__}: {exc}"))
             con.execute("COMMIT")
         except Exception:
@@ -378,7 +570,7 @@ class Store:
         return None if newest is None else newest.isoformat()
 
     def runs(self, limit: int = 20) -> pd.DataFrame:
-        """The newest runs first: run_id, started, finished (UTC), status (ok, failed, partial), day, writes, failed, error."""
+        """The newest runs first: run_id, started, finished (UTC), status (ok, failed, partial, behind), day, writes, failed, error."""
         return self._frame(
             "SELECT run_id, CAST(started AS VARCHAR) AS started, CAST(finished AS VARCHAR) AS finished, status, CAST(day AS VARCHAR) AS day,"
             " writes, failed, error FROM runs ORDER BY run_id DESC LIMIT ?",
@@ -397,13 +589,14 @@ class Store:
 
 
 class Writer:
-    """The writes of one Store.write() transaction. Every frame names its symbols; each must be known (an instrument, or an older
-    symbol linked to one), else ValueError names it. A row's source comes from a source column or the source argument."""
+    """The writes of one Store.write() transaction. Every frame names its symbols, all of one kind (kind=, default "equity"); each must
+    be known (an instrument, or an older symbol linked to one), else ValueError names it. A row's source comes from a source column or
+    the source argument."""
 
     def __init__(self, store: Store, con: duckdb.DuckDBPyConnection, day: str | None, run_id: int):
         self._store, self._con, self.day, self.run_id = store, con, day, int(run_id)
         self._calls: list[dict] = []
-        self._issues: list[dict] = []
+        self._issues: list[tuple[bool, dict]] = []  # (kept when the write fails, issue): merge issues are kept only on commit
         self._closed = False
 
     def _open(self) -> None:
@@ -417,28 +610,51 @@ class Writer:
         finally:
             self._con.unregister("_md_in")
 
-    def _chains(self) -> tuple[dict[str, int], dict[str, str]]:
-        """(newest symbol of a chain -> its instrument_id, old symbol -> newest symbol). A symbol linked to two new ones follows the
-        latest link."""
-        links = self._con.sql("SELECT old, new FROM symbol_links ORDER BY date DESC, old, new").to_arrow_table().to_pandas()
-        newest = resolve(combine(links))
-        chain: dict[str, int] = {}
-        for symbol, iid in self._con.sql("SELECT symbol, instrument_id FROM instruments ORDER BY instrument_id").fetchall():
-            chain.setdefault(newest.get(symbol, symbol), iid)
-        return chain, newest
+    def _index(self) -> _Ids:
+        rows = {
+            iid: {"kind": kind, "symbol": symbol, "isin": isin, "listed": listed}
+            for iid, kind, symbol, isin, listed in self._con.sql(
+                "SELECT instrument_id, kind, symbol, isin, CAST(listed AS VARCHAR) FROM instruments"
+            ).fetchall()
+        }
+        links = self._con.sql("SELECT old, new, CAST(date AS VARCHAR) AS date FROM symbol_links").to_arrow_table().to_pandas()
+        return _Ids(rows, links)
 
-    def _ids(self, symbols: pd.Series) -> pd.Series:
-        chain, newest = self._chains()
-        found = {s: chain.get(newest.get(s, s)) for s in pd.unique(symbols)}
-        unknown = sorted(str(s) for s, iid in found.items() if iid is None)
+    def _ids(self, symbols: pd.Series, days: pd.Series, kind: str) -> np.ndarray:
+        """The instrument_id of each row: its symbol of this kind, on its day (see the module docstring)."""
+        codes, uniques = pd.factorize(symbols)
+        if (codes < 0).any():
+            raise ValueError("rows without a symbol")
+        idx = self._index()
+        fixed = np.full(len(uniques), -1, dtype="int64")
+        split: dict[int, list[tuple[str, int]]] = {}
+        unknown = []
+        for code, symbol in enumerate(uniques):
+            spans = idx.spans(kind, symbol)
+            if not spans:
+                unknown.append(str(symbol))
+            elif len(spans) == 1:
+                fixed[code] = spans[0][1]
+            else:
+                split[code] = spans
         if unknown:
+            unknown.sort()
             raise ValueError(
-                f"unknown symbol(s) {unknown[:10]}{' and more' if len(unknown) > 10 else ''} ({len(unknown)} in all): upsert their instruments first"
+                f"unknown {kind} symbol(s) {unknown[:10]}{' and more' if len(unknown) > 10 else ''} ({len(unknown)} in all): upsert their instruments first"
             )
-        return symbols.map(found).astype("int64")
+        out = fixed[codes]
+        if split:
+            day = days.astype(str).to_numpy()
+            for code, spans in split.items():  # a symbol two instruments share: each row by its day
+                rows = codes == code
+                starts = np.array([s for s, _ in spans])
+                ids = np.array([i for _, i in spans], dtype="int64")
+                out[rows] = ids[np.searchsorted(starts, day[rows], side="right") - 1]
+        return out
 
-    def _keyed(self, df: pd.DataFrame, cols, key: list[str], source: str | None, what: str) -> pd.DataFrame:
+    def _keyed(self, df: pd.DataFrame, cols, key: list[str], source: str | None, what: str, kind: str) -> pd.DataFrame:
         """df's cols with instrument_id for symbol and a source column; ValueError on a missing column, source or a repeated key."""
+        _kind(kind)
         _need(df, cols, what)
         out = df[list(cols)].copy()
         if "source" in df.columns:
@@ -449,18 +665,19 @@ class Writer:
             raise ValueError(f"{what} need a source: a source column or source=")
         if out["source"].isna().any():
             raise ValueError(f"{what} have rows without a source")
-        out["instrument_id"] = self._ids(out["symbol"]).to_numpy()
+        out["instrument_id"] = self._ids(out["symbol"], out["date"], kind)
         dup = out.duplicated(key, keep=False)
         if dup.any():
             raise ValueError(f"{what} repeat a key {key} (a renamed symbol counts as its newest): {out.loc[dup, ['symbol', *key[1:]]].head(5).values.tolist()}")
         return out
 
-    def upsert_bars(self, df: pd.DataFrame, source: str | None = None) -> None:
-        """BAR_COLS (+ source). A stored (instrument, date) is replaced, values and source; its first_seen keeps the earliest."""
+    def upsert_bars(self, df: pd.DataFrame, source: str | None = None, *, kind: str = "equity") -> None:
+        """BAR_COLS (+ source) of instruments of one kind. A stored (instrument, date) is replaced, values and source; its first_seen
+        keeps the earliest."""
         self._open()
         if df.empty:
             return
-        frame = self._keyed(df, BAR_COLS, ["instrument_id", "date"], source, "bars")
+        frame = self._keyed(df, BAR_COLS, ["instrument_id", "date"], source, "bars", kind)
         self._insert(
             frame,
             """INSERT INTO bars SELECT instrument_id, CAST(date AS DATE), CAST(open AS DOUBLE), CAST(high AS DOUBLE), CAST(low AS DOUBLE),
@@ -472,16 +689,19 @@ class Writer:
             [self.day],
         )
 
-    def upsert_actions(self, actions: list[Action], first_seen: str) -> None:
+    def upsert_actions(self, actions: list[Action], first_seen: str, *, kind: str = "equity") -> None:
         """Store actions keyed (instrument, ex_date, kind): the same action from two sources is stored once (the first given wins in
-        one call; a later call replaces values and source). first_seen, the day the store learned of them, keeps the earliest."""
+        one call; a later call replaces values and source). first_seen, the day the store learned of them, keeps the earliest, also
+        when a later call corrects the ratio or amount: actions are not versioned, so an as-of read before the correction sees the
+        corrected values. The source router (Task 9) must therefore not store a backup source's action over the primary's."""
         self._open()
+        _kind(kind)
         _iso("first_seen", first_seen)
         if not actions:
             return
-        ids = self._ids(pd.Series([a.symbol for a in actions], dtype=object))
+        ids = self._ids(pd.Series([a.symbol for a in actions], dtype=object), pd.Series([a.ex_date for a in actions], dtype=object), kind)
         rows: dict[tuple, tuple] = {}
-        for a, iid in zip(actions, ids, strict=True):
+        for a, iid in zip(actions, ids.tolist(), strict=True):
             rows.setdefault((iid, a.ex_date, a.kind), (iid, a.ex_date, a.kind, a.ratio, a.amount, a.source))
         frame = pd.DataFrame(list(rows.values()), columns=["instrument_id", "ex_date", "kind", "ratio", "amount", "source"])
         self._insert(
@@ -494,39 +714,55 @@ class Writer:
         )
 
     def upsert_instruments(self, instruments: list[Instrument]) -> dict[str, int]:
-        """Store instruments; returns symbol -> instrument_id. A symbol on a known chain (an older or newer symbol of a stored
-        instrument, through symbol_links) reuses that id: its newest symbol renames the row, an older one changes nothing. A new
-        chain gets the next id. listed keeps the earliest date; the other fields are replaced. Underlyings must be stored or given."""
+        """Store instruments; returns symbol -> instrument_id. An instrument with an ISIN takes the id of the stored one with that
+        ISIN (a new symbol renames it); otherwise its symbol finds the id (through symbol_links, on its listing day), unless that
+        instrument's ISIN names another issuer: a reused symbol gets the next id. An older symbol of a stored instrument changes
+        nothing; any other match replaces the row's fields, but listed keeps the earliest date and a missing ISIN keeps the stored one.
+        An ISIN can't move an id to another kind (ValueError). Underlyings (an index, a stock or a future) must be stored or given."""
         self._open()
-        chain, newest = self._chains()
-        next_id = self._con.sql("SELECT coalesce(max(instrument_id), 0) + 1 FROM instruments").fetchall()[0][0]
+        idx = self._index()
+        next_id = max(idx.rows, default=0) + 1
         out: dict[str, int] = {}
         rows: dict[int, dict] = {}
         for inst in sorted(instruments, key=lambda i: i.kind in ("future", "option")):  # stable: underlyings before contracts
-            head = newest.get(inst.symbol, inst.symbol)
-            iid = chain.get(head)
+            iid = idx.by_isin.get(inst.isin) if inst.isin is not None else None
+            if iid is not None and idx.rows[iid]["kind"] != inst.kind:
+                held = idx.rows[iid]
+                raise ValueError(
+                    f"{inst.symbol} ({inst.kind}) has the ISIN {inst.isin} of {held['symbol']} (id {iid}, {held['kind']}): an instrument can't change kind"
+                )
+            if iid is None:
+                iid = idx.pick(inst.kind, inst.symbol, inst.listed)
+                if iid is not None and not _same_issuer(idx.rows[iid]["isin"], inst.isin):
+                    iid = None  # a retired symbol another company now uses
+            stored = idx.rows.get(iid) if iid is not None else None
+            if stored is not None and inst.symbol != stored["symbol"] and idx.reaches(inst.symbol, stored["symbol"]):
+                out[inst.symbol] = iid  # an older symbol of a stored instrument
+                continue
             if iid is None:
                 iid, next_id = next_id, next_id + 1
-                chain[head] = iid
-            elif head != inst.symbol:
-                out[inst.symbol] = iid
-                continue
             under = None
             if inst.underlying is not None:
-                under = chain.get(newest.get(inst.underlying, inst.underlying))
-                if under is None:
+                found = {i for i in (idx.pick(k, inst.underlying, None) for k in UNDERLYING_KINDS) if i is not None}
+                if not found:
                     raise ValueError(f"unknown underlying {inst.underlying!r} of {inst.symbol}")
+                if len(found) > 1:
+                    raise ValueError(f"the underlying {inst.underlying!r} of {inst.symbol} names instruments of more than one kind: {sorted(found)}")
+                under = found.pop()
+            listed = min((d for d in (inst.listed, stored and stored["listed"]) if d), default=None)
+            isin = inst.isin if inst.isin is not None else stored and stored["isin"]
+            idx.put(iid, {"kind": inst.kind, "symbol": inst.symbol, "isin": isin, "listed": listed})
             rows[iid] = {
                 "instrument_id": iid, "kind": inst.kind, "segment": inst.segment, "symbol": inst.symbol, "underlying_id": under,
                 "expiry": inst.expiry, "strike": inst.strike, "option_type": inst.option_type, "lot_size": inst.lot_size,
-                "tick_size": inst.tick_size, "isin": inst.isin, "series": inst.series, "name": inst.name, "listed": inst.listed,
+                "tick_size": inst.tick_size, "isin": isin, "series": inst.series, "name": inst.name, "listed": listed,
                 "delisted": inst.delisted,
             }  # fmt: skip
             out[inst.symbol] = iid
         if rows:
             sets = ", ".join(f"{c} = excluded.{c}" for c in INSTRUMENT_ATTRS)
             self._insert(
-                pd.DataFrame(list(rows.values()), dtype=object),
+                pd.DataFrame(list(rows.values()), columns=list(ROW_FIELDS), dtype=object),
                 f"""INSERT INTO instruments SELECT CAST(instrument_id AS BIGINT), kind, segment, symbol, CAST(underlying_id AS BIGINT),
                       CAST(expiry AS DATE), CAST(strike AS DOUBLE), CAST(option_type AS VARCHAR), CAST(lot_size AS INTEGER),
                       CAST(tick_size AS DOUBLE), CAST(isin AS VARCHAR), CAST(series AS VARCHAR), CAST(name AS VARCHAR), CAST(listed AS DATE),
@@ -536,9 +772,11 @@ class Writer:
         return out
 
     def add_links(self, df: pd.DataFrame, source: str | None = None) -> None:
-        """Store symbol links (old, new, date + source). Instruments that a link now puts on one chain are merged into the oldest id:
-        their rows move to it (a row already there for the same key wins), the row takes the newest symbol's fields and the earliest
-        listing, and an issue of kind "merge" records it."""
+        """Store symbol links (old, new, date + source). Instruments that this call's new links join (old's instrument the day before
+        the link, new's on its day, of the same kind) are merged into the oldest id: their rows move to it (where two have the same
+        key the newest symbol's row wins, and one "merge_conflict" issue counts the rows dropped), the row takes the newest symbol's
+        fields and the earliest listing, and an issue of kind "merge" records it. Instruments whose ISINs name different issuers are
+        not merged unless the link's source is "ISIN" (issue "merge_refused"). Merge issues are kept only if the write commits."""
         self._open()
         _need(df, ("old", "new", "date"), "links")
         frame = df[["old", "new", "date"]].copy()
@@ -548,47 +786,105 @@ class Writer:
         frame = frame[frame.old != frame.new].drop_duplicates(["old", "new", "date"])
         if frame.empty:
             return
+        for d in pd.unique(frame["date"]):
+            _iso("link date", d)
+        stored = set(self._con.sql("SELECT old, new, CAST(date AS VARCHAR) FROM symbol_links").fetchall())
+        fresh = [r for r in frame.itertuples(index=False) if (r.old, r.new, r.date) not in stored]
+        before = self._index()
         self._insert(
             frame,
             "INSERT INTO symbol_links SELECT old, new, CAST(date AS DATE), source FROM _md_in"
             " ON CONFLICT (old, new, date) DO UPDATE SET source = excluded.source",
         )
-        chain, newest = {}, self._chains()[1]
-        for iid, symbol in self._con.sql("SELECT instrument_id, symbol FROM instruments ORDER BY instrument_id").fetchall():
-            chain.setdefault(newest.get(symbol, symbol), []).append((iid, symbol))
-        for head, members in chain.items():
-            if len(members) > 1:
-                self._merge(head, members)
+        parent: dict[int, int] = {}
 
-    def _merge(self, head: str, members: list[tuple[int, str]]) -> None:
-        ids = [iid for iid, _ in members]
-        keep, drop = ids[0], ids[1:]
-        for table, cols in KEYED_TABLES.items():
-            self._con.execute(
-                f"INSERT INTO {table} BY NAME SELECT ?::BIGINT AS instrument_id, {cols} FROM {table}"
-                " WHERE instrument_id IN (SELECT unnest(?::BIGINT[])) ON CONFLICT DO NOTHING",
-                [keep, drop],
-            )
+        def root(i: int) -> int:
+            while parent.setdefault(i, i) != i:
+                i = parent[i]
+            return i
+
+        for link in sorted(fresh, key=lambda r: (r.date, r.old, r.new)):
+            for kind in KINDS:
+                a, b = before.pick(kind, link.old, _day_before(link.date)), before.pick(kind, link.new, link.date)
+                if a is None or b is None or root(a) == root(b):
+                    continue
+                ia, ib = before.rows[a]["isin"], before.rows[b]["isin"]
+                if link.source != ISIN_SOURCE and not _same_issuer(ia, ib):
+                    self._note(
+                        "merge_refused",
+                        f"link {link.old} -> {link.new} ({link.date}, {link.source}) joins ISINs of two issuers, {ia} (id {a}) and {ib} (id {b}): not merged",
+                        link.new,
+                    )
+                    continue
+                parent[root(b)] = root(a)
+        groups: dict[int, list[int]] = {}
+        for i in list(parent):
+            groups.setdefault(root(i), []).append(i)
+        if any(len(g) > 1 for g in groups.values()):
+            after = self._index()
+            for members in groups.values():
+                if len(members) > 1:
+                    self._merge(sorted(members), after)
+
+    def _merge(self, members: list[int], idx: _Ids) -> None:
+        keep, drop = members[0], members[1:]
+        symbol = {i: idx.rows[i]["symbol"] for i in members}
+        newest = [i for i in members if not any(idx.reaches(symbol[i], symbol[j]) for j in members if j != i)]
+        head = max(newest or members)  # the instrument under the chain's newest symbol: its rows win a clash
+        order = [head, *(i for i in members if i != head)]
+        lost: dict[str, list[str]] = {}
+        for table, (keys, values) in KEYED_TABLES.items():
+            k = ", ".join(keys)
+            on = " AND ".join(f"t.{c} = s.{c}" for c in keys)
+            lost[table] = [
+                d
+                for (d,) in self._con.execute(
+                    f"SELECT CAST({keys[0]} AS VARCHAR) FROM (SELECT {k}, row_number() OVER (PARTITION BY {k}"
+                    f" ORDER BY list_position(?::BIGINT[], instrument_id)) AS r FROM {table} WHERE instrument_id IN (SELECT unnest(?::BIGINT[])))"
+                    " WHERE r > 1 ORDER BY 1",
+                    [order, members],
+                ).fetchall()
+            ]
+            if head != keep:
+                sets = ", ".join(f"{c} = s.{c}" for c in values if c != "first_seen")
+                self._con.execute(f"UPDATE {table} AS t SET {sets} FROM {table} AS s WHERE t.instrument_id = ? AND s.instrument_id = ? AND {on}", [keep, head])
+            for i in order:
+                if i != keep:
+                    self._con.execute(
+                        f"INSERT INTO {table} BY NAME SELECT ?::BIGINT AS instrument_id, {k}, {', '.join(values)} FROM {table}"
+                        " WHERE instrument_id = ? ON CONFLICT DO NOTHING",
+                        [keep, i],
+                    )
+            if "first_seen" in values:  # the earliest any of them knew the row
+                self._con.execute(
+                    f"UPDATE {table} AS t SET first_seen = s.first_seen FROM (SELECT {k}, min(first_seen) AS first_seen FROM {table}"
+                    f" WHERE instrument_id IN (SELECT unnest(?::BIGINT[])) GROUP BY {k}) AS s"
+                    f" WHERE t.instrument_id = ? AND {on} AND s.first_seen < t.first_seen",
+                    [members, keep],
+                )
             self._con.execute(f"DELETE FROM {table} WHERE instrument_id IN (SELECT unnest(?::BIGINT[]))", [drop])
-        src = next((iid for iid, symbol in members if symbol == head), keep)
-        if src != keep:
-            sets = ", ".join(f"{c} = s.{c}" for c in INSTRUMENT_ATTRS)
-            self._con.execute(f"UPDATE instruments AS t SET {sets} FROM instruments AS s WHERE t.instrument_id = ? AND s.instrument_id = ?", [keep, src])
+        if head != keep:
+            sets = ", ".join(f"{c} = coalesce(s.{c}, t.{c})" if c == "isin" else f"{c} = s.{c}" for c in INSTRUMENT_ATTRS)
+            self._con.execute(f"UPDATE instruments AS t SET {sets} FROM instruments AS s WHERE t.instrument_id = ? AND s.instrument_id = ?", [keep, head])
         self._con.execute(
             "UPDATE instruments SET listed = (SELECT min(listed) FROM instruments WHERE instrument_id IN (SELECT unnest(?::BIGINT[]))) WHERE instrument_id = ?",
-            [ids, keep],
+            [members, keep],
         )
         self._con.execute("UPDATE instruments SET underlying_id = ? WHERE underlying_id IN (SELECT unnest(?::BIGINT[]))", [keep, drop])
         self._con.execute("DELETE FROM instruments WHERE instrument_id IN (SELECT unnest(?::BIGINT[]))", [drop])
-        merged = ", ".join(f"{symbol} ({iid})" for iid, symbol in members)
-        self.log_issue("merge", f"one chain ending in {head}: {merged} merged into id {keep}")
+        merged = ", ".join(f"{symbol[i]} ({i})" for i in members)
+        self._note("merge", f"one chain ending in {symbol[head]}: {merged} merged into id {keep}", symbol[head])
+        dropped = sum(len(d) for d in lost.values())
+        if dropped:
+            where = "; ".join(f"{t} {', '.join(d[:8])}{' ...' if len(d) > 8 else ''}" for t, d in lost.items() if d)
+            self._note("merge_conflict", f"{dropped} rows of the older ids dropped where {symbol[head]} (id {head}) had the same key: {where}", symbol[head])
 
-    def upsert_caps(self, df: pd.DataFrame, source: str | None = None) -> None:
+    def upsert_caps(self, df: pd.DataFrame, source: str | None = None, *, kind: str = "equity") -> None:
         """CAP_COLS (+ source), keyed (instrument, date); a stored row is replaced."""
         self._open()
         if df.empty:
             return
-        frame = self._keyed(df, CAP_COLS, ["instrument_id", "date"], source, "caps")
+        frame = self._keyed(df, CAP_COLS, ["instrument_id", "date"], source, "caps", kind)
         self._insert(
             frame,
             """INSERT INTO market_caps SELECT instrument_id, CAST(date AS DATE), CAST(market_cap AS DOUBLE), source FROM _md_in
@@ -607,13 +903,13 @@ class Writer:
             frame = pd.DataFrame({"date": list(days), "status": list(days.values())})
             self._insert(frame, "INSERT INTO calendar SELECT CAST(date AS DATE), status FROM _md_in ON CONFLICT (date) DO UPDATE SET status = excluded.status")
 
-    def upsert_surveillance(self, df: pd.DataFrame, source: str | None = None) -> None:
+    def upsert_surveillance(self, df: pd.DataFrame, source: str | None = None, *, kind: str = "equity") -> None:
         """SURV_COLS (+ source). Each (date, list) in df is a snapshot: it replaces every stored row of that list on that date, so a
         stock that left the list doesn't linger."""
         self._open()
         if df.empty:
             return
-        frame = self._keyed(df, SURV_COLS, ["instrument_id", "date", "list"], source, "surveillance rows")
+        frame = self._keyed(df, SURV_COLS, ["instrument_id", "date", "list"], source, "surveillance rows", kind)
         self._insert(
             frame,
             """DELETE FROM surveillance s USING (SELECT DISTINCT CAST(date AS DATE) AS date, list FROM _md_in) d
@@ -656,27 +952,33 @@ class Writer:
         )
 
     def log_issue(self, kind: str, detail: str, *, symbol: str | None = None, date: str | None = None, source: str | None = None) -> None:
-        """Record an issue (a rejected row, a gap, drift, a merge) about date (default: the write's day, else today in IST); kept even
-        when the write fails."""
+        """Record an issue (a rejected row, a gap, drift) about date (default: the write's day, else today in IST); kept even when the
+        write fails."""
         self._open()
         _iso("date", date)
-        self._issues.append(
-            {
-                "run_id": self.run_id, "logged": self._store._utcnow(), "date": date or self.day or self._store._today(), "kind": kind,
-                "symbol": symbol, "source": source, "detail": _text(detail),
-            }
-        )  # fmt: skip
+        self._issues.append((True, self._issue(kind, detail, symbol, date, source)))
 
-    def _flush(self) -> None:
+    def _note(self, kind: str, detail: str, symbol: str | None) -> None:
+        """An issue about this write's own changes (a merge): kept only if the write commits."""
+        self._issues.append((False, self._issue(kind, detail, symbol, None, None)))
+
+    def _issue(self, kind: str, detail: str, symbol: str | None, date: str | None, source: str | None) -> dict:
+        return {
+            "run_id": self.run_id, "logged": self._store._utcnow(), "date": date or self.day or self._store._today(), "kind": kind,
+            "symbol": symbol, "source": source, "detail": _text(detail),
+        }  # fmt: skip
+
+    def _flush(self, committing: bool) -> None:
         if self._calls:
             self._insert(
                 pd.DataFrame(self._calls, dtype=object),
                 """INSERT INTO calls (run_id, ts, source, what, ok, rows, seconds, error) SELECT CAST(run_id AS BIGINT), CAST(ts AS TIMESTAMP),
                      source, what, CAST(ok AS BOOLEAN), CAST(rows AS BIGINT), CAST(seconds AS DOUBLE), CAST(error AS VARCHAR) FROM _md_in""",
             )
-        if self._issues:
+        issues = [issue for always, issue in self._issues if always or committing]
+        if issues:
             self._insert(
-                pd.DataFrame(self._issues, dtype=object),
+                pd.DataFrame(issues, dtype=object),
                 """INSERT INTO issues (run_id, logged, date, kind, symbol, source, detail) SELECT CAST(run_id AS BIGINT), CAST(logged AS TIMESTAMP),
                      CAST(date AS DATE), kind, CAST(symbol AS VARCHAR), CAST(source AS VARCHAR), detail FROM _md_in""",
             )

@@ -111,3 +111,71 @@ def test_pid_alive_never_calls_os_kill_on_windows(monkeypatch):
     monkeypatch.setattr(lock_mod, "_windows_alive", lambda pid: probed.append(pid) or True)
     assert pid_alive(79, platform="win32") is True  # the default probe on Windows is the OpenProcess one
     assert probed == [77, 78, 79]
+
+
+def test_two_reclaimers_never_both_win(tmp_path):
+    import threading
+
+    plant(tmp_path, pid=424242)
+    inside, go = threading.Event(), threading.Event()
+    results = {}
+
+    def pause():  # the first reclaimer stops inside the guard, after judging the lock stale and before re-reading and removing it
+        inside.set()
+        go.wait(5)
+
+    def first():
+        try:
+            with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False, pause=pause):
+                results["first"] = json.loads((tmp_path / LOCK_NAME).read_text(encoding="utf-8"))["pid"]
+        except Busy:
+            results["first"] = "busy"
+
+    t = threading.Thread(target=first)
+    t.start()
+    assert inside.wait(5)
+    with pytest.raises(Busy, match="reclaiming"):  # the second reclaimer meets the guard
+        with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
+            pass
+    go.set()
+    t.join(5)
+    assert results == {"first": os.getpid()}
+    assert not (tmp_path / LOCK_NAME).exists() and not (tmp_path / (LOCK_NAME + ".reclaim")).exists()
+
+
+def test_a_reclaimer_that_lost_the_race_is_busy(tmp_path):
+    plant(tmp_path, pid=424242)
+    winner = []
+
+    def pause():  # after we judged it stale, another writer reclaims first and holds the lock
+        winner.append(plant(tmp_path, pid=os.getpid() + 1))
+
+    with pytest.raises(Busy):
+        with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: pid == os.getpid() + 1, pause=pause):
+            pass
+    assert json.loads((tmp_path / LOCK_NAME).read_text(encoding="utf-8"))["pid"] == os.getpid() + 1
+
+
+def test_reclaim_guard_left_by_a_crash_is_reclaimed_by_age(tmp_path):
+    guard = tmp_path / (LOCK_NAME + ".reclaim")
+    plant(tmp_path, pid=424242)
+    guard.write_text("", encoding="utf-8")
+    with pytest.raises(Busy, match="reclaiming"):
+        with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
+            pass
+    then = time.time() - 120
+    os.utime(guard, (then, then))
+    with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
+        pass
+    assert not guard.exists()
+
+
+def test_refresh_checks_ownership_and_resets_age(tmp_path):
+    with WriterLock(tmp_path, stale_after_hours=6) as lock:
+        then = time.time() - 3600
+        os.utime(lock.path, (then, then))
+        lock.refresh()
+        assert time.time() - lock.path.stat().st_mtime < 60
+        plant(tmp_path, pid=424242)
+        with pytest.raises(Busy, match="reclaimed"):
+            lock.refresh()

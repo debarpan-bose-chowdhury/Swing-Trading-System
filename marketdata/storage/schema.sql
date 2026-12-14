@@ -90,7 +90,7 @@ CREATE TABLE runs (
     run_id BIGINT PRIMARY KEY,
     started TIMESTAMP NOT NULL,  -- UTC
     finished TIMESTAMP NOT NULL,
-    status VARCHAR NOT NULL,  -- ok (every write committed), failed (none did) or partial
+    status VARCHAR NOT NULL CHECK (status IN ('ok', 'failed', 'partial', 'behind')),  -- from the writes, or set by finish_run; behind stays
     day DATE,
     writes INTEGER NOT NULL,
     failed INTEGER NOT NULL,
