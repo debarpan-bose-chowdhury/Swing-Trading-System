@@ -1,0 +1,221 @@
+"""One update or backfill run: its id, its writes, the issues it logs, its call log, the source refusals that outlast it, its result.
+
+Each step writes on its own (Store.write: all of a write lands or none does), so a step that fails leaves the steps before it
+committed. A step that raises is recorded (an issues row of kind "step_failed") and the run goes on with the next step; Busy (another
+writer took the lock over) and anything that isn't an Exception (Ctrl-C) end the run.
+"""
+
+import logging
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import date, datetime
+
+from marketdata.config import CalendarRef, SourceSet, orders
+from marketdata.core.calendar import IST
+from marketdata.core.validate import DAY_SYMBOL, Rejection
+from marketdata.errors import Busy
+from marketdata.providers.http import CallRecord
+from marketdata.services import ratelimit
+from marketdata.services.routing import Router
+from marketdata.storage.duckdb_store import Store, Writer
+
+EXIT_CODES = {"ok": 0, "partial": 1, "failed": 1, "busy": 2, "behind": 3}
+REFUSED, CLEARED = "source_refused", "source_cleared"
+PERSISTED = ("login refused", "session refused")  # a refusal that would cost a login every run if retried: skipped until cleared
+CLEAR_HINT = "fix its credentials (ANGEL_* for smartapi), then clear the refusal: python -m marketdata clear-refusal {source}"
+
+log = logging.getLogger("marketdata.run")
+
+
+@dataclass
+class RunResult:
+    """What a run did. sessions: the stock-market sessions it stored; gaps: "<dataset> <day>" for each day-only list it could not
+    recover; drift: one line per sampled stock the backup disagreed on; behind and failed: why the run is not ok."""
+
+    status: str  # ok, partial, failed, busy, behind
+    sessions: list[str]
+    gaps: list[str]
+    exit_code: int
+    drift: list[str] = field(default_factory=list)
+    behind: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    summary: str = ""
+
+
+class StepFailed(Exception):
+    """A step could not do its work (every source failed); earlier steps stay committed."""
+
+
+def busy(reason: str) -> RunResult:
+    return RunResult("busy", [], [], EXIT_CODES["busy"], failed=[reason], summary=f"Market data: another writer holds the store ({reason}); nothing written.")
+
+
+def iso(value: str | None) -> str | None:
+    """value when it is an ISO date, else None (an issue's date must be one)."""
+    try:
+        return value if isinstance(value, str) and date.fromisoformat(value).isoformat() == value else None
+    except ValueError:
+        return None
+
+
+class CallLog:
+    """Adapter from HttpClient's recorder to the store's calls table: records are kept until the next write flushes them. Only the
+    redacted URL and the outcome are stored, never a header or a secret."""
+
+    def __init__(self):
+        self.records: list[CallRecord] = []
+
+    def __call__(self, record: CallRecord) -> None:
+        self.records.append(record)
+
+    def flush(self, writer: Writer) -> None:
+        for r in self.records:
+            ok = r.outcome == "ok"
+            writer.log_call(r.source, r.url, ok, None, r.seconds, None if ok else r.outcome)
+        self.records.clear()
+
+
+def standing_refusals(store: Store) -> dict[str, str]:
+    """Source -> the detail of its login refusal that no later clear_refusal has cleared."""
+    issues = store.issues()
+    out: dict[str, str] = {}
+    for row in issues[issues.kind.isin([REFUSED, CLEARED])].itertuples(index=False):
+        if row.kind == REFUSED:
+            out[row.source] = f"{row.detail} (on {row.date})"
+        else:
+            out.pop(row.source, None)
+    return out
+
+
+def next_run_id(store: Store) -> int:
+    runs = store.runs(1)
+    return 1 if runs.empty else int(runs.run_id.iloc[0]) + 1
+
+
+class Run:
+    """The state of one run: the store, the sources and their order (refused sources left out), the router, and what to report."""
+
+    def __init__(self, cfg: dict, store: Store, sources: SourceSet, calls: CallLog, calendar: CalendarRef, now: datetime, *, sleep=None):
+        self.cfg, self.store, self.sources, self.calls, self.calendar, self.now = cfg, store, sources, calls, calendar, now
+        self.sleep = sleep
+        self.run_id = next_run_id(store)
+        self.refused = standing_refusals(store)
+        self.order = {ds: [n for n in names if n in sources.registry and n not in self.refused] for ds, names in orders(cfg).items()}
+        self.router = self.router_for(self.order)
+        self.newest: str | None = None  # the newest final session, set once the calendar is known
+        self.caught: dict[str, list[str]] = {}
+        self.gaps: list[str] = []
+        self.drift: list[str] = []
+        self.behind: list[str] = []
+        self.failed: list[str] = []
+        self.notes: list[str] = []
+        self.counts: Counter = Counter()  # issues logged, by kind
+        self.stored = False  # a step committed data
+
+    def router_for(self, order: dict[str, list[str]], registry: dict | None = None) -> Router:
+        """A Router over the run's sources (or registry) and breakers with this order."""
+        return Router(
+            registry if registry is not None else self.sources.registry,
+            order,
+            quality=self.cfg["quality"],
+            breakers=self.sources.breakers,
+            calendar=self.calendar,
+            retry=ratelimit.retry,
+            sleep=self.sleep,
+        )
+
+    def today(self) -> str:
+        return self.now.astimezone(IST).date().isoformat()
+
+    @contextmanager
+    def write(self, day: str | None, *, data: bool = True) -> Iterator[Writer]:
+        """One write of this run, with the calls made since the last one; data=False for a write of issues only."""
+        with self.store.write(day, self.run_id) as w:
+            self.calls.flush(w)
+            yield w
+        self.stored = self.stored or data
+
+    def issue(self, w: Writer, kind: str, detail: str, *, symbol: str | None = None, day: str | None = None, source: str | None = None) -> None:
+        w.log_issue(kind, detail, symbol=symbol, date=iso(day), source=source)
+        self.counts[kind] += 1
+
+    def log_rejections(self, w: Writer, rejections: Iterable[Rejection], skip: Callable[[Rejection], bool] = lambda r: False) -> None:
+        """An issues row for each rejection and source failure (kind = its rule), but those skip(r) says to leave out."""
+        names = set(self.sources.registry)
+        for r in rejections:
+            if skip(r):
+                continue
+            head = r.detail.split(": ", 1)[0]
+            self.issue(w, r.rule, r.detail, symbol=None if r.symbol == DAY_SYMBOL else r.symbol, day=r.date, source=head if head in names else None)
+
+    def step(self, name: str, fn: Callable[[], None]) -> None:
+        """Run one step; an Exception fails only this step (recorded, the run goes on). Busy and BaseException end the run."""
+        try:
+            fn()
+        except Busy:
+            raise
+        except Exception as exc:  # one step's failure must not stop the others (spec 6.8)
+            reason = f"{type(exc).__name__}: {exc}"[:300]
+            log.warning("step %s failed: %s", name, reason)
+            self.failed.append(f"{name}: {reason}")
+            try:
+                with self.write(None, data=False) as w:
+                    self.issue(w, "step_failed", f"{name}: {reason}", day=self.newest or self.today())
+            except Busy:
+                raise
+            except Exception:
+                log.exception("could not record the failed step %s", name)
+
+    def remember_refusals(self) -> None:
+        """Store each credentialed source's login refusal of this run, so later runs skip it until clear_refusal (no secret: the
+        provider's reason holds only a code)."""
+        found = {}
+        for name, source in self.sources.registry.items():
+            reason = getattr(source, "refused", None)
+            if getattr(source, "credentials", ()) and isinstance(reason, str) and reason.startswith(PERSISTED) and name not in self.refused:
+                found[name] = reason
+        if not found:
+            return
+        with self.write(None, data=False) as w:
+            for name, reason in found.items():
+                self.issue(w, REFUSED, f"{reason}; skipped until cleared", source=name, day=self.newest or self.today())
+        for name, reason in found.items():
+            self.notes.append(f"{name} refused the login ({reason}): later runs skip it until cleared; {CLEAR_HINT.format(source=name)}")
+
+    def finish(self, title: str) -> RunResult:
+        """Record the refusals and the calls not yet written, set the run's status, and build the result and its summary."""
+        self.remember_refusals()
+        if self.calls.records:
+            with self.write(None, data=False):
+                pass
+        status = ("partial" if self.stored else "failed") if self.failed else "behind" if self.behind else "ok"
+        self.store.finish_run(self.run_id, status, "; ".join(self.failed)[:500] or None)
+        sessions = self.caught.get("dailyBars", [])
+        result = RunResult(status, sessions, list(self.gaps), EXIT_CODES[status], list(self.drift), list(self.behind), list(self.failed))
+        result.summary = self.summary(title, status)
+        return result
+
+    def summary(self, title: str, status: str) -> str:
+        lines = [f"Market data {title} {status.upper()}: newest final session {self.newest or 'unknown'} (run {self.run_id})"]
+        for dataset, days in self.caught.items():
+            if days:
+                shown = ", ".join(days) if len(days) <= 10 else f"{days[0]} .. {days[-1]} ({len(days)} sessions)"
+                lines.append(f"Caught up {dataset}: {shown}")
+        if not any(self.caught.values()):
+            lines.append("Nothing new to store.")
+        for title_, items in (
+            ("Gaps (lists NSE serves for the day only; the last known list stays)", self.gaps),
+            ("Drift against the backup source", self.drift),
+            ("Behind", self.behind),
+            ("Failed steps (retried next run)", self.failed),
+            ("Notes", self.notes),
+        ):
+            if items:
+                lines.append(f"{title_}:\n  " + "\n  ".join(items))
+        for source, detail in sorted(self.refused.items()):
+            lines.append(f"{source} is skipped: its login was refused ({detail}); {CLEAR_HINT.format(source=source)}")
+        if self.counts:
+            lines.append("Issues logged: " + ", ".join(f"{k} {v}" for k, v in sorted(self.counts.items())))
+        return "\n".join(lines)

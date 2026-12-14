@@ -120,6 +120,11 @@ class SmartApi:
     def __repr__(self) -> str:
         return f"SmartApi(logged_in={self._jwt is not None})"
 
+    @property
+    def refused(self) -> str | None:
+        """Why the instance stopped calling for the rest of the run (e.g. "login refused: AB7001"), None while it works. No secret."""
+        return self._refused
+
     def __enter__(self):
         return self
 

@@ -49,6 +49,7 @@ TEXT_MAX = 500  # longest error or detail text kept in runs, calls and issues
 FIRST_WAIT, LONGEST_WAIT = 0.05, 2.0  # seconds between open attempts: doubling from the first, capped at the longest
 KINDS = get_args(Kind)
 RUN_STATUSES = ("ok", "failed", "partial", "behind")
+MARK = "mark."  # meta keys of the run marks (Store.mark, Writer.set_mark)
 UNDERLYING_KINDS = ("index", "equity", "future")
 
 LAST_SESSION = {
@@ -623,6 +624,11 @@ class Store:
         newest = self._scalar(LAST_SESSION[dataset])
         return None if newest is None else newest.isoformat()
 
+    def mark(self, name: str) -> str | None:
+        """A run mark (Writer.set_mark): how far a step that has no dated rows of its own has got, None when never set."""
+        rows = self._frame("SELECT value FROM meta WHERE key = ?", [MARK + name])
+        return None if rows.empty else str(rows.value.iloc[0])
+
     def runs(self, limit: int = 20) -> pd.DataFrame:
         """The newest runs first: run_id, started, finished (UTC), status (ok, failed, partial, behind), day, writes, failed, error."""
         return self._frame(
@@ -1067,6 +1073,11 @@ class Writer:
             """INSERT INTO tri SELECT "index", CAST(date AS DATE), CAST(value AS DOUBLE), source FROM _md_in
                ON CONFLICT ("index", date) DO UPDATE SET value = excluded.value, source = excluded.source""",
         )
+
+    def set_mark(self, name: str, value: str) -> None:
+        """Set a run mark (Store.mark), e.g. the session a step has checked through; it lands with the write's rows, or not at all."""
+        self._open()
+        self._con.execute("INSERT INTO meta VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [MARK + name, str(value)])
 
     def log_call(self, source: str, what: str, ok: bool, rows: int | None = None, seconds: float | None = None, error: str | None = None) -> None:
         """Record one source call (kept even when the write fails). Never pass secrets: what and error are stored as given."""

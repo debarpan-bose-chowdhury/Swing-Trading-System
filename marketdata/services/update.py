@@ -1,0 +1,116 @@
+"""The daily update (spec 6.8): bring the store up to the newest final session, as often as it is run.
+
+Order: calendar -> instruments -> market caps -> stock bars (every session since the newest stored, then the sample check against
+the next source) -> index bars -> corporate actions -> surveillance lists -> TRI -> health summary (and mail, if set). The run holds
+the writer lock throughout (another writer: busy, exit 2, nothing written). Each step commits on its own and works out what to
+fetch from the store, so running twice does nothing the second time and a missed or failed run is caught up by the next one.
+
+Exit codes: 0 ok, 1 failed or partial (a step failed; earlier steps stay committed), 2 busy, 3 behind (the newest final session's
+stock bars aren't out yet, or a data set needs a backfill first).
+
+A credentialed source (SmartAPI) whose login is refused is recorded in the store and skipped by later runs until clear_refusal, so a
+wrong MPIN costs one refused login, not one per scheduled retry.
+"""
+
+import logging
+import os
+from collections.abc import Callable, Mapping
+from datetime import datetime
+
+from marketdata.config import CalendarRef, SourceSet, build_sources, home
+from marketdata.core.calendar import Calendar
+from marketdata.errors import Busy
+from marketdata.services import barstep, mailer, reference, steps
+from marketdata.services.run import CLEARED, CallLog, Run, RunResult, busy, next_run_id, standing_refusals
+from marketdata.storage.duckdb_store import Store
+
+log = logging.getLogger("marketdata.update")
+
+
+def _aware(now: datetime) -> None:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone aware (IST or UTC)")
+
+
+def open_store(cfg: dict, env: Mapping[str, str]) -> Store:
+    lock = cfg["lock"]
+    return Store.open(home(cfg, env), read_only=False, wait_seconds=float(lock["readerWaitSeconds"]), stale_after_hours=float(lock["staleAfterHours"]))
+
+
+def sources_for(cfg: dict, env: Mapping[str, str], sources, calendar: CalendarRef, now: datetime, calls: CallLog) -> tuple[SourceSet, bool]:
+    """(the run's SourceSet, whether this run built it and so closes it). sources may be a SourceSet or a plain name -> source dict."""
+    if isinstance(sources, SourceSet):
+        return sources, False
+    if sources is not None:
+        return SourceSet(dict(sources)), False
+    return build_sources(cfg, env, calendar=calendar, now=lambda: now, on_call=calls), True
+
+
+def run_update(
+    cfg: dict,
+    now: datetime,
+    sources=None,
+    store: Store | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    smtp: Callable | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> RunResult:
+    """One update run as of now (an aware datetime, IST or UTC). sources: None builds them from cfg and env (once for the whole run);
+    store: None opens the store in home(cfg). smtp and sleep are for tests."""
+    _aware(now)
+    env = os.environ if env is None else env
+    owned = store is None
+    try:
+        if owned:
+            store = open_store(cfg, env)
+        with store.hold():
+            result = _update(cfg, now, sources, store, env, sleep)
+    except Busy as exc:
+        log.warning("update: %s", exc)
+        return busy(str(exc))
+    finally:
+        if owned and store is not None:
+            store.close()
+    log.info("%s", result.summary)
+    mailer.send(cfg.get("mail"), f"[Market Data] update {result.status.upper()} {result.sessions[-1] if result.sessions else ''}".strip(),
+                result.summary, env, smtp)  # fmt: skip
+    return result
+
+
+def _update(cfg: dict, now: datetime, sources, store: Store, env: Mapping[str, str], sleep) -> RunResult:
+    calendar, calls = CalendarRef(Calendar(store.calendar())), CallLog()
+    built, close = sources_for(cfg, env, sources, calendar, now, calls)
+    try:
+        run = Run(cfg, store, built, calls, calendar, now, sleep=sleep)
+        run.step("calendar", lambda: reference.calendar_step(run))
+        run.newest = calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()
+        prev = store.last_session("bars")
+        run.step("instruments", lambda: reference.instruments_step(run))
+        run.step("marketCaps", lambda: reference.day_only_step(run, "marketCaps", "caps"))
+        last: dict = {}
+        run.step("dailyBars", lambda: last.update(day=barstep.bars_step(run, prev)))
+        if last.get("day"):
+            run.step("sampleCheck", lambda: barstep.sample_step(run, *last["day"]))
+        run.step("indexBars", lambda: steps.index_step(run, list(cfg["indices"])))
+        run.step("corporateActions", lambda: steps.actions_step(run, prev))
+        run.step("surveillance", lambda: reference.day_only_step(run, "surveillance", "surveillance"))
+        run.step("totalReturn", lambda: reference.tri_step(run))
+        return run.finish("update")
+    finally:
+        if close:
+            built.close()
+
+
+def refusals(store: Store) -> dict[str, str]:
+    """Source -> why it is skipped: a login refusal no clear_refusal has cleared yet."""
+    return standing_refusals(store)
+
+
+def clear_refusal(store: Store, source: str) -> bool:
+    """Let later runs try source again after a stored login refusal (fix its credentials first). False when none stood."""
+    if source not in standing_refusals(store):
+        return False
+    with store.hold(), store.write(None, next_run_id(store)) as w:
+        w.log_issue(CLEARED, f"{source}: login refusal cleared by hand; the next run tries it again", source=source)
+    return True
