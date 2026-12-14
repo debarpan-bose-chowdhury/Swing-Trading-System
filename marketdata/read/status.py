@@ -1,6 +1,10 @@
 """The store's status for the read API: how fresh each data set is, and why it is behind, telling stale data (final sessions not stored
 yet: the daily update fixes it) from history that can't be trusted (no backfill has covered the configured start, or holes in it: only
-a backfill fixes it). Both reuse the update's own rules (Calendar.last_final_session, services.update.history_problems)."""
+a backfill fixes it). Both reuse the update's own rules (Calendar.last_final_session, services.history.history_problems).
+
+A view's status is cut at its day: data dates, runs and source refusals as known then. Two things are read as they stand now: the
+backfillFrom mark (history lines) and the calendar through the end of the view's year (newest_stored["calendar"] may be after the
+view's day: NSE publishes a year's holidays ahead)."""
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -8,9 +12,7 @@ from datetime import date, datetime, time, timedelta
 import pandas as pd
 
 from marketdata.core.calendar import IST, Calendar
-from marketdata.services.run import standing_refusals
-from marketdata.services.steps import BENCHMARK
-from marketdata.services.update import history_problems
+from marketdata.services.history import BENCHMARK, history_problems, standing_refusals
 from marketdata.storage.duckdb_store import Store
 
 DATASETS = ("bars", "caps", "surveillance", "tri", "calendar")
@@ -68,7 +70,7 @@ def build_status(store: Store, cfg: dict, calendar: Calendar, now: datetime, cut
     history = history_problems(cfg, store, calendar, through=cut)
     if BENCHMARK in index_last and not index_last[BENCHMARK]:
         history.append(f"history: index {BENCHMARK} has no bars; run python -m marketdata backfill")
-    refused = standing_refusals(store)
+    refused = standing_refusals(store, through=cut)
     sources = {}
     for dataset, block in cfg["sources"].items():
         entry = {"order": list(block["order"]), "chosen": bool(block.get("chosen"))}
@@ -99,7 +101,8 @@ def _gaps(store: Store, final: str) -> list[str]:
 def _last_run(store: Store, cut: str | None) -> dict:
     runs = store.runs(1 if cut is None else 100_000)
     if cut is not None and len(runs):
-        started = pd.to_datetime(runs.started).dt.tz_localize("UTC").dt.tz_convert(IST).dt.strftime("%Y-%m-%d")
+        # DuckDB writes a whole-second time without its fraction: ISO8601 reads both shapes in one column
+        started = pd.to_datetime(runs.started, format="ISO8601").dt.tz_localize("UTC").dt.tz_convert(IST).dt.strftime("%Y-%m-%d")
         runs = runs[started <= cut]
     if runs.empty:
         return {}

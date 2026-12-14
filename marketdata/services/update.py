@@ -24,10 +24,10 @@ from marketdata.config import CalendarRef, SourceSet, build_sources, home, load_
 from marketdata.core.calendar import Calendar
 from marketdata.errors import Busy
 from marketdata.services import actions, barstep, mailer, reference, steps
+from marketdata.services.history import history_problems
 from marketdata.services.run import CLEARED, CallLog, Run, RunResult, busy, next_run_id, standing_refusals
 from marketdata.storage.duckdb_store import Store
 
-FIRST_DAY = "2007-09-17"  # config historyStart's default
 log = logging.getLogger("marketdata.update")
 
 
@@ -110,33 +110,6 @@ def _update(cfg: dict, now: datetime, sources, store: Store, env: Mapping[str, s
 def history_check(run: Run) -> None:
     """Behind until a backfill has covered config historyStart (history_problems)."""
     run.behind.extend(history_problems(run.cfg, run.store, run.calendar))
-
-
-def history_problems(cfg: dict, store: Store, calendar: Calendar, through: str | None = None) -> list[str]:
-    """Why the stored history can't be trusted (empty when it can): no backfill has covered config historyStart (run mark backfillFrom:
-    the earliest start a finished backfill covered), so a store an update filled alone, or a backfill stopped part way, is never
-    reported ok; or a session from the mark (with no mark: from the oldest stored stock bars) through the newest stored stock bars (on
-    or before through, if given) has none and no day_missing issue explains it, naming that hole, so a hole the mark claims is never
-    reported ok either. Each line starts "history:"."""
-    want = cfg.get("historyStart") or FIRST_DAY
-    done = store.mark("backfillFrom")
-    covered = bool(done) and done <= want
-    last = store.last_session("bars", as_of=through)
-    if covered and last is None:
-        return [f"history: no stock bars stored though backfillFrom is {done}; run python -m marketdata backfill --from {want}"]
-    have = store.bar_dates(done if covered else want, last) if last else set()
-    first = done if covered else min(have, default=None)
-    logged = set(store.issues(first, kinds=["day_missing"]).date) if first else set()
-    holes = [d for d in calendar.sessions_between(steps.day_before(first), last) if d not in have and d not in logged] if first else []
-    span = f"{holes[0]} .. {holes[-1]}" if len(holes) > 1 else holes[0] if holes else ""
-    if not covered:
-        have_text = f"backfilled from {done} only" if done else "no backfill has finished yet"
-        gap = f"; {len(holes)} session(s) in {span} have no stock bars" if holes else ""
-        return [f"history: {have_text}{gap}; run python -m marketdata backfill --from {want}"]
-    if holes:
-        return [f"history: {len(holes)} session(s) in {span} have no stock bars though backfillFrom is {done};"
-                f" run python -m marketdata backfill --from {holes[0]}"]  # fmt: skip
-    return []
 
 
 def refusals(store: Store) -> dict[str, str]:

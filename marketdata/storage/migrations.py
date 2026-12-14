@@ -7,6 +7,18 @@ import duckdb
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 MIGRATIONS: dict[int, Path] = {1: SCHEMA}
+GENERATION = "generation"  # meta key: how many writes have committed (Store.generation)
+
+
+def bump_generation(con: duckdb.DuckDBPyConnection) -> None:
+    """Count one more committed write: call inside the write's own transaction, so its rows and the new generation land together."""
+    con.execute("INSERT INTO meta VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(meta.value AS BIGINT) + 1 AS VARCHAR)", [GENERATION])
+
+
+def generation(con: duckdb.DuckDBPyConnection) -> int:
+    """The committed writes counted so far (0 before the first)."""
+    rows = con.sql("select value from meta where key = ?", params=[GENERATION]).fetchall()
+    return int(rows[0][0]) if rows else 0
 
 
 def schema_version(con: duckdb.DuckDBPyConnection) -> int:

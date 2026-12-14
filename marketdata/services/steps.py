@@ -3,42 +3,18 @@ step. Each step decides what to fetch from what the store holds (its newest date
 with no dated rows of its own), so a step that failed is simply done again by the next run.
 """
 
-from datetime import date, timedelta
-
 import numpy as np
 import pandas as pd
 
-from marketdata.core.calendar import Calendar
 from marketdata.core.links import ISIN_SOURCE
 from marketdata.core.models import BAR_COLS, Instrument
 from marketdata.core.validate import Rejection
 from marketdata.errors import NotPublished
+from marketdata.services.history import BENCHMARK, day_before, next_session, shift  # noqa: F401 (kept for importers)
 from marketdata.services.run import Run, StepFailed
 from marketdata.storage.duckdb_store import Writer
 
 BACKFILL_HINT = "nothing stored: run python -m marketdata backfill"
-BENCHMARK = "NIFTY 50"  # its newest bar missing is "behind" (live regime checks read it); another index's lag is a note
-
-
-def day_before(day: str) -> str:
-    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-
-
-def next_session(calendar: Calendar, day: str) -> str:
-    """The first trading day after day."""
-    d = date.fromisoformat(day) + timedelta(days=1)
-    while not calendar.is_trading_day(d):
-        d += timedelta(days=1)
-    return d.isoformat()
-
-
-def shift(calendar: Calendar, day: str, sessions: int) -> str:
-    """The trading day `sessions` sessions before day (sessions >= 0)."""
-    d = date.fromisoformat(day)
-    while sessions > 0:
-        d -= timedelta(days=1)
-        sessions -= calendar.is_trading_day(d)
-    return d.isoformat()
 
 
 # ---------------------------------------------------------------------------------------------------- instruments and links

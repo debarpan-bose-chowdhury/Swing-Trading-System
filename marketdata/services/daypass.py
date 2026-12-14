@@ -27,12 +27,11 @@ from marketdata.core.models import BAR_COLS
 from marketdata.core.ports import Instruments
 from marketdata.core.validate import too_many_rejects
 from marketdata.errors import NotPublished
+from marketdata.services.history import DORMANT_AFTER
 from marketdata.services.routing import DayBars, Fetched, Router
 from marketdata.services.run import Run, StepFailed
 from marketdata.services.steps import next_session, shift, store_instruments
 from marketdata.storage.duckdb_store import Writer
-
-DORMANT_AFTER = 5  # sessions; config quality.dormantAfterSessions overrides
 
 
 def alive_symbols(run: Run, equity: pd.DataFrame, through: str, day: str) -> set[str]:

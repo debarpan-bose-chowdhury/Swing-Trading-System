@@ -16,17 +16,12 @@ from pathlib import Path
 
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import SourceLimits
-from marketdata.providers import smartapi
-from marketdata.providers.http import HttpClient
-from marketdata.providers.niftyindices import NiftyIndices
-from marketdata.providers.nse_files import NseFiles
-from marketdata.providers.nse_site import NseSite
-from marketdata.providers.yahoo import Yahoo
+from marketdata.credentials import CREDENTIALS, unset
 from marketdata.services.ratelimit import Breaker, TokenBucket
 
 PACKAGED = Path(__file__).with_name("config.json")
 CREDENTIALS_FILE = Path(__file__).with_name("credentials.env")  # git-ignored; credentials.env.example is the template
-SECRET_NAMES = (*smartapi.CREDENTIALS, "SMTP_USER", "SMTP_PASSWORD")
+SECRET_NAMES = (*CREDENTIALS, "SMTP_USER", "SMTP_PASSWORD")
 FREE_KEYS = {"_comment"}  # allowed anywhere in an overlay
 SOURCE_NAMES = ("nse_files", "nse_site", "smartapi", "yahoo", "niftyindices")
 
@@ -140,7 +135,7 @@ class SourceSet:
 
 def _unset(value: str | None) -> bool:
     """None, blank, or still a <placeholder> (starts with < and ends with >; a real value may start with <)."""
-    return smartapi._unset(value)
+    return unset(value)
 
 
 def build_sources(
@@ -158,13 +153,20 @@ def build_sources(
     """Every provider with its limits from config, its TokenBucket and its Breaker (trip after breaker.tripAfter rate limits in a
     row). A source whose credentials aren't all set in env is left out, with one log line naming the source. on_call receives every
     HttpClient CallRecord; session, download, clock and sleep are for tests (None: requests, yfinance, the real clock)."""
+    from marketdata.providers import smartapi  # the providers load here, so a reader of config (the read API) loads none
+    from marketdata.providers.http import HttpClient
+    from marketdata.providers.niftyindices import NiftyIndices
+    from marketdata.providers.nse_files import NseFiles
+    from marketdata.providers.nse_site import NseSite
+    from marketdata.providers.yahoo import Yahoo
+
     trip = int(cfg["breaker"]["tripAfter"])
     built = SourceSet({})
     for name in SOURCE_NAMES:
         built.buckets[name] = TokenBucket(limits(cfg, name), clock=clock, sleep=sleep)
         built.breakers[name] = Breaker(trip)
 
-    def client(name: str, headers: dict | None = None) -> HttpClient:
+    def client(name: str, headers: dict | None = None):
         return HttpClient(name, built.buckets[name], built.breakers[name], on_call, headers or {}, session=session)
 
     nse = cfg["nseFiles"]
@@ -181,7 +183,7 @@ def build_sources(
         index_aliases=cfg.get("indexAliases"),
     )
     built.registry["nse_site"] = NseSite(client("nse_site"), calendar=calendar, now=now, limits=limits(cfg, "nse_site"))
-    missing = [n for n in smartapi.CREDENTIALS if _unset(env.get(n))]
+    missing = [n for n in CREDENTIALS if _unset(env.get(n))]
     if missing:
         log.info("smartapi left out of this run: its credentials are not all set")
     else:

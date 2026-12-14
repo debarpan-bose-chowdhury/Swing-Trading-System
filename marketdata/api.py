@@ -1,15 +1,24 @@
 """The read API (spec 6.7): what every consumer calls. MarketData.open() opens the store read-only and never writes; as_of(t) is a view
 whose every method is cut at t, so nothing stored after t (a bar, an action first seen later, a cap or list snapshot, a rename, an
-instrument's later attributes, a run) reaches it. Each instrument is named by the symbol it held on the view's day (read.view).
+instrument's later attributes, a run, a source refusal) reaches it. Each instrument is named by the symbol it held on the view's day.
 
 Prices are adjusted on read from the stored actions known on the view's day: "raw", "splits" (the default; volume in split-adjusted
 shares) or "total" (splits and dividends). Factor schedules are cached per (instrument, view's day, mode) in one functools.lru_cache of
-4,096 entries that every view of a MarketData shares. A MarketData holds a read-only connection, which blocks the daily update's writer
-(on Windows completely): close it, or use it as a context manager, once the reads are done. A MarketData and its views are for one thread.
+4,096 entries that every view of a MarketData shares.
+
+Concurrency (spec 6.5): a MarketData holds no connection between calls. Each call opens one read-only connection (one snapshot),
+waiting up to lock.readerWaitSeconds while the update writes, and closes it when it returns (tens of milliseconds), so the daily update
+can write while a MarketData stays open for hours. reading() holds one connection across a block of calls (seconds, not hours: the
+update waits for it). Every cache is dropped when a write has committed since it was filled (the store's generation), so an open
+MarketData sees each new day. After close() every call raises. A MarketData and its views are for one thread.
+
+Unknown symbols are left out of bars, panel and frame_compat without a warning, and an older symbol comes back under the name it held
+on the view's day (panel(["S03"]) has a column NEWCO): index by the returned names (Task 17's adapter decides on a mapping).
 """
 
-from collections.abc import Callable, Mapping
-from datetime import date, datetime
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +29,12 @@ from marketdata.core.adjust import Mode
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.universe import Membership, live_buckets
 from marketdata.errors import NotBackfilled, Stale
+from marketdata.read.checks import PIT_RULES  # noqa: F401 (the rule keys, for callers)
+from marketdata.read.checks import earlier as _earlier
+from marketdata.read.checks import iso as _iso
+from marketdata.read.checks import mode as _mode
+from marketdata.read.checks import pit_rules as _pit_rules
+from marketdata.read.checks import reads as _reads
 from marketdata.read.factors import to_days, to_iso
 from marketdata.read.shared import Shared
 from marketdata.read.status import Status, build_status
@@ -31,27 +46,6 @@ PANEL_FIELDS = (*PRICES, "volume", "value")
 LONG_COLS = ["symbol", "date", "open", "high", "low", "close", "volume", "value", "source"]
 COMPAT_COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]  # today's COLS (app.market.common, backtest.adjust)
 ACTION_COLS = ["symbol", "ex_date", "kind", "ratio", "amount", "source"]
-PIT_RULES = ("sizes", "rankWindow", "rankMinObs", "excludePattern", "scopeTop")
-
-
-def _iso(field: str, value: str) -> str:
-    try:
-        ok = isinstance(value, str) and date.fromisoformat(value).isoformat() == value
-    except ValueError:
-        ok = False
-    if not ok:
-        raise ValueError(f"{field} must be an ISO date YYYY-MM-DD, got {value!r}")
-    return value
-
-
-def _earlier(a: str | None, b: str | None) -> str | None:
-    return min(d for d in (a, b) if d is not None) if a is not None or b is not None else None
-
-
-def _mode(adjust: str) -> str:
-    if adjust not in ("raw", "splits", "total"):
-        raise ValueError(f"adjust must be raw, splits or total, got {adjust!r}")
-    return adjust
 
 
 class MarketData:
@@ -70,8 +64,15 @@ class MarketData:
         return cls(Shared(Path(home) if home is not None else config.home(cfg, env), cfg, env, clock, update))
 
     def close(self) -> None:
-        """Close the store's read-only connection (every view of it too), so a writer may open it."""
-        self._shared.store.close()
+        """End this MarketData and every view of it: later calls raise RuntimeError."""
+        self._shared.close()
+
+    @contextmanager
+    def reading(self) -> Iterator["MarketData"]:
+        """Make the calls in the block (on this MarketData or any view of it) share one read-only connection: one snapshot, and one
+        open instead of one a call, for a loop of many small reads. Seconds, not hours: the daily update waits while it is held."""
+        with self._shared.session():
+            yield self
 
     def __enter__(self) -> "MarketData":
         return self
@@ -91,12 +92,16 @@ class MarketData:
         return self._shared.cut(self.cut)
 
     @property
+    @_reads
     def date(self) -> str | None:
         """The view's day: its cut, else the newest stored stock session."""
         return self._c.date
 
+    @_reads
     def calendar(self) -> Calendar:
-        """The trading calendar; a view keeps the day map through the end of its day's year (NSE publishes a year's holidays ahead)."""
+        """The trading calendar; a view keeps the day map through the end of its day's year (NSE publishes a year's holidays ahead, as
+        a trader on that day knew them). Calendar rows carry no first-seen day, so a holiday NSE added later at short notice shows in
+        earlier views too, and a view's status may show a stored calendar date after its day."""
         return self._c.calendar
 
     # ---------------------------------------------------------------- prices
@@ -121,6 +126,7 @@ class MarketData:
         df = self._shared.store.bars([i for i, _ in pairs], start, _earlier(end, self.cut))
         return df.assign(symbol=df.instrument_id.map(dict(pairs)))
 
+    @_reads
     def bars(self, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits") -> pd.DataFrame:
         """Stock bars, long: symbol, date, open, high, low, close, volume, value, source, by symbol and date. symbols: a list (or one;
         None: every stock of the view); start, end inclusive (None: open). value stays raw (money); adjusted volume is float64."""
@@ -133,6 +139,7 @@ class MarketData:
             df = df.assign(**{c: df[c].to_numpy(np.float64) * price for c in PRICES}, volume=df.volume.to_numpy(np.float64) / shares)
         return df[LONG_COLS].sort_values(["symbol", "date"], kind="stable").reset_index(drop=True)
 
+    @_reads
     def frame_compat(self, symbol: str, start: str | None = None, end: str | None = None) -> pd.DataFrame:
         """One stock in today's COLS: Ticker, Date, Open/High/Low/Close split-adjusted, AdjClose total-adjusted, Volume split-adjusted
         and rounded to int64 (as the old adjuster wrote it)."""
@@ -146,6 +153,7 @@ class MarketData:
                              "Low": px["low"] * split, "Close": px["close"] * split, "AdjClose": px["close"] * total,
                              "Volume": np.rint(df.volume.to_numpy(np.float64) / split).astype(np.int64)})  # fmt: skip
 
+    @_reads
     def panel(self, field: str, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits") -> pd.DataFrame:
         """Date x symbol (ISO dates ascending; symbols as asked, None: every stock by name) of one field: a price (adjusted), volume
         (in split-adjusted shares unless raw) or value (raw). NaN where a stock has no bar."""
@@ -174,17 +182,20 @@ class MarketData:
                     out[:, c] = out[:, c] / f if field == "volume" else out[:, c] * f
         return pd.DataFrame(out, index=pd.Index(to_iso(uniq), name="date"), columns=names, copy=False)
 
+    @_reads
     def index(self, name: str, start: str | None = None, end: str | None = None) -> pd.DataFrame:
         """An index's bars (long, as bars with adjust="raw")."""
         df = self._rows([name], "index", start, end)
         return df[LONG_COLS].reset_index(drop=True)
 
+    @_reads
     def tri(self, name: str, start: str | None = None, end: str | None = None) -> pd.DataFrame:
         """A total return index: index, date, value, source."""
         return self._shared.store.tri(name, start, _earlier(end, self.cut))
 
     # ---------------------------------------------------------------- reference data
 
+    @_reads
     def instruments(self, kind: str = "equity", underlying: str | None = None, expiry: str | None = None) -> pd.DataFrame:
         """The instruments of kind that exist on the view's day, by symbol: read.view.OUT_COLS (listed: the stored listing or the first
         bar, whichever is earlier; first_bar, last_bar on the day; active: a bar in the last quality.dormantAfterSessions sessions)."""
@@ -198,6 +209,7 @@ class MarketData:
             r = r[r.expiry == _iso("expiry", expiry)]
         return r.drop(columns="instrument_id").reset_index(drop=True)
 
+    @_reads
     def actions(self, symbols=None, start: str | None = None, end: str | None = None, basis: str = "raw") -> pd.DataFrame:
         """Corporate actions known on the view's day (ex-date and first seen on or before it): symbol, ex_date, kind, ratio, amount,
         source. basis "splits" puts each dividend on the view's split-adjusted share basis (the backtest's holdings)."""
@@ -215,6 +227,7 @@ class MarketData:
             df = df.assign(amount=amount)
         return df[ACTION_COLS].sort_values(["symbol", "ex_date", "kind"], kind="stable").reset_index(drop=True)
 
+    @_reads
     def universe(self, kind: str, rules: dict) -> dict[str, list[str]]:
         """bucket -> symbols on the view's day. live: market-cap buckets (rules: the app's filter block) from the newest cap snapshot on
         or before the day; pit: the point-in-time liquidity membership (rules: PIT_RULES, see membership), symbols sorted."""
@@ -227,20 +240,21 @@ class MarketData:
             caps = caps[caps.instrument_id.isin(names)].assign(symbol=lambda f: f.instrument_id.map(names))
             return live_buckets(caps[["symbol", "date", "market_cap"]], c.rows[c.rows.kind == "equity"][["symbol", "listed"]], c.date, rules)
         if kind == "pit":
-            members = self.membership(rules)
-            return {b: sorted(s) for b, s in members.at(c.date or "0000-01-01").items()}
+            _pit_rules(rules)
+            return {b: sorted(s) for b, s in self._shared.pit_at(self.cut, rules, c.date or "0000-01-01").items()}
         raise ValueError(f"kind must be live or pit, got {kind!r}")
 
+    @_reads
     def membership(self, rules: dict) -> Membership:
         """The whole point-in-time membership up to the view's day (core.universe.pit_membership on the stored traded values, ranked on
         the calendar's weekly rebalance dates on or before the day). rules: sizes (bucket -> how many, highest tier first), rankWindow,
-        rankMinObs, and optionally excludePattern and scopeTop."""
-        unknown = sorted(set(rules) - set(PIT_RULES))
-        missing = [k for k in PIT_RULES[:3] if k not in rules]
-        if unknown or missing:
-            raise ValueError(f"pit rules need {list(PIT_RULES[:3])} (optional {list(PIT_RULES[3:])}): missing {missing}, unknown {unknown}")
-        return self._shared.membership(self.cut, rules)
+        rankMinObs, and optionally excludePattern and scopeTop. Without scopeTop it is computed once for the whole store (the ranking
+        on a date reads only values up to it) and a view keeps its part up to its day, so in a loop over days as_of(day).universe("pit")
+        is cheap. excludePattern is matched against the names held now. With scopeTop each view ranks its own scope (month ends up to its
+        day): in a loop, use one membership(rules) and .at(day)."""
+        return self._shared.membership(self.cut, _pit_rules(rules))
 
+    @_reads
     def surveillance(self) -> pd.DataFrame:
         """Each surveillance list as last known on the view's day: date, list, symbol, stage, source."""
         df = self._shared.store.surveillance(self.cut)
@@ -250,6 +264,7 @@ class MarketData:
 
     # ---------------------------------------------------------------- freshness
 
+    @_reads
     def status(self, now: datetime | None = None) -> Status:
         """How fresh the store is as of now (default: the clock) and the view's day: read.status.Status."""
         now = now or (self._shared.clock or (lambda: datetime.now(IST)))()
@@ -260,8 +275,8 @@ class MarketData:
         return build_status(self._shared.store, self._shared.cfg, self._c.calendar, now, self.cut, index_last)
 
     def require_fresh(self, now: datetime, catch_up: bool) -> None:
-        """The freshness guard. Final sessions missing (stock bars or the benchmark): with catch_up, run the update (closing this
-        reader meanwhile) and look again; still missing raises Stale naming them. History a backfill must fix raises NotBackfilled
+        """The freshness guard. Final sessions missing (stock bars or the benchmark): with catch_up, run the update (not inside
+        reading()) and look again; still missing raises Stale naming them. History a backfill must fix raises NotBackfilled
         (a Stale): the update can't fix it."""
         st = self.status(now)
         if st.stale and catch_up:

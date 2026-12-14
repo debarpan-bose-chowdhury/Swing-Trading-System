@@ -30,6 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 
 from marketdata.core.models import BAR_COLS, Instrument, SourceLimits
+from marketdata.credentials import CREDENTIALS, unset
 from marketdata.errors import BodyError, Paused, RateLimited, SourceError
 from marketdata.providers.http import HttpClient
 
@@ -41,7 +42,6 @@ CANDLES = ROOT + "/rest/secure/angelbroking/historical/v1/getCandleData"
 SCRIP_MASTER = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 ENDPOINTS = (LOGIN, LOGOUT, CANDLES, SCRIP_MASTER)
 
-CREDENTIALS = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_MPIN", "ANGEL_TOTP_SECRET")
 # Client headers as app/config/analyst.json's broker block sets them; SmartAPI wants them present, not true.
 HEADERS = {"Content-Type": "application/json", "Accept": "application/json", "X-UserType": "USER", "X-SourceID": "WEB",
            "X-ClientLocalIP": "127.0.0.1", "X-ClientPublicIP": "127.0.0.1", "X-MACAddress": "00:00:00:00:00:00"}
@@ -77,10 +77,7 @@ def client(bucket, breaker, on_call=None, session=None, timeout: float = 30) -> 
     return HttpClient(NAME, bucket, breaker, on_call, {}, timeout, session, body_error=body_error)
 
 
-def _unset(value: str | None) -> bool:
-    """None, blank, or still a <placeholder>: starts with < and ends with > (a real secret may start with <)."""
-    text = (value or "").strip()
-    return not text or (text.startswith("<") and text.endswith(">"))
+_unset = unset
 
 
 def _empty() -> pd.DataFrame:

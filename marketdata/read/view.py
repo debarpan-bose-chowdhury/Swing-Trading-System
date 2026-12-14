@@ -14,7 +14,7 @@ import pandas as pd
 from marketdata.core.calendar import Calendar
 from marketdata.core.names import kept_links, names_at, older_names
 from marketdata.read.status import year_end
-from marketdata.services.steps import shift
+from marketdata.services.history import shift
 from marketdata.storage.duckdb_store import Store
 
 LATER_ATTRS = ("isin", "name", "series", "lot_size", "tick_size")  # may have been learnt after the cut: hidden where the store knew more

@@ -18,11 +18,11 @@ from marketdata.core.validate import DAY_SYMBOL, Rejection
 from marketdata.errors import Busy
 from marketdata.providers.http import CallRecord
 from marketdata.services import ratelimit
+from marketdata.services.history import CLEARED, REFUSED, standing_refusals  # noqa: F401 (CLEARED: kept for importers)
 from marketdata.services.routing import Router
 from marketdata.storage.duckdb_store import Store, Writer
 
 EXIT_CODES = {"ok": 0, "partial": 1, "failed": 1, "busy": 2, "behind": 3}
-REFUSED, CLEARED = "source_refused", "source_cleared"
 # Only a refused login is kept (skipped until clear_refusal): retrying it would cost a refused login every run. A session refused
 # after a successful login is not: retrying costs no refused login, and the fault may be on the broker's side.
 PERSISTED = ("login refused",)
@@ -77,17 +77,6 @@ class CallLog:
             ok = r.outcome == "ok"
             writer.log_call(r.source, r.url, ok, None, r.seconds, None if ok else r.outcome)
         self.records.clear()
-
-
-def standing_refusals(store: Store) -> dict[str, str]:
-    """Source -> the detail of its login refusal that no later clear_refusal has cleared."""
-    out: dict[str, str] = {}
-    for row in store.issues(kinds=(REFUSED, CLEARED)).itertuples(index=False):
-        if row.kind == REFUSED:
-            out[row.source] = f"{row.detail} (on {row.date})"
-        else:
-            out.pop(row.source, None)
-    return out
 
 
 def next_run_id(store: Store) -> int:

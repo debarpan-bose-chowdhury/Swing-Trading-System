@@ -19,8 +19,11 @@ Connections. DuckDB allows one read-write connection per file, and while it is o
 read-write connection blocks every other open). So a writing Store opens its read-write connection only inside write() (and briefly
 in migrate() and finish_run()), after taking the WriterLock, and closes it when the write ends. hold() keeps the lock across the
 writes of a whole run. A read-only Store keeps its connection until close(): a long-lived reader blocks writers (on Windows
-completely), so close it, or use the Store as a context manager, as soon as the reads are done. Opening (either way) retries with
-bounded backoff while the file is locked, then raises Busy. A Store and its connection are for one thread.
+completely), so close it, or use the Store as a context manager, as soon as the reads are done. A reader that lives long (the read
+API) closes it at once and reads inside session(): one read-only connection, one snapshot, held for the session only (seconds, not
+hours), so a writer opens the file between sessions. Opening (either way) retries with bounded backoff while the file is locked (a
+reader that meets a write waits for it), then raises Busy. Every committed write moves the store's generation in its own transaction
+(generation()), so a reader caching what it read knows when to drop it. A Store and its connection are for one thread.
 """
 
 import logging
@@ -359,6 +362,25 @@ class Store:
     def __exit__(self, *exc) -> None:
         self.close()
 
+    @contextmanager
+    def session(self) -> Iterator[None]:
+        """Read through one read-only connection (one snapshot) until the block ends, then close it; opening waits, bounded, while a
+        writer holds the file. Nested sessions, and a Store that holds a connection already, use that one."""
+        if self._con is not None:
+            yield
+            return
+        self._con = self._connect(read_only=True)
+        try:
+            yield
+        finally:
+            con, self._con = self._con, None
+            self._release(con, read_only=True)
+
+    def generation(self) -> int:
+        """How many writes have committed to the store (each moves it in its own transaction); 0 before the first."""
+        with self._reading() as con:
+            return migrations.generation(con)
+
     # ---------------------------------------------------------------- connections, locks, time
 
     def _connect(self, read_only: bool) -> duckdb.DuckDBPyConnection:
@@ -482,6 +504,7 @@ class Store:
                     yield writer
                     writer._flush(committing=True)
                     self._record_run(con, run_id, started, day, None)
+                    migrations.bump_generation(con)
                     con.execute("COMMIT")
                 except BaseException as exc:
                     self._rollback(con)
@@ -498,12 +521,19 @@ class Store:
             raise ValueError(f"run status must be one of {RUN_STATUSES}, got {status!r}")
         with self._writing() as con:
             now = self._utcnow()
-            con.execute(
-                """INSERT INTO runs VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
-                   ON CONFLICT (run_id) DO UPDATE SET finished = excluded.finished, status = excluded.status,
-                     error = coalesce(excluded.error, runs.error)""",
-                [int(run_id), now, now, status, _text(error)],
-            )
+            con.execute("BEGIN TRANSACTION")
+            try:
+                con.execute(
+                    """INSERT INTO runs VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
+                       ON CONFLICT (run_id) DO UPDATE SET finished = excluded.finished, status = excluded.status,
+                         error = coalesce(excluded.error, runs.error)""",
+                    [int(run_id), now, now, status, _text(error)],
+                )
+                migrations.bump_generation(con)
+                con.execute("COMMIT")
+            except BaseException:
+                self._rollback(con)
+                raise
 
     @staticmethod
     def _rollback(con) -> None:
@@ -527,6 +557,7 @@ class Store:
             con.execute("BEGIN TRANSACTION")
             writer._flush(committing=False)
             self._record_run(con, run_id, started, day, _text(f"{type(exc).__name__}: {exc}"))
+            migrations.bump_generation(con)
             con.execute("COMMIT")
         except Exception:
             self._rollback(con)
