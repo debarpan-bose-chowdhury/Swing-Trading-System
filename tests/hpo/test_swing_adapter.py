@@ -14,6 +14,7 @@ import pytest
 
 from app.market.store import Store
 from backtest import config as backtest_config
+from backtest import pituniverse, prep
 from backtest import run as backtest_run
 from backtest.pit import read_series
 from hpo.adapters import swing
@@ -307,9 +308,13 @@ class TestSwingAdapter(SwingWorld):
         tri = pd.read_parquet("backtest/data/benchmark/nifty50_tri.parquet")
         tri.loc[tri.Date == self.days[650], "Close"] *= 2
         tri.to_parquet("backtest/data/benchmark/nifty50_tri.parquet", index=False)
+        calendar = Path(backtest_config.app_configs(backtest_run.load_config([]))[0]["paths"]["calendar"])
+        days = json.loads(calendar.read_text(encoding="utf-8"))
+        later = {**days, "holidays": [*days["holidays"], "2999-01-01"]}
+        calendar.write_text(json.dumps(later), encoding="utf-8")
         self.assertEqual(ENGINE.build_setup(study).fingerprint, first)
         seen = {first}
-        for change in ("data", "dividends", "tri", "engine", "strategy"):
+        for change in ("data", "dividends", "tri", "calendar", "engine", "strategy"):
             with contextlib.ExitStack() as stack:
                 if change == "data":
                     self.edit_close(300)
@@ -318,6 +323,8 @@ class TestSwingAdapter(SwingWorld):
                 elif change == "tri":
                     tri.loc[tri.Date == self.days[450], "Close"] *= 2
                     tri.to_parquet("backtest/data/benchmark/nifty50_tri.parquet", index=False)
+                elif change == "calendar":
+                    calendar.write_text(json.dumps({**later, "holidays": sorted([*later["holidays"], "1990-01-01"])}), encoding="utf-8")
                 elif change == "engine":
                     stack.enter_context(patch.object(backtest_run, "ENGINE_VERSION", "2"))
                 else:
@@ -325,6 +332,21 @@ class TestSwingAdapter(SwingWorld):
                 now = ENGINE.build_setup(study).fingerprint
             self.assertNotIn(now, seen, change)
             seen.add(now)
+
+    def test_the_data_hash_cuts_the_point_in_time_membership_at_the_holdout(self):
+        """Membership rows on or after the holdout start (a later --build-pit) change nothing; an earlier row does."""
+        data = backtest_run.cut_data(prep.load_pit(backtest_run.load_config([])), self.hstart)
+        table = pd.DataFrame({"Date": [self.days[100], self.days[400]], "Bucket": ["L", "L"], "Symbol": ["L1", "L2"], "Rank": [1, 1]})
+
+        def hashed(rows: pd.DataFrame) -> str:
+            data.membership = pituniverse.Membership(rows, ["L"])
+            return swing.in_sample_data_hash(data, self.hstart)
+
+        first = hashed(table)
+        later = pd.concat([table, pd.DataFrame({"Date": [self.days[700]], "Bucket": ["L"], "Symbol": ["L3"], "Rank": [1]})])
+        self.assertEqual(hashed(later), first)
+        earlier = table.assign(Symbol=["L1", "L3"])
+        self.assertNotEqual(hashed(earlier), first)
 
     def test_in_sample_start_takes_the_longest_look_backs(self):
         items, constraints = SwingTunable().space("live_rules")

@@ -160,7 +160,7 @@ depend on `hpo`.
 | `SwingEvaluator` / `SwingFactory` | Runs one try on the backtest engine with the settings written into the run's overrides; loads the point-in-time data once per worker; returns post-tax daily returns indexed by ISO session date, the metrics, and the exposure metrics. The factory pickles, for the `spawn` pool. |
 | `try_key`, `overlay_try_key` | The lifetime try key (ADR 0017). |
 | `config_fingerprint` | sha256 of what a study runs on: backtest.json with the overlays, and the overlaid risk and analyst configs, without paths and notes, plus `in_sample_inputs` (ADR 0016). |
-| `in_sample_inputs` | The data hash of the point-in-time data cut before the holdout, hashes of the dividends and TRI rows before it, `ENGINE_VERSION` and the strategy's `version`. |
+| `in_sample_inputs` | The data hash of the point-in-time data and its membership cut before the holdout, hashes of the dividends, TRI rows and trading calendar days before it, `ENGINE_VERSION` and the strategy's `version`. |
 | `check_overlays`, `check_span`, `in_sample_start` | The checks before a study starts (ADR 0014) and its first day. |
 | `candidate_overrides` | What the best try's settings change, written as the candidate overlay. |
 | `SwingEngine` (`ENGINE`) | The adapter as an engine for the command line: the study's setup, the `backtest.run` holdout command, the designs already run by hand, and the backtest's refusals (ADR 0020). |
@@ -319,8 +319,8 @@ taken for every read and add and waits up to 10 seconds.
 ### Recorded conditions (WAF: reliability)
 
 The first run records the in-sample span, the caps, the study (strategy, overlays, settings with their narrowing, goal,
-sampler, seed), the ledger's resolved path and a fingerprint of the configs and the in-sample inputs (data, dividends and
-TRI before the holdout, engine and strategy versions). `run`, `resume`, `gate` and `report` refuse a store whose
+sampler, seed), the ledger's path relative to the repo root and a fingerprint of the configs and the in-sample inputs (data
+with its point-in-time membership, dividends, TRI and trading calendar before the holdout, engine and strategy versions). `run`, `resume`, `gate` and `report` refuse a store whose
 conditions changed, naming the change. Only `tries` and `workers` may change (ADR 0016).
 
 ### Determinism (WAF: reliability)

@@ -24,7 +24,7 @@ import pandas as pd
 
 from app.strategy.registry import strategy_class
 from app.strategy.tunable import as_plain
-from backtest import config, prep, workers
+from backtest import config, pituniverse, prep, workers
 from backtest import run as backtest_run
 from backtest.config import app_configs, deep_merge
 from backtest.dividends import Dividends
@@ -90,12 +90,26 @@ def _frame_hash(df: pd.DataFrame) -> str:
     return hashlib.sha256(pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes()).hexdigest()
 
 
+def in_sample_data_hash(data, locked: str) -> str:
+    """The data hash of point-in-time data already cut before the holdout start (cut_data), with its membership table cut there
+    too: cut_data keeps the whole table, so a later --build-pit would otherwise change the hash though no try reads its new rows.
+    In pit mode this differs from the manifest's dataHash, which hashes the whole table."""
+    membership = data.membership
+    if membership is not None:
+        data.membership = pituniverse.Membership(membership.table[membership.table.Date < locked], membership.names)
+    try:
+        return data.data_hash()
+    finally:
+        data.membership = membership
+
+
 def in_sample_inputs(strategy: str, cfg: dict, locked: str) -> dict:
     """What a study's tries read besides the configs, as the backtest's manifest names it where it does: dataHash (the
-    point-in-time data cut before the holdout start, as backtest/run.py's simulate hashes it), engineVersion and
-    strategyVersion; and hashes of the dividends (backtest/data/dividends.csv as the engine reads it, cut before the holdout)
-    and of the imported TRI's rows before the holdout (None when none is imported). A row on or after the holdout start
-    changes nothing; the commit doesn't either. cfg is the study's backtest config."""
+    point-in-time data cut before the holdout start, membership included, in_sample_data_hash), engineVersion and
+    strategyVersion; and hashes of the dividends (backtest/data/dividends.csv as the engine reads it, cut before the holdout),
+    of the imported TRI's rows before the holdout (None when none is imported) and of the trading calendar's days before the
+    holdout (the risk config names the calendar by path, which the config fingerprint leaves out). A row or day on or after
+    the holdout start changes nothing; the commit doesn't either. cfg is the study's backtest config."""
     divs = Dividends.load(Path(cfg["paths"]["data"]) / "dividends.csv")
     divs.cut(locked)
     dividends = json.dumps({"found": divs.found, "rows": divs.by_date}, sort_keys=True)
@@ -105,9 +119,12 @@ def in_sample_inputs(strategy: str, cfg: dict, locked: str) -> dict:
         frame = pd.read_parquet(tri_path, columns=["Date", "Close"])
         frame = frame.assign(Date=frame.Date.astype(str))
         tri = _frame_hash(frame[frame.Date < locked].sort_values("Date"))
-    return {"dataHash": backtest_run.cut_data(prep.load_pit(cfg), locked).data_hash(), "engineVersion": backtest_run.ENGINE_VERSION,
-            "strategyVersion": str(strategy_class(strategy).version), "dividends": hashlib.sha256(dividends.encode()).hexdigest(),
-            "tri": tri}
+    days = json.loads(Path(app_configs(cfg)[0]["paths"]["calendar"]).read_text(encoding="utf-8"))
+    calendar = json.dumps({key: sorted(day for day in value if day < locked) for key, value in days.items()}, sort_keys=True)
+    return {"dataHash": in_sample_data_hash(backtest_run.cut_data(prep.load_pit(cfg), locked), locked),
+            "engineVersion": backtest_run.ENGINE_VERSION, "strategyVersion": str(strategy_class(strategy).version),
+            "dividends": hashlib.sha256(dividends.encode()).hexdigest(), "tri": tri,
+            "calendar": hashlib.sha256(calendar.encode()).hexdigest()}
 
 
 def _diff(base: dict, new: dict, where: str) -> dict:

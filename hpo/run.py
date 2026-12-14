@@ -337,8 +337,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
         return _dispatch(args)
-    except SystemExit as done:  # --help
-        return done.code
+    except SystemExit as done:  # --help; any other exit from inside a command counts as a failure
+        return done.code if isinstance(done.code, int) else 1
     except Busy as error:
         print(_line(error), file=sys.stderr)
         return 2

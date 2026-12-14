@@ -22,11 +22,14 @@ On its first run a store records in `conditions.json`:
 - the study: strategy, overlays, params as written (with their narrowing), goal, sampler and seed;
 - a config fingerprint: sha256 of `backtest.json` with the overlays' contents and of the app's risk and analyst configs
   with the overlays applied, without paths and without notes, and of the in-sample inputs: the point-in-time data's
-  `dataHash` cut before the holdout start (as the backtest manifest computes it), the dividends and the imported TRI's rows
-  before the holdout start, the backtest's `ENGINE_VERSION` and the strategy class's `version` (not the git commit, which
+  data cut before the holdout start, its point-in-time membership table cut there too (so in pit mode the hash differs
+  from the manifest's `dataHash`, which hashes the whole table, and a later `--build-pit` doesn't stop a resume), the
+  dividends, the imported TRI's rows and the trading calendar's holidays and special sessions before the holdout start, the backtest's `ENGINE_VERSION` and the strategy class's `version` (not the git commit, which
   any commit changes). The swing adapter loads the data once per command for this (about 0.16 s on the test world; more
   on the full data);
-- the resolved path of the tries ledger the study counts in (another `--ledger` is another experiment, ADR 0013).
+- the path of the tries ledger the study counts in, relative to the folder the command runs from (the repo root), or
+  absolute on another drive; moving the whole repo folder keeps a study resumable (another `--ledger` is another
+  experiment, ADR 0013).
 
 `run`, `resume`, `gate` and `report` refuse a store whose conditions differ, naming what changed. Only `tries` and
 `workers` may change. A resume with another worker count is accepted, but it is not bit-identical to a straight run: each

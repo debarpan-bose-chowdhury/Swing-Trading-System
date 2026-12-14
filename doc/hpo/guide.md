@@ -225,7 +225,8 @@ the tries finished before it, so another worker count moves the batch boundaries
 
 Nothing else may change. If you edit the strategy, overlays, settings, narrowing, goal, sampler, seed or caps, or an
 overlay or app config file, or if new data moved the holdout start, or you give another `--ledger`, or the in-sample
-inputs changed (a stored price, index, dividend or TRI row dated before the holdout start, the backtest's
+inputs changed (a stored price, index, membership, dividend or TRI row, or a holiday or special session, dated before the
+holdout start, the backtest's
 `ENGINE_VERSION` or the strategy class's `version`), `run`, `resume`, `gate` and `report` refuse the study
 and name the change (`--check` doesn't test this), for example:
 

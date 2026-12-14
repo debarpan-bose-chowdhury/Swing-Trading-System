@@ -14,8 +14,8 @@ lets the running batch finish.
 
 The store records the conditions its tries were scored under on the first run: the in-sample start and end, the study's caps
 (the default caps included), the study itself (strategy, overlays, params as written with their narrowing, goal, sampler,
-seed and engine), the caller's fingerprint of the configs, data and code it runs on (so an edited overlay file shows) and the resolved path
-of the ledger its tries are counted in. A later run or
+seed and engine), the caller's fingerprint of the configs, data and code it runs on (so an edited overlay file shows) and the path
+of the ledger its tries are counted in, relative to the folder the command runs from (absolute on another drive). A later run or
 gate of a store whose tries were scored under other conditions (an unpinned holdout moves as the data grows; a study file
 may be edited) is refused, naming what changed, rather than mixing scores. The study's tries and workers stay free: more
 tries extend a study, and other workers only move the batch boundaries.

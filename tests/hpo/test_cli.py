@@ -727,3 +727,14 @@ class _Asserts:
 
     def assertFalse(self, value, msg=None):
         assert not value, msg
+
+
+@pytest.mark.parametrize("code", [None, "stopped"])
+def test_an_exit_from_inside_a_command_is_a_failure(monkeypatch, code):
+    """--help's SystemExit returns its code; a sys.exit() without an int code from inside a command exits 1, not 0."""
+
+    def leave(args):
+        raise SystemExit(code)
+
+    monkeypatch.setattr(cli, "_dispatch", leave)
+    assert cli.main(["run", "x.json"]) == 1
