@@ -44,6 +44,7 @@ class RunResult:
     behind: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     summary: str = ""
+    news: bool = True  # worth a mail: it caught something up, or its status differs from the previous update or backfill's
 
 
 class StepFailed(Exception):
@@ -185,7 +186,14 @@ class Run:
         sessions = self.caught.get("dailyBars", [])
         result = RunResult(status, sessions, list(self.gaps), EXIT_CODES[status], list(self.drift), list(self.behind), list(self.failed))
         result.summary = self.summary(title, status)
+        result.news = any(self.caught.values()) or self.previous_status() != status
         return result
+
+    def previous_status(self) -> str | None:
+        """The status of the update or backfill before this one (maintenance writes left out), None when there was none."""
+        runs = self.store.runs(2, kind="run")
+        earlier = runs[runs.run_id != self.run_id]
+        return None if earlier.empty else earlier.status.iloc[0]
 
     def summary(self, title: str, status: str) -> str:
         lines = [f"Market data {title} {status.upper()}: newest final session {self.newest or 'unknown'} (run {self.run_id})"]

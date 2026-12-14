@@ -75,7 +75,7 @@ def run_backfill(
         if owned and store is not None:
             store.close()
     log.info("%s", result.summary)
-    mailer.send(cfg.get("mail"), f"[Market Data] backfill {result.status.upper()}", result.summary, env, smtp)
+    mailer.report(cfg.get("mail"), f"[Market Data] backfill {result.status.upper()}", result, env, smtp)
     return result
 
 

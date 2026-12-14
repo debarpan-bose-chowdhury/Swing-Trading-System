@@ -3,10 +3,10 @@
 Order: calendar -> stock bars (every session since the newest stored, by the day pass: each day's instrument list with its bars, so
 a missed span has its listings, delistings and renames on their own days; then the sample check against the next source) ->
 instruments (today's list, when the day pass didn't store it) -> market caps -> index bars -> corporate actions -> surveillance lists
--> TRI -> health summary (and mail, if set). The spec lists instruments before bars; they come after so a rename inside a missed span
-is dated on its day, not on today. The run holds the writer lock throughout (another writer: busy, exit 2, nothing written). Each
-step commits on its own and works out what to fetch from the store, so running twice does nothing the second time and a missed or
-failed run is caught up by the next one.
+-> TRI -> health summary (and mail, if set, when the run has news: services.mailer). The spec lists instruments before bars; they
+come after so a rename inside a missed span is dated on its day, not on today. The run holds the writer lock throughout (another
+writer: busy, exit 2, nothing written). Each step commits on its own and works out what to fetch from the store, so running twice does
+nothing the second time and a missed or failed run is caught up by the next one.
 
 Exit codes: 0 ok, 1 failed or partial (a step failed; earlier steps stay committed), 2 busy, 3 behind (the newest final session's
 stock bars or benchmark bar aren't out yet, a data set needs a backfill first, or no backfill has yet covered config historyStart:
@@ -77,8 +77,8 @@ def run_update(
         if owned and store is not None:
             store.close()
     log.info("%s", result.summary)
-    mailer.send(cfg.get("mail"), f"[Market Data] update {result.status.upper()} {result.sessions[-1] if result.sessions else ''}".strip(),
-                result.summary, env, smtp)  # fmt: skip
+    mailer.report(cfg.get("mail"), f"[Market Data] update {result.status.upper()} {result.sessions[-1] if result.sessions else ''}".strip(),
+                  result, env, smtp)  # fmt: skip
     return result
 
 

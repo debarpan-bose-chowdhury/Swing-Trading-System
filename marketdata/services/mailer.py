@@ -1,5 +1,7 @@
 """The run's health summary by mail, as the app's digest is sent today: SMTP with STARTTLS, credentials only from SMTP_USER and
-SMTP_PASSWORD in the environment, never logged. Best effort: a failed or unconfigured send is logged and never fails the run."""
+SMTP_PASSWORD in the environment, never logged. Best effort: a failed or unconfigured send is logged and never fails the run. A run is
+mailed only when it has news (report): the scheduled task retries every 30 minutes through the evening, and a retry that stored
+nothing and ends as the run before it did is not worth a mail, so the night brings one digest plus one each time things change."""
 
 import logging
 import smtplib
@@ -47,3 +49,11 @@ def send(mail: dict | None, subject: str, body: str, env: Mapping[str, str], smt
     except Exception as exc:  # best effort; only the error's type is logged, since an SMTP error may echo what was sent
         log.warning("summary mail failed: %s", type(exc).__name__)
         return False
+
+
+def report(mail: dict | None, subject: str, result, env: Mapping[str, str], smtp: Callable | None = None) -> bool:
+    """Mail a run's summary (a RunResult) when it has news; else log that it wasn't mailed."""
+    if not result.news:
+        log.info("summary not mailed: nothing new stored and the status (%s) is the previous run's", result.status)
+        return False
+    return send(mail, subject, result.summary, env, smtp)

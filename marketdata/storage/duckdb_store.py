@@ -95,6 +95,11 @@ _OPEN: dict[str, list[int]] = {}
 _OPEN_GUARD = threading.Lock()
 
 
+def inside_repo(home: Path) -> bool:
+    """Whether home is inside this git repository, where no market data home may be (the store refuses it; the run log skips it)."""
+    return (REPO / ".git").exists() and Path(home).expanduser().resolve().is_relative_to(REPO.resolve())
+
+
 def _count(path: str, read_only: bool, delta: int) -> None:
     with _OPEN_GUARD:
         counts = _OPEN.setdefault(path, [0, 0])
@@ -335,21 +340,31 @@ class Store:
         alive: Callable[[int], bool] | None = None,
     ) -> "Store":
         """Open the store in home. Read-only (the default) connects now, waiting up to wait_seconds while a writer holds the file, then
-        raises Busy; a missing database raises FileNotFoundError. Read-write creates home and applies missing migrations (under the
-        writer lock, so another writer raises Busy). connect, sleep, clock (monotonic), now (aware datetime) and alive (PID check) are
-        for tests; left None they resolve to duckdb.connect, time.sleep, time.monotonic and the real clock and check when called."""
+        raises Busy; a missing database raises FileNotFoundError, one behind the newest migration ValueError (a reader never
+        migrates). Read-write creates home and applies missing migrations (under the writer lock, so another writer raises Busy).
+        connect, sleep, clock (monotonic), now (aware datetime) and alive (PID check) are for tests; left None they resolve to
+        duckdb.connect, time.sleep, time.monotonic and the real clock and check when called."""
         home = Path(home).expanduser()
-        if (REPO / ".git").exists() and home.resolve().is_relative_to(REPO.resolve()):
+        if inside_repo(home):
             raise ValueError(f"the market data home must be outside the repository {REPO}: {home}")
         store = cls(home, read_only, wait_seconds, stale_after_hours, connect, sleep, clock, now, alive)
         if read_only:
             if not store.path.exists():
                 raise FileNotFoundError(f"no market data store at {store.path}: run python -m marketdata backfill first")
             store._con = store._connect(read_only=True)
+            store._current()
         else:
             home.mkdir(parents=True, exist_ok=True)
             store.migrate()
         return store
+
+    def _current(self) -> None:
+        """A reader never migrates: a store behind the newest migration (code pulled, no update since) raises ValueError saying how
+        to migrate it, rather than a reader failing later on a column it lacks."""
+        version, need = self.schema_version(), max(migrations.MIGRATIONS)
+        if version < need:
+            self.close()
+            raise ValueError(f"the store at {self.path} is at schema {version}, this code needs {need}: run python -m marketdata update once to migrate it")
 
     def close(self) -> None:
         """Close the reader's connection, so a writer may open the file."""

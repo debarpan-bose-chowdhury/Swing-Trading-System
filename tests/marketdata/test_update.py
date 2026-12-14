@@ -241,7 +241,8 @@ def test_mail_sent_and_password_never_logged(tmp_path, cfg, caplog):
     subject, to, body = next(s[1:] for s in sent if s[0] == "send")
     assert subject == "[Market Data] update OK 2026-12-14" and to == "me@example.test" and body.strip() == r.summary
     fail = True
-    assert run_update(cfg, ist("2026-12-14", "23:00"), src, store, env=env, smtp=FakeSMTP).status == "ok"  # a failed mail fails nothing
+    store2, _, src2 = setup(tmp_path / "second", ist("2026-12-14"))  # a run with news, so it is mailed (test_mail.py: when)
+    assert run_update(cfg, ist("2026-12-14", "23:00"), src2, store2, env=env, smtp=FakeSMTP).status == "ok"  # a failed mail fails nothing
     assert "FAKE-SMTP-PASSWORD-1" not in caplog.text and "SMTPAuthenticationError" in caplog.text
 
 

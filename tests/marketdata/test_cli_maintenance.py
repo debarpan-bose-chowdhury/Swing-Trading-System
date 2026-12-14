@@ -66,3 +66,22 @@ def test_a_version_1_store_gets_the_run_kind(tmp_path, monkeypatch):
     assert store.schema_version() == max(migrations.MIGRATIONS) >= 2
     assert store.runs()[["run_id", "kind"]].values.tolist() == [[1, "run"]]
     store.close()
+
+
+def test_a_reader_on_a_store_behind_the_newest_migration_says_to_update(tmp_path, capsys, monkeypatch):
+    """A read-only open never migrates: check and status on a store one migration behind (after a git pull, before the next update)
+    exit 1 with what to do, not a traceback."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(migrations, "MIGRATIONS", {1: migrations.SCHEMA})
+    store = Store.open(home, read_only=False)
+    store.finish_run(1, "ok")
+    store.close()
+    monkeypatch.undo()
+    env = env_for(home, tmp_path)
+    for argv in (["check"], ["status", "--json"], ["status"]):
+        code, out = run(argv, env, capsys)
+        assert code == 1 and f"schema 1, this code needs {max(migrations.MIGRATIONS)}" in out and "python -m marketdata update" in out
+        assert "Traceback" not in out
+    store = Store.open(home, read_only=False)  # a writer migrates it; readers open again
+    store.close()
+    Store.open(home).close()
