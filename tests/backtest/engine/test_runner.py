@@ -119,6 +119,33 @@ class HoldoutLock(Runner):
         self.assertNotEqual(clean_open["metrics"], hit_open["metrics"])  # not vacuous: an opened run does read the poisoned rows
         self.assertEqual(clean_open["manifest"]["end"], self.days[620])
 
+    def test_simulate_with_preloaded_data(self):
+        """Preloaded data replaces the load and goes through the same holdout cut; the caller's data is left as it was."""
+        plan = runner.prepare(self.cfg, self.days[400], None)
+        clean = runner.simulate(plan)
+        self.assertEqual(plain(runner.simulate(plan, data=prep.load_pit(plan.cfg))), plain(clean))
+        self.poison_from(self.hstart)
+        given = prep.load_pit(plan.cfg)
+        self.assertGreaterEqual(given.index.Date.iloc[-1], self.hstart)  # the preloaded frame holds holdout days
+        series, index, buckets = {t: df.copy() for t, df in given.series.items()}, given.index.copy(), copy.deepcopy(given.buckets)
+        with patch.object(runner.loop, "run", wraps=runner.loop.run) as engine:
+            hit = runner.simulate(plan, data=given)
+        feed = engine.call_args.args[0]
+        self.assertLess(max(df.Date.iloc[-1] for df in feed.data.series.values()), self.hstart)
+        self.assertLess(feed.data.index.Date.iloc[-1], self.hstart)
+        self.assertEqual(hit["manifest"]["end"], self.days[559])  # the day before the holdout start
+        self.assertEqual(plain(hit), plain(clean))
+        self.assertEqual(list(given.series), list(series))
+        for t, df in series.items():
+            pd.testing.assert_frame_equal(given.series[t], df)
+        pd.testing.assert_frame_equal(given.index, index)
+        self.assertEqual(given.buckets, buckets)
+        self.assertEqual(plain(runner.simulate(plan, data=given)), plain(clean))  # a second try on the same object: nothing carried over
+        mismatched = prep.load_pit(plan.cfg)
+        mismatched.membership = object()  # a point-in-time universe given to a static-mode config
+        with self.assertRaisesRegex(ValueError, "universe.mode"):
+            runner.simulate(plan, data=mismatched)
+
     def test_end_on_or_after_the_holdout_start_is_refused(self):
         for end in (self.hstart, self.days[600]):
             code, _, err = self.main("--start", self.days[400], "--end", end)

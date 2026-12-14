@@ -13,3 +13,5 @@ app/data/
 
 # backtest
 backtest/data/
+hpo/data/
+hpo/tries.json.*

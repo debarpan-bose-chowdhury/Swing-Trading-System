@@ -287,16 +287,21 @@ class Outcome:
     bench_gaps: list[str] = field(default_factory=list)  # trading days the index had no row for (its previous close was carried)
 
 
-def simulate(plan: Plan, keep: list | None = None) -> dict:
+def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = None) -> dict:
     """One case: build the engine on the (cut) data, run it and return the result dict (build_result). Runs in a worker for compare.
 
-    keep: when a list, (loop.Result, data, risk) is appended (for the loss report)."""
+    keep: when a list, (loop.Result, data, risk) is appended (for the loss report).
+    data: prep.load_pit of a cfg with the same paths and universe settings, used instead of loading again; it goes through the same
+    holdout cut. Only the bucket names and the universe mode are checked. Its rows, index and buckets are not changed (a run with the
+    holdout opened may fill its panel cache, which depends only on the series)."""
     t0 = time.perf_counter()
     cfg = plan.cfg
     risk, analyst = config.app_configs(cfg)
     models = execution_models(cfg, risk)
     strategy = build_strategy(cfg, risk, analyst)
-    full = prep.load_pit(cfg)
+    full = prep.load_pit(cfg) if data is None else data
+    if (full.membership is not None) != (cfg["universe"]["mode"] == "pit"):
+        raise ValueError(f"the preloaded data's universe does not match universe.mode {cfg['universe']['mode']!r}")
     data = full if plan.opened else cut_data(full, plan.holdout_start)  # nothing on or after the holdout start
     if list(risk["buckets"]) != list(data.buckets):
         raise ValueError(f"risk buckets {risk['buckets']} differ from the universe buckets {list(data.buckets)}")

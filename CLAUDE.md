@@ -33,6 +33,14 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Data stages: `backtest.prep --check|--dividends|--scan|--benchmark FILE` (Nifty 50 TRI CSV), `backtest.parity --check|--targets|--signals` (read-only parity with the live app's stored files), `backtest.surv_proxy --snapshot|--calibrate`, `backtest.bhav --check|--probe|--download|--build|--crosscheck|--summary|--universe-stats` (NSE bhavcopy; needs a passed `--probe` on a machine that can reach NSE), `backtest.universe --links|--probe-symbolchange|--validate-adjust|--tune-adjust|--build-pit` (point-in-time universe), `backtest.xcheck` (independent accounting and a plain momentum baseline, stops at the holdout start), `backtest.bench` (offline speed benchmark).
 - Reads `app/` and `app/data/` only; never writes them. Not copied into any Docker image.
 
+## HPO (sibling `hpo/`, tunes a strategy's settings on the backtest engine)
+- Docs: `doc/hpo/architecture.md`, `doc/hpo/adr/`, `doc/hpo/guide.md`. Install: `uv sync --project hpo`.
+- Commands: `uv run --project hpo python -m hpo.run --check STUDY | run STUDY | resume STUDY | gate STUDY | report STUDY | seed-ledger` (STUDY: a name in `hpo/studies/` or a path). Tests: `uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo`.
+- `hpo/core/` imports only the standard library, numpy, pandas and optuna (`tests/hpo/test_boundary.py`); repo code goes in `hpo/adapters/`.
+- A study's `engine` (default `swing`) picks its adapter from `ENGINES` in `hpo/engines.py`; a new engine is an adapter module with an `ENGINE` object and one line there (guide §14).
+- Never open or pin the holdout from HPO: it only prints the `backtest.run --open-holdout` command for the user to run.
+- Never edit `hpo/tries.json` by hand: it is the lifetime try ledger, it only grows, and it is committed. Writes go only to `hpo/data/` (git-ignored) and `hpo/tries.json`.
+
 ## Exit codes
 0 ok, 1 failed, 2 busy (run lock), 3 gate not met (run the upstream stage first).
 
