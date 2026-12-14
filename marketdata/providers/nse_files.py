@@ -25,7 +25,7 @@ import pandas as pd
 from marketdata.core.adjust import confirm, implied_actions, tape_actions
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import BAR_COLS, Action, Instrument, SourceLimits
-from marketdata.errors import NotPublished, SourceError
+from marketdata.errors import NoData, NotPublished, SourceError
 from marketdata.providers import nse_bhav
 from marketdata.providers.nse_common import PUBLISHED_BY, UNREADABLE, atomic_write, not_published, unzip, utc_now
 
@@ -151,7 +151,7 @@ class NseFiles:
             return self._memo[day]
         marked = next((d for d in self.local_dirs if _final_marker(d / f"{day}.missing", day)), None)
         if marked is not None:
-            raise not_published(SourceError(self.name, f"{day}: no file (marked missing in {marked})", 404), day, self.calendar, self._now)
+            raise self._no_file(SourceError(self.name, f"{day}: no file (marked missing in {marked})", 404), day)
         df = self._load(day, nse_bhav.bhav_url(day), f"{day}.csv", nse_bhav.parse_bhav, zipped=True, min_rows=self.min_cache_rows)
         self._memo[day] = df
         if len(self._memo) > MEMO_DAYS:
@@ -172,7 +172,7 @@ class NseFiles:
 
     def _load(self, day: str, url: str, name: str, parse: Callable[[bytes, str], pd.DataFrame], zipped: bool, min_rows: int = 0) -> pd.DataFrame:
         """One file parsed: from local_dirs, then cache_dir, then the network (written to cache_dir once it parses into at least
-        min_rows rows). A 404 becomes NotPublished or stays a SourceError (see nse_common.not_published); a file that can't be read
+        min_rows rows). A 404 becomes NotPublished or NoData (_no_file); a file that can't be read
         (cut off, corrupt, wrong columns or day) is a SourceError and is not cached."""
         text = next(((f / name).read_bytes() for f in [*self.local_dirs, *([self.cache_dir] if self.cache_dir else [])] if (f / name).is_file()), None)
         fetched = text is None
@@ -182,7 +182,7 @@ class NseFiles:
             except SourceError as e:
                 if e.status != 404 or isinstance(e, NotPublished):
                     raise
-                raise not_published(e, day, self.calendar, self._now) from None
+                raise self._no_file(e, day) from None
         try:
             if fetched:
                 text = unzip(payload) if zipped else payload
@@ -197,6 +197,12 @@ class NseFiles:
         return df
 
     # --- helpers -------------------------------------------------------------------------------------------------
+    def _no_file(self, error: SourceError, day: str) -> SourceError:
+        """A 404 (or a `.missing` marker) for day: NotPublished while the file may still come (nse_common.not_published), else NoData:
+        no file that day (a holiday the calendar doesn't know, or before the archive starts), not a failure."""
+        found = not_published(error, day, self.calendar, self._now)
+        return found if isinstance(found, NotPublished) else NoData(found.source, found.reason, found.status)
+
     def _clock(self) -> datetime:
         return (self._now or utc_now)()
 

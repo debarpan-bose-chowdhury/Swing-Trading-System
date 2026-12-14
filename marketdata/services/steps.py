@@ -47,11 +47,12 @@ def shift(calendar: Calendar, day: str, sessions: int) -> str:
 def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: str, before: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
     """Upsert the instruments seen on day and link each stock whose ISIN moved to another symbol (source ISIN, as core.links.isin_links
     links a day file's ISIN chain):
-    - before (ISIN -> symbol on the session before, from a pass over days) has the ISIN under another symbol: renamed on day.
+    - before (ISIN -> symbol on the session before, from a pass over days) has the ISIN under another symbol: renamed on day, seen on
+      two consecutive sessions, so this link replaces every other ISIN link of the pair (Writer.keep_one_link).
     - else the store holds the ISIN under another symbol. When the store knew that instrument after day (a bar dated after it, or, with
-      no bar yet, first seen after it: a backfill filling an earlier span), day's symbol is an older one: linked old -> stored from the next session, a
-      date the pass moves to the rename's own day when it gets there (the latest link of a symbol is the one used; the pair's earlier
-      links are dropped). Else the stock was renamed on day.
+      no bar yet, first seen after it: a backfill filling an earlier span), day's symbol is an older one: linked old -> stored from the
+      next session. Else the stock was renamed on day, or earlier (a pass starting after the rename). Both dates are inferred: the
+      pair keeps its latest inferred link until a pass sees the rename across two sessions.
     Instruments the store refuses (ValueError, e.g. another security of a stored issuer under the same symbol) are left out with an
     issue. Returns (the symbols stored, the symbols refused)."""
     if not instruments:
@@ -66,16 +67,16 @@ def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: s
         if i.kind == "equity" and i.isin and (before.get(i.isin, i.symbol) != i.symbol or holder.get(i.isin, i.symbol) != i.symbol)
     ]
     later = run.store.known_after([int(ids[isin]) for isin, _ in moved if isin in ids], day) if moved else set()
-    renamed, older = [], []
+    seen, renamed, older = [], [], []
     for isin, symbol in moved:
         if before.get(isin, symbol) != symbol:
-            renamed.append((before[isin], symbol, day))
+            seen.append((before[isin], symbol, day))
         elif int(ids[isin]) in later:
             older.append((symbol, holder[isin], next_session(run.calendar, day)))
         else:
             renamed.append((holder[isin], symbol, day))
     if older:  # before the upsert, so the older symbol is known as one and doesn't rename the instrument back
-        w.add_links(pd.DataFrame(older, columns=["old", "new", "date"]), ISIN_SOURCE)
+        w.add_links(pd.DataFrame(older, columns=["old", "new", "date"]), ISIN_SOURCE, inferred=True)
     stored, refused = set(), set()
     try:
         stored = set(w.upsert_instruments(instruments))
@@ -86,10 +87,11 @@ def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: s
             except ValueError as exc:
                 refused.add(inst.symbol)
                 run.issue(w, "instrument_refused", str(exc), symbol=inst.symbol, day=day)
-    if renamed:
-        w.add_links(pd.DataFrame(renamed, columns=["old", "new", "date"]), ISIN_SOURCE)
-    if renamed or older:  # a pair linked again on a later (truer) day keeps that link only
-        w.keep_latest_links([(o, n) for o, n, _ in renamed + older], ISIN_SOURCE)
+    for links, inferred in ((seen, False), (renamed, True)):
+        if links:
+            w.add_links(pd.DataFrame(links, columns=["old", "new", "date"]), ISIN_SOURCE, inferred=inferred)
+    if seen or renamed or older:
+        w.keep_one_link([(o, n) for o, n, _ in seen + renamed + older], ISIN_SOURCE)
     return stored, refused
 
 

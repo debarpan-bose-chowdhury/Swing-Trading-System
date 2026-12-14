@@ -650,8 +650,9 @@ class Store:
         return {int(i) for i in rows.instrument_id}
 
     def links(self) -> pd.DataFrame:
-        """The stored symbol links: old, new, date, source, refused (a refused link never resolves a symbol), oldest first."""
-        return self._frame("SELECT old, new, CAST(date AS VARCHAR) AS date, source, refused FROM symbol_links ORDER BY date, old, new")
+        """The stored symbol links: old, new, date, source, refused (a refused link never resolves a symbol) and inferred (Writer.add_links),
+        oldest first."""
+        return self._frame("SELECT old, new, CAST(date AS VARCHAR) AS date, source, refused, inferred FROM symbol_links ORDER BY date, old, new")
 
     def mark(self, name: str) -> str | None:
         """A run mark (Writer.set_mark): how far a step that has no dated rows of its own has got, None when never set."""
@@ -969,7 +970,7 @@ class Writer:
                 self._note("link_ambiguous", f"{symbol} ({kind}) is held by {held}; a listing is unknown: {late}, the day the store first saw it", symbol)
         return out
 
-    def add_links(self, df: pd.DataFrame, source: str | None = None) -> None:
+    def add_links(self, df: pd.DataFrame, source: str | None = None, *, inferred: bool = False) -> None:
         """Store symbol links (old, new, date + source). Instruments that this call's new links join (old's instrument the day before
         the link, new's on its day, of the same kind) are merged into the oldest id: their rows move to it (where two have the same
         key the newest symbol's row wins, and one "merge_conflict" issue counts the rows dropped), the row takes the newest symbol's
@@ -977,11 +978,12 @@ class Writer:
         instruments whose ISINs name different securities, in any kind, is refused unless its source is "ISIN" (issue "merge_refused"):
         it merges nothing, and it is stored as refused, so it never resolves a symbol (each symbol's rows stay on its own ids). A side
         that no instrument holds yet is judged when upsert_instruments stores one there. Merge issues are kept only if the write
-        commits."""
+        commits. inferred: the links' dates are inferred, not seen (see keep_one_link); a link stored again as seen is seen."""
         self._open()
         _need(df, ("old", "new", "date"), "links")
         frame = df[["old", "new", "date"]].copy()
         frame["source"] = df["source"].to_numpy() if "source" in df.columns else source
+        frame["inferred"] = inferred
         if frame["source"].isna().any():
             raise ValueError("links need a source: a source column or source=")
         frame = frame[frame.old != frame.new].drop_duplicates(["old", "new", "date"])
@@ -994,22 +996,24 @@ class Writer:
         before = self._index()
         self._insert(
             frame,
-            "INSERT INTO symbol_links (old, new, date, source) SELECT old, new, CAST(date AS DATE), source FROM _md_in"
-            " ON CONFLICT (old, new, date) DO UPDATE SET source = excluded.source",
+            "INSERT INTO symbol_links (old, new, date, source, inferred) SELECT old, new, CAST(date AS DATE), source, inferred FROM _md_in"
+            " ON CONFLICT (old, new, date) DO UPDATE SET source = excluded.source, inferred = symbol_links.inferred AND excluded.inferred",
         )
         if fresh:
             self._settle(fresh, before)
 
-    def keep_latest_links(self, pairs: Iterable[tuple[str, str]], source: str) -> None:
-        """Delete the links of each (old, new) pair from source but the latest (an old symbol follows its latest link, so nothing
-        resolves differently): a link dated early because the day it was seen came before a span stored later leaves no stray."""
+    def keep_one_link(self, pairs: Iterable[tuple[str, str]], source: str) -> None:
+        """Keep one link of each (old, new) pair from source: its latest link seen (not inferred) if it has one, else its latest
+        inferred link; the pair's other links from source are deleted. Refused links (never used) are neither kept nor counted. An old
+        symbol follows its latest link, so a seen link that replaces a later inferred one dates the rename on its own day."""
         self._open()
         frame = pd.DataFrame(list(pairs), columns=["old", "new"]).drop_duplicates()
         if not frame.empty:
             self._insert(
                 frame,
-                "DELETE FROM symbol_links s USING _md_in p WHERE s.old = p.old AND s.new = p.new AND s.source = ?"
-                " AND s.date < (SELECT max(t.date) FROM symbol_links t WHERE t.old = s.old AND t.new = s.new AND t.source = ?)",
+                "DELETE FROM symbol_links s USING _md_in p WHERE s.old = p.old AND s.new = p.new AND s.source = ? AND NOT s.refused"
+                " AND EXISTS (SELECT 1 FROM symbol_links t WHERE t.old = s.old AND t.new = s.new AND t.source = ? AND NOT t.refused"
+                " AND (t.inferred < s.inferred OR (t.inferred = s.inferred AND t.date > s.date)))",
                 [source, source],
             )
 

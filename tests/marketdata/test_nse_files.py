@@ -6,7 +6,7 @@ import pytest
 
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import BAR_COLS
-from marketdata.errors import NotPublished, SourceError
+from marketdata.errors import NoData, NotPublished, SourceError
 from marketdata.providers.nse_files import NseFiles
 from tests.marketdata import contract
 from tests.marketdata.nse_fakes import FIXTURES, UrlSession, at_ist, fixture, http, zipped
@@ -118,9 +118,9 @@ def test_not_published_before_cutoff():
     with pytest.raises(NotPublished):
         src.bars("2024-07-08", None)
     src, _ = source(urls={}, now=at_ist("2024-07-08 22:00"), calendar=cal)
-    with pytest.raises(SourceError) as err:
+    with pytest.raises(NoData) as err:  # a past day with no file: no data, not a failure (a SourceError all the same)
         src.bars("2024-07-08", None)
-    assert not isinstance(err.value, NotPublished) and err.value.status == 404
+    assert isinstance(err.value, SourceError) and err.value.status == 404
     src, _ = source(urls={}, now=at_ist("2024-07-17 10:00"), calendar=cal)
     with pytest.raises(SourceError) as err:
         src.bars("2024-07-17", None)  # a holiday has no file to wait for

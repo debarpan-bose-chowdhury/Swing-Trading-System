@@ -57,6 +57,7 @@ CREATE TABLE symbol_links (
     refused BOOLEAN NOT NULL DEFAULT false,  -- judged to join two securities: kept, never used to resolve a symbol
     old_held BOOLEAN NOT NULL DEFAULT false,  -- an instrument held old when the link was judged (a later one under old is a reuser)
     new_held BOOLEAN NOT NULL DEFAULT false,  -- an instrument held new when the link was judged
+    inferred BOOLEAN NOT NULL DEFAULT false,  -- dated without both sides seen on consecutive sessions: replaced by a link that was
     PRIMARY KEY (old, new, date)
 );
 

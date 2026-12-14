@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from marketdata.core.models import BAR_COLS, Action, SourceLimits
-from marketdata.errors import NotPublished, Paused, RateLimited, SourceError
+from marketdata.errors import NoData, NotPublished, Paused, RateLimited, SourceError
 from marketdata.services.ratelimit import Breaker
 from marketdata.services.routing import Router
 
@@ -297,6 +297,18 @@ def test_not_published_not_retried():
     backup = FakeBars("backup", ["AAA"])
     router(main, backup).fetch_day_bars(DAY, ["AAA"])
     assert main.calls == [None]
+
+
+def test_no_data_is_its_own_rule_not_retried_and_not_a_failure():
+    """A source with no data for the day (NSE's past-day 404) is a source_no_data warning, never source_failed, asked once."""
+    main = FakeBars("main", ["AAA"], whole_market=True, fail=NoData("main", "2024-01-02: no file", 404))
+    backup = FakeBars("backup", [])
+    rows, rejections, used = router(main, backup).fetch_day_bars(DAY, ["AAA"])
+    assert rows.empty and used == {} and main.calls == [None]
+    assert [(r.rule, r.severity) for r in rejections] == [("source_no_data", "warn"), ("missing_all_sources", "reject")]
+    assert rejections[0].detail == "main: 2024-01-02: no file"
+    got = router(FakeBars("main", ["AAA"], fail=NoData("main", "no file", 404)), dataset="dailyBars").fetch("dailyBars", "AAA", DAY, DAY)
+    assert got.data is None and [r.rule for r in got.rejections] == ["source_no_data"]
 
 
 def test_per_stock_source_stopped_after_failures_in_a_row():

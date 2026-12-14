@@ -533,14 +533,30 @@ def test_add_links_merges_only_what_its_own_links_join(store):
     assert store.issues().kind.tolist() == ["merge"]
 
 
-def test_keep_latest_links_drops_only_a_pairs_earlier_links_from_that_source(store):
+def test_keep_one_link_prefers_an_exact_link_then_the_latest_and_ignores_refused_and_other_sources(store):
     with store.write(None, 1) as w:
-        w.add_links(links(("AAA", "BBB", "2020-02-03"), ("AAA", "BBB", "2020-06-01"), ("CCC", "DDD", "2020-02-03"), source="ISIN"))
-        w.add_links(links(("AAA", "BBB", "2020-01-06"), ("CCC", "DDD", "2020-01-06")))
-        w.keep_latest_links([("AAA", "BBB"), ("CCC", "DDD")], "ISIN")
+        w.add_links(links(("AAA", "BBB", "2020-02-03"), ("CCC", "DDD", "2020-02-03"), source="ISIN"))  # exact (seen across two sessions)
+        guessed = links(("AAA", "BBB", "2020-06-01"), ("CCC", "DDD", "2020-01-06"), ("EEE", "FFF", "2020-02-03"), ("EEE", "FFF", "2020-03-02"), source="ISIN")
+        w.add_links(guessed, inferred=True)
+        w.add_links(links(("AAA", "BBB", "2020-01-06"), ("CCC", "DDD", "2020-01-07")))
+        w.keep_one_link([("AAA", "BBB"), ("CCC", "DDD"), ("EEE", "FFF")], "ISIN")
     kept = store.links()[["old", "new", "date", "source"]].values.tolist()
-    assert kept == [["AAA", "BBB", "2020-01-06", "manual"], ["CCC", "DDD", "2020-01-06", "manual"], ["CCC", "DDD", "2020-02-03", "ISIN"],
-                    ["AAA", "BBB", "2020-06-01", "ISIN"]]  # fmt: skip
+    assert kept == [["AAA", "BBB", "2020-01-06", "manual"], ["CCC", "DDD", "2020-01-07", "manual"], ["AAA", "BBB", "2020-02-03", "ISIN"],
+                    ["CCC", "DDD", "2020-02-03", "ISIN"], ["EEE", "FFF", "2020-03-02", "ISIN"]]  # fmt: skip
+    with store.write(None, 2) as w:
+        w.add_links(links(("EEE", "FFF", "2020-03-02"), source="ISIN"))  # the same link seen exactly: no longer inferred
+        w.add_links(links(("EEE", "FFF", "2020-04-01"), source="ISIN"), inferred=True)  # a later inferred one never replaces it
+        w.keep_one_link([("EEE", "FFF")], "ISIN")
+    assert store.links().query("old == 'EEE'")[["date", "inferred"]].values.tolist() == [["2020-03-02", False]]
+
+
+def test_keep_one_link_ignores_refused_links(store):
+    with store.write(None, 1) as w:
+        w.add_links(links(("AAA", "BBB", "2020-02-03"), ("AAA", "BBB", "2020-06-01"), source="ISIN"), inferred=True)
+    with store.write(None, 2) as w:
+        w._con.execute("UPDATE symbol_links SET refused = true WHERE date = DATE '2020-06-01'")  # as if judged to join two securities
+        w.keep_one_link([("AAA", "BBB")], "ISIN")
+    assert store.links()[["date", "refused"]].values.tolist() == [["2020-02-03", False], ["2020-06-01", True]]
 
 
 def test_links_never_merge_different_companies_unless_isin_linked(store):

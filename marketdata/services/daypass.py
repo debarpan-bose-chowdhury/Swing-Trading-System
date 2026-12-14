@@ -8,7 +8,9 @@ instruments order, whose first source may serve today's list only. With no list,
 
 A session no source has any bar for, followed by one that has, is an issue (day_missing: a holiday the calendar lacks, most likely);
 empty sessions at the end fail the pass and are asked again next run, unless (backfill) the session after them has stored stock bars,
-which makes them day_missing too (the same rule, on what is stored). A day mostly rejected (quality rejectShareRollback) is stored
+which makes them day_missing too (the same rule, on what is stored). An empty session a source failed on (source_failed: an outage,
+not NoData) is never day_missing: it fails the pass, naming the ways out; the backfill goes on past it (the next backfill asks it
+again), the update stops there (the next update asks it again). A day mostly rejected (quality rejectShareRollback) is stored
 without bars (day_rolled_back) and fails the pass, so it is asked again; the update stops there, so it never stores past a hole. A day
 every source keeps rejecting stays stuck until quality.rejectShareRollback is raised (in the file MARKETDATA_CONFIG names; point it at
 an override file if none is set) and the run is repeated; the failure says so.
@@ -105,6 +107,8 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
             empty.append((day, got))
             skipped.add(day)
             continue
+        if update and any(_outage(answer) for _, answer in empty):
+            break  # the update never stores past an outage: the next update asks it again
         lost = sum(r.severity == "reject" and r.rule != "missing_all_sources" and r.symbol not in got.used for r in got.rejections)
         roll = too_many_rejects(lost, lost + len(got.rows), rollback)
         keep = got.rows
@@ -147,13 +151,19 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
         with run.write(None, data=False) as w:
             outage += _missing(run, w, empty, f"{after} has stored bars")
         empty = []
-    if outage:
-        raise StepFailed(f"every source failed on {', '.join(outage[:5])}{' ...' if len(outage) > 5 else ''}: not stored, asked again next run")
     if empty:
         with run.write(None, data=False) as w:
             for _, answer in empty:
                 if answer is not None:
                     run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
+        outage += [day for day, answer in empty if _outage(answer)]
+    if outage:
+        again = "the update stops there and the next update asks it again" if update else "the next backfill asks it again"
+        raise StepFailed(
+            f"a source failed on {', '.join(outage[:3])}{' ...' if len(outage) > 3 else ''} and none had it: not stored; {again}. If it keeps"
+            f" failing, put {outage[0]}.csv (its bhavcopy) in an nseFiles.localDirs folder, or a {outage[0]}.missing marker if it had no session"
+        )
+    if empty:
         raise StepFailed(f"no source gave any bar for {empty[0][0]} .. {empty[-1][0]}")
     if rolled:
         raise StepFailed(
@@ -164,16 +174,21 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
     return newest
 
 
+def _outage(answer: DayBars | None) -> bool:
+    """A source failed on the day (not NotPublished, not NoData): an outage, not a holiday."""
+    return answer is not None and any(r.rule == "source_failed" for r in answer.rejections)
+
+
 def _missing(run: Run, w: Writer, empty: Sequence[tuple[str, DayBars | None]], why: str) -> list[str]:
     """A day_missing issue for each empty session no source failed on (a holiday the calendar lacks, most likely), with its answer's
-    rejections. A session a source failed on (an outage, not a holiday) gets no day_missing, so it stays a hole asked again; those
-    sessions are returned."""
+    rejections. A session a source failed on (an outage) gets no day_missing, so it stays a hole asked again; those sessions are
+    returned."""
     failed = []
     for missing, answer in empty:
         if answer is not None:
             run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
-            if any(r.rule == "source_failed" for r in answer.rejections):
-                failed.append(missing)
-                continue
+        if _outage(answer):
+            failed.append(missing)
+            continue
         run.issue(w, "day_missing", f"no source gave any bar for {missing} though {why}: a holiday the calendar lacks?", day=missing)
     return failed

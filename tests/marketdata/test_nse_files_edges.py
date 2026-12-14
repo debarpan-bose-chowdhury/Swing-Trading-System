@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from marketdata.core.calendar import Calendar
-from marketdata.errors import NotPublished, SourceError
+from marketdata.errors import NoData, NotPublished, SourceError
 from marketdata.providers import nse_files
 from marketdata.providers.nse_files import NseFiles
 from tests.marketdata import contract
@@ -39,9 +39,9 @@ def test_calendar_is_required_and_its_holidays_are_not_asked():
 def test_missing_marker_is_a_404_without_a_call(tmp_path):
     (tmp_path / "2024-07-08.missing").write_text("404")
     src, session = source(local_dirs=[tmp_path])
-    with pytest.raises(SourceError) as err:
+    with pytest.raises(NoData) as err:
         src.bars("2024-07-08", None)
-    assert not isinstance(err.value, NotPublished) and err.value.status == 404
+    assert isinstance(err.value, SourceError) and err.value.status == 404
     assert src.history("AAA", "2024-07-08", "2024-07-08").empty, "history skips a marked day"
     src, later = source(local_dirs=[tmp_path], now=at_ist("2024-07-08 21:00"))
     with pytest.raises(NotPublished):

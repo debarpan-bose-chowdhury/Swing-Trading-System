@@ -5,7 +5,7 @@ import time
 import pytest
 
 from marketdata.core.models import SourceLimits
-from marketdata.errors import NotPublished, Paused, RateLimited, SourceError
+from marketdata.errors import NoData, NotPublished, Paused, RateLimited, SourceError
 from marketdata.services import ratelimit
 from marketdata.services.ratelimit import Breaker, TokenBucket, retry
 
@@ -163,7 +163,7 @@ def test_retry_backoff_and_not_published():
         retry(always_fails, attempts=3, sleep=fake.sleep)
     assert len(calls) == 3 and len(fake.sleeps) == 2
 
-    for error in (NotPublished("nse_files", "not out yet"), Paused("smartapi", "paused"), ValueError("a bug")):
+    for error in (NotPublished("nse_files", "not out yet"), NoData("nse_files", "no file", 404), Paused("smartapi", "paused"), ValueError("a bug")):
         fake = FakeTime()
         calls.clear()
 

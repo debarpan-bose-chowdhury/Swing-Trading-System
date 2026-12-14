@@ -9,7 +9,7 @@ import time
 from collections import deque
 
 from marketdata.core.models import SourceLimits
-from marketdata.errors import NotPublished, Paused, SourceError
+from marketdata.errors import NoData, NotPublished, Paused, SourceError
 
 HOUR = 3600.0
 
@@ -103,7 +103,7 @@ class Breaker:
 
 
 def retry(call, attempts: int = 3, backoff=(2, 4, 8), jitter: float = 0.25, sleep=None):
-    """Call `call()`, retrying a SourceError with backoff (each delay ± jitter); NotPublished and Paused are raised at once."""
+    """Call `call()`, retrying a SourceError with backoff (each delay ± jitter); NotPublished, NoData and Paused are raised at once."""
     if attempts < 1:
         raise ValueError(f"attempts must be >= 1, got {attempts}")
     if not 0 <= jitter < 1:
@@ -111,7 +111,7 @@ def retry(call, attempts: int = 3, backoff=(2, 4, 8), jitter: float = 0.25, slee
     for attempt in range(attempts):
         try:
             return call()
-        except (NotPublished, Paused):
+        except (NotPublished, NoData, Paused):
             raise
         except SourceError:
             if attempt == attempts - 1:

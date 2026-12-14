@@ -27,6 +27,11 @@ class NotPublished(SourceError):
     """The day's file isn't out yet."""
 
 
+class NoData(SourceError):
+    """The source has no data for that day (NSE's 404 for a past day's file, or a `<day>.missing` marker): not a failure, never retried;
+    an empty answer, which on a session every source has nothing for means a holiday the calendar lacks."""
+
+
 class Paused(SourceError):
     """The source is not called again this run: its circuit breaker opened, or the provider stopped itself (e.g. a refused login)."""
 

@@ -2,7 +2,8 @@
 
 A source is skipped when it lacks the data set's port (checked with isinstance against the Protocol), when its breaker is open or it
 raised Paused earlier in the run, or when its history_start is after the date asked. Any other SourceError moves on to the next
-source and is returned as a "source_failed" warning. Every source call goes through retry (NotPublished and Paused are not retried).
+source and is returned as a "source_failed" warning; NoData (the source has nothing for that day) as a "source_no_data" warning, an
+empty answer rather than a failure. Every source call goes through retry (NotPublished, NoData and Paused are not retried).
 One Router serves one run.
 
 Sources are asked one after another, with no worker pool, on purpose (a deviation from spec 6.4's "bounded worker pool"): the rate
@@ -22,7 +23,7 @@ from marketdata.core.calendar import Calendar
 from marketdata.core.models import BAR_COLS, Action
 from marketdata.core.ports import CorporateActions, DailyBars, Holidays, IndexBars, Instruments, MarketCaps, Surveillance, TotalReturn
 from marketdata.core.validate import DAY_SYMBOL, Rejection, check_bars, check_day, too_many_rejects
-from marketdata.errors import NotPublished, Paused, SourceError
+from marketdata.errors import NoData, NotPublished, Paused, SourceError
 from marketdata.services import ratelimit
 from marketdata.services.ratelimit import Breaker
 
@@ -77,7 +78,7 @@ def _named(source: str, rejections: list[Rejection]) -> list[Rejection]:
 
 
 def _failed(source: str, error: SourceError, symbol: str, day: str) -> Rejection:
-    return Rejection(symbol, day, "source_failed", f"{source}: {error.reason}", "warn")
+    return Rejection(symbol, day, "source_no_data" if isinstance(error, NoData) else "source_failed", f"{source}: {error.reason}", "warn")
 
 
 def _no_rows() -> pd.DataFrame:
@@ -145,7 +146,7 @@ class Router:
         """One DailyBars source's answers for symbols on day, and its errors. A whole-market source is asked once for its whole file. A
         per-stock source is asked in chunks of limits.symbols_per_call, each answer cut to the chunk's symbols (an unasked symbol is
         ignored) and empty answers dropped; it is not asked again once paused, nor after quality maxFailuresInRow (default 5) failed
-        chunks in a row with no success between (NotPublished not counted), which adds one source_failed warning."""
+        chunks in a row with no success between (NotPublished and NoData not counted), which adds one source_failed warning."""
         if source.whole_market:
             frame, error = self._call(name, lambda: source.bars(day, None), failures, DAY_SYMBOL, day)
             return ([] if frame is None else [frame]), ([] if error is None else [error])
@@ -159,7 +160,7 @@ class Router:
             frame, error = self._call(name, lambda c=chunk: source.bars(day, list(c)), failures, who, day)
             if error is not None:
                 errors.append(error)
-                in_row += not isinstance(error, NotPublished)
+                in_row += not isinstance(error, NotPublished | NoData)
                 if in_row >= most and n + 1 < len(chunks):
                     left = sum(map(len, chunks[n + 1 :]))
                     detail = f"{name}: stopped after {in_row} failures in a row, {left} symbols not asked"

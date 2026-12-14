@@ -80,6 +80,19 @@ def test_later_chunk_first_leaves_one_link_on_the_rename_day(tmp_path, cfg):
     assert links[["old", "new", "date"]].values.tolist() == [[OLD, NEW, RENAMED]]
 
 
+def test_a_link_seen_across_two_sessions_replaces_a_later_inferred_one(tmp_path, cfg):
+    """A pass that starts after the rename dates its link on its first day (an upper bound); the pass that later sees both sessions
+    links the rename on its own day, and that link replaces the inferred one."""
+    cfg["historyStart"] = FIRST
+    store, src = setup(tmp_path)
+    assert run_backfill(cfg, FIRST, "2026-08-28", src, store, now=ist(LAST), env={}).status == "ok"
+    assert run_backfill(cfg, "2026-09-10", None, src, store, now=ist(LAST), env={}).status == "ok"
+    assert store.links()[["old", "new", "date"]].values.tolist() == [[OLD, NEW, "2026-09-10"]]
+    assert run_backfill(cfg, FIRST, None, src, store, now=ist(LAST), env={}).status == "ok"  # fills 08-31 .. 09-09
+    assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}).status == "ok"
+    assert store.links()[["old", "new", "date"]].values.tolist() == [[OLD, NEW, RENAMED]]
+
+
 def test_an_outage_is_never_logged_as_a_holiday(tmp_path, cfg):
     """A day every source failed on (not "not published", not empty) stays a hole: no day_missing, the pass fails, and the next
     backfill asks it again and fills it."""
@@ -96,9 +109,9 @@ def test_an_outage_is_never_logged_as_a_holiday(tmp_path, cfg):
 
     for s in src.values():
         s.fail = outage
-    r = run_backfill(cfg, "2026-09-01", None, src, store, now=ist(LAST), env={})
+    r = run_backfill(cfg, "2026-09-01", None, src, store, now=ist(LAST), env={}, sleep=lambda s: None)
     assert r.status != "ok" and logged(store) == [] and store.mark("backfillFrom") == "2026-11-02"
-    assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}).exit_code == 3  # the holes keep it behind
+    assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}, sleep=lambda s: None).exit_code == 3  # the holes keep it behind
     for s in src.values():
         s.fail = None
     clear(src)

@@ -1,7 +1,8 @@
 """A fake market for the update and backfill tests: 40 stocks, 2 indices, a split, a dividend, a rename, a holiday and a special
 Saturday, and fake sources that serve it through the ports, each with a call log and an injectable failure. No socket, no sleep.
 
-Market.now decides what is published: a day after the newest final session as of now raises NotPublished, as NSE's files do.
+Market.now decides what is published: a day after the newest final session as of now raises NotPublished, as NSE's files do, and
+FakeFiles answers a published session with no rows (a holiday the calendar lacks) with NoData, as NseFiles answers a past day's 404.
 """
 
 from datetime import date, datetime
@@ -10,7 +11,7 @@ import pandas as pd
 
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import BAR_COLS, Action, Instrument, SourceLimits
-from marketdata.errors import NotPublished
+from marketdata.errors import NoData, NotPublished
 from marketdata.storage.duckdb_store import Store
 
 FIRST, LAST = "2026-05-04", "2026-12-14"
@@ -136,6 +137,8 @@ class FakeFiles(Fake):
         self._call("bars", day)
         self._published(day)
         df = self.market.day(day)
+        if df.empty:
+            raise NoData(self.name, f"{day}: no file", 404)
         if self.bad_rows.get(day):
             df = df.copy()
             df.loc[: self.bad_rows[day] - 1, "high"] = df.loc[: self.bad_rows[day] - 1, "low"] * 0.5
