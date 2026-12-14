@@ -17,7 +17,6 @@ per strategy name; a later opening needs a reason. The verdict passes only when 
 
 import json
 import os
-import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -111,16 +110,15 @@ class Holdout:
                                 for name in sorted(data["strategies"])}}
         text = json.dumps(clean, indent=2, ensure_ascii=False) + "\n"
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=f".{self.path.name}.", suffix=".tmp", dir=self.path.parent)
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")  # plain open(): the usual permissions (the file is committed)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
                 f.flush()
                 os.fsync(f.fileno())  # on disk before the replace, so a crash leaves the old file or the new one
-            os.chmod(tmp, 0o644)  # mkstemp creates it readable by the owner only; the file is committed and shared
             os.replace(tmp, self.path)
         except BaseException:
-            Path(tmp).unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
             raise
 
     def peek_start(self, data_end: str) -> tuple[str, bool]:

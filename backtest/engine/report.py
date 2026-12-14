@@ -286,8 +286,16 @@ def e(x) -> str:
 
 
 # A word that is, or looks like, a web address: anything with "://" (any scheme), any word holding "http", and a bare www. name.
-URL_WORD = re.compile(r"\S*(?:://|http)\S*|\bwww\.\S+", re.IGNORECASE)
+WORD, WWW = re.compile(r"\S+"), re.compile(r"\bwww\.\S+", re.IGNORECASE)
 URL_GAP = "(address left out)"
+
+
+def _scrub(text: str) -> str:
+    """text with each web-address word replaced by URL_GAP; checks word by word so no pattern backtracks over long text."""
+    def word(m: re.Match) -> str:
+        w = m.group()
+        return URL_GAP if "://" in w or "http" in w.lower() else WWW.sub(URL_GAP, w)
+    return WORD.sub(word, text)
 
 
 def _no_urls(x):
@@ -298,7 +306,7 @@ def _no_urls(x):
     if isinstance(x, list):
         return [_no_urls(v) for v in x]
     if isinstance(x, str):
-        return URL_WORD.sub(URL_GAP, x)
+        return _scrub(x)
     return x
 
 

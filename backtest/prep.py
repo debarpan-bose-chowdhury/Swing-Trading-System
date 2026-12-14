@@ -37,6 +37,7 @@ BENCHMARK_FILE = Path("benchmark") / "nifty50_tri.parquet"
 BENCHMARK_MAX_GAP = 5  # trading sessions missing between two consecutive rows before the import refuses
 DATE_FORMATS = ("%d %b %Y", "%d-%b-%Y", "%Y-%m-%d")
 CLOSE_NAMES = ("totalreturnsindex", "close")  # in order of preference: the total-return index first, when both exist
+CLOSE_LABELS = {"totalreturnsindex": "Total Returns Index", "close": "Close"}
 
 
 def out_dir(cfg: dict) -> Path:
@@ -171,7 +172,9 @@ def run_benchmark(cfg: dict, path: Path) -> Path:
                     df.Date.iloc[0], df.Date.iloc[-1])
     target = out_dir(cfg) / BENCHMARK_FILE
     market_common.atomic(target, lambda tmp: df.to_parquet(tmp, index=False))
-    log.info("benchmark: %d rows %s..%s from column %r -> %s", len(df), df.Date.iloc[0], df.Date.iloc[-1], column, target)
+    first, last = (datetime.fromisoformat(d).date() for d in (df.Date.iloc[0], df.Date.iloc[-1]))
+    name = next(CLOSE_LABELS[k] for k in CLOSE_NAMES if k == _key(column))  # the known name, not the file's text, goes in the log
+    log.info("benchmark: %d rows %s..%s from column %r -> %s", len(df), first, last, name, target)
     return target
 
 

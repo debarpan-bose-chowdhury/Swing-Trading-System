@@ -127,7 +127,7 @@ def load_study(path) -> StudySpec:
     """Read and check a study file; raise StudyError naming the field on any problem."""
     path = Path(path)
     try:
-        data = loads_unique(path.read_text(encoding="utf-8"))
+        data = loads_unique(path.read_text(encoding="utf-8"))  # NOSONAR: the person running the CLI names their own study file
     except DuplicateName as error:
         raise StudyError(f"{path}: the name {error.args[0]!r} appears twice in one object") from None
     except (OSError, ValueError) as error:

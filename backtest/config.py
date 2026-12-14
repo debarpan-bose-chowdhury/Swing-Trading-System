@@ -271,8 +271,15 @@ def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> 
 
 def load(path: str = CONFIG_PATH, sections=SECTIONS) -> dict:
     """backtest.json, validated in `sections` (default all; () to validate later, once overlays are merged)."""
-    cfg = json.loads(safe_path(path).read_text(encoding="utf-8"))
+    cfg = contain_paths(json.loads(safe_path(path).read_text(encoding="utf-8")))
     validate(cfg, sections)
+    return cfg
+
+
+def contain_paths(cfg: dict) -> dict:
+    """cfg with each paths.* entry resolved and required to stay inside the working directory (the app's loaders do the same)."""
+    if "paths" in cfg:
+        cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     return cfg
 
 
