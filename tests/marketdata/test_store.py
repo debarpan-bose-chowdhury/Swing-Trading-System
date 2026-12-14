@@ -912,3 +912,24 @@ def test_a_link_stored_before_its_instruments_is_judged_when_they_arrive(store):
     assert store.bars([new4], None, None)[["instrument_id", "date", "symbol"]].values.tolist() == [[new4, "2021-06-01", "NEW4"]]
     assert "OLD4" not in set(store.instruments().symbol)
     assert store.issues().kind.tolist() == ["merge_refused", "merge_refused", "merge"]
+
+
+@pytest.mark.parametrize("link_first", [False, True])
+def test_a_renamed_symbol_later_reused_keeps_its_history_with_the_renamed_company(tmp_path, link_first):
+    """NEWCO was OLDCO until 2020-02-03; an unrelated company reuses OLDCO from 2021-03-01. A pre-rename OLDCO bar is NEWCO's."""
+    store = Store.open(tmp_path, read_only=False)
+    try:
+        with store.write("2021-03-01", 1) as w:
+            if link_first:
+                w.add_links(links(("OLDCO", "NEWCO", "2020-02-03")))
+            ids = w.upsert_instruments(
+                [equity("NEWCO", isin="INE111A01011", listed="2005-01-03"), equity("OLDCO", isin="INE999Z01010", listed="2021-03-01")]
+            )
+            if not link_first:
+                w.add_links(links(("OLDCO", "NEWCO", "2020-02-03")))
+            w.upsert_bars(bars("OLDCO", ["2019-06-03", "2021-03-01"]))
+        got = store.bars(None, None, None)[["instrument_id", "date"]].values.tolist()
+        assert got == [[ids["NEWCO"], "2019-06-03"], [ids["OLDCO"], "2021-03-01"]]
+        assert "merge_refused" not in store.issues().kind.tolist()
+    finally:
+        store.close()

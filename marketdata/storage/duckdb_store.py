@@ -288,6 +288,8 @@ class _Ids:
         pairs, old_held, new_held = [], link.old_held, link.new_held
         for kind in KINDS:
             a, b = self.pick(kind, link.old, _day_before(link.date)), self.pick(kind, link.new, link.date)
+            if a is not None and (self.rows[a]["listed"] or "") >= link.date:
+                a = None  # listed on or after the link: a later reuser of old, which can't have held it the day before
             old_held, new_held = old_held or a is not None, new_held or b is not None
             if a is None or b is None or root(a) == root(b):
                 continue
