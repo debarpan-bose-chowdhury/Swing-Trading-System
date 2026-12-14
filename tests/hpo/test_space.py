@@ -19,21 +19,21 @@ def test_narrow_empty_override_keeps_limits():
 
 def test_narrow_refuses_widen_and_off_grid():
     space = SearchSpace((IntParam("a", 63, 189, 21),), ())
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match=r"^a: 210 is outside the strategy's limits 63\.\.189$"):
         space.narrow({"a": {"high": 210}})
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match="^a: 70 is not on the step grid from 63 by 21$"):
         space.narrow({"a": {"low": 70}})
 
 
 def test_narrow_refuses_other_keys_unknown_names_and_crossed_limits():
     space = SearchSpace((IntParam("a", 63, 189, 21), Choice("c", ("x", "y"))), ())
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match=r"^a: only low and high can be narrowed \(got step\)$"):
         space.narrow({"a": {"step": 42}})
-    with pytest.raises(SpaceError, match="zz"):
+    with pytest.raises(SpaceError, match="^can't narrow unknown settings: zz$"):
         space.narrow({"zz": {"low": 1}})
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match="^a: low 147 is above high 84$"):
         space.narrow({"a": {"low": 147, "high": 84}})
-    with pytest.raises(SpaceError, match="c"):
+    with pytest.raises(SpaceError, match="^c: a choice has no low or high to narrow$"):
         space.narrow({"c": {"low": "x"}})
 
 
@@ -41,7 +41,7 @@ def test_narrow_float_stays_on_grid_and_rounds():
     space = SearchSpace((FloatParam("w", 0.2, 0.6, 0.1),), ())
     (w,) = space.narrow({"w": {"low": 0.1 + 0.2, "high": 0.5}}).params
     assert (w.low, w.high, w.step) == (0.3, 0.5, 0.1)
-    with pytest.raises(SpaceError, match="w"):
+    with pytest.raises(SpaceError, match=r"^w: 0\.35 is not on the step grid from 0\.2 by 0\.1$"):
         space.narrow({"w": {"low": 0.35}})
 
 
@@ -105,7 +105,7 @@ def test_neighbours_refuse_a_point_outside_the_space():
 
 def test_subset_unknown_name():
     space = SearchSpace((IntParam("a", 1, 4),), ())
-    with pytest.raises(SpaceError, match="zz"):
+    with pytest.raises(SpaceError, match="^unknown settings: zz$"):
         space.subset(["zz"])
 
 
@@ -140,11 +140,11 @@ def test_subset_folds_one_sided_bound():
 def test_subset_mixed_constraint_needs_fixed_values():
     mixed = LinearConstraint({"a": 1, "b": -1, "c": 1}, None, 0)
     space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 1, 4), IntParam("c", 1, 4)), (mixed,))
-    with pytest.raises(SpaceError, match="a, b, c"):
+    with pytest.raises(SpaceError, match="^constraint over a, b, c: no fixed value for untuned b, c$"):
         space.subset(["a"])
-    with pytest.raises(SpaceError, match="a, b, c"):
+    with pytest.raises(SpaceError, match="^constraint over a, b, c: no fixed value for untuned c$"):
         space.subset(["a"], fixed={"b": 2})
-    with pytest.raises(SpaceError, match="c"):
+    with pytest.raises(SpaceError, match="^constraint over a, b, c: fixed value of c is not a number$"):
         space.subset(["a"], fixed={"b": 2, "c": "x"})
 
 
@@ -156,17 +156,17 @@ def test_subset_drops_constraint_wholly_outside():
 
 
 def test_space_refuses_bad_definitions():
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match="^a: setting named twice$"):
         SearchSpace((IntParam("a", 1, 4), IntParam("a", 1, 4)), ())
-    with pytest.raises(SpaceError, match="zz"):
+    with pytest.raises(SpaceError, match="unknown setting zz$"):
         SearchSpace((IntParam("a", 1, 4),), (LinearConstraint({"zz": 1}, 0, 1),))
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match=r"^a: needs step >= 1 and low <= high \(got 5\.\.1 step 1\)$"):
         IntParam("a", 5, 1)
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match="^a: high 10 is not on the step grid from 1 by 4$"):
         IntParam("a", 1, 10, 4)
-    with pytest.raises(SpaceError, match="w"):
+    with pytest.raises(SpaceError, match="^w: a log-scale setting can't have a step$"):
         FloatParam("w", 0.1, 1.0, 0.1, log=True)
-    with pytest.raises(SpaceError, match="c"):
+    with pytest.raises(SpaceError, match="^c: needs at least one choice$"):
         Choice("c", ())
     with pytest.raises(SpaceError):
         LinearConstraint({"a": 1}, None, None)
@@ -194,9 +194,14 @@ def test_space_from_plain():
 
 
 def test_space_from_plain_refuses_unknown_kind_and_keys():
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match=r"^a: unknown kind 'bool' \(int, float or choice\)$"):
         space_from_plain([{"name": "a", "kind": "bool"}], [])
-    with pytest.raises(SpaceError, match="a"):
+    with pytest.raises(SpaceError, match="^a: int setting doesn't take choices$"):
         space_from_plain([{"name": "a", "kind": "int", "low": 1, "high": 4, "choices": ["x"]}], [])
-    with pytest.raises(SpaceError):
+    with pytest.raises(SpaceError, match="a: int setting doesn't take zz"):
+        space_from_plain([{"name": "a", "kind": "int", "low": 1, "high": 4, "zz": None}], [])
+    with pytest.raises(SpaceError, match="unknown keys op"):
         space_from_plain([{"name": "a", "kind": "int", "low": 1, "high": 4}], [{"terms": {"a": 1}, "high": 2, "op": "le"}])
+    for coefficient in (True, "1", None):
+        with pytest.raises(SpaceError, match="coefficients must be numbers"):
+            space_from_plain([{"name": "a", "kind": "int", "low": 1, "high": 4}], [{"terms": {"a": coefficient}, "high": 2}])

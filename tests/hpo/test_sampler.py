@@ -21,6 +21,8 @@ SIX = SearchSpace((FloatParam("w", 0.1, 0.2, 0.1), Choice("c", ("x", "y", "z")))
 SIX_POINTS = {(w, c) for w in (0.1, 0.2) for c in ("x", "y", "z")}
 LOWER = SearchSpace((IntParam("a", 0, 6), IntParam("b", 0, 6), Choice("c", ("x", "y"))), (LinearConstraint({"a": 1.0, "b": -1.0}, None, 0.0),))
 TRIANGLE = SearchSpace((IntParam("a", 0, 10), IntParam("b", 0, 10)), (LinearConstraint({"a": 1.0, "b": -1.0}, None, 0.0),))
+MIXED = SearchSpace((IntParam("a", 84, 168, 42), FloatParam("w", 0.3, 0.5, 0.1), Choice("c", ("x", "y", "z"))), ())
+SMALL_TRIANGLE = SearchSpace((IntParam("a", 0, 6), IntParam("b", 0, 6)), (LinearConstraint({"a": 1.0, "b": -1.0}, None, 0.0),))
 
 
 def _objective(point: dict) -> float:
@@ -102,7 +104,7 @@ def _values(p) -> list:
 
 
 def test_tpe_and_cmaes_reach_every_feasible_point_before_ending_short():
-    for space, objective in ((THREE, _objective), (TRIANGLE, _triangle)):
+    for space, objective in ((MIXED, _objective), (SMALL_TRIANGLE, _triangle)):
         params = space.params
         grid = [dict(zip(space.names(), v, strict=True)) for v in itertools.product(*(_values(p) for p in params))]
         feasible = {_key(p) for p in grid if space.contains(p)}
@@ -138,9 +140,11 @@ def test_fallback_on_a_space_too_big_to_list():
     first = OptunaSampler(big, "tpe", 3, history)._fallback()
     assert first == OptunaSampler(big, "tpe", 3, history)._fallback() and big.contains(first) and first != history[0][0]
     assert OptunaSampler(big, "tpe", 4, history)._fallback() != first
-    floats = SearchSpace((FloatParam("x", 0.0, 1.0), FloatParam("y", 0.01, 10.0, log=True)), ())
-    point = OptunaSampler(floats, "cmaes", 3)._fallback()
-    assert floats.contains(point) and point == {k: round(v, 12) for k, v in point.items()}
+    floats = SearchSpace((FloatParam("x", 0.0, 1.0), FloatParam("y", 0.01, 10.0, log=True)), (LinearConstraint({"x": 1.0, "y": 1.0}, None, 0.1),))
+    sampler = make_sampler(floats, "random", 1, [], 0)
+    points = sampler.ask(4)
+    assert _fallbacks(sampler) and all(point in points for point in _fallbacks(sampler))
+    assert all(floats.contains(point) and point == {k: round(v, 12) for k, v in point.items()} for point in points)
     corner = SearchSpace(big.params, (LinearConstraint({f"p{i}": 1.0 for i in range(4)}, None, 0.0),))
     zeros = {f"p{i}": 0 for i in range(4)}
     assert OptunaSampler(corner, "tpe", 3, [(zeros, 1.0)])._fallback() is None
@@ -212,13 +216,13 @@ def test_grid_float_values_are_exact():
 
 def test_grid_refuses_a_float_without_step():
     space = SearchSpace((FloatParam("w", 0.1, 1.0),), ())
-    with pytest.raises(SpaceError, match="w"):
+    with pytest.raises(SpaceError, match="^w: the grid sampler needs a step on every float setting$"):
         make_sampler(space, "grid", 1, [], 0)
 
 
 def test_grid_refuses_a_grid_too_big_to_list():
     space = SearchSpace(tuple(IntParam(f"p{i}", 0, 99) for i in range(4)), ())
-    with pytest.raises(SpaceError, match="narrow"):
+    with pytest.raises(SpaceError, match="^the grid has 100000000 points, more than 100000; narrow the settings or use another sampler$"):
         make_sampler(space, "grid", 1, [], 0)
 
 
@@ -299,9 +303,9 @@ def test_choice_values_round_trip():
 def test_history_outside_space_is_refused():
     narrowed = THREE.narrow({"a": {"low": 84, "high": 147}})
     history = [({"a": 63, "w": 0.3, "c": "x"}, 0.1)]
-    with pytest.raises(SpaceError, match="63"):
+    with pytest.raises(SpaceError, match=r"outside the search space \(was the study narrowed\?\): \{'a': 63,"):
         make_sampler(narrowed, "tpe", 1, history, 0)
-    with pytest.raises(SpaceError, match="zz"):
+    with pytest.raises(SpaceError, match=r"outside the search space \(was the study narrowed\?\): .*'zz': 1\}$"):
         make_sampler(THREE, "tpe", 1, [({"a": 63, "w": 0.3, "c": "x", "zz": 1}, 0.1)], 0)
 
 

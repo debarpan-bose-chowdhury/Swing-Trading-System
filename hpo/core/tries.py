@@ -50,7 +50,7 @@ class TryLedger:
             with exclusive_lock(self._lock, wait=self.wait):
                 yield
         except Busy as error:
-            raise Busy(f"busy: the tries ledger {self.path} could not be locked within {self.wait:g}s ({error})") from error
+            raise Busy(f"busy: the tries ledger {self.path} could not be locked ({error})") from error
 
     def _read(self) -> dict[str, set[str]]:
         """The file's keys per strategy; raises RuntimeError when a key this ledger has seen is missing."""

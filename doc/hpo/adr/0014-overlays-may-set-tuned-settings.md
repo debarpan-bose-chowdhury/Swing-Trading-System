@@ -18,15 +18,16 @@ overlay could change `evaluation.holdoutFile` or `evaluation.holdoutDays`, so a 
 An overlay may set a tuned setting. That value is the study's starting point (the strategy's default as the report shows
 it), and every try writes its own value over it. Before a study starts, `check_overlays` refuses:
 
-- a tuned setting the strategy doesn't have;
 - a tunable setting that can't be read with the overlays applied;
 - a tunable setting the overlays leave outside its limits or off its step grid;
 - a constraint the overlays break;
+- an overlay that undoes one of the strategy's fixed settings (its class's `check_fixed`, added in the final review);
 - an overlay that changes `evaluation.holdoutFile` or `evaluation.holdoutDays`;
 - an overlay that sets `strategy.label` (added when the backtest started keying holdout openings by the label, so the
   study's count of openings and its printed holdout command stay right).
 
-The guard reads the holdout file and length from the base `backtest.json` only, so no overlay can move the holdout.
+The guard reads the holdout file and length from the base `backtest.json` only, so no overlay can move the holdout. A tuned
+setting the strategy doesn't have is refused by the study's space (`study_spaces`), right after these checks.
 
 ## Consequences
 

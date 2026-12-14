@@ -71,10 +71,10 @@ def counted(records: list[dict]) -> set[str]:
     return {r["tryKey"] for r in records if r["status"] in ("ok", "infeasible")}
 
 
-def check_acceptance(test, folder: Path, ledger: Path, strategy: str, study: str, workers: int, more: tuple[str, ...] = ()) -> None:
-    """Run a 12-try study, stop it once its first batch (`workers` tries) is recorded, resume it to the end and check that it
-    judged the four checks (with plateau runs) and wrote both reports, that no finished try was run again and that the
-    ledger counts each distinct try once."""
+def check_acceptance(test, folder: Path, ledger: Path, strategy: str, study: str, workers: int, tries: int, more: tuple[str, ...] = ()) -> None:
+    """Run a study of `tries` tries, stop it once its first batch (`workers` tries) is recorded, resume it to the end and check
+    that it judged the four checks (with plateau runs) and wrote both reports, that no finished try was run again and that
+    the ledger counts each distinct try once."""
     with ctrl_c_after_the_first_try():
         code, out, err = call("run", study, *more)
     test.assertEqual(code, 1, err)
@@ -89,12 +89,12 @@ def check_acceptance(test, folder: Path, ledger: Path, strategy: str, study: str
     test.assertEqual(err, "")
     records = TrialStore(folder).records()
     search = [r for r in records if not r["plateau"]]
-    test.assertEqual([r["number"] for r in search], list(range(12)))
+    test.assertEqual([r["number"] for r in search], list(range(tries)))
     test.assertTrue(all(r["status"] != "asked" for r in records))
     test.assertEqual(records[:workers], stopped)
     test.assertEqual(len({json.dumps(r["params"], sort_keys=True) for r in records}), len(records))
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
-    test.assertEqual((report["exitCode"], report["summary"]["triesThisStudy"]), (code, 12))
+    test.assertEqual((report["exitCode"], report["summary"]["triesThisStudy"]), (code, tries))
     test.assertEqual(set(report["gate"]["checks"]), set(CHECK_LABELS))  # all four checks were judged
     test.assertEqual(report["gate"]["passed"], code == 0)
     test.assertTrue(any(r["plateau"] for r in records))
@@ -195,18 +195,27 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual(TrialStore(folder).records(), records)
 
     def test_acceptance_e2e(self):
-        """A 12-try live_rules study on the swing engine with one worker: stopped after the first batch, resumed, finished,
-        gated and reported; the holdout file is unchanged and the holdout is never opened. The goal is postTax.cagr because the
-        synthetic world's span is too short for the yearly windows, so windows.medianExcess has no value there."""
-        study = self.study("acceptance", params={"sizing.minNewOrderInr": {}, "sizing.minAdjustmentInr": {}}, goal="postTax.cagr",
-                           sampler="tpe", tries=12)
+        """A live_rules study on the swing engine with one worker: stopped after the first batch, resumed, finished, gated (with
+        a plateau run) and reported; the holdout file is unchanged and the holdout is never opened. Each backtest takes seconds
+        here, so the study is the smallest that still does all of that: two tries (two batches), both within the caps (the
+        gate needs two), on a box of two points whose best has one neighbour left to run. regime.smaSlow's high limit (250)
+        also starts the study later, so each backtest is shorter. The 12-try flow runs on the fake engine in
+        test_acceptance_spawn_pool. The goal is postTax.cagr because the synthetic world's span is too short for the yearly
+        windows, so windows.medianExcess has no value there."""
+        study = self.study("acceptance", params={"regime.smaSlow": {"low": 200, "high": 225}}, goal="postTax.cagr",
+                           sampler="tpe", tries=2)
         holdout = self.hfile.read_bytes()
         folder = Path("hpo/data/acceptance")
-        check_acceptance(self, folder, Path("hpo/tries.json"), "live_rules", study, workers=1)
+        check_acceptance(self, folder, Path("hpo/tries.json"), "live_rules", study, workers=1, tries=2)
         self.assertEqual(TrialStore(folder).conditions()["study"]["engine"], "swing")
         self.assertEqual(self.hfile.read_bytes(), holdout)
         self.assertEqual(json.loads(holdout)["strategies"], {})
         self.assertFalse(Path("backtest/holdout.json").exists())
+
+    def test_check_refuses_an_unknown_setting(self):
+        study = self.study(params={"sizing.minNewOrderInr": {}, "noSuchSetting": {}})
+        code, out, err = call("--check", study)
+        self.assertEqual((code, out, err), (1, "", "error: unknown settings: noSuchSetting\n"))
 
     def test_check_refuses_an_overlay_that_undoes_a_fixed_setting(self):
         weekly = Path("weekly.json")
@@ -233,9 +242,9 @@ class TestCliOnTheSyntheticWorld(CliWorld):
 
 # --- the fakes ---------------------------------------------------------------------------------------------------------
 def _checks(passed: bool) -> GateResult:
-    checks = {name: {"value": 1.0, "limit": 0.5, "passed": True, "reason": None} for name in CHECK_LABELS}
+    checks = {name: {"value": 1.0, "limit": 0.5, "rule": "at least", "passed": True, "reason": None} for name in CHECK_LABELS}
     if not passed:
-        checks["plateau"] = {"value": 0.1, "limit": 0.8, "passed": False, "reason": "plateau share 0.1 is below 0.8"}
+        checks["plateau"] = {"value": 0.1, "limit": 0.8, "rule": "at least", "passed": False, "reason": "plateau share 0.1 is below 0.8"}
     return GateResult(checks, passed)
 
 
@@ -399,16 +408,6 @@ def test_a_side_ledger_yields_no_candidate(fake, monkeypatch, tmp_path):
     assert code == 0 and "no candidate" in out
 
 
-def test_resume_under_another_ledger_is_refused(fake, tmp_path):
-    assert fake.call("run", "--ledger", str(tmp_path / "side-tries.json"))[0] in (0, 3)
-    records = TrialStore(fake.folder).records()
-    for command in ("resume", "gate", "report"):
-        code, out, err = fake.call(command)
-        assert code == 1, command
-        assert len(err.strip().splitlines()) == 1 and "the lifetime ledger changed from" in err, (command, err)
-    assert TrialStore(fake.folder).records() == records
-
-
 def test_gate_not_met_exits_3_and_removes_an_old_candidate(fake, monkeypatch):
     monkeypatch.setattr(runner, "Gate", _Gate)
     assert fake.call("run")[0] == 0
@@ -483,15 +482,6 @@ def test_run_and_resume_refuse_the_wrong_store(fake):
     assert code == 1 and "already holds" in err
 
 
-def test_resume_refuses_a_moved_holdout(fake):
-    assert fake.call("run")[0] in (0, 3)
-    fake.engine.guard = FakeGuard("2025-07-01")
-    code, out, err = fake.call("resume")
-    assert code == 1
-    assert "in-sample end moved from 2025-12-31 to 2025-06-30" in err
-    assert len(err.strip().splitlines()) == 1
-
-
 def test_a_busy_started_study_is_busy_first(fake):
     assert fake.call("run")[0] in (0, 3)
     TrialStore(fake.folder).asked_batch([(99, {"a": 1, "b": 0.1})], batch=50, want=1)
@@ -505,28 +495,31 @@ def test_a_busy_started_study_is_busy_first(fake):
     assert files(fake.folder) == before
 
 
-@pytest.mark.parametrize(("fields", "named"), [
-    ({"goal": "postTax.cagr"}, "the study's goal changed from windows.medianExcess to postTax.cagr"),
-    ({"sampler": "random", "seed": 2}, "the study's sampler changed from tpe to random; the study's seed changed from 1 to 2"),
-    ({"params": {"a": {"low": 3}, "b": {}}}, "the study's params changed from"),
-])
-def test_resume_refuses_an_edited_study(fake, fields, named):
+def _edit(**fields):
+    return lambda fake: fake.edit(**fields)
+
+
+def _set(name: str, value):
+    return lambda fake: setattr(fake.engine, name, value)
+
+
+@pytest.mark.parametrize(("change", "more", "named"), [
+    (_edit(goal="postTax.cagr"), (), "the study's goal changed"),
+    (_edit(sampler="random", seed=2), (), "the study's sampler changed from tpe to random; the study's seed changed from 1 to 2"),
+    (_edit(params={"a": {"low": 3}, "b": {}}), (), "the study's params changed"),
+    (_set("guard", FakeGuard("2025-07-01")), (), "in-sample end moved from 2025-12-31 to 2025-06-30"),
+    (_set("fingerprint", "b" * 64), (), f"the configs, data or code it runs on changed (fingerprint {'a' * 12} to {'b' * 12})"),
+    (lambda fake: None, ("--ledger", "side-tries.json"), "the lifetime ledger changed from"),
+], ids=["goal", "sampler and seed", "params", "holdout", "fingerprint", "ledger"])
+def test_resume_gate_and_report_refuse_a_changed_study_in_one_line(fake, change, more, named):
+    """The runner names each change (tests/hpo/test_runner.py); the CLI exits 1 with that one line and leaves the store."""
     assert fake.call("run")[0] in (0, 3)
     records = TrialStore(fake.folder).records()
-    fake.edit(**fields)
+    change(fake)
     for command in ("resume", "gate", "report"):
-        code, out, err = fake.call(command)
-        assert code == 1, command
-        assert len(err.strip().splitlines()) == 1 and named in err, (command, err)
+        code, out, err = fake.call(command, *more)
+        assert code == 1 and len(err.splitlines()) == 1 and err.startswith("error: ") and named in err, (command, err)
     assert TrialStore(fake.folder).records() == records
-
-
-def test_resume_refuses_edited_configs(fake):
-    assert fake.call("run")[0] in (0, 3)
-    fake.engine.fingerprint = "b" * 64
-    code, out, err = fake.call("resume")
-    assert code == 1
-    assert f"the configs, data or code it runs on changed (fingerprint {'a' * 12} to {'b' * 12})" in err
 
 
 def test_resume_takes_more_tries_and_other_workers(fake, monkeypatch):
@@ -680,7 +673,7 @@ def test_examples_valid():
         "simple", ("backtest/config/simple.json",), ["topN", "lookback", "keepRank", "volAdjustDays"])
     for spec in (sizing, simple):
         assert (spec.goal, spec.sampler, spec.tries, spec.seed, spec.workers) == ("windows.medianExcess", "tpe", 120, 1, 8)
-        check_overlays(spec.strategy, list(spec.overlays), list(spec.params))
+        check_overlays(spec.strategy, list(spec.overlays))
         limits, space = study_spaces(spec, SwingTunable())
         assert space.names() == limits.names()
 
@@ -715,7 +708,7 @@ def test_acceptance_spawn_pool(fake, tmp_path):
     processes, the stop lets the running batch finish, and resume runs the rest."""
     fake.engine.factory = fakes.fake_factory()
     fake.edit(tries=12, workers=2)
-    check_acceptance(_Asserts(), fake.folder, fake.ledger, "fake", fake.study, workers=2, more=("--data-dir", str(tmp_path / "data")))
+    check_acceptance(_Asserts(), fake.folder, fake.ledger, "fake", fake.study, workers=2, tries=12, more=("--data-dir", str(tmp_path / "data")))
     pids = {r["manifest"]["pid"] for r in TrialStore(fake.folder).records()}
     assert os.getpid() not in pids and len(pids) >= 2
 

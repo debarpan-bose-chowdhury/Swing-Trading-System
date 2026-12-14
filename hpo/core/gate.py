@@ -104,23 +104,21 @@ def _cagr(values: np.ndarray, days: int) -> float:
     return growth ** (days / len(values)) - 1.0 if growth > 0 else -1.0
 
 
-def retention(returns: pd.Series, purge_sessions: int, train_years=_TRAIN_YEARS, test_years=_TEST_YEARS, step_years=_STEP_YEARS, days=_DAYS) -> float | None:
-    """Mean test CAGR over mean train CAGR across folds from the first day: train train_years * days sessions, skip
-    purge_sessions, test the next test_years * days, step step_years * days. None when no fold fits or the mean train CAGR
-    is not positive."""
-    return _retention(returns, purge_sessions, train_years, test_years, step_years, days)[0]
-
-
-def _retention(returns: pd.Series, purge_sessions: int, train_years: int, test_years: int, step_years: int, days: int) -> tuple[float | None, str | None]:
-    """retention's value, with the reason when it is None."""
+def retention(returns: pd.Series, purge_sessions: int) -> float:
+    """Mean test CAGR over mean train CAGR across folds from the first day: train 5 years of 252 sessions, skip
+    purge_sessions, test the next year, step a year. Raises ValueError when no fold fits or the mean train CAGR is not
+    positive."""
     values = pd.Series(returns).dropna().to_numpy(dtype=float)
     purge = max(int(purge_sessions), 0)
-    folds = _folds(len(values), purge, train_years * days, test_years * days, step_years * days)
+    folds = _folds(len(values), purge, _TRAIN_YEARS * _DAYS, _TEST_YEARS * _DAYS, _STEP_YEARS * _DAYS)
     if not folds:
-        return None, f"no {train_years}-year train and {test_years}-year test fold fits in {len(values)} days of returns with a purge of {purge_sessions}"
-    train = float(np.mean([_cagr(values[a:b], days) for a, b, _, _ in folds]))
-    test = float(np.mean([_cagr(values[c:d], days) for _, _, c, d in folds]))
-    return (test / train, None) if train > 0 else (None, "train CAGR not positive")
+        fold = f"{_TRAIN_YEARS}-year train and {_TEST_YEARS}-year test fold"
+        raise ValueError(f"no {fold} fits in {len(values)} days of returns with a purge of {purge_sessions}")
+    train = float(np.mean([_cagr(values[a:b], _DAYS) for a, b, _, _ in folds]))
+    if train <= 0:
+        raise ValueError("train CAGR not positive")
+    test = float(np.mean([_cagr(values[c:d], _DAYS) for _, _, c, d in folds]))
+    return test / train
 
 
 def plateau(best_value: float, neighbour_values: list[float], tolerance: float) -> float:
@@ -134,7 +132,8 @@ def plateau(best_value: float, neighbour_values: list[float], tolerance: float) 
 
 @dataclass(frozen=True)
 class GateResult:
-    """Each check's value, limit, whether it passed and, when it didn't, why; passed when all four did."""
+    """Each check's value, limit, rule ("at most" or "at least" the limit), whether it passed and, when it didn't, why;
+    passed when all four did."""
 
     checks: dict[str, dict] = field(default_factory=dict)
     passed: bool = False
@@ -144,11 +143,13 @@ class GateResult:
 
 
 def _check(value: float | None, limit: float, at_most: bool, name: str, reason: str | None = None) -> dict:
+    rule = "at most" if at_most else "at least"
     if value is None:
-        return {"value": None, "limit": limit, "passed": False, "reason": reason}
+        return {"value": None, "limit": limit, "rule": rule, "passed": False, "reason": reason}
     passed = value <= limit if at_most else value >= limit
     side = "above" if at_most else "below"
-    return {"value": value, "limit": limit, "passed": passed, "reason": None if passed else f"{CHECK_LABELS[name]} {value:.3g} is {side} {limit}"}
+    return {"value": value, "limit": limit, "rule": rule, "passed": passed,
+            "reason": None if passed else f"{CHECK_LABELS[name]} {value:.3g} is {side} {limit}"}
 
 
 def _computed(name: str, compute, limit: float, at_most: bool = False) -> dict:
@@ -182,11 +183,8 @@ class Gate:
         checks = {
             "pbo": _computed("pbo", lambda: pbo(matrix), self.pbo_max, at_most=True),
             "deflatedSharpe": _computed("deflatedSharpe", lambda: deflated_sharpe(best_returns, [sharpe(matrix[c]) for c in matrix], n), self.dsr_min),
-            "retention": self._retention(best_returns, purge_sessions),
+            "retention": _computed("retention", lambda: retention(best_returns, purge_sessions), self.retention_min),
             "plateau": _computed("plateau", lambda: plateau(best_value, neighbour_values, tolerance), self.plateau_min),
         }
         return GateResult(checks, all(check["passed"] for check in checks.values()))
 
-    def _retention(self, returns: pd.Series, purge_sessions: int) -> dict:
-        value, reason = _retention(returns, purge_sessions, _TRAIN_YEARS, _TEST_YEARS, _STEP_YEARS, _DAYS)
-        return _check(value, self.retention_min, False, "retention", reason)

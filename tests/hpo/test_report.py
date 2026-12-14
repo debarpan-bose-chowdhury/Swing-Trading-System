@@ -73,7 +73,8 @@ def _checks(failing=()):
     checks = {}
     for name, limit in limits.items():
         bad = name in failing
-        checks[name] = {"value": values[name], "limit": limit, "passed": not bad, "reason": f"{name} is off" if bad else None}
+        rule = "at most" if name == "pbo" else "at least"
+        checks[name] = {"value": values[name], "limit": limit, "rule": rule, "passed": not bad, "reason": f"{name} is off" if bad else None}
     return GateResult(checks, not failing)
 
 
@@ -145,7 +146,8 @@ def test_escape(tmp_path):
 
 def test_json_round_trip(tmp_path):
     defaults = {"a": np.int64(6), "b": np.float64(0.5), "c": float("nan"), "d": (1, 2)}
-    outcome = _outcome(gate=GateResult({**_checks().checks, "pbo": {"value": np.float64(0.1), "limit": 0.2, "passed": np.bool_(True), "reason": None}}, True))
+    pbo = {"value": np.float64(0.1), "limit": 0.2, "rule": "at most", "passed": np.bool_(True), "reason": None}
+    outcome = _outcome(gate=GateResult({**_checks().checks, "pbo": pbo}, True))
     rep = _build(defaults=defaults, outcome=outcome)
     path = report.write_json(rep, tmp_path / "out" / "report.json")
     text = path.read_text(encoding="utf-8")
@@ -157,6 +159,15 @@ def test_json_round_trip(tmp_path):
     assert not list(path.parent.glob("*.tmp"))
     again = report.write_json(_build(defaults=defaults, outcome=outcome), tmp_path / "again.json")
     assert again.read_bytes() == path.read_bytes()
+
+
+def test_each_check_shows_the_gate_s_rule(tmp_path):
+    checks = _checks().checks | {"plateau": {"value": 1.0, "limit": 0.8, "rule": "at most", "passed": True, "reason": None}}
+    rep = _build(outcome=_outcome(gate=GateResult(checks, True)))
+    assert {name: check["rule"] for name, check in rep["gate"]["checks"].items()} == {
+        "pbo": "at most", "deflatedSharpe": "at least", "retention": "at least", "plateau": "at most"}
+    page = report.html_page(rep)
+    assert "at most 0.8" in page and "at least 0.95" in page
 
 
 def test_html_is_deterministic(tmp_path):

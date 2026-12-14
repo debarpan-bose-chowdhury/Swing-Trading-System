@@ -151,7 +151,7 @@ def _locked_day(guard: HoldoutGuard) -> str:
         raise StudyError(f"the holdout guard's first locked day must be an ISO date (got {day!r})") from error
 
 
-def _in_sample_end(start: str, locked: str) -> str:
+def in_sample_end(start: str, locked: str) -> str:
     """The day before the holdout starts; refuses a start that isn't an ISO date or isn't before the holdout."""
     try:
         first = date.fromisoformat(start)
@@ -427,7 +427,7 @@ def _run(
 ) -> Outcome:
     limits, space = study_spaces(spec, tunable)
     locked = _locked_day(guard)
-    end = _in_sample_end(start, locked)
+    end = in_sample_end(start, locked)
     store = TrialStore(folder)
     if fresh is False and not store.folder.exists():  # no folder, no lock in it: nothing to wait for, and nothing is written
         _settle_store(store, fresh)

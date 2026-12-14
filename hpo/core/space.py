@@ -14,11 +14,11 @@ class SpaceError(ValueError):
     """A setting, constraint, narrowing or subset that the search space refuses."""
 
 
-def _is_int(value) -> bool:
+def is_int(value) -> bool:
     return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
-def _is_real(value) -> bool:
+def is_real(value) -> bool:
     return isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value)
 
 
@@ -41,7 +41,7 @@ class IntParam:
     step: int = 1
 
     def __post_init__(self):
-        if not (_is_int(self.low) and _is_int(self.high) and _is_int(self.step)):
+        if not (is_int(self.low) and is_int(self.high) and is_int(self.step)):
             raise SpaceError(f"{self.name}: low, high and step must be whole numbers")
         if self.step < 1 or self.low > self.high:
             raise SpaceError(f"{self.name}: needs step >= 1 and low <= high (got {self.low}..{self.high} step {self.step})")
@@ -49,14 +49,14 @@ class IntParam:
             raise SpaceError(f"{self.name}: high {self.high} is not on the step grid from {self.low} by {self.step}")
 
     def contains(self, value) -> bool:
-        return _is_int(value) and self.low <= value <= self.high and (value - self.low) % self.step == 0
+        return is_int(value) and self.low <= value <= self.high and (value - self.low) % self.step == 0
 
     def neighbours(self, value) -> list:
         return [v for v in (int(value) + self.step, int(value) - self.step) if self.contains(v)]
 
     def narrowed(self, low, high) -> "IntParam":
         for bound in (low, high):
-            if not _is_int(bound):
+            if not is_int(bound):
                 raise SpaceError(f"{self.name}: limits must be whole numbers (got {bound!r})")
             if not self.low <= bound <= self.high:
                 raise SpaceError(f"{self.name}: {bound} is outside the strategy's limits {self.low}..{self.high}")
@@ -79,10 +79,10 @@ class FloatParam:
     log: bool = False
 
     def __post_init__(self):
-        if not (_is_real(self.low) and _is_real(self.high)) or self.low > self.high:
+        if not (is_real(self.low) and is_real(self.high)) or self.low > self.high:
             raise SpaceError(f"{self.name}: needs finite low <= high (got {self.low!r}..{self.high!r})")
         if self.step is not None:
-            if not _is_real(self.step) or self.step <= 0:
+            if not is_real(self.step) or self.step <= 0:
                 raise SpaceError(f"{self.name}: step must be a positive number (got {self.step!r})")
             if self.log:
                 raise SpaceError(f"{self.name}: a log-scale setting can't have a step")
@@ -92,7 +92,7 @@ class FloatParam:
             raise SpaceError(f"{self.name}: a log-scale setting needs low > 0")
 
     def contains(self, value) -> bool:
-        if not _is_real(value):
+        if not is_real(value):
             return False
         if not self.low - _slack(self.low) <= value <= self.high + _slack(self.high):
             return False
@@ -112,7 +112,7 @@ class FloatParam:
 
     def narrowed(self, low, high) -> "FloatParam":
         for bound in (low, high):
-            if not _is_real(bound):
+            if not is_real(bound):
                 raise SpaceError(f"{self.name}: limits must be numbers (got {bound!r})")
             if not self.low - _slack(self.low) <= bound <= self.high + _slack(self.high):
                 raise SpaceError(f"{self.name}: {bound} is outside the strategy's limits {self.low}..{self.high}")
@@ -157,7 +157,7 @@ class LinearConstraint:
     def __post_init__(self):
         if not self.terms:
             raise SpaceError("a constraint needs at least one term")
-        if not all(_is_real(c) for c in self.terms.values()):
+        if not all(is_real(c) for c in self.terms.values()):
             raise SpaceError(f"constraint {self.terms}: coefficients must be numbers")
         if self.low is None and self.high is None:
             raise SpaceError(f"constraint {self.terms}: needs a low or a high bound")
@@ -175,7 +175,7 @@ def _fold(c: LinearConstraint, untuned: list[str], fixed: dict) -> LinearConstra
     missing = [name for name in untuned if name not in fixed]
     if missing:
         raise SpaceError(f"constraint over {', '.join(c.terms)}: no fixed value for untuned {', '.join(missing)}")
-    bad = [name for name in untuned if not _is_real(fixed[name])]
+    bad = [name for name in untuned if not is_real(fixed[name])]
     if bad:
         raise SpaceError(f"constraint over {', '.join(c.terms)}: fixed value of {', '.join(bad)} is not a number")
     offset = sum(c.terms[name] * fixed[name] for name in untuned)
@@ -279,7 +279,7 @@ def _param_from_plain(item: dict) -> Param:
     if kind not in _ITEM_KEYS:
         raise SpaceError(f"{name}: unknown kind {kind!r} (int, float or choice)")
     given = {k: v for k, v in item.items() if k not in ("name", "kind") and v is not None}
-    stray = set(given) - _ITEM_KEYS[kind]
+    stray = set(item) - {"name", "kind"} - _ITEM_KEYS[kind]
     if stray:
         raise SpaceError(f"{name}: {kind} setting doesn't take {', '.join(sorted(stray))}")
     if kind == "choice":
@@ -295,18 +295,10 @@ def _constraint_from_plain(item: dict) -> LinearConstraint:
     stray = set(item) - _CONSTRAINT_KEYS
     if stray:
         raise SpaceError(f"constraint {item.get('terms')}: unknown keys {', '.join(sorted(stray))}")
-    terms = item.get("terms") or {}
-    if not all(_is_real(c) for c in terms.values()):
-        raise SpaceError(f"constraint {terms}: coefficients must be numbers")
-    return LinearConstraint({name: float(c) for name, c in terms.items()}, item.get("low"), item.get("high"))
+    return LinearConstraint(dict(item.get("terms") or {}), item.get("low"), item.get("high"))
 
 
 def space_from_plain(items: list[dict], constraints: list[dict]) -> SearchSpace:
     """Build a SearchSpace from the plain data a Tunable returns: settings {"name", "kind", "low", "high", "step", "choices",
-    "log"} (missing or None optional keys take the defaults) and constraints {"terms", "low", "high"}."""
-    known = {"name", "kind"} | set().union(*_ITEM_KEYS.values())
-    for item in items:
-        stray = set(item) - known
-        if stray:
-            raise SpaceError(f"{item.get('name')}: unknown keys {', '.join(sorted(stray))}")
+    "log"} (missing or None optional keys of the setting's kind take the defaults) and constraints {"terms", "low", "high"}."""
     return SearchSpace(tuple(_param_from_plain(i) for i in items), tuple(_constraint_from_plain(c) for c in constraints))

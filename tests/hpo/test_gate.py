@@ -92,7 +92,7 @@ def test_dsr_falls_with_n():
 
 
 def test_dsr_refuses_flat_returns():
-    with pytest.raises(ValueError, match="flat"):
+    with pytest.raises(ValueError, match="the best try's returns are flat"):
         deflated_sharpe(pd.Series([0.001] * 100), [0.1, 0.2], 5)
 
 
@@ -114,16 +114,18 @@ def test_retention_rolls_folds():
 
 def test_retention_negative_train():
     returns = pd.Series(_daily(-0.10, 5 * 252) + _daily(0.05, 252))
-    assert retention(returns, purge_sessions=0) is None
+    with pytest.raises(ValueError, match="^train CAGR not positive$"):
+        retention(returns, purge_sessions=0)
 
 
 def test_retention_no_fold_fits():
-    assert retention(pd.Series(_daily(0.10, 6 * 252)), purge_sessions=1) is None
+    with pytest.raises(ValueError, match="^no 5-year train and 1-year test fold fits in 1512 days of returns with a purge of 1$"):
+        retention(pd.Series(_daily(0.10, 6 * 252)), purge_sessions=1)
 
 
 def test_plateau_share():
     assert plateau(1.0, [0.995, 0.99, 0.98, 1.2, None, -math.inf], tolerance=0.01) == pytest.approx(3 / 6)
-    with pytest.raises(ValueError, match="neighbours"):
+    with pytest.raises(ValueError, match="^the best setting has no neighbours one grid step away$"):
         plateau(1.0, [], tolerance=0.01)
 
 
@@ -144,8 +146,10 @@ def test_gate_names_every_check():
     result = _judge()
     assert set(result.checks) == CHECKS
     for check in result.checks.values():
-        assert set(check) == {"value", "limit", "passed", "reason"}
-    assert result.checks["plateau"] == {"value": 1.0, "limit": 0.8, "passed": True, "reason": None}
+        assert set(check) == {"value", "limit", "rule", "passed", "reason"}
+    assert result.checks["plateau"] == {"value": 1.0, "limit": 0.8, "rule": "at least", "passed": True, "reason": None}
+    assert {name: check["rule"] for name, check in result.checks.items()} == {
+        "pbo": "at most", "deflatedSharpe": "at least", "retention": "at least", "plateau": "at least"}
     assert result.checks["pbo"]["limit"] == 0.2 and result.checks["deflatedSharpe"]["limit"] == 0.95
     assert result.passed is False
 

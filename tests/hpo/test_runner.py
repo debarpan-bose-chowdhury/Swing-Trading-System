@@ -339,11 +339,7 @@ def test_each_batch_is_asked_in_one_append(tmp_path, monkeypatch, threads):
         calls.append(([number for number, _ in entries], fields))
         return real(self, entries, **fields)
 
-    def refuse(self, *args, **kwargs):
-        raise AssertionError("the runner asked a single try")
-
     monkeypatch.setattr(TrialStore, "asked_batch", spy)
-    monkeypatch.setattr(TrialStore, "asked", refuse)
     _run(tmp_path, spec=replace(SPEC, workers=3, tries=7))
     search = [(numbers, fields) for numbers, fields in calls if not fields.get("plateau")]
     plateau = [(numbers, fields) for numbers, fields in calls if fields.get("plateau")]
@@ -398,7 +394,7 @@ def test_a_torn_batch_is_not_taken_for_a_used_up_space(tmp_path, threads):
 
 def test_holdout_day_is_compared_as_a_date(tmp_path):
     guard = FakeGuard("20260101")
-    with pytest.raises(StudyError, match="holdout"):
+    with pytest.raises(StudyError, match="is on or after the holdout start 2026-01-01; the study must end before the holdout$"):
         _run(tmp_path, start=LOCKED, guard=guard)
     seen = []
 
@@ -511,13 +507,13 @@ def test_gate_study_on_a_used_up_study_says_so(tmp_path, threads, workers):
 
 @pytest.mark.parametrize("start", [LOCKED, "2026-03-02"])
 def test_refuses_holdout(tmp_path, start):
-    with pytest.raises(StudyError, match="holdout"):
+    with pytest.raises(StudyError, match=f"^start {start} is on or after the holdout start 2026-01-01; the study must end before the holdout$"):
         _run(tmp_path, start=start)
     assert not (tmp_path / "study").exists()
 
 
 def test_refuses_a_bad_start(tmp_path):
-    with pytest.raises(StudyError, match="start"):
+    with pytest.raises(StudyError, match=r"^start: must be an ISO date \(got '2018-13-01'\)$"):
         _run(tmp_path, start="2018-13-01")
 
 
@@ -552,12 +548,12 @@ def test_resume_refuses_a_moved_span(tmp_path):
 
 def test_resume_refuses_other_caps(tmp_path):
     _run(tmp_path, spec=replace(SPEC, tries=3))
-    with pytest.raises(StudyError, match="caps"):
+    with pytest.raises(StudyError, match=r'the caps changed from \{\} to \{"postTax\.maxDrawdown": \{"min": -0\.35\}\}'):
         _run(tmp_path, spec=replace(SPEC, tries=6, caps={"postTax.maxDrawdown": {"min": -0.35}}))
 
 
 def test_a_store_without_recorded_conditions_is_refused(tmp_path):
-    TrialStore(tmp_path / "study").asked(0, batch=0, params={"a": 6, "b": 0.5})
+    TrialStore(tmp_path / "study").asked_batch([(0, {"a": 6, "b": 0.5})], batch=0)
     with pytest.raises(StudyError, match="no record of the in-sample span and caps"):
         _run(tmp_path)
 
@@ -589,7 +585,7 @@ def test_resume_refuses_other_configs(tmp_path):
     _run(tmp_path, spec=replace(SPEC, tries=3), fingerprint="a" * 64)
     with pytest.raises(StudyError, match=f"fingerprint {'a' * 12} to {'b' * 12}"):
         _run(tmp_path, spec=replace(SPEC, tries=6), fingerprint="b" * 64)
-    with pytest.raises(StudyError, match="fingerprint"):
+    with pytest.raises(StudyError, match=f"fingerprint {'a' * 12} to none"):
         gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
                    folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"))
 

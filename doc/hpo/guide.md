@@ -69,7 +69,7 @@ drawdown cap of -35%.
 | `overlays` | no | Backtest overlays applied in order, for example `backtest/config/compare/pit_0.json`. A `simple` study must list `backtest/config/simple.json`. |
 | `goal` | no | What to aim for (table below). Default `windows.medianExcess`. |
 | `caps` | no | Limits on metrics, for example `{"postTax.maxDrawdown": {"min": -0.35}}`. A try that breaks a cap scores worst. |
-| `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (walks the step grid in order) or `cmaes` (a search that shifts and reshapes around the best tries; needs 10 finished tries first). |
+| `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (tries every grid point once, in an order shuffled by the seed; refused when a float setting has no step or the grid has more than 100,000 points) or `cmaes` (a search that shifts and reshapes around the best tries; needs 10 finished tries first). |
 | `seed` | no | A whole number, default 0. The same seed gives the same tries. |
 | `workers` | no | How many backtests run at once, default 1, at most 32. Use 8 on Beast. On a PC with fewer CPUs a batch still holds `workers` tries (so the tries don't depend on the PC), but they run on one process per CPU. |
 | `engine` | no | The backtest engine that runs the study, default `swing` (this repo's `backtest/run.py`). Section 14 adds one. |
@@ -205,7 +205,7 @@ of several worker processes on Windows. Delete `hpo\studies\smoke.json` afterwar
 ## 6. Stop a study
 
 - Press Ctrl-C once: the study stops after the running tries finish and are saved. It prints the resume command and
-  exits 1.
+  exits 1. A stop during the last search batch still gates the tries that finished.
 - Press Ctrl-C twice: with one worker it stops at once. With several workers it waits for the backtests already running
   to end, then drops their results; on Beast that can take a few minutes, so wait. Those tries run again on resume, with
   the same settings. Finished tries are never lost. Don't press a third time.
@@ -220,7 +220,8 @@ uv run --project hpo python -m hpo.run resume simple_core_v1
 
 `resume` carries on a stopped or crashed study: it re-runs the unfinished tries, then continues to `tries`, then gates.
 To run more tries, raise `tries` in the study file (at most 200) and `resume`. You may also change `workers`; the study
-is accepted, but it won't give exactly the same tries as a straight run.
+is accepted, but it won't give exactly the same tries as a straight run: each batch asks for `workers` new settings from
+the tries finished before it, so another worker count moves the batch boundaries and the sampler sees another history.
 
 Nothing else may change. If you edit the strategy, overlays, settings, narrowing, goal, sampler, seed or caps, or an
 overlay or app config file, or if new data moved the holdout start, or you give another `--ledger`, or the in-sample
@@ -248,6 +249,9 @@ some tries were started but never finished, and points to `resume`.
 store holds, so `candidate.json` stays only while that gate passes: if the strategy's lifetime count has grown since
 (other studies ran), the deflated Sharpe check can now fail and the candidate is removed. It exits 0 once the report is
 written.
+
+`run`, `resume`, `gate` and `report` write `report.json`, `report.html` and `candidate.json` (or remove it) while they still
+hold the study's lock, so another run of the study never sees a report and a candidate that disagree.
 
 ## 9. Read the report
 
@@ -432,11 +436,16 @@ behaviour is unchanged.
 - The first run with several workers (each worker is a separate Python process started fresh, which Windows requires) and Ctrl-C with several workers on Windows are untested until the
   Beast smoke test (section 5).
 - A second Ctrl-C drops the results of tries still running in the worker pool. They run again on resume.
+- With `"workers": 1` the backtests run in the command's own process, and that process caps pyarrow at one thread as
+  every worker does (`init_worker` in `backtest/workers.py`), so a try runs as it would in a worker.
 - The holdout start is pinned by the first backtest run (any `backtest.run` that isn't refused, not only an opening); the
   HPO engine never pins it. Until it is pinned its start moves as new data arrives, and after a data update that moves it
   an old study can't be resumed, gated or re-reported. Its last `report.json` and `report.html` stay as they were.
 - Two runs of the same study started within the same few milliseconds after a crash can both take over the old lock. Don't
-  start a study twice at once; if it happens, stop one and start the study again under a new name.
+  start a study twice at once; if it happens, stop one and start the study again under a new name. Both runs append to the
+  same `trials.jsonl`, so a try can be asked twice under one number (the later record wins); the ledger counts distinct
+  settings, so it still counts once. If the same race hits the ledger's lock, a setting one run added can be lost from
+  `hpo/tries.json`, and that run stops at its next ledger read with `tries ledger shrank`.
 
 ## 17. When something goes wrong
 

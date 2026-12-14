@@ -8,40 +8,16 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from app.analyst import common as analyst_common
-from app.risk import common as risk_common
 from app.strategy.live_rules import LiveRules
 from app.strategy.simple import Simple
 from app.strategy.tunable import LinearConstraint, TunableParam, as_plain, read_value, write_paths
+from tests.app.strategy_helpers import OVERLAYS, live_configs, overlaid
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = Path(__file__).parent / "fixtures" / "params_main.json"  # an exact copy of origin/main:backtest/config/params.json
-OVERLAYS = ROOT / "backtest" / "config"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR")
 BASE_REF = "origin/refactor-layers"  # the branch the HPO work builds on (the backtest rewrite merged into it)
 WIDENED = {"sizing.minNewOrderInr": (10000, 30000), "sizing.minAdjustmentInr": (5000, 15000)}  # spec call 7: old high, new high
-
-
-def deep_merge(base: dict, over: dict) -> dict:
-    out = copy.deepcopy(base)
-    for k, v in over.items():
-        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else copy.deepcopy(v)
-    return out
-
-
-def live_configs() -> tuple[dict, dict]:
-    return risk_common.load_config("run"), analyst_common.load_config()
-
-
-def overlaid(*names: str) -> tuple[dict, dict]:
-    """(risk, analyst): the live configs with the overlays' overrides deep-merged in order, then validated by the app."""
-    risk, analyst = live_configs()
-    for name in names:
-        over = json.loads((OVERLAYS / name).read_text(encoding="utf-8"))["overrides"]
-        risk, analyst = deep_merge(risk, over.get("risk", {})), deep_merge(analyst, over.get("analyst", {}))
-    analyst_common.validate(analyst)
-    risk_common.validate(risk, "run")
-    return risk, analyst
 
 
 SIMPLE_DESIGNS = (("simple.json",), ("simple.json", "simple_keep30.json"), ("simple.json", "simple_no_small.json"))

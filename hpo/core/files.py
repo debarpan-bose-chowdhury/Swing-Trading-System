@@ -1,4 +1,4 @@
-"""Atomic text writes, and JSON reads that refuse a name given twice in one object. A write goes to a temp file in the same
+"""Atomic writes (bytes, and text with LF line ends), and JSON reads that refuse a name given twice in one object. A write goes to a temp file in the same
 folder, is flushed to disk and then moved over the target, so a reader sees the old file or the new one, never a part. On
 Windows a reader that still has the target open makes the move fail for a moment, so a PermissionError is retried with a
 short, growing pause before giving up. A JSON object that names a key twice would silently keep the last value, so
@@ -15,14 +15,14 @@ _REPLACE_FIRST_PAUSE = 0.05
 _REPLACE_LONGEST_PAUSE = 0.4
 
 
-def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> Path:
-    """Write text to path with LF line ends, atomically; the temp file is removed on any failure."""
+def write_bytes_atomic(path: Path, data: bytes) -> Path:
+    """Write data to path atomically; the temp file is removed on any failure."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
-        with open(temp, "w", encoding=encoding, newline="\n") as f:
-            f.write(text)
+        with open(temp, "wb") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         _replace(temp, path)
@@ -31,6 +31,11 @@ def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> Path:
             temp.unlink()
         raise
     return path
+
+
+def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> Path:
+    """Write text to path as written (LF line ends stay LF), atomically."""
+    return write_bytes_atomic(path, text.encode(encoding))
 
 
 class DuplicateName(ValueError):

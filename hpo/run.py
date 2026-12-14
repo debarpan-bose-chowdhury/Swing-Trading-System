@@ -15,36 +15,7 @@ runs it (default swing, the engine of backtest/run.py); hpo/engines.py lists the
 names. A study keeps its store, report and candidate in <data-dir>/<study name>/ (default hpo/data); --ledger is the
 lifetime try ledger (default hpo/tries.json; a study counted in any other ledger yields no candidate). Exit codes: 0 ok,
 1 failed, refused or stopped, 2 busy (another run holds the study's lock or the ledger's), 3 gate not met. A refusal is
-one line on stderr. A busy study is reported as busy before anything else about its store is judged.
-
-A study's store records what its tries were scored under (the in-sample span, the caps, the study file's strategy, overlays,
-params with their narrowing, goal, sampler, seed and engine, the ledger's resolved path, and the engine's fingerprint of
-the configs, data and code it runs on: for the swing engine backtest.json with the overlays' contents and the app's risk
-and analyst configs with the overlays applied, without paths and notes, and the in-sample data, dividends and TRI, the
-engine's version and the strategy's version); resume, gate and report refuse a store whose study changed, naming what
-changed. Only tries and workers may change on resume. A resume with another worker count is accepted but is
-not bit-identical to a straight run: each batch asks the sampler for `workers` points from the tries finished before it,
-so other workers move the batch boundaries and the sampler sees another history.
-
-run, resume, gate and report write report.json and report.html and, when the gate passes, candidate.json (an overlay
-holding what the best try's settings change, stacked after the study's overlays) and print the engine's command that opens
-the holdout with it (none for an engine without a holdout); any other result removes an old candidate.json, so the file is
-there only while the last gate passed. They write these while they still hold the study's lock. The HPO engine never opens
-or pins the holdout: the printed command is for Deba to run. A study file, overlay, data dir or ledger path holding a
-double quote or % is refused, since the printed commands could not quote it (cmd expands %VAR% inside quotes).
-
-Ctrl-C: the first sets the runner's stop event, so the study stops once the running tries are recorded (a stop during the
-last search batch still gates what finished); a second stops now: a try running in this process is dropped, a worker pool
-still lets its running tries finish, and the dropped tries run again with the same settings on resume. A Ctrl-C outside
-the search (while the setup is built or the report written) stops at once with one line and the resume command.
-
-The study lock (hpo.core.store.exclusive_lock) takes over a lock whose process is gone. Two runs of one study started at
-the same moment after a crash can both read the same dead process id: each removes the stale lock and creates its own, and
-the later removal can delete the earlier run's new lock, so both go on. They then append to the same trials.jsonl: a try
-can be asked twice under one number (the later event wins its record) and both write the same returns files. The ledger
-counts distinct keys, so a try run twice still counts once; if the same race hits the ledger's lock, a key one run added
-can be lost from the file, and that run stops at its next ledger read ("tries ledger shrank"). Stop one of the runs and
-start the study again under a new name; the race needs two starts within the same few milliseconds."""
+one line on stderr. A busy study is reported as busy before anything else about its store is judged."""
 
 import argparse
 import contextlib
@@ -55,12 +26,11 @@ import threading
 from collections.abc import Iterator
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
 from pathlib import Path
 
 from hpo.core import report
 from hpo.core.files import write_text_atomic
-from hpo.core.runner import Outcome, StudyNotStarted, StudyStarted, gate_study, run_study
+from hpo.core.runner import Outcome, StudyNotStarted, StudyStarted, gate_study, in_sample_end, run_study
 from hpo.core.store import Busy, TrialStore
 from hpo.core.study import StudyError, StudySpec, load_study
 from hpo.core.tries import TryLedger, read_counts
@@ -73,34 +43,17 @@ COMMANDS = ("run", "resume", "gate", "report", "seed-ledger")
 ME = "uv run --project hpo python -m hpo.run"
 
 
-def _day_before(day: str) -> str:
-    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-
-
 class _Refused(Exception):
     """A command refused as asked (exit 1, the message alone)."""
-
-
-class _Done(Exception):
-    """The parser finished the command itself (--help): exit with this code."""
-
-    def __init__(self, code: int):
-        super().__init__(code)
-        self.code = code
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise _Refused(f"{message} (see --help)")
 
-    def exit(self, status=0, message=None):
-        if message:
-            print(message, file=sys.stderr, end="")
-        raise _Done(status)
-
 
 def _parser() -> argparse.ArgumentParser:
-    p = _Parser(prog="python -m hpo.run", description="\n\n".join(__doc__.split("\n\n")[:2]), formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = _Parser(prog="python -m hpo.run", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--check", metavar="STUDY", help="dry run: build everything a run needs and print the span; writes nothing")
     p.add_argument("command", nargs="?", choices=COMMANDS)
     p.add_argument("study", nargs="?", metavar="STUDY", help="a study file's path, or the name of one in hpo/studies/")
@@ -153,14 +106,12 @@ def _study_path(study: str) -> Path:
 
 def _study(args: argparse.Namespace) -> tuple[StudySpec, Engine]:
     """The study (its engine named, the default when the file names none) and its engine, loaded now."""
-    for what, path in (("study file", args.study), ("ledger", args.ledger)):
-        if '"' in str(path) or "%" in str(path):
-            raise _Refused(f"the {what} {path} holds a double quote or %, which the printed commands can't quote in cmd; rename it")
     spec = load_study(_study_path(args.study))
     spec = replace(spec, engine=spec.engine or DEFAULT)
-    for what, path in [*(("overlay", overlay) for overlay in spec.overlays), ("data dir", args.data_dir)]:
+    paths = [("study file", args.study), ("ledger", args.ledger), ("data dir", args.data_dir), *(("overlay", o) for o in spec.overlays)]
+    for what, path in paths:
         if '"' in path or "%" in path:
-            raise _Refused(f"the {what} {path} holds a double quote or %, which the printed holdout command can't quote in cmd; rename it")
+            raise _Refused(f"the {what} {path} holds a double quote or %, which the printed commands can't quote in cmd; rename it")
     return spec, load_engine(spec.engine)
 
 
@@ -182,7 +133,7 @@ def _check(ctx: _Context) -> int:
           f"sampler {spec.sampler}, seed {spec.seed}, {spec.workers} workers")
     print(f"overlays: {', '.join(spec.overlays) or 'none'}")
     print(f"caps: {json.dumps(spec.caps, sort_keys=True)}")
-    print(f"in-sample: {ctx.setup.start} to {_day_before(locked)} (holdout starts {locked}; opened "
+    print(f"in-sample: {ctx.setup.start} to {in_sample_end(ctx.setup.start, locked)} (holdout starts {locked}; opened "
           f"{ctx.setup.guard.openings(spec.strategy)} times for {spec.strategy})")
     print(f"lifetime tries for {spec.strategy}: {read_counts(Path(ctx.args.ledger)).get(spec.strategy, 0)}")
     print(f"tries: {spec.tries} ({finished} finished in {ctx.folder.as_posix()})")
@@ -386,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
         return _dispatch(args)
-    except _Done as done:
+    except SystemExit as done:  # --help
         return done.code
     except Busy as error:
         print(_line(error), file=sys.stderr)

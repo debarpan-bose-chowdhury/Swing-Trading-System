@@ -3,6 +3,8 @@ zero, a malformed one is refused, and every add re-reads the file under the lock
 
 import json
 import multiprocessing
+import os
+import threading
 import time
 
 import pytest
@@ -164,19 +166,41 @@ def test_adds_from_several_processes_all_land(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["tries.json"]
 
 
+def _hold_lock_until_released(lock, held, release, released):
+    with exclusive_lock(lock):
+        held.set()
+        release.wait(60)
+        released.set()  # still holding the lock, so an add that got it came after this
+
+
 def test_add_waits_for_another_process_to_release_the_lock(tmp_path):
     path = tmp_path / "tries.json"
     context = multiprocessing.get_context("spawn")
-    held, release = context.Event(), context.Event()
-    holder = _spawn(_hold_lock, tmp_path / "tries.json.lock", held, release, 0.3)
+    held, release, released = context.Event(), context.Event(), context.Event()
+    holder = _spawn(_hold_lock_until_released, tmp_path / "tries.json.lock", held, release, released)
+    letting_go = threading.Timer(0.3, release.set)
     try:
         assert held.wait(30)
+        letting_go.start()
         assert TryLedger(path).add("LiveRules", [A]) == 1
+        assert released.is_set()  # the add got the lock only once the holder let go: it waited
     finally:
+        letting_go.cancel()
         release.set()
         holder.join(timeout=30)
     assert holder.exitcode == 0
     assert not (tmp_path / "tries.json.lock").exists()
+
+
+def test_a_ledger_this_process_holds_is_busy_at_once_without_claiming_a_wait(tmp_path):
+    path = tmp_path / "tries.json"
+    started = time.monotonic()
+    with exclusive_lock(tmp_path / "tries.json.lock"):
+        with pytest.raises(Busy) as caught:
+            TryLedger(path, wait=10).count("LiveRules")
+    assert time.monotonic() - started < 5
+    lock = tmp_path / "tries.json.lock"
+    assert str(caught.value) == f"busy: the tries ledger {path} could not be locked (busy: {lock} is held by process {os.getpid()})"
 
 
 def test_add_gives_up_naming_the_ledger_when_the_lock_stays_held(tmp_path):
@@ -250,9 +274,10 @@ def test_malformed_file_is_refused(tmp_path, text):
     path.write_text(text, encoding="ascii")
     ledger = TryLedger(path)
 
-    with pytest.raises(ValueError, match="tries.json"):
+    malformed = r"tries\.json: (not JSON \(|expected \{|the keys of 'LiveRules' must be|strategy name '' is empty)"
+    with pytest.raises(ValueError, match=malformed):
         ledger.count("LiveRules")
-    with pytest.raises(ValueError, match="tries.json"):
+    with pytest.raises(ValueError, match=malformed):
         ledger.add("LiveRules", [A])
     assert path.read_text(encoding="ascii") == text
 
@@ -260,7 +285,7 @@ def test_malformed_file_is_refused(tmp_path, text):
 def test_undecodable_file_is_refused(tmp_path):
     path = tmp_path / "tries.json"
     path.write_bytes(b'{"strategies": {"\xff": []}}')
-    with pytest.raises(ValueError, match="tries.json"):
+    with pytest.raises(ValueError, match=r"tries\.json: not JSON \('utf-8' codec can't decode"):
         TryLedger(path).count("LiveRules")
 
 

@@ -20,17 +20,15 @@ study and asked there so the study holds it like any other ask:
 - a bigger grid, or a float without a step: up to 1,000 seeded random draws (on the grid; uniform, or log-uniform, for
   a float without a step) for a feasible point that is neither tried nor asked. When none is found, the batch ends short,
   and fewer than n points means the space is probably used up.
-The grid sampler never needs the fallback: it asks the next untried grid point directly. Every kind refuses with
-SpaceError when no point of the space meets the constraints (nothing asked, tried or found by the fallback does).
+The grid sampler asks only the fallback, so it walks the shuffled grid in order. Every kind refuses with SpaceError when
+no point of the space meets the constraints (nothing asked, tried or found by the fallback does).
 
 History values: None is a failed try (told as failed, like NaN), -inf is a try that broke a cap (told as infeasible with
 the worst finished score minus one, so TPE learns to avoid it), a finite number is a score. A tried point that the space
 no longer holds (the study was narrowed) is refused, not dropped.
 
-The grid sampler lists every grid point of the space that meets the constraints, in an order shuffled by the seed, and asks
-the first ones not yet tried; when none is left, the batch ends with what was found. CMA-ES keeps its state in the trials
-of one Optuna study, which a fresh study per batch loses, so from 10 finished tries on it starts each batch from the
-distribution of the best tenth of them (Optuna's warm start, `source_trials`)."""
+CMA-ES keeps its state in the trials of one Optuna study, which a fresh study per batch loses, so from 10 finished tries
+on it starts each batch from the distribution of the best tenth of them (Optuna's warm start, `source_trials`)."""
 
 import functools
 import itertools
@@ -140,55 +138,12 @@ def _from_optuna(p: Param, value):
     return value
 
 
-class _GridSampler(BaseSampler):
-    """Every grid point of the space that meets its constraints, shuffled by the seed; asks the first one no trial of the
-    study holds yet."""
-
-    def __init__(self, space: SearchSpace, seed: int):
-        self._names = space.names()
-        self._distributions = {p.name: _distribution(p) for p in space.params}
-        for p in space.params:
-            if _axis(p) is None:
-                raise SpaceError(f"{p.name}: the grid sampler needs a step on every float setting")
-        size = _grid_size(space)
-        if size > _MAX_GRID:
-            raise SpaceError(f"the grid has {size} points, more than {_MAX_GRID}; narrow the settings or use another sampler")
-        self._points = _feasible_grid(space, seed)
-
-    def infer_relative_search_space(self, study, trial) -> dict[str, BaseDistribution]:
-        return dict(self._distributions)
-
-    def empty(self) -> bool:
-        return not self._points
-
-    def next_point(self, study, number: int | None = None) -> dict | None:
-        """The first grid point that no trial of the study (other than trial `number`) holds, or None."""
-        tried = {tuple(t.params.get(name) for name in self._names) for t in study.get_trials(deepcopy=False) if t.number != number}
-        for point in self._points:
-            if point not in tried:
-                return dict(zip(self._names, point, strict=True))
-        return None
-
-    def sample_relative(self, study, trial, search_space) -> dict:
-        point = self.next_point(study, trial.number)
-        if point is None:
-            raise SpaceError(f"the grid is used up: all {len(self._points)} points that meet the constraints have been asked")
-        return point
-
-    def sample_independent(self, study, trial, param_name, param_distribution):
-        raise SpaceError(f"{param_name}: not a setting of the grid")
-
-
 def _tpe(space: SearchSpace, seed: int, finished: list[FrozenTrial]) -> BaseSampler:
     return TPESampler(constant_liar=True, multivariate=True, seed=seed)
 
 
 def _random(space: SearchSpace, seed: int, finished: list[FrozenTrial]) -> BaseSampler:
     return RandomSampler(seed=seed)
-
-
-def _grid(space: SearchSpace, seed: int, finished: list[FrozenTrial]) -> BaseSampler:
-    return _GridSampler(space, seed)
 
 
 def _cmaes(space: SearchSpace, seed: int, finished: list[FrozenTrial]) -> BaseSampler:
@@ -203,7 +158,7 @@ def _cmaes(space: SearchSpace, seed: int, finished: list[FrozenTrial]) -> BaseSa
 SAMPLERS: dict[str, Callable[[SearchSpace, int, list[FrozenTrial]], BaseSampler]] = {
     "tpe": _tpe,
     "random": _random,
-    "grid": _grid,
+    "grid": _random,
     "cmaes": _cmaes,
 }
 
@@ -215,6 +170,7 @@ class OptunaSampler:
     def __init__(self, space: SearchSpace, kind: str, seed: int, history: list[tuple[dict, float | None]] = ()):
         if kind not in SAMPLERS:
             raise SpaceError(f"unknown sampler {kind!r} (allowed: {', '.join(SAMPLERS)})")
+        self._kind = kind
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         self._space = space
         self._seed = seed
@@ -226,6 +182,8 @@ class OptunaSampler:
             told.append(self._trial(params, value, worst))
             self._tried[self._key(params)] = value
         finished = [t for t in told if t.state == TrialState.COMPLETE and not t.constraints]
+        if kind == "grid":
+            _check_grid(space)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", optuna.exceptions.ExperimentalWarning)
             self._sampler = SAMPLERS[kind](space, seed, finished)
@@ -258,12 +216,7 @@ class OptunaSampler:
         self._tried[key] = value
 
     def _ask_one(self) -> dict | None:
-        if isinstance(self._sampler, _GridSampler):
-            if self._sampler.empty():
-                raise SpaceError("could not find a point that meets the constraints")
-            if self._sampler.next_point(self._study) is None:
-                return None
-        for _ in range(1 + _REASKS):
+        for _ in range(0 if self._kind == "grid" else 1 + _REASKS):
             trial = self._study.ask(self._distributions)
             point = {p.name: _from_optuna(p, trial.params[p.name]) for p in self._space.params}
             if not self._space.contains(point):
@@ -348,6 +301,15 @@ class OptunaSampler:
                 value=worst - _CAP_VIOLATION, params=internal, distributions=self._distributions, constraints={_CAP: _CAP_VIOLATION}
             )
         return optuna.trial.create_trial(state=TrialState.FAIL, params=internal, distributions=self._distributions)
+
+
+def _check_grid(space: SearchSpace) -> None:
+    for p in space.params:
+        if _axis(p) is None:
+            raise SpaceError(f"{p.name}: the grid sampler needs a step on every float setting")
+    size = _grid_size(space)
+    if size > _MAX_GRID:
+        raise SpaceError(f"the grid has {size} points, more than {_MAX_GRID}; narrow the settings or use another sampler")
 
 
 def _violation(space: SearchSpace, point: dict) -> float:

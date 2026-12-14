@@ -1,11 +1,12 @@
 """The trial store, a study's one source of truth: trials.jsonl holds one line per event (a try asked, a try finished), each
 appended and synced, a batch's asked lines in one append; returns/<number>.parquet holds a finished try's daily post-tax
-returns, written to a temp name and moved into place; conditions.json holds the in-sample span and caps the tries are scored under,
+returns, written atomically (hpo.core.files); conditions.json holds the in-sample span and caps the tries are scored under,
 written atomically. records() folds the events into one record per try. exclusive_lock
 is the run lock: a file created exclusively that holds the owner's process id; a lock whose process is gone, or that holds
 this process's id without this process holding it (a reused id after a restart), is taken over. Given a wait, it retries a
 busy lock until the wait runs out, except one this process already holds."""
 
+import io
 import json
 import math
 import os
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from hpo.core.files import write_text_atomic
+from hpo.core.files import write_bytes_atomic, write_text_atomic
 from hpo.core.ports import TrialResult
 
 STATUSES = ("ok", "failed", "infeasible")
@@ -168,10 +169,6 @@ class TrialStore:
     def lock(self) -> AbstractContextManager[None]:
         return exclusive_lock(self.folder / ".lock")
 
-    def asked(self, number: int, batch: int, params: dict, *, plateau: bool = False) -> None:
-        """Log the start of one try; refuses a number that has already finished, so a finished try is never asked again."""
-        self.asked_batch([(number, params)], batch=batch, plateau=plateau)
-
     def asked_batch(self, entries: list[tuple[int, dict]], *, batch: int, plateau: bool = False, want: int | None = None) -> None:
         """Log the start of a batch's tries, given as (number, params), in one append and one sync. Each line also carries
         want, the points the batch asked the sampler for, and size, how many it got, so a batch that came back short (the
@@ -247,13 +244,9 @@ class TrialStore:
         return {number for number, event in latest.items() if event == "finished"}
 
     def _write_returns(self, number: int, returns: pd.Series) -> None:
-        self._returns.mkdir(parents=True, exist_ok=True)
-        temp = self._returns / f"{number}.parquet.{os.getpid()}.tmp"
-        with open(temp, "wb") as f:
-            returns.rename("returns").to_frame().to_parquet(f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp, self._returns / f"{number}.parquet")
+        buffer = io.BytesIO()
+        returns.rename("returns").to_frame().to_parquet(buffer)
+        write_bytes_atomic(self._returns / f"{number}.parquet", buffer.getvalue())
 
     def _append_line(self, line: str) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)

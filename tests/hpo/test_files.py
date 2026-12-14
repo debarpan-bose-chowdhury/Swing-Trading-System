@@ -1,4 +1,4 @@
-"""The shared atomic writer: the text lands whole with LF line ends, no temp file is left behind, and the final replace is
+"""The shared atomic writer: bytes land whole and text with LF line ends, no temp file is left behind, and the final replace is
 retried while Windows still has the file open, giving up with the path named and the temp removed. The JSON reader refuses
 a name given twice in one object, at any depth."""
 
@@ -7,7 +7,7 @@ import os
 import pytest
 
 from hpo.core import files
-from hpo.core.files import DuplicateName, loads_unique, write_text_atomic
+from hpo.core.files import DuplicateName, loads_unique, write_bytes_atomic, write_text_atomic
 
 
 def test_writes_the_text_whole_with_lf_line_ends(tmp_path):
@@ -15,6 +15,13 @@ def test_writes_the_text_whole_with_lf_line_ends(tmp_path):
     assert write_text_atomic(path, "one\ntwo\n") == path
     assert path.read_bytes() == b"one\ntwo\n"
     assert sorted(p.name for p in path.parent.iterdir()) == ["a.json"]
+
+
+def test_writes_bytes_whole(tmp_path):
+    path = tmp_path / "out" / "a.parquet"
+    assert write_bytes_atomic(path, b"PAR1\r\n\x00") == path
+    assert path.read_bytes() == b"PAR1\r\n\x00"
+    assert sorted(p.name for p in path.parent.iterdir()) == ["a.parquet"]
 
 
 def test_replaces_an_existing_file(tmp_path):

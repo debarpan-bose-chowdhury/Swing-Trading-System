@@ -103,9 +103,9 @@ def test_study_refuses_missing_required(tmp_path, missing):
 def test_study_refuses_bad_json_and_non_object(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
-    with pytest.raises(StudyError, match="bad.json"):
+    with pytest.raises(StudyError, match=r"bad\.json: can't read the study file \(Expecting property name"):
         load_study(bad)
-    with pytest.raises(StudyError, match="object"):
+    with pytest.raises(StudyError, match=r"must hold a JSON object \(got list\)$"):
         load_study(_write(tmp_path, [1, 2]))
 
 

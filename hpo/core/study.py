@@ -5,8 +5,6 @@ default caps bound by bound (a study may add a bound or tighten a default one, n
 strategy's own limits happens in the runner."""
 
 import copy
-import math
-import numbers
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +12,7 @@ from pathlib import Path
 from hpo.core.files import DuplicateName, loads_unique
 from hpo.core.objectives import CAP_KEYS, DEFAULT_CAPS, DEFAULT_GOAL, GOALS
 from hpo.core.sampler import SAMPLERS as _SAMPLER_REGISTRY
+from hpo.core.space import is_int, is_real
 
 MAX_PARAMS = 8
 MAX_TRIES = 200
@@ -46,18 +45,10 @@ class StudySpec:
     engine: str | None = None
 
 
-def _is_int(value) -> bool:
-    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
-
-
-def _is_real(value) -> bool:
-    return isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value)
-
-
 def _int(data: dict, key: str, default: int | None, low: int, high: int | None = None) -> int:
     value = data.get(key, default)
     span = f"{low}..{high}" if high is not None else f">= {low}"
-    if not _is_int(value) or value < low or (high is not None and value > high):
+    if not is_int(value) or value < low or (high is not None and value > high):
         raise StudyError(f"{key}: must be a whole number {span} (got {value!r})")
     return int(value)
 
@@ -118,7 +109,7 @@ def _caps(data: dict) -> dict[str, dict]:
             raise StudyError(f"caps: unknown metric {key!r} (one of {', '.join(sorted(CAP_KEYS))})")
         if not isinstance(cap, dict) or not cap or set(cap) - _CAP_KEYS:
             raise StudyError(f"caps.{key}: must be an object holding min and/or max (got {cap!r})")
-        if not all(_is_real(bound) for bound in cap.values()):
+        if not all(is_real(bound) for bound in cap.values()):
             raise StudyError(f"caps.{key}: min and max must be finite numbers (got {cap!r})")
         default = DEFAULT_CAPS.get(key, {})
         if "min" in cap and "min" in default and cap["min"] < default["min"]:

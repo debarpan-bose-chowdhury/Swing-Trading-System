@@ -31,7 +31,6 @@ from hpo.core.runner import Outcome
 from hpo.core.study import MAX_TRIES, StudySpec
 
 SCHEMA_VERSION = 1
-_AT_MOST = {"pbo"}
 
 
 def build(
@@ -96,15 +95,11 @@ def build(
 
 
 def write_json(rep: dict, path: Path) -> Path:
-    return write_text_atomic(Path(path), json_text(rep))
+    return write_text_atomic(Path(path), json.dumps(rep, indent=2, sort_keys=True, allow_nan=False) + "\n")
 
 
 def write_html(rep: dict, path: Path) -> Path:
     return write_text_atomic(Path(path), html_page(rep))
-
-
-def json_text(rep: dict) -> str:
-    return json.dumps(rep, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
 
 # --- the dict ------------------------------------------------------------------------------------------------------------
@@ -182,7 +177,7 @@ def _gate(gate: GateResult | None) -> dict | None:
             "label": CHECK_LABELS.get(name, name),
             "value": check["value"],
             "limit": check["limit"],
-            "rule": "at most" if name in _AT_MOST else "at least",
+            "rule": check["rule"],
             "passed": bool(check["passed"]),
             "reason": check["reason"],
         }

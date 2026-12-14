@@ -37,7 +37,7 @@ class RegistryTest(unittest.TestCase):
     def test_registry_simple(self):
         from app.strategy.live_rules import LiveRules
         from app.strategy.simple import Simple
-        from tests.app.test_strategy_tunables import overlaid
+        from tests.app.strategy_helpers import overlaid
 
         self.assertIn("simple", registry.STRATEGIES)
         self.assertIs(registry.strategy_class("simple"), Simple)
