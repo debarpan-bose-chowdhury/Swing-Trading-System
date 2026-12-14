@@ -12,6 +12,7 @@ dependencies = [
     "pandas>=3.0",
     "pyarrow>=20",
     "requests>=2.31",
+    "duckdb>=2,<3",
 ]
 
 [tool.pytest.ini_options]
@@ -24,7 +25,7 @@ source = ["app"]
 omit = ["tests/*"]
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["app*", "marketdata*"]
 exclude = ["build*", "*.egg-info*"]
 
 [tool.ruff]

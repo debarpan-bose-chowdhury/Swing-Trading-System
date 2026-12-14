@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-marketdata"
+version = "0.1.0"
+description = "Market data module for the Swing-Trading-System: one store and one read API for every price, index and reference data set (personal use)"
+requires-python = ">=3.12"
+dependencies = ["duckdb>=2,<3", "pandas>=3.0", "numpy", "pyarrow>=20", "requests>=2.31", "yfinance>=1.7"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/marketdata"]
+pythonpath = [".."]
+
+[tool.setuptools]
+packages = []
