@@ -27,7 +27,7 @@ from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import BAR_COLS, Action, Instrument, SourceLimits
 from marketdata.errors import NotPublished, SourceError
 from marketdata.providers import nse_bhav
-from marketdata.providers.nse_common import UNREADABLE, atomic_write, not_published, unzip, utc_now
+from marketdata.providers.nse_common import PUBLISHED_BY, UNREADABLE, atomic_write, not_published, unzip, utc_now
 
 log = logging.getLogger(__name__)
 
@@ -149,7 +149,7 @@ class NseFiles:
         if day in self._memo:
             self._memo.move_to_end(day)
             return self._memo[day]
-        marked = next((d for d in self.local_dirs if (d / f"{day}.missing").is_file()), None)
+        marked = next((d for d in self.local_dirs if _final_marker(d / f"{day}.missing", day)), None)
         if marked is not None:
             raise not_published(SourceError(self.name, f"{day}: no file (marked missing in {marked})", 404), day, self.calendar, self._now)
         df = self._load(day, nse_bhav.bhav_url(day), f"{day}.csv", nse_bhav.parse_bhav, zipped=True, min_rows=self.min_cache_rows)
@@ -228,3 +228,14 @@ def _norm(name: str) -> str:
 def _skippable(error: SourceError) -> bool:
     """No file for the day: not out yet, or a 404 (a holiday the calendar doesn't know, or before the archive starts)."""
     return isinstance(error, NotPublished) or error.status == 404
+
+
+def _final_marker(path: Path, day: str) -> bool:
+    """A backtest `.missing` marker counts only if written after the day's files were due (22:00 IST that day).
+
+    backtest writes a marker on any 404, including one hit before the file was out, so an earlier marker is ignored.
+    """
+    if not path.is_file():
+        return False
+    due = datetime.combine(date.fromisoformat(day), PUBLISHED_BY, tzinfo=IST)
+    return datetime.fromtimestamp(path.stat().st_mtime, IST) >= due

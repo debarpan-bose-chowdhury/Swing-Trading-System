@@ -1,6 +1,7 @@
 """NSE archive files, edge cases: corrupt downloads, missing markers, the cache floor, index renames, the calendar and the split windows."""
 
 import logging
+import os
 
 import pandas as pd
 import pytest
@@ -42,10 +43,20 @@ def test_missing_marker_is_a_404_without_a_call(tmp_path):
         src.bars("2024-07-08", None)
     assert not isinstance(err.value, NotPublished) and err.value.status == 404
     assert src.history("AAA", "2024-07-08", "2024-07-08").empty, "history skips a marked day"
-    src, _ = source(local_dirs=[tmp_path], now=at_ist("2024-07-08 21:00"))
+    src, later = source(local_dirs=[tmp_path], now=at_ist("2024-07-08 21:00"))
     with pytest.raises(NotPublished):
         src.bars("2024-07-08", None)
-    assert session.calls == []
+    assert session.calls == [] and later.calls == []
+
+
+def test_missing_marker_written_before_the_file_was_due_is_ignored(tmp_path):
+    marker = tmp_path / "2024-07-08.missing"
+    marker.write_text("404")
+    early = at_ist("2024-07-08 19:00")().timestamp()
+    os.utime(marker, (early, early))  # backtest hit a 404 before the day's file was out
+    src, session = source(local_dirs=[tmp_path])
+    assert len(src.bars("2024-07-08", None)) == 4, "the marker is ignored and the file fetched"
+    assert len(session.calls) == 1
 
 
 def test_small_bhavcopy_is_returned_but_not_cached(tmp_path):

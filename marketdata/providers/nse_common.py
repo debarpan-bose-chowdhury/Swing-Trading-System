@@ -15,8 +15,9 @@ from marketdata.errors import NotPublished, SourceError
 
 SERIES_KEEP = ("EQ", "BE", "BZ")  # in order of preference when a symbol trades in two of them on one day
 PUBLISHED_BY = time(22, 0)  # NSE marks a session final at 20:00 IST; its files get two hours more
-# what reading a cut-off or corrupt download raises: each becomes a SourceError, and nothing is cached
-UNREADABLE = (ValueError, KeyError, UnicodeDecodeError, csv.Error, zipfile.BadZipFile, EOFError, zlib.error)
+# what reading a cut-off or corrupt download raises: each becomes a SourceError, and nothing is cached.
+# KeyError is left out on purpose: the parsers raise ValueError for a missing column, so a KeyError is a bug and must surface.
+UNREADABLE = (ValueError, UnicodeDecodeError, csv.Error, zipfile.BadZipFile, EOFError, zlib.error)
 
 
 def utc_now() -> datetime:
