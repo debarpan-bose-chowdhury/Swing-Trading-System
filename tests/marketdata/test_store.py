@@ -757,3 +757,84 @@ def test_migrate_keeps_the_original_error_when_rollback_fails(monkeypatch, tmp_p
 
     with pytest.raises(duckdb.ParserException, match="syntax error"):
         migrations.migrate(Con())
+
+
+def test_refused_link_keeps_the_old_holders_rows_when_its_listing_is_unknown(store):
+    with store.write(None, 1) as w:  # the link comes after both instruments: add_links refuses the merge
+        ids = w.upsert_instruments([equity("OLD1", isin="INE111A01011", listed=None), equity("NEW1", isin="INE222B01011", listed="2020-02-03")])
+    with store.write(None, 2) as w:
+        w.add_links(links(("OLD1", "NEW1", "2020-02-03")))
+        w.upsert_bars(bars("OLD1", ["2020-01-02"]))
+        w.upsert_bars(bars("NEW1", ["2020-02-03"]))
+    assert store.bars(None, None, None)[["instrument_id", "date"]].values.tolist() == [[ids["OLD1"], "2020-01-02"], [ids["NEW1"], "2020-02-03"]]
+    assert store.issues().kind.tolist() == ["merge_refused"]
+
+    with store.write(None, 3) as w:  # the link comes first, then the old company with no listing date: the same decision
+        new2 = w.upsert_instruments([equity("NEW2", isin="INE444D01011", listed="2020-02-03")])["NEW2"]
+        w.add_links(links(("OLD2", "NEW2", "2020-02-03")))
+        old2 = w.upsert_instruments([equity("OLD2", isin="INE333C01011", listed=None)])["OLD2"]
+        w.upsert_bars(bars("OLD2", ["2020-01-02"]))
+    assert old2 != new2
+    got = store.bars(None, None, None)
+    assert got[got.date == "2020-01-02"].instrument_id.tolist() == [ids["OLD1"], old2]
+
+
+def test_reuser_without_a_listing_date_still_follows_the_link_dates(store):
+    with store.write(None, 1) as w:  # AAA renamed to BBB on 2020-02-03; a new company reuses AAA, its listing unknown
+        old = w.upsert_instruments([equity("AAA", isin="INE111A01011")])["AAA"]
+        w.add_links(links(("AAA", "BBB", "2020-02-03")))
+        assert w.upsert_instruments([equity("BBB", isin="INE111A01011")])["BBB"] == old
+        new = w.upsert_instruments([equity("AAA", isin="INE999Z01010", listed=None)])["AAA"]
+        w.upsert_bars(bars("AAA", ["2020-01-06", "2021-03-01"]))
+    assert new != old
+    assert store.bars(None, None, None)[["instrument_id", "date"]].values.tolist() == [[old, "2020-01-06"], [new, "2021-03-01"]]
+
+    with store.write(None, 2) as w:  # the reuser stored before the link: the chain listed long before the move, so it is the reuser
+        old = w.upsert_instruments([equity("DDD", isin="INE555E01011")])["DDD"]
+        new = w.upsert_instruments([equity("CCC", isin="INE666F01011", listed=None)])["CCC"]
+        w.add_links(links(("CCC", "DDD", "2020-02-03")))
+        w.upsert_bars(bars("CCC", ["2020-01-06", "2021-03-01"]))
+    got = store.bars(None, None, None)
+    assert got[got.instrument_id.isin([old, new])][["instrument_id", "date"]].values.tolist() == [[old, "2020-01-06"], [new, "2021-03-01"]]
+
+
+def test_writes_load_only_the_instruments_of_the_kinds_involved(store, monkeypatch):
+    from marketdata.storage import duckdb_store
+
+    def option(strike: int) -> Instrument:
+        return Instrument(
+            symbol=f"NIFTY26DEC{strike}CE", kind="option", segment="FO", underlying="NIFTY 50", expiry="2026-12-29", strike=float(strike), option_type="CE"
+        )
+
+    with store.write(None, 1) as w:
+        w.upsert_instruments([equity("AAA")])
+        w.upsert_instruments([Instrument(symbol="NIFTY 50", kind="index"), option(24000), option(24100)])
+    loaded = []
+
+    class Spy(duckdb_store._Ids):
+        def __init__(self, rows, *rest):
+            loaded.append(sorted({r["kind"] for r in rows.values()}))
+            super().__init__(rows, *rest)
+
+    monkeypatch.setattr(duckdb_store, "_Ids", Spy)
+    with store.write(None, 2) as w:
+        w.upsert_bars(bars("AAA", ["2020-01-02"]))
+        bbb = w.upsert_instruments([equity("BBB")])["BBB"]
+        opt = w.upsert_instruments([option(24200)])["NIFTY26DEC24200CE"]
+    assert loaded == [["equity"], ["equity"], ["equity", "index", "option"]]
+    assert (bbb, opt) == (5, 6)  # the next id is counted over every kind
+    with pytest.raises(ValueError, match="change kind"):
+        with store.write(None, 3) as w:  # an ISIN held by an instrument of a kind not loaded still can't move kinds
+            w.upsert_instruments([equity("ZZZ", isin="INE777G01011")])
+            w.upsert_instruments([Instrument(symbol="ZZZ IDX", kind="index", isin="INE777G01011")])
+
+
+def test_another_security_of_the_same_issuer_gets_its_own_id(store):
+    with store.write(None, 1) as w:
+        eq = w.upsert_instruments([equity("XYZ", isin="INE333C01011", name="XYZ Ltd")])["XYZ"]
+    with store.write(None, 2) as w:  # rights entitlements of the same issuer, security type 20, listed under the same symbol
+        re = w.upsert_instruments([Instrument(symbol="XYZ", kind="equity", series="RE", isin="INE333C20011", listed="2020-03-02")])["XYZ"]
+    assert re != eq
+    inst = store.instruments("equity").set_index("instrument_id")
+    assert inst.loc[eq, ["isin", "series", "name"]].tolist() == ["INE333C01011", "EQ", "XYZ Ltd"]
+    assert inst.loc[re, ["isin", "series"]].tolist() == ["INE333C20011", "RE"]

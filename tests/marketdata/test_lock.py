@@ -179,3 +179,35 @@ def test_refresh_checks_ownership_and_resets_age(tmp_path):
         plant(tmp_path, pid=424242)
         with pytest.raises(Busy, match="reclaimed"):
             lock.refresh()
+
+
+def test_a_reclaimer_never_removes_a_guard_it_does_not_own(tmp_path):
+    guard = tmp_path / (LOCK_NAME + ".reclaim")
+    plant(tmp_path, pid=424242)
+
+    def pause():  # while we hold the guard, another reclaimer judged it stale and replaced it with its own
+        guard.write_text("another-reclaimer", encoding="utf-8")
+
+    with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False, pause=pause):
+        pass
+    assert guard.read_text(encoding="utf-8") == "another-reclaimer"
+
+
+def test_a_stale_guard_replaced_while_judged_is_not_removed(tmp_path):
+    guard = tmp_path / (LOCK_NAME + ".reclaim")
+    plant(tmp_path, pid=424242)
+    guard.write_text("crashed-reclaimer", encoding="utf-8")
+    calls = []
+
+    def clock():  # the second reading is the guard's age: it looks stale, and meanwhile another reclaimer has replaced it
+        calls.append(1)
+        if len(calls) == 2:
+            guard.write_text("another-reclaimer", encoding="utf-8")
+            return time.time() + 3600
+        return time.time()
+
+    with pytest.raises(Busy, match="reclaiming"):
+        with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False, clock=clock):
+            pass
+    assert guard.read_text(encoding="utf-8") == "another-reclaimer"
+    assert json.loads((tmp_path / LOCK_NAME).read_text(encoding="utf-8"))["pid"] == 424242

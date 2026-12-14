@@ -2,14 +2,16 @@
 
 The file holds the writer's PID, host and start time as JSON. A lock left behind is reclaimed when its PID is dead on this host, or
 when the file is older than stale_after_hours (the only test for a lock written by another host); a long holder calls refresh() to
-reset that age. Reclaiming happens under a second O_EXCL file, writer.lock.reclaim (itself reclaimed after 60 s), so two writers
-that both judge a lock stale can't both take it over. Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills
-the process; Windows asks OpenProcess and GetExitCodeProcess instead.
+reset that age. Reclaiming happens under a second O_EXCL file, writer.lock.reclaim, holding its owner's token (only the owner
+removes it; one left by a crash is reclaimed after 60 s), so two writers that both judge a lock stale can't both take it over.
+Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills the process; Windows asks OpenProcess and
+GetExitCodeProcess instead.
 """
 
 import json
 import logging
 import os
+import secrets
 import socket
 import sys
 import time
@@ -137,26 +139,45 @@ class WriterLock:
 
     @contextmanager
     def _guarded(self) -> Iterator[None]:
-        for attempt in range(2):
+        """Hold the reclaim guard, a file holding our owner token: only its owner removes it. A guard older than
+        GUARD_STALE_SECONDS is removed if it still holds the token it had when judged stale; after removing one, a guard found again
+        means another reclaimer got in first (Busy)."""
+        token = f"{os.getpid()}-{secrets.token_hex(8)}"
+        removed = False
+        for _ in range(3):
             try:
-                os.close(os.open(self.guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-                break
+                fd = os.open(self.guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
+                if removed:
+                    raise Busy(f"another writer is reclaiming {self.path}") from None
+                owner = self._guard_owner()
                 try:
                     age = (self._clock or time.time)() - self.guard.stat().st_mtime
                 except FileNotFoundError:
                     continue  # the other reclaimer just finished: try again
-                if attempt == 0 and age > GUARD_STALE_SECONDS:
-                    log.warning("Removing the reclaim guard %s left %.0f s ago", self.guard, age)
-                    self.guard.unlink(missing_ok=True)
-                    continue
-                raise Busy(f"another writer is reclaiming {self.path}") from None
+                if age <= GUARD_STALE_SECONDS or owner is None or self._guard_owner() != owner:  # fresh, or replaced while we looked
+                    raise Busy(f"another writer is reclaiming {self.path}") from None
+                log.warning("Removing the reclaim guard %s left %.0f s ago", self.guard, age)
+                self.guard.unlink(missing_ok=True)
+                removed = True
+                continue
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(token)
+            break
         else:
             raise Busy(f"another writer is reclaiming {self.path}")
         try:
             yield
         finally:
-            self.guard.unlink(missing_ok=True)
+            if self._guard_owner() == token:  # never another reclaimer's guard
+                self.guard.unlink(missing_ok=True)
+
+    def _guard_owner(self) -> str | None:
+        """The token in the reclaim guard, None when it is gone or unreadable."""
+        try:
+            return self.guard.read_text(encoding="utf-8")
+        except OSError:
+            return None
 
     def _read(self) -> dict | None:
         try:

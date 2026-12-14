@@ -56,6 +56,17 @@ CREATE TABLE symbol_links (
     PRIMARY KEY (old, new, date)
 );
 
+-- A link that doesn't describe the instrument that held its old symbol before the move (another issuer: add_links refused to merge
+-- them, or upsert_instruments gave the old company its own id): that holder's rows stay its own.
+CREATE TABLE link_refusals (
+    old VARCHAR NOT NULL,
+    new VARCHAR NOT NULL,
+    date DATE NOT NULL,
+    kind VARCHAR NOT NULL,
+    instrument_id BIGINT NOT NULL,
+    PRIMARY KEY (old, new, date, kind, instrument_id)
+);
+
 CREATE TABLE market_caps (
     instrument_id BIGINT NOT NULL,
     date DATE NOT NULL,
