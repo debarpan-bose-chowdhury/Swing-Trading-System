@@ -1,12 +1,16 @@
 """The daily update (spec 6.8): bring the store up to the newest final session, as often as it is run.
 
-Order: calendar -> instruments -> market caps -> stock bars (every session since the newest stored, then the sample check against
-the next source) -> index bars -> corporate actions -> surveillance lists -> TRI -> health summary (and mail, if set). The run holds
-the writer lock throughout (another writer: busy, exit 2, nothing written). Each step commits on its own and works out what to
-fetch from the store, so running twice does nothing the second time and a missed or failed run is caught up by the next one.
+Order: calendar -> stock bars (every session since the newest stored, by the day pass: each day's instrument list with its bars, so
+a missed span has its listings, delistings and renames on their own days; then the sample check against the next source) ->
+instruments (today's list, when the day pass didn't store it) -> market caps -> index bars -> corporate actions -> surveillance lists
+-> TRI -> health summary (and mail, if set). The spec lists instruments before bars; they come after so a rename inside a missed span
+is dated on its day, not on today. The run holds the writer lock throughout (another writer: busy, exit 2, nothing written). Each
+step commits on its own and works out what to fetch from the store, so running twice does nothing the second time and a missed or
+failed run is caught up by the next one.
 
 Exit codes: 0 ok, 1 failed or partial (a step failed; earlier steps stay committed), 2 busy, 3 behind (the newest final session's
-stock bars aren't out yet, or a data set needs a backfill first).
+stock bars or benchmark bar aren't out yet, a data set needs a backfill first, or no backfill has yet covered config historyStart:
+run mark backfillFrom; the update still stores what it can).
 
 A credentialed source (SmartAPI) whose login is refused is recorded in the store and skipped by later runs until clear_refusal, so a
 wrong MPIN costs one refused login, not one per scheduled retry.
@@ -19,10 +23,11 @@ from datetime import datetime
 from marketdata.config import CalendarRef, SourceSet, build_sources, home, load_env
 from marketdata.core.calendar import Calendar
 from marketdata.errors import Busy
-from marketdata.services import barstep, mailer, reference, steps
+from marketdata.services import actions, barstep, mailer, reference, steps
 from marketdata.services.run import CLEARED, CallLog, Run, RunResult, busy, next_run_id, standing_refusals
 from marketdata.storage.duckdb_store import Store
 
+FIRST_DAY = "2007-09-17"  # config historyStart's default
 log = logging.getLogger("marketdata.update")
 
 
@@ -85,20 +90,31 @@ def _update(cfg: dict, now: datetime, sources, store: Store, env: Mapping[str, s
         run.step("calendar", lambda: reference.calendar_step(run))
         run.newest = calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()
         prev = store.last_session("bars")
-        run.step("instruments", lambda: reference.instruments_step(run))
-        run.step("marketCaps", lambda: reference.day_only_step(run, "marketCaps", "caps"))
         last: dict = {}
         run.step("dailyBars", lambda: last.update(day=barstep.bars_step(run, prev)))
         if last.get("day"):
             run.step("sampleCheck", lambda: barstep.sample_step(run, *last["day"]))
+        run.step("instruments", lambda: reference.instruments_step(run))
+        run.step("marketCaps", lambda: reference.day_only_step(run, "marketCaps", "caps"))
         run.step("indexBars", lambda: steps.index_step(run, list(cfg["indices"])))
-        run.step("corporateActions", lambda: steps.actions_step(run, prev))
+        run.step("corporateActions", lambda: actions.actions_step(run, prev))
         run.step("surveillance", lambda: reference.day_only_step(run, "surveillance", "surveillance"))
         run.step("totalReturn", lambda: reference.tri_step(run))
+        history_check(run)
         return run.finish("update")
     finally:
         if close:
             built.close()
+
+
+def history_check(run: Run) -> None:
+    """Behind until a backfill has covered config historyStart (run mark backfillFrom: the earliest start a finished backfill
+    covered), so a store an update filled alone, or a backfill stopped part way, is never reported ok."""
+    want = run.cfg.get("historyStart") or FIRST_DAY
+    done = run.store.mark("backfillFrom")
+    if not done or done > want:
+        have = f"backfilled from {done} only" if done else "no backfill has finished yet"
+        run.behind.append(f"history: {have}; run python -m marketdata backfill --from {want}")
 
 
 def refusals(store: Store) -> dict[str, str]:

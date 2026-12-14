@@ -1,0 +1,201 @@
+"""The update's catch-up through the day pass (each missed session's whole-market instrument list stored with its bars), the
+backfill-complete mark, the dormant-stock rule, corporate actions (the tape window, the per-stock fallback) and the index checks."""
+
+import pandas as pd
+import pytest
+
+from marketdata.config import load_config
+from marketdata.core.models import Action, Instrument
+from marketdata.errors import NotPublished, SourceError
+from marketdata.services.run import next_run_id
+from marketdata.services.update import run_update
+from marketdata.storage.duckdb_store import Store
+from tests.marketdata.fakes import BRIEF, FIRST, INDICES, NEW, OLD, RENAMED, FakeYahoo, Market, isin, ist, seed, sources
+
+
+@pytest.fixture
+def cfg():
+    c = load_config(env={})
+    c["quality"]["minStocksPerDay"] = 10
+    c["sampleCheck"]["stocks"] = 5
+    c["indices"] = list(INDICES)
+    c["historyStart"] = FIRST
+    return c
+
+
+def setup(tmp_path, now, through="2026-12-07", backfilled=True, **market_kw):
+    store = Store.open(tmp_path / "home", read_only=False)
+    market = Market(now, **market_kw)
+    seed(store, market, through, backfilled=backfilled)
+    return store, market, sources(market)
+
+
+def write(store, day=None):
+    """A write outside a run (a test's own change to the store)."""
+    return store.write(day, next_run_id(store))
+
+
+def raiser(exc, method, day=None):
+    def fail(m, *args):
+        if m == method and (day is None or args[0] == day):
+            raise exc
+
+    return fail
+
+
+def stock_dates(store, symbol):
+    b = store.bars(None, None, None)
+    return sorted(b.date[b.symbol == symbol])
+
+
+def test_gap_caught_up_stores_a_stock_listed_and_delisted_inside_it(tmp_path, cfg):
+    store, _, src = setup(tmp_path, ist("2026-12-14"), brief=("2026-12-09", "2026-12-10"))
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert (r.status, r.sessions) == ("ok", ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"])
+    assert stock_dates(store, BRIEF) == ["2026-12-09", "2026-12-10"]
+    assert BRIEF in set(store.instruments("equity").symbol)
+    assert [a[0] for a in src["nse_files"].asked("instruments")] == r.sessions[:-1]  # each missed day's list; the newest from the site
+
+
+def test_rename_inside_the_gap_linked_on_its_day(tmp_path, cfg):
+    store, _, src = setup(tmp_path, ist("2026-09-02"), through="2026-08-27")
+    gap = ["2026-08-31", RENAMED, "2026-09-02"]
+    src["nse_files"].fail = lambda m, *a: (_ for _ in ()).throw(NotPublished("nse_files", "gone")) if m == "bars" and a[0] in gap else None
+    src["smartapi"].hide = src["yahoo"].hide = set(gap)
+    first = run_update(cfg, ist("2026-09-02"), src, store, env={})
+    assert first.sessions == ["2026-08-28"] and first.status == "partial"
+    assert store.links().empty and store.mark("instruments") == "2026-08-27"  # today's list waits for the bars before it
+    assert any("instruments" in n and "waits" in n for n in first.summary.splitlines())
+
+    src["nse_files"].fail = None
+    src["smartapi"].hide = src["yahoo"].hide = set()
+    r = run_update(cfg, ist("2026-09-02", "23:00"), src, store, env={})
+    assert r.status == "ok" and r.sessions == gap
+    assert store.links()[["old", "new", "date"]].values.tolist() == [[OLD, NEW, RENAMED]]
+    equity = store.instruments("equity")
+    assert list(equity.symbol[equity["isin"] == isin(3)]) == [NEW] and len(stock_dates(store, NEW)) == len(stock_dates(store, "S00"))
+
+
+def test_update_behind_until_a_backfill_covers_history_start(tmp_path, cfg):
+    store, _, src = setup(tmp_path, ist("2026-12-14"), backfilled=False)
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert (r.status, r.exit_code) == ("behind", 3) and len(r.sessions) == 5  # still stores what it can
+    assert f"no backfill has finished yet; run python -m marketdata backfill --from {FIRST}" in r.summary
+    with store.hold(), write(store) as w:
+        w.set_mark("backfillFrom", "2026-06-01")  # a backfill from a later start than historyStart
+    r = run_update(cfg, ist("2026-12-14", "22:00"), src, store, env={})
+    assert (r.status, r.exit_code) == ("behind", 3) and any("backfilled from 2026-06-01 only" in b and FIRST in b for b in r.behind)
+    with store.hold(), write(store) as w:
+        w.set_mark("backfillFrom", FIRST)
+    assert run_update(cfg, ist("2026-12-14", "23:00"), src, store, env={}).status == "ok"
+
+
+def test_missed_session_no_source_has_is_day_missing(tmp_path, cfg):
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    src["nse_files"].fail = raiser(NotPublished("nse_files", "gone"), "bars", "2026-12-09")
+    src["smartapi"].hide = src["yahoo"].hide = {"2026-12-09"}
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert "2026-12-09" not in r.sessions and r.sessions[-1] == "2026-12-14"
+    missing = store.issues().query("kind == 'day_missing'")
+    assert list(missing.date) == ["2026-12-09"]
+
+
+def test_dormant_stock_not_asked_of_per_stock_sources_but_a_relisted_one_is(tmp_path, cfg):
+    store, _, src = setup(tmp_path, ist("2026-12-14"), halted={"S38": "2026-11-20", "S39": "2026-11-20"})
+    with store.hold(), write(store, "2026-12-10") as w:
+        w.upsert_instruments([Instrument(symbol="S39", kind="equity", isin=isin(39), series="EQ", listed="2026-12-10")])
+    src["nse_files"].fail = raiser(SourceError("nse_files", "HTTP 500", 500), "bars")
+    run_update(cfg, ist("2026-12-14"), src, store, env={}, sleep=lambda s: None)
+    asked = {s for _, symbols in src["smartapi"].asked("bars") for s in symbols}
+    assert "S38" not in asked and "S00" in asked
+    assert {d for d, symbols in src["smartapi"].asked("bars") if "S39" in symbols} == {"2026-12-10", "2026-12-11", "2026-12-14"}
+    assert not store.issues().query("kind == 'missing_all_sources' and symbol == 'S38'").shape[0]
+
+
+def test_actions_window_padding_first_seen_and_mark(tmp_path, cfg):
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    late = Action("S05", "2026-12-09", "dividend", None, 2.0, "nse_site")
+    src["nse_site"].actions = lambda start, end, symbols: [late] if start <= late.ex_date <= end else []
+    run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert src["nse_files"].asked("actions") == [("2026-11-17", "2026-12-14")]  # 13 sessions before 12-07, the 11-24 holiday skipped
+    assert store.mark("corporateActions") == "2026-12-14"
+    seen = lambda as_of: {(a.symbol, a.ex_date) for a in store.actions(None, None, None, as_of=as_of)}  # noqa: E731
+    assert ("S05", "2026-12-09") in seen("2026-12-14") and ("S05", "2026-12-09") not in seen("2026-12-11")
+
+
+def test_per_stock_actions_only_as_a_fallback_and_for_alive_stocks(tmp_path, cfg):
+    store, market, src = setup(tmp_path, ist("2026-12-11"), halted={"S39": "2026-11-20"})
+    src["yahoo"] = FakeYahoo(market, batch=10)
+    run_update(cfg, ist("2026-12-11"), src, store, env={})
+    assert not src["yahoo"].asked("actions")  # the whole-market and site sources answered
+
+    later = sources(Market(ist("2026-12-14"), halted={"S39": "2026-11-20"}))
+    later["yahoo"] = FakeYahoo(later["nse_files"].market, batch=10)
+    for name in ("nse_files", "nse_site"):
+        later[name].fail = raiser(SourceError(name, "HTTP 500", 500), "actions")
+    r = run_update(cfg, ist("2026-12-14"), later, store, env={}, sleep=lambda s: None)
+    batches = later["yahoo"].asked("actions")
+    asked = [s for *_, symbols in batches for s in symbols]
+    assert len(batches) == 4 and len(asked) == 39 and "S39" not in asked  # 39 alive stocks, 10 a batch
+    assert r.status == "ok" and store.mark("corporateActions") == "2026-12-14"
+
+
+def test_bad_index_bar_rejected_and_missing_index_day_logged(tmp_path, cfg):
+    store, market, src = setup(tmp_path, ist("2026-12-14"))
+    files = src["nse_files"]
+
+    def index_bars(name, start, end):
+        files.calls.append(("index_bars", (name, start, end)))
+        df = market.index(name, start, end)
+        df = df[df.date != "2026-12-09"].reset_index(drop=True)  # no source has it
+        if name == INDICES[0]:
+            df.loc[df.date == "2026-12-10", "high"] = 1.0  # high below low
+        return df
+
+    files.index_bars = index_bars
+    run_update(cfg, ist("2026-12-14"), src, store, env={})
+    issues = store.issues()
+    bad = issues.query("kind == 'INDEX_BAR'")
+    assert bad[["symbol", "date"]].values.tolist() == [[INDICES[0], "2026-12-10"]]
+    missing = issues.query("kind == 'index_missing'")
+    assert sorted(map(tuple, missing[["symbol", "date"]].values.tolist())) == [
+        (INDICES[0], "2026-12-09"), (INDICES[0], "2026-12-10"), (INDICES[1], "2026-12-09")]  # fmt: skip
+    nifty = store.bars(None, "2026-12-08", "2026-12-14").query("symbol == @INDICES[0]")
+    assert "2026-12-10" not in set(nifty.date) and len(nifty) == 3
+
+
+def test_benchmark_lag_is_behind_other_index_lag_a_note(tmp_path, cfg):
+    store, market, src = setup(tmp_path, ist("2026-12-14"), through="2026-12-10")
+    files = src["nse_files"]
+
+    def index_bars(name, start, end):
+        files.calls.append(("index_bars", (name, start, end)))
+        df = market.index(name, start, end)
+        return df[df.date < "2026-12-14"].reset_index(drop=True)  # neither index's newest bar is out yet
+
+    files.index_bars = index_bars
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert (r.status, r.exit_code) == ("behind", 3)
+    assert [b for b in r.behind if b.startswith("indexBars")] == [f"indexBars {INDICES[0]}: 2026-12-14 not out yet; the next run fetches it"]
+    assert f"indexBars {INDICES[1]}: 2026-12-14 not out yet; the next run fetches it" in r.summary  # a note
+    assert not store.issues().query("kind == 'index_missing'").shape[0]
+
+
+def test_refused_instrument_rows_dont_fail_the_day(tmp_path, cfg):
+    store, market, src = setup(tmp_path, ist("2026-12-14"), brief=("2026-12-09", "2026-12-14"))
+    odd = "INE777X01019"
+    with store.hold(), write(store) as w:
+        w.upsert_instruments([Instrument(symbol="ODDIDX", kind="index", isin=odd)])
+    files = src["nse_files"]
+    real = files.instruments
+
+    def instruments(as_of):
+        return [i if i.symbol != BRIEF else Instrument(symbol=BRIEF, kind="equity", isin=odd, series="EQ") for i in real(as_of)]
+
+    files.instruments = instruments
+    src["nse_site"].instruments = instruments
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert r.sessions == ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"]
+    assert BRIEF not in set(store.instruments("equity").symbol)
+    assert len(store.issues().query("kind == 'instrument_refused' and symbol == @BRIEF")) >= 1
+    assert pd.Series(stock_dates(store, "S00")).iloc[-1] == "2026-12-14"

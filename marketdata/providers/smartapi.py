@@ -78,7 +78,9 @@ def client(bucket, breaker, on_call=None, session=None, timeout: float = 30) -> 
 
 
 def _unset(value: str | None) -> bool:
-    return value is None or not value.strip() or value.strip().startswith("<")
+    """None, blank, or still a <placeholder>: starts with < and ends with > (a real secret may start with <)."""
+    text = (value or "").strip()
+    return not text or (text.startswith("<") and text.endswith(">"))
 
 
 def _empty() -> pd.DataFrame:

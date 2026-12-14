@@ -1,0 +1,144 @@
+"""The day pass: stock bars session by session, oldest first, one write a session (all of a day's rows or none) that also stores the
+day's instrument list: new listings, the stocks still listed that day (so one listed and delisted inside a caught-up span is stored),
+and renames linked on the day they happened (steps.store_instruments). A span caught up this way has the same stocks as one
+backfilled; the backfill runs it over every session it lacks, the update over the sessions after its newest stored one.
+
+A past day's list comes from the whole-market instrument sources (each day's file); the newest final session's from the whole
+instruments order, whose first source may serve today's list only. With no list, the stored stocks listed that day are asked.
+
+A session no source has any bar for, followed by one that has, is an issue (day_missing: a holiday the calendar lacks, most likely);
+empty sessions at the end fail the pass and are asked again next run. A day mostly rejected (quality rejectShareRollback) is stored
+without bars (day_rolled_back) and fails the pass, so it is asked again; the update stops there, so it never stores past a hole.
+"""
+
+from collections.abc import Sequence
+
+import pandas as pd
+
+from marketdata.core.models import BAR_COLS
+from marketdata.core.ports import Instruments
+from marketdata.core.validate import too_many_rejects
+from marketdata.errors import NotPublished
+from marketdata.services.routing import DayBars, Fetched, Router
+from marketdata.services.run import Run, StepFailed
+from marketdata.services.steps import shift, store_instruments
+
+DORMANT_AFTER = 5  # sessions; config quality.dormantAfterSessions overrides
+
+
+def alive_symbols(run: Run, equity: pd.DataFrame, through: str, day: str) -> set[str]:
+    """The stocks alive on day: a bar stored in the quality.dormantAfterSessions sessions through `through` (today's dead-ticker
+    rule), or listed after the first of those sessions and on or before day."""
+    dormant = int(run.cfg["quality"].get("dormantAfterSessions", DORMANT_AFTER))
+    since = shift(run.calendar, through, max(dormant - 1, 0))
+    recent = run.store.bars(equity.instrument_id.tolist(), since, through)
+    listed = equity.listed.astype(object).where(equity.listed.notna(), "").astype(str)
+    return set(recent.symbol) | set(equity.symbol[(listed > since) & (listed <= day)])
+
+
+def listed_on(equity: pd.DataFrame, day: str) -> list[str]:
+    """The stored stocks listed on day (an unknown listing: listed all along)."""
+    starts = equity.listed.astype(object).where(equity.listed.notna(), "").astype(str)
+    ends = equity.delisted.astype(object).where(equity.delisted.notna(), "9999-12-31").astype(str)
+    return sorted(equity.symbol[(starts <= day) & (ends > day)])
+
+
+def _day_list(run: Run, past: Router | None, final: str, day: str) -> Fetched | None:
+    router = run.router if day == final else past
+    if router is None or not router.order.get("instruments"):
+        return None
+    try:
+        got = router.fetch("instruments", day)
+    except NotPublished:
+        return None
+    return got
+
+
+def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence = (), update: bool = False) -> tuple | None:
+    """Store days (sessions, oldest first) through router (its dailyBars order). wrapped: the router's per-stock sources (barstep.Alive),
+    told each day which stocks are alive, so only those are asked of them. update: the daily update's pass, which logs a stock missing
+    from every source only when it is alive and stops at a rolled-back day. Returns (router, day, answer) of the newest session
+    stored."""
+    if not days:
+        return None
+    final = run.calendar.last_final_session(run.now, run.cfg["session"]["finalAfterIST"]).isoformat()
+    reg = run.sources.registry
+    whole_lists = [n for n in run.order.get("instruments", []) if isinstance(reg[n], Instruments) and getattr(reg[n], "whole_market", False)]
+    past = run.router_for({"instruments": whole_lists}) if whole_lists else None
+    equity = run.store.instruments("equity")
+    known = run.store.actions(None, days[0], days[-1])
+    rollback = run.cfg["quality"]
+    empty: list[tuple[str, DayBars | None]] = []
+    skipped, rolled = set(), []
+    last, last_rows, newest, seen, before, refused = None, None, None, None, None, set()
+    for day in days:
+        p = shift(run.calendar, day, 1)
+        alive: set[str] = set()
+        if last_rows is not None and (last == p or p in skipped):
+            previous = last_rows
+        else:
+            rows = run.store.bars(equity.instrument_id.tolist(), p, p)
+            previous = rows[list(BAR_COLS)] if len(rows) else None
+        listed = _day_list(run, past, final, day)
+        names = sorted({i.symbol for i in listed.data if i.kind == "equity"}) if listed is not None and listed.data else listed_on(equity, day)
+        if update:
+            alive = alive_symbols(run, equity, p, day) | (set(names) - set(equity.symbol))  # a stock the store doesn't hold yet is new
+            for source in wrapped:
+                source.alive = alive
+        try:
+            got = router.fetch_day_bars(day, names, previous, [a for a in known if a.ex_date == day])
+        except NotPublished:
+            if day == run.newest:
+                run.behind.append(f"dailyBars: {day} not published yet; the next run fetches it")
+                break
+            empty.append((day, None))
+            skipped.add(day)
+            continue
+        if got.rows.empty:
+            empty.append((day, got))
+            skipped.add(day)
+            continue
+        lost = sum(r.severity == "reject" and r.rule != "missing_all_sources" and r.symbol not in got.used for r in got.rejections)
+        roll = too_many_rejects(lost, lost + len(got.rows), rollback)
+        keep = got.rows
+        with run.write(day) as w:
+            for missing, answer in empty:
+                run.issue(w, "day_missing", f"no source gave any bar for {missing} though {day} has bars: a holiday the calendar lacks?", day=missing)
+                if answer is not None:
+                    run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
+            if listed is not None:
+                run.log_rejections(w, listed.rejections)
+                if listed.data and set(listed.data) != seen:  # the list rarely changes from one day to the next
+                    _, refused = store_instruments(run, w, list(listed.data), day, before)
+                    seen = set(listed.data)
+                    equity = run.store.instruments("equity")
+                if listed.data and day == final:
+                    w.set_mark("instruments", day)  # the instruments step has nothing left to do this session
+            for symbol in sorted(refused & set(keep.symbol)):
+                run.issue(w, "bars_refused", f"{symbol}: its instrument was refused (instrument_refused); its bar of {day} left out", symbol=symbol, day=day)
+            keep = keep[~keep.symbol.isin(refused)]
+            if roll:
+                run.issue(w, "day_rolled_back", f"{lost} of {lost + len(got.rows)} bars rejected: none of {day} stored", day=day)
+            else:
+                w.upsert_bars(keep)
+            run.log_rejections(w, got.rejections, skip=lambda r, a=alive: r.rule == "missing_all_sources" and (not update or r.symbol not in a))
+        empty = []
+        if listed is not None and listed.data:
+            before = {i.isin: i.symbol for i in listed.data if i.kind == "equity" and i.isin}
+        if roll:
+            skipped.add(day)
+            rolled.append(day)
+            if update:
+                break
+            continue
+        last, last_rows, newest = day, keep[list(BAR_COLS)], (router, day, got)
+        run.caught.setdefault("dailyBars", []).append(day)
+    if empty:
+        with run.write(None, data=False) as w:
+            for _, answer in empty:
+                if answer is not None:
+                    run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
+        raise StepFailed(f"no source gave any bar for {empty[0][0]} .. {empty[-1][0]}")
+    if rolled:
+        raise StepFailed(f"{len(rolled)} session(s) mostly rejected and not stored ({', '.join(rolled[:5])}): asked again next run")
+    return newest

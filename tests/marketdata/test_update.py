@@ -17,7 +17,7 @@ from marketdata.services.run import CallLog
 from marketdata.services.update import clear_refusal, refusals, run_update
 from marketdata.storage.duckdb_store import Store
 from marketdata.storage.lock import LOCK_NAME
-from tests.marketdata.fakes import INDICES, Market, ist, seed, sources
+from tests.marketdata.fakes import FIRST, INDICES, Market, ist, seed, sources
 from tests.marketdata.test_smartapi import ENV, FIXTURES, SECRETS, SmartSession, error
 
 WEEK = ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"]
@@ -29,6 +29,7 @@ def cfg():
     c["quality"]["minStocksPerDay"] = 10
     c["sampleCheck"]["stocks"] = 5
     c["indices"] = list(INDICES)
+    c["historyStart"] = FIRST
     return c
 
 
@@ -227,6 +228,14 @@ def test_refused_login_skipped_until_cleared(tmp_path, cfg):
 
     assert clear_refusal(store, "smartapi") and refusals(store) == {}
     assert not clear_refusal(store, "smartapi")
+
+
+def test_session_refused_after_a_relogin_is_not_kept(tmp_path, cfg):
+    store, _, src = setup(tmp_path, ist("2026-12-11"), through="2026-12-10")
+    src["smartapi"].credentials = ("ANGEL_API_KEY",)
+    src["smartapi"].refused = "session refused after a re-login: AG8001"  # it logged in: trying again costs no refused login
+    r = run_update(cfg, ist("2026-12-11"), src, store, env={})
+    assert refusals(store) == {} and "clear-refusal" not in r.summary
 
 
 def _scrips() -> bytes:

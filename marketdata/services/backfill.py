@@ -1,16 +1,20 @@
-"""Backfill and first fill (spec 6.10): fill the store from start to the newest final session, resumable.
+"""Backfill and first fill (spec 6.10): fill every session from start to the newest final session that the store lacks, resumable.
 
-Order: calendar (each year not stored yet, and the newest year) -> stock bars by day from the whole-market sources (one write a
-session: the day's instrument list, its ISIN renames as symbol links, and its bars; resumes after the newest stored session) ->
-instruments (today's list) -> stock bars by stock from the per-stock sources, for the range no whole-market source reaches (one write
-a stock, the range split at each source's history_start; resumes after the last stock done) -> index bars a year at a time -> corporate
-actions a year at a time from the whole-market and site sources, then once over the whole range from the per-stock sources (first_seen
-is each action's ex-date) -> TRI. The lock is held throughout; every write commits on its own, so a stopped backfill keeps what it
-stored and the next call goes on from there.
+Order: calendar (each year not stored yet, and the newest year) -> stock bars by day from the whole-market sources over every session
+from start (or their history start) that has no stock bars (daypass.day_pass: one write a session holding the day's instrument list,
+its renames as symbol links, and its bars) -> instruments (today's list) -> stock bars by stock from the per-stock sources, for the
+range no whole-market source reaches (one write a stock, the range split at each source's history_start; resumes after the last stock
+done) -> a reach check (a span before every source's history start is reported, never ok) -> index bars a year at a time, each
+session an index lacks -> corporate actions a year at a time from the whole-market and site sources over the span not checked yet,
+then once over the whole range from the per-stock sources (first_seen is each action's ex-date) -> TRI, each session it lacks. The
+lock is held throughout; every write commits on its own, so a stopped backfill keeps what it stored and the next call goes on from
+there, and a later call from an earlier start fills the earlier span.
 
-Symbol links come from the ISIN chain in the day files as each day is stored (an ISIN that moves to a new symbol links old -> new,
-core.links.isin_links); the point-in-time membership is computed at read time from the stored bars' traded value, so neither needs a
-pass of its own once the bars are stored.
+A backfill that ends with no failed step sets run mark backfillFrom to the earliest start it has covered; until that reaches config
+historyStart the update reports behind.
+
+Symbol links come from the ISIN chain in the day files as each day is stored; the point-in-time membership is computed at read time
+from the stored bars' traded value, so neither needs a pass of its own once the bars are stored.
 """
 
 import logging
@@ -21,13 +25,13 @@ import pandas as pd
 
 from marketdata.config import CalendarRef, load_env
 from marketdata.core.calendar import IST, Calendar
-from marketdata.core.models import BAR_COLS
-from marketdata.core.ports import CorporateActions, DailyBars, Instruments
-from marketdata.core.validate import too_many_rejects
+from marketdata.core.ports import CorporateActions, DailyBars
 from marketdata.errors import Busy, NotPublished
 from marketdata.services import mailer, reference, steps
+from marketdata.services.actions import fetch_actions, store_actions
+from marketdata.services.daypass import day_pass
 from marketdata.services.run import CallLog, Run, RunResult, StepFailed, busy
-from marketdata.services.steps import day_before, fetch_actions, store_actions, store_instruments
+from marketdata.services.steps import day_before
 from marketdata.services.update import _aware, open_store, sources_for
 from marketdata.storage.duckdb_store import Store
 
@@ -48,12 +52,15 @@ def run_backfill(
     sleep: Callable[[float], None] | None = None,
 ) -> RunResult:
     """Fill start .. end (default: the newest final session as of now; never later). Same sources, store, lock and exit codes as
-    run_update; now (aware) is for tests."""
+    run_update; now (aware) is for tests. Bad arguments raise ValueError before anything is opened or written."""
     date.fromisoformat(start)
-    if end is not None:
-        date.fromisoformat(end)
+    if end is not None and date.fromisoformat(end).isoformat() < start:
+        raise ValueError(f"start {start} is after end {end}")
     now = datetime.now(IST) if now is None else now
     _aware(now)
+    today = now.astimezone(IST).date().isoformat()
+    if start > today:
+        raise ValueError(f"start {start} is after today {today}")
     env = load_env() if env is None else env
     owned = store is None
     try:
@@ -81,13 +88,22 @@ def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources, st
         run.step("calendar", lambda: reference.calendar_step(run, years(store, start, min(end or final(), final())), strict=False))
         run.newest = min(end or final(), final())
         if run.newest < start:
-            raise ValueError(f"start {start} is after the newest final session {run.newest}")
-        run.step("dailyBars", lambda: day_pass(run, start))
+            run.failed.append(f"backfill: start {start} is after the newest final session {run.newest}")
+            return run.finish("backfill")
+        run.step("dailyBars", lambda: bars_by_day(run, start))
         run.step("instruments", lambda: reference.instruments_step(run))
         run.step("stockBars", lambda: stock_pass(run, start))
+        run.step("dailyBarsReach", lambda: reach_check(run, start))
         run.step("indexBars", lambda: index_pass(run, list(cfg["indices"]), start))
         run.step("corporateActions", lambda: actions_pass(run, start))
         run.step("totalReturn", lambda: reference.tri_step(run, start=start))
+        stored = store.last_session("bars")
+        if stored is not None and stored < run.newest and not any(b.startswith("dailyBars") for b in run.behind):
+            run.behind.append(f"dailyBars: stored through {stored}; python -m marketdata update fetches the rest")
+        if not run.failed:
+            done = store.mark("backfillFrom")
+            with run.write(None, data=False) as w:
+                w.set_mark("backfillFrom", min(start, done) if done else start)
         return run.finish("backfill")
     finally:
         if close:
@@ -121,78 +137,34 @@ def _per_stock(run: Run) -> list[str]:
     return [n for n in run.order.get("dailyBars", []) if isinstance(reg[n], DailyBars) and not reg[n].whole_market]
 
 
-def day_pass(run: Run, start: str) -> None:
-    """Every session from start (or after the newest stored one) through the newest final session that a whole-market source
-    reaches, oldest first, one write a session: the day's instruments (renames linked by ISIN) and its bars. A day whose answer is
-    mostly rejected (quality rejectShareRollback) is stored without bars and logged (day_rolled_back). A session no source has, followed
-    by one that has, is a day_missing issue; empty sessions at the end fail the step and are asked again next run."""
+def bars_by_day(run: Run, start: str) -> None:
+    """Every session from start (or the whole-market sources' history start) through the newest final session that has no stock
+    bars, oldest first, by the day pass over the whole-market sources."""
     names = _whole(run, "dailyBars", DailyBars)
     if not names:
         return
     first = max(start, min(run.sources.registry[n].limits.history_start for n in names))
-    prev = run.store.last_session("bars")
-    after = prev if prev is not None and prev >= first else day_before(first)
-    days = run.calendar.sessions_between(after, run.newest)
-    if not days:
+    if first > run.newest:
         return
-    router = run.router_for({"dailyBars": names, "instruments": _whole(run, "instruments", Instruments)})
-    equity = run.store.instruments("equity")
-    previous = run.store.bars(equity.instrument_id.tolist(), after, after)[list(BAR_COLS)] if prev is not None and after == prev else None
-    known = run.store.actions(None, days[0], days[-1])  # actions come later (actions_pass); those stored already help check_bars
-    empty, seen = [], None
-    for day in days:
-        try:
-            listed = router.fetch("instruments", day) if router.order["instruments"] else None
-            got = router.fetch_day_bars(day, _symbols(run, listed), previous, [a for a in known if a.ex_date == day])
-        except NotPublished:
-            if day == run.newest:
-                run.behind.append(f"dailyBars: {day} not published yet; the next run fetches it")
-                break
-            empty.append((day, None))
-            continue
-        if got.rows.empty:
-            empty.append((day, got))
-            continue
-        rejected = sum(r.severity == "reject" and r.rule != "missing_all_sources" for r in got.rejections)
-        rolled = too_many_rejects(rejected, rejected + len(got.rows), run.cfg["quality"])
-        with run.write(day) as w:
-            for missing, answer in empty:
-                run.issue(w, "day_missing", f"no source gave any bar for {missing} though {day} has bars: a holiday the calendar lacks?", day=missing)
-                if answer is not None:
-                    run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
-            if listed is not None:
-                run.log_rejections(w, listed.rejections)
-                if listed.data and set(listed.data) != seen:  # the list rarely changes from one day to the next
-                    store_instruments(run, w, list(listed.data), day)
-                    seen = set(listed.data)
-            if rolled:
-                run.issue(w, "day_rolled_back", f"{rejected} of {rejected + len(got.rows)} bars rejected: none of {day} stored", day=day)
-            else:
-                w.upsert_bars(got.rows)
-            run.log_rejections(w, got.rejections, skip=lambda r: r.rule == "missing_all_sources")
-        empty = []
-        if not rolled:
-            previous = got.rows[list(BAR_COLS)]
-            run.caught.setdefault("dailyBars", []).append(day)
-    if empty:
-        with run.write(None, data=False) as w:
-            for _, answer in empty:
-                if answer is not None:
-                    run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
-        raise StepFailed(f"no source gave any bar for {empty[0][0]} .. {empty[-1][0]}")
+    have = run.store.bar_dates(first, run.newest)
+    days = [d for d in run.calendar.sessions_between(day_before(first), run.newest) if d not in have]
+    day_pass(run, days, run.router_for({"dailyBars": names}))
 
 
-def _symbols(run: Run, listed) -> list[str]:
-    """The day's stocks: the whole-market instrument list when it came, else the stored ones."""
-    if listed is not None and listed.data:
-        return sorted({i.symbol for i in listed.data if i.kind == "equity"})
-    return sorted(run.store.instruments("equity").symbol)
+def reach_check(run: Run, start: str) -> None:
+    """A span before every dailyBars source's history start can't be filled: fail, naming it, rather than report ok."""
+    reg = run.sources.registry
+    reach = [reg[n].limits.history_start for n in run.order.get("dailyBars", []) if isinstance(reg[n], DailyBars)]
+    if not reach:
+        raise StepFailed("no dailyBars source to fill from")
+    if min(reach) > start:
+        raise StepFailed(f"no source reaches {start} .. {day_before(min(reach))}: not filled (the earliest history start is {min(reach)})")
 
 
 def stock_pass(run: Run, start: str) -> None:
     """Each stored stock's bars from the per-stock sources, from start to the day before the whole-market sources begin (all of it
-    when there is none); one write a stock, resumable (run mark backfillStocks: the range and the last stock done). The range is cut at
-    each per-stock source's history_start, so an older range goes to a source that has it."""
+    when there is none); one write a stock, resumable (run mark backfillStocks: start and the cuts, the range's end, the last stock
+    done). The range is cut at each per-stock source's history_start, so an older range goes to a source that has it."""
     names = _per_stock(run)
     whole = _whole(run, "dailyBars", DailyBars)
     reg = run.sources.registry
@@ -201,11 +173,15 @@ def stock_pass(run: Run, start: str) -> None:
     if not names or stop < start:
         return
     cuts = sorted({reg[n].limits.history_start for n in names if start < reg[n].limits.history_start <= stop})
+    key = " ".join([start, *cuts])  # not the range's end: with no whole-market source that is the newest session, which moves daily
+    mark_key, mark_stop, done = ((run.store.mark("backfillStocks") or "").split("|") + ["", "", ""])[:3]
+    if mark_key == key and mark_stop:
+        stop = min(stop, mark_stop)  # a resumed pass keeps its range; the update fetches the sessions after it
+    else:
+        done = ""
+    cuts = [c for c in cuts if c <= stop]
     bounds = [start, *cuts]
     segments = [(s, day_before(e)) for s, e in zip(bounds, cuts, strict=False)] + [(bounds[-1], stop)]
-    key = f"{start} {stop}"
-    mark = run.store.mark("backfillStocks") or ""
-    done = mark[len(key) + 1 :] if mark.startswith(key + " ") else ""
     router = run.router_for({"dailyBars": names})
     count = 0
     for symbol in sorted(run.store.instruments("equity").symbol):
@@ -228,7 +204,7 @@ def stock_pass(run: Run, start: str) -> None:
                     count += 1
                 except ValueError as exc:
                     run.issue(w, "stock_refused", str(exc)[:300], symbol=symbol)
-            w.set_mark("backfillStocks", f"{key} {symbol}")
+            w.set_mark("backfillStocks", f"{key}|{stop}|{symbol}")
     if count:
         run.caught.setdefault("stockBars", []).append(f"{count} stock(s) {start} .. {stop}")
 
@@ -250,8 +226,9 @@ def index_pass(run: Run, names: list[str], start: str) -> None:
 
 
 def actions_pass(run: Run, start: str) -> None:
-    """Corporate actions from start through the newest stored stock bars: the whole-market and site sources a year at a time (run mark
-    backfillActions: checked through), then the per-stock sources once over the whole range, adding only actions not stored. Each
+    """Corporate actions from start through the newest stored stock bars: the whole-market and site sources a year at a time over the
+    span not checked yet (run mark backfillActions: "from through", the one span checked; an earlier start extends it back, newest
+    year first, so it stays one span), then the per-stock sources once over the whole range, adding only actions not stored. Each
     action's first_seen is its ex-date. Sets the update's mark corporateActions, so the update goes on from here."""
     through = run.store.last_session("bars")
     order = run.order.get("corporateActions", [])
@@ -261,18 +238,30 @@ def actions_pass(run: Run, start: str) -> None:
     per = [n for n in order if isinstance(reg[n], CorporateActions) and getattr(reg[n], "whole_market", None) is False]
     bulk = [n for n in order if isinstance(reg[n], CorporateActions) and n not in per]
     symbols = sorted(run.store.instruments("equity").symbol)
-    done = run.store.mark("backfillActions")
-    found, failed = 0, []
-    for s, e in chunks(start if done is None or done < start else _next_day(done), through) if bulk else []:
-        actions, rejections, answered = fetch_actions(run, s, e, symbols, names=bulk, pad_from=s)
-        with run.write(None, data=answered > 0) as w:
-            run.log_rejections(w, rejections)
-            if answered:
-                store_actions(run, w, actions, None)
-                w.set_mark("backfillActions", e)
-        found += len(actions)
-        if not answered:
-            failed.append(f"{s} .. {e}")
+    span = (run.store.mark("backfillActions") or "").split()
+    lo, hi = (span[0], span[1]) if len(span) == 2 else (None, None)
+    passes = [list(reversed(chunks(start, day_before(lo)))) if lo and start < lo else [], chunks(_next_day(hi), through) if hi and hi < through else []]
+    if lo is None:
+        passes = [[], chunks(start, through)]
+    failed = []
+    for spans in passes if bulk else []:
+        checked, found = [], 0
+        for s, e in spans:
+            actions, rejections, answered = fetch_actions(run, s, e, symbols, names=bulk, pad_from=s)
+            with run.write(None, data=answered > 0) as w:
+                run.log_rejections(w, rejections)
+                if answered:
+                    store_actions(run, w, actions, None)
+                    lo, hi = min(s, lo or s), max(e, hi or e)
+                    w.set_mark("backfillActions", f"{lo} {hi}")
+            if not answered:
+                failed.append(f"{s} .. {e}")
+                break  # the checked span stays one span; the next backfill goes on from here
+            found += len(actions)
+            checked.append((s, e))
+        if checked:
+            first, last = min(c[0] for c in checked), max(c[1] for c in checked)
+            run.caught.setdefault("corporateActions", []).append(f"{first} .. {last}: {found} action(s)")
     if per and run.store.mark("backfillPerStock") != f"{start} {through}":
         actions, rejections, answered = fetch_actions(run, start, through, symbols, names=per, replace=False)
         with run.write(None, data=answered > 0) as w:
@@ -280,14 +269,14 @@ def actions_pass(run: Run, start: str) -> None:
             if answered:
                 store_actions(run, w, actions, None)
                 w.set_mark("backfillPerStock", f"{start} {through}")
-        found += len(actions)
-        if not answered:
+        if answered:
+            run.caught.setdefault("corporateActions", []).append(f"{', '.join(per)} {start} .. {through}: {len(actions)} action(s)")
+        else:
             failed.append(f"{', '.join(per)} {start} .. {through}")
     if failed:
         raise StepFailed("no source gave corporate actions for " + "; ".join(failed))
     with run.write(None, data=False) as w:
         w.set_mark("corporateActions", through)
-    run.caught.setdefault("corporateActions", []).append(f"{start} .. {through}: {found} action(s)")
 
 
 def _next_day(day: str) -> str:

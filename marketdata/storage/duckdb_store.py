@@ -624,6 +624,35 @@ class Store:
         newest = self._scalar(LAST_SESSION[dataset])
         return None if newest is None else newest.isoformat()
 
+    def bar_dates(self, start: str, end: str, ids: Iterable[int] | None = None) -> set[str]:
+        """The dates from start to end (inclusive) with a stored bar: of the instruments ids, else of any stock."""
+        _iso("start", start)
+        _iso("end", end)
+        who = ("b.instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)) if ids is not None else ("i.kind = ?", "equity")
+        where, params = _where(who, ("b.date >= ?::DATE", start), ("b.date <= ?::DATE", end))
+        rows = self._frame(f"SELECT DISTINCT CAST(b.date AS VARCHAR) AS date FROM bars b JOIN instruments i USING (instrument_id){where}", params)
+        return set(rows.date)
+
+    def newest_bar(self, instrument_id: int) -> str | None:
+        """The date of an instrument's newest stored bar, None when it has none."""
+        newest = self._scalar("SELECT max(date) FROM bars WHERE instrument_id = ?", [int(instrument_id)])
+        return None if newest is None else newest.isoformat()
+
+    def known_after(self, ids: Iterable[int], day: str) -> set[int]:
+        """The instruments of ids the store knew after day: with a bar dated after it, or, with no bar at all, first seen after it."""
+        _iso("day", day)
+        rows = self._frame(
+            "SELECT instrument_id FROM instruments i WHERE instrument_id IN (SELECT unnest(?::BIGINT[])) AND CASE"
+            " WHEN EXISTS (SELECT 1 FROM bars b WHERE b.instrument_id = i.instrument_id)"
+            " THEN EXISTS (SELECT 1 FROM bars b WHERE b.instrument_id = i.instrument_id AND b.date > ?::DATE) ELSE first_seen > ?::DATE END",
+            [_id_list(ids), day, day],
+        )
+        return {int(i) for i in rows.instrument_id}
+
+    def links(self) -> pd.DataFrame:
+        """The stored symbol links: old, new, date, source, refused (a refused link never resolves a symbol), oldest first."""
+        return self._frame("SELECT old, new, CAST(date AS VARCHAR) AS date, source, refused FROM symbol_links ORDER BY date, old, new")
+
     def mark(self, name: str) -> str | None:
         """A run mark (Writer.set_mark): how far a step that has no dated rows of its own has got, None when never set."""
         rows = self._frame("SELECT value FROM meta WHERE key = ?", [MARK + name])
@@ -637,10 +666,10 @@ class Store:
             [int(limit)],
         )
 
-    def issues(self, since: str | None = None) -> pd.DataFrame:
-        """Issues about days on or after since (None = all), in the order logged."""
+    def issues(self, since: str | None = None, kinds: Iterable[str] | None = None) -> pd.DataFrame:
+        """Issues about days on or after since (None = all), of kinds (None = all), in the order logged."""
         _iso("since", since)
-        where, params = _where(("date >= ?::DATE", since))
+        where, params = _where(("date >= ?::DATE", since), ("kind IN (SELECT unnest(?::VARCHAR[]))", None if kinds is None else list(kinds)))
         return self._frame(
             "SELECT issue_id, run_id, CAST(date AS VARCHAR) AS date, kind, symbol, source, detail, CAST(logged AS VARCHAR) AS logged"
             f" FROM issues{where} ORDER BY issue_id",

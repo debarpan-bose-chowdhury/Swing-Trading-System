@@ -5,7 +5,7 @@ import pandas as pd
 from marketdata.core.calendar import Calendar
 from marketdata.errors import NotPublished
 from marketdata.services.run import Run, StepFailed
-from marketdata.services.steps import BACKFILL_HINT, day_before, store_instruments
+from marketdata.services.steps import BACKFILL_HINT, day_before, shift, store_instruments
 
 
 def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = True) -> None:
@@ -37,8 +37,16 @@ def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = Tr
 
 
 def instruments_step(run: Run) -> None:
-    """The instrument list as of the newest final session, once per session (run mark instruments)."""
+    """The instrument list as of the newest final session, once per session (run mark instruments; the day pass sets it when it
+    stores that session's list). It waits while a whole-market day pass hasn't stored the sessions before the newest: stored first,
+    today's list would date a rename inside the gap on today, and the pass would then see the old symbol as the newer one."""
     if not run.order.get("instruments") or run.store.mark("instruments") == run.newest:
+        return
+    reg = run.sources.registry
+    stored = run.store.last_session("bars")
+    whole = any(getattr(reg[n], "whole_market", False) for n in run.order.get("dailyBars", []))
+    if whole and stored is not None and stored < shift(run.calendar, run.newest, 1):
+        run.notes.append(f"instruments: the {run.newest} list waits until the stock bars are caught up (stored through {stored})")
         return
     got = run.router.fetch("instruments", run.newest)
     if not got.data:
@@ -91,27 +99,32 @@ def day_only_step(run: Run, dataset: str, stored_as: str) -> None:
 
 
 def tri_step(run: Run, start: str | None = None, end: str | None = None) -> None:
-    """Each config tri index's values after its newest stored one, through end (default the newest final session). Nothing stored
-    needs a backfill (or python -m marketdata import-tri), unless start is given."""
+    """Each config tri index's values through end (default the newest final session): after its newest stored one, or, from a
+    backfill (start given), every session from start it lacks. Nothing stored needs a backfill (or python -m marketdata import-tri),
+    unless start is given."""
     if not run.order.get("totalReturn"):
         return
     end = end or run.newest
     failed = []
     for name in run.cfg["tri"]:
-        stored = run.store.tri(name, None, None)
-        last = None if stored.empty else str(stored.date.max())
-        if last is None and start is None:
-            run.behind.append(f"totalReturn {name}: {BACKFILL_HINT}")
-            continue
-        days = run.calendar.sessions_between(last or day_before(start), end)
-        if not days:
+        if start is None:
+            stored = run.store.tri(name, None, None)
+            last = None if stored.empty else str(stored.date.max())
+            if last is None:
+                run.behind.append(f"totalReturn {name}: {BACKFILL_HINT}")
+                continue
+            wanted = run.calendar.sessions_between(last, end)
+        else:
+            have = set(run.store.tri(name, start, end).date)
+            wanted = [d for d in run.calendar.sessions_between(day_before(start), end) if d not in have]
+        if not wanted:
             continue
         try:
-            got = run.router.fetch("totalReturn", name, days[0], days[-1])
+            got = run.router.fetch("totalReturn", name, wanted[0], wanted[-1])
         except NotPublished:
             run.notes.append(f"totalReturn {name}: not published yet; the next run fetches it")
             continue
-        data = None if got.data is None else got.data[(got.data.date >= days[0]) & (got.data.date <= days[-1])]
+        data = None if got.data is None else got.data[got.data.date.isin(wanted)]
         with run.write(None, data=data is not None and not data.empty) as w:
             run.log_rejections(w, got.rejections)
             if data is not None and not data.empty:
@@ -120,7 +133,7 @@ def tri_step(run: Run, start: str | None = None, end: str | None = None) -> None
             if got.data is None:
                 failed.append(name)
             else:
-                run.notes.append(f"totalReturn {name}: nothing after {last} yet; the next run asks again")
+                run.notes.append(f"totalReturn {name}: nothing for {wanted[0]} .. {wanted[-1]} yet; the next run asks again")
             continue
         run.caught.setdefault("totalReturn", []).append(f"{name} {data.date.min()} .. {data.date.max()}")
     if failed:

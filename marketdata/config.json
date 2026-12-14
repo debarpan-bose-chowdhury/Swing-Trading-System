@@ -3,6 +3,7 @@
   "paths": {
     "home": null
   },
+  "historyStart": "2007-09-17",
   "lock": {
     "staleAfterHours": 6,
     "readerWaitSeconds": 120

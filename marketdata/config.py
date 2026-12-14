@@ -64,7 +64,7 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
 def load_env(env: Mapping[str, str] | None = None, path: Path | None = None) -> dict[str, str]:
     """env (default os.environ) with the secrets it leaves unset filled in from the credentials file: path, else the file
     MARKETDATA_CREDENTIALS names, else marketdata/credentials.env. Lines are NAME=value; only SECRET_NAMES are read, a value that
-    still looks like <placeholder> counts as unset, and a set environment variable wins. Values are never logged."""
+    still reads <placeholder> (starts with < and ends with >) counts as unset, and a set environment variable wins. Values are never logged."""
     out = dict(os.environ if env is None else env)
     chosen = Path(path) if path is not None else Path(out.get("MARKETDATA_CREDENTIALS") or CREDENTIALS_FILE)
     if not chosen.is_file():
@@ -139,7 +139,8 @@ class SourceSet:
 
 
 def _unset(value: str | None) -> bool:
-    return value is None or not value.strip() or value.strip().startswith("<")
+    """None, blank, or still a <placeholder> (starts with < and ends with >; a real value may start with <)."""
+    return smartapi._unset(value)
 
 
 def build_sources(

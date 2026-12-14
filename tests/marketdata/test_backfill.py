@@ -7,7 +7,7 @@ from marketdata.config import load_config
 from marketdata.services.backfill import chunks, run_backfill
 from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import Store
-from tests.marketdata.fakes import DIVIDEND, INDICES, LAST, NEW, OLD, SPLIT, FakeFiles, FakeStock, Market, isin, ist, sources
+from tests.marketdata.fakes import DIVIDEND, FIRST, INDICES, LAST, NEW, OLD, SPLIT, FakeFiles, FakeStock, Market, isin, ist, sources
 
 
 @pytest.fixture
@@ -15,11 +15,12 @@ def cfg():
     c = load_config(env={})
     c["quality"]["minStocksPerDay"] = 10
     c["indices"] = list(INDICES)
+    c["historyStart"] = FIRST
     return c
 
 
-def setup(tmp_path, now=None):
-    market = Market(now or ist(LAST))
+def setup(tmp_path, now=None, **market_kw):
+    market = Market(now or ist(LAST), **market_kw)
     return Store.open(tmp_path / "home", read_only=False), market, sources(market)
 
 
@@ -30,24 +31,24 @@ def stocks(store, start, end):
 
 def test_backfill_resumes(tmp_path, cfg):
     store, market, src = setup(tmp_path)
-    start = market.sessions[-105]
-    days = market.sessions[market.sessions.index(start) :]
+    start = "2026-08-24"  # 15 sessions to 09-11, across the rename on 09-01
+    days = [d for d in market.sessions if start <= d <= "2026-09-11"]
     files = src["nse_files"]
 
     def stop(method, *args):
-        if method == "bars" and args[0] == days[100]:
+        if method == "bars" and args[0] == days[10]:
             raise KeyboardInterrupt
 
     files.fail = stop
     with pytest.raises(KeyboardInterrupt):
-        run_backfill(cfg, start, None, src, store, now=ist(LAST), env={})
-    assert store.last_session("bars") == days[99]
+        run_backfill(cfg, start, days[-1], src, store, now=ist(LAST), env={})
+    assert store.last_session("bars") == days[9]
     files.fail = None
     files.calls.clear()
-    r = run_backfill(cfg, start, None, src, store, now=ist(LAST), env={})
+    r = run_backfill(cfg, start, days[-1], src, store, now=ist(LAST), env={})
     assert (r.status, r.exit_code) == ("ok", 0)
-    assert files.asked("bars")[0] == (days[100],) and r.sessions == days[100:]
-    assert len(stocks(store, start, LAST)) == len(days) * 40
+    assert files.asked("bars")[0] == (days[10],) and r.sessions == days[10:]
+    assert len(stocks(store, start, LAST)) == len(days) * 40 and store.mark("backfillFrom") == start
 
     # the rename: one instrument under its newest symbol, its whole history on it, and the link old -> new
     equity = store.instruments("equity")
@@ -57,42 +58,43 @@ def test_backfill_resumes(tmp_path, cfg):
 
 
 def test_backfill_by_stock_split_at_history_start(tmp_path, cfg):
-    store, market, src = setup(tmp_path)
-    src["nse_files"] = FakeFiles(market, history_start="2026-10-01")
+    store, market, src = setup(tmp_path, stocks=12)  # one write a stock: a short market keeps the test short
+    src["nse_files"] = FakeFiles(market, history_start="2026-08-10")
     src["smartapi"] = FakeStock(market, "smartapi", history_start="2026-08-03")
     src["smartapi"].bad = {"S07"}  # all its rows rejected: rolled back to the next source
-    r = run_backfill(cfg, "2026-07-01", "2026-10-09", src, store, now=ist(LAST), env={})
-    assert r.status == "ok" and r.sessions[0] == "2026-10-01"
-    assert ("S00", "2026-07-01", "2026-08-02") in src["yahoo"].asked("history")
-    assert ("S00", "2026-08-03", "2026-09-30") in src["smartapi"].asked("history")
+    r = run_backfill(cfg, "2026-07-27", "2026-08-14", src, store, now=ist(LAST), env={})
+    assert r.status == "ok" and r.sessions[0] == "2026-08-10"
+    assert ("S00", "2026-07-27", "2026-08-02") in src["yahoo"].asked("history")
+    assert ("S00", "2026-08-03", "2026-08-09") in src["smartapi"].asked("history")
     assert not [a for a in src["smartapi"].asked("history") if a[1] < "2026-08-03"]
     b = stocks(store, None, None)
     s00 = b[b.symbol == "S00"].set_index("date").source
-    assert set(s00[:"2026-08-02"]) == {"yahoo"} and set(s00["2026-08-03":"2026-09-30"]) == {"smartapi"}
-    assert set(s00["2026-10-01":]) == {"nse_files"} and s00.index[0] == "2026-07-01"
+    assert set(s00[:"2026-08-02"]) == {"yahoo"} and set(s00["2026-08-03":"2026-08-09"]) == {"smartapi"}
+    assert set(s00["2026-08-10":]) == {"nse_files"} and s00.index[0] == "2026-07-27"
     s07 = b[b.symbol == "S07"].set_index("date").source
-    assert set(s07["2026-08-03":"2026-09-30"]) == {"yahoo"}  # smartapi's broken history was not stored
+    assert set(s07["2026-08-03":"2026-08-09"]) == {"yahoo"}  # smartapi's broken history was not stored
     rejected = store.issues().query("symbol == 'S07' and kind == 'OHLC'")
-    assert set(rejected.source) == {"smartapi"} and len(rejected) == len(s07["2026-08-03":"2026-09-30"])
+    assert set(rejected.source) == {"smartapi"} and len(rejected) == len(s07["2026-08-03":"2026-08-09"])
 
     src["yahoo"].calls.clear()  # resumable: done stocks are not asked again
-    run_backfill(cfg, "2026-07-01", "2026-10-09", src, store, now=ist(LAST), env={})
+    run_backfill(cfg, "2026-07-27", "2026-08-14", src, store, now=ist(LAST), env={})
     assert not src["yahoo"].asked("history")
 
 
 def test_backfill_actions_seen_from_their_ex_date(tmp_path, cfg):
     store, _, src = setup(tmp_path)
-    r = run_backfill(cfg, "2026-06-24", "2026-08-07", src, store, now=ist(LAST), env={})
+    r = run_backfill(cfg, "2026-06-29", "2026-08-04", src, store, now=ist(LAST), env={})
     assert r.status == "ok"
     split, dividend = ("S01", SPLIT[1], "split"), ("S02", DIVIDEND[1], "dividend")
     stored = {(a.symbol, a.ex_date, a.kind) for a in store.actions(None, None, None)}
     assert stored == {split, dividend}
     assert dividend not in {(a.symbol, a.ex_date, a.kind) for a in store.actions(None, None, None, as_of="2026-06-30")}
     assert dividend in {(a.symbol, a.ex_date, a.kind) for a in store.actions(None, None, None, as_of=DIVIDEND[1])}
-    assert store.mark("corporateActions") == "2026-08-07"
+    assert store.mark("corporateActions") == "2026-08-04"
 
 
 def test_backfill_then_update_goes_on(tmp_path, cfg):
+    cfg["historyStart"] = "2026-11-23"  # the backfill below covers history from its start
     store, market, src = setup(tmp_path, ist("2026-12-10"))
     r = run_backfill(cfg, "2026-11-23", None, src, store, now=ist("2026-12-10"), env={})
     assert r.status == "ok" and r.sessions[-1] == "2026-12-10" and "2026-11-24" not in r.sessions
@@ -105,10 +107,10 @@ def test_backfill_then_update_goes_on(tmp_path, cfg):
 
 def test_backfill_without_whole_market_source(tmp_path, cfg):
     cfg["sources"]["dailyBars"]["order"] = ["yahoo"]
-    store, _, src = setup(tmp_path)
+    store, _, src = setup(tmp_path, stocks=12)
     r = run_backfill(cfg, "2026-12-07", None, src, store, now=ist(LAST), env={})
     assert r.status == "ok" and not src["nse_files"].asked("bars")
-    assert len(stocks(store, "2026-12-07", LAST)) == 6 * 40 and set(stocks(store, None, None).source) == {"yahoo"}
+    assert len(stocks(store, "2026-12-07", LAST)) == 6 * 12 and set(stocks(store, None, None).source) == {"yahoo"}
 
 
 def test_backfill_busy(tmp_path, cfg):

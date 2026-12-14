@@ -20,6 +20,7 @@ DIVIDEND = ("S02", "2026-07-01", 5.0)
 OLD, NEW, RENAMED = "S03", "NEWCO", "2026-09-01"
 INDICES = ("NIFTY 50", "NIFTY BANK")  # NIFTY BANK's volume is null, as NSE's index file gives it
 STOCKS = 40
+BRIEF = "BRIEF"  # Market(brief=...): a stock listed and delisted inside a span
 
 
 def ist(day: str, hhmm: str = "21:00") -> datetime:
@@ -31,13 +32,16 @@ def isin(n: int) -> str:
 
 
 class Market:
-    def __init__(self, now: datetime):
-        self.now = now
+    """stocks: how many (S00 ..; fewer keeps a by-stock test short); brief: (first, last) sessions on which the stock BRIEF is listed
+    and trades (listed and delisted inside them); halted: symbol -> the day from which it has no bars (still listed: dormant)."""
+
+    def __init__(self, now: datetime, *, stocks: int = STOCKS, brief: tuple[str, str] | None = None, halted: dict[str, str] | None = None):
+        self.now, self.brief, self.stocks = now, brief, stocks
         self.calendar = Calendar({HOLIDAY: "holiday", SPECIAL: "special"})
         self.sessions = [d.isoformat() for d in self.calendar.days(date.fromisoformat(FIRST), date.fromisoformat(LAST))]
         rows, last = [], {}
         for i, day in enumerate(self.sessions):
-            for n in range(STOCKS):
+            for n in range(stocks):
                 close = round((100 + 5 * n) * (1 + 0.001 * i) / (SPLIT[2] if n == 1 and day >= SPLIT[1] else 1), 2)
                 prev = last.get(n)
                 if prev is not None and n == 1 and day == SPLIT[1]:
@@ -58,7 +62,13 @@ class Market:
                     )
                 )
                 last[n] = close
+            if brief and brief[0] <= day <= brief[1]:
+                c = round(50 * (1 + 0.001 * i), 2)
+                rows.append((BRIEF, day, c, round(c * 1.01, 2), round(c * 0.99, 2), c, last.get(-1), 500 + i, c * (500 + i), None))
+                last[-1] = c
         self.bars = pd.DataFrame(rows, columns=list(BAR_COLS))
+        for symbol, since in (halted or {}).items():
+            self.bars = self.bars[~((self.bars.symbol == symbol) & (self.bars.date >= since))].reset_index(drop=True)
 
     def newest(self) -> str:
         return self.calendar.last_final_session(self.now).isoformat()
@@ -74,7 +84,10 @@ class Market:
         return self.bars[self.bars.date == day].reset_index(drop=True)
 
     def instruments(self, day: str) -> list[Instrument]:
-        return [Instrument(symbol=self.symbol(n, day), kind="equity", isin=isin(n), series="EQ") for n in range(STOCKS)]
+        out = [Instrument(symbol=self.symbol(n, day), kind="equity", isin=isin(n), series="EQ") for n in range(self.stocks)]
+        if self.brief and self.brief[0] <= day <= self.brief[1]:
+            out.append(Instrument(symbol=BRIEF, kind="equity", isin=isin(99), series="EQ"))
+        return out
 
     def index(self, name: str, start: str, end: str) -> pd.DataFrame:
         base = 20000.0 if name == INDICES[0] else 45000.0
@@ -113,6 +126,7 @@ class FakeFiles(Fake):
 
     def __init__(self, market: Market, name: str = "nse_files", **kw):
         super().__init__(market, name, **kw)
+        self.bad_rows: dict[str, int] = {}  # day -> how many of its rows come broken (high below low)
 
     def _published(self, day: str) -> None:
         if not self.market.published(day):
@@ -122,6 +136,9 @@ class FakeFiles(Fake):
         self._call("bars", day)
         self._published(day)
         df = self.market.day(day)
+        if self.bad_rows.get(day):
+            df = df.copy()
+            df.loc[: self.bad_rows[day] - 1, "high"] = df.loc[: self.bad_rows[day] - 1, "low"] * 0.5
         return df if symbols is None else df[df.symbol.isin(symbols)].reset_index(drop=True)
 
     def history(self, symbol: str, start: str, end: str) -> pd.DataFrame:
@@ -214,6 +231,22 @@ class FakeStock(Fake):
         return self._rows(b[(b.symbol == symbol) & (b.date >= first) & (b.date <= end)])
 
 
+class FakeYahoo(FakeStock):
+    """Yahoo: a per-stock source that also gives dividends, in batches of `batch` symbols (one logged call per batch, as yfinance
+    downloads them)."""
+
+    def __init__(self, market: Market, name: str = "yahoo", *, batch: int = 50, **kw):
+        super().__init__(market, name, **kw)
+        self.batch = batch
+
+    def actions(self, start: str, end: str, symbols: list[str] | None) -> list[Action]:
+        asked = list(symbols or [])
+        for i in range(0, len(asked), self.batch):
+            self._call("actions", start, end, tuple(asked[i : i + self.batch]))
+        sym, ex, amount = DIVIDEND
+        return [Action(sym, ex, "dividend", None, amount, self.name)] if sym in asked and start <= ex <= end else []
+
+
 class FakeTri(Fake):
     def __init__(self, market: Market, name: str = "niftyindices", **kw):
         super().__init__(market, name, **kw)
@@ -234,9 +267,9 @@ def sources(market: Market) -> dict:
     }
 
 
-def seed(store: Store, market: Market, through: str) -> None:
+def seed(store: Store, market: Market, through: str, *, backfilled: bool = True) -> None:
     """The store as an update run on through would leave it: calendar, instruments (the rename included), bars, index bars, the
-    actions, and the day-only lists and TRI of through."""
+    actions, and the day-only lists and TRI of through; backfilled: a backfill covered it from FIRST (mark backfillFrom)."""
     b = market.bars[market.bars.date <= through]
     with store.hold(), store.write(None, 1) as w:
         w.set_calendar({HOLIDAY: "holiday", SPECIAL: "special"})
@@ -263,4 +296,6 @@ def seed(store: Store, market: Market, through: str) -> None:
         w.upsert_tri(pd.DataFrame({"index": INDICES[0], "date": tri.date, "value": tri.close * 1.5}), "niftyindices")
         w.set_mark("instruments", through)
         w.set_mark("corporateActions", through)
+        if backfilled:
+            w.set_mark("backfillFrom", FIRST)  # a backfill covered the market from its first day (tests set historyStart = FIRST)
     store.finish_run(1, "ok")

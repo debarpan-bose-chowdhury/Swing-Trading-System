@@ -1,6 +1,6 @@
-"""The update's steps other than the stock bars (spec 6.8): calendar, instruments, market caps, index bars, corporate actions,
-surveillance lists and TRI, with helpers backfill shares. Each step decides what to fetch from what the store holds (its newest dated
-row, or a run mark for a step with no dated rows of its own), so a step that failed is simply done again by the next run.
+"""Helpers the update and backfill share: session arithmetic, storing a day's instrument list with its renames, and the index bars
+step. Each step decides what to fetch from what the store holds (its newest dated row, the dates it lacks, or a run mark for a step
+with no dated rows of its own), so a step that failed is simply done again by the next run.
 """
 
 from datetime import date, timedelta
@@ -9,21 +9,27 @@ import numpy as np
 import pandas as pd
 
 from marketdata.core.calendar import Calendar
-from marketdata.core.links import isin_links
-from marketdata.core.models import BAR_COLS, Action, Instrument
-from marketdata.core.ports import CorporateActions
+from marketdata.core.links import ISIN_SOURCE
+from marketdata.core.models import BAR_COLS, Instrument
 from marketdata.core.validate import Rejection
 from marketdata.errors import NotPublished
 from marketdata.services.run import Run, StepFailed
 from marketdata.storage.duckdb_store import Writer
 
 BACKFILL_HINT = "nothing stored: run python -m marketdata backfill"
-TAPE_WINDOW = 10  # adjust.tape_actions' default volumeWindow, when config nseFiles.tapeRules doesn't set one
-TAPE_PAD = 3  # sessions more than the tape's window, so a split only the tape shows is still found (Task 10 ruling)
+BENCHMARK = "NIFTY 50"  # its newest bar missing is "behind" (live regime checks read it); another index's lag is a note
 
 
 def day_before(day: str) -> str:
     return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+
+
+def next_session(calendar: Calendar, day: str) -> str:
+    """The first trading day after day."""
+    d = date.fromisoformat(day) + timedelta(days=1)
+    while not calendar.is_trading_day(d):
+        d += timedelta(days=1)
+    return d.isoformat()
 
 
 def shift(calendar: Calendar, day: str, sessions: int) -> str:
@@ -38,30 +44,51 @@ def shift(calendar: Calendar, day: str, sessions: int) -> str:
 # ---------------------------------------------------------------------------------------------------- instruments and links
 
 
-def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: str) -> set[str]:
-    """Upsert instruments seen on day and link every stock whose ISIN the store holds under another symbol (a rename: old -> new on
-    day, core.links.isin_links). Instruments the store refuses (ValueError, e.g. another security of a stored issuer under the same
-    symbol) are left out with an issue. Returns the symbols stored."""
+def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: str, before: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
+    """Upsert the instruments seen on day and link each stock whose ISIN moved to another symbol (source ISIN, as core.links.isin_links
+    links a day file's ISIN chain):
+    - before (ISIN -> symbol on the session before, from a pass over days) has the ISIN under another symbol: renamed on day.
+    - else the store holds the ISIN under another symbol. When the store knew that instrument after day (a bar dated after it, or, with
+      no bar yet, first seen after it: a backfill filling an earlier span), day's symbol is an older one: linked old -> stored from the next session, a
+      date the pass moves to the rename's own day when it gets there (the latest link of a symbol is the one used). Else the stock was
+      renamed on day.
+    Instruments the store refuses (ValueError, e.g. another security of a stored issuer under the same symbol) are left out with an
+    issue. Returns (the symbols stored, the symbols refused)."""
     if not instruments:
-        return set()
-    known = run.store.instruments("equity")
+        return set(), set()
+    known = run.store.instruments("equity").dropna(subset=["isin"])
     holder = dict(zip(known["isin"], known["symbol"], strict=True))
-    seen = [(holder[i.isin], i.symbol, i.isin) for i in instruments if i.kind == "equity" and i.isin and holder.get(i.isin, i.symbol) != i.symbol]
+    ids = dict(zip(known["isin"], known["instrument_id"], strict=True))
+    before = before or {}
+    moved = [
+        (i.isin, i.symbol)
+        for i in instruments
+        if i.kind == "equity" and i.isin and (before.get(i.isin, i.symbol) != i.symbol or holder.get(i.isin, i.symbol) != i.symbol)
+    ]
+    later = run.store.known_after([int(ids[isin]) for isin, _ in moved if isin in ids], day) if moved else set()
+    renamed, older = [], []
+    for isin, symbol in moved:
+        if before.get(isin, symbol) != symbol:
+            renamed.append((before[isin], symbol, day))
+        elif int(ids[isin]) in later:
+            older.append((symbol, holder[isin], next_session(run.calendar, day)))
+        else:
+            renamed.append((holder[isin], symbol, day))
+    if older:  # before the upsert, so the older symbol is known as one and doesn't rename the instrument back
+        w.add_links(pd.DataFrame(older, columns=["old", "new", "date"]), ISIN_SOURCE)
+    stored, refused = set(), set()
     try:
         stored = set(w.upsert_instruments(instruments))
     except ValueError:
-        stored = set()
         for inst in instruments:  # one at a time, so one refusal doesn't drop the day
             try:
                 stored |= set(w.upsert_instruments([inst]))
             except ValueError as exc:
+                refused.add(inst.symbol)
                 run.issue(w, "instrument_refused", str(exc), symbol=inst.symbol, day=day)
-    if seen:
-        rows = [(old, day_before(day), isin) for old, _, isin in seen] + [(new, day, isin) for _, new, isin in seen]
-        links = isin_links(pd.DataFrame(rows, columns=["symbol", "date", "isin"]))
-        if not links.empty:
-            w.add_links(links[["old", "new", "date", "source"]])
-    return stored
+    if renamed:
+        w.add_links(pd.DataFrame(renamed, columns=["old", "new", "date"]), ISIN_SOURCE)
+    return stored, refused
 
 
 def ensure_indices(run: Run, names: list[str]) -> dict[str, int]:
@@ -74,11 +101,6 @@ def ensure_indices(run: Run, names: list[str]) -> dict[str, int]:
         have = run.store.instruments("index")
     ids = dict(zip(have.symbol, have.instrument_id, strict=True))
     return {n: int(ids[n]) for n in names}
-
-
-def newest_bar(run: Run, instrument_id: int) -> str | None:
-    rows = run.store.bars([instrument_id], None, None)
-    return None if rows.empty else str(rows.date.max())
 
 
 # ---------------------------------------------------------------------------------------------------- index bars
@@ -105,9 +127,10 @@ def check_index(rows: pd.DataFrame, name: str, days: list[str]) -> tuple[pd.Data
 
 
 def index_step(run: Run, names: list[str], start: str | None = None, end: str | None = None) -> None:
-    """Each index's sessions after its newest stored bar, through end (default the newest final session); one write per index. An
-    index with nothing stored needs a backfill (behind) unless start is given (backfill: fetch from start). A session no source gave
-    is an index_missing issue, but the newest final session, which may not be out yet (a note; the next run asks again)."""
+    """Each index's sessions through end (default the newest final session): after its newest stored bar, or, from a backfill (start
+    given), every session from start it lacks. One fetch over the sessions wanted and one write per index. An index with nothing stored
+    needs a backfill (behind) unless start is given. A session no source gave is an index_missing issue, but the newest final session,
+    which may not be out yet: the next run asks again, and for the benchmark that is "behind", for another index a note."""
     order = run.order.get("indexBars")
     if not names or not order:
         return
@@ -115,105 +138,47 @@ def index_step(run: Run, names: list[str], start: str | None = None, end: str | 
     ids = ensure_indices(run, names)
     failed = []
     for name in names:
-        last = newest_bar(run, ids[name])
-        if last is None and start is None:
-            run.behind.append(f"indexBars {name}: {BACKFILL_HINT}")
-            continue
-        days = run.calendar.sessions_between(last or day_before(start), end)
-        if not days:
+        if start is None:
+            last = run.store.newest_bar(ids[name])
+            if last is None:
+                run.behind.append(f"indexBars {name}: {BACKFILL_HINT}")
+                continue
+            wanted = run.calendar.sessions_between(last, end)
+        else:
+            have = run.store.bar_dates(start, end, [ids[name]])
+            wanted = [d for d in run.calendar.sessions_between(day_before(start), end) if d not in have]
+        if not wanted:
             continue
         try:
-            got = run.router.fetch("indexBars", name, days[0], days[-1])
+            got = run.router.fetch("indexBars", name, wanted[0], wanted[-1])
         except NotPublished:
-            run.notes.append(f"indexBars {name}: {days[0]} .. {days[-1]} not published yet; the next run fetches it")
+            _lag(run, name, f"{wanted[0]} .. {wanted[-1]} not published yet", run.newest in wanted)
             continue
-        kept, bad = check_index(got.data, name, days) if got.data is not None and len(got.data) else (None, [])
+        kept, bad = (None, [])
+        if got.data is not None and len(got.data):
+            kept, bad = check_index(got.data, name, run.calendar.sessions_between(day_before(wanted[0]), wanted[-1]))
+            kept = kept[kept.date.isin(wanted)]
         with run.write(None, data=kept is not None and not kept.empty) as w:
             run.log_rejections(w, [*got.rejections, *bad])
+            if (kept is None or kept.empty) and wanted == [run.newest]:
+                _lag(run, name, f"{run.newest} not out yet", True)  # only the newest wanted: a lag, not a failure
+                continue
             if kept is None or kept.empty:
                 failed.append(name)
                 continue
             w.upsert_bars(kept, kind="index")
-            for d in days:
+            for d in wanted:
                 if d not in set(kept.date) and d != run.newest:
                     run.issue(w, "index_missing", f"{name}: no source gave {d}", symbol=name, day=d)
         got_days = sorted(set(kept.date))
         run.caught.setdefault("indexBars", []).append(f"{name} {got_days[0]}" + (f" .. {got_days[-1]}" if len(got_days) > 1 else ""))
-        if run.newest in days and run.newest not in set(kept.date):
-            run.notes.append(f"indexBars {name}: {run.newest} not out yet; the next run fetches it")
+        if run.newest in wanted and run.newest not in set(kept.date):
+            _lag(run, name, f"{run.newest} not out yet", True)
     if failed:
         raise StepFailed(f"no source gave index bars for {', '.join(failed)}")
 
 
-# ---------------------------------------------------------------------------------------------------- corporate actions
-
-
-def fetch_actions(
-    run: Run, start: str, end: str, symbols: list[str], *, names: list[str] | None = None, pad_from: str | None = None, replace: bool = True
-) -> tuple[list[Action], list[Rejection], int]:
-    """The corporateActions sources in order (names: a subset of them), start to end (a whole-market file source from TAPE_PAD + the
-    tape's window sessions before pad_from, so a split only the tape shows is found); per-stock sources are given symbols. The first
-    source that answers keeps all its actions (it may correct a stored one) when replace; any other adds only actions no earlier
-    source gave and the store doesn't hold (keyed symbol, ex_date, kind). Returns (actions, rejections, sources that answered)."""
-    window = int((run.cfg["nseFiles"].get("tapeRules") or {}).get("volumeWindow", TAPE_WINDOW))
-    stored = {(a.symbol, a.ex_date, a.kind) for a in run.store.actions(None, start, end)}
-    taken: dict[tuple, Action] = {}
-    rejections: list[Rejection] = []
-    answered = 0
-    for name in run.order.get("corporateActions", []):
-        if names is not None and name not in names:
-            continue
-        source = run.sources.registry[name]
-        if not isinstance(source, CorporateActions):
-            continue
-        whole = getattr(source, "whole_market", None)
-        first = shift(run.calendar, pad_from, window + TAPE_PAD) if whole and pad_from else start
-        try:
-            got = run.router_for({"corporateActions": [name]}).fetch("corporateActions", min(first, start), end, symbols if whole is False else None)
-        except NotPublished:
-            continue
-        rejections += got.rejections
-        if got.data is None:
-            continue
-        for a in got.data:
-            key = (a.symbol, a.ex_date, a.kind)
-            if key not in taken and ((replace and answered == 0) or key not in stored):
-                taken[key] = a
-        answered += 1
-    return list(taken.values()), rejections, answered
-
-
-def store_actions(run: Run, w: Writer, actions: list[Action], first_seen: str | None) -> None:
-    """Upsert actions of stored stocks (first_seen given, else each action's ex_date); others get one issue."""
-    known = set(run.store.instruments("equity").symbol)
-    unknown = sorted({a.symbol for a in actions if a.symbol not in known})
-    if unknown:
-        run.issue(w, "unknown_symbol", f"actions of {len(unknown)} symbol(s) the store doesn't hold left out: {', '.join(unknown[:10])}")
-    actions = [a for a in actions if a.symbol in known]
-    if first_seen is not None:
-        w.upsert_actions(actions, first_seen)
-        return
-    for ex in sorted({a.ex_date for a in actions}):
-        w.upsert_actions([a for a in actions if a.ex_date == ex], ex)
-
-
-def actions_step(run: Run, prev: str | None) -> None:
-    """Actions for the sessions after the newest checked one (run mark corporateActions, else the newest stored bars before this
-    run) through the newest stored bars; first_seen is that newest session."""
-    through = run.store.last_session("bars")
-    since = run.store.mark("corporateActions") or prev
-    if not run.order.get("corporateActions") or through is None or since is None or since >= through:
-        return
-    days = run.calendar.sessions_between(since, through)
-    if not days:
-        return
-    symbols = sorted(run.store.instruments("equity").symbol)
-    actions, rejections, answered = fetch_actions(run, days[0], days[-1], symbols, pad_from=since)
-    with run.write(through, data=answered > 0) as w:
-        run.log_rejections(w, rejections)
-        if answered:
-            store_actions(run, w, actions, through)
-            w.set_mark("corporateActions", through)
-    if not answered:
-        raise StepFailed(f"no source gave corporate actions for {days[0]} .. {days[-1]}")
-    run.caught.setdefault("corporateActions", []).append(f"{days[0]} .. {days[-1]}: {len(actions)} action(s)")
+def _lag(run: Run, name: str, what: str, newest: bool) -> None:
+    """An index's bars not out yet: behind when the newest final session's bar of the benchmark is missing, else a note."""
+    line = f"indexBars {name}: {what}; the next run fetches it"
+    (run.behind if newest and name == BENCHMARK else run.notes).append(line)

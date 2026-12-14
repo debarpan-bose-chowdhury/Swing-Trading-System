@@ -1,13 +1,12 @@
 """The update's stock bars step and the daily sample check.
 
-Sessions are fetched oldest first, one write a session (all of a day's rows or none), so the newest stored session is always the
-store's own word on how far the run got, after a crash too. A session no source has any bar for, followed by one that has, is an issue
-(day_missing: a holiday the calendar lacks, most likely) and the run goes on; empty sessions at the end fail the step and are asked
-again next run. A session not published yet ends the step: it is fetched by the next run.
+Sessions are fetched oldest first by the day pass (daypass.day_pass): one write a session (all of a day's rows and its instrument
+list, or none), so the newest stored session is always the store's own word on how far the run got, after a crash too. A session not
+published yet ends the step: it is fetched by the next run.
 
-Per-stock sources are asked only for the stocks that are alive: a bar stored in the last quality.dormantAfterSessions stored sessions
-(today's dead-ticker rule), or listed since. A whole-market file still offers every listed stock, so a stock that trades again is
-picked up from it.
+Per-stock sources are asked only for the stocks that are alive (daypass.alive_symbols: a bar stored in the last
+quality.dormantAfterSessions stored sessions, today's dead-ticker rule, or listed since, or new on the day's list). A whole-market file
+still offers every listed stock, so a stock that trades again is picked up from it.
 """
 
 import random
@@ -16,13 +15,11 @@ import pandas as pd
 
 from marketdata.core.models import BAR_COLS
 from marketdata.core.ports import DailyBars
-from marketdata.errors import NotPublished
 from marketdata.services.agreement import compare
+from marketdata.services.daypass import day_pass
 from marketdata.services.routing import DayBars, Router
-from marketdata.services.run import Run, StepFailed
-from marketdata.services.steps import BACKFILL_HINT, shift
-
-DORMANT_AFTER = 5  # sessions; config quality.dormantAfterSessions overrides
+from marketdata.services.run import Run
+from marketdata.services.steps import BACKFILL_HINT
 
 
 class Alive:
@@ -58,8 +55,9 @@ def bars_router(run: Run) -> tuple[Router, list[Alive]]:
 
 
 def bars_step(run: Run, prev: str | None) -> tuple[Router, str, DayBars] | None:
-    """Every session after prev (the newest stored before the run) through the newest final session. Returns (router, day, the
-    day's answer) for the newest session stored, for the sample check."""
+    """Every session after prev (the newest stored before the run) through the newest final session, by the day pass (each day's
+    instrument list stored with its bars). Returns (router, day, the day's answer) for the newest session stored, for the sample
+    check."""
     if prev is None:
         run.behind.append(f"dailyBars: {BACKFILL_HINT} first")
         return None
@@ -67,43 +65,10 @@ def bars_step(run: Run, prev: str | None) -> tuple[Router, str, DayBars] | None:
     if not days or not run.order.get("dailyBars"):
         return None
     router, wrapped = bars_router(run)
-    equity = run.store.instruments("equity")
-    ids = equity.instrument_id.tolist()
-    starts = equity.listed.astype(object).where(equity.listed.notna(), "").astype(str)  # unknown listing: listed all along
-    ends = equity.delisted.astype(object).where(equity.delisted.notna(), "9999-12-31").astype(str)
-    dormant = int(run.cfg["quality"].get("dormantAfterSessions", DORMANT_AFTER))
-    before, newest, empty = prev, None, []
-    for day in days:
-        listed = equity[(starts <= day) & (ends > day)]
-        since = shift(run.calendar, before, max(dormant - 1, 0))
-        recent = run.store.bars(ids, since, before)
-        alive = set(recent.symbol) | set(listed.symbol[starts[listed.index] > since])
-        for source in wrapped:
-            source.alive = alive
-        try:
-            got = router.fetch_day_bars(day, sorted(listed.symbol), recent[recent.date == before][list(BAR_COLS)], run.store.actions(None, day, day))
-        except NotPublished:
-            run.behind.append(f"dailyBars: {day} not published yet; the next run fetches it")
-            break
-        if got.rows.empty:
-            empty.append((day, got))
-            continue
-        with run.write(day) as w:
-            for missing_day, answer in empty:
-                run.issue(w, "day_missing", f"no source gave any bar for {missing_day} though {day} has bars: a holiday the calendar lacks?", day=missing_day)
-                run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
-            w.upsert_bars(got.rows)
-            run.log_rejections(w, got.rejections, skip=lambda r, a=alive: r.rule == "missing_all_sources" and r.symbol not in a)
-        empty = []
-        run.caught.setdefault("dailyBars", []).append(day)
-        before, newest = day, (router, day, got)
-    if empty:
-        with run.write(None, data=False) as w:
-            for _, answer in empty:
-                run.log_rejections(w, answer.rejections, skip=lambda r: r.rule == "missing_all_sources")
-        raise StepFailed(f"no source gave any bar for {empty[0][0]} .. {empty[-1][0]}")
-    if before < run.newest and not any(b.startswith("dailyBars") for b in run.behind):
-        run.behind.append(f"dailyBars: stored through {before}, the newest final session is {run.newest}")
+    newest = day_pass(run, days, router, wrapped=wrapped, update=True)
+    stored = run.store.last_session("bars")
+    if stored is not None and stored < run.newest and not any(b.startswith("dailyBars") for b in run.behind):
+        run.behind.append(f"dailyBars: stored through {stored}, the newest final session is {run.newest}")
     return newest
 
 

@@ -23,7 +23,9 @@ from marketdata.storage.duckdb_store import Store, Writer
 
 EXIT_CODES = {"ok": 0, "partial": 1, "failed": 1, "busy": 2, "behind": 3}
 REFUSED, CLEARED = "source_refused", "source_cleared"
-PERSISTED = ("login refused", "session refused")  # a refusal that would cost a login every run if retried: skipped until cleared
+# Only a refused login is kept (skipped until clear_refusal): retrying it would cost a refused login every run. A session refused
+# after a successful login is not: retrying costs no refused login, and the fault may be on the broker's side.
+PERSISTED = ("login refused",)
 CLEAR_HINT = "fix its credentials (ANGEL_* for smartapi), then clear the refusal: python -m marketdata clear-refusal {source}"
 
 log = logging.getLogger("marketdata.run")
@@ -79,9 +81,8 @@ class CallLog:
 
 def standing_refusals(store: Store) -> dict[str, str]:
     """Source -> the detail of its login refusal that no later clear_refusal has cleared."""
-    issues = store.issues()
     out: dict[str, str] = {}
-    for row in issues[issues.kind.isin([REFUSED, CLEARED])].itertuples(index=False):
+    for row in store.issues(kinds=(REFUSED, CLEARED)).itertuples(index=False):
         if row.kind == REFUSED:
             out[row.source] = f"{row.detail} (on {row.date})"
         else:
