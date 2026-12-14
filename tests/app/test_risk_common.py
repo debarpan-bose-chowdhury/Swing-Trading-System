@@ -11,9 +11,9 @@ from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from app.market.common import IST
 from app.risk import common
 from app.risk.common import Gate, Report
+from app.shared.clock import IST
 from tests.app.risk_helpers import Env
 
 
@@ -191,7 +191,7 @@ class RunStageTests(Env):
         super().setUp()
         Path("config/risk.json").write_text(json.dumps(self.cfg))
         self.mails = []
-        for patcher in (patch.object(common, "CONFIG_PATH", "config/risk.json"), patch("app.market.mailer.send", side_effect=self.mail)):
+        for patcher in (patch.object(common, "CONFIG_PATH", "config/risk.json"), patch("app.shared.mailer.send", side_effect=self.mail)):
             patcher.start()
             self.addCleanup(patcher.stop)
 

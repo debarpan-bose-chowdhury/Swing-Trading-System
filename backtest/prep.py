@@ -20,6 +20,8 @@ import pandas as pd
 from app.market import common as market_common
 from app.market.fetcher import Fetcher
 from app.market.tradingcal import Calendar
+from app.shared.clock import IST
+from app.shared.files import atomic, write_csv
 from backtest import checks, config, pit
 
 log = logging.getLogger("backtest.prep")
@@ -80,8 +82,8 @@ def fetch_dividends(cfg: dict, symbols: list[str], today: str) -> tuple[pd.DataF
 def run_dividends(cfg: dict, today: str) -> None:
     data = load_pit(cfg)
     div, spl = fetch_dividends(cfg, sorted(data.series), today)
-    market_common.write_csv(div, out_dir(cfg) / "dividends.csv")
-    market_common.write_csv(spl, out_dir(cfg) / "splits.csv")
+    write_csv(div, out_dir(cfg) / "dividends.csv")
+    write_csv(spl, out_dir(cfg) / "splits.csv")
     log.info("dividends: %d rows for %d tickers; splits: %d rows", len(div), div.Ticker.nunique(), len(spl))
 
 
@@ -91,12 +93,12 @@ def run_scan(cfg: dict) -> dict:
     divs = pd.read_csv(path, dtype={"Ticker": str, "ExDate": str}) if path.exists() else None
     cal = checks.calendar_check(Calendar(Path(cfg["paths"]["appConfig"]) / "nse_calendar.json"), list(data.index.Date))
     anomalies = checks.scan(data.series, divs, cfg["prep"])
-    market_common.write_csv(anomalies, out_dir(cfg) / "anomalies.csv")
+    write_csv(anomalies, out_dir(cfg) / "anomalies.csv")
     report = {
         "universe": {b: len(s) for b, s in data.buckets.items()}, "withHistory": len(data.series), "noHistory": data.missing(),
         "firstDate": {t: df.Date.iloc[0] for t, df in data.series.items()}, "dividendsLoaded": divs is not None,
         "calendar": cal, "anomalies": anomalies.Kind.value_counts().to_dict(), "dataHash": data.data_hash()}
-    market_common.atomic(out_dir(cfg) / "data_report.json", lambda tmp: tmp.write_text(json.dumps(report, indent=2), encoding="utf-8"))
+    atomic(out_dir(cfg) / "data_report.json", lambda tmp: tmp.write_text(json.dumps(report, indent=2), encoding="utf-8"))
     log.info("scan: %d tickers, %d anomalies %s; calendar: %d index days the calendar calls closed, %d trading days without an index row",
              len(data.series), len(anomalies), report["anomalies"], len(cal["notTrading"]), len(cal["noIndexRow"]))
     if divs is None:
@@ -170,7 +172,7 @@ def run_benchmark(cfg: dict, path: Path) -> Path:
         log.warning("benchmark: the trading calendar has no holidays for part of %s..%s; gaps checked against weekdays",
                     df.Date.iloc[0], df.Date.iloc[-1])
     target = out_dir(cfg) / BENCHMARK_FILE
-    market_common.atomic(target, lambda tmp: df.to_parquet(tmp, index=False))
+    atomic(target, lambda tmp: df.to_parquet(tmp, index=False))
     log.info("benchmark: %d rows %s..%s from column %r -> %s", len(df), df.Date.iloc[0], df.Date.iloc[-1], column, target)
     return target
 
@@ -205,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = config.load()
         if args.dividends:
-            run_dividends(cfg, datetime.now(market_common.IST).date().isoformat())
+            run_dividends(cfg, datetime.now(IST).date().isoformat())
         elif args.benchmark:
             run_benchmark(cfg, args.benchmark)
         else:

@@ -15,9 +15,12 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.compute as pc
 
-from app.market.common import IST, Busy, atomic, iso, read_json, require_parquet_engine, safe_path, write_csv
+from app.market.common import require_parquet_engine
 from app.market.store import Store
 from app.market.tradingcal import Calendar
+from app.shared.clock import IST, iso
+from app.shared.files import atomic, read_json, safe_path, write_csv
+from app.shared.runs import Busy
 
 CONFIG_PATH = "app/config/risk.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR", "Unknown")
@@ -251,7 +254,7 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
     if args.check:
         sys.exit(check_stage(stage))
 
-    from app.market import mailer  # local import keeps smtplib out of the other modules
+    from app.shared import mailer  # local import keeps smtplib out of the other modules
 
     now = datetime.now(IST)
     try:

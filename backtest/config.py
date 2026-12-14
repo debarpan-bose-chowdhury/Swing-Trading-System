@@ -18,9 +18,9 @@ from datetime import date
 from pathlib import Path
 
 from app.analyst import common as analyst_common
-from app.market.common import safe_path
 from app.risk import common as risk_common
 from app.risk import shadow
+from app.shared.files import safe_path
 
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
 

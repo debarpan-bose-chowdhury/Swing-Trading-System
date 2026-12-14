@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import atomic, write_csv
+from app.shared.files import atomic, write_csv
 from backtest import adjust, bhav, config, links, prep
 
 

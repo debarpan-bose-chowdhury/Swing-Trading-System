@@ -16,8 +16,9 @@ import pandas as pd
 from app.analyst import common, signals
 from app.analyst.common import Gate, Report
 from app.market import registry
-from app.market.common import COLS, IST
+from app.market.common import COLS
 from app.market.store import Store
+from app.shared.clock import IST
 
 LOG = logging.getLogger("test.signals")
 CFG = common.load_config()  # read before the tests change the working directory

@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import atomic
+from app.shared.files import atomic
 from backtest import tax
 from backtest.engine import analyzer
 

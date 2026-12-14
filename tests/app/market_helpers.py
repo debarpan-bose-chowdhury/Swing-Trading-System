@@ -12,9 +12,11 @@ from unittest.mock import patch
 import pandas as pd
 
 from app.market import registry
-from app.market.common import COLS, IST, Report
+from app.market.common import COLS
 from app.market.fetcher import EXTRA, Fetcher
 from app.market.store import Store
+from app.shared.clock import IST
+from app.shared.runs import Report
 
 LOG = logging.getLogger("test.market")
 NOW = datetime(2026, 9, 29, 21, 14, tzinfo=IST)  # Tuesday, after the 20:00 session cut-off

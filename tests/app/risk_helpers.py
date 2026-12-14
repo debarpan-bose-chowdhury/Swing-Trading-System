@@ -13,11 +13,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import COLS, IST
+from app.market.common import COLS
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import run as risk_run
 from app.risk.common import Context, Portfolio, Report, load_config, read_json
+from app.shared.clock import IST
 
 LOG = logging.getLogger("test.risk")
 CFG = load_config("run")  # read before the tests change the working directory

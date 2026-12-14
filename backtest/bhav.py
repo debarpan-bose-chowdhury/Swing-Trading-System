@@ -27,9 +27,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import atomic, write_csv
 from app.market.tradingcal import Calendar
 from app.metadata.data_source import NseClient
+from app.shared.files import atomic, write_csv
 from backtest import config, prep
 
 log = logging.getLogger("backtest.bhav")

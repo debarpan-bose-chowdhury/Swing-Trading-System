@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.analyst import common, costs
-from app.market.common import IST
+from app.shared.clock import IST
 
 LOG = logging.getLogger("test.analyst")
 NOW = datetime(2026, 10, 2, 21, 30, tzinfo=IST)
@@ -99,7 +99,7 @@ class RunStageTests(unittest.TestCase):
         self.root = root
 
     def run_stage(self, run, argv=()):
-        with patch("app.analyst.common.datetime") as dt, patch("app.market.mailer.send") as send:
+        with patch("app.analyst.common.datetime") as dt, patch("app.shared.mailer.send") as send:
             dt.now.return_value = NOW
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
                 common.run_stage("signals", run, argv=list(argv))

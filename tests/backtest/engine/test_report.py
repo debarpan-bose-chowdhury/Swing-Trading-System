@@ -98,7 +98,7 @@ class Report(unittest.TestCase):
         old = os.getcwd()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        os.chdir(tmp.name)  # app.market.common.atomic writes only inside the working directory
+        os.chdir(tmp.name)  # app.shared.files.atomic writes only inside the working directory
         self.addCleanup(os.chdir, old)
 
     def test_html_is_self_contained(self):

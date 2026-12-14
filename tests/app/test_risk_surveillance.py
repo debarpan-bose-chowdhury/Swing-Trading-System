@@ -7,9 +7,9 @@ import json
 import unittest
 from datetime import datetime
 
-from app.market.common import IST
 from app.risk import probe, surveil, surveillance
 from app.risk.common import Report
+from app.shared.clock import IST
 from tests.app.risk_helpers import LOG, Env
 
 SOURCES = {

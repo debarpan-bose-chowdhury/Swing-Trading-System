@@ -21,11 +21,12 @@ import pandas as pd
 from app.analyst import common, signals
 from app.analyst.common import Report
 from app.market import registry
-from app.market.common import COLS, IST
+from app.market.common import COLS
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import common as risk_common
 from app.risk import shadow
+from app.shared.clock import IST
 from app.strategy.live_rules import LiveRules
 from backtest import pit, surv_proxy
 from backtest.engine import clock, loop

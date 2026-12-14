@@ -10,9 +10,9 @@ import numpy as np
 import pandas as pd
 
 from app.analyst.journal import COLS as JOURNAL_COLS
-from app.market.common import IST
 from app.risk import common, evaluate, evaluator, tax
 from app.risk.common import Gate, Report
+from app.shared.clock import IST
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
 
 

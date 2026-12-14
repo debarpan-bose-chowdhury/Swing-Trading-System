@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.market.common import safe_path
+from app.shared.files import safe_path
 
 LINK_COLS = ["Old", "New", "Date", "Source", "GapDays"]
 
