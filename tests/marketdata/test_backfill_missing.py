@@ -78,3 +78,31 @@ def test_later_chunk_first_leaves_one_link_on_the_rename_day(tmp_path, cfg):
     assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}).status == "ok"
     links = store.links()
     assert links[["old", "new", "date"]].values.tolist() == [[OLD, NEW, RENAMED]]
+
+
+def test_an_outage_is_never_logged_as_a_holiday(tmp_path, cfg):
+    """A day every source failed on (not "not published", not empty) stays a hole: no day_missing, the pass fails, and the next
+    backfill asks it again and fills it."""
+    from marketdata.errors import SourceError
+
+    cfg["historyStart"] = "2026-09-01"
+    store, src = setup(tmp_path)
+    assert run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={}).status == "ok"
+    down = {"2026-10-14", "2026-10-30"}  # one inside the chunk, one ending it
+
+    def outage(method, *args):
+        if method == "bars" and args[0] in down:
+            raise SourceError("fake", "HTTP 503")
+
+    for s in src.values():
+        s.fail = outage
+    r = run_backfill(cfg, "2026-09-01", None, src, store, now=ist(LAST), env={})
+    assert r.status != "ok" and logged(store) == [] and store.mark("backfillFrom") == "2026-11-02"
+    assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}).exit_code == 3  # the holes keep it behind
+    for s in src.values():
+        s.fail = None
+    clear(src)
+    again = run_backfill(cfg, "2026-09-01", None, src, store, now=ist(LAST), env={})
+    assert (again.status, store.mark("backfillFrom")) == ("ok", "2026-09-01") and logged(store) == []
+    assert sorted(a[0] for a in src["nse_files"].asked("bars")) == sorted(down)  # only the holes are asked
+    assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}).status == "ok"
