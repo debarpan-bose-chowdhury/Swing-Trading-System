@@ -1,0 +1,94 @@
+"""Rate limits, the circuit breaker and retries for source calls.
+
+Clocks and sleeps are injectable; a None default resolves time.monotonic / time.sleep at call time, so tests can patch them.
+"""
+
+import random
+import threading
+import time
+from collections import deque
+
+from marketdata.core.models import SourceLimits
+from marketdata.errors import NotPublished, Paused, SourceError
+
+HOUR = 3600.0
+
+
+class TokenBucket:
+    """Spaces calls by max(1 / calls_per_second, min_gap_seconds) and keeps an hour's cost within hourly_budget, sleeping as needed."""
+
+    def __init__(self, limits: SourceLimits, clock=None, sleep=None):
+        self.limits = limits
+        self._clock = clock
+        self._sleep = sleep
+        self._gap = max(1.0 / limits.calls_per_second, limits.min_gap_seconds)
+        self._next: float | None = None
+        self._window: deque[tuple[float, int]] = deque()  # (time, cost) of calls in the last hour
+        self._used = 0
+        self._lock = threading.Lock()
+
+    def take(self, cost: int = 1) -> None:
+        """Wait until a call costing `cost` requests against the hourly budget may go, then count it."""
+        budget = self.limits.hourly_budget
+        if budget is not None and cost > budget:
+            raise ValueError(f"a call costing {cost} can never fit an hourly budget of {budget}")
+        clock = self._clock or time.monotonic
+        sleep = self._sleep or time.sleep
+        with self._lock:
+            while True:
+                now = clock()
+                while self._window and self._window[0][0] + HOUR <= now:
+                    self._used -= self._window.popleft()[1]
+                wait = 0.0 if self._next is None else self._next - now
+                if budget is not None and self._used + cost > budget:
+                    wait = max(wait, self._budget_frees_at(budget - cost) - now)
+                if wait <= 0:
+                    break
+                sleep(wait)
+            self._window.append((now, cost))
+            self._used += cost
+            self._next = now + self._gap
+
+    def _budget_frees_at(self, allowed: int) -> float:
+        """When enough of the hour's calls expire that at most `allowed` requests remain counted."""
+        used = self._used
+        for at, cost in self._window:
+            used -= cost
+            if used <= allowed:
+                return at + HOUR
+        return self._window[-1][0] + HOUR
+
+
+class Breaker:
+    """Opens after trip_after rate-limited results in a row and stays open for the run.
+
+    A success resets the streak; a failure that isn't a rate limit neither counts nor resets it.
+    """
+
+    def __init__(self, trip_after: int = 5):
+        self.trip_after = trip_after
+        self.open = False
+        self._streak = 0
+
+    def record(self, ok: bool, rate_limited: bool = False) -> None:
+        if ok:
+            self._streak = 0
+        elif rate_limited:
+            self._streak += 1
+            if self._streak >= self.trip_after:
+                self.open = True
+
+
+def retry(call, attempts: int = 3, backoff=(2, 4, 8), jitter: float = 0.25, sleep=None):
+    """Call `call()`, retrying a SourceError with backoff (each delay ± jitter); NotPublished and Paused are raised at once."""
+    for attempt in range(attempts):
+        try:
+            return call()
+        except (NotPublished, Paused):
+            raise
+        except SourceError:
+            if attempt == attempts - 1:
+                raise
+            delay = backoff[min(attempt, len(backoff) - 1)] * random.uniform(1 - jitter, 1 + jitter)
+            (sleep or time.sleep)(delay)
+    raise ValueError(f"attempts must be >= 1, got {attempts}")

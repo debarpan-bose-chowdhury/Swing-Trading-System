@@ -8,10 +8,11 @@ class MarketDataError(Exception):
 class SourceError(MarketDataError):
     """A source failed to give what was asked."""
 
-    def __init__(self, source: str, reason: str):
+    def __init__(self, source: str, reason: str, status: int | None = None):
         super().__init__(f"{source}: {reason}")
         self.source = source
         self.reason = reason
+        self.status = status
 
 
 class RateLimited(SourceError):
@@ -20,6 +21,10 @@ class RateLimited(SourceError):
 
 class NotPublished(SourceError):
     """The day's file isn't out yet."""
+
+
+class Paused(SourceError):
+    """The source's circuit breaker is open: it is not called again this run."""
 
 
 class Busy(MarketDataError):
