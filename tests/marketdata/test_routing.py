@@ -35,27 +35,52 @@ def frame(rows):
 
 
 class FakeBars:
-    """A DailyBars source over an in-memory market. fail: an exception raised on every call (an instance or a callable)."""
+    """A DailyBars source over an in-memory market. fail: an exception raised on every call, or on the first fail_times calls. Like the
+    HTTP client, it raises Paused without calling once its breaker is open. file_day: the date its rows carry (default the day asked);
+    dup: symbols served twice; extra: symbols served though not asked for."""
 
-    def __init__(self, name, symbols=(), whole_market=False, history_start="2007-09-17", fail=None, breaker=None, bad=()):
+    def __init__(
+        self,
+        name,
+        symbols=(),
+        whole_market=False,
+        history_start="2007-09-17",
+        fail=None,
+        breaker=None,
+        bad=(),
+        fail_times=None,
+        symbols_per_call=1,
+        file_day=None,
+        dup=(),
+        extra=(),
+    ):
         self.name = name
-        self.limits = SourceLimits(calls_per_second=1.0, history_start=history_start)
+        self.limits = SourceLimits(calls_per_second=1.0, history_start=history_start, symbols_per_call=symbols_per_call)
         self.credentials = ()
         self.whole_market = whole_market
         self.symbols = list(symbols)
         self.bad = set(bad)  # symbols served with high below low
         self.fail = fail
+        self.fail_times = fail_times
         self.breaker = breaker
+        self.file_day = file_day
+        self.dup = set(dup)
+        self.extra = list(extra)
         self.calls: list[list[str] | None] = []
 
     def bars(self, day, symbols):
+        if self.breaker is not None and self.breaker.open:
+            raise Paused(self.name, "paused")
         self.calls.append(None if symbols is None else list(symbols))
-        if self.fail is not None:
+        if self.fail is not None and (self.fail_times is None or len(self.calls) <= self.fail_times):
             if self.breaker is not None:  # as the HTTP client does
                 self.breaker.record(ok=False, rate_limited=isinstance(self.fail, RateLimited))
             raise self.fail
+        d = self.file_day or day
         wanted = self.symbols if symbols is None else [s for s in symbols if s in self.symbols]
-        return frame([bar(s, day, high=1.0) if s in self.bad else bar(s, day) for s in wanted])
+        rows = [bar(s, d, high=1.0) if s in self.bad else bar(s, d) for s in wanted]
+        rows += [bar(s, d) for s in wanted if s in self.dup] + [bar(s, d) for s in self.extra]
+        return frame(rows)
 
     def history(self, symbol, start, end):
         self.calls.append([symbol])
@@ -82,9 +107,13 @@ class FakeActions:
         return [a for a in self.found if start <= a.ex_date <= end]
 
 
-def router(*sources, order=None, breakers=None):
+def no_sleep(seconds):
+    pass
+
+
+def router(*sources, order=None, breakers=None, quality=QUALITY, sleep=no_sleep, dataset="dailyBars"):
     registry = {s.name: s for s in sources}
-    return Router(registry, {"dailyBars": order or list(registry)}, quality=QUALITY, breakers=breakers)
+    return Router(registry, {dataset: order or list(registry)}, quality=quality, breakers=breakers, sleep=sleep)
 
 
 def test_main_fails_backup_fills():
@@ -125,7 +154,7 @@ def test_open_breaker_skipped():
     main = FakeBars("main", symbols, fail=RateLimited("main", "rate limited", 429), breaker=breaker)
     backup = FakeBars("backup", symbols)
     rows, rejections, used = router(main, backup, breakers={"main": breaker}).fetch_day_bars(DAY, symbols)
-    assert len(main.calls) == 5  # the breaker opened on the fifth: the main is not called again in the run
+    assert len(main.calls) == 5  # S0 three tries, S1 two: the breaker opened on the fifth, the main is not called again in the run
     assert set(used.values()) == {"backup"} and len(rows) == 10
     rows2, _, _ = router(main, backup, breakers={"main": breaker}).fetch_day_bars("2024-01-03", symbols)
     assert len(main.calls) == 5 and len(rows2) == 10
@@ -201,7 +230,7 @@ def test_fetch_fails_over_for_another_dataset():
     split = Action("AAA", "2024-01-03", "split", 5.0, None, "site")
     main = FakeActions("main", fail=SourceError("main", "HTTP 503", 503))
     backup = FakeActions("backup", [split])
-    r = Router({"main": main, "backup": backup}, {"corporateActions": ["main", "backup"]}, quality=QUALITY)
+    r = router(main, backup, dataset="corporateActions")
     got = r.fetch("corporateActions", "2024-01-01", "2024-01-31", None)
     assert got.data == [split] and got.source == "backup"
     assert [(f.rule, f.detail.split(":")[0]) for f in got.rejections] == [("source_failed", "main")]
@@ -209,15 +238,208 @@ def test_fetch_fails_over_for_another_dataset():
 
 def test_fetch_history_validated_and_sourced():
     main = FakeBars("main", ["AAA"])
-    r = Router({"main": main}, {"dailyBars": ["main"]}, quality=QUALITY)
+    r = router(main)
     got = r.fetch("dailyBars", "AAA", "2024-01-01", "2024-01-31")
     assert list(got.data.date) == ["2024-01-02", "2024-01-03"] and set(got.data.source) == {"main"}
 
 
 def test_fetch_nothing_answers():
     main = FakeActions("main", fail=SourceError("main", "down"))
-    r = Router({"main": main}, {"corporateActions": ["main"]}, quality=QUALITY)
+    r = router(main, dataset="corporateActions")
     got = r.fetch("corporateActions", "2024-01-01", "2024-01-31", None)
     assert got.data is None and got.source is None and len(got.rejections) == 1
     with pytest.raises(ValueError, match="unknown dataset"):
         r.fetch("nope")
+
+
+class FakeSeries:
+    """An IndexBars, TotalReturn, MarketCaps and CorporateActions source answering from fixed data (empty when none)."""
+
+    def __init__(self, name, index=None, tri=None, caps=None, actions=()):
+        self.name = name
+        self.limits = SourceLimits(calls_per_second=1.0)
+        self.credentials = ()
+        self._index, self._tri, self._caps, self._actions = index, tri, caps, list(actions)
+        self.calls = 0
+
+    def index_bars(self, name, start, end):
+        self.calls += 1
+        return self._index if self._index is not None else frame([])
+
+    def tri(self, name, start, end):
+        self.calls += 1
+        return self._tri if self._tri is not None else pd.DataFrame(columns=["index", "date", "value"])
+
+    def caps(self, day):
+        self.calls += 1
+        return self._caps if self._caps is not None else pd.DataFrame(columns=["symbol", "date", "market_cap"])
+
+    def actions(self, start, end, symbols):
+        self.calls += 1
+        return list(self._actions)
+
+
+# I-1: retries in the router
+
+
+def test_failure_retried_then_used_without_failover():
+    sleeps = []
+    main = FakeBars("main", ["AAA"], fail=SourceError("main", "HTTP 502", 502), fail_times=1)
+    backup = FakeBars("backup", ["AAA"])
+    rows, rejections, used = router(main, backup, sleep=sleeps.append).fetch_day_bars(DAY, ["AAA"])
+    assert used == {"AAA": "main"} and list(rows.source) == ["main"]
+    assert rejections == [] and backup.calls == []
+    assert main.calls == [["AAA"], ["AAA"]] and len(sleeps) == 1
+
+
+def test_not_published_not_retried():
+    main = FakeBars("main", ["AAA"], whole_market=True, fail=NotPublished("main", "not out yet"))
+    backup = FakeBars("backup", ["AAA"])
+    router(main, backup).fetch_day_bars(DAY, ["AAA"])
+    assert main.calls == [None]
+
+
+def test_per_stock_source_stopped_after_failures_in_a_row():
+    symbols = [f"S{i}" for i in range(8)]
+    main = FakeBars("main", symbols, fail=SourceError("main", "HTTP 500", 500))
+    backup = FakeBars("backup", symbols)
+    rows, rejections, used = router(main, backup).fetch_day_bars(DAY, symbols)  # QUALITY has no maxFailuresInRow: 5
+    assert [call[0] for call in main.calls[::3]] == symbols[:5] and len(main.calls) == 15  # three tries for each of five symbols
+    assert set(used.values()) == {"backup"} and len(rows) == 8
+    failed = [r for r in rejections if r.rule == "source_failed"]
+    assert [r.symbol for r in failed] == [*symbols[:5], "*"]
+    assert "stopped after 5 failures in a row" in failed[-1].detail and failed[-1].severity == "warn"
+
+
+def test_failures_in_row_read_from_quality():
+    symbols = [f"S{i}" for i in range(4)]
+    main = FakeBars("main", symbols, fail=SourceError("main", "HTTP 500", 500))
+    router(main, FakeBars("backup", symbols), quality=QUALITY | {"maxFailuresInRow": 2}).fetch_day_bars(DAY, symbols)
+    assert {call[0] for call in main.calls} == {"S0", "S1"}
+
+
+# I-2: chunks for per-stock sources
+
+
+def test_per_stock_source_asked_in_chunks():
+    symbols = [f"S{i:03d}" for i in range(120)]
+    yahoo = FakeBars("yahoo", symbols[:-2], symbols_per_call=50)
+    backup = FakeBars("backup", symbols)
+    rows, _, used = router(yahoo, backup).fetch_day_bars(DAY, symbols)
+    assert [len(call) for call in yahoo.calls] == [50, 50, 20]
+    assert backup.calls == [[symbols[-2]], [symbols[-1]]]  # what the chunk didn't return goes to the next source
+    assert len(rows) == 120 and sum(s == "yahoo" for s in used.values()) == 118
+
+
+def test_failed_chunk_counts_once_toward_failures_in_row():
+    symbols = [f"S{i:03d}" for i in range(30)]
+    yahoo = FakeBars("yahoo", symbols, symbols_per_call=10, fail=SourceError("yahoo", "HTTP 500", 500))
+    rows, rejections, _ = router(yahoo, FakeBars("backup", symbols), quality=QUALITY | {"maxFailuresInRow": 2}).fetch_day_bars(DAY, symbols)
+    assert [call[0] for call in yahoo.calls[::3]] == ["S000", "S010"] and len(rows) == 30
+    assert [r.symbol for r in rejections] == ["*", "*", "*"]  # a chunk's failure names no one stock
+    assert "stopped after 2 failures in a row" in rejections[-1].detail
+
+
+# I-3: empty answers fail over in fetch
+
+
+def test_fetch_empty_answer_fails_over():
+    main = FakeBars("main", [])
+    backup = FakeBars("backup", ["AAA"])
+    got = router(main, backup).fetch("dailyBars", "AAA", "2024-01-01", "2024-01-31")
+    assert got.source == "backup" and set(got.data.source) == {"backup"} and len(got.data) == 2
+    assert [(r.rule, r.severity, r.detail.split(":")[0]) for r in got.rejections] == [("source_empty", "warn", "main")]
+
+
+def test_fetch_all_empty_returns_last_empty():
+    caps = router(FakeSeries("main"), FakeSeries("backup"), dataset="marketCaps")
+    got = caps.fetch("marketCaps", DAY)
+    assert got.source == "backup" and got.data.empty and [r.rule for r in got.rejections] == ["source_empty", "source_empty"]
+
+
+def test_fetch_empty_actions_is_an_answer():
+    main, backup = FakeSeries("main"), FakeSeries("backup", actions=[Action("AAA", "2024-01-03", "split", 5.0, None, "site")])
+    got = router(main, backup, dataset="corporateActions").fetch("corporateActions", "2024-01-01", "2024-01-31", None)
+    assert got.data == [] and got.source == "main" and backup.calls == 0 and got.rejections == []
+
+
+# M-1, M-2: the whole-market file
+
+
+def test_stale_whole_market_file_is_short_day():
+    main = FakeBars("main", ["AAA", "BBB", "CCC"], whole_market=True, file_day="2024-01-01")
+    backup = FakeBars("backup", ["AAA", "BBB", "CCC"])
+    rows, rejections, used = router(main, backup).fetch_day_bars(DAY, ["AAA", "BBB", "CCC"])
+    assert set(used.values()) == {"backup"} and len(rows) == 3
+    assert [(r.symbol, r.date, r.rule) for r in rejections] == [("*", DAY, "SHORT_DAY")]
+
+
+def test_short_day_reports_only_short_day():
+    main = FakeBars("main", ["AAA", "BBB", "CCC"], whole_market=True, bad={"CCC"})  # two good rows, fewer than 3
+    backup = FakeBars("backup", ["AAA", "BBB", "CCC"])
+    _, rejections, used = router(main, backup).fetch_day_bars(DAY, ["AAA", "BBB", "CCC"])
+    assert set(used.values()) == {"backup"}
+    assert [(r.symbol, r.rule) for r in rejections] == [("*", "SHORT_DAY")]
+
+
+# M-4: the sample check
+
+
+def test_sample_asks_the_next_source_skipping_paused():
+    breaker = Breaker(trip_after=1)
+    breaker.record(ok=False, rate_limited=True)
+    main = FakeBars("main", ["AAA", "BBB"])
+    paused = FakeBars("paused", ["AAA", "BBB"], breaker=breaker)
+    third = FakeBars("third", ["AAA", "BBB", "CCC"], symbols_per_call=50)
+    r = router(main, paused, third, breakers={"paused": breaker})
+    got = r.sample(DAY, ["AAA", "BBB"], {"AAA": "main", "BBB": "third"})
+    assert main.calls == [] and paused.calls == [] and third.calls == [["AAA"]]
+    assert list(got.symbol) == ["AAA"] and list(got.source) == ["third"] and list(got.date) == [DAY]
+
+
+def test_sample_drops_bad_rows():
+    main = FakeBars("main", ["AAA"])
+    backup = FakeBars("backup", ["AAA"], bad={"AAA"})
+    assert router(main, backup).sample(DAY, ["AAA"], {"AAA": "main"}).empty
+
+
+# M-6: source tagged on index bars and TRI
+
+
+def test_fetch_tags_source_on_index_and_tri():
+    index = frame([bar("NIFTY 50", DAY, volume=np.nan)])
+    tri = pd.DataFrame({"index": ["NIFTY 50 TRI"], "date": [DAY], "value": [30000.0]})
+    site = FakeSeries("site", index=index, tri=tri)
+    r = Router({"site": site}, {"indexBars": ["site"], "totalReturn": ["site"]}, quality=QUALITY, sleep=no_sleep)
+    assert list(r.fetch("indexBars", "NIFTY 50", DAY, DAY).data.source) == ["site"]
+    assert list(r.fetch("totalReturn", "NIFTY 50 TRI", DAY, DAY).data.source) == ["site"]
+
+
+# M-7: more edges
+
+
+def test_duplicate_rows_from_per_stock_source_go_to_next():
+    main = FakeBars("main", ["AAA", "BBB"], dup={"AAA"})
+    backup = FakeBars("backup", ["AAA", "BBB"])
+    _, rejections, used = router(main, backup).fetch_day_bars(DAY, ["AAA", "BBB"])
+    assert used == {"AAA": "backup", "BBB": "main"}
+    assert {(r.symbol, r.rule) for r in rejections} == {("AAA", "DUP_IN_BATCH")}
+
+
+def test_unasked_symbol_ignored():
+    main = FakeBars("main", ["AAA"], extra=["ZZZ"])
+    rows, rejections, used = router(main).fetch_day_bars(DAY, ["AAA"])
+    assert used == {"AAA": "main"} and list(rows.symbol) == ["AAA"] and rejections == []
+
+
+def test_non_source_error_propagates():
+    main = FakeBars("main", ["AAA"], fail=KeyError("close"))
+    with pytest.raises(KeyError):
+        router(main, FakeBars("backup", ["AAA"])).fetch_day_bars(DAY, ["AAA"])
+
+
+def test_not_published_then_empty_answer_raises_not_published():
+    main = FakeBars("main", ["AAA"], whole_market=True, fail=NotPublished("main", "not out yet"))
+    backup = FakeBars("backup", [])  # an empty answer is a missing symbol, not a failure
+    with pytest.raises(NotPublished):
+        router(main, backup).fetch_day_bars(DAY, ["AAA"])

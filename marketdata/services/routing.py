@@ -2,7 +2,14 @@
 
 A source is skipped when it lacks the data set's port (checked with isinstance against the Protocol), when its breaker is open or it
 raised Paused earlier in the run, or when its history_start is after the date asked. Any other SourceError moves on to the next
-source and is returned as a "source_failed" warning. One Router serves one run.
+source and is returned as a "source_failed" warning. Every source call goes through retry (NotPublished and Paused are not retried).
+One Router serves one run.
+
+Sources are asked one after another, with no worker pool, on purpose (a deviation from spec 6.4's "bounded worker pool"): the rate
+limiter spaces a source's calls from the end of each call, so a pool would add nothing.
+
+When a source's history_start falls inside [start, end], fetch returns only the part of the range that source has; backfill (Task 12)
+splits the range at history_start.
 """
 
 from collections.abc import Callable, Sequence
@@ -16,9 +23,13 @@ from marketdata.core.models import BAR_COLS, Action
 from marketdata.core.ports import CorporateActions, DailyBars, Holidays, IndexBars, Instruments, MarketCaps, Surveillance, TotalReturn
 from marketdata.core.validate import DAY_SYMBOL, Rejection, check_bars, check_day, too_many_rejects
 from marketdata.errors import NotPublished, Paused, SourceError
+from marketdata.services import ratelimit
 from marketdata.services.ratelimit import Breaker
 
 ROW_COLS = (*BAR_COLS, "source")
+MAX_FAILURES_IN_ROW = 5  # when quality has no maxFailuresInRow; Task 12's config sets it
+EMPTY_FAILS_OVER = {"dailyBars", "indexBars", "totalReturn", "marketCaps", "surveillance", "instruments"}  # not actions or holidays
+TAGGED = {"indexBars", "totalReturn"}  # frames fetch tags with source, besides dailyBars
 
 
 @dataclass(frozen=True)
@@ -69,6 +80,14 @@ def _failed(source: str, error: SourceError, symbol: str, day: str) -> Rejection
     return Rejection(symbol, day, "source_failed", f"{source}: {error.reason}", "warn")
 
 
+def _no_rows() -> pd.DataFrame:
+    return pd.DataFrame(columns=list(ROW_COLS))
+
+
+def _is_empty(data: Any) -> bool:
+    return data is None or len(data) == 0
+
+
 class Router:
     """Asks sources in order(dataset) and fails over. registry: source name -> provider; order: data set -> source names, from config
     sources.<dataset>.order; quality: config's quality block (validate's rules); breakers: source name -> its Breaker (the providers'
@@ -82,6 +101,8 @@ class Router:
         quality: dict,
         breakers: dict[str, Breaker] | None = None,
         calendar: Calendar | None = None,
+        retry: Callable = ratelimit.retry,
+        sleep: Callable[[float], None] | None = None,
     ):
         unknown = sorted({name for names in order.values() for name in names} - set(registry))
         if unknown:
@@ -91,6 +112,8 @@ class Router:
         self.quality = quality
         self.breakers = breakers or {}
         self.calendar = calendar
+        self._retry = retry
+        self._sleep = sleep
         self._paused: set[str] = set()
 
     def _sources(self, dataset: str, protocol: type, newest: str) -> list[tuple[str, Any]]:
@@ -108,21 +131,53 @@ class Router:
         return name in self._paused or (breaker is not None and breaker.open)
 
     def _call(self, name: str, call: Callable[[], Any], failures: list, symbol: str, day: str) -> tuple[Any, SourceError | None]:
-        """(answer, None) or (None, the SourceError), which is added to failures; Paused also pauses the source for the run."""
+        """(answer, None) or (None, the SourceError after retries), which is added to failures; Paused also pauses the source for the
+        run. An error that isn't a SourceError propagates."""
         try:
-            return call(), None
+            return self._retry(call, sleep=self._sleep), None
         except SourceError as error:
             if isinstance(error, Paused):
                 self._paused.add(name)
             failures.append(_failed(name, error, symbol, day))
             return None, error
 
+    def _ask(self, name: str, source: Any, day: str, symbols: list[str], failures: list) -> tuple[list[pd.DataFrame], list[SourceError]]:
+        """One DailyBars source's answers for symbols on day, and its errors. A whole-market source is asked once for its whole file. A
+        per-stock source is asked in chunks of limits.symbols_per_call, each answer cut to the chunk's symbols (an unasked symbol is
+        ignored) and empty answers dropped; it is not asked again once paused, nor after quality maxFailuresInRow (default 5) failed
+        chunks in a row with no success between (NotPublished not counted), which adds one source_failed warning."""
+        if source.whole_market:
+            frame, error = self._call(name, lambda: source.bars(day, None), failures, DAY_SYMBOL, day)
+            return ([] if frame is None else [frame]), ([] if error is None else [error])
+        size, most = source.limits.symbols_per_call, self.quality.get("maxFailuresInRow", MAX_FAILURES_IN_ROW)
+        chunks = [symbols[i : i + size] for i in range(0, len(symbols), size)]
+        frames, errors, in_row = [], [], 0
+        for n, chunk in enumerate(chunks):
+            if self._is_paused(name):
+                break
+            who = chunk[0] if len(chunk) == 1 else DAY_SYMBOL
+            frame, error = self._call(name, lambda c=chunk: source.bars(day, list(c)), failures, who, day)
+            if error is not None:
+                errors.append(error)
+                in_row += not isinstance(error, NotPublished)
+                if in_row >= most and n + 1 < len(chunks):
+                    left = sum(map(len, chunks[n + 1 :]))
+                    detail = f"{name}: stopped after {in_row} failures in a row, {left} symbols not asked"
+                    failures.append(Rejection(DAY_SYMBOL, day, "source_failed", detail, "warn"))
+                    break
+                continue
+            in_row = 0
+            if not _is_empty(frame):
+                frames.append(frame[frame["symbol"].isin(chunk)] if "symbol" in frame else frame)
+        return frames, errors
+
     def fetch_day_bars(self, day: str, symbols: Sequence[str], previous: pd.DataFrame | None = None, actions: Sequence[Action] = ()) -> DayBars:
-        """One session's bars for symbols. A whole-market source is asked once for the whole file (judged by check_day before any of it
-        is taken); a per-stock source once per symbol still missing. Each answer goes through check_bars (previous and actions as
-        check_bars takes them); rejected rows are not taken and their symbols are asked of the next source. A symbol no source gives
-        gets a "missing_all_sources" rejection and no row. Raises NotPublished when no row was taken and every source failure was
-        NotPublished."""
+        """One session's bars for symbols. A whole-market source is asked once for the whole file, cut to rows dated day and judged by
+        check_day before any of it is taken (a short or stale file is reported only as SHORT_DAY, not row by row); a per-stock source in
+        chunks of the symbols still missing (see _ask). Each answer goes through check_bars (previous and actions as check_bars takes
+        them); rejected rows are not taken and their symbols are asked of the next source. A symbol no source gives gets a
+        "missing_all_sources" rejection and no row. An empty answer for a symbol means the source lacks it, not a failure, so when no
+        row was taken and every source failure was NotPublished, this raises NotPublished."""
         missing = list(dict.fromkeys(symbols))
         taken: list[pd.DataFrame] = []
         rejections: list[Rejection] = []
@@ -133,24 +188,18 @@ class Router:
             if not missing:
                 break
             wanted = set(missing)
-            if source.whole_market:
-                answers = [self._call(name, lambda s=source: s.bars(day, None), failures, DAY_SYMBOL, day)]
-            else:
-                answers = []
-                for symbol in missing:
-                    if self._is_paused(name):
-                        break
-                    answers.append(self._call(name, lambda s=source, x=symbol: s.bars(day, [x]), failures, symbol, day))
-            errors += [error for _, error in answers if error is not None]
-            batch = [frame for frame, _ in answers if frame is not None]
-            if not batch:
+            frames, found_errors = self._ask(name, source, day, missing, failures)
+            errors += found_errors
+            if not frames:
                 continue
-            kept, found = check_bars(pd.concat(batch, ignore_index=True), previous, actions, self.quality, self.calendar)
-            short = check_day(kept, self.quality) if source.whole_market else []
-            rejections += _named(name, short + [r for r in found if r.symbol in wanted])
+            kept, found = check_bars(pd.concat(frames, ignore_index=True), previous, actions, self.quality, self.calendar)
+            kept = kept[kept.date == day]
+            short = [replace(r, date=day) for r in check_day(kept, self.quality)] if source.whole_market else []
             if short:
+                rejections += _named(name, short)
                 continue
-            kept = kept[kept.symbol.isin(wanted) & (kept.date == day)]
+            rejections += _named(name, [r for r in found if r.symbol in wanted])
+            kept = kept[kept.symbol.isin(wanted)]
             taken.append(kept.assign(source=name))
             used.update(dict.fromkeys(kept.symbol, name))
             missing = [s for s in missing if s not in used]
@@ -158,22 +207,55 @@ class Router:
             raise NotPublished("router", f"{day}: not published by any source")
         rejections += failures
         rejections += [Rejection(s, day, "missing_all_sources", "no source in order gave a row", "reject") for s in missing]
-        rows = pd.concat(taken, ignore_index=True) if taken else pd.DataFrame(columns=list(ROW_COLS))
+        rows = pd.concat(taken, ignore_index=True) if taken else _no_rows()
         return DayBars(rows[list(ROW_COLS)], rejections, used)
+
+    def sample(self, day: str, symbols: Sequence[str], used: dict[str, str]) -> pd.DataFrame:
+        """The daily sample check's other side: each symbol's bar on day (ROW_COLS) from the first source after used[symbol] in the
+        dailyBars order that fetch_day_bars would ask (same port, Paused/breaker and history_start skips, retries and chunks),
+        validated. For agreement.compare only: these rows are never stored. A symbol not in used, or that the next source fails or
+        lacks, is left out."""
+        sources = self._sources("dailyBars", DailyBars, day)
+        order = self.order.get("dailyBars", [])
+        asks: dict[str, list[str]] = {}
+        for symbol in dict.fromkeys(symbols):
+            served = used.get(symbol)
+            if served not in order:
+                continue
+            later = order[order.index(served) + 1 :]
+            name = next((n for n, _ in sources if n in later), None)
+            if name is not None:
+                asks.setdefault(name, []).append(symbol)
+        taken = []
+        for name, source in sources:
+            frames = self._ask(name, source, day, asks[name], [])[0] if name in asks else []
+            if frames:
+                kept, _ = check_bars(pd.concat(frames, ignore_index=True), None, (), self.quality, self.calendar)
+                taken.append(kept[(kept.date == day) & kept.symbol.isin(asks[name])].assign(source=name))
+        rows = pd.concat(taken, ignore_index=True) if taken else _no_rows()
+        return rows[list(ROW_COLS)]
 
     def fetch(self, dataset: str, *args) -> Fetched:
         """Any data set's port method (see DATASETS for the arguments), asked in order until a source answers without a SourceError.
-        dailyBars here is one symbol's history: validated, rolled back (next source) when too_many_rejects, rows tagged with source.
-        Raises NotPublished when every source asked raised it."""
+        For the data sets in EMPTY_FAILS_OVER an empty answer (None or nothing in it) is a "source_empty" warning and the next source
+        is asked; when every answer is empty the last one is returned with its source. Corporate actions and holidays take an empty
+        answer as an answer. dailyBars here is one symbol's history: validated, rolled back (next source) when too_many_rejects, rows
+        tagged with source; indexBars and totalReturn frames are tagged with source too. Raises NotPublished when no source gave data
+        and every source failure was NotPublished (an empty answer is not a failure)."""
         if dataset not in DATASETS:
             raise ValueError(f"unknown dataset {dataset!r}; one of {sorted(DATASETS)}")
         port = DATASETS[dataset]
         failures: list[Rejection] = []
         errors: list[SourceError] = []
+        empty: Fetched | None = None
         for name, source in self._sources(dataset, port.protocol, port.newest(args)):
             data, error = self._call(name, lambda s=source: getattr(s, port.method)(*args), failures, DAY_SYMBOL, port.newest(args))
             if error is not None:
                 errors.append(error)
+                continue
+            if dataset in EMPTY_FAILS_OVER and _is_empty(data):
+                failures.append(Rejection(DAY_SYMBOL, port.newest(args), "source_empty", f"{name}: answered with nothing", "warn"))
+                empty = Fetched(data, name, failures)
                 continue
             if dataset == "dailyBars":
                 kept, found = check_bars(data, None, (), self.quality, self.calendar)
@@ -181,7 +263,9 @@ class Router:
                 if too_many_rejects(sum(r.severity == "reject" for r in found), len(data), self.quality):
                     continue
                 data = kept.assign(source=name)[list(ROW_COLS)]
+            elif dataset in TAGGED:
+                data = data.assign(source=name)  # not validated here (an index's volume can be null); Task 12 checks index bars
             return Fetched(data, name, failures)
         if errors and all(isinstance(e, NotPublished) for e in errors):
             raise NotPublished("router", f"{dataset}: not published by any source")
-        return Fetched(None, None, failures)
+        return empty if empty is not None else Fetched(None, None, failures)

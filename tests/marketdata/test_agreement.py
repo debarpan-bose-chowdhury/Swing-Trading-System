@@ -45,3 +45,10 @@ def test_agreement_null_on_one_side_disagrees():
     a = bars([("AAA", "2024-01-02", 100.0, 1000)])
     b = bars([("AAA", "2024-01-02", 100.0, 1000)]).assign(close=float("nan"))
     assert list(compare(a, b).mismatches.column) == ["close"]
+
+
+def test_agreement_duplicate_keys_dropped_keeping_first():
+    a = bars([("AAA", "2024-01-02", 100.0, 1000), ("AAA", "2024-01-02", 150.0, 1000)])
+    b = bars([("AAA", "2024-01-02", 100.0, 1000), ("AAA", "2024-01-02", 90.0, 1000)])
+    report = compare(a, b)
+    assert report.matched == 1 and report.agreeing == 1

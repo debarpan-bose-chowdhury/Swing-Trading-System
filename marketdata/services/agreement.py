@@ -36,10 +36,12 @@ def _rel_diff(a: pd.Series, b: pd.Series) -> np.ndarray:
 
 
 def compare(a: pd.DataFrame, b: pd.DataFrame, price_tol: float = 0.005, volume_tol: float = 0.05) -> AgreementReport:
-    """Compare the stock-days (symbol, date) present in both a and b: open, high, low and close within price_tol relative, volume
-    within volume_tol relative. Only columns present in both frames are compared."""
+    """Compare the stock-days (symbol, date) present in both a and b: open, high, low and close within price_tol, volume within
+    volume_tol. The relative difference is symmetric, |a - b| / max(|a|, |b|), so compare(a, b) and compare(b, a) agree. Only columns
+    present in both frames are compared. A (symbol, date) repeated on one side is compared once, keeping its first row."""
     tols = dict.fromkeys(PRICE_COLS, price_tol) | {"volume": volume_tol}
     cols = [c for c in tols if c in a.columns and c in b.columns]
+    a, b = a.drop_duplicates(KEY), b.drop_duplicates(KEY)
     both = a[KEY + cols].merge(b[KEY + cols], on=KEY, suffixes=("_a", "_b"))
     bad = []
     for col in cols:
