@@ -60,6 +60,15 @@ class FactorTests(unittest.TestCase):
         self.assertEqual(total.close.iloc[1], 100.0)  # the newest row is never moved
         np.testing.assert_allclose(total.volume, [10, 10])  # a dividend never changes volume
 
+    def test_prev_close_is_the_previous_rows_adjusted_close(self):
+        # NSE left prev_close unadjusted on the ex-date (100, the old close): scaling it by its own row's factor (1) would keep a 5x jump.
+        bars = frame(D, [100, 100, 20, 20], volume=[10, 10, 50, 50], prev_close=[100, 100, 100, 20])
+        out = adjust_frame(bars, [split(D[2], 5.0)], "splits")
+        np.testing.assert_allclose(out.prev_close, [20, 20, 20, 20])  # the first row keeps its own prev_close x its factor
+        np.testing.assert_allclose((out.close / out.prev_close).to_numpy(), [1, 1, 1, 1])  # no jump on the ex-date
+        total = adjust_frame(frame(D[:2], [100, 100], prev_close=[np.nan, 100]), [dividend(D[1], 2.0)], "total")
+        np.testing.assert_allclose(total.prev_close, [np.nan, 98.0])
+
     def test_raw_is_identity(self):
         bars = frame(D, [100, 100, 20, 20], volume=[10, 10, 50, 50])
         acts = [split(D[2], 5.0), dividend(D[1], 2.0)]
@@ -162,7 +171,7 @@ class ConfirmTests(unittest.TestCase):
         self.assertEqual(confirm(acts, [], 0.005), (acts, []))
 
     def test_an_implied_split_no_source_has_is_added_with_a_note(self):
-        acts = [split(D[2], 5.0), dividend(D[3], 2.0)]  # a dividend on the implied day is no split
+        acts = [split("2023-12-20", 5.0), dividend(D[3], 2.0)]  # a dividend on the implied day is no split; the split is 15 days off
         used, notes = confirm(acts, [implied(D[3], 2.0), implied(D[2], 3.0, symbol="BBB")], 0.005)
         self.assertEqual(used, acts + [implied(D[3], 2.0), implied(D[2], 3.0, symbol="BBB")])
         self.assertEqual(len(notes), 2)
@@ -173,6 +182,44 @@ class ConfirmTests(unittest.TestCase):
         self.assertEqual(confirm(acts, [implied(D[2], 4.0)], 0.005), (acts, []))
         used, notes = confirm(acts, [implied(D[2], 5.0)], 0.005)
         self.assertEqual((used, len(notes)), ([implied(D[2], 5.0)], 1))  # replaced once, not once per source action
+
+    def test_a_source_split_a_day_off_the_implied_one_is_the_same_event(self):
+        days = weekdays("2024-01-01", 6)  # Mon 1 Jan .. Mon 8 Jan
+        closes = np.array([100.0, 100.0, 100.0, 20.0, 20.0, 20.0])
+        used, notes = confirm([split(days[2], 5.0)], [implied(days[3], 5.0)], 0.005)
+        self.assertEqual(used, [split(days[3], 5.0)])  # one event, at the exchange's ex-date, the source's agreeing action kept
+        self.assertEqual(len(notes), 1)
+        for part in ("AAA", days[2], days[3], "yahoo"):
+            self.assertIn(part, notes[0])
+        np.testing.assert_allclose(factors(days, closes, used, "splits"), factors(days, closes, [split(days[3], 5.0)], "splits"))
+        np.testing.assert_allclose(factors(days, closes, used, "splits"), [0.2, 0.2, 0.2, 1, 1, 1])
+
+    def test_a_shifted_source_split_with_another_ratio_takes_the_implied_date_and_ratio(self):
+        used, notes = confirm([split("2024-01-05", 4.0, kind="bonus")], [implied("2024-01-08", 5.0)], 0.005)  # Friday vs Monday: 3 days
+        self.assertEqual(used, [Action("AAA", "2024-01-08", "bonus", 5.0, None, "nse_prev_close")])
+        self.assertEqual(len(notes), 1)
+        for part in ("2024-01-05", "2024-01-08", "4", "5"):
+            self.assertIn(part, notes[0])
+
+    def test_the_nearest_source_date_wins_and_a_tie_goes_to_the_earlier(self):
+        acts = [split("2024-01-02", 2.0), split("2024-01-05", 2.0), split("2024-01-06", 2.0)]
+        used, _ = confirm(acts, [implied("2024-01-04", 2.0)], 0.005)
+        self.assertEqual(used, [split("2024-01-02", 2.0), split("2024-01-04", 2.0), split("2024-01-06", 2.0)])  # 1 day beats 2
+        used, _ = confirm([split("2024-01-06", 2.0), split("2024-01-02", 2.0)], [implied("2024-01-04", 2.0)], 0.005)
+        self.assertEqual(used, [split("2024-01-06", 2.0), split("2024-01-04", 2.0)])  # 2 days each way: the earlier date
+        used, _ = confirm([split("2024-01-03", 2.0, symbol="BBB")], [implied("2024-01-04", 2.0)], 0.005)
+        self.assertEqual(len(used), 2)  # another symbol's split is never a match
+
+    def test_a_source_split_four_days_off_is_another_event(self):
+        # Outside the 3-day window (which covers a source that dates a split a day off, or across a weekend), the two are taken as two
+        # events: the source split passes as any split prev_close does not show, and the implied one is added with a note.
+        days = weekdays("2024-01-01", 8)  # Mon 1 Jan .. Wed 10 Jan
+        used, notes = confirm([split("2024-01-05", 5.0)], [implied("2024-01-09", 5.0)], 0.005)  # Friday vs Tuesday: 4 days
+        self.assertEqual(used, [split("2024-01-05", 5.0), implied("2024-01-09", 5.0)])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("added", notes[0])
+        f = factors(days, np.full(8, 100.0), used, "splits")
+        np.testing.assert_allclose(f, [0.04, 0.04, 0.04, 0.04, 0.2, 0.2, 1, 1])  # applied twice
 
     def test_a_negative_tolerance_is_refused(self):
         with self.assertRaisesRegex(ValueError, "tol"):
@@ -289,11 +336,14 @@ def _long_series():
 
 
 class OldAdjusterTests(unittest.TestCase):
-    RULE_SETS = {
-        "defaults": None,
-        "repo config": json.loads((REPO / "backtest/config/backtest.json").read_text())["universe"]["adjust"],
-        "tune: price-only rule off": {"tightTolerance": 0.0, "volumeTolerance": 0.4},
-    }
+    @staticmethod
+    def rule_sets():
+        """Read here, not at class definition, so a missing config fails this test and not the collection of the module."""
+        return {
+            "defaults": None,
+            "repo config": json.loads((REPO / "backtest/config/backtest.json").read_text())["universe"]["adjust"],
+            "tune: price-only rule off": {"tightTolerance": 0.0, "volumeTolerance": 0.4},
+        }
 
     def test_nice_ratios_are_the_old_adjusters(self):
         self.assertEqual(NICE_RATIOS, old_adjust.NICE)
@@ -304,7 +354,7 @@ class OldAdjusterTests(unittest.TestCase):
     def test_matches_old_adjuster(self):
         cases = [(name, close, volume) for name, close, volume, _ in _scenarios()] + _long_series()
         found = set()
-        for rules_name, rules in self.RULE_SETS.items():
+        for rules_name, rules in self.rule_sets().items():
             for name, close, volume in cases:
                 with self.subTest(rules=rules_name, scenario=name):
                     days = weekdays("2012-01-02", len(close))

@@ -7,12 +7,14 @@ rows before it; one on or before the first row, or after the last, changes nothi
 
 Splits are found two ways, because it is not yet known whether NSE adjusts the bhavcopy's prev_close on an ex-date (the old
 backtest adjuster found it unadjusted on 171 of 171 real splits): implied_actions reads them from prev_close, and tape_actions from
-what a split does to the price and volume series (a port of backtest.adjust.events). confirm merges source actions with implied ones.
+what a split does to the price and volume series (a port of backtest.adjust.events). confirm merges source actions with implied ones,
+taking a source split dated up to MATCH_DAYS calendar days off the implied one as the same event.
 """
 
 import math
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import date
 from typing import Literal, get_args
 
 import numpy as np
@@ -28,6 +30,8 @@ IMPLIED_SOURCE = "nse_prev_close"
 TAPE_SOURCE = "tape"
 # tape_actions' rules, the same values as backtest.adjust.DEFAULTS (see tape_actions).
 TAPE_RULES = {"minMove": 0.30, "niceTolerance": 0.05, "volumeWindow": 10, "volumeTolerance": 0.40, "minPost": 5, "tightTolerance": 0.03, "crashSpike": 4.0}
+# confirm's window: a source split or bonus this many calendar days or fewer from an implied one is the same event.
+MATCH_DAYS = 3
 
 
 def _check_mode(mode: str) -> None:
@@ -36,7 +40,10 @@ def _check_mode(mode: str) -> None:
 
 
 def factors(dates: Sequence[str], closes: np.ndarray, actions: list[Action], mode: Mode) -> np.ndarray:
-    """Price multiplier per row (dates ascending ISO text, closes raw) that puts each row on the newest row's basis."""
+    """Price multiplier per row (dates ascending ISO text, closes raw) that puts each row on the newest row's basis.
+
+    A dividend's amount is per share on the ex-date's share basis, as declared, not split-adjusted: it is divided by the raw close
+    before the ex-date. A provider that returns split-adjusted dividends (Yahoo) must convert them back before they reach here."""
     _check_mode(mode)
     dates = np.asarray(dates, dtype=str)
     closes = np.asarray(closes, dtype=np.float64)
@@ -70,7 +77,10 @@ def factors(dates: Sequence[str], closes: np.ndarray, actions: list[Action], mod
 
 
 def adjust_frame(bars: pd.DataFrame, actions: list[Action], mode: Mode) -> pd.DataFrame:
-    """One symbol's BAR_COLS (dates ascending) adjusted: prices x factor, volume / the split part of the factor (float64)."""
+    """One symbol's BAR_COLS (dates ascending) adjusted: prices x factor, volume / the split part of the factor (float64).
+
+    prev_close becomes the previous row's adjusted close (the first row's is its own x its factor), so it stays right on an ex-date
+    whose prev_close NSE did not adjust."""
     _check_mode(mode)
     if "symbol" in bars.columns:
         symbols = set(bars.symbol.unique())
@@ -87,6 +97,10 @@ def adjust_frame(bars: pd.DataFrame, actions: list[Action], mode: Mode) -> pd.Da
     for col in PRICE_COLS:
         if col in out.columns:
             out[col] = out[col].to_numpy(np.float64) * price
+    if "prev_close" in out.columns and len(out) > 1:
+        prev = out["prev_close"].to_numpy(np.float64).copy()
+        prev[1:] = out["close"].to_numpy(np.float64)[:-1]
+        out["prev_close"] = prev
     if "volume" in out.columns:
         shares = price if mode == "splits" else factors(dates, closes, actions, "splits")
         out["volume"] = out["volume"].to_numpy(np.float64) / shares
@@ -113,11 +127,17 @@ def implied_actions(bars: pd.DataFrame, tol: float = 0.005) -> list[Action]:
     return out
 
 
+def _days(a: str, b: str) -> int:
+    return (date.fromisoformat(b) - date.fromisoformat(a)).days
+
+
 def confirm(actions: list[Action], implied: list[Action], tol: float) -> tuple[list[Action], list[str]]:
     """(actions to use, one note per disagreement). Every source action is used (dividends, and splits prev_close does not show, pass
-    without a note), except that where both sides have a split or bonus for a symbol and ex-date and the source ratios' product differs
-    from the implied ratio by more than tol, the implied ratio replaces them, keeping the source's kind. An implied split no source has
-    for its symbol and ex-date is added. Each replacement and each addition gets a note: the exchange's own factor is authoritative."""
+    without a note), but a source split or bonus group (one symbol and ex-date) within MATCH_DAYS calendar days of an implied split for
+    the symbol is the same event: the nearest group matches (a tie goes to the earlier date; a group matches one implied split at most)
+    and takes the implied ex-date, and where the group's ratios' product differs from the implied ratio by more than tol, the implied
+    ratio replaces them, keeping the source's kind. An implied split no group matches is added. Each moved date, replaced ratio and
+    addition is noted: the exchange's own date and factor are authoritative."""
     if not tol >= 0:
         raise ValueError(f"tol must be >= 0, got {tol}")
     shown = {(a.symbol, a.ex_date): a for a in implied if a.kind != "dividend"}
@@ -125,26 +145,42 @@ def confirm(actions: list[Action], implied: list[Action], tol: float) -> tuple[l
     for a in actions:
         if a.kind != "dividend":
             source.setdefault((a.symbol, a.ex_date), []).append(a)
-    swap, notes = {}, []
-    for key, group in source.items():
-        imp = shown.get(key)
+    dated: dict[str, list[str]] = {}
+    for sym, d in source:
+        dated.setdefault(sym, []).append(d)
+    match: dict[tuple[str, str], Action] = {}  # source group key -> the implied split it is
+    for key in sorted(shown):
+        near = [(abs(_days(key[1], d)), d) for d in dated.get(key[0], []) if (key[0], d) not in match and abs(_days(key[1], d)) <= MATCH_DAYS]
+        if near:
+            match[(key[0], min(near)[1])] = shown[key]  # min of (distance, ISO date): the nearest, then the earlier
+    swap: dict[tuple[str, str], Action] = {}
+    notes = []
+    for key, imp in match.items():
+        group = source[key]
         ratio = math.prod(a.ratio for a in group)
-        if imp is None or abs(ratio / imp.ratio - 1) <= tol:
-            continue
-        kinds = {a.kind for a in group}
-        swap[key] = replace(imp, kind=kinds.pop() if len(kinds) == 1 else "split")
         said = " x ".join(f"{a.source} {a.kind} {a.ratio:g}" for a in group)
-        notes.append(f"{key[0]} {key[1]}: {said} vs {imp.ratio:g} implied by prev_close; using {imp.ratio:g}")
+        why = []
+        if key[1] != imp.ex_date:
+            why.append(f"{said} dated {key[1]} vs ex-date {imp.ex_date} implied by prev_close; using {imp.ex_date}")
+        if abs(ratio / imp.ratio - 1) > tol:
+            kinds = {a.kind for a in group}
+            swap[key] = replace(imp, kind=kinds.pop() if len(kinds) == 1 else "split")
+            why.append(f"{said} vs {imp.ratio:g} implied by prev_close; using {imp.ratio:g}")
+        if why:
+            notes.append(f"{imp.symbol} {imp.ex_date}: " + "; ".join(why))
     used, done = [], set()
     for a in actions:
         key = (a.symbol, a.ex_date)
-        if a.kind == "dividend" or key not in swap:
+        if a.kind == "dividend" or key not in match:
             used.append(a)
+        elif key not in swap:
+            used.append(replace(a, ex_date=match[key].ex_date))  # the ratio agrees: the source's action, on the exchange's date
         elif key not in done:
             used.append(swap[key])
             done.add(key)
+    taken = {(imp.symbol, imp.ex_date) for imp in match.values()}
     for key, imp in shown.items():
-        if key not in source:
+        if key not in taken:
             used.append(imp)
             notes.append(f"{imp.symbol} {imp.ex_date}: {imp.kind} {imp.ratio:g} implied by prev_close, none from the source; added")
     return used, notes
