@@ -14,7 +14,8 @@ class Calendar:
     def __init__(self, days: dict[str, str]):
         bad = {d: s for d, s in days.items() if s not in STATUSES}
         if bad:
-            raise ValueError(f"calendar status must be one of {STATUSES}, got {bad}")
+            sample = dict(list(bad.items())[:3])
+            raise ValueError(f"calendar status must be one of {STATUSES}: {len(bad)} bad entries, e.g. {sample}")
         self.holidays = {d for d, s in days.items() if s == "holiday"}
         self.open = {d for d, s in days.items() if s != "holiday"}
 
@@ -27,8 +28,10 @@ class Calendar:
     def days(self, start: date, end: date) -> list[date]:
         return [start + timedelta(n) for n in range((end - start).days + 1) if self.is_trading_day(start + timedelta(n))]
 
-    def sessions_between(self, after: str, through: str) -> list[str]:
-        """Trading days after `after` up to and including `through`, as ISO text."""
+    def sessions_between(self, after: str | None, through: str) -> list[str]:
+        """Trading days after `after` up to and including `through`, as ISO text. after=None (nothing stored) is refused."""
+        if after is None:
+            raise ValueError("no stored sessions: run backfill first")
         start = date.fromisoformat(after) + timedelta(days=1)
         return [d.isoformat() for d in self.days(start, date.fromisoformat(through))]
 

@@ -88,6 +88,16 @@ class SpecialSessionTests(unittest.TestCase):
         self.assertEqual(c.sessions_between("2026-12-10", "2026-12-10"), [])
         self.assertEqual(c.sessions_between("2026-12-11", "2026-12-10"), [])
 
+    def test_sessions_between_refuses_an_empty_store(self):
+        with self.assertRaisesRegex(ValueError, "run backfill first"):
+            Calendar({}).sessions_between(None, "2026-12-10")
+
+    def test_bad_status_message_counts_and_samples(self):
+        days = {f"2026-01-{n:02d}": "closed" for n in range(1, 31)}
+        with self.assertRaisesRegex(ValueError, "30 bad entries") as caught:
+            Calendar(days)
+        self.assertLess(len(str(caught.exception)), 200)
+
     def test_listed_trading_day_is_open_and_unknown_status_refused(self):
         c = Calendar({"2026-12-08": "trading", "2026-12-09": "holiday"})
         self.assertTrue(c.is_trading_day(date(2026, 12, 8)))
