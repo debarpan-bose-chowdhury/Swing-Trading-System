@@ -14,13 +14,12 @@ pass of its own once the bars are stored.
 """
 
 import logging
-import os
 from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta
 
 import pandas as pd
 
-from marketdata.config import CalendarRef
+from marketdata.config import CalendarRef, load_env
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import BAR_COLS
 from marketdata.core.ports import CorporateActions, DailyBars, Instruments
@@ -55,7 +54,7 @@ def run_backfill(
         date.fromisoformat(end)
     now = datetime.now(IST) if now is None else now
     _aware(now)
-    env = os.environ if env is None else env
+    env = load_env() if env is None else env
     owned = store is None
     try:
         if owned:

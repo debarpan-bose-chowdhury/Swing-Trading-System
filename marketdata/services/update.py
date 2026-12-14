@@ -13,11 +13,10 @@ wrong MPIN costs one refused login, not one per scheduled retry.
 """
 
 import logging
-import os
 from collections.abc import Callable, Mapping
 from datetime import datetime
 
-from marketdata.config import CalendarRef, SourceSet, build_sources, home
+from marketdata.config import CalendarRef, SourceSet, build_sources, home, load_env
 from marketdata.core.calendar import Calendar
 from marketdata.errors import Busy
 from marketdata.services import barstep, mailer, reference, steps
@@ -59,7 +58,7 @@ def run_update(
     """One update run as of now (an aware datetime, IST or UTC). sources: None builds them from cfg and env (once for the whole run);
     store: None opens the store in home(cfg). smtp and sleep are for tests."""
     _aware(now)
-    env = os.environ if env is None else env
+    env = load_env() if env is None else env
     owned = store is None
     try:
         if owned:

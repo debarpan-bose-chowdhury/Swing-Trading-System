@@ -2,7 +2,7 @@
 
 load_config refuses a key the packaged file doesn't have (a typo would otherwise be ignored silently), except inside a block whose
 default is null (indexAliases, nseFiles.tapeRules, paths.home), which the overlay gives whole. Secrets are never in config: SmartAPI
-reads ANGEL_* from the environment, the mailer SMTP_USER / SMTP_PASSWORD.
+reads ANGEL_* and the mailer SMTP_USER / SMTP_PASSWORD from the environment, filled in from the credentials file (load_env).
 """
 
 import json
@@ -25,6 +25,8 @@ from marketdata.providers.yahoo import Yahoo
 from marketdata.services.ratelimit import Breaker, TokenBucket
 
 PACKAGED = Path(__file__).with_name("config.json")
+CREDENTIALS_FILE = Path(__file__).with_name("credentials.env")  # git-ignored; credentials.env.example is the template
+SECRET_NAMES = (*smartapi.CREDENTIALS, "SMTP_USER", "SMTP_PASSWORD")
 FREE_KEYS = {"_comment"}  # allowed anywhere in an overlay
 SOURCE_NAMES = ("nse_files", "nse_site", "smartapi", "yahoo", "niftyindices")
 
@@ -57,6 +59,28 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
     if extra:
         cfg = _overlay(cfg, json.loads(Path(extra).read_text(encoding="utf-8")), "")
     return cfg
+
+
+def load_env(env: Mapping[str, str] | None = None, path: Path | None = None) -> dict[str, str]:
+    """env (default os.environ) with the secrets it leaves unset filled in from the credentials file: path, else the file
+    MARKETDATA_CREDENTIALS names, else marketdata/credentials.env. Lines are NAME=value; only SECRET_NAMES are read, a value that
+    still looks like <placeholder> counts as unset, and a set environment variable wins. Values are never logged."""
+    out = dict(os.environ if env is None else env)
+    chosen = Path(path) if path is not None else Path(out.get("MARKETDATA_CREDENTIALS") or CREDENTIALS_FILE)
+    if not chosen.is_file():
+        return out
+    for number, line in enumerate(chosen.read_text(encoding="utf-8-sig").splitlines(), 1):
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        name, sep, value = (part.strip() for part in text.partition("="))
+        if not sep or name not in SECRET_NAMES:
+            log.warning("credentials file %s line %d skipped: not a known NAME=value line", chosen.name, number)
+            continue
+        value = value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"" else value
+        if _unset(out.get(name)) and not _unset(value):
+            out[name] = value
+    return out
 
 
 def home(cfg: dict, env: Mapping[str, str] | None = None) -> Path:
