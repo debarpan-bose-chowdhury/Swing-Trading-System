@@ -121,6 +121,6 @@ def clear_refusal(store: Store, source: str) -> bool:
     """Let later runs try source again after a stored login refusal (fix its credentials first). False when none stood."""
     if source not in standing_refusals(store):
         return False
-    with store.hold(), store.write(None, next_run_id(store)) as w:
+    with store.hold(), store.write(None, next_run_id(store), kind="maintenance") as w:
         w.log_issue(CLEARED, f"{source}: login refusal cleared by hand; the next run tries it again", source=source)
     return True

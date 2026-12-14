@@ -24,9 +24,9 @@ class Status:
     """newest_stored: data set ("bars" = the stock market, "caps", "surveillance", "tri", "calendar", "index <name>") -> its newest
     stored date; newest_final: the newest final session; behind: why not ok, one line each (stale lines start "stale:", history lines
     "history:"); gaps: "<dataset> <day>" for each recent day-only list that could not be recovered; sources: data set -> {order, chosen,
-    skipped: source -> why}; chosen: every source order chosen (not the provisional one); last_run: the newest run's row ({} if none).
-    stale: the final sessions whose stock bars or benchmark bar are not stored (the update fixes them); history: why the stored history
-    can't be trusted (a backfill fixes it)."""
+    skipped: source -> why}; chosen: every source order chosen (not the provisional one); last_run: the newest update or backfill
+    run's row ({} if none; a maintenance write is not one). stale: the final sessions whose stock bars or benchmark bar are not
+    stored (the update fixes them); history: why the stored history can't be trusted (a backfill fixes it)."""
 
     newest_stored: dict[str, str]
     newest_final: str
@@ -99,7 +99,7 @@ def _gaps(store: Store, final: str) -> list[str]:
 
 
 def _last_run(store: Store, cut: str | None) -> dict:
-    runs = store.runs(1 if cut is None else 100_000)
+    runs = store.runs(1 if cut is None else 100_000, kind="run")  # an update or backfill: a maintenance write is never "the last run"
     if cut is not None and len(runs):
         # DuckDB writes a whole-second time without its fraction: ISO8601 reads both shapes in one column
         started = pd.to_datetime(runs.started, format="ISO8601").dt.tz_localize("UTC").dt.tz_convert(IST).dt.strftime("%Y-%m-%d")

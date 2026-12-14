@@ -1,0 +1,68 @@
+"""Maintenance writes (import-tri, clear-refusal) are recorded as runs of kind "maintenance", so check and status keep reporting the
+last update or backfill; on a home with no store they create none and say a backfill comes first (exit 3)."""
+
+from marketdata.storage import migrations
+from marketdata.storage.duckdb_store import DB_NAME, Store
+from tests.marketdata.fakes import FIRST, LAST
+from tests.marketdata.test_cli import build, env_for, run
+
+TRI_CSV = 'Date,Total Returns Index\n15 Dec 2026,"40,001.5"\n'
+
+
+def refuse(home) -> None:
+    store = Store.open(home, read_only=False)
+    with store.write(None, 2) as w:
+        w.log_issue("source_refused", "login refused (AB1050); skipped until cleared", date=LAST, source="smartapi")
+    store.close()
+
+
+def test_maintenance_writes_do_not_become_the_last_run(tmp_path, capsys):
+    home = tmp_path / "home"
+    env = env_for(home, tmp_path)
+    build(home, LAST)
+    refuse(home)
+    store = Store.open(home, read_only=False)
+    store.finish_run(9, "failed", "dailyBars: every source failed")
+    store.close()
+    assert run(["check"], env, capsys)[0] == 1
+
+    csv = tmp_path / "tri.csv"
+    csv.write_text(TRI_CSV, encoding="utf-8")
+    assert run(["import-tri", str(csv)], env, capsys)[0] == 0
+    assert run(["clear-refusal", "smartapi"], env, capsys)[0] == 0
+    code, out = run(["check"], env, capsys)
+    assert code == 1 and "run 9" in out  # still the failed update, not the two maintenance writes after it
+
+    store = Store.open(home)
+    runs = store.runs(5)
+    assert runs[["run_id", "kind"]].values.tolist()[:3] == [[11, "maintenance"], [10, "maintenance"], [9, "run"]]
+    assert store.runs(1, kind="run").run_id.tolist() == [9]
+    store.close()
+
+
+def test_maintenance_commands_on_a_home_without_a_store_create_none(tmp_path, capsys):
+    home = tmp_path / "home"
+    env = env_for(home, tmp_path)
+    code, out = run(["clear-refusal", "smartapi"], env, capsys)
+    assert code == 3 and "Missing" in out and f"python -m marketdata backfill --from {FIRST}" in out
+    csv = tmp_path / "tri.csv"
+    csv.write_text(TRI_CSV, encoding="utf-8")
+    code, out = run(["import-tri", str(csv)], env, capsys)
+    assert code == 3 and "Missing" in out and "backfill" in out
+    assert not (home / DB_NAME).exists() and not home.exists()
+    code, out = run(["check"], env, capsys)
+    assert code == 3 and "Missing" in out  # still says a backfill comes first
+
+
+def test_a_version_1_store_gets_the_run_kind(tmp_path, monkeypatch):
+    """Migration 2 adds runs.kind to a store made before it: its runs read as kind "run"."""
+    monkeypatch.setattr(migrations, "MIGRATIONS", {1: migrations.SCHEMA})
+    store = Store.open(tmp_path, read_only=False)
+    store.finish_run(1, "ok")
+    assert store.schema_version() == 1
+    store.close()
+    monkeypatch.undo()
+    store = Store.open(tmp_path, read_only=False)
+    assert store.schema_version() == max(migrations.MIGRATIONS) >= 2
+    assert store.runs()[["run_id", "kind"]].values.tolist() == [[1, "run"]]
+    store.close()

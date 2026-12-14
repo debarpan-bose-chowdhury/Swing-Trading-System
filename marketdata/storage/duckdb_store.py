@@ -52,6 +52,7 @@ TEXT_MAX = 500  # longest error or detail text kept in runs, calls and issues
 FIRST_WAIT, LONGEST_WAIT = 0.05, 2.0  # seconds between open attempts: doubling from the first, capped at the longest
 KINDS = get_args(Kind)
 RUN_STATUSES = ("ok", "failed", "partial", "behind")
+RUN_KINDS = ("run", "maintenance")  # an update or backfill; a write by hand (import-tri, clear-refusal), never "the last run"
 MARK = "mark."  # meta keys of the run marks (Store.mark, Writer.set_mark)
 UNDERLYING_KINDS = ("index", "equity", "future")
 
@@ -489,12 +490,14 @@ class Store:
             return migrations.schema_version(con)
 
     @contextmanager
-    def write(self, day: str | None, run_id: int) -> Iterator["Writer"]:
+    def write(self, day: str | None, run_id: int, *, kind: str = "run") -> Iterator["Writer"]:
         """One transaction under the writer lock: every row written inside lands at the end, or none does (rollback on any exception,
         Ctrl-C included). day is the session written (None for writes not tied to one, e.g. a backfill: then a bar's first_seen is its
-        own date). The run's runs row counts the write as ok or failed; calls and issues logged inside are kept even when it fails
-        (the merge issues of add_links only when it commits)."""
+        own date). The run's runs row (of kind, one of RUN_KINDS) counts the write as ok or failed; calls and issues logged inside are
+        kept even when it fails (the merge issues of add_links only when it commits)."""
         _iso("day", day)
+        if kind not in RUN_KINDS:
+            raise ValueError(f"run kind must be one of {RUN_KINDS}, got {kind!r}")
         with self._writing() as con:
             self._con = con
             writer = Writer(self, con, day, run_id)
@@ -504,12 +507,12 @@ class Store:
                 try:
                     yield writer
                     writer._flush(committing=True)
-                    self._record_run(con, run_id, started, day, None)
+                    self._record_run(con, run_id, started, day, None, kind)
                     migrations.bump_generation(con)
                     con.execute("COMMIT")
                 except BaseException as exc:
                     self._rollback(con)
-                    self._record_failure(con, writer, run_id, started, day, exc)
+                    self._record_failure(con, writer, run_id, started, day, exc, kind)
                     raise
             finally:
                 writer._closed = True
@@ -525,7 +528,7 @@ class Store:
             con.execute("BEGIN TRANSACTION")
             try:
                 con.execute(
-                    """INSERT INTO runs VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
+                    """INSERT INTO runs (run_id, started, finished, status, day, writes, failed, error) VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
                        ON CONFLICT (run_id) DO UPDATE SET finished = excluded.finished, status = excluded.status,
                          error = coalesce(excluded.error, runs.error)""",
                     [int(run_id), now, now, status, _text(error)],
@@ -541,23 +544,23 @@ class Store:
         with suppress(duckdb.Error):  # the failed statement or COMMIT may have ended the transaction already
             con.execute("ROLLBACK")
 
-    def _record_run(self, con, run_id: int, started: datetime, day: str | None, error: str | None) -> None:
+    def _record_run(self, con, run_id: int, started: datetime, day: str | None, error: str | None, kind: str) -> None:
         failed = int(error is not None)
         con.execute(
-            """INSERT INTO runs VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+            """INSERT INTO runs (run_id, started, finished, status, day, writes, failed, error, kind) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
                ON CONFLICT (run_id) DO UPDATE SET finished = excluded.finished, day = coalesce(excluded.day, runs.day),
                  writes = runs.writes + 1, failed = runs.failed + excluded.failed, error = coalesce(excluded.error, runs.error),
                  status = CASE WHEN runs.status = 'behind' THEN 'behind'
                                WHEN runs.failed + excluded.failed = 0 THEN 'ok'
                                WHEN runs.failed + excluded.failed = runs.writes + 1 THEN 'failed' ELSE 'partial' END""",
-            [int(run_id), started, self._utcnow(), "failed" if failed else "ok", day, failed, error],
+            [int(run_id), started, self._utcnow(), "failed" if failed else "ok", day, failed, error, kind],
         )
 
-    def _record_failure(self, con, writer: "Writer", run_id: int, started: datetime, day: str | None, exc: BaseException) -> None:
+    def _record_failure(self, con, writer: "Writer", run_id: int, started: datetime, day: str | None, exc: BaseException, kind: str) -> None:
         try:
             con.execute("BEGIN TRANSACTION")
             writer._flush(committing=False)
-            self._record_run(con, run_id, started, day, _text(f"{type(exc).__name__}: {exc}"))
+            self._record_run(con, run_id, started, day, _text(f"{type(exc).__name__}: {exc}"), kind)
             migrations.bump_generation(con)
             con.execute("COMMIT")
         except Exception:
@@ -757,12 +760,14 @@ class Store:
         rows = self._frame("SELECT value FROM meta WHERE key = ?", [MARK + name])
         return None if rows.empty else str(rows.value.iloc[0])
 
-    def runs(self, limit: int = 20) -> pd.DataFrame:
-        """The newest runs first: run_id, started, finished (UTC), status (ok, failed, partial, behind), day, writes, failed, error."""
+    def runs(self, limit: int = 20, kind: str | None = None) -> pd.DataFrame:
+        """The newest runs (of kind, None = every kind) first: run_id, started, finished (UTC), status (ok, failed, partial, behind),
+        day, writes, failed, error, kind (RUN_KINDS)."""
+        where, params = _where(("kind = ?", kind))
         return self._frame(
             "SELECT run_id, CAST(started AS VARCHAR) AS started, CAST(finished AS VARCHAR) AS finished, status, CAST(day AS VARCHAR) AS day,"
-            " writes, failed, error FROM runs ORDER BY run_id DESC LIMIT ?",
-            [int(limit)],
+            f" writes, failed, error, kind FROM runs{where} ORDER BY run_id DESC LIMIT ?",
+            [*params, int(limit)],
         )
 
     def issues(self, since: str | None = None, kinds: Iterable[str] | None = None) -> pd.DataFrame:

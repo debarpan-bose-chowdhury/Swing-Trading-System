@@ -12,6 +12,11 @@
 Exit codes: 0 ok, 1 failed (or a usage error), 2 busy (another writer holds the store), 3 behind or missing (the newest final session
 is not stored, the history needs a backfill, or there is no store yet). update --scheduled turns 2 and 3 into 0 (services.schedule).
 
+update and backfill append to <home>/logs/marketdata.log (rotated, a few files of 1 MB), since Task Scheduler keeps no output of a
+scheduled run: the start, the progress the run logs, its summary, the real exit code (and the 0 Task Scheduler was told instead) and
+the traceback of anything uncaught. check, status and a refused command write no log and create no home. clear-refusal and import-tri
+are maintenance writes: they never count as the last run, and on a home with no store they create none (exit 3: backfill first).
+
 The environment is config.load_env(): the process environment, with the SmartAPI and SMTP secrets it leaves unset read from the
 git-ignored marketdata/credentials.env (or the file MARKETDATA_CREDENTIALS names). Secret values are never printed or logged: status
 says only whether they are set. check and status read the store only and load no source.
@@ -21,18 +26,24 @@ import argparse
 import json
 import logging
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from marketdata import config
 from marketdata.core.calendar import IST
 from marketdata.credentials import CREDENTIALS, unset
 from marketdata.errors import Busy
-from marketdata.read.report import EXIT, describe, health, status_lines, verdict
+from marketdata.read.report import EXIT, Health, describe, health, status_lines, verdict
 from marketdata.services import schedule
+from marketdata.storage.duckdb_store import DB_NAME
 
 log = logging.getLogger("marketdata.cli")
+LOGGED = ("update", "backfill")  # the commands that write the run log
+LOG_FILE, LOG_BYTES, LOG_BACKUPS = "marketdata.log", 1_000_000, 5
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
 class UsageError(Exception):
@@ -100,32 +111,96 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return EXIT["failed"]
     except SystemExit as e:  # --help
         return int(e.code or 0)
-    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    level = logging.INFO if args.verbose else logging.WARNING
+    stderr = logging.StreamHandler()
+    stderr.setLevel(level)  # the run log's INFO records reach stderr only with -v
+    logging.basicConfig(level=level, format=LOG_FORMAT, handlers=[stderr])
     env = config.load_env(env)
     now = now or datetime.now(IST)
     try:
         cfg = config.load_config(env=env)
-        return COMMANDS[args.command](args, cfg, env, now)
-    except Busy as e:
-        print(f"busy: {e}", file=sys.stderr)
-        return EXIT["busy"]
-    except (ValueError, OSError) as e:
+        with run_log(args, config.home(cfg, env)):
+            return _command(args, cfg, env, now)
+    except (ValueError, OSError) as e:  # the config, or the log folder
         print(f"error: {e}", file=sys.stderr)
         return EXIT["failed"]
 
 
-def _update(args, cfg, env, now) -> int:
-    result = run_update(cfg, now, env=env)
+def _command(args, cfg, env, now) -> int:
+    try:
+        return COMMANDS[args.command](args, cfg, env, now)
+    except Busy as e:
+        print(f"busy: {e}", file=sys.stderr)
+        log.info("exit 2 (busy): %s", e)
+        return EXIT["busy"]
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        log.info("exit 1 (error): %s", e)
+        return EXIT["failed"]
+
+
+@contextmanager
+def run_log(args, home: Path) -> Iterator[None]:
+    """For update and backfill: append the marketdata loggers' INFO records to <home>/logs/marketdata.log while the command runs, and
+    the traceback of an exception it lets out (re-raised). Not for a home inside the repository (the store refuses it)."""
+    if args.command not in LOGGED or ((config.REPO / ".git").exists() and home.resolve().is_relative_to(config.REPO.resolve())):
+        yield
+        return
+    (home / "logs").mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(home / "logs" / LOG_FILE, maxBytes=LOG_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    handler.setLevel(logging.INFO)
+    top = logging.getLogger("marketdata")
+    level = top.level
+    top.addHandler(handler)
+    top.setLevel(logging.INFO)
+    try:
+        log.info("%s: started (store in %s)", _invocation(args), home)
+        yield
+    except Exception:
+        # to the file only: the interpreter prints the traceback to stderr itself
+        handler.handle(log.makeRecord(log.name, logging.ERROR, __file__, 0, "uncaught exception: exit 1", None, sys.exc_info()))
+        raise
+    finally:
+        top.removeHandler(handler)
+        top.setLevel(level)
+        handler.close()
+
+
+def _invocation(args) -> str:
+    words = [args.command]
+    if getattr(args, "scheduled", False):
+        words.append("--scheduled")
+    words += [f"{flag} {value}" for flag, value in (("--from", getattr(args, "start", None)), ("--to", getattr(args, "end", None))) if value]
+    return " ".join(words)
+
+
+def _finish(result, scheduled: bool = False) -> int:
+    """Print and log the run's summary; log its exit code. Scheduled, behind and busy are reported as 0: not a failure a restart can
+    fix, the next trigger catches up (services.schedule)."""
     print(result.summary)
-    if args.scheduled and result.exit_code in (EXIT["busy"], EXIT["behind"]):
-        return EXIT["ok"]  # not a failure a restart can fix: the next trigger catches up (services.schedule)
-    return result.exit_code
+    code = result.exit_code
+    told = EXIT["ok"] if scheduled and code in (EXIT["busy"], EXIT["behind"]) else code
+    log.info("%s", result.summary)
+    log.info("exit %d (%s)%s", code, result.status, f", reported to Task Scheduler as {told}" if told != code else "")
+    return told
+
+
+def _update(args, cfg, env, now) -> int:
+    return _finish(run_update(cfg, now, env=env), args.scheduled)
 
 
 def _backfill(args, cfg, env, now) -> int:
-    result = run_backfill(cfg, args.start or cfg["historyStart"], args.end, now=now, env=env)
-    print(result.summary)
-    return result.exit_code
+    return _finish(run_backfill(cfg, args.start or cfg["historyStart"], args.end, now=now, env=env))
+
+
+def _no_store(cfg: dict, env: Mapping[str, str]) -> bool:
+    """A maintenance command on a home with no store: say a backfill comes first (the Missing line) and create none."""
+    found = Health(config.home(cfg, env), cfg, None)
+    if (found.home / DB_NAME).exists():
+        return False
+    print("\n".join(verdict(found)[1]), file=sys.stderr)
+    return True
 
 
 def _check(args, cfg, env, now) -> int:
@@ -155,6 +230,8 @@ def _clear_refusal(args, cfg, env, now) -> int:
     if args.source not in config.SOURCE_NAMES:
         print(f"unknown source {args.source!r} (one of {', '.join(config.SOURCE_NAMES)})", file=sys.stderr)
         return EXIT["failed"]
+    if _no_store(cfg, env):
+        return EXIT["behind"]
     from marketdata.services.update import clear_refusal, open_store
 
     store = open_store(cfg, env)
@@ -174,10 +251,12 @@ def _import_tri(args, cfg, env, now) -> int:
     from marketdata.services.run import next_run_id
     from marketdata.services.update import open_store
 
+    if _no_store(cfg, env):
+        return EXIT["behind"]
     df = import_tri_csv(args.csv, args.name)
     store = open_store(cfg, env)
     try:
-        with store.hold(), store.write(None, next_run_id(store)) as w:
+        with store.hold(), store.write(None, next_run_id(store), kind="maintenance") as w:
             w.upsert_tri(df, source="niftyindices_csv")
     finally:
         store.close()

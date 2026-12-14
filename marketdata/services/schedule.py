@@ -1,15 +1,20 @@
 """The Windows Task Scheduler task that runs the daily update at least once a day (spec 6.9): `python -m marketdata schedule`.
 
 One task, "MarketData Update", three triggers: daily at 20:30 IST (the start boundary carries +05:30, so a PC clock in UTC still runs
-it at 20:30 IST), at computer start-up and at log-on. Settings: StartWhenAvailable (a start missed while the PC was off or asleep runs
-as soon as it can), WakeToRun, LogonType S4U (runs whether or not the user is logged on, no password stored; registering it may need
-an elevated prompt), MultipleInstancesPolicy IgnoreNew (a boot or log-on trigger during a run starts no second one), ExecutionTimeLimit
-PT4H, RestartOnFailure every PT30M up to 6 times, and the battery rules off (a laptop on battery still runs it).
+it at 20:30 IST) and again every 30 minutes until 23:30, at computer start-up and at log-on. The evening's repetition is the retry of
+spec 6.9 layer 1: a late NSE file, a list NSE serves for the day only (surveillance, market caps: a run the next day can't fetch it)
+and a failed run each get six more tries that evening, whatever RestartOnFailure makes of the exit code. A run on a current store
+calls no source beyond the once-a-day holiday fetch, and IgnoreNew drops a repetition while a run is still going.
+
+Settings: StartWhenAvailable (a start missed while the PC was off or asleep runs as soon as it can), WakeToRun, LogonType S4U (runs
+whether or not the user is logged on, no password stored; registering it may need an elevated prompt), MultipleInstancesPolicy
+IgnoreNew (a repetition, boot or log-on trigger during a run starts no second one), ExecutionTimeLimit PT4H, RestartOnFailure every
+PT30M up to 6 times, and the battery rules off (a laptop on battery still runs it).
 
 The action runs `uv run --project <repo>\\marketdata python -m marketdata update --scheduled` in the repo root. --scheduled exits 0
 when the run is behind (NSE's files not out yet, a backfill still to run) or busy (another run holds the store): neither is a failure
 a restart can fix, and Microsoft's documentation of RestartOnFailure says only "if the task fails for any reason", so the task never
-hands Task Scheduler a non-zero code for them. The catch-up comes from the next trigger (daily, boot, log-on) and StartWhenAvailable,
+hands Task Scheduler a non-zero code for them. The catch-up comes from the next trigger (the evening's repetition, daily, boot, log-on) and StartWhenAvailable,
 and each run fills every session since the newest stored one. A real failure (exit 1) is passed on.
 
 schtasks /Create /XML needs the file in UTF-16 (with its byte order mark); install writes a temporary one and removes it. Off Windows
@@ -49,6 +54,7 @@ SETTINGS = {
     "Priority": "7",
 }
 RESTART = {"Interval": "PT30M", "Count": "6"}
+REPEAT = {"Interval": "PT30M", "Duration": "PT3H", "StopAtDurationEnd": "false"}  # the daily trigger: 20:30 to 23:30 IST (a run under way finishes)
 ADMIN_HINT = "registering a task that runs whether or not you are logged on may need an administrator prompt: open one and run it again"
 
 Runner = Callable[[list[str]], subprocess.CompletedProcess]
@@ -91,9 +97,13 @@ def task_xml(python_cmd: list[str], repo: PurePath, at: str = "20:30", *, user: 
     ET.register_namespace("", NS)
     task = ET.Element(f"{{{NS}}}Task", {"version": "1.2"})
     info = _sub(task, "RegistrationInfo")
-    _sub(info, "Description", f"Market data daily update (python -m marketdata update): at {at} IST, at start-up and at log-on; each run catches up.")
+    what = f"at {at} IST and every 30 minutes for 3 hours, at start-up and at log-on; each run catches up"
+    _sub(info, "Description", f"Market data daily update (python -m marketdata update): {what}.")
     triggers = _sub(task, "Triggers")
     daily = _sub(triggers, "CalendarTrigger")
+    repeat = _sub(daily, "Repetition")  # first: the order Task Scheduler exports a CalendarTrigger in
+    for key, value in REPEAT.items():
+        _sub(repeat, key, value)
     _sub(daily, "StartBoundary", f"{FIRST_DAY.isoformat()}T{at}:00+05:30")
     _sub(daily, "Enabled", "true")
     _sub(_sub(daily, "ScheduleByDay"), "DaysInterval", "1")

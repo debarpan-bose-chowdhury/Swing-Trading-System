@@ -34,6 +34,11 @@ def test_task_xml_settings():
     daily = triggers[0]
     assert text(daily, "t:StartBoundary").endswith("T20:30:00+05:30")  # IST, whatever the PC's own time zone
     assert text(daily, "t:ScheduleByDay/t:DaysInterval") == "1"
+    # every 30 minutes for 3 hours (20:30 to 23:30 IST): a late NSE file, a today-only list or a failed run gets the evening's retries,
+    # whatever RestartOnFailure makes of the exit code; Repetition first, in the order Task Scheduler exports a CalendarTrigger
+    assert [c.tag.split("}")[1] for c in daily] == ["Repetition", "StartBoundary", "Enabled", "ScheduleByDay"]
+    assert text(daily, "t:Repetition/t:Interval") == "PT30M" and text(daily, "t:Repetition/t:Duration") == "PT3H"
+    assert text(daily, "t:Repetition/t:StopAtDurationEnd") == "false"
     assert text(triggers[2], "t:UserId") == r"BEAST\deba"
     assert text(root, "t:Principals/t:Principal/t:LogonType") == "S4U" and text(root, "t:Principals/t:Principal/t:UserId") == r"BEAST\deba"
     s = "t:Settings/"
