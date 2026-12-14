@@ -20,6 +20,7 @@ from marketdata.credentials import CREDENTIALS, unset
 from marketdata.services.ratelimit import Breaker, TokenBucket
 
 PACKAGED = Path(__file__).with_name("config.json")
+REPO = Path(__file__).resolve().parents[1]  # nseFiles.localDirs entries that are relative resolve against it
 CREDENTIALS_FILE = Path(__file__).with_name("credentials.env")  # git-ignored; credentials.env.example is the template
 SECRET_NAMES = (*CREDENTIALS, "SMTP_USER", "SMTP_PASSWORD")
 FREE_KEYS = {"_comment"}  # allowed anywhere in an overlay
@@ -100,6 +101,12 @@ def limits(cfg: dict, source: str) -> SourceLimits:
     )
 
 
+def local_dirs(cfg: dict) -> list[Path]:
+    """config nseFiles.localDirs: folders NseFiles reads a day's file from before the network (a relative entry resolves against the
+    repository root, so the default backtest/data/bhav/raw is the backtest's bhavcopy cache: <ISO day>.csv and <ISO day>.missing)."""
+    return [p if (p := Path(d).expanduser()).is_absolute() else REPO / p for d in cfg["nseFiles"].get("localDirs") or []]
+
+
 def orders(cfg: dict) -> dict[str, list[str]]:
     """Data set -> its source names in order (config sources.<dataset>.order)."""
     return {dataset: list(block["order"]) for dataset, block in cfg["sources"].items()}
@@ -175,7 +182,7 @@ def build_sources(
     built.registry["nse_files"] = NseFiles(
         client("nse_files"),
         cache_dir,
-        [Path(d) for d in nse.get("localDirs") or []],
+        local_dirs(cfg),
         calendar=calendar,
         now=now,
         limits=limits(cfg, "nse_files"),
