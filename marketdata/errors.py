@@ -1,0 +1,34 @@
+"""Errors the market data module raises."""
+
+
+class MarketDataError(Exception):
+    """Base of every market data error."""
+
+
+class SourceError(MarketDataError):
+    """A source failed to give what was asked."""
+
+    def __init__(self, source: str, reason: str):
+        super().__init__(f"{source}: {reason}")
+        self.source = source
+        self.reason = reason
+
+
+class RateLimited(SourceError):
+    """The source refused a call for its rate limit."""
+
+
+class NotPublished(SourceError):
+    """The day's file isn't out yet."""
+
+
+class Busy(MarketDataError):
+    """Another writer holds the store lock."""
+
+
+class Stale(MarketDataError):
+    """The store is behind: these final sessions are missing."""
+
+    def __init__(self, missing_sessions: list[str]):
+        super().__init__(f"store is missing {len(missing_sessions)} session(s): {', '.join(missing_sessions)}")
+        self.missing_sessions = missing_sessions
