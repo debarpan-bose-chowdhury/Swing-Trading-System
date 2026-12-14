@@ -1,12 +1,18 @@
-"""Corporate-action adjustment: standard back-adjustment of raw bars, and splits implied by the exchange's prev_close.
+"""Corporate-action adjustment: standard back-adjustment of raw bars, and splits found in the bars themselves.
 
 Walking ex-dates newest first, a split or bonus with ratio r multiplies every earlier row's prices by 1/r (and its volume by r); a
 dividend d multiplies every earlier row's prices by (1 - d / the close on the trading row before the ex-date). "splits" applies only
 splits and bonuses, "total" both, "raw" neither. The newest row's factor is always 1.0. An ex-date with no row of its own adjusts the
 rows before it; one on or before the first row, or after the last, changes nothing.
+
+Splits are found two ways, because it is not yet known whether NSE adjusts the bhavcopy's prev_close on an ex-date (the old
+backtest adjuster found it unadjusted on 171 of 171 real splits): implied_actions reads them from prev_close, and tape_actions from
+what a split does to the price and volume series (a port of backtest.adjust.events). confirm merges source actions with implied ones.
 """
 
+import math
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Literal, get_args
 
 import numpy as np
@@ -19,6 +25,9 @@ Mode = Literal["raw", "splits", "total"]
 NICE_RATIOS = (1.5, 5 / 3, 1.75, 2, 2.5, 3, 4, 5, 6, 8, 10, 20, 50, 100)
 PRICE_COLS = ("open", "high", "low", "close", "prev_close")
 IMPLIED_SOURCE = "nse_prev_close"
+TAPE_SOURCE = "tape"
+# tape_actions' rules, the same values as backtest.adjust.DEFAULTS (see tape_actions).
+TAPE_RULES = {"minMove": 0.30, "niceTolerance": 0.05, "volumeWindow": 10, "volumeTolerance": 0.40, "minPost": 5, "tightTolerance": 0.03, "crashSpike": 4.0}
 
 
 def _check_mode(mode: str) -> None:
@@ -105,26 +114,93 @@ def implied_actions(bars: pd.DataFrame, tol: float = 0.005) -> list[Action]:
 
 
 def confirm(actions: list[Action], implied: list[Action], tol: float) -> tuple[list[Action], list[str]]:
-    """(source actions confirmed, one line per disagreement). A split or bonus is confirmed when an implied one has its symbol, ex-date
-    and ratio within tol; a ratio that differs, or a split seen on one side only, is a disagreement. Dividends cannot be implied from
-    prev_close and pass through unchecked."""
-    seen = {(a.symbol, a.ex_date): a for a in implied}
-    matched, confirmed, notes = set(), [], []
+    """(actions to use, one note per disagreement). Every source action is used (dividends, and splits prev_close does not show, pass
+    without a note), except that where both sides have a split or bonus for a symbol and ex-date and the source ratios' product differs
+    from the implied ratio by more than tol, the implied ratio replaces them, keeping the source's kind. An implied split no source has
+    for its symbol and ex-date is added. Each replacement and each addition gets a note: the exchange's own factor is authoritative."""
+    if not tol >= 0:
+        raise ValueError(f"tol must be >= 0, got {tol}")
+    shown = {(a.symbol, a.ex_date): a for a in implied if a.kind != "dividend"}
+    source: dict[tuple[str, str], list[Action]] = {}
     for a in actions:
-        if a.kind == "dividend":
-            confirmed.append(a)
+        if a.kind != "dividend":
+            source.setdefault((a.symbol, a.ex_date), []).append(a)
+    swap, notes = {}, []
+    for key, group in source.items():
+        imp = shown.get(key)
+        ratio = math.prod(a.ratio for a in group)
+        if imp is None or abs(ratio / imp.ratio - 1) <= tol:
             continue
+        kinds = {a.kind for a in group}
+        swap[key] = replace(imp, kind=kinds.pop() if len(kinds) == 1 else "split")
+        said = " x ".join(f"{a.source} {a.kind} {a.ratio:g}" for a in group)
+        notes.append(f"{key[0]} {key[1]}: {said} vs {imp.ratio:g} implied by prev_close; using {imp.ratio:g}")
+    used, done = [], set()
+    for a in actions:
         key = (a.symbol, a.ex_date)
-        imp = seen.get(key)
-        if imp is None:
-            notes.append(f"{a.symbol} {a.ex_date}: {a.source} {a.kind} {a.ratio:g}, none implied by prev_close")
-            continue
-        matched.add(key)
-        if abs(a.ratio / imp.ratio - 1) <= tol:
-            confirmed.append(a)
-        else:
-            notes.append(f"{a.symbol} {a.ex_date}: {a.source} {a.kind} {a.ratio:g} vs {imp.ratio:g} implied by prev_close")
-    for key, imp in seen.items():
-        if key not in matched:
-            notes.append(f"{imp.symbol} {imp.ex_date}: split {imp.ratio:g} implied by prev_close, none from the source")
-    return confirmed, notes
+        if a.kind == "dividend" or key not in swap:
+            used.append(a)
+        elif key not in done:
+            used.append(swap[key])
+            done.add(key)
+    for key, imp in shown.items():
+        if key not in source:
+            used.append(imp)
+            notes.append(f"{imp.symbol} {imp.ex_date}: {imp.kind} {imp.ratio:g} implied by prev_close, none from the source; added")
+    return used, notes
+
+
+def _nearest_nice(k: float, tol: float) -> float | None:
+    best = min(NICE_RATIOS, key=lambda n: abs(k / n - 1))
+    return best if abs(k / best - 1) <= tol else None
+
+
+def tape_actions(bars: pd.DataFrame, rules: dict | None = None) -> tuple[list[Action], list[str]]:
+    """(splits found in one symbol's price and volume series, one note per unresolved break), ported from backtest.adjust.events.
+
+    A day whose close moved by a factor k beyond 1 / (1 - minMove) is judged on the volumeWindow sessions before and after it: a usual
+    factor (NICE_RATIOS within niceTolerance) whose volume level shifts the same way (within volumeTolerance), or one within
+    tightTolerance of the price on a day that is not a crash (a one-day volume spike over crashSpike x the normal level that does not
+    last), is a split (ratio k for a fall, 1/k for a rise: a reverse split). A move whose volume level stays within 0.5x to 2x is a
+    real move, and one with fewer than minPost sessions on either side is pending: neither gives an action or a note. Anything else
+    is an unresolved break. rules override TAPE_RULES. Rows without a positive close are skipped, as the old adjuster dropped them;
+    dates must be strictly ascending."""
+    unknown = sorted(set(rules or {}) - set(TAPE_RULES))
+    if unknown:
+        raise ValueError(f"unknown tape rules {unknown}, known: {sorted(TAPE_RULES)}")
+    tol = {**TAPE_RULES, **(rules or {})}
+    missing = [c for c in ("symbol", "date", "close", "volume") if c not in bars.columns]
+    if missing:
+        raise ValueError(f"tape_actions needs columns {missing}")
+    symbols = sorted(bars.symbol.unique())
+    if len(symbols) > 1:
+        raise ValueError(f"tape_actions takes one symbol, got {symbols}")
+    dates = np.asarray(bars.date, dtype=str)
+    if len(dates) > 1 and not (dates[1:] > dates[:-1]).all():
+        raise ValueError("dates must be strictly ascending")
+    close = bars.close.to_numpy(np.float64)
+    keep = close > 0  # False for NaN too
+    dates, close, vol = dates[keep], close[keep], bars.volume.to_numpy(np.float64)[keep]
+    acts, notes = [], []
+    if len(close) < 2:
+        return acts, notes
+    symbol, w = str(symbols[0]), tol["volumeWindow"]
+    r_all = close[1:] / close[:-1]
+    k_all = np.where(r_all < 1, 1 / r_all, r_all)
+    for i in np.flatnonzero(k_all > 1 / (1 - tol["minMove"])) + 1:  # the old loop's per-day screen, done for every day at once
+        r, k = r_all[i - 1], k_all[i - 1]
+        pre, post = vol[max(0, i - w):i], vol[i:i + w]
+        if len(post) < tol["minPost"] or len(pre) < tol["minPost"] or np.median(pre) <= 0:
+            continue  # pending
+        pre_med = float(np.median(pre))
+        vr = float(np.median(post) / pre_med)
+        n = _nearest_nice(k, tol["niceTolerance"])
+        tight = bool(n) and tol["tightTolerance"] > 0 and abs(k / n - 1) <= tol["tightTolerance"]  # 0 turns the price-only rule off
+        crash = vol[i] > tol["crashSpike"] * pre_med and vr < 1.5  # a one-day volume spike that does not stay: news, not a share-count change
+        vol_ok = bool(n) and (abs(vr / n - 1) <= tol["volumeTolerance"] if r < 1 else abs(vr * n - 1) <= tol["volumeTolerance"])
+        if n and (vol_ok or (tight and not crash)):
+            acts.append(Action(symbol, str(dates[i]), "split", float(n) if r < 1 else 1.0 / n, None, TAPE_SOURCE))
+        elif not 0.5 <= vr <= 2.0:
+            why = f"no usual factor near {k:.2f}" if n is None else f"the volume does not follow factor {n:g}"
+            notes.append(f"{symbol} {dates[i]}: unresolved break, close x{r:.3f} and volume x{vr:.2f}: {why}, and the volume level shifted")
+    return acts, notes

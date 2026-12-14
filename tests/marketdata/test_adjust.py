@@ -1,15 +1,18 @@
-"""Adjustment: back-adjustment factors, adjusted frames, splits implied by prev_close, and confirmation against a source."""
+"""Adjustment: back-adjustment factors, adjusted frames, splits implied by prev_close or by the tape, and confirmation against a source."""
 
+import json
 import unittest
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from backtest import adjust as old_adjust
-from marketdata.core.adjust import NICE_RATIOS, adjust_frame, confirm, factors, implied_actions
+from marketdata.core.adjust import NICE_RATIOS, TAPE_RULES, adjust_frame, confirm, factors, implied_actions, tape_actions
 from marketdata.core.models import Action
 
+REPO = Path(__file__).resolve().parents[2]
 D = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
 
 
@@ -130,37 +133,123 @@ class ImpliedTests(unittest.TestCase):
         self.assertEqual(got, [Action("BBB", D[1], "split", 2.0, None, "nse_prev_close")])
 
 
+def implied(ex_date, ratio, symbol="AAA"):
+    return Action(symbol, ex_date, "split", ratio, None, "nse_prev_close")
+
+
 class ConfirmTests(unittest.TestCase):
     def test_confirm_reports_disagreement(self):
-        implied = [Action("AAA", D[2], "split", 5.0, None, "nse_prev_close")]
-        ok, notes = confirm([split(D[2], 4.0)], implied, 0.005)
-        self.assertEqual(ok, [])
+        used, notes = confirm([split(D[2], 4.0)], [implied(D[2], 5.0)], 0.005)
+        self.assertEqual(used, [implied(D[2], 5.0)])  # the exchange's own factor wins
         self.assertEqual(len(notes), 1)
-        self.assertIn("AAA", notes[0])
-        self.assertIn(D[2], notes[0])
-        self.assertIn("4", notes[0])
-        self.assertIn("5", notes[0])
+        for part in ("AAA", D[2], "yahoo", "4", "5"):
+            self.assertIn(part, notes[0])
 
-    def test_agreeing_actions_are_confirmed_and_dividends_pass_through(self):
-        implied = [Action("AAA", D[2], "split", 5.0, None, "nse_prev_close")]
-        acts = [split(D[2], 5.0, kind="bonus"), dividend(D[1], 2.0)]
-        self.assertEqual(confirm(acts, implied, 0.005), (acts, []))
+    def test_a_disagreeing_bonus_keeps_its_kind_and_takes_the_implied_ratio(self):
+        used, notes = confirm([split(D[2], 4.0, kind="bonus")], [implied(D[2], 5.0)], 0.005)
+        self.assertEqual((used, len(notes)), ([Action("AAA", D[2], "bonus", 5.0, None, "nse_prev_close")], 1))
 
-    def test_a_split_on_one_side_only_is_a_disagreement(self):
-        implied = [Action("AAA", D[3], "split", 2.0, None, "nse_prev_close")]
-        ok, notes = confirm([split(D[2], 5.0)], implied, 0.005)
-        self.assertEqual(ok, [])
+    def test_agreeing_actions_pass_through_without_a_note(self):
+        acts = [split(D[2], 5.0, kind="bonus")]
+        self.assertEqual(confirm(acts, [implied(D[2], 5.02)], 0.005), (acts, []))  # 0.4% apart: within tol
+
+    def test_dividends_pass_through(self):
+        acts = [dividend(D[1], 2.0), dividend(D[3], 1.0, symbol="BBB")]
+        self.assertEqual(confirm(acts, [], 0.005), (acts, []))
+
+    def test_a_source_split_prev_close_does_not_show_passes_without_a_note(self):
+        acts = [split(D[2], 5.0), dividend(D[1], 2.0)]
+        self.assertEqual(confirm(acts, [], 0.005), (acts, []))
+
+    def test_an_implied_split_no_source_has_is_added_with_a_note(self):
+        acts = [split(D[2], 5.0), dividend(D[3], 2.0)]  # a dividend on the implied day is no split
+        used, notes = confirm(acts, [implied(D[3], 2.0), implied(D[2], 3.0, symbol="BBB")], 0.005)
+        self.assertEqual(used, acts + [implied(D[3], 2.0), implied(D[2], 3.0, symbol="BBB")])
         self.assertEqual(len(notes), 2)
-        self.assertTrue(any(D[2] in n for n in notes) and any(D[3] in n for n in notes))
+        self.assertTrue(D[3] in notes[0] and "BBB" in notes[1])
+
+    def test_two_source_actions_on_one_day_are_checked_together(self):
+        acts = [split(D[2], 2.0), split(D[2], 2.0, kind="bonus")]
+        self.assertEqual(confirm(acts, [implied(D[2], 4.0)], 0.005), (acts, []))
+        used, notes = confirm(acts, [implied(D[2], 5.0)], 0.005)
+        self.assertEqual((used, len(notes)), ([implied(D[2], 5.0)], 1))  # replaced once, not once per source action
+
+    def test_a_negative_tolerance_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "tol"):
+            confirm([], [], -0.1)
 
 
-# The scenarios tests/backtest/test_universe.py (AdjustTests) feeds backtest/adjust.py, with the true share-count factor of each
-# (old close / new close for a split or bonus; None for a real price move). prev_close is what an exchange that adjusts prev_close on
-# an ex-date would publish: the previous close divided by that factor on the ex-date, the previous close itself on every other day.
+def steps(n, a, b, at=20):
+    return np.r_[np.full(at, a), np.full(n - at, b)]
+
+
+class TapeTests(unittest.TestCase):
+    def test_a_bonus_is_a_tape_split(self):
+        days = weekdays("2024-01-01", 40)
+        acts, notes = tape_actions(frame(days, steps(40, 200.0, 100.0), steps(40, 1000.0, 2000.0)))
+        self.assertEqual((acts, notes), ([Action("AAA", days[20], "split", 2.0, None, "tape")], []))
+        self.assertIsInstance(acts[0].ratio, float)
+
+    def test_a_reverse_split_has_a_ratio_below_one(self):
+        days = weekdays("2024-01-01", 40)
+        acts, notes = tape_actions(frame(days, steps(40, 10.0, 50.0), steps(40, 1000.0, 200.0)))
+        self.assertEqual((acts, notes), ([Action("AAA", days[20], "split", 0.2, None, "tape")], []))
+
+    def test_an_unresolved_break_is_one_note_with_the_reason(self):
+        days = weekdays("2024-01-01", 40)
+        acts, notes = tape_actions(frame(days, steps(40, 100.0, 55.0), steps(40, 1000.0, 3000.0)))  # 1.82x is near 1.75, volume x3 is not
+        self.assertEqual((acts, len(notes)), ([], 1))
+        for part in ("AAA", days[20], "unresolved", "x0.550", "x3.00", "factor 1.75"):
+            self.assertIn(part, notes[0])
+        _, notes = tape_actions(frame(days, steps(40, 100.0, 45.0), steps(40, 1000.0, 3000.0)))  # 2.22x: 11% from both 2 and 2.5
+        self.assertEqual(len(notes), 1)
+        self.assertIn("no usual factor near 2.22", notes[0])
+
+    def test_moves_and_pending_are_neither_actions_nor_notes(self):
+        days = weekdays("2024-01-01", 40)
+        spike = np.full(40, 1000.0)
+        spike[20:22] = 20000.0
+        self.assertEqual(tape_actions(frame(days, steps(40, 100.0, 55.0), spike)), ([], []))  # a crash: move
+        self.assertEqual(tape_actions(frame(days[:30], steps(30, 100.0, 50.0, at=27))), ([], []))  # pending
+
+    def test_rules_override_the_defaults(self):
+        days = weekdays("2012-01-02", 200)
+        bars = frame(days, steps(200, 200.0, 40.0, at=100), steps(200, 1000.0, 2500.0, at=100))  # 5:1, volume only x2.5
+        self.assertEqual(tape_actions(bars)[0], [Action("AAA", days[100], "split", 5.0, None, "tape")])  # exact 5: price-only rule
+        acts, notes = tape_actions(bars, {"tightTolerance": 0.0, "volumeTolerance": 0.4})
+        self.assertEqual((acts, len(notes)), ([], 1))
+        self.assertIn("factor 5", notes[0])
+
+    def test_rows_without_a_positive_close_are_skipped(self):
+        days = weekdays("2024-01-01", 41)
+        close = np.r_[np.full(20, 200.0), np.nan, np.full(20, 100.0)]
+        close[5] = 0.0
+        volume = np.r_[np.full(20, 1000.0), 0.0, np.full(20, 2000.0)]
+        acts, _ = tape_actions(frame(days, close, volume))
+        self.assertEqual(acts, [Action("AAA", days[21], "split", 2.0, None, "tape")])
+
+    def test_an_empty_frame_has_nothing(self):
+        self.assertEqual(tape_actions(frame([], [], prev_close=[])), ([], []))
+
+    def test_bad_input_is_refused(self):
+        days = weekdays("2024-01-01", 4)
+        bars = frame(days, [10, 10, 10, 10])
+        with self.assertRaisesRegex(ValueError, "one symbol"):
+            tape_actions(pd.concat([bars, frame(days, [10, 10, 10, 10], symbol="BBB")], ignore_index=True))
+        with self.assertRaisesRegex(ValueError, "volume"):
+            tape_actions(bars.drop(columns="volume"))
+        with self.assertRaisesRegex(ValueError, "ascending"):
+            tape_actions(bars.iloc[[1, 0, 2, 3]])
+        with self.assertRaisesRegex(ValueError, "ascending"):
+            tape_actions(bars.iloc[[0, 1, 1, 2]])
+        with self.assertRaisesRegex(ValueError, "minmove"):
+            tape_actions(bars, {"minmove": 0.3})
+
+
+# The inline scenarios tests/backtest/test_universe.py feeds backtest/adjust.py (AdjustTests, ValidateTests and TuneTests), with the
+# true share-count factor of each (old close / new close for a split or bonus; None for a real price move), plus two longer series
+# that put several events in one name. prev_close is used only by the implied_actions test.
 def _scenarios():
-    def steps(n, a, b, at=20):
-        return np.r_[np.full(at, a), np.full(n - at, b)]
-
     spike = np.full(40, 1000.0)
     spike[20:22] = 20000.0
     one_day = np.full(40, 1000.0)
@@ -175,16 +264,64 @@ def _scenarios():
         ("small move", steps(30, 100.0, 75.0, at=15), np.full(30, 1000.0), None),
         ("halving three sessions before the end", steps(30, 100.0, 50.0, at=27), np.full(30, 1000.0), None),
         ("price noise around the factor", steps(40, 200.0, 96.0), steps(40, 1000.0, 1800.0), 2.0),
+        ("validate: 2:1 over 120 days", steps(120, 200.0, 100.0, at=60), steps(120, 1000.0, 2000.0, at=60), 2.0),
+        ("tune: 5:1 with volume x2.5", steps(200, 200.0, 40.0, at=100), steps(200, 1000.0, 2500.0, at=100), 5.0),
     ]
     out += [(f"bonus {k:.4g}", steps(40, 100.0, 100.0 / k), steps(40, 1000.0, 1000.0 * k), k) for k in (5 / 3, 1.75)]
     return out
 
 
+def _long_series():
+    """A split, a reverse split, two breaks (unresolved by default, 1.75 bonuses under the repo config) and a late, pending move in
+    one name; then a seeded random walk with splits, a reverse split and a crash on flat volume."""
+    close = np.r_[np.full(30, 400.0), np.full(30, 200.0), np.full(30, 1000.0), np.full(30, 550.0), np.full(30, 300.0), np.full(3, 150.0)]
+    volume = np.r_[np.full(30, 1000.0), np.full(30, 2000.0), np.full(30, 400.0), np.full(30, 1200.0), np.full(30, 3600.0), np.full(3, 3600.0)]
+    volume[90:92] = 9000.0
+    rng = np.random.default_rng(7)
+    n = 600
+    walk = 100 * np.exp(np.cumsum(rng.normal(0, 0.03, n)))
+    vol = rng.lognormal(7, 0.4, n)
+    for at, k in ((150, 2.0), (300, 5.0), (420, 0.1), (500, 1.5)):
+        walk[at:] /= k
+        vol[at:] *= k
+    walk[250:] *= 0.5  # a crash on flat volume
+    return [("several events in one name", close, volume), ("seeded random walk", walk, vol)]
+
+
 class OldAdjusterTests(unittest.TestCase):
+    RULE_SETS = {
+        "defaults": None,
+        "repo config": json.loads((REPO / "backtest/config/backtest.json").read_text())["universe"]["adjust"],
+        "tune: price-only rule off": {"tightTolerance": 0.0, "volumeTolerance": 0.4},
+    }
+
     def test_nice_ratios_are_the_old_adjusters(self):
         self.assertEqual(NICE_RATIOS, old_adjust.NICE)
 
+    def test_tape_rules_are_the_old_defaults(self):
+        self.assertEqual(TAPE_RULES, old_adjust.DEFAULTS)
+
     def test_matches_old_adjuster(self):
+        cases = [(name, close, volume) for name, close, volume, _ in _scenarios()] + _long_series()
+        found = set()
+        for rules_name, rules in self.RULE_SETS.items():
+            for name, close, volume in cases:
+                with self.subTest(rules=rules_name, scenario=name):
+                    days = weekdays("2012-01-02", len(close))
+                    ev = old_adjust.events(pd.DataFrame({"Date": days, "Close": close, "Volume": volume}), {**old_adjust.DEFAULTS, **(rules or {})})
+                    old = [(e.Date, "split" if e.kind == "split" else "reverse", float(e.k)) for e in ev.itertuples() if e.kind in ("split", "reverse")]
+                    acts, notes = tape_actions(frame(days, close, volume), rules)
+                    new = [(a.ex_date, "split" if a.ratio > 1 else "reverse", a.ratio if a.ratio > 1 else 1 / a.ratio) for a in acts]
+                    self.assertEqual([(d, kind) for d, kind, _ in new], [(d, kind) for d, kind, _ in old])
+                    np.testing.assert_allclose([k for *_, k in new], [k for *_, k in old], rtol=1e-12)
+                    self.assertTrue(all(a.kind == "split" and a.source == "tape" and a.symbol == "AAA" for a in acts))
+                    self.assertEqual([n.split()[1].rstrip(":") for n in notes], list(ev[ev.kind == "unresolved"].Date))
+                    found |= set(ev.kind)
+        self.assertEqual(found, {"split", "reverse", "move", "unresolved", "pending"})  # every kind of event is exercised
+
+    def test_implied_actions_reads_splits_from_prev_close(self):
+        # On the same scenarios, with the prev_close an exchange that adjusts it on an ex-date would publish (the previous close over
+        # the true factor on the ex-date, the previous close on every other day), implied_actions finds exactly the true splits.
         for name, close, volume, true_k in _scenarios():
             with self.subTest(name):
                 days = weekdays("2024-01-01", len(close))
@@ -192,7 +329,5 @@ class OldAdjusterTests(unittest.TestCase):
                 prev = np.r_[np.nan, close[:-1]]
                 if true_k is not None:
                     prev[at] = close[at - 1] / true_k
-                ev = old_adjust.events(pd.DataFrame({"Date": days, "Close": close, "Volume": volume}), old_adjust.DEFAULTS)
-                old = {(e.Date, round(e.k if e.kind == "split" else 1 / e.k, 9)) for e in ev.itertuples() if e.kind in ("split", "reverse")}
-                new = {(a.ex_date, round(a.ratio, 9)) for a in implied_actions(frame(days, close, volume, prev_close=prev))}
-                self.assertEqual(new, old)
+                got = [(a.ex_date, round(a.ratio, 9)) for a in implied_actions(frame(days, close, volume, prev_close=prev))]
+                self.assertEqual(got, [] if true_k is None else [(days[at], round(true_k, 9))])
