@@ -1,7 +1,7 @@
 """Yahoo Finance through yfinance: raw daily bars per stock, index bars (Sensex included), dividends and splits.
 
 A port of app.market.fetcher (auto_adjust=False with actions, group_by ticker, no threads, the tidy step, the rate-limit detector on
-yfinance's log), with the raw Close in place of today's split-adjusted use. Symbols map X -> X.NS; indices by name to ^NSEI, ^NSEBANK
+yfinance's log), with raw (traded) prices in place of today's split-adjusted ones. Symbols map X -> X.NS; indices by name to ^NSEI, ^NSEBANK
 and ^BSESN. yfinance is imported when a download runs, so marketdata imports without it.
 
 yfinance opens its own connections, so this source paces itself: bucket.take(cost=batch size) before each download and bucket.done()
@@ -9,14 +9,22 @@ after it, so the 15 s gap counts from the end of each batch (the Task 8 ruling) 
 given, hears every batch as HttpClient's would. A download that raises is a SourceError naming only the exception's type; a symbol
 missing from the answer is simply absent (the router treats it as missing).
 
+Yahoo's prices and volumes are split-adjusted even with auto_adjust=False, so stock bars are made raw again: each download runs to
+today (no end), so every later split is seen; a row's Open, High, Low and Close are multiplied by the product of the split ratios
+(new shares per old; a consolidation's is below 1) whose ex-date is after the row's date, and its Volume divided by it (rounded to
+whole shares, kept float like the module's adjusted volumes); then rows are cut to [start, end]. Index bars are left as Yahoo gives
+them: an index has no splits.
+
 Yahoo's dividends are on today's split-adjusted share basis; actions() turns each one back to the share basis of its own ex-date (the
-Action contract) by multiplying by every split after it. Splits are read up to today for that, whatever end is asked.
+Action contract) by multiplying by every split after it (a split on the dividend's own ex-date is not applied: Yahoo's figure for
+that day is already on the new basis). Splits are read up to today for that, whatever end is asked.
 """
 
 import logging
 import re
 from datetime import date, timedelta
 
+import numpy as np
 import pandas as pd
 
 from marketdata.core.models import BAR_COLS, Action, SourceLimits
@@ -54,6 +62,25 @@ def _next_day(day: str) -> str:
     return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 
 
+def _ratios(d: pd.DataFrame) -> np.ndarray:
+    """Each row's split ratio (1 where there is none) from a ticker frame's Stock Splits column."""
+    splits = pd.to_numeric(d.get("Stock Splits", pd.Series(0.0, index=d.index)), errors="coerce").fillna(0.0).to_numpy(np.float64)
+    return np.where(splits > 0, splits, 1.0)
+
+
+def _unsplit(d: pd.DataFrame) -> pd.DataFrame:
+    """A ticker frame (ISO date index) with Yahoo's split adjustment undone: OHLC x, Volume / the splits after each row's date."""
+    d = d.sort_index()
+    later = np.append(np.cumprod(_ratios(d)[::-1])[::-1][1:], 1.0)  # product of the ratios of the rows after each row
+    out = d.copy()
+    for col in ("Open", "High", "Low", "Close"):
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col], errors="coerce").to_numpy(np.float64) * later
+    if "Volume" in out.columns:
+        out["Volume"] = np.round(pd.to_numeric(out["Volume"], errors="coerce").to_numpy(np.float64) / later)
+    return out
+
+
 class Yahoo:
     """DailyBars (per stock, 50 to a download), IndexBars and CorporateActions from Yahoo. download defaults to yfinance.download."""
 
@@ -71,17 +98,16 @@ class Yahoo:
     def bars(self, day: str, symbols: list[str] | None) -> pd.DataFrame:
         if symbols is None:
             raise SourceError(NAME, "bars need a symbol list: Yahoo answers per stock")
-        frames = [self._bars({f"{s}.NS": s for s in symbols[i : i + BATCH]}, day, _next_day(day)) for i in range(0, len(symbols), BATCH)]
-        return _concat(frames)
+        return _concat([self._bars({f"{s}.NS": s for s in symbols[i : i + BATCH]}, day, day) for i in range(0, len(symbols), BATCH)])
 
     def history(self, symbol: str, start: str, end: str) -> pd.DataFrame:
-        return self._bars({f"{symbol}.NS": symbol}, start, _next_day(end))
+        return self._bars({f"{symbol}.NS": symbol}, start, end)
 
     # --- IndexBars ------------------------------------------------------------------------------------------------
     def index_bars(self, name: str, start: str, end: str) -> pd.DataFrame:
         """NIFTY 50, NIFTY BANK or SENSEX (case and spacing ignored); an empty frame for any other name."""
         code = INDEX_CODES.get(" ".join(name.split()).upper())
-        return _empty() if code is None else self._bars({code: name}, start, _next_day(end))
+        return _empty() if code is None else self._bars({code: name}, start, end, index=True)
 
     # --- CorporateActions -----------------------------------------------------------------------------------------
     def actions(self, start: str, end: str, symbols: list[str] | None) -> list[Action]:
@@ -96,11 +122,12 @@ class Yahoo:
         return out
 
     # --- downloads ------------------------------------------------------------------------------------------------
-    def _bars(self, tickers: dict[str, str], start: str, end_exclusive: str) -> pd.DataFrame:
-        last = (date.fromisoformat(end_exclusive) - timedelta(days=1)).isoformat()
-        raw = self._fetch(list(tickers), start=start, end=end_exclusive)
+    def _bars(self, tickers: dict[str, str], start: str, last: str, index: bool = False) -> pd.DataFrame:
+        """BAR_COLS from start to last. Stocks are downloaded to today and made raw (_unsplit); indices to last, as given."""
+        raw = self._fetch(list(tickers), start=start, end=_next_day(last)) if index else self._fetch(list(tickers), start=start)
         frames = []
-        for symbol, answer in _per_ticker(raw, tickers):
+        for symbol, given in _per_ticker(raw, tickers):
+            answer = given if index else _unsplit(given)
             prices = [c for c in PRICE if c != "Volume" and c in answer.columns]
             d = answer.dropna(how="all", subset=prices) if prices else answer.iloc[0:0]
             out = pd.DataFrame({"symbol": symbol, "date": d.index.to_numpy(dtype=object)})
@@ -120,11 +147,13 @@ class Yahoo:
             import yfinance  # noqa: PLC0415 - optional at import time; resolved per call
 
             download = yfinance.download
-        capture, yf_log = _Capture(), logging.getLogger("yfinance")
-        yf_log.addHandler(capture)
-        failure = None
         self.bucket.take(cost=len(tickers))
+        if self.breaker is not None and self.breaker.open:  # it may have opened while this call waited for its turn
+            raise Paused(NAME, "paused: too many rate-limit refusals this run")
+        capture, yf_log = _Capture(), logging.getLogger("yfinance")
+        failure = None
         try:
+            yf_log.addHandler(capture)
             raw = download(tickers, interval="1d", auto_adjust=False, actions=True, group_by="ticker", threads=False, progress=False, **dates)
         except Exception as exc:  # yfinance raises many types; only the type name is kept
             failure = (type(exc).__name__, bool(BLOCK.search(f"{type(exc).__name__} {exc}")))
@@ -162,8 +191,7 @@ def _per_ticker(raw: pd.DataFrame | None, tickers: dict[str, str]):
 def _actions(symbol: str, d: pd.DataFrame, start: str, end: str) -> list[Action]:
     dates = list(d.index)
     divs = pd.to_numeric(d.get("Dividends", pd.Series(0.0, index=d.index)), errors="coerce").fillna(0.0).to_numpy()
-    splits = pd.to_numeric(d.get("Stock Splits", pd.Series(0.0, index=d.index)), errors="coerce").fillna(0.0).to_numpy()
-    split_at = [(day, float(r)) for day, r in zip(dates, splits, strict=True) if r > 0 and r != 1]
+    split_at = [(day, float(r)) for day, r in zip(dates, _ratios(d), strict=True) if r != 1]
     out = []
     for day, ratio in split_at:
         if start <= day <= end:
@@ -172,7 +200,7 @@ def _actions(symbol: str, d: pd.DataFrame, start: str, end: str) -> list[Action]
         if amount > 0 and start <= day <= end:
             later = 1.0
             for ex, ratio in split_at:
-                later *= ratio if ex > day else 1.0
+                later *= ratio if ex > day else 1.0  # strictly after: a split on the dividend's own ex-date is not applied
             out.append(Action(symbol, day, "dividend", None, round(float(amount) * later, 6), NAME))
     return out
 

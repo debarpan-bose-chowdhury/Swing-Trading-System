@@ -15,6 +15,10 @@ class SourceError(MarketDataError):
         self.status = status
 
 
+class BodyError(SourceError):
+    """The source answered with an error of its own in the body (HttpClient's body_error): a code and message, never a secret."""
+
+
 class RateLimited(SourceError):
     """The source refused a call for its rate limit."""
 

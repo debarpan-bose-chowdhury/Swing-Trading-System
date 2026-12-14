@@ -6,7 +6,7 @@ import logging
 import pytest
 import requests
 
-from marketdata.errors import Paused, RateLimited, SourceError
+from marketdata.errors import BodyError, Paused, RateLimited, SourceError
 from marketdata.providers import http as http_mod
 from marketdata.providers.http import HttpClient, is_rate_limited, redact_url
 from marketdata.services.ratelimit import Breaker
@@ -161,7 +161,7 @@ def test_body_error_is_an_error_but_not_a_rate_limit():
             http.get("https://api.example.test/candles")
     with pytest.raises(SourceError) as err:
         http.post_json("https://api.example.test/candles", {"symboltoken": "1"}, {})
-    assert type(err.value) is SourceError and err.value.reason == "AG8001: Invalid Token"
+    assert type(err.value) is BodyError and err.value.reason == "AG8001: Invalid Token"
     assert records[-1].outcome == "error" and not breaker.open
     with pytest.raises(RateLimited):
         http.get("https://api.example.test/candles")
@@ -272,3 +272,21 @@ def test_default_session_created_at_call_time(monkeypatch):
     assert made == [], "no session until the first call"
     assert http.get("https://api.example.test/") == b"x" and http.get("https://api.example.test/") == b"y"
     assert made == [1] and len(fake.calls) == 2
+
+
+def test_body_error_reads_json_error_answers():
+    def named(body) -> str | None:
+        return f"{body.get('errorCode')}: {body.get('message')}" if isinstance(body, dict) else None
+
+    session = FakeSession(FakeResponse(401, '{"success": false, "errorCode": "AG8001", "message": "Invalid Token"}'),
+                          FakeResponse(401, "<html>denied</html>"), FakeResponse(401, '{"success": false, "errorCode": "AG8001"}'))
+    http = client(session, source="smartapi", body_error=named)
+    with pytest.raises(BodyError) as err:
+        http.post_json("https://api.example.test/candles", {}, {})
+    assert err.value.reason == "AG8001: Invalid Token" and err.value.status == 401
+    with pytest.raises(SourceError) as err:
+        http.get("https://api.example.test/candles")
+    assert type(err.value) is SourceError and err.value.reason.endswith("HTTP 401") and err.value.__context__ is None
+    with pytest.raises(SourceError) as err:
+        client(session).get("https://api.example.test/candles")  # no hook: the plain HTTP error
+    assert type(err.value) is SourceError and err.value.reason.endswith("HTTP 401")

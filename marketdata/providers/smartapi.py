@@ -8,6 +8,11 @@ Secrets come from ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_MPIN and ANGEL_TOTP_SE
 They, the session token and the TOTP never reach a log, an exception, a call record or a repr: the API key and the bearer token travel
 in headers HttpClient redacts (X-PrivateKey, Authorization), and SmartAPI's error answers give only their code and message.
 
+A refused login is never repeated: it latches the instance (every later call raises Paused, which the router neither retries nor
+asks again this run), so a wrong MPIN can't lock the account. The one exception, as app.analyst.broker: an invalid TOTP (AB1050) waits
+for the next 30 s step and tries once more. A session error (AG8001, AG8002, AB8051) logs in again once per instance; another one
+after that latches too. A malformed ANGEL_TOTP_SECRET latches without any login.
+
 Candle dates are the IST date of each candle's timestamp; prices are raw. Requests go in chunks of at most 400 days. The scrip master
 gives tick sizes in paise; Instrument.tick_size is in rupees.
 """
@@ -24,7 +29,7 @@ from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 
 from marketdata.core.models import BAR_COLS, Instrument, SourceLimits
-from marketdata.errors import SourceError
+from marketdata.errors import BodyError, Paused, SourceError
 from marketdata.providers.http import HttpClient
 
 NAME = "smartapi"
@@ -37,24 +42,20 @@ ENDPOINTS = (LOGIN, LOGOUT, CANDLES, SCRIP_MASTER)
 
 CREDENTIALS = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_MPIN", "ANGEL_TOTP_SECRET")
 # Client headers as app/config/analyst.json's broker block sets them; SmartAPI wants them present, not true.
-HEADERS = {
-    "Content-Type": "application/json",
-    "Accept": "application/json",
-    "X-UserType": "USER",
-    "X-SourceID": "WEB",
-    "X-ClientLocalIP": "127.0.0.1",
-    "X-ClientPublicIP": "127.0.0.1",
-    "X-MACAddress": "00:00:00:00:00:00",
-}
+HEADERS = {"Content-Type": "application/json", "Accept": "application/json", "X-UserType": "USER", "X-SourceID": "WEB",
+           "X-ClientLocalIP": "127.0.0.1", "X-ClientPublicIP": "127.0.0.1", "X-MACAddress": "00:00:00:00:00:00"}
 SESSION_ERRORS = {"AG8001", "AG8002", "AB8051"}  # invalid or expired token: log in again once
+INVALID_TOTP = {"AB1050"}  # wait for the next TOTP step and try once more
+TOTP_STEP = 30
 SERIES = ("EQ", "BE", "BZ")  # scrip master symbols carry the series as a suffix, e.g. SBIN-EQ
 CHUNK_DAYS = 400
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def totp(secret: str, now: float, digits: int = 6, step: int = 30) -> str:
-    """RFC 6238 time-based one-time password (HMAC-SHA1) from a base32 secret, as app.analyst.broker.totp."""
-    clean = secret.replace(" ", "").upper()
+def totp(secret: str, now: float, digits: int = 6, step: int = TOTP_STEP) -> str:
+    """RFC 6238 time-based one-time password (HMAC-SHA1) from a base32 secret, as app.analyst.broker.totp. Whitespace and hyphens
+    are dropped and case ignored, as authenticator apps show secrets; a secret that still isn't base32 raises ValueError."""
+    clean = "".join(secret.split()).replace("-", "").upper()
     key = base64.b32decode(clean + "=" * (-len(clean) % 8))
     digest = hmac.new(key, struct.pack(">Q", int(now // step)), "sha1").digest()  # NOSONAR: RFC 6238 and authenticator apps use SHA-1
     offset = digest[-1] & 0x0F
@@ -62,10 +63,11 @@ def totp(secret: str, now: float, digits: int = 6, step: int = 30) -> str:
 
 
 def body_error(data) -> str | None:
-    """HttpClient's body_error hook: "<errorcode>: <message>" for SmartAPI's {"status": false, ...} answers, else None."""
-    if not isinstance(data, dict) or data.get("status") is not False:
+    """HttpClient's body_error hook: "<code>: <message>" for a SmartAPI answer whose status isn't true ({"status": false, "errorcode"}
+    or the gateway's {"success": false, "errorCode"}), else None."""
+    if not isinstance(data, dict) or data.get("status") is True:
         return None
-    return f"{data.get('errorcode') or 'no code'}: {str(data.get('message') or '')[:200]}"
+    return f"{data.get('errorcode') or data.get('errorCode') or 'no code'}: {str(data.get('message') or '')[:200]}"
 
 
 def client(bucket, breaker, on_call=None, session=None, timeout: float = 30) -> HttpClient:
@@ -85,6 +87,16 @@ def _norm(name: str) -> str:
     return " ".join(name.split()).upper()
 
 
+def _code(error: SourceError) -> str:
+    return error.reason.split(":", 1)[0].strip()
+
+
+def _ist_date(stamp) -> str:
+    """The IST date of a candle timestamp; one without an offset is IST already."""
+    when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    return (when if when.tzinfo else when.replace(tzinfo=IST)).astimezone(IST).date().isoformat()
+
+
 class SmartApi:
     """DailyBars (per stock), IndexBars and Instruments from SmartAPI. Logs in once, at the first call that needs it; close() (or
     leaving a with block) logs out."""
@@ -93,14 +105,14 @@ class SmartApi:
     credentials = CREDENTIALS
     whole_market = False
 
-    def __init__(self, http, env: Mapping[str, str] = os.environ, clock=None, *, limits: SourceLimits | None = None):
-        self.http = http
-        self.env = env
-        self._clock = clock
+    def __init__(self, http, env: Mapping[str, str] = os.environ, clock=None, *, sleep=None, limits: SourceLimits | None = None):
+        self.http, self.env, self._clock, self._sleep = http, env, clock, sleep
         self.limits = limits or SourceLimits(calls_per_second=3.0, min_gap_seconds=0.4, symbols_per_call=1)
         self._jwt: str | None = None
+        self._refused: str | None = None  # why the instance is latched: no login, no call, for the rest of the run
+        self._relogged = False
         self._scrips: list[dict] | None = None
-        self._tokens: dict[str, str] | None = None
+        self._tokens: dict[str, str] | None = None  # scrip master symbol -> token, NSE rows
 
     def __repr__(self) -> str:
         return f"SmartApi(logged_in={self._jwt is not None})"
@@ -175,35 +187,68 @@ class SmartApi:
             headers["Authorization"] = f"Bearer {self._jwt}"
         return headers
 
+    def _check(self) -> None:
+        if self._refused is not None:
+            raise Paused(NAME, self._refused)
+
+    def _latch(self, reason: str) -> Paused:
+        self._refused, self._jwt = reason, None
+        return Paused(NAME, reason)
+
     def _login(self) -> None:
-        secrets = self._secrets()
-        now = (self._clock or time.time)()
-        body = {"clientcode": secrets["ANGEL_CLIENT_CODE"], "password": secrets["ANGEL_MPIN"], "totp": totp(secrets["ANGEL_TOTP_SECRET"], now)}
-        self._jwt = None
-        data = self._send(LOGIN, body)
-        token = data.get("jwtToken") if isinstance(data, dict) else None
-        if not token:
-            raise SourceError(NAME, "login answered no session token")
-        self._jwt = token  # memory only
+        """loginByPassword. A refusal (an error answer that isn't a rate limit, or no token) latches; an invalid TOTP first waits for
+        the next step and tries once more. Rate limits and transport errors are raised as they are, for the router to retry."""
+        self._check()
+        secrets, clock = self._secrets(), self._clock or time.time
+        now = clock()
+        for attempt in range(2):
+            try:
+                code = totp(secrets["ANGEL_TOTP_SECRET"], now)
+            except ValueError:
+                code = None
+            if code is None:  # raised outside the except, so the decoder's error is not chained
+                self._latch("ANGEL_TOTP_SECRET is not valid base32")
+                raise SourceError(NAME, self._refused) from None
+            self._jwt = None
+            try:
+                data = self._send(LOGIN, {"clientcode": secrets["ANGEL_CLIENT_CODE"], "password": secrets["ANGEL_MPIN"], "totp": code})
+            except BodyError as exc:  # rate limits are RateLimited, not BodyError: raised as they are
+                refused = _code(exc)
+            else:
+                token = data.get("jwtToken") if isinstance(data, dict) else None
+                if token:
+                    self._jwt = token  # memory only
+                    return
+                refused = "no session token"
+            if attempt or refused not in INVALID_TOTP:
+                break
+            step = (int(now // TOTP_STEP) + 1) * TOTP_STEP
+            (self._sleep or time.sleep)(step - now)
+            now = max(clock(), step)
+        raise self._latch(f"login refused: {refused}")
 
     def _post(self, url: str, body: dict):
-        """POST with the session; an invalid or expired token logs in again once and repeats the call once."""
-        if self._jwt is None:
-            self._login()
-        try:
-            return self._send(url, body)
-        except SourceError as exc:
-            if exc.reason.split(":", 1)[0] not in SESSION_ERRORS:
-                raise
-        self._login()
-        return self._send(url, body)
+        """POST with the session. A session error logs in again and repeats the call, once per instance; another one latches."""
+        self._check()
+        while True:
+            if self._jwt is None:
+                self._login()
+            try:
+                return self._send(url, body)
+            except BodyError as exc:
+                code = _code(exc)
+                if code not in SESSION_ERRORS:
+                    raise
+            if self._relogged:
+                raise self._latch(f"session refused after a re-login: {code}")
+            self._relogged, self._jwt = True, None
 
     def _send(self, url: str, body: dict):
         """One POST: the answer's data. body_error is checked here too, in case the HttpClient was built without the hook."""
         answer = self.http.post_json(url, body, self._headers())
         error = body_error(answer)
         if error:
-            raise SourceError(NAME, error)
+            raise BodyError(NAME, error)
         return answer.get("data") if isinstance(answer, dict) else None
 
     # --- candles and scrips ---------------------------------------------------------------------------------------
@@ -220,7 +265,7 @@ class SmartApi:
             return _empty()
         try:
             df = pd.DataFrame([r[:6] for r in rows], columns=["stamp", "open", "high", "low", "close", "volume"])
-            df.insert(0, "date", [datetime.fromisoformat(str(s).replace("Z", "+00:00")).astimezone(IST).date().isoformat() for s in df.stamp])
+            df.insert(0, "date", [_ist_date(s) for s in df.stamp])
         except (TypeError, ValueError) as exc:
             raise SourceError(NAME, f"candles unreadable for {symbol}: {type(exc).__name__}") from None
         df = df[(df.date >= start) & (df.date <= end)].drop_duplicates("date", keep="last").sort_values("date", ignore_index=True)
@@ -232,6 +277,7 @@ class SmartApi:
         return out[list(BAR_COLS)]
 
     def _scrip_rows(self) -> list[dict]:
+        self._check()
         if self._scrips is None:
             try:
                 data = json.loads(self.http.get(SCRIP_MASTER))

@@ -90,7 +90,58 @@ def test_yahoo_raw_close_used():
     tickers, kwargs = dl.calls[0]
     assert tickers == ["SBIN.NS"]
     assert kwargs["auto_adjust"] is False and kwargs["actions"] is True and kwargs["interval"] == "1d"
-    assert kwargs["start"] == "2024-01-01" and kwargs["end"] == "2024-01-04"  # yfinance's end is exclusive
+    assert kwargs["start"] == "2024-01-01" and kwargs.get("end") is None  # read to today, so every later split is seen
+
+
+def splits_after(close=100.0, volume=1000, splits=None, dates=None):
+    """A download answer for each ticker asked: DAYS plus two later sessions, with Yahoo's split-adjusted prices and volumes."""
+    dates = dates or [*DAYS, "2024-02-01", "2024-03-01"]
+    return Download(lambda t, kw: grouped({x: frame(dates, close=close, volume=volume, splits=splits) for x in t}))
+
+
+def test_split_after_the_range_is_undone():
+    dl = splits_after(close=300.0, volume=2000, splits={"2024-02-01": 2.0})
+    df = Yahoo(download=dl).history("SBIN", "2024-01-01", "2024-01-03")
+    assert list(df.date) == DAYS
+    assert list(df.close) == [600.0] * 3 and list(df.open) == [598.0] * 3 and list(df.high) == [604.0] * 3 and list(df.low) == [596.0] * 3
+    assert list(df.volume) == [1000.0] * 3
+    df = Yahoo(download=splits_after(close=300.0, volume=2000, splits={"2024-02-01": 2.0})).bars("2024-01-02", ["SBIN"])
+    assert list(df.close) == [600.0] and list(df.volume) == [1000.0]
+
+
+def test_split_inside_the_range_adjusts_only_rows_before_its_ex_date():
+    dl = splits_after(close=[100.0, 100.0, 100.0, 100.0, 100.0], volume=3000, splits={"2024-01-02": 2.0, "2024-03-01": 1.5})
+    df = Yahoo(download=dl).history("SBIN", "2024-01-01", "2024-02-01")
+    assert list(df.date) == [*DAYS, "2024-02-01"]
+    assert list(df.close) == [300.0, 150.0, 150.0, 150.0]  # x 2 x 1.5 before the 2nd; x 1.5 from the 2nd on (its own day not)
+    assert list(df.volume) == [1000.0, 2000.0, 2000.0, 2000.0]
+
+
+def test_consolidation_is_undone():
+    df = Yahoo(download=splits_after(close=1000.0, volume=50, splits={"2024-02-01": 0.1})).history("SBIN", "2024-01-01", "2024-01-03")
+    assert list(df.close) == [100.0] * 3 and list(df.volume) == [500.0] * 3  # 10 old shares became 1
+
+
+def test_index_bars_are_not_split_adjusted():
+    dl = splits_after(close=300.0, splits={"2024-02-01": 2.0})
+    df = Yahoo(download=dl).index_bars("NIFTY 50", "2024-01-01", "2024-01-03")
+    assert list(df.close) == [300.0] * 3  # an index has no splits; the column is ignored
+    assert dl.calls[0][1]["end"] == "2024-01-04"
+
+
+def test_breaker_rechecked_after_the_bucket():
+    breaker = Breaker(trip_after=1)
+
+    class Opening(Bucket):
+        def take(self, cost: int = 1) -> None:
+            super().take(cost)
+            breaker.record(ok=False, rate_limited=True)
+
+    dl = Download(every)
+    with pytest.raises(Paused):
+        Yahoo(download=dl, bucket=Opening(), breaker=breaker).history("SBIN", "2024-01-01", "2024-01-03")
+    assert not dl.calls
+    assert not [h for h in logging.getLogger("yfinance").handlers if type(h).__name__ == "_Capture"]
 
 
 def test_batches_of_50_take_cost_and_done():
@@ -176,6 +227,16 @@ def test_dividends_on_the_share_basis_of_their_ex_date():
     ]  # the 2022 split is outside the range asked, yet it scales the dividends before it
     _, kwargs = dl.calls[0]
     assert kwargs["start"] == "2020-01-01" and kwargs.get("end") is None  # read to today, for every later split
+
+
+def test_split_on_a_dividends_ex_date_does_not_scale_it_and_consolidations_do():
+    """Only splits strictly after a dividend's ex-date scale it: one on the same day is already in Yahoo's figure for that day."""
+    dates = ["2021-06-01", "2021-09-01", "2022-01-03"]
+    answer = frame(dates, dividends={"2021-06-01": 4.0, "2021-09-01": 3.0}, splits={"2021-06-01": 2.0, "2022-01-03": 0.5})
+    acts = Yahoo(download=Download(lambda t, kw: grouped({"SBIN.NS": answer}))).actions("2021-01-01", "2022-12-31", ["SBIN"])
+    divs = sorted((a.ex_date, a.amount) for a in acts if a.kind == "dividend")
+    assert divs == [("2021-06-01", 2.0), ("2021-09-01", 1.5)]  # x 0.5 for the later 2:1 consolidation; the same-day split not applied
+    assert sorted((a.ex_date, a.ratio) for a in acts if a.kind == "split") == [("2021-06-01", 2.0), ("2022-01-03", 0.5)]
 
 
 def test_actions_need_symbols():

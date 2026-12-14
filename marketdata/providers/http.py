@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 
-from marketdata.errors import Paused, RateLimited, SourceError
+from marketdata.errors import BodyError, Paused, RateLimited, SourceError
 
 log = logging.getLogger(__name__)
 
@@ -74,8 +74,9 @@ class HttpClient:
     itself answers 403, so the warm-up's own status is ignored); the warm-up carries no secret header. A None session is a
     requests.Session made at first use.
 
-    `body_error(json)` names an error a source reports inside an HTTP 200 answer (SmartAPI's {"status": false, "errorcode": ...}), or
-    returns None. Its text goes into the SourceError, so it must return only codes and messages taken from the body, never a secret.
+    `body_error(json)` names an error a source reports inside its answer (SmartAPI's {"status": false, "errorcode": ...}), or returns
+    None. It reads a POST's JSON answer and any HTTP 4xx/5xx answer whose body is JSON; what it names is raised as BodyError. Its text
+    goes into the error, so it must return only codes and messages taken from the body, never a secret.
     """
 
     def __init__(
@@ -125,7 +126,7 @@ class HttpClient:
             error = self.body_error(data) if self.body_error else None
         if error:
             self._record(resp, safe, seconds, "error")  # an error, but not a rate limit: the breaker's streak stays as it is
-            raise SourceError(self.source, error, resp.status_code)
+            raise BodyError(self.source, error, resp.status_code)
         self._succeeded(resp, safe, seconds)
         return data
 
@@ -151,8 +152,21 @@ class HttpClient:
         if resp.status_code >= 400:
             self.breaker.record(ok=False)
             self._record(resp, safe, seconds, "error")
+            error = self._json_error(resp)
+            if error:
+                raise BodyError(self.source, error, resp.status_code)
             raise SourceError(self.source, f"{method} {safe}: HTTP {resp.status_code}", resp.status_code)
         return resp, safe, seconds
+
+    def _json_error(self, resp) -> str | None:
+        """body_error's name for an error answer's JSON body; None without the hook or when the body isn't JSON."""
+        if self.body_error is None:
+            return None
+        try:
+            data = resp.json()
+        except ValueError:
+            return None
+        return self.body_error(data)
 
     def _succeeded(self, resp, safe: str, seconds: float) -> None:
         self.breaker.record(ok=True)

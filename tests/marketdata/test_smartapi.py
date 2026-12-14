@@ -9,10 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from marketdata.errors import RateLimited, SourceError
+from marketdata.errors import Paused, RateLimited, SourceError
 from marketdata.providers import smartapi
 from marketdata.providers.smartapi import CANDLES, LOGIN, LOGOUT, SCRIP_MASTER, SmartApi, totp
 from marketdata.services.ratelimit import Breaker
+from marketdata.services.routing import Router
 from tests.marketdata import contract
 from tests.marketdata.nse_fakes import NoBucket, Response
 
@@ -24,7 +25,7 @@ ENV = {
     "ANGEL_MPIN": "FAKEMPIN4242",
     "ANGEL_TOTP_SECRET": RFC_SECRET,
 }
-SECRETS = [*ENV.values(), "FAKE-JWT-TOKEN-0001", "FAKE-REFRESH-0001", "FAKE-FEED-0001"]
+SECRETS = [*ENV.values(), "FAKE-JWT-TOKEN-0001", "FAKE-REFRESH-0001", "FAKE-FEED-0001", "287082"]  # 287082: the TOTP at T = 59
 OK = {"status": True, "message": "SUCCESS", "errorcode": ""}
 
 
@@ -45,15 +46,16 @@ class SmartSession:
     """Answers login, logout, candles (from `candles`: a list of bytes/ints served in turn, else weekday candles for the range asked)
     and the scrip master. Every call lands in calls as (url, json body, headers)."""
 
-    def __init__(self, candles=None, logins=None):
+    def __init__(self, candles=None, logins=None, scrips: bytes | None = None):
         self.candles = list(candles or [])
         self.logins = list(logins or [])
+        self.scrips = scrips or (FIXTURES / "OpenAPIScripMaster.json").read_bytes()
         self.calls: list[tuple[str, dict | None, dict]] = []
 
     def request(self, method, url, params=None, json=None, headers=None, timeout=None):
         self.calls.append((url, json, dict(headers or {})))
         if url == SCRIP_MASTER:
-            return Response(200, (FIXTURES / "OpenAPIScripMaster.json").read_bytes())
+            return Response(200, self.scrips)
         if url == LOGIN:
             got = self.logins.pop(0) if self.logins else (FIXTURES / "login.json").read_bytes()
         elif url == LOGOUT:
@@ -70,14 +72,45 @@ class SmartSession:
         return [c for c in self.calls if c[0] == url]
 
 
-def make(session=None, env=ENV, records=None, clock=lambda: 59.0):
+def make(session=None, env=ENV, records=None, clock=lambda: 59.0, sleep=None):
     session = session or SmartSession()
     http = smartapi.client(NoBucket(), Breaker(), records.append if records is not None else None, session=session)
-    return SmartApi(http, env=env, clock=clock), session
+    return SmartApi(http, env=env, clock=clock, sleep=sleep or no_sleep), session
+
+
+def no_sleep(seconds: float) -> None:
+    raise AssertionError(f"unexpected sleep of {seconds} s")
 
 
 def error(code: str, message: str = "Something went wrong") -> bytes:
     return json.dumps({"status": False, "message": message, "errorcode": code, "data": None}).encode()
+
+
+def other_error(code: str, message: str = "Invalid Token") -> bytes:
+    """SmartAPI's other error shape, as its gateway answers some calls (often with HTTP 401)."""
+    return json.dumps({"success": False, "message": message, "errorCode": code, "data": ""}).encode()
+
+
+def scrip_master(symbols: list[str]) -> bytes:
+    return json.dumps([{"token": str(1000 + i), "symbol": f"{s}-EQ", "name": s, "lotsize": "1", "instrumenttype": "", "exch_seg": "NSE",
+                        "tick_size": "5.000000"} for i, s in enumerate(symbols)]).encode()
+
+
+def router(src) -> Router:
+    return Router({"smartapi": src}, {"dailyBars": ["smartapi"]}, quality={"minStocksPerDay": 1}, sleep=lambda s: None)
+
+
+def chain(exc: BaseException) -> list[str]:
+    """The text of the exception and of every exception its __cause__ and __context__ chains reach."""
+    out, todo, seen = [], [exc], set()
+    while todo:
+        e = todo.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        out.append(f"{type(e).__name__}: {e} {e.args!r}")
+        todo += [e.__cause__, e.__context__]
+    return out
 
 
 def test_totp_rfc6238_vector():
@@ -227,13 +260,112 @@ def test_expired_session_logs_in_again_once():
     assert len(session.urls(LOGIN)) == 2 and len(session.urls(CANDLES)) == 2
 
 
-def test_failed_login_is_a_source_error():
-    src, _ = make(SmartSession(logins=[error("AB1050", "Invalid totp")]))
-    with pytest.raises(SourceError, match="AB1050"):
+@pytest.mark.parametrize("refusal", [error("AB1007", "Invalid password"), (401, other_error("AB1007", "Invalid password")), ok_json({})])
+def test_refused_login_latches_through_the_router(refusal):
+    """A wrong MPIN (or an answer with no token) is one login POST for the whole run: never retried, the source paused."""
+    src, session = make(SmartSession(logins=[refusal] * 30))
+    route = router(src)
+    for symbol in ("SBIN", "RELIANCE", "ZEEL", "TINYCO", "SBIN"):
+        got = route.fetch("dailyBars", symbol, "2024-01-01", "2024-01-05")
+        assert got.data is None
+    assert len(session.urls(LOGIN)) == 1 and not session.urls(CANDLES)
+    with pytest.raises(Paused, match="login refused"):
         src.history("SBIN", "2024-01-01", "2024-01-05")
-    src, _ = make(SmartSession(logins=[ok_json({})]))
-    with pytest.raises(SourceError, match="no session token"):
+    with pytest.raises(Paused):
+        src.instruments("2026-12-14")
+    assert len(session.urls(LOGIN)) == 1
+
+
+def test_refused_login_latches_for_a_whole_day():
+    symbols = [f"STOCK{i:02d}" for i in range(20)]
+    src, session = make(SmartSession(logins=[error("AB1007", "Invalid password")] * 30, scrips=scrip_master(symbols)))
+    rows, rejections, used = router(src).fetch_day_bars("2024-01-02", symbols)
+    assert rows.empty and not used
+    assert len(session.urls(LOGIN)) == 1 and not session.urls(CANDLES)
+    assert sum(r.rule == "missing_all_sources" for r in rejections) == 20
+
+
+def test_invalid_totp_waits_for_the_next_step_once():
+    now, sleeps = [45.5], []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    src, session = make(SmartSession(logins=[error("AB1050", "Invalid totp")] * 5), clock=lambda: now[0], sleep=sleep)
+    with pytest.raises(Paused, match="login refused: AB1050"):
         src.history("SBIN", "2024-01-01", "2024-01-05")
+    assert sleeps == [14.5]
+    codes = [b["totp"] for _, b, _ in session.urls(LOGIN)]
+    assert codes == [totp(RFC_SECRET, 45.5), totp(RFC_SECRET, 60)] and codes[0] != codes[1]
+    with pytest.raises(Paused):
+        src.history("SBIN", "2024-01-01", "2024-01-05")
+    assert len(session.urls(LOGIN)) == 2 and sleeps == [14.5]
+
+    src, session = make(SmartSession(logins=[error("AB1050", "Invalid totp")]), clock=lambda: 59.0, sleep=sleeps.append)
+    assert not src.history("SBIN", "2024-01-01", "2024-01-05").empty  # the fresh code works; the clock didn't move, the step did
+    assert sleeps[-1] == 1.0 and [b["totp"] for _, b, _ in session.urls(LOGIN)] == ["287082", totp(RFC_SECRET, 60)]
+
+
+def test_session_error_after_a_relogin_latches():
+    src, session = make(SmartSession(candles=[error("AG8001", "Invalid Token")] * 5))
+    with pytest.raises(Paused, match="AG8001"):
+        src.history("SBIN", "2024-01-01", "2024-01-05")
+    assert len(session.urls(LOGIN)) == 2 and len(session.urls(CANDLES)) == 2
+    calls = len(session.calls)
+    with pytest.raises(Paused):
+        src.history("RELIANCE", "2024-01-01", "2024-01-05")
+    assert len(session.calls) == calls
+
+    src, session = make(SmartSession(candles=[error("AG8001", "Invalid Token"), ok_json([]), error("AB8051", "Session expired")]))
+    src.history("SBIN", "2024-01-01", "2024-01-05")
+    with pytest.raises(Paused, match="AB8051"):  # one re-login per instance: the second session error is not met with a third login
+        src.history("SBIN", "2024-01-01", "2024-01-05")
+    assert len(session.urls(LOGIN)) == 2
+
+
+def test_body_error_shapes():
+    assert smartapi.body_error({"status": False, "errorcode": "AB1010", "message": "Invalid Session"}) == "AB1010: Invalid Session"
+    assert smartapi.body_error({"success": False, "errorCode": "AG8001", "message": "Invalid Token"}) == "AG8001: Invalid Token"
+    assert smartapi.body_error({"message": "no status"}) == "no code: no status"
+    assert smartapi.body_error({"status": True, "data": None}) is None and smartapi.body_error([1]) is None
+
+
+@pytest.mark.parametrize("answer", [other_error("AG8001"), (401, other_error("AG8001")), (401, error("AG8002", "Token Expired"))])
+def test_session_error_shapes_and_401_log_in_again(answer):
+    src, session = make(SmartSession(candles=[answer]))
+    assert not src.history("SBIN", "2024-01-01", "2024-01-05").empty
+    assert len(session.urls(LOGIN)) == 2 and len(session.urls(CANDLES)) == 2
+
+
+def test_bad_totp_secret_latches_without_a_login():
+    bad = "GEZD-GNBV!GY3T"
+    src, session = make(env={**ENV, "ANGEL_TOTP_SECRET": bad})
+    with pytest.raises(SourceError) as err:
+        src.history("SBIN", "2024-01-01", "2024-01-05")
+    assert type(err.value) is SourceError and str(err.value) == "smartapi: ANGEL_TOTP_SECRET is not valid base32"
+    assert err.value.__cause__ is None and err.value.__suppress_context__
+    assert not [t for t in chain(err.value) if bad in t or "GEZDGNBV" in t]
+    with pytest.raises(Paused):
+        src.history("SBIN", "2024-01-01", "2024-01-05")
+    assert not session.urls(LOGIN)
+
+
+def test_totp_secret_clean_up():
+    assert totp(" gezd gnbv-gy3t\tqojq\ngezd-gnbv gy3t qojq ", 59) == "287082"
+
+
+def test_timestamps_without_an_offset_are_ist(monkeypatch):
+    import time as time_mod
+
+    monkeypatch.setenv("TZ", "UTC")
+    time_mod.tzset()
+    try:
+        src, _ = make(SmartSession(candles=[ok_json([["2024-01-02T23:00:00", 1, 2, 0.5, 1.5, 10], ["2024-01-03 00:00", 1, 2, 0.5, 1.5, 10]])]))
+        assert list(src.history("SBIN", "2024-01-01", "2024-01-05").date) == ["2024-01-02", "2024-01-03"]
+    finally:
+        monkeypatch.undo()
+        time_mod.tzset()
 
 
 def test_close_logs_out_and_context_manager():
@@ -257,14 +389,19 @@ def test_secrets_never_leak(caplog):
                                         error("AB1021", "Too many requests")]), records=records)
     texts = [repr(src), str(vars(src).keys())]
     src.history("SBIN", "2024-01-01", "2024-01-05")
+    errors = []
     with pytest.raises(RateLimited) as err:
         src.history("SBIN", "2024-01-01", "2024-01-05")
-    texts.append(str(err.value))
+    errors.append(err.value)
     src.close()
     texts.append(repr(src))
-    with pytest.raises(SourceError) as err:
-        make(env={})[0].history("SBIN", "2024-01-01", "2024-01-05")
-    texts.append(str(err.value))
+    for env, session in [({}, None), ({**ENV, "ANGEL_TOTP_SECRET": "FAKE!"}, None),
+                         (ENV, SmartSession(logins=[(401, other_error("AB1007", "Invalid password"))])),
+                         (ENV, SmartSession(candles=[(401, other_error("AG8001"))] * 3))]:
+        with pytest.raises(SourceError) as err:
+            make(session, env=env, records=records)[0].history("SBIN", "2024-01-01", "2024-01-05")
+        errors.append(err.value)
+    texts += [t for e in errors for t in chain(e)]
     texts += [caplog.text, *(repr(r) for r in records)]
     assert records  # the recorder did see the calls
     leaked = [s for s in SECRETS if any(s in t for t in texts)]
