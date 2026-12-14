@@ -287,6 +287,9 @@ def test_refused_login_latches_through_the_router(refusal):
         ((401, b"Unauthorized"), 1, "login refused: HTTP 401"),  # a 4xx that isn't a rate limit is a refusal, whatever the body
         ((503, b"<html><body>Service Unavailable</body></html>"), 3, "login stopped after 3 tries"),
         (requests.Timeout("timed out"), 3, "login stopped after 3 tries"),
+        ((429, b"Too Many Requests"), 3, "login stopped after 3 tries"),  # a rate limit is retried, not a refusal
+        (error("AB1021", "Too many requests"), 3, "login stopped after 3 tries"),
+        ((503, error("AB2001", "Something went wrong")), 3, "login stopped after 3 tries"),  # a 5xx with an error body is retried too
     ],
 )
 def test_login_posts_are_capped_through_the_router(answer, posts, reason):
