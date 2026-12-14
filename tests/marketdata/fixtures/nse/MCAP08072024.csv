@@ -1,0 +1,5 @@
+Trade Date,Symbol,Series,Security Name,Category,Last Trade Date,Face Value(Rs.),Issue Size,Close Price/Paid up value(Rs.),Market Cap(Rs.)
+08 Jul 2024,AAA,EQ,AAA LIMITED,Listed,08 Jul 2024,10,1000000000,103.2,"103,200,000,000"
+08 Jul 2024,BBB,BE,BBB LIMITED,Listed,08 Jul 2024,2,40000000,50.5,2020000000
+08 Jul 2024,EEE,N1,EEE NCD,Listed,08 Jul 2024,1000,10000,1000,10000000
+08 Jul 2024,BAD,EQ,BAD LIMITED,Listed,08 Jul 2024,10,100,x,x

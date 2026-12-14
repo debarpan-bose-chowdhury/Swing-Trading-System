@@ -1,0 +1,5 @@
+{"CM": [{"tradingDate": "21-Feb-2020", "weekDay": "Friday", "description": "Mahashivratri", "morning_session": null, "evening_session": null, "Sr_no": 1},
+        {"tradingDate": "14-Nov-2020", "weekDay": "Saturday", "description": "Diwali Laxmi Pujan*\r", "morning_session": null, "evening_session": "18:15-19:15", "Sr_no": 2},
+        {"tradingDate": "16-Nov-2020", "weekDay": "Monday", "description": "Diwali-Balipratipada", "morning_session": null, "evening_session": null, "Sr_no": 3},
+        {"tradingDate": "01-Jan-2021", "weekDay": "Friday", "description": "Wrong year row", "morning_session": null, "evening_session": null, "Sr_no": 4}],
+ "FO": [{"tradingDate": "25-Dec-2020", "weekDay": "Friday", "description": "Christmas", "morning_session": null, "evening_session": null, "Sr_no": 1}]}
