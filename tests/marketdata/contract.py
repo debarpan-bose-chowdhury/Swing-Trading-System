@@ -1,7 +1,8 @@
 """Shared port contract checks: every provider test calls check_<port> for each port its source claims.
 
 Each check asks the source once, asserts the port's promises (declared columns, ISO dates, no duplicate keys, dates inside the range
-asked, name / limits / credentials set) and returns the answer, so the test can go on to check values.
+asked, numeric columns of a numeric dtype, name / limits / credentials set) and returns the answer, so the test can go on to check
+values.
 """
 
 from datetime import date
@@ -10,6 +11,9 @@ import pandas as pd
 
 from marketdata.core.models import BAR_COLS, CAP_COLS, SURV_COLS, TRI_COLS, Action, Instrument, SourceLimits
 from marketdata.core.ports import CorporateActions, DailyBars, Holidays, IndexBars, Instruments, MarketCaps, Source, Surveillance, TotalReturn
+
+TEXT_COLS = ("symbol", "date", "index", "list", "stage")  # every other frame column is a number
+SURV_LISTS = ("ASM", "GSM", "T2T", "BAND")
 
 
 def _iso(value) -> bool:
@@ -33,6 +37,8 @@ def _check_frame(df, cols: tuple[str, ...], key: list[str], date_col: str, start
     assert not bad, f"{who}: dates not ISO text: {bad[:3]}"
     outside = sorted({d for d in df[date_col] if not start <= d <= end})
     assert not outside, f"{who}: dates outside {start}..{end}: {outside[:3]}"
+    text = [c for c in cols if c not in TEXT_COLS and not pd.api.types.is_numeric_dtype(df[c])]
+    assert not text, f"{who}: columns not numeric: {[(c, str(df[c].dtype)) for c in text]}"
     dup = df[df.duplicated(key, keep=False)]
     assert dup.empty, f"{who}: duplicate {key}: {dup[key].head(3).values.tolist()}"
     return df
@@ -115,7 +121,10 @@ def check_holidays(source, year: int) -> dict[str, str]:
 def check_surveillance(source, day: str) -> pd.DataFrame:
     check_source(source)
     assert isinstance(source, Surveillance), f"{source.name} is not a Surveillance source"
-    return _check_frame(source.lists(day), SURV_COLS, ["date", "list", "symbol"], "date", day, day, f"{source.name}.lists")
+    df = _check_frame(source.lists(day), SURV_COLS, ["date", "list", "symbol"], "date", day, day, f"{source.name}.lists")
+    odd = sorted(set(df["list"]) - set(SURV_LISTS))
+    assert not odd, f"{source.name}.lists: lists {odd}, want only {list(SURV_LISTS)}"
+    return df
 
 
 def check_tri(source, name: str, start: str, end: str) -> pd.DataFrame:

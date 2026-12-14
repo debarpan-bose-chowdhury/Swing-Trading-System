@@ -99,6 +99,23 @@ def test_market_caps_for_another_day():
     src, _ = site(urls={PR_ZIP: zipped("Pd080724.csv", b"x")})
     with pytest.raises(SourceError, match="mcap"):
         src.caps("2024-07-08")
+    src, _ = site(urls={PR_ZIP: zipped("mcap.csv", fixture("MCAP08072024.csv"))})
+    with pytest.raises(SourceError, match="no date"):
+        src.caps("2024-07-08")
+
+
+def test_market_caps_bad_pr_zip():
+    whole = pr_zip()
+    src, _ = site(urls={PR_ZIP: whole[: len(whole) // 2]})
+    with pytest.raises(SourceError, match="2024-07-08"):
+        src.caps("2024-07-08")
+    src, _ = site(urls={PR_ZIP: 404})
+    with pytest.raises(NotPublished):
+        src.caps("2024-07-08")
+    src, _ = site(urls={PR_ZIP: 404}, now=at_ist("2024-07-08 22:30"))
+    with pytest.raises(SourceError) as err:
+        src.caps("2024-07-08")
+    assert not isinstance(err.value, NotPublished) and err.value.status == 404
 
 
 def test_holidays_special_session():
@@ -106,6 +123,14 @@ def test_holidays_special_session():
     assert src.holidays(2020) == {"2020-02-21": "holiday", "2020-11-14": "special", "2020-11-16": "holiday"}, (
         "CM only; a description ending in * is a special (Muhurat) session; a row of another year is left out"
     )
+    src, _ = site(urls={HOLIDAYS_2020: b'{"FO": []}'})
+    with pytest.raises(SourceError, match="CM"):
+        src.holidays(2020)
+
+
+def test_calendar_is_required():
+    with pytest.raises(TypeError):
+        NseSite(http(UrlSession({}), source="nse_site"))
 
 
 def test_surveillance_columns():
@@ -123,15 +148,45 @@ def test_surveillance_columns():
         ("T2T", "DDD", "BE"),  # a move to EQ is not trade-for-trade
     ]
     assert set(df.date) == {"2024-07-08"}
-    assert src.failed == []
 
 
-def test_surveillance_partial_and_total_failure():
+def test_surveillance_any_list_failing_fails_all():
     src, _ = site(urls={GSM: 500})
-    df = src.lists("2024-07-08")
-    assert set(df.list) == {"ASM", "T2T", "BAND"} and src.failed == ["GSM"]
+    with pytest.raises(SourceError, match="GSM") as err:
+        src.lists("2024-07-08")
+    assert "ASM" not in str(err.value)
     src, _ = site(urls={ASM: 500, GSM: 500, T2T: 404, BANDS: 500})
-    with pytest.raises(SourceError, match="every surveillance list failed"):
+    with pytest.raises(SourceError, match="ASM, GSM, T2T, BAND"):
+        src.lists("2024-07-08")
+
+
+def test_surveillance_page_without_the_columns_fails():
+    src, _ = site(urls={ASM: b"<html><body>Access denied</body></html>"})
+    with pytest.raises(SourceError, match="ASM"):
+        src.lists("2024-07-08")
+    src, _ = site(urls={T2T: b"Symbol,Security Name,From Series\nCCC,CCC LIMITED,BE\n"})
+    with pytest.raises(SourceError, match="T2T"):
+        src.lists("2024-07-08")
+    src, _ = site(urls={BANDS: b"Symbol,Series\nAAA,EQ\n"})
+    with pytest.raises(SourceError, match="BAND"):
+        src.lists("2024-07-08")
+
+
+def test_surveillance_gsm_row_without_a_stage_is_kept():
+    gsm = fixture("reportGSM.csv") + b"EEE,EEE LIMITED,INE000E01015,\nFFF,FFF LIMITED,INE000F01016,0\nGGG,GGG LIMITED,INE000G01017,n/a\n"
+    src, _ = site(urls={GSM: gsm})
+    df = src.lists("2024-07-08")
+    got = dict(df[df.list == "GSM"][["symbol", "stage"]].values.tolist())
+    assert got == {"CCC": "3", "EEE": "0", "FFF": "0", "GGG": "0"}, "any GSM row is membership, as the old loader had it"
+
+
+def test_surveillance_only_for_the_newest_session():
+    src, _ = site()
+    with pytest.raises(SourceError, match="2024-07-08"):
+        src.lists("2024-07-05")
+    src, _ = site(now=at_ist("2024-07-08 10:00"))  # 8 July is not final yet: the newest session is 5 July
+    assert not src.lists("2024-07-05").empty
+    with pytest.raises(SourceError):
         src.lists("2024-07-08")
 
 
@@ -146,6 +201,11 @@ def test_corporate_actions():
         ("DDD", "2024-07-17", "split", 0.1, None, "nse_site"),  # a consolidation is a reverse split
     ], "rights, debt series and ex-dates outside the range are left out"
     assert [a.kind for a in src.actions("2024-07-08", "2024-07-31", ["BBB"])] == ["bonus"]
+    items = json.loads(fixture("corporate_actions.json"))
+    dup = [*items, {**items[1], "subject": "  face value SPLIT (sub-division) -  From Rs 10/- Per Share To Rs 2/- Per Share "}, items[3]]
+    src, _ = site(urls={ACTIONS: json.dumps(dup).encode()})
+    got = {(a.symbol, a.kind): (a.ratio, a.amount) for a in src.actions("2024-07-08", "2024-07-31", None)}
+    assert (got["AAA", "split"], got["CCC", "dividend"]) == ((5.0, None), (None, 2.0)), "a row listed twice counts once"
     src, _ = site(urls={ACTIONS: b"<html>blocked</html>"})
     with pytest.raises(SourceError, match="not JSON"):
         src.actions("2024-07-08", "2024-07-31", None)

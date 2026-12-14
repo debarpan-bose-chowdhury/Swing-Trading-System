@@ -192,7 +192,7 @@ def _nearest_nice(k: float, tol: float) -> float | None:
 
 
 def tape_actions(bars: pd.DataFrame, rules: dict | None = None) -> tuple[list[Action], list[str]]:
-    """(splits found in one symbol's price and volume series, one note per unresolved break), ported from backtest.adjust.events.
+    """(splits found in one symbol's price and volume series, one note per unresolved break), a port of backtest.adjust.events.
 
     A day whose close moved by a factor k beyond 1 / (1 - minMove) is judged on the volumeWindow sessions before and after it: a usual
     factor (NICE_RATIOS within niceTolerance) whose volume level shifts the same way (within volumeTolerance), or one within

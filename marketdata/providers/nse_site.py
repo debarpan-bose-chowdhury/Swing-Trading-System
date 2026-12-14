@@ -1,9 +1,12 @@
 """NSE website: listings (EQUITY_L.csv), market caps (the PR zip's mcap file), holidays, surveillance lists and corporate actions.
 
-Ported from app.metadata.data_source (EQUITY_L, the daily-reports lookup of "Bhavcopy (PR)(zip)", the mcap parser),
+A port of app.metadata.data_source (EQUITY_L, the daily-reports lookup of "Bhavcopy (PR)(zip)", the mcap parser),
 app.market.calendar_sync.parse_year (holiday master, CM only, a trailing * marks a special session) and app.risk.surveil (the four
 lists and their columns as risk.json surveillance.sources gives them). The corporate-actions API has no code in the repo to port:
 its parser follows the API's known answer and is unconfirmed until Beast (Task 20). Every request goes through the HttpClient.
+
+Ask actions() for a year at a time at most: the API answers a date range in one call. The surveillance lists are today's only, so
+lists() answers for the newest final session alone, and only when all four lists read (the old risk loader's all-sources-ok gate).
 """
 
 import io
@@ -19,8 +22,8 @@ import pandas as pd
 
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import CAP_COLS, SURV_COLS, Action, Instrument, SourceLimits
-from marketdata.errors import SourceError
-from marketdata.providers.nse_common import SERIES_KEEP, csv_rows, not_published, number, unzip
+from marketdata.errors import NotPublished, SourceError
+from marketdata.providers.nse_common import SERIES_KEEP, UNREADABLE, csv_rows, csv_table, not_published, number, unzip, utc_now
 
 log = logging.getLogger(__name__)
 
@@ -45,16 +48,16 @@ _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 
 
 class NseSite:
-    """The NSE website source. calendar and now() serve the market-cap NotPublished rule (the reports API names one day's file)."""
+    """The NSE website source. calendar and now() serve the market-cap NotPublished rule (the reports API names one day's file) and
+    the newest-session rule of lists()."""
 
     name = "nse_site"
     credentials: tuple[str, ...] = ()
 
-    def __init__(self, http, *, calendar: Calendar | None = None, now: Callable[[], datetime] | None = None, limits: SourceLimits | None = None):
+    def __init__(self, http, *, calendar: Calendar, now: Callable[[], datetime] | None = None, limits: SourceLimits | None = None):
         self.http = http
-        self.calendar = calendar or Calendar({})
+        self.calendar = calendar
         self.limits = limits or SourceLimits(calls_per_second=1.0)
-        self.failed: list[str] = []  # the surveillance lists the last lists() call could not get
         self._now = now
 
     # --- Instruments ---------------------------------------------------------------------------------------------
@@ -82,19 +85,28 @@ class NseSite:
 
     # --- MarketCaps ----------------------------------------------------------------------------------------------
     def caps(self, day: str) -> pd.DataFrame:
-        """CAP_COLS from the mcap file in the "Bhavcopy (PR)(zip)" the daily-reports API names. A file for another day is NotPublished
-        before 22:00 IST on a trading day, else a SourceError."""
+        """CAP_COLS from the mcap file in the "Bhavcopy (PR)(zip)" the daily-reports API names. A file for another day, or a 404 for
+        the zip, is NotPublished before 22:00 IST on a trading day, else a SourceError. An mcap file name without a date, or a zip
+        that can't be read, is a SourceError."""
         url = self._pr_url(self._json(DAILY_REPORTS))
-        payload = self.http.get(url)
+        try:
+            payload = self.http.get(url)
+        except SourceError as e:
+            if e.status != 404 or isinstance(e, NotPublished):
+                raise
+            raise not_published(e, day, self.calendar, self._now) from None
         try:
             name, text = _mcap_member(payload)
-        except ValueError as e:
-            raise SourceError(self.name, f"{day}: {e}") from None
+            rows = csv_rows(text)
+        except UNREADABLE as e:
+            raise SourceError(self.name, f"{day}: unreadable PR zip ({type(e).__name__}: {e})") from None
         stamp = re.search(r"(\d{2})(\d{2})(\d{4})", Path(name).name)
-        if stamp and (got := f"{stamp.group(3)}-{stamp.group(2)}-{stamp.group(1)}") != day:
+        if not stamp:
+            raise SourceError(self.name, f"{day}: the mcap file name {Path(name).name!r} has no date")
+        if (got := f"{stamp.group(3)}-{stamp.group(2)}-{stamp.group(1)}") != day:
             raise not_published(SourceError(self.name, f"the reports' mcap file is for {got}, not {day}"), day, self.calendar, self._now)
         caps: dict[str, float] = {}
-        for raw in csv_rows(text):
+        for raw in rows:
             row = {k.lower(): v for k, v in raw.items()}
             cap_key = next((k for k in row if "market cap" in k), None)
             symbol, series = row.get("symbol", ""), row.get("series")
@@ -123,8 +135,10 @@ class NseSite:
     def holidays(self, year: int) -> dict[str, str]:
         """ISO date -> "holiday" or "special" (a description ending in *, e.g. Muhurat), CM segment, dates in `year` only."""
         data = self._json(HOLIDAYS.format(year=year))
+        if not isinstance(data, dict) or not isinstance(data.get("CM"), list):
+            raise SourceError(self.name, f"holiday master {year}: no CM list in the answer")
         out = {}
-        for item in data.get("CM", []) if isinstance(data, dict) else []:
+        for item in data["CM"]:
             day = _date(str(item.get("tradingDate", "")), "%d-%b-%Y")
             if day is None:
                 raise SourceError(self.name, f"holiday master {year}: bad tradingDate {item.get('tradingDate')!r}")
@@ -136,17 +150,27 @@ class NseSite:
     def lists(self, day: str) -> pd.DataFrame:
         """SURV_COLS: ASM and GSM (stage number), T2T (the BE or BZ series moved to) and BAND (price band %), dated day.
 
-        NSE serves today's lists only, so ask for the newest session. A list that fails is left out and named in `failed`; all four
-        failing is a SourceError. A symbol listed twice keeps its highest stage."""
-        rows, self.failed = {}, []
-        for list_name, (url, sym_col, val_col, filter_col, allowed) in LISTS.items():
+        NSE serves today's lists only, so day must be the newest final session as of now (calendar.last_final_session), else a
+        SourceError. Any list that fails (an HTTP error, or an answer without its symbol, value or filter column, such as a block page
+        served as 200) fails the call, naming the failed lists: the old loader used the lists only when all four were ok. An ASM or
+        GSM row with no readable stage is kept with stage "0" (any GSM row is membership); a symbol listed twice keeps its highest stage."""
+        newest = self.calendar.last_final_session((self._now or utc_now)()).isoformat()
+        if day != newest:
+            raise SourceError(self.name, f"surveillance lists are today's only: asked for {day}, the newest session is {newest}")
+        rows, failed, tables = {}, [], {}
+        for list_name, (url, sym_col, val_col, filter_col, _allowed) in LISTS.items():
             try:
-                got = self._csv(url)
+                header, tables[list_name] = self._table(url)
+                lacking = [c for c in dict.fromkeys([sym_col, val_col, filter_col]) if c and c not in header]
+                if lacking:
+                    raise SourceError(self.name, f"{url}: no {', '.join(lacking)} column (header {header[:5]})")
             except SourceError as e:
                 log.warning("%s: %s list failed: %s", self.name, list_name, e.reason)
-                self.failed.append(list_name)
-                continue
-            for row in got:
+                failed.append(list_name)
+        if failed:
+            raise SourceError(self.name, f"{day}: surveillance lists failed: {', '.join(failed)}")
+        for list_name, (_url, sym_col, val_col, filter_col, allowed) in LISTS.items():
+            for row in tables[list_name]:
                 symbol, value = row.get(sym_col, ""), row.get(val_col, "")
                 if not symbol or (filter_col and row.get(filter_col, "").upper() not in allowed):
                     continue
@@ -156,26 +180,29 @@ class NseSite:
                 key = (list_name, symbol)
                 if key not in rows or (list_name in ("ASM", "GSM") and int(stage) > int(rows[key])):
                     rows[key] = stage
-        if len(self.failed) == len(LISTS):
-            raise SourceError(self.name, f"{day}: every surveillance list failed")
         return pd.DataFrame([(day, lst, sym, stage) for (lst, sym), stage in sorted(rows.items())], columns=list(SURV_COLS))
 
     # --- CorporateActions ----------------------------------------------------------------------------------------
     def actions(self, start: str, end: str, symbols: list[str] | None) -> list[Action]:
         """Dividends (Rs a share; several on one ex-date add up), face-value splits and consolidations (old / new face value) and
-        bonuses (a:b gives (a + b) / b) from the corporate-actions API, kept series only. Other subjects are left out."""
+        bonuses (a:b gives (a + b) / b) from the corporate-actions API, kept series only. Other subjects are left out. A row the API
+        lists twice (same symbol, ex-date and subject, ignoring case and spacing) counts once."""
         url = CORPORATE_ACTIONS.format(start=_dmy(start), end=_dmy(end))
         data = self._json(url)
         items = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
         found: dict[tuple[str, str, str], float] = {}
+        seen: set[tuple[str, str, str]] = set()
         for item in items:
             symbol, series = str(item.get("symbol", "")).strip(), str(item.get("series", "")).strip()
             ex = _date(str(item.get("exDate", "")), "%d-%b-%Y")
             if not symbol or ex is None or not start <= ex <= end or (series and series not in SERIES_KEEP):
                 continue
-            if symbols is not None and symbol not in symbols:
+            subject = str(item.get("subject", ""))
+            row = (symbol, ex, " ".join(subject.split()).lower())
+            if (symbols is not None and symbol not in symbols) or row in seen:
                 continue
-            for kind, size in parse_subject(str(item.get("subject", "")), number(str(item.get("faceVal", "")))):
+            seen.add(row)
+            for kind, size in parse_subject(subject, number(str(item.get("faceVal", "")))):
                 key = (symbol, ex, kind)
                 found[key] = found.get(key, 0.0) + size if kind == "dividend" else found.get(key, 1.0) * size
         return [
@@ -185,9 +212,13 @@ class NseSite:
 
     # --- requests ------------------------------------------------------------------------------------------------
     def _csv(self, url: str) -> list[dict[str, str]]:
+        return self._table(url)[1]
+
+    def _table(self, url: str) -> tuple[list[str], list[dict[str, str]]]:
+        payload = self.http.get(url)
         try:
-            return csv_rows(self.http.get(url))
-        except (ValueError, UnicodeDecodeError) as e:
+            return csv_table(payload)
+        except UNREADABLE as e:
             raise SourceError(self.name, f"{url}: not a readable CSV ({type(e).__name__})") from None
 
     def _json(self, url: str):
@@ -237,11 +268,11 @@ def _mcap_member(payload: bytes) -> tuple[str, bytes]:
 
 
 def _stage(list_name: str, value: str) -> str | None:
-    """The stage text stored for a list row: a stage number for ASM / GSM, the series for T2T, the band % for BAND (None: skip)."""
+    """The stage text stored for a list row: a stage number for ASM / GSM ("0" when unreadable), the series for T2T, the band % for
+    BAND (None: skip)."""
     if list_name in ("ASM", "GSM"):
         m = re.search(r"\d+", value)
-        n = int(m.group()) if m else ROMAN.get(re.sub(r"[^IVX]", "", value.upper()), 0)
-        return str(n) if n else None
+        return str(int(m.group()) if m else ROMAN.get(re.sub(r"[^IVX]", "", value.upper()), 0))
     if list_name == "T2T":
         return value.upper()
     band = number(value)

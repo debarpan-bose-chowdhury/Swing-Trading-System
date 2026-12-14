@@ -1,4 +1,4 @@
-"""NSE archive file formats: the bhavcopy (legacy and UDiFF) and the daily index file, ported from backtest.bhav.
+"""NSE archive file formats: the bhavcopy (legacy and UDiFF) and the daily index file, a port of backtest.bhav.
 
 URLs, column maps and quirks are backtest/config/backtest.json's `bhav` block and backtest.bhav.parse: the series kept, the earlier
 kept series winning when a symbol trades in two, a two-digit year read as such (seen in the 2020-07-13 file), and the 2007 layout

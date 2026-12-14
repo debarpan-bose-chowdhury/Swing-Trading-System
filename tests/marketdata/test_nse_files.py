@@ -90,7 +90,7 @@ def test_local_cache_read_first(tmp_path):
 def test_cache_dir_written_then_read(tmp_path):
     records = []
     session = UrlSession(FILES)
-    first = NseFiles(http(session, records=records), cache_dir=tmp_path, now=LATE, calendar=Calendar({}))
+    first = NseFiles(http(session, records=records), cache_dir=tmp_path, now=LATE, calendar=Calendar({}), min_cache_rows=1)
     want = first.bars("2024-07-08", None)
     first.index_bars("NIFTY 50", "2024-07-08", "2024-07-08")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2024-07-08.csv", "ind_close_all_08072024.csv"], "no temp file left behind"
@@ -146,9 +146,10 @@ def test_index_bars():
     assert src.index_bars("NO SUCH INDEX", "2024-07-08", "2024-07-08").empty
 
 
-def split_files() -> dict:
-    """The split_days.csv table served as one legacy bhavcopy a day (January 2024 is before UDiFF)."""
+def split_files(extra: list[dict] | None = None) -> dict:
+    """The split_days.csv table (plus extra rows) served as one legacy bhavcopy a day (January 2024 is before UDiFF)."""
     table = pd.read_csv(FIXTURES / "split_days.csv", dtype={"date": str, "symbol": str})
+    table = pd.concat([table, pd.DataFrame(extra or [], columns=table.columns)], ignore_index=True)
     head = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,"
     urls = {}
     for day, rows in table.groupby("date"):
