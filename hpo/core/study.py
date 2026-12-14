@@ -5,6 +5,7 @@ default caps bound by bound (a study may add a bound or tighten a default one, n
 strategy's own limits happens in the runner."""
 
 import copy
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -125,9 +126,13 @@ def _caps(data: dict) -> dict[str, dict]:
 
 def load_study(path) -> StudySpec:
     """Read and check a study file; raise StudyError naming the field on any problem."""
-    path = Path(path)
+    base = os.path.realpath(os.getcwd())
+    full = os.path.realpath(os.path.join(base, path))
+    if os.path.commonpath([full, base]) != base:
+        raise StudyError(f"{path}: a study file must be inside the working directory ({base})")
+    path = Path(full)
     try:
-        data = loads_unique(path.read_text(encoding="utf-8"))  # NOSONAR: the person running the CLI names their own study file
+        data = loads_unique(path.read_text(encoding="utf-8"))
     except DuplicateName as error:
         raise StudyError(f"{path}: the name {error.args[0]!r} appears twice in one object") from None
     except (OSError, ValueError) as error:

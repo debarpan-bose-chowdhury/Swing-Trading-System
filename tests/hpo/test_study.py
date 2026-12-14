@@ -10,6 +10,21 @@ from hpo.core.study import MAX_PARAMS, MAX_TRIES, MAX_WORKERS, SAMPLERS, StudyEr
 BASE = {"name": "live_rules_sizing_v1", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 6000}}, "tries": 120}
 
 
+@pytest.fixture(autouse=True)
+def _in_tmp(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # study files must sit inside the working directory
+
+
+def test_study_outside_the_working_directory_is_refused(tmp_path, monkeypatch):
+    outside = _write(tmp_path, BASE)
+    (tmp_path / "inner").mkdir()
+    monkeypatch.chdir(tmp_path / "inner")
+    with pytest.raises(StudyError, match="inside the working directory"):
+        load_study(outside)
+    with pytest.raises(StudyError, match="inside the working directory"):
+        load_study("../study.json")
+
+
 def _write(tmp_path, data, name="study.json"):
     path = tmp_path / name
     path.write_text(json.dumps(data), encoding="utf-8")
