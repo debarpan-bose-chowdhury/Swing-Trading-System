@@ -19,7 +19,7 @@ from marketdata.core.models import BAR_COLS, Action
 Severity = Literal["reject", "warn"]
 NUMERIC = BAR_COLS[2:]
 REQUIRED = ("open", "high", "low", "close", "volume")  # prev_close, value and open_interest may be null
-PRICES = ("open", "high", "low", "close", "prev_close")
+PRICES = ("open", "high", "low", "close")  # a prev_close <= 0 is nulled, not rejected: prev_close is optional
 DAY_SYMBOL = "*"  # a whole-day rejection names no one stock
 
 
@@ -62,9 +62,12 @@ def check_bars(
 ) -> tuple[pd.DataFrame, list[Rejection]]:
     """Return (kept rows in BAR_COLS, every Rejection). Rejected rows are dropped; JUMP warnings stay in the kept rows.
 
-    previous holds the last stored row per symbol (BAR_COLS; empty when nothing is stored): a kept row's close is compared with the
-    close before it, in the batch or stored, and a move above maxJumpWithoutAction with no split, bonus or dividend on the row's date
-    warns. A symbol with no stored row (a new listing) is not checked. NON_TRADING_DAY is skipped when calendar is None."""
+    previous holds the last stored row per symbol (BAR_COLS; None or empty when nothing is stored). Each kept row's close is compared
+    with the close before it, the symbol's previous kept row in the batch or else its stored row, and a move above maxJumpWithoutAction
+    with no split, bonus or dividend on the row's date warns. Only a symbol's first row with nothing before it (a new listing's first
+    bar) is not checked; a close that is not > 0 counts as nothing before it. A re-run of a day already stored is not checked against
+    the stored row of that same date. A prev_close <= 0 is set to null in the kept rows. NON_TRADING_DAY is skipped when calendar is
+    None."""
     max_jump = _rule(rules, "maxJumpWithoutAction")
     if not isinstance(rows, pd.DataFrame):
         raise ValueError(f"rows must be a DataFrame, got {type(rows).__name__}")
@@ -109,6 +112,7 @@ def check_bars(
         dates = iso[day.notna()].unique()
         closed = {d for d in dates if not calendar.is_trading_day(d)}
         flag("NON_TRADING_DAY", iso.isin(closed) & (num.volume == 0), "zero-volume bar on a non-trading day")
+    num.loc[num.prev_close <= 0, "prev_close"] = np.nan
 
     ok = pd.isna(reason)
     rejections = _rejections(_text(symbol), iso.to_numpy(), reason, detail)
@@ -123,37 +127,44 @@ def _rejections(symbol: np.ndarray, date: np.ndarray, reason: np.ndarray, detail
 
 
 def _jumps(kept: pd.DataFrame, previous: pd.DataFrame | None, actions: Sequence[Action], max_jump: float) -> list[Rejection]:
-    """JUMP warnings for kept rows of symbols with a stored row, each close against the close before it (batch or stored)."""
-    if previous is None or previous.empty or kept.empty:
+    """JUMP warnings for kept rows, each close against the close before it (the previous kept row, else the stored row).
+
+    A row with no close > 0 before it is skipped. A stored row on the date of a kept row (a re-run of that day) is left out."""
+    if kept.empty:
         return []
-    stored = pd.DataFrame(
-        {
-            "symbol": previous.symbol.to_numpy(),
-            "date": pd.to_datetime(previous.date, format="%Y-%m-%d").dt.strftime("%Y-%m-%d").to_numpy(),
-            "close": pd.to_numeric(previous.close).to_numpy(np.float64),
-        }
-    )
-    stored = stored.sort_values("date", kind="stable").groupby("symbol", sort=False).tail(1)
-    rows = kept.loc[kept.symbol.isin(stored.symbol), ["symbol", "date", "close"]]
-    if rows.empty:
-        return []
+    if previous is None or previous.empty:
+        stored = pd.DataFrame({"symbol": pd.Series(dtype=object), "date": pd.Series(dtype=object), "close": pd.Series(dtype=np.float64)})
+    else:
+        stored = pd.DataFrame(
+            {
+                "symbol": previous.symbol.to_numpy(),
+                "date": pd.to_datetime(previous.date, format="%Y-%m-%d").dt.strftime("%Y-%m-%d").to_numpy(),
+                "close": pd.to_numeric(previous.close, errors="coerce").to_numpy(np.float64),
+            }
+        )
+        stored = stored.sort_values("date", kind="stable").groupby("symbol", sort=False).tail(1)
+    rows = kept[["symbol", "date", "close"]]
+    stored = stored[stored.symbol.isin(rows.symbol)]
     stored = stored[~pd.MultiIndex.from_frame(stored[["symbol", "date"]]).isin(pd.MultiIndex.from_frame(rows[["symbol", "date"]]))]
-    chain = pd.concat([stored.assign(row=-1), rows.assign(row=rows.index)], ignore_index=True)
+    chain = pd.concat([stored.assign(row=-1), rows.assign(row=rows.index)], ignore_index=True) if not stored.empty else rows.assign(row=rows.index)
     chain = chain.sort_values(["symbol", "date"], kind="stable")
-    chain["before"] = chain.groupby("symbol", sort=False).close.shift(1)
+    before = chain.groupby("symbol", sort=False).close.shift(1)
+    chain = chain.assign(before=before.where(before > 0))  # a close that is not > 0 (or null) counts as nothing before it
     chain = chain[chain.row >= 0]
-    move = chain.close / chain.before - 1.0
+    chain = chain.assign(move=chain.close / chain.before - 1.0)
     excused = {(a.symbol, a.ex_date) for a in actions}
     acted = pd.MultiIndex.from_frame(chain[["symbol", "date"]]).isin(list(excused)) if excused else np.zeros(len(chain), bool)
-    hit = chain[(move.abs() > max_jump).to_numpy() & ~acted].sort_values("row")
+    hit = chain[(chain.move.abs() > max_jump).to_numpy() & ~acted].sort_values("row")
     return [
-        Rejection(str(s), d, "JUMP", f"close {c:g} against {b:g} before it ({c / b - 1:+.1%}) with no split, bonus or dividend", "warn")
-        for s, d, c, b in zip(hit.symbol, hit.date, hit.close, hit.before, strict=True)
+        Rejection(str(s), d, "JUMP", f"close {c:g} against {b:g} before it ({m:+.1%}) with no split, bonus or dividend", "warn")
+        for s, d, c, b, m in zip(hit.symbol, hit.date, hit.close, hit.before, hit.move, strict=True)
     ]
 
 
 def check_day(rows: pd.DataFrame, rules: dict) -> list[Rejection]:
-    """Whole-market file checks: fewer than minStocksPerDay distinct symbols rejects the whole day (the caller asks the next source)."""
+    """Whole-market file checks: fewer than minStocksPerDay distinct symbols rejects the whole day (the caller asks the next source).
+
+    rows are the kept rows (check_bars' first result), not the raw file, so a file with enough stocks but many bad rows can fall short."""
     least = _rule(rules, "minStocksPerDay")
     if not isinstance(rows, pd.DataFrame):
         raise ValueError(f"rows must be a DataFrame, got {type(rows).__name__}")

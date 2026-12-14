@@ -118,12 +118,20 @@ class RowRuleTests(unittest.TestCase):
         for name, row in {
             "zero prices": bar(open=0.0, high=0.0, low=0.0, close=0.0),
             "negative low": bar(low=-1.0),
-            "zero prev_close": bar(prev_close=0.0),
         }.items():
             with self.subTest(name):
                 kept, rej = self.check(row)
                 self.assertTrue(kept.empty)
                 self.assertEqual([r.rule for r in rej], ["NON_POSITIVE"])
+
+    def test_non_positive_or_null_prev_close_is_nulled_not_rejected(self):
+        rows = bars(bar(prev_close=0.0), bar("BBB", prev_close=-3.0), bar("CCC", prev_close=np.nan), bar("DDD", prev_close=99.0))
+        before = rows.copy()
+        kept, rej = check_bars(rows, NO_PREVIOUS, [], RULES)
+        self.assertEqual((list(kept.symbol), rej), (["AAA", "BBB", "CCC", "DDD"], []))
+        self.assertEqual(kept.prev_close.isna().tolist(), [True, True, True, False])
+        self.assertEqual((kept.prev_close.dtype, kept.prev_close.iloc[3]), (np.float64, 99.0))
+        pd.testing.assert_frame_equal(rows, before)  # input not mutated
 
     def test_dup_in_batch_rejects_every_copy(self):
         kept, rej = self.check(bar(), bar(close=101.0), bar("BBB"), bar(date="2024-01-03"))
@@ -190,9 +198,30 @@ class JumpTests(unittest.TestCase):
         self.assertEqual(rules_of(rej, "warn"), [("AAA", "2024-01-02", "JUMP")])
 
     def test_new_listing_jump_passes(self):
+        """A symbol's first row with nothing stored is not checked; its later rows in the batch chain from it."""
         rows = bars(bar("NEW", date="2024-01-02", close=100.0), bar("NEW", date="2024-01-03", close=300.0))
-        kept, rej = check_bars(rows, self.PREV, [], RULES)
-        self.assertEqual((len(kept), rej), (2, []))
+        for name, prev in {"not in previous": self.PREV, "previous None": None, "previous empty": NO_PREVIOUS}.items():
+            with self.subTest(name):
+                kept, rej = check_bars(rows, prev, [], RULES)
+                self.assertEqual(list(kept.date), ["2024-01-02", "2024-01-03"])  # the warned row is kept
+                self.assertEqual(rules_of(rej), [])
+                self.assertEqual(rules_of(rej, "warn"), [("NEW", "2024-01-03", "JUMP")])
+                self.assertIn("+200", rej[0].detail)
+
+    def test_new_listing_jump_excused_by_a_split_on_the_second_row(self):
+        rows = bars(bar("NEW", date="2024-01-02", close=100.0), bar("NEW", date="2024-01-03", close=30.0))
+        for prev in (None, self.PREV):
+            kept, rej = check_bars(rows, prev, [split("NEW", "2024-01-03", 3.0)], RULES)
+            self.assertEqual((len(kept), rej), (2, []))
+
+    def test_zero_or_null_stored_close_is_no_previous(self):
+        for close in (0.0, -5.0, np.nan):
+            with self.subTest(close=close):
+                prev = bars(bar(date="2024-01-01", close=100.0)).assign(close=close)
+                kept, rej = check_bars(bars(bar(close=100.0), bar(date="2024-01-03", close=101.0)), prev, [], RULES)
+                self.assertEqual((len(kept), rej), (2, []))
+                _, rej = check_bars(bars(bar(close=100.0), bar(date="2024-01-03", close=200.0)), prev, [], RULES)
+                self.assertEqual(rules_of(rej, "warn"), [("AAA", "2024-01-03", "JUMP")])  # the batch still chains
 
     def test_history_rows_chain_from_the_stored_close(self):
         rows = bars(bar(date="2024-01-02", close=110.0), bar(date="2024-01-03", close=200.0), bar(date="2024-01-04", close=210.0))
@@ -215,6 +244,13 @@ class DayTests(unittest.TestCase):
         self.assertEqual(rules_of(check_day(rows, RULES)), [("*", "2024-01-02", "SHORT_DAY")])
         self.assertEqual(check_day(bars(*[bar(f"S{i}") for i in range(1000)]), RULES), [])
         self.assertEqual([r.rule for r in check_day(bars(), RULES)], ["SHORT_DAY"])
+
+    def test_short_day_counts_the_kept_rows(self):
+        """check_day takes check_bars' kept rows: a file with 1,000 stocks of which some fail the row rules falls short."""
+        rows = bars(*[bar(f"S{i}") for i in range(998)], bar("BAD1", high=1.0), bar("BAD2", close=np.nan))
+        self.assertEqual(check_day(rows, RULES), [])
+        kept, _ = check_bars(rows, NO_PREVIOUS, [], RULES)
+        self.assertEqual([(r.rule, r.detail) for r in check_day(kept, RULES)], [("SHORT_DAY", "998 stocks, fewer than 1000")])
 
 
 class RollbackTests(unittest.TestCase):
@@ -260,7 +296,8 @@ class OldValidatorParity(unittest.TestCase):
         """On rows the old app validator sees (Ticker..Volume), the same rows are rejected with the same codes.
 
         Known, deliberate differences, kept out of these rows: a null Volume is SCHEMA there and NULL_VALUE here; AdjClose has no
-        counterpart here; prices <= 0 pass there and are NON_POSITIVE here."""
+        counterpart here; prices <= 0 pass there and are NON_POSITIVE here; a non-finite value (inf) is SCHEMA here, while the old
+        code let it fall through its checks."""
         rows = [
             ("AAA", "2024-01-02", 100, 101, 99, 100, 1000),
             ("BBB", "2024-01-02", 100, 99, 98, 100, 1000),  # OHLC: high below open
