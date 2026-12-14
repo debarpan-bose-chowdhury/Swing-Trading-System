@@ -128,11 +128,12 @@ def load_study(path) -> StudySpec:
     """Read and check a study file; raise StudyError naming the field on any problem."""
     base = os.path.realpath(os.getcwd())
     full = os.path.realpath(os.path.join(base, path))
-    if os.path.commonpath([full, base]) != base:
+    if not full.startswith(base + os.sep):
         raise StudyError(f"{path}: a study file must be inside the working directory ({base})")
     path = Path(full)
     try:
-        data = loads_unique(path.read_text(encoding="utf-8"))
+        with open(full, encoding="utf-8") as f:
+            data = loads_unique(f.read())
     except DuplicateName as error:
         raise StudyError(f"{path}: the name {error.args[0]!r} appears twice in one object") from None
     except (OSError, ValueError) as error:
