@@ -137,4 +137,3 @@ class PitData:
             h.update(key.encode())
             h.update(pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes())
         return h.hexdigest()
-

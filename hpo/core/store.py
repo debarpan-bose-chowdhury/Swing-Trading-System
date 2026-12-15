@@ -133,6 +133,9 @@ def _take_over(path: Path, text: str) -> None:
 def _clear_guard(path: Path, guard: Path) -> None:
     """Remove a take-over guard that a crash or a killed run left: one whose process has ended. A live one is another run's
     take-over, and one holding no process id may be one being written, so both are busy."""
+    # shortcut: read, then delete. Two runs that find the same dead guard at the same moment can both clear it and both
+    # take the lock over; it needs a crash inside a take-over and then two runs starting together. Recorded in
+    # doc/hpo/architecture.md section 11.
     try:
         text = guard.read_text(encoding="utf-8")
     except FileNotFoundError:

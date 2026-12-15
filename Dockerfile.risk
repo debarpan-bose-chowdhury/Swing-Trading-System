@@ -10,7 +10,7 @@ WORKDIR /app
 
 # Dependencies are installed from uv.lock (exact, wheels only) into the system environment.
 COPY pyproject.toml uv.lock ./
-RUN pip install --no-cache-dir --only-binary :all: uv==0.8.17 \
+RUN pip install --no-cache-dir --only-binary :all: uv==0.11.32 \
     && UV_PROJECT_ENVIRONMENT=/usr/local UV_NO_BUILD=1 uv sync --frozen --no-dev --no-install-project \
     && pip uninstall -y uv
 
