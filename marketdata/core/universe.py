@@ -1,8 +1,8 @@
 """Universes: who is LargeCap / MidCap / SmallCap. The rules are the caller's (thresholds passed in); this module only applies them.
 
-live_buckets ports app/metadata/filter.py: listed long enough, bucketed by market cap, highest threshold first, the top N of each.
+live_buckets ports the old metadata pipeline's filter: listed long enough, bucketed by market cap, highest threshold first, the top N of each.
 
-pit_membership ports backtest/pituniverse.py's ranking: on each rebalance date every name is ranked by its median traded value over
+pit_membership ports the old point-in-time universe builder's ranking: on each rebalance date every name is ranked by its median traded value over
 the last `window` sessions (at least `min_obs` of them present); the first sizes[0] usable names fill the first bucket, the next
 sizes[1] the second, and so on. Only data up to the date is used, so a label on day t cannot depend on what happened later. A renamed
 company is one name (links.resolve). A name with no usable series that day is skipped, so the bands stay full, and the slots it would
@@ -21,7 +21,7 @@ from marketdata.core.calendar import rebalance_dates
 
 ISO = re.compile(r"\d{4}-\d{2}-\d{2}")
 MEMBER_COLS = ("date", "bucket", "symbol", "rank")
-USABLE_GAP_DAYS = 5  # backtest.pituniverse.usable: a row within this many calendar days before the date (a halt is not a death)
+USABLE_GAP_DAYS = 5  # the old universe builder's usable(): a row within this many calendar days before the date (a halt is not a death)
 
 
 def _need(frame: pd.DataFrame, cols, what: str) -> None:
@@ -160,7 +160,7 @@ class Membership:
         return self._sets[i - 1] if i else self.empty
 
     def hash_bytes(self) -> bytes:
-        """Bytes of the membership's content, the same as backtest.pituniverse.Membership.hash_bytes for the same rows."""
+        """Bytes of the membership's content, the same as the old universe builder's Membership.hash_bytes for the same rows."""
         return pd.util.hash_pandas_object(self.table.sort_values(["date", "bucket", "symbol"]), index=False).to_numpy().tobytes()
 
 
@@ -217,13 +217,13 @@ def pit_membership(
     usable: Callable[[str, str], bool] | None = None,
     scope_top: int | None = None,
 ) -> Membership:
-    """Point-in-time membership by trailing median traded value (backtest.pituniverse's ranking).
+    """Point-in-time membership by trailing median traded value (the old point-in-time universe builder's ranking).
 
     values: symbol, date (ISO), value: traded value, one row per traded day, dead names included. sizes: bucket -> how many names,
     highest tier first (the backtest's band sizes). window, min_obs: the median's sessions and the fewest present. exclude: a regex of
     symbols that are no company (rights entitlements). dates: the rebalance dates (default: the last Monday-Friday date of each ISO week
     in values, as build used for the index's trading days). final: old symbol -> newest (links.resolve). usable(symbol, date): whether
-    a usable price series exists (default: a values row on the date or within 5 calendar days before it, pituniverse.usable on the
+    a usable price series exists (default: a values row on the date or within 5 calendar days before it, the old usable() on the
     name's own rows). scope_top: rank only names that were in the top scope_top at some month end, as build did (default: everyone)."""
     _need(values, ("symbol", "date", "value"), "values")
     _check_iso("values date", pd.unique(values.date))

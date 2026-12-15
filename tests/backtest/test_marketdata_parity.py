@@ -1,7 +1,7 @@
 """Parity of the market data store's loader with the old one, on the same input (plan decision 7, acceptance 3): a fake raw market
 with a split and a dividend in every stock is written through marketdata; the same market adjusted by hand (as Yahoo's files held
 it: prices split-adjusted, AdjClose split- and dividend-adjusted) went through the old app/data stores and the old loader
-(tests/backtest/old_loader.py, deleted with app/market at cleanup), whose PitData was frozen in fixtures/frozen/old_loader_pit.json
+(tests/backtest/old_loader.py, deleted with the old ticker pipeline at cleanup), whose PitData was frozen in fixtures/frozen/old_loader_pit.json
 (buckets, data hash, and each frame's columns, dtypes, length, first and last row and content hash). backtest.data.load_pit gives the
 same. The compat engine reads nothing else, so its run on load_pit's data is the run it made on the old loader's (the dividends, built
 here by hand, are compared too). Also: a locked run's cut, made by load_pit, load_dividends and load_tri, holds nothing on or after

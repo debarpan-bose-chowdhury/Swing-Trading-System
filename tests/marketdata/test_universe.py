@@ -1,5 +1,5 @@
-"""Universe: live market-cap buckets (port of app/metadata/filter.py) and the point-in-time liquidity membership (port of
-backtest/pituniverse.py's ranking). Parity cases compare with the old functions' output on the same data, built inside each test: the
+"""Universe: live market-cap buckets (port of the old metadata pipeline's filter) and the point-in-time liquidity membership (port of
+the old point-in-time universe builder's ranking). Parity cases compare with the old functions' output on the same data, built inside each test: the
 old code (deleted at cleanup) was run once on it and its output frozen under fixtures/frozen/."""
 
 import json
@@ -154,13 +154,13 @@ class LiveBucketTests(unittest.TestCase):
 
 
 class LiveBucketParityTests(unittest.TestCase):
-    """test_live_buckets_matches_filter: the old filter tests' fixtures (tests/app/test_metadata.py) through app/metadata/filter.py (raw CSV in,
+    """test_live_buckets_matches_filter: the old filter tests' fixtures (tests/app/test_metadata.py) through the old filter (raw CSV in,
     bucket CSVs out; run once, frozen in fixtures/frozen/old_live_buckets.json) and through live_buckets give the same symbols in the
     same order."""
 
     @staticmethod
     def iso(text: str) -> str | None:
-        """The old filter's date reading (app.metadata.common.parse_date): DD-MON-YYYY or ISO, else unreadable."""
+        """The old filter's date reading (its common.parse_date): DD-MON-YYYY or ISO, else unreadable."""
         for fmt in ("%d-%b-%Y", "%Y-%m-%d"):
             try:
                 return datetime.strptime(text.strip(), fmt).date().isoformat()
@@ -213,7 +213,7 @@ class LiveBucketParityTests(unittest.TestCase):
 
 
 class RankingTests(unittest.TestCase):
-    """Ported from tests/backtest/test_pituniverse.py RankingTests."""
+    """Ported from the old universe builder's RankingTests (tests/backtest, deleted at cleanup)."""
 
     def setUp(self):
         self.days = weekdays("2020-01-01", 300)
@@ -276,7 +276,7 @@ class RankingTests(unittest.TestCase):
 
     def test_default_usable_means_a_recent_row(self):
         """Without a usable callback a name is rankable on a date when it has a row on it or within the 5 calendar days before (a
-        halted day is not a dead name): backtest.pituniverse.usable on the name's own rows."""
+        halted day is not a dead name): the old builder's usable() on the name's own rows."""
         vals = {f"S{i}": np.full(300, 1000.0 - 10 * i) for i in range(8)}
         vals["S0"][101:] = np.nan  # last row on day 100
         values = long(self.days, vals)
@@ -376,7 +376,7 @@ def synthetic_market(n_symbols: int, n_days: int, seed: int):
 
 
 class PitParityTests(unittest.TestCase):
-    """pit_membership against backtest.pituniverse's value_panel, scope_symbols, trailing_median, memberships and Membership on the
+    """pit_membership against the old universe builder's value_panel, scope_symbols, trailing_median, memberships and Membership on the
     same rows (old columns Ticker, Date, Value): the same membership table, ranks, ties, holes, lookups and hash_bytes. The old side
     was run once on these rows and frozen in fixtures/frozen/old_pit_membership.json (its rebalance dates were
     app.analyst.regime.rebalance_dates, the same as marketdata's)."""
@@ -410,7 +410,7 @@ class PitParityTests(unittest.TestCase):
                 self.assertGreater(sum(old["holes"].values()), 0)
 
     def test_pit_membership_matches_old_with_the_default_usable_and_dates(self):
-        """Defaults: weekly rebalance dates of the values (pituniverse.build's rebalance_dates of the trading days) and the old usable()
+        """Defaults: weekly rebalance dates of the values (the old builder's rebalance_dates of the trading days) and the old usable()
         on each final name's own rows (a row on the day or within 5 calendar days before it)."""
         values, final, days = synthetic_market(60, 400, seed=2)
         dates = [str(d.date()) for d in rebalance_dates(pd.DatetimeIndex(sorted(set(values.date))))]  # the values' trading days

@@ -1,7 +1,7 @@
 """NSE website: listings (EQUITY_L.csv), market caps (the PR zip's mcap file), holidays, surveillance lists and corporate actions.
 
-A port of app.metadata.data_source (EQUITY_L, the daily-reports lookup of "Bhavcopy (PR)(zip)", the mcap parser),
-app.market.calendar_sync.parse_year (holiday master, CM only, a trailing * marks a special session) and app.risk.surveil (the four
+A port of the old metadata pipeline's data_source (EQUITY_L, the daily-reports lookup of "Bhavcopy (PR)(zip)", the mcap parser),
+the old ticker pipeline's calendar_sync.parse_year (holiday master, CM only, a trailing * marks a special session) and app.risk.surveil (the four
 lists and their columns as risk.json surveillance.sources gives them). The corporate-actions API has no code in the repo to port:
 its parser follows the API's known answer and is unconfirmed until Beast (Task 20). Every request goes through the HttpClient.
 

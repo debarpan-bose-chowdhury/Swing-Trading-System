@@ -13,8 +13,8 @@ prices are adjusted with the actions the store knows on its newest day.
 The index is the store's NIFTY 50 (Ticker ^NSEI). The universe: universe.mode "today" is today's live cap buckets (the app's filter
 block in app/config/config.json, from the newest market-cap snapshot); "pit" is the store's point-in-time liquidity membership with
 the band sizes of that filter block and backtest.json's rankWindow, rankMinObs, excludePattern and scopeTop. The membership is
-ranked on the whole store, as backtest.pituniverse ranked the whole bhavcopy: with scopeTop the scope is chosen from every month end
-the store holds, those after `before` included (a look-ahead inherited from pituniverse, kept for parity; an open question for Deba).
+ranked on the whole store, as the old point-in-time universe builder ranked the whole bhavcopy: with scopeTop the scope is chosen from every month end
+the store holds, those after `before` included (a look-ahead inherited from that builder, kept for parity; an open question for Deba).
 Until the scope is causal, a new month end can still move in-sample membership rows, and with them the HPO in-sample hash (rare).
 
 Symbols: the store names each stock by the symbol it holds now, and a renamed company is one series under that name (symbol_links),
@@ -107,7 +107,7 @@ def load_pit(md: MarketData, cfg: dict, before: str | None) -> PitData:
     names = config.bucket_names(cfg)
     index = index_frame(md)
     if cfg["universe"]["mode"] == "pit":
-        membership = md.membership(pit_rules(cfg))  # the whole store, as pituniverse ranked the whole bhavcopy (module text)
+        membership = md.membership(pit_rules(cfg))  # the whole store, as the old universe builder ranked the whole bhavcopy (module text)
         wanted = sorted(set(membership.table.symbol))
         buckets: dict[str, list[str]] = {b: [] for b in membership.names}
     else:

@@ -1,4 +1,4 @@
-"""niftyindices.com: Nifty 50 TRI through the HttpClient, and the hand-downloaded CSV import (same reading as backtest.prep's
+"""niftyindices.com: Nifty 50 TRI through the HttpClient, and the hand-downloaded CSV import (same reading as the old prep stage's
 read_benchmark, deleted at cleanup: its output on these files was frozen in fixtures/frozen/old_tri_csv.json)."""
 
 import json

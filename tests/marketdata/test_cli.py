@@ -243,7 +243,7 @@ def test_schedule_command_on_windows_runs_schtasks(tmp_path, capsys, monkeypatch
     assert calls == [["schtasks", "/Query", "/TN", "MarketData Update", "/V", "/FO", "LIST"], ["schtasks", "/Delete", "/TN", "MarketData Update", "/F"]]
 
 
-def test_local_dirs_default_to_the_backtest_bhavcopy_cache(tmp_path):
+def test_local_dirs_default_to_the_old_bhavcopy_cache(tmp_path):
     """spec 6.10: the backtest's raw bhavcopy cache (backtest/data/bhav/raw/<ISO day>.csv and .missing, the layout NseFiles reads) is
     the default local source; a relative localDirs entry resolves against the repository root, an absolute one stays."""
     cfg = load_config(env={})

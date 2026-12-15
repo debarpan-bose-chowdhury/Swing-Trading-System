@@ -292,7 +292,7 @@ class ArgumentTests(unittest.TestCase):
 class OldValidatorParity(unittest.TestCase):
     def test_matches_old_validator(self):
         """On rows the old app validator saw (Ticker..Volume, AdjClose = Close), the same rows are rejected with the same codes. The
-        old side (app/market/validator.py, deleted at cleanup) was run once on these rows; fixtures/frozen/old_validator.json holds
+        old side (the old ticker pipeline's validator, deleted at cleanup) was run once on these rows; fixtures/frozen/old_validator.json holds
         what it kept and rejected.
 
         Known, deliberate differences, kept out of these rows: a null Volume is SCHEMA there and NULL_VALUE here; AdjClose has no

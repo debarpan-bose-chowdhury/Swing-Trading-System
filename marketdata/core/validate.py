@@ -1,7 +1,7 @@
 """Bar validation: row rules that drop bad bars, a jump rule that only warns, the whole-day stock count, and the rollback share.
 
 Rules come from config.json's quality block: minStocksPerDay, maxJumpWithoutAction, rejectShareRollback. The row rules port
-app.market.validator (SCHEMA, NULL_VALUE, OHLC, DUP_IN_BATCH, NON_TRADING_DAY) and add NON_POSITIVE; the first failing rule wins, so
+the old ticker pipeline's validator (SCHEMA, NULL_VALUE, OHLC, DUP_IN_BATCH, NON_TRADING_DAY) and add NON_POSITIVE; the first failing rule wins, so
 a row gets at most one Rejection. JUMP is a warning, not a rejection: a demerger or a split no source reported would otherwise drop
 the day, and every later day would then be checked against the stale close.
 """

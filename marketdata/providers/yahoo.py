@@ -1,6 +1,6 @@
 """Yahoo Finance through yfinance: raw daily bars per stock, index bars (Sensex included), dividends and splits.
 
-A port of app.market.fetcher (auto_adjust=False with actions, group_by ticker, no threads, the tidy step, the rate-limit detector on
+A port of the old ticker pipeline's fetcher (auto_adjust=False with actions, group_by ticker, no threads, the tidy step, the rate-limit detector on
 yfinance's log), with raw (traded) prices in place of today's split-adjusted ones. Symbols map X -> X.NS; indices by name to ^NSEI, ^NSEBANK
 and ^BSESN. yfinance is imported when a download runs, so marketdata imports without it.
 

@@ -1,7 +1,7 @@
 """NSE archive files: the daily bhavcopy (every stock, one file a day) and the daily index file.
 
 Serves DailyBars (whole market), IndexBars, Instruments (symbol, series, ISIN from the day's file) and CorporateActions (splits
-implied by prev_close, then confirmed and supplemented by the tape rules, per the plan's Task 4 amendment). A port of backtest.bhav
+implied by prev_close, then confirmed and supplemented by the tape rules, per the plan's Task 4 amendment). A port of the old bhavcopy downloader
 (URLs, column maps, the 404 = no file rule) with the HttpClient doing every request; the router does the retries.
 
 A day's file is read from local_dirs first (backtest/data/bhav/raw keeps `<ISO day>.csv`, and `<ISO day>.missing` for a day it got

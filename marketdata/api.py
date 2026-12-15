@@ -51,7 +51,7 @@ from marketdata.storage.duckdb_store import KINDS
 PRICES = ("open", "high", "low", "close")
 PANEL_FIELDS = (*PRICES, "volume", "value")
 LONG_COLS = ["symbol", "date", "open", "high", "low", "close", "volume", "value", "source"]
-COMPAT_COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]  # today's COLS (app.market.common, backtest.adjust)
+COMPAT_COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]  # today's COLS (the old ticker pipeline's and the old adjuster's)
 ACTION_COLS = ["symbol", "ex_date", "kind", "ratio", "amount", "source"]
 
 
