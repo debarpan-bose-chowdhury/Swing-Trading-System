@@ -1,7 +1,7 @@
 """The core's three ports over this repo: SwingTunable reads a strategy's limits and defaults from app/strategy, SwingGuard
 reads where backtest/holdout.json puts the holdout (never pinning or opening it), and SwingEvaluator runs one try on the
 backtest engine (backtest/run.py) with the settings written into the run's overrides; SwingFactory builds an evaluator inside
-a spawn worker. Also the lifetime try key, the fingerprint of the configs and in-sample inputs a study runs on, the overrides a set of settings
+a spawn worker. Also the lifetime try key, the fingerprint of the configs, in-sample inputs and code a study runs on, the overrides a set of settings
 changes (and the candidate overlay's overrides), the study's in-sample start and the check that a study's overlays don't
 escape the strategy's limits. ENGINE puts it together for the CLI (hpo/engines.py registers it as "swing"): the study's setup,
 the backtest command that opens the holdout for a candidate, and the designs already run by hand.
@@ -9,6 +9,7 @@ the backtest command that opens the holdout for a candidate, and the designs alr
 An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
 to a locked run, without its pin) and the engine cuts the data before the holdout start."""
 
+import ast
 import contextlib
 import copy
 import hashlib
@@ -16,6 +17,7 @@ import io
 import json
 import math
 import numbers
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +37,7 @@ from hpo.core.runner import in_sample_end, study_spaces
 from hpo.core.study import StudySpec
 from hpo.engines import Setup, shell_arg
 
+REPO = Path(__file__).resolve().parents[2]  # the checkout this adapter runs from
 SIMPLE = "backtest/config/simple.json"
 CASH_SHARE = 0.05  # a session with less than this share of the NAV invested counts as in cash
 # Settings that need more history the higher they are: they push the first known regime (or the first pick) later.
@@ -103,13 +106,62 @@ def in_sample_data_hash(data, locked: str) -> str:
         data.membership = membership
 
 
+def _module_file(root: Path, name: str) -> Path | None:
+    """The file of the module called name under root (a module, or a package's __init__.py); None when root holds neither."""
+    base = root.joinpath(*name.split("."))
+    for path in (base.with_suffix(".py"), base / "__init__.py"):
+        if path.is_file():
+            return path
+    return None
+
+
+def _imported(tree: ast.AST) -> Iterator[str]:
+    """Every module name an import statement in tree may load, at any depth; `from a import b` gives a and a.b (b may be a
+    module). The repo has no relative imports."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            yield node.module
+            yield from (f"{node.module}.{alias.name}" for alias in node.names)
+
+
+def code_files(root: Path) -> list[str]:
+    """The repo-relative POSIX paths, sorted, of the Python files under root that this adapter's imports reach: from
+    hpo/adapters/swing.py, every module an import names, and each package on the way (its __init__.py), followed as far as it
+    is a file under root. The standard library and installed packages are not, so they are left out."""
+    seen: set[Path] = set()
+    todo = [__name__]
+    while todo:
+        parts = todo.pop().split(".")
+        for i in range(1, len(parts) + 1):
+            path = _module_file(root, ".".join(parts[:i]))
+            if path is not None and path not in seen:
+                seen.add(path)
+                todo.extend(_imported(ast.parse(path.read_bytes(), filename=str(path))))
+    return sorted(path.relative_to(root).as_posix() for path in seen)
+
+
+def code_hash(root: Path) -> str:
+    """sha256 over code_files(root): each path, its length and its bytes with CRLF read as LF. Any edit to a file the adapter
+    reaches, a comment included, changes it; where the checkout is and its line endings don't."""
+    digest = hashlib.sha256()
+    for name in code_files(root):
+        data = (root / name).read_bytes().replace(b"\r\n", b"\n")
+        digest.update(f"{name}\n{len(data)}\n".encode())
+        digest.update(data)
+    return digest.hexdigest()
+
+
 def in_sample_inputs(strategy: str, cfg: dict, locked: str) -> dict:
     """What a study's tries read besides the configs, as the backtest's manifest names it where it does: dataHash (the
     point-in-time data cut before the holdout start, membership included, in_sample_data_hash), engineVersion and
-    strategyVersion; and hashes of the dividends (backtest/data/dividends.csv as the engine reads it, cut before the holdout),
-    of the imported TRI's rows before the holdout (None when none is imported) and of the trading calendar's days before the
-    holdout (the risk config names the calendar by path, which the config fingerprint leaves out). A row or day on or after
-    the holdout start changes nothing; the commit doesn't either. cfg is the study's backtest config."""
+    strategyVersion (labels: codeHash is what tells the code apart); and hashes of the dividends (backtest/data/dividends.csv
+    as the engine reads it, cut before the holdout), of the imported TRI's rows before the holdout (None when none is
+    imported), of the trading calendar's days before the holdout (the risk config names the calendar by path, which the
+    config fingerprint leaves out) and of the code (codeHash, code_hash of this checkout). A row or day on or after the
+    holdout start changes nothing; neither does a commit that leaves the reached files alone. cfg is the study's backtest
+    config."""
     divs = Dividends.load(Path(cfg["paths"]["data"]) / "dividends.csv")
     divs.cut(locked)
     dividends = json.dumps({"found": divs.found, "rows": divs.by_date}, sort_keys=True)
@@ -124,7 +176,7 @@ def in_sample_inputs(strategy: str, cfg: dict, locked: str) -> dict:
     return {"dataHash": in_sample_data_hash(backtest_run.cut_data(prep.load_pit(cfg), locked), locked),
             "engineVersion": backtest_run.ENGINE_VERSION, "strategyVersion": str(strategy_class(strategy).version),
             "dividends": hashlib.sha256(dividends.encode()).hexdigest(), "tri": tri,
-            "calendar": hashlib.sha256(calendar.encode()).hexdigest()}
+            "calendar": hashlib.sha256(calendar.encode()).hexdigest(), "codeHash": code_hash(REPO)}
 
 
 def _diff(base: dict, new: dict, where: str) -> dict:
