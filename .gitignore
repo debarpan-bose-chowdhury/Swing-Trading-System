@@ -2,7 +2,7 @@ __pycache__/
 *.py[cod]
 .venv/
 .coverage
-coverage.xml
+coverage*.xml
 build/
 dist/
 *.egg-info/
