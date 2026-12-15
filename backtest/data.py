@@ -35,7 +35,6 @@ from backtest import config
 from backtest.dividends import Dividends
 from backtest.pit import INDEX_KEY, PitData
 from marketdata.api import MarketData
-from marketdata.core.calendar import Calendar
 
 INDEX_NAME = "NIFTY 50"  # the store's name of the benchmark index and of its TRI
 BENCHMARK_MAX_GAP = 5  # trading sessions a TRI may miss at either end of a run's span (backtest.run) and the clock's longest index gap
@@ -54,13 +53,6 @@ def open_market(home: Path | None = None) -> MarketData:
         return MarketData.open(home)
     except FileNotFoundError as e:  # the config loaded: only the store file can be missing
         raise MissingInput(str(e)) from None
-
-
-def calendar_file(path: str | Path) -> Calendar:
-    """A trading calendar from a JSON file in the old app layout ({"holidays": [...], "specialSessions": [...]}), for the bhavcopy and
-    benchmark tooling that runs without a store."""
-    days = json.loads(Path(path).read_text(encoding="utf-8"))
-    return Calendar({**dict.fromkeys(days.get("holidays", []), "holiday"), **dict.fromkeys(days.get("specialSessions", []), "special")})
 
 
 def day_before(d: str) -> str:

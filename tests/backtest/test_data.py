@@ -1,6 +1,5 @@
 """backtest.data: the point-in-time data, dividends and TRI read from a market data store written in the test (never a real one)."""
 
-import json
 import logging
 
 import pandas as pd
@@ -114,12 +113,3 @@ def test_tri_is_none_without_one_and_cut_before_the_day(tree):
     full, cut = bt_data.load_tri(md, None), bt_data.load_tri(md, DAYS[10])
     assert full.Date.tolist() == DAYS and full.Close.iloc[0] == 30000.0
     assert cut.Date.tolist() == DAYS[:10]
-
-
-def test_calendar_file_reads_the_old_layout(tmp_path):
-    path = tmp_path / "cal.json"
-    path.write_text(json.dumps({"holidays": ["2024-01-26"], "specialSessions": ["2024-01-20"]}))
-    cal = bt_data.calendar_file(path)
-    assert not cal.is_trading_day("2024-01-26")
-    assert cal.is_trading_day("2024-01-20")
-    assert cal.is_trading_day("2024-01-25")

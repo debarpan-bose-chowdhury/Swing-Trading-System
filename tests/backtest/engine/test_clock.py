@@ -2,14 +2,11 @@
 benchmark row, warm-up included (more than BENCHMARK_MAX_GAP such days in a row that reach the run stop it); with compat=True the
 benchmark's own dates, as the old engine picked them."""
 
-import json
-import tempfile
 import unittest
-from pathlib import Path
 
 import pandas as pd
 
-from backtest.data import BENCHMARK_MAX_GAP, calendar_file
+from backtest.data import BENCHMARK_MAX_GAP
 from backtest.engine.clock import sessions
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
@@ -22,12 +19,8 @@ SPECIAL = "2026-03-07"  # a Saturday special session; the benchmark has a row fo
 
 
 def make_calendar(test: unittest.TestCase) -> Calendar:
-    """A Calendar read from an nse_calendar.json, as the tests that build one from a config path do."""
-    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-    test.addCleanup(tmp.cleanup)
-    path = Path(tmp.name) / "nse_calendar.json"
-    path.write_text(json.dumps({"holidays": [HOLIDAY], "specialSessions": [SPECIAL]}), encoding="utf-8")
-    return calendar_file(path)
+    """A Calendar with HOLIDAY closed and SPECIAL open."""
+    return Calendar({HOLIDAY: "holiday", SPECIAL: "special"})
 
 
 def make_feed(bench_days: list[str], closes=10000.0) -> Feed:

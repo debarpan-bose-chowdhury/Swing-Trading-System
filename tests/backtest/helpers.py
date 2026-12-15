@@ -211,7 +211,6 @@ class TreeCase(unittest.TestCase):
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
         Path("app/config").mkdir(parents=True)
-        Path("app/config/nse_calendar.json").write_text(json.dumps({"holidays": [], "specialSessions": []}))
         shutil.copy(REPO / "app/config/analyst.json", "app/config/analyst.json")  # the universe's buckets are the analyst composition
         Path("app/config/config.json").write_text(META, encoding="utf-8")  # the live bucket rules
         self.market = use_market(self, self.root / "marketdata")

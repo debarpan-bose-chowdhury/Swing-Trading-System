@@ -1,6 +1,6 @@
 """Offline speed benchmark: the default strategy through the new engine on a synthetic world of Beast's size.
 
-The world: the NSE calendar's trading days from 2007-09-17, a regime-switching index, ~800 tickers listed and delisted at
+The world: the weekdays from 2007-09-17 less the fixed-date national holidays (calendar()), a regime-switching index, ~800 tickers listed and delisted at
 staggered dates, a point-in-time membership reconstituted every quarter (top 100 LargeCap, next 150 MidCap, next 250 SmallCap
 by a size score), halted days, back-adjusted dividends with cash credits. The engine is wired as backtest/run.py simulate wires
 it for backtest.json (point-in-time, compat off, paise ledger, 5-session delisting grace, the live configs unchanged).
@@ -32,7 +32,6 @@ import pandas as pd
 
 from app.shared.market import COLS
 from backtest import config, pit, surv_proxy
-from backtest import data as bt_data
 from backtest.dividends import Dividends
 from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
@@ -42,6 +41,7 @@ from marketdata.core.calendar import Calendar
 
 FIRST = "2007-09-17"
 LAST = "2026-12-11"
+HOLIDAYS = ("01-26", "08-15", "10-02", "12-25")  # the fixed-date national holidays; the movable ones are left out of the synthetic world
 SIZES = {"LargeCap": 100, "MidCap": 150, "SmallCap": 250}
 
 
@@ -130,12 +130,18 @@ def build(n_tickers: int, seed: int, cal: Calendar) -> tuple[pit.PitData, Divide
     return data, Dividends(table), days
 
 
-def setup(tmp: Path, cal_path: str, overlays: list[str] = ()) -> tuple[dict, dict, dict]:
+def calendar() -> Calendar:
+    """The synthetic world's calendar: weekends and the fixed-date national holidays closed, FIRST's year to LAST's."""
+    years = range(int(FIRST[:4]), int(LAST[:4]) + 1)
+    return Calendar(dict.fromkeys((f"{y}-{md}" for y in years for md in HOLIDAYS if date.fromisoformat(f"{y}-{md}").weekday() < 5), "holiday"))
+
+
+def setup(tmp: Path, overlays: list[str] = ()) -> tuple[dict, dict, dict]:
     from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
 
     cfg = runner.load_config(overlays)
     risk, analyst = config.app_configs(cfg)
-    risk["paths"] = {**risk["paths"], "calendar": cal_path, "risk": str(tmp / "risk"), "analyst": str(tmp / "analyst")}
+    risk["paths"] = {**risk["paths"], "risk": str(tmp / "risk"), "analyst": str(tmp / "analyst")}
     return cfg, risk, analyst
 
 
@@ -171,9 +177,8 @@ def main(argv: list[str] | None = None) -> int:
     from backtest import run as runner  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory() as tmp:
-        cal_path = "app/config/nse_calendar.json"
-        cfg, risk, analyst = setup(Path(tmp), cal_path, a.overlay)
-        cal = bt_data.calendar_file(cal_path)
+        cfg, risk, analyst = setup(Path(tmp), a.overlay)
+        cal = calendar()
         t0 = time.perf_counter()
         data, divs, _ = build(a.tickers, a.seed, cal)
         feed = Feed(data)

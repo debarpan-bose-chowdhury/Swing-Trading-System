@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from backtest import checks
-from backtest.data import calendar_file
+from marketdata.core.calendar import Calendar
 from marketdata.core.models import Action
 from tests.backtest.helpers import TreeCase, bars, repo_config, weekdays
 
@@ -16,12 +16,7 @@ PREP = {"bigMovePct": 0.25, "dividendStepMin": 0.002, "dividendTolerance": 0.05}
 
 class CalendarTests(unittest.TestCase):
     def cal(self, holidays=(), special=()):
-        import json
-        import pathlib
-        import tempfile
-        p = pathlib.Path(tempfile.mkdtemp()) / "c.json"
-        p.write_text(json.dumps({"holidays": list(holidays), "specialSessions": list(special)}))
-        return calendar_file(p)
+        return Calendar({**dict.fromkeys(holidays, "holiday"), **dict.fromkeys(special, "special")})
 
     def test_clean_calendar(self):
         days = weekdays("2020-01-01", 30)
