@@ -6,8 +6,11 @@
 Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a flag of the old CLI says what replaced it),
 2 busy, 3 gate not met (run the upstream stage first).
 
-- --check validates every config section, the compat and compare overlays and the app configs, and says where the holdout
-  starts (read-only: it never pins the start). No network, no writes.
+- --check validates every config section, the compat and compare overlays and everything a run checks before it starts
+  (validate: the app configs, the strategy, the point-in-time universe, the sessions), and says where the holdout starts
+  (read-only: it never pins the start). No network, no writes; exit 3 when an upstream input is missing, as the run would.
+- Every refusal comes before anything is written: validate() checks a run (for --compare every case) and only then pin() pins
+  the holdout start.
 - A run simulates one config (backtest.json, then each --overlay in order, then each --set) with the strategy named by
   strategy.name (or --strategy) and writes backtest/data/runs/run_<label>_<start>_<end>_<confighash>.json and the same name .html
   (backtest/engine/report.py: the JSON report and one self-contained HTML page). The label is strategy.label, else strategy.name:
@@ -165,20 +168,26 @@ class Plan:
     reason: str | None = None
     label: str = "run"
     prior_openings: int = 0  # holdout openings already recorded for the strategy (shown on a locked run's label)
+    data_end: str | None = None  # the index's last date, which the holdout start is computed from until it is pinned
 
 
-def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
-            label: str = "run") -> Plan:
-    """Validate what a run uses, apply the lock, check the TRI covers the span, then pin the holdout start. Raises Refused (or
-    HoldoutError) before any simulation; a refused run writes nothing. An opening needs an imported TRI: the pass rule is "beats
-    the Nifty 50 TRI", so the one-time opening is never spent against the price index."""
+def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
+             label: str = "run") -> Plan:
+    """Everything that can refuse the run, before anything is written: the run sections, the app configs, the execution models,
+    the strategy, the holdout lock (and an opening), the TRI covering the span, the point-in-time universe, --start/--end, the
+    sessions and regime.minRows. Raises Refused, HoldoutError, prep.MissingInput or ValueError; writes nothing (pin() pins the
+    holdout start). An opening needs an imported TRI: the pass rule is "beats the Nifty 50 TRI", so the one-time opening is never
+    spent against the price index."""
     config.validate(cfg, config.RUN_SECTIONS)
+    risk, analyst = config.app_configs(cfg)
+    execution_models(cfg, risk)
+    build_strategy(cfg, risk, analyst)
     idx = index_frame(cfg)
     dates = list(idx.Date)
     if not dates:
         raise prep.MissingInput(f"no {pit.INDEX_KEY} index under {cfg['paths']['appData']}/market; run the Ticker Data stages first")
     holdout = holdout_of(cfg)
-    hstart, _ = holdout.peek_start(dates[-1])  # pinned below, once nothing refuses the run
+    hstart, _ = holdout.peek_start(dates[-1])
     end = end or cfg["window"]["end"]
     if open_holdout and end is not None and end < hstart:
         raise Refused(f"--open-holdout with the end {end} before the holdout start {hstart} opens nothing")
@@ -192,11 +201,22 @@ def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
                       "and the one-time opening spent on the weaker benchmark; import the TRI first with "
                       "`python -m backtest.prep --benchmark FILE`")
     _check_tri(cfg, idx, start, end or (dates[-1] if open_holdout else _day_before(hstart)), None if open_holdout else hstart)
-    holdout.start(dates[-1])
+    prep.require_pit(cfg)
     if open_holdout:
-        opening = holdout.check_open(config.strategy_label(cfg), reopen_reason)  # HoldoutError: before any simulation
-        return Plan(cfg, start, end, hstart, True, opening, reopen_reason, label)
-    return Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(config.strategy_label(cfg)))
+        opening = holdout.check_open(config.strategy_label(cfg), reopen_reason)  # HoldoutError
+        plan = Plan(cfg, start, end, hstart, True, opening, reopen_reason, label, data_end=dates[-1])
+    else:
+        plan = Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(config.strategy_label(cfg)),
+                    data_end=dates[-1])
+        idx = idx[idx.Date < hstart].reset_index(drop=True)  # the index the run gets
+    _sessions(plan, Feed(pit.PitData({}, idx, {})), Calendar(risk["paths"]["calendar"]), analyst)
+    return plan
+
+
+def pin(plan: Plan) -> None:
+    """Pin the plan's holdout start in its holdout file (a start already pinned is kept). Only the parent pins, once every plan has
+    validated; a worker never does."""
+    holdout_of(plan.cfg).start(plan.data_end)
 
 
 def _check_tri(cfg: dict, index: pd.DataFrame, start: str | None, end: str, before: str | None) -> None:
@@ -245,6 +265,21 @@ def _check_min_rows(data: pit.PitData, analyst: dict, first: str) -> None:
         ok = f"start on or after {data.index.Date.iloc[need - 1]}" if len(data.index) >= need else f"the index has only {len(data.index)} rows"
         raise Refused(f"regime.minRows: the index has {have} rows up to the first session {first} (index closes the clock carried over "
                       f"a gap included), need {need}; {ok}")
+
+
+def _sessions(plan: Plan, feed: Feed, cal: Calendar, analyst: dict) -> list[str]:
+    """The run's sessions on the feed's (cut) index, from its first day to plan.end. Refuses an empty index, a span with no sessions
+    and too few index rows for regime.minRows. May carry index closes over short gaps into feed.data.index (clock.sessions)."""
+    index = feed.data.index
+    if index.empty:
+        raise Refused(f"no index rows before the holdout start {plan.holdout_start}")
+    start = run_start(plan.cfg, plan.start, index, analyst)
+    sessions = clock.sessions(cal, feed, start, plan.end, compat=plan.cfg["engine"]["compat"])
+    if not sessions:
+        raise Refused(f"no sessions between {start} and {plan.end or 'the end of the data'} (the index runs "
+                      f"{index.Date.iloc[0]} to {index.Date.iloc[-1]})")
+    _check_min_rows(feed.data, analyst, sessions[0])
+    return sessions
 
 
 def _dividends(cfg: dict, before: str | None) -> Dividends:
@@ -302,16 +337,9 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     data = full if plan.opened else cut_data(full, plan.holdout_start)  # nothing on or after the holdout start
     if list(risk["buckets"]) != list(data.buckets):
         raise ValueError(f"risk buckets {risk['buckets']} differ from the universe buckets {list(data.buckets)}")
-    if data.index.empty:
-        raise Refused(f"no index rows before the holdout start {plan.holdout_start}")
     data_hash = data.data_hash()  # the stored data, before the clock carries index closes over its gaps
     feed, cal = Feed(data), Calendar(risk["paths"]["calendar"])
-    start = run_start(cfg, plan.start, data.index, analyst)
-    sessions = clock.sessions(cal, feed, start, plan.end, compat=cfg["engine"]["compat"])  # may add carried rows to data.index
-    if not sessions:
-        raise Refused(f"no sessions between {start} and {plan.end or 'the end of the data'} (the index runs "
-                      f"{data.index.Date.iloc[0]} to {data.index.Date.iloc[-1]})")
-    _check_min_rows(data, analyst, sessions[0])
+    sessions = _sessions(plan, feed, cal, analyst)  # may add carried rows to data.index
     closed = [d for d in checks.calendar_check(cal, list(data.index.Date))["notTrading"] if sessions[0] <= d <= sessions[-1]]
     divs = _dividends(cfg, None if plan.opened else plan.holdout_start)
     print(f"[{plan.label}] {config.strategy_label(cfg)} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
@@ -479,7 +507,8 @@ def summary(result: dict) -> str:
 def run_one(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
             losses: bool = False) -> Path:
     """One run, written to backtest/data/runs/. losses: also <run>_trades.csv and <run>_losses.txt (the loss report)."""
-    plan = prepare(cfg, start, end, open_holdout, reopen_reason)
+    plan = validate(cfg, start, end, open_holdout, reopen_reason)
+    pin(plan)
     kept: list = []
     result = simulate(plan, kept)
     if plan.opened:
@@ -542,13 +571,13 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
             workers_n: int | None = None) -> tuple[str, list[Path]]:
     """One case per overlay in `cases` (default DEFAULT_COMPARE), each over backtest.json + `overlays` + the case + `sets`. The
     cases run in a process pool (one native thread each) when workers_n > 1; the parent writes every result and returns the table."""
-    plans = []
-    for ov in cases or DEFAULT_COMPARE:
-        cfg = load_config([*overlays, ov], sets, strategy)
-        plans.append(prepare(cfg, start, end, label=Path(ov).stem))
-    labels = [p.label for p in plans]
+    cases = cases or DEFAULT_COMPARE
+    labels = [Path(ov).stem for ov in cases]
     if len(set(labels)) != len(labels):
         raise Refused(f"--compare: two overlays share a file name ({labels}); the results would overwrite each other")
+    plans = [validate(load_config([*overlays, ov], sets, strategy), start, end, label=label) for ov, label in zip(cases, labels, strict=True)]
+    for p in plans:  # once every case has validated
+        pin(p)
     got = _run_cases("compare", plans, workers_n)
     paths = [write(p.cfg, got[p.label], f"_{p.label}") for p in plans]
     lines = [f"{'case':<16}{'postTaxCagr':>12}{'maxDD':>9}{'sharpe':>8}{'excess':>9}{'windows':>9}{'exits':>7}{'writtenOffInr':>15}"
@@ -576,7 +605,8 @@ def _fmt(x) -> str:
 
 # --- check and main -----------------------------------------------------------------------------------------------------
 def check(overlays=(), sets=(), strategy: str | None = None) -> int:
-    """Validate everything a run and a compare would use; report where the holdout starts. No network, no writes."""
+    """Validate everything a run and a compare would use (a run's validate() included); report where the holdout starts. No network,
+    no writes. Exit 3 when an upstream input is missing (as the run would), else 1 on a failed check."""
     notes = []
     try:
         cfg = load_config(overlays, sets, strategy)
@@ -586,25 +616,21 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
                 config.validate(config.apply_overlay(cfg, ov))
             except ValueError as e:
                 raise ValueError(f"{ov}: {e}") from e
-        risk, analyst = config.app_configs(cfg)
-        regime.windows_of(analyst)
-        execution_models(cfg, risk)
-        build_strategy(cfg, risk, analyst)
+        regime.windows_of(config.app_configs(cfg)[1])
+        plan = validate(cfg, None, None)
         if not cfg["tax"]["confirmed"]:
             notes.append("tax schedule is a draft: set tax.confirmed once you have verified it")
-        idx = index_frame(cfg)
-        dates = list(idx.Date)
-        if dates:
-            hs, pinned = holdout_of(cfg).peek_start(dates[-1])
-            notes.append(f"holdout from {hs} ({'pinned in' if pinned else 'not pinned yet; the first run pins it in'} "
-                         f"{cfg['evaluation']['holdoutFile']}); runs without --open-holdout end on {_day_before(hs)}")
-        else:
-            notes.append(f"no {pit.INDEX_KEY} index under {cfg['paths']['appData']}/market: the holdout start is not computed here")
+        hs, pinned = holdout_of(cfg).peek_start(plan.data_end)
+        notes.append(f"holdout from {hs} ({'pinned in' if pinned else 'not pinned yet; the first run pins it in'} "
+                     f"{cfg['evaluation']['holdoutFile']}); runs without --open-holdout end on {_day_before(hs)}")
         if not benchmark_path(cfg).exists():
             notes.append("no Nifty 50 TRI imported: runs compare with the price index and --open-holdout is refused (run prep --benchmark)")
-        elif dates:  # the widest span a run uses: an opened run's, from the default start to the end of the data (or window.end)
-            _check_tri(cfg, idx, None, cfg["window"]["end"] or dates[-1], None)
+        else:  # the widest span a run uses: an opened run's, from the default start to the end of the data (or window.end)
+            _check_tri(cfg, index_frame(cfg), None, cfg["window"]["end"] or plan.data_end, None)
             notes.append(f"Nifty 50 TRI covers the runs' span (up to {prep.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
+    except prep.MissingInput as e:
+        print(f"run: check: {e}", file=sys.stderr)
+        return 3
     except Exception as e:
         print(f"run: check FAILED: {e!r}", file=sys.stderr)
         return 1

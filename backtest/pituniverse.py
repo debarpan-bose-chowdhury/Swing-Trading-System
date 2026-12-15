@@ -183,13 +183,19 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
     return report
 
 
-def attach(data, cfg: dict) -> None:
-    """Add the derived series and the membership to a PitData loaded from Yahoo's files (mode "pit"). A name in both keeps the Yahoo
-    series with the derived rows before its first date in front (splice: a renamed name's pre-rename history)."""
+def require(cfg: dict) -> Path:
+    """The point-in-time universe's folder; refuses (MissingInput) when the universe is not built. Reads no data."""
     from backtest.prep import MissingInput
     d = Path(cfg["paths"]["data"]) / PIT_DIR
     if not (d / MEMBER_FILE).exists():
         raise MissingInput("no point-in-time universe: run `python -m backtest.universe --build-pit` first")
+    return d
+
+
+def attach(data, cfg: dict) -> None:
+    """Add the derived series and the membership to a PitData loaded from Yahoo's files (mode "pit"). A name in both keeps the Yahoo
+    series with the derived rows before its first date in front (splice: a renamed name's pre-rename history)."""
+    d = require(cfg)
     mem = Membership(pd.read_parquet(d / MEMBER_FILE), list(band_sizes(Path(cfg["paths"]["appConfig"]))))
     extra = {}
     if (d / SERIES_FILE).exists():

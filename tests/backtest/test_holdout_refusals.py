@@ -1,0 +1,61 @@
+"""A refused backtest pins nothing: every refusal of backtest.run comes from validate(), before pin(), so the holdout file stays
+byte-identical (D-3). Later refusals (unknown keys, --compare paths, price files, --workers) add their rows here."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from backtest.engine.evaluation import Holdout
+from tests.backtest.engine.test_runner import Runner
+
+UNPINNED = json.dumps({"start": None, "strategies": {}})
+
+
+@pytest.fixture(scope="module")
+def world():
+    """The runner tests' synthetic world (today's names, no TRI), with its holdout file not pinned."""
+    Runner.setUpClass()
+    w = Runner()
+    w.setUp()
+    Path("pit.json").write_text(json.dumps({"universe": {"mode": "pit", "adjustValidated": True}}))  # no PIT universe is built
+    Path("dup").mkdir()
+    Path("dup/no_stops.json").write_text(Path("backtest/config/ablate/no_stops.json").read_text())
+    w.hfile.write_text(UNPINNED)
+    w.hstart = Holdout(w.hfile).peek_start(w.days[-1])[0]
+    yield w
+    w.doCleanups()
+
+
+ROWS = {  # id: (argv given the world, exit code, text in stderr)
+    "D3-1 no PIT universe": (lambda w: ["--overlay", "pit.json"], 3, "no point-in-time universe"),
+    "D3-2 unknown strategy": (lambda w: ["--strategy", "nosuch"], 1, "unknown strategy 'nosuch'"),
+    "D3-3 bad live value": (lambda w: ["--set", "risk.sizing.minNewOrderInr=abc"], 1, "minNewOrderInr"),
+    "D3-4 start not ISO": (lambda w: ["--start", "2022/05/01"], 1, "not an ISO date"),
+    "D3-5 start in the holdout": (lambda w: ["--start", w.days[-5]], 1, "no sessions between"),
+    "D3-6 too few index rows": (lambda w: ["--start", w.days[5]], 1, "regime.minRows"),
+    "D3-7 end before start": (lambda w: ["--start", w.days[300], "--end", w.days[250]], 1, "no sessions between"),
+    "D3-8 compare duplicate names": (lambda w: ["--compare", "backtest/config/ablate/no_stops.json", "dup/no_stops.json", "--workers", "1"],
+                                     1, "share a file name"),
+    "D3-9 compare missing case": (lambda w: ["--compare", "backtest/config/ablate/no_stops.json", "backtest/config/ablate/nope.json",
+                                             "--workers", "1"], 1, ""),
+    "D3-10 locked end": (lambda w: ["--end", w.days[-1]], 1, "holdout is locked"),
+    "D12-1 check without a PIT universe": (lambda w: ["--check", "--overlay", "pit.json"], 3, "no point-in-time universe"),
+}
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_a_refused_run_leaves_the_holdout_file_unchanged(world, row):
+    argv, code, text = ROWS[row]
+    world.hfile.write_text(UNPINNED)
+    got, _, err = world.main(*argv(world))
+    assert (got, world.hfile.read_text()) == (code, UNPINNED), err
+    assert text in err
+    assert world.runs() == []
+
+
+def test_a_valid_run_still_pins(world):
+    world.hfile.write_text(UNPINNED)
+    code, _, err = world.main("--start", world.days[250])
+    assert code == 0, err
+    assert json.loads(world.hfile.read_text())["start"] == world.hstart

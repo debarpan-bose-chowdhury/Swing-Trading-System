@@ -72,7 +72,7 @@ class OnTheEngine(Runner):
 
     def test_diagnose_lots_equal_tax_lots(self):
         kept: list = []
-        runner.simulate(runner.prepare(self.cfg, self.days[400], None), kept)
+        runner.simulate(runner.validate(self.cfg, self.days[400], None), kept)
         r, data, risk = kept[0]
         df = diagnose.trades(r, data, risk["costs"])
         pieces = tax.lots(r.fills)
@@ -92,7 +92,7 @@ class OnTheEngine(Runner):
 
     def test_an_open_position_without_a_row_up_to_the_end_is_an_error(self):
         kept: list = []
-        runner.simulate(runner.prepare(self.cfg, self.days[400], None), kept)
+        runner.simulate(runner.validate(self.cfg, self.days[400], None), kept)
         r, data, risk = kept[0]
         held = r.fills.assign(q=r.fills.qty.where(r.fills.side == "BUY", -r.fills.qty)).groupby("ticker").q.sum()
         t = held[held > 0].index[0]
@@ -102,7 +102,7 @@ class OnTheEngine(Runner):
 
     def test_reasons_out_of_step_with_the_fills_are_refused(self):
         kept: list = []
-        runner.simulate(runner.prepare(self.cfg, self.days[400], None), kept)
+        runner.simulate(runner.validate(self.cfg, self.days[400], None), kept)
         r, data, risk = kept[0]
         r.reasons.pop()
         with self.assertRaisesRegex(ValueError, "row-aligned"):

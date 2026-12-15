@@ -1,6 +1,9 @@
+import contextlib
 import copy
 import io
 import json
+import shutil
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -129,9 +132,17 @@ class SetTests(unittest.TestCase):
 
 
 class CheckTests(unittest.TestCase):
-    def test_check_ok_and_writes_nothing(self):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = run.main(["--check"])
-        self.assertEqual(code, 0, err.getvalue())
-        self.assertIn("check ok", out.getvalue())
+    def test_check_without_stored_data_exits_3_and_writes_nothing(self):
+        """--check runs a run's own validate(): a tree with the shipped configs and no stored index passes the config checks and
+        fails on the data as the run would (exit 3, D-12), writing nothing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder in ("app/config", "backtest/config"):
+                shutil.copytree(REPO / folder, Path(tmp, folder))
+            shutil.copy(REPO / "backtest/holdout.json", Path(tmp, "backtest/holdout.json"))
+            before = sorted(Path(tmp).rglob("*"))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err), contextlib.chdir(tmp):
+                code = run.main(["--check"])
+            self.assertEqual(code, 3, err.getvalue())
+            self.assertIn("no NSEI index", err.getvalue())
+            self.assertEqual(sorted(Path(tmp).rglob("*")), before)

@@ -21,8 +21,9 @@ uv run --project backtest python -m backtest.run --check
 ```
 
 `backtest/pyproject.toml` depends on the root project (editable) plus numpy, pandas and pyarrow. `run --check` validates
-`backtest/config/backtest.json`, the compat and compare overlays and the app configs, says where the holdout starts and whether
-a Nifty 50 TRI is imported. It needs no network and writes nothing.
+`backtest/config/backtest.json`, the compat and compare overlays and everything a run checks before it starts (the app configs,
+the strategy, the point-in-time universe and the sessions), says where the holdout starts and whether a Nifty 50 TRI is
+imported. It needs no network and writes nothing; like a run, it exits 3 when stored data or the point-in-time universe is missing.
 
 Tests (offline, synthetic data):
 
@@ -117,7 +118,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 
 | Flag | What it does |
 |---|---|
-| `--check` | Validate everything a run and a compare would use; say where the holdout starts. No network, no writes. |
+| `--check` | Validate everything a run and a compare would use, the data a run needs included; say where the holdout starts. No network, no writes. |
 | `--overlay FILE` | Deep-merge a partial `backtest.json` over the config; repeatable, merged in order (a later file wins). |
 | `--set KEY=VALUE` | Edit one key of the live risk or analyst config in memory, after the overlays; repeatable. |
 | `--strategy NAME` | The strategy to run (default `strategy.name`). When it changes the class away from the config's `strategy.name`, the run's label is NAME, not an overlay's `strategy.label`. |
@@ -199,7 +200,8 @@ minimums (`--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustment
 ## 6. The holdout
 
 The holdout is the last `evaluation.holdoutDays` (730) calendar days of data. Its start is pinned in `backtest/holdout.json`
-the first time a run needs it and does not move as data grows. `run --check` shows the start without pinning it.
+the first time a run needs it, once every check of the run (for `--compare`, of every case) has passed, and does not move as
+data grows. A refused run pins nothing. `run --check` shows the start without pinning it.
 
 - **Locked by default.** A run without `--open-holdout` ends the day before the start, and the data, dividends and TRI it gets
   are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.

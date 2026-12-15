@@ -293,8 +293,8 @@ hpo/tries.json.lock        while a run reads or adds keys
   `evaluation.holdoutFile` or `evaluation.holdoutDays` is refused, and so is one that sets `strategy.label` (the backtest
   records holdout openings under the label; the study counts them under the strategy's name).
 - The core refuses a span that reaches the holdout, and refuses a try whose returns reach it (logged as failed).
-- The evaluator never calls `backtest.run.prepare`, which would pin an unpinned holdout. It repeats prepare's checks for a
-  locked run and the engine cuts the data at the holdout start.
+- The evaluator never calls `backtest.run.pin`, which pins an unpinned holdout. It repeats `backtest.run.validate`'s checks
+  for a locked run and the engine cuts the data at the holdout start.
 - The engine never opens the holdout. It prints the command, and Deba runs it.
 
 ### Security and privacy (WAF: security)
@@ -387,7 +387,7 @@ Grouped by the pillars of the Well-Architected Framework (WAF).
 | Reliability | A try's backtest raises. | Logged as `failed` with the error, scored worst, not a lifetime try; the study goes on. | `tests/hpo/test_runner.py` |
 | Reliability | The study file, an overlay or the data changed since the tries were scored. | Every command refuses the store, naming the change. | `tests/hpo/test_runner.py`, `tests/hpo/test_cli.py` |
 | Security | Any route by which a try could read a holdout day. | Refused by the guard, the core, the evaluator and the engine's own cut; an overlay can't move the holdout. | `tests/hpo/test_swing_adapter.py`, `tests/hpo/test_runner.py` |
-| Security | The HPO engine opens or pins the holdout. | It never calls prepare or the opening code; the synthetic-world tests assert `backtest/holdout.json` is unchanged. | `tests/hpo/test_cli.py` |
+| Security | The HPO engine opens or pins the holdout. | It never calls `pin` or the opening code; the synthetic-world tests assert `backtest/holdout.json` is unchanged. | `tests/hpo/test_cli.py` |
 | Operational excellence | Deba wants to know a study will run before a long run. | `--check` builds everything and writes nothing. | `tests/hpo/test_cli.py` |
 | Operational excellence | Two runs of the same study at once. | The second exits 2 with one busy line and writes nothing; the lock has no `fcntl`. | `tests/hpo/test_store.py`, `tests/hpo/test_cli.py` |
 | Operational excellence | Fewer than two feasible tries, or every try breaks a cap. | "no setting qualified" with the reason, exit 3, no `candidate.json`. | `tests/hpo/test_runner.py` |

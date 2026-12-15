@@ -114,7 +114,7 @@ forked); with one worker the cases run one after another in the run's own proces
 ```mermaid
 flowchart TB
   subgraph cli["backtest/run.py (runner and CLI)"]
-    plan[prepare: validate, lock, TRI check, pin holdout]
+    plan[validate: configs, strategy, lock, TRI, PIT, sessions; then pin the holdout]
     sim[simulate: build engine, run loop]
     res[build_result: tax, windows, holdout, verdict]
     cmp[compare: process pool]
@@ -190,8 +190,8 @@ sequenceDiagram
   U->>R: python -m backtest.run [--overlay ...] [--open-holdout]
   R->>R: load + validate config, read index
   R->>H: peek start (no write)
-  R->>R: refuse a locked end, check TRI covers the span
-  R->>H: pin start (first time only)
+  R->>R: refuse a locked end, check TRI, PIT universe, sessions, minRows
+  R->>H: pin start (first time only, after every check)
   R->>R: load PitData, cut before holdout start (locked run)
   R->>L: run(feed, strategy, broker, ledger, sessions, ...)
   loop every session
@@ -218,7 +218,7 @@ sequenceDiagram
 
 ### Compare
 
-`--compare` prepares every case in the parent (validation, lock, TRI check), runs the cases
+`--compare` validates every case in the parent (the same checks as a run), pins the holdout once all have passed, runs the cases
 in a spawned process pool (one native thread each, min(`compute.workers` or `--workers`, number of cases) processes; one means
 one after another in the parent), and the parent writes every report and prints one table.
 

@@ -73,7 +73,10 @@ class Runner(World):
         path.write_text(json.dumps({"start": start, "strategies": {}}))
 
     def simulate(self, cfg=None, start=None, end=None, **kw) -> dict:
-        return runner.simulate(runner.prepare(cfg or self.cfg, start or self.days[400], end, **kw))
+        """A run as run_one makes it: validate, pin, simulate."""
+        plan = runner.validate(cfg or self.cfg, start or self.days[400], end, **kw)
+        runner.pin(plan)
+        return runner.simulate(plan)
 
     def main(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -121,7 +124,7 @@ class HoldoutLock(Runner):
 
     def test_simulate_with_preloaded_data(self):
         """Preloaded data replaces the load and goes through the same holdout cut; the caller's data is left as it was."""
-        plan = runner.prepare(self.cfg, self.days[400], None)
+        plan = runner.validate(self.cfg, self.days[400], None)
         clean = runner.simulate(plan)
         self.assertEqual(plain(runner.simulate(plan, data=prep.load_pit(plan.cfg))), plain(clean))
         self.poison_from(self.hstart)
@@ -237,7 +240,7 @@ class HoldoutLock(Runner):
         self.assertEqual(self.hfile.read_bytes(), before)
         self.assertEqual(self.runs(), [])
         with self.assertRaisesRegex(runner.Refused, "needs the Nifty 50 TRI"):
-            runner.prepare(self.cfg, self.days[400], None, open_holdout=True)
+            runner.validate(self.cfg, self.days[400], None, open_holdout=True)
         self.assertEqual(self.hfile.read_bytes(), before)
 
 
@@ -345,7 +348,7 @@ class Cli(Runner):
         self.assertIn("write-off of a name that stopped trading 50%", " ".join(r["labels"]))
         self.cfg["ledger"]["writeOffShare"] = 1.5
         with self.assertRaisesRegex(ValueError, "writeOffShare"):
-            runner.prepare(self.cfg, self.days[400], None)
+            runner.validate(self.cfg, self.days[400], None)
 
     def test_compat_overlay_forces_the_per_bucket_window_only_on_todays_names(self):
         risk, analyst = config.app_configs(self.cfg)
@@ -434,7 +437,7 @@ class TriCoverage(Runner):
         self.assertEqual((r["window"]["start"], r["window"]["end"]), (self.days[400], self.days[559]))
         self.tri(400 + n + 1, 899)
         with self.assertRaisesRegex(runner.Refused, f"{n + 1} session\\(s\\) before"):
-            runner.prepare(self.cfg, self.days[400], None)
+            runner.validate(self.cfg, self.days[400], None)
         self.tri(0, 899)
         code, out, err = self.main("--check")
         self.assertEqual(code, 0, err)
@@ -659,7 +662,7 @@ class Designs(Runner):
         for overlays in ([simple], [simple, "backtest/config/simple_no_small.json"]):
             cfg = runner.load_config(overlays)
             kept: list = []
-            runner.simulate(runner.prepare(cfg, self.days[400], None), kept)
+            runner.simulate(runner.validate(cfg, self.days[400], None), kept)
             fills = kept[0][0].fills
             buys = fills[fills.side == "BUY"]
             self.assertGreater(len(buys), 0, overlays)

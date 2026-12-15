@@ -52,11 +52,21 @@ def load_pit(cfg: dict) -> pit.PitData:
         raise MissingInput(f"no stored prices or no {pit.INDEX_KEY} index under {app_data}/market; run the Ticker Data stages first")
     if cfg["universe"]["mode"] == "pit":
         from backtest import pituniverse
-        if not cfg["universe"]["adjustValidated"]:
-            raise MissingInput("universe.mode is 'pit' but universe.adjustValidated is false: run `python -m backtest.universe --validate-adjust`, "
-                               "and set it to true once the derived prices agree with Yahoo")
+        require_pit(cfg)
         pituniverse.attach(data, cfg)
     return data
+
+
+def require_pit(cfg: dict) -> None:
+    """In universe.mode "pit", refuse (MissingInput) a run whose adjustment is not validated or whose point-in-time universe is not
+    built. Reads no data: backtest.run's validate calls it before anything is written."""
+    if cfg["universe"]["mode"] != "pit":
+        return
+    from backtest import pituniverse
+    if not cfg["universe"]["adjustValidated"]:
+        raise MissingInput("universe.mode is 'pit' but universe.adjustValidated is false: run `python -m backtest.universe --validate-adjust`, "
+                           "and set it to true once the derived prices agree with Yahoo")
+    pituniverse.require(cfg)
 
 
 def fetch_dividends(cfg: dict, symbols: list[str], today: str) -> tuple[pd.DataFrame, pd.DataFrame]:

@@ -6,8 +6,8 @@ changes (and the candidate overlay's overrides), the study's in-sample start and
 escape the strategy's limits. ENGINE puts it together for the CLI (hpo/engines.py registers it as "swing"): the study's setup,
 the backtest command that opens the holdout for a candidate, and the designs already run by hand.
 
-An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
-to a locked run, without its pin) and the engine cuts the data before the holdout start."""
+An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.validate that apply
+to a locked run; it never calls backtest.run.pin) and the engine cuts the data before the holdout start."""
 
 import ast
 import contextlib
@@ -214,7 +214,7 @@ def _index_before(cfg: dict, locked: str) -> pd.DataFrame:
 
 
 def _check_run(cfg: dict, index_dates: list[str], start: str, end: str) -> None:
-    """backtest.run.prepare's checks for a locked run: the run sections are valid and the imported TRI (if any) covers the
+    """backtest.run.validate's checks for a locked run: the run sections are valid and the imported TRI (if any) covers the
     index's sessions from start to end; raises Refused (or ValueError for the config)."""
     config.validate(cfg, config.RUN_SECTIONS)
     tri = backtest_run.tri_dates(cfg)
@@ -331,7 +331,7 @@ class SwingEvaluator:
         self.index_dates = [d for d in self.data.index.Date.astype(str) if d < self.locked]
 
     def _plan(self, cfg: dict, start: str, end: str) -> backtest_run.Plan:
-        """backtest.run.prepare's checks for a locked run (the run sections, the imported TRI covering the span), without pinning."""
+        """backtest.run.validate's checks for a locked run (the run sections, the imported TRI covering the span), without pinning."""
         _check_run(cfg, self.index_dates, start, end)
         return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.strategy}", prior_openings=self.openings)
 
