@@ -264,6 +264,25 @@ class LedgerRunTests(Env):
         self.assertEqual(r.block["untracked"], ["PERSONAL-EQ"])
         self.assertFalse(any("Seed rows for untracked" in line for line in r.lines))
 
+    def test_a_seed_row_the_store_does_not_know_is_skipped_and_named(self):
+        """A seed typo (LEFTT for LEFT) is not booked: no SEED buy, no ESTIMATED sell, no journal row with made-up charges; the digest
+        names it, and the real holding stays untracked (review 3 I-C)."""
+        self.seed("LEFTT,10,2026-08-01,100\n")
+        r = self.day(TUE, FakeBroker(holdings=[hold("LEFT-EQ", 10, 100), hold("PERSONAL-EQ", 5, 100)]))
+        self.assertTrue(self.fills().empty)
+        self.assertTrue(self.journal().empty)
+        self.assertIn("Seed rows for untracked tickers ignored: LEFTT", r.lines)
+        self.assertFalse(any("MISSED_SELL" in line for line in r.lines))
+        self.assertEqual(r.block["untracked"], ["LEFT-EQ", "PERSONAL-EQ"])
+
+    def test_a_malformed_seed_file_still_fails_the_first_run(self):
+        """The ledger's first run refuses a seed file it can't read, naming it, and books nothing (review 3 m3: only signals warns)."""
+        (self.root / "config/seed.csv").write_text("")
+        with self.assertRaisesRegex(ValueError, "seed file"):
+            self.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 10, 100)]))
+        self.assertTrue(self.fills().empty)
+        self.assertFalse((self.analyst / "seed.done").exists())
+
     def test_series_suffix_matching_handles_hyphenated_symbols(self):
         self.day(MON, FakeBroker(tradebook=[tb("BAJAJ-AUTO-EQ", "BUY", 2, 9000, "1")], holdings=[hold("BAJAJ-AUTO-EQ", 2, 9000)]))
         self.assertEqual(self.book().loc["BAJAJ-AUTO", "qty"], 2)

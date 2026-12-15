@@ -268,6 +268,25 @@ class KnownSymbolsTests(unittest.TestCase):
         (self.root / "analyst/seed.done").write_text("2026-09-25", encoding="utf-8")
         self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB"})
 
+    def test_a_seed_row_the_store_does_not_know_is_not_tracked(self):
+        """A hand-typed seed row counts only when the store holds its symbol: a typo stays untracked, so the ledger's first run skips
+        and names it rather than booking a SEED buy and an ESTIMATED sell for a trade that never happened (review 3 I-C)."""
+        (self.root / "seed.csv").write_text("ticker,qty,entry_date,entry_price\nLEFTT,10,2026-08-01,100\nOUT,10,2026-08-01,100\n", encoding="utf-8")
+        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT"})
+
+    def test_a_malformed_seed_file_is_a_note_for_signals_and_an_error_for_the_ledger(self):
+        """An empty seed file, or one without a ticker column, adds no rows and one note naming it when the caller takes notes (signals);
+        without notes (the ledger's first run) it raises a ValueError naming the file (review 3 m3)."""
+        for text in ("", "symbol,qty\nOUT,10\n"):
+            with self.subTest(text=text):
+                (self.root / "seed.csv").write_text(text, encoding="utf-8")
+                notes = []
+                self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25", notes), {"AAA", "BBB"})
+                self.assertEqual(len(notes), 1)
+                self.assertIn(str(self.root / "seed.csv"), notes[0])
+                with self.assertRaisesRegex(ValueError, "seed file"):
+                    common.known_symbols(self.cfg, self.md, "2026-09-25")
+
 
 if __name__ == "__main__":
     unittest.main()

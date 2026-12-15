@@ -105,9 +105,13 @@ class WriterLock:
         return self
 
     def __exit__(self, *exc) -> None:
-        if self._mine is not None and self._read() == self._mine:  # not one another writer reclaimed from us after stale_after_hours
+        if self.held():  # not one another writer reclaimed from us after stale_after_hours
             self.path.unlink(missing_ok=True)
         self._mine = None
+
+    def held(self) -> bool:
+        """Whether this lock is taken and the lock file still holds it (no other writer reclaimed it)."""
+        return self._mine is not None and self._read() == self._mine
 
     def refresh(self) -> None:
         """Check the lock file still holds this lock (Busy if another writer reclaimed it) and reset its age to now."""

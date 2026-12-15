@@ -493,6 +493,10 @@ class Store:
             finally:
                 self._lock, self._hold_depth = None, 0
 
+    def holds_lock(self) -> bool:
+        """Whether this Store's hold() is open and still holds the writer lock (no other writer reclaimed it)."""
+        return self._lock is not None and self._lock.held()
+
     # ---------------------------------------------------------------- schema and writes
 
     def migrate(self) -> int:

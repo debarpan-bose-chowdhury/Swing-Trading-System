@@ -138,6 +138,16 @@ class TargetsTests(Env):
         self.assertEqual((report.block["selectedCount"], report.block["targetsFile"]), (2, f"targets/targets_{FRIDAY}.json"))
         self.assertTrue(any("holdings unavailable" in line for line in report.lines))
 
+    def test_a_malformed_seed_file_is_a_warning_not_a_failure(self):
+        """Before the ledger's first run, signals reads the seed rows to know what is tracked; a seed file it can't read (empty, or no
+        ticker column) is a digest warning naming it, and the targets are still written (review 3 m3)."""
+        for text in ("", "symbol,qty\nFAST,10\n"):
+            with self.subTest(text=text):
+                (self.root / "config/seed.csv").write_text(text, encoding="utf-8")
+                report = self.run_signals(force=True)
+                self.assertEqual((report.error, self.targets()["status"]), (None, "ok"))
+                self.assertEqual(len([line for line in report.lines if "seed file" in line]), 1)
+
     def test_delta_keep_add_drop_capital_and_costs(self):
         self.ledger([("FAST", 10, 300.0), ("OLDHOLD", 20, 50.0), ("LAX", 5, 400.0)], {"FAST": 320.0, "OLDHOLD": 40.0, "LAX": 410.0}, untracked=["ABCD"])
         self.caps["OLDHOLD"] = "LargeCap"  # OLDHOLD gets a bucket from the market caps; LAX sits in the weight-0 LargeCap bucket

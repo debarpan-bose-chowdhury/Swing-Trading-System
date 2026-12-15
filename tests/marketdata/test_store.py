@@ -405,6 +405,16 @@ def test_second_writer_is_busy(store):
                 pass
 
 
+def test_holds_lock_while_the_hold_is_open_and_not_reclaimed(store):
+    """holds_lock: only inside hold(), and not once another writer has reclaimed the lock file (a run's Busy then isn't its own)."""
+    assert not store.holds_lock()
+    with store.hold():
+        assert store.holds_lock()
+        (store.home / "writer.lock").write_text('{"pid": 424242, "host": "elsewhere", "started": "2026-12-14T03:00:00+05:30"}', encoding="utf-8")
+        assert not store.holds_lock()
+    assert not store.holds_lock()
+
+
 def test_two_thousand_symbols_a_year_well_under_five_seconds(store):
     symbols = [f"S{i:04d}" for i in range(2000)]
     days = weekdays("2020-01-01", 250)

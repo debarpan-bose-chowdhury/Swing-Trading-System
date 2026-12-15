@@ -221,7 +221,11 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
                 row = history[history.date == rebalance].iloc[0]
                 targets = None
                 if replay or scheduled(rebalance, cfg["rebalance"]["schedule"]):
-                    holdings = None if replay else load_holdings(cfg, now, known_symbols(cfg, md, iso(now.date())))
+                    notes = []  # a seed file signals can't read is a warning here; the ledger's first run refuses it
+                    holdings = None if replay else load_holdings(cfg, now, known_symbols(cfg, md, iso(now.date()), notes))
+                    for line in notes:
+                        log.warning(line)
+                    report.lines += notes
                     targets = build_targets(cfg, md, cal, log, report, rebalance, row, now, holdings)
     except Gate as g:
         if replay or not is_last_attempt(now, cfg):

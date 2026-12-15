@@ -7,6 +7,7 @@ import smtplib
 import socket
 from datetime import UTC, datetime
 
+import duckdb
 import pytest
 
 from marketdata.api import MarketData
@@ -104,6 +105,9 @@ def test_killed_mid_run_then_rerun(tmp_path, cfg):
     src["nse_files"].fail = raiser(KeyboardInterrupt(), "bars", "2026-12-10")
     with pytest.raises(KeyboardInterrupt):
         run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert store.running() == {}  # Ctrl-C ends the run failed, so its mark goes (Task 16 review 3 m2)
+    run = store.runs(1).iloc[0]
+    assert (run.run_id, run.status) == (2, "failed") and "KeyboardInterrupt" in run.error
     assert store.last_session("bars") == "2026-12-09"
     assert store.bars(None, "2026-12-10", "2026-12-14").empty  # no part of the day it was on
     assert not (store.home / LOCK_NAME).exists()
@@ -376,12 +380,19 @@ def test_a_run_that_finished_and_then_raised_keeps_its_status(tmp_path, cfg, mon
     assert store.running() == {} and store.runs(1).iloc[0].status == "ok"
 
 
+def take_over(store: Store) -> None:
+    """Another writer reclaims the lock file from store's hold() (as after lock.staleAfterHours): its refresh() would raise Busy."""
+    held = {"pid": 424242, "host": "elsewhere", "started": "2026-12-14T03:00:00+05:30"}
+    (store.home / LOCK_NAME).write_text(json.dumps(held), encoding="utf-8")
+
+
 def test_busy_outside_a_step_leaves_the_mark_to_the_run_that_took_over(tmp_path, cfg, monkeypatch):
-    """Busy means another writer took the lock over: its own start_run closes this run's mark, so this run writes nothing more."""
+    """Busy after another writer took the lock over: its own start_run closes this run's mark, so this run writes nothing more."""
     store, _, src = setup(tmp_path, ist("2026-12-14"))
     ended = []
 
     def taken_over(run):
+        take_over(store)
         raise Busy("another writer took the lock over")
 
     monkeypatch.setattr("marketdata.services.update.history_check", taken_over)
@@ -396,8 +407,34 @@ def test_busy_while_starting_leaves_the_mark_to_the_run_that_took_over(tmp_path,
     ended = []
 
     def taken_over(store):
+        take_over(store)
         raise Busy("another writer took the lock over")
 
     monkeypatch.setattr("marketdata.services.run.standing_refusals", taken_over)
     monkeypatch.setattr(Store, "finish_run", lambda self, *a, **k: ended.append(a))
     assert run_update(cfg, ist("2026-12-14"), src, store, env={}).exit_code == 2 and ended == []
+
+
+def test_busy_from_a_reader_holding_the_file_ends_this_runs_own_mark(tmp_path, cfg):
+    """Busy also comes from a reader holding the file past the wait while this run still holds the writer lock: nobody took over,
+    so the run ends its own mark as failed, best effort (Task 16 review 3 m1)."""
+    held = [False]
+
+    def connect(path, read_only):
+        if held[0] and not read_only:
+            held[0] = False  # the reader lets go once this run has given up
+            raise duckdb.IOException(f'IO Error: Could not set lock on file "{path}": Conflicting lock is held in python (PID 1)')
+        return duckdb.connect(path, read_only=read_only)
+
+    store, _, src = setup(tmp_path, ist("2026-12-14"), wait_seconds=0, connect=connect, sleep=lambda s: pytest.fail("waited"))
+
+    def reader_holds(method, *args):
+        if method == "lists":
+            held[0] = True
+
+    src["nse_site"].fail = reader_holds
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert r.exit_code == 2
+    assert store.running() == {}
+    run = store.runs(1).iloc[0]
+    assert (run.run_id, run.status) == (2, "failed") and "Busy" in run.error and "stayed locked" in run.error
