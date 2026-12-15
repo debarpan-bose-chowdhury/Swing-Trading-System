@@ -13,7 +13,7 @@ from app.analyst import costs
 from app.analyst.ledger import read_fills
 from app.market.common import IST, iso, newest_dated, read_symbols
 from app.market.store import Store
-from app.market.tradingcal import Calendar, scheduled
+from app.market.tradingcal import Calendar
 from app.risk import ladder, monitor, nav, shadow, sizer, surveil
 from app.risk.common import (
     RETRY_MINUTES,
@@ -253,7 +253,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     status = read_json(risk / "risk_status.json") or {}
     ctx = Context(cfg, asof, cal, Store(cfg["paths"]["market"], cutoff=""), log, bucket_symbols(cfg, asof),
                   last_good=(status.get("run") or {}).get("lastGoodAsOf"), surv=surveil.load(cfg, cal, asof),
-                  rebalance=cal.live_rebalance_date(asof_d) == asof_d and scheduled(asof_d, cfg["rebalanceSchedule"]))
+                  rebalance=cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, cfg["rebalanceSchedule"]))
     try:
         T, notes = check_gate(cfg, cal, asof, now, ctx)
         ctx.targets = T

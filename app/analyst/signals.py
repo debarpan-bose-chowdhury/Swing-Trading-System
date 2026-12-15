@@ -14,7 +14,7 @@ from app.analyst.common import Gate, Report, run_stage, tracked_symbol
 from app.market import registry
 from app.market.common import atomic, iso, read_json
 from app.market.store import Store
-from app.market.tradingcal import Calendar, scheduled
+from app.market.tradingcal import Calendar
 
 SCHEMA_VERSION = 1
 EXCLUDED = ("inactive", "noRowOnRebalanceDate", "insufficientHistory", "noPriceData", "illiquid")
@@ -218,7 +218,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
             raise Gate(f"the {cfg['regime']['index']} series has no row for {rebalance}")
         row = history[history.date == rebalance].iloc[0]
         targets = None
-        if replay or scheduled(rebalance, cfg["rebalance"]["schedule"]):
+        if replay or cal.scheduled(rebalance, cfg["rebalance"]["schedule"]):
             reg = registry.load(Path(cfg["paths"]["market"]) / "registry.csv")
             holdings = None if replay else load_holdings(cfg, now, reg.index)
             targets = build_targets(cfg, cal, log, report, rebalance, row, now, holdings, reg)

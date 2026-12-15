@@ -221,7 +221,7 @@ class TargetsTests(Env):
         self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
         (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
         (self.analyst / "regime" / "regime_history.csv").unlink()
-        with mock.patch.object(signals, "scheduled", return_value=False):
+        with mock.patch.object(signals.Calendar, "scheduled", return_value=False):
             report = self.run_signals()
         self.assertFalse((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
         self.assertTrue((self.analyst / "regime" / "regime_history.csv").exists())  # the Risk Manager still reads the weekly regime

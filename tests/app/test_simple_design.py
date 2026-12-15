@@ -3,6 +3,7 @@
 import copy
 import unittest
 from datetime import date
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -92,17 +93,27 @@ class KeepRankTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
+    cal = tradingcal.Calendar(Path(__file__).resolve().parents[2] / "app" / "config" / "nse_calendar.json")
+
     def test_weekly_is_every_week_and_monthly_the_last_week_of_the_month(self):
-        self.assertTrue(tradingcal.scheduled("2026-10-23", "weekly"))
-        self.assertFalse(tradingcal.scheduled("2026-10-23", "monthly"))
-        self.assertTrue(tradingcal.scheduled("2026-10-30", "monthly"))
-        self.assertTrue(tradingcal.scheduled(date(2026, 12, 31), "monthly"))  # a Thursday week end before a holiday
-        fridays = [date(2026, 1, 2).toordinal() + 7 * i for i in range(52)]
-        per_month = {}
-        for o in fridays:
-            d = date.fromordinal(o)
-            per_month[d.month] = per_month.get(d.month, 0) + tradingcal.scheduled(d, "monthly")
-        self.assertEqual(set(per_month.values()), {1})
+        self.assertTrue(self.cal.scheduled("2026-10-23", "weekly"))
+        self.assertFalse(self.cal.scheduled("2026-10-23", "monthly"))
+        self.assertTrue(self.cal.scheduled("2026-10-30", "monthly"))
+        self.assertFalse(self.cal.scheduled("2026-12-18", "monthly"))
+        self.assertTrue(self.cal.scheduled(date(2026, 12, 24), "monthly"))  # a Thursday before the 25 Dec holiday; the next is 1 Jan 2027
+        self.assertFalse(self.cal.scheduled("2026-04-24", "monthly"))  # 1 May is a holiday, so Thursday 30 Apr is April's last
+        self.assertTrue(self.cal.scheduled("2026-04-30", "monthly"))
+
+    def test_monthly_is_once_a_month_over_the_real_calendar(self):
+        """B-2: every live rebalance date from 2005 to 2026; exactly one per month is scheduled, the month's last."""
+        mondays = [date(2005, 1, 3).toordinal() + 7 * i for i in range(1200)]
+        dates = [d for o in mondays if (d := self.cal.live_rebalance_date(date.fromordinal(o))) and d.year <= 2026]
+        months: dict[tuple[int, int], list[date]] = {}
+        for d in dates:
+            months.setdefault((d.year, d.month), []).append(d)
+        self.assertEqual(len(months), 22 * 12)
+        got = {m: [d for d in ds if self.cal.scheduled(d, "monthly")] for m, ds in months.items()}
+        self.assertEqual(got, {m: [ds[-1]] for m, ds in months.items()})
 
 
 class ValidationTests(unittest.TestCase):

@@ -21,7 +21,7 @@ import pandas as pd
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector
 from app.market.common import IST
-from app.market.tradingcal import rebalance_dates, scheduled
+from app.market.tradingcal import rebalance_dates
 from app.risk import common as risk_common
 from app.risk import nav
 from app.risk import run as risk_run
@@ -255,7 +255,7 @@ class LiveRules:
         asof = view.asof
         d = date.fromisoformat(asof)
         self._sessions += 1
-        rebalance = bool(view.rebalance) and scheduled(d, self.cfg["rebalance"]["schedule"])
+        rebalance = bool(view.rebalance) and view.cal.scheduled(d, self.cfg["rebalance"]["schedule"])
         T = self.targets(view) if rebalance else None
         regimes = self.regimes(view)
         cfg = self.risk
