@@ -1,0 +1,242 @@
+# Market data module: user guide
+
+For Deba. How to fill the market data store on Beast, keep it current, check it, measure the sources and change them. The
+design is in [architecture.md](architecture.md); the reasons are in [adr/](adr/).
+
+Every command runs from the repo root (the folder with `CLAUDE.md`), in `cmd` on Beast or a terminal elsewhere:
+
+```
+uv run --project marketdata python -m marketdata <command>
+```
+
+Below, `md <command>` is short for that line.
+
+## 1. What it does
+
+One store holds every price, index, corporate action, instrument, market cap, holiday, surveillance list and the Nifty 50
+TRI. `md update` brings it up to the newest final session (NSE marks a session final at 20:00 IST). The live stages, the
+backtest and HPO read it; none of them fetches market data any more.
+
+## 2. Install
+
+Once on each PC, and again after a pull that changes `marketdata/pyproject.toml` or `marketdata/uv.lock`:
+
+```
+uv sync --project marketdata
+uv run --project marketdata python -m marketdata --help
+```
+
+## 3. Where the store lives: MARKETDATA_HOME
+
+The store is one file, `marketdata.duckdb`, in a folder of its own, with `logs\`, `verify\` and `cache\` beside it.
+
+- Put it **outside OneDrive** and **outside the repo**. OneDrive syncing a database file while it is written can corrupt it,
+  and the store refuses a folder inside the repo.
+- Set the folder in `MARKETDATA_HOME`. Without it, config `paths.home` is used, else `C:\MarketData` on Windows and
+  `~/.marketdata` elsewhere.
+- Prefer `MARKETDATA_HOME` to `paths.home`: when the config itself fails to load, the run log goes to `MARKETDATA_HOME` or the
+  default folder, never to `paths.home`.
+
+On Beast, set it once as a Windows user environment variable, then open a new `cmd`:
+
+```
+setx MARKETDATA_HOME C:\MarketData
+```
+
+## 4. Credentials
+
+SmartAPI needs four values: `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE`, `ANGEL_MPIN`, `ANGEL_TOTP_SECRET`. The run mail needs
+`SMTP_USER` and `SMTP_PASSWORD`. Give them in one of two ways:
+
+1. **Windows user environment variables** (System Properties → Environment Variables → User variables, or `setx NAME value`).
+2. **The credentials file.** Copy `marketdata\credentials.env.example` to `marketdata\credentials.env` and fill it in. That
+   file is git-ignored; never commit it or paste its values anywhere. OneDrive syncs the repo folder, so if the repo is in
+   OneDrive, keep the file elsewhere and set `MARKETDATA_CREDENTIALS` to its full path.
+
+A variable set in the environment wins over the file. A value still in `<angle brackets>` counts as not set. With any of the
+four `ANGEL_*` values not set, SmartAPI is left out of the run and the other sources still run.
+
+The module reads no `.env` file: only the environment and this credentials file. `md status` says whether the SmartAPI
+values are set, never what they are. Secrets never reach the log, the store or `verify`'s output.
+
+For the scheduled task, check once on Beast that the run log (section 9) has no line "smartapi left out of this run". If it
+has, the task doesn't see your user variables: use the credentials file.
+
+## 5. First fill on Beast
+
+```
+md backfill
+```
+
+- It fills every session from `historyStart` (2007-09-17) to the newest final session. `--from YYYY-MM-DD` and
+  `--to YYYY-MM-DD` narrow it.
+- It reads the backtest's old bhavcopy cache (`backtest\data\bhav\raw`, config `nseFiles.localDirs`) before the network, so
+  it downloads only the days that are missing there.
+- It is resumable. If it stops (Ctrl-C, sleep, power cut), run the same command again: it goes on from where it stopped.
+- Until a backfill has covered 2007-09-17, `md update` and `md check` report "behind" (exit 3) with "run backfill".
+
+Then the TRI. The update fetches it from niftyindices.com. If that fails, download the Nifty 50 TRI history as CSV from
+niftyindices.com by hand and import it:
+
+```
+md import-tri <path to the CSV>
+```
+
+The CSV needs a `Date` column and a `Total Returns Index` or `Close` column. A file with an unreadable date, a missing or
+non-positive close, or two closes on one date is refused and nothing is stored. A backtest run refuses a TRI with a gap of
+more than 5 sessions inside its span.
+
+Check the result:
+
+```
+md status
+```
+
+## 6. Keep it current: the scheduled task
+
+```
+md schedule --install
+```
+
+This creates the Windows Task Scheduler task "MarketData Update". It runs `md update --scheduled`:
+
+- daily at 20:30 IST, then every 30 minutes for 3 hours;
+- at start-up (after 5 minutes) and at log-on (after 2 minutes);
+- as soon as it can after a start missed while the PC was off or asleep, waking the PC if it sleeps;
+- whether or not you are logged on, never two at once, and again every 30 minutes up to 6 times after a failure.
+
+Each run fills every session since the newest one stored, so a missed day or a week offline is caught up by the next run.
+Running it more often costs nothing: a run on a current store fetches almost nothing.
+
+- `--at HH:MM` sets another daily time (IST).
+- `md schedule --show` prints the task as Windows has it; `md schedule --remove` deletes it.
+- Install from a `cmd` where `uv` is on PATH: the task stores uv's full path. If Windows says access is denied, run it again
+  from an administrator prompt.
+- The task runs in the repo folder. If the repo is in OneDrive, mark the folder "Always keep on this device".
+
+## 7. Check it
+
+```
+md check          one line and an exit code: is the store fresh and was the last run ok?
+md status         what is stored, why it is behind, the last run, gaps, the sources and their order
+md status --json  the same, for a program
+```
+
+`check` exits 0 when the newest final session is stored and the last run was ok or partial, 3 when the store is behind or
+the history needs a backfill (each line names the command that fixes it), and 1 when the last run failed.
+
+`status` also lists the sources skipped after a refused SmartAPI login. Fix the credentials, then let the next run try again:
+
+```
+md clear-refusal smartapi
+```
+
+`check` and `status` only read the store. They write no log and create no folder.
+
+## 8. Measure the sources: verify
+
+The source orders in config are placeholders (`"chosen": false`) until you run the source test:
+
+```
+md verify
+```
+
+It asks every source, through the same code the update uses, for the same stocks and sessions, and writes
+`<home>\verify\<date-time>\summary.md` with the numbers and a suggested order per data set. It never changes config.
+
+- `--sources nse_files,yahoo` measures only those; `--years N` sets the window (default 2); `--limit N` takes only the first
+  N stocks; `--stress` also steps each source's call rate up to its declared limit, never above it.
+- **verify holds the writer lock** for its whole run. Started while an update or backfill runs, it exits 2 (busy). An update
+  that starts while verify runs exits busy too; the scheduled one reports that as 0 and a later trigger catches up. The
+  evening's retries stop at 23:30, so run verify outside 20:30 to 23:30, or the next update is the next morning's.
+
+## 9. Where to look when something is wrong
+
+The scheduled task reports busy and behind to Task Scheduler as 0, because a restart can't fix either. So Task Scheduler's
+"Last Run Result" says little. Look here instead:
+
+1. **`md status`**: the verdict, the last run and why it is behind or failed.
+2. **The run log**, `<home>\logs\marketdata.log`. `update` and `backfill` append to it: a "started" line, the progress, the
+   summary, the real exit code (and "reported to Task Scheduler as 0" when that differs), and the traceback of anything
+   unexpected. A config or credentials file that fails to load is logged there too.
+3. **The mail**, when it is set (section 11): one digest a night, plus one each time a run's status changes.
+
+Two things to know about the log:
+
+- **A "started" line with no exit line after it** means the run was stopped before it ended: Task Scheduler's 4-hour limit, a
+  power cut, or the process was killed. Nothing is half-written; the next run catches up and reclaims the lock.
+- **Rotation on Windows.** The log rotates at 1 MB and keeps 5 old files. Windows can't rename the file while another
+  marketdata process has it open (two updates or backfills at once, where the second exits busy). Python then prints
+  "--- Logging error ---" on stderr and that run's lines are lost from the file. The store is not affected.
+
+## 10. After a pull
+
+**Run `md update` once after a pull that brings a schema migration.** A new migration is a new
+`marketdata\storage\schema_NNN_*.sql` file. Until an update migrates the store, every reader refuses with "the store at ... is
+at schema N, this code needs M: run python -m marketdata update once to migrate it": `status`, `check`, the live stages, the
+backtest and HPO.
+
+## 11. Config
+
+The packaged defaults are `marketdata\config.json`. To change them, write a JSON file with only the keys you change, outside
+the repo, and set `MARKETDATA_CONFIG` to its full path. An unknown key is refused (exit 1) so a typo can't be ignored.
+
+The mail block, for example:
+
+```json
+{ "mail": { "smtpHost": "smtp.example.com", "smtpPort": 587, "sender": "you@example.com", "recipients": ["you@example.com"] } }
+```
+
+### Change the source order
+
+After `verify`, put the order you choose in the overlay and mark it chosen:
+
+```json
+{ "sources": {
+    "dailyBars": { "order": ["nse_files", "yahoo", "smartapi"], "chosen": true },
+    "indexBars": { "order": ["nse_files", "yahoo", "smartapi"], "chosen": true }
+} }
+```
+
+The first source is asked first; the next ones are asked for what is still missing. `summary.md` ends with a block to paste.
+`md status` shows the configured order and marks a source skipped after a refused login. The run also drops, without a
+message, a name that is not a known source (`nse_files`, `nse_site`, `smartapi`, `yahoo`, `niftyindices`) and a source whose
+credentials are not set, so spell the names exactly.
+
+### Add a source in 5 steps
+
+1. **Write the provider** in `marketdata\providers\<name>.py`. Give it `name`, `limits` and `credentials`, and implement only
+   the ports it can serve (`marketdata\core\ports.py`). Make its calls through `providers\http.py`'s `HttpClient`, which paces
+   them, counts rate limits for the breaker and logs each call.
+2. **Register it**: add the name to `SOURCE_NAMES` in `marketdata\config.py`, and a `limits.<name>` block (calls a second,
+   minimum gap, rows and symbols a call, history start, hourly budget) to `marketdata\config.json`.
+3. **Build it** in `config.build_sources`, next to the others. Leave it out when its credentials are not set.
+4. **Test it offline**: run `tests\marketdata\contract.py`'s check for each port it claims, on recorded answers under
+   `tests\marketdata\fixtures\<name>\`. No test opens a socket.
+5. **Use it**: add its name to the data sets' orders (section above), run `md verify --sources <name>,...` to measure it, and
+   `md status` to see the order.
+
+Futures and options take the same steps plus two config blocks; see architecture.md, section 9.
+
+## 12. For code that reads the store
+
+- Open it with `MarketData.open()` (`marketdata\api.py`). The app goes through `app\shared\market.py`, the backtest through
+  `backtest\data.py`.
+- A `MarketData` holds no connection between calls, so it can stay open while the update writes.
+- **`with md.reading():` is for seconds, not hours.** It holds one read connection across a block of calls, and the update
+  waits while it is held. Use it to batch a loop of small reads, never around a long computation.
+- A reader that meets a write waits up to `lock.readerWaitSeconds` (120 s), then gets `Busy`.
+- **ASM names sit under LT.** The store keeps each ASM name's stage but not its long-term or short-term term, so the Risk
+  Manager's lists put every ASM name under `LT`. The shipped risk config never read a term, so this is what the live digest
+  showed before too.
+
+## 13. Exit codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | ok | nothing |
+| 1 | failed (or a bad command line) | read the message and the run log |
+| 2 | busy: another writer holds the store | wait; the next run catches up |
+| 3 | behind or missing: the newest session isn't out yet, the history needs a backfill, or there is no store | run what the message names |
+
+`update --scheduled` turns 2 and 3 into 0 for Task Scheduler.
