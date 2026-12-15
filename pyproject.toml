@@ -18,7 +18,7 @@ dependencies = [
 dev = ["pytest", "pytest-cov", "ruff==0.16.9"]
 
 [tool.pytest.ini_options]
-addopts = "--strict-markers"
+addopts = "--strict-markers -p pytester"
 markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
 testpaths = ["tests/app"]
 pythonpath = ["."]

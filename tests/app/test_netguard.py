@@ -1,8 +1,6 @@
 """The network guard (tests/netguard.py) holds where the live code reaches the network through yfinance: a download under the
 guard fails its test, though yfinance swallows the refusal (TB-2)."""
 
-pytest_plugins = ["pytester"]
-
 
 def test_a_yfinance_download_under_the_guard_fails_the_test(pytester):
     pytester.makeconftest("from tests.netguard import block_network  # noqa: F401\n")

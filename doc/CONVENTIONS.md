@@ -28,7 +28,7 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
-- **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age; one with a dead PID, or written before the last boot, is stale and is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test.
+- **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age; one with a dead PID, or written before the last boot, is stale and is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). The guard holds the taker's PID and a guard left behind is judged the same way: a stale one is removed with a warning, a live one or one holding no PID gives exit 2. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test.
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
 - **`read_json_or_none`** (`app/market/common.py`): only for state files that may be missing or unreadable, which give `None`; configs and every other input use `read_json`.
 - **Storage swaps:** build aside, rename through `.old`, and recover leftovers on start.

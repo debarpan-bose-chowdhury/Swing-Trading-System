@@ -82,10 +82,7 @@ def _acquire(path: Path, key: Path) -> None:
         else:
             _HELD.add(key)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(str(os.getpid()))
-                    f.flush()
-                    os.fsync(f.fileno())
+                _write_own_pid(fd)
             except BaseException:
                 _HELD.discard(key)
                 with suppress(OSError):
@@ -108,16 +105,19 @@ def _acquire(path: Path, key: Path) -> None:
 
 
 def _take_over(path: Path, text: str) -> None:
-    """Remove the stale lock at path, read as text, if it still holds text: under the guard file, so no other run can take the
-    lock between that check and the removal."""
+    """Remove the stale lock at path, read as text, if it still holds text: under the guard file, which holds this process's
+    id, so no other run can take the lock between that check and the removal. A guard left behind is judged as a lock is (see
+    _clear_guard); when it is stale it is removed instead and the caller tries again."""
     guard = path.with_name(path.name + ".takeover")
     try:
-        os.close(os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        fd = os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going") from None
+        _clear_guard(path, guard)
+        return
     except PermissionError as error:
         raise Busy(f"busy: {guard} can't be created ({error}); another run may be taking {path} over") from None
     try:
+        _write_own_pid(fd)
         if path.read_text(encoding="utf-8") != text:
             return  # a newer run took the lock since it was judged stale: it keeps it
         path.unlink()
@@ -128,6 +128,32 @@ def _take_over(path: Path, text: str) -> None:
     finally:
         guard.unlink(missing_ok=True)
     _log.warning("took over stale lock %s of process %s", path, _pid(text))
+
+
+def _clear_guard(path: Path, guard: Path) -> None:
+    """Remove a take-over guard that a crash or a killed run left: one whose process has ended. A live one is another run's
+    take-over, and one holding no process id may be one being written, so both are busy."""
+    try:
+        text = guard.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return  # the other run's take-over has ended: try again
+    except PermissionError as error:
+        raise Busy(f"busy: {guard} can't be read ({error}); another run may be taking {path} over") from None
+    holder = _pid(text)
+    if holder is None:
+        raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going")
+    if holder != os.getpid() and _running(holder):  # this process takes over only under _GUARD: a guard with its id is not its own
+        raise Busy(f"busy: {path} is being taken over by process {holder}")
+    guard.unlink(missing_ok=True)
+    _log.warning("removed take-over guard %s of process %s", guard, holder)
+
+
+def _write_own_pid(fd: int) -> None:
+    """Write this process's id to the file just created at fd, flushed to disk, and close it."""
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def _holder(path: Path) -> int | None:

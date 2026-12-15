@@ -176,14 +176,9 @@ uv run --project hpo python -m hpo.run run simple_core_v1
 It searches, then gates the best try, then writes the report. At the end it prints a few lines: the result, the report's
 path, and on a pass the candidate's path and the holdout command.
 
-Exit codes:
-
-| Code | Meaning |
-|---|---|
-| 0 | Done, and the best try passed all four checks. |
-| 1 | Refused (the message says why), failed, or stopped. |
-| 2 | Busy: another run holds this study (or the tries ledger). |
-| 3 | Gate not met, or no setting qualified. |
+Exit codes and their operator actions: CLAUDE.md, [Exit codes](../../CLAUDE.md#exit-codes). For `run`, 0 means the best try passed all four
+checks, 1 that it was refused, failed or stopped, 2 that another run holds this study (or the tries ledger), and 3 that no setting qualified, the
+gate said no or an upstream input is missing.
 
 `run` refuses a study that already has tries; use `resume` for that.
 
@@ -446,8 +441,9 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
   an old study can't be resumed, gated or re-reported. Its last `report.json` and `report.html` stay as they were.
 - A lock left by a crash is taken over under a guard file (`<lock>.takeover`), and only if it is unchanged, so two runs
   started together after a crash can't both hold it: one exits 2. The take-over prints a warning naming the old process id.
-  A crash inside the take-over itself leaves the guard file, and the lock then gives exit 2 with a message naming that file:
-  delete it when no run is going.
+  The guard holds its run's process id, and a guard left by a run that has ended is removed the same way, with a warning.
+  Only a guard holding no process id (a crash in the instant between creating it and writing the id) gives exit 2 with a
+  message naming that file: delete it when no run is going.
 
 ## 17. When something goes wrong
 

@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -166,8 +167,9 @@ def test_two_runs_meeting_one_stale_lock_never_both_hold_it(impl, tmp_path, monk
     assert not path.exists()
 
 
-def test_a_take_over_guard_left_behind_is_busy_and_names_it(impl, tmp_path):
-    """A crash between taking the guard and removing it leaves the guard; the stale lock then stays until it is removed."""
+def test_a_take_over_guard_holding_no_process_id_is_busy_and_names_it(impl, tmp_path):
+    """A guard holding no process id (one being written, or one an older version left) may be a live take-over: the stale lock
+    then stays until the guard is removed."""
     path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
     path.write_text(str(dead_pid()), encoding="utf-8")
     guard.touch()
@@ -175,6 +177,51 @@ def test_a_take_over_guard_left_behind_is_busy_and_names_it(impl, tmp_path):
         with impl.locks.exclusive_lock(path):
             pass
     assert sorted(p.name for p in tmp_path.iterdir()) == [".lock", ".lock.takeover"]
+
+
+def test_the_take_over_guard_holds_the_taking_process_id(impl, tmp_path, monkeypatch):
+    path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
+    path.write_text(str(dead_pid()), encoding="utf-8")
+    real, seen = Path.read_text, []
+
+    def spy(self, *args, **kwargs):
+        if self == path and guard.exists():  # the take-over's re-read of the lock, under the guard
+            seen.append(real(guard, encoding="utf-8"))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy)
+    with impl.locks.exclusive_lock(path):
+        pass
+    assert seen == [str(os.getpid())]
+
+
+def test_a_take_over_guard_of_an_ended_process_is_cleared_and_the_lock_taken_over(impl, tmp_path, caplog):
+    """Round 6 (B): the guard held no process id, so a run killed inside its take-over (Task Scheduler's time limit) left a
+    guard that gave that stage exit 2, and no mail, until someone removed it. It now holds the process id and is judged as a
+    lock is: one whose process has ended is removed, with a warning."""
+    path, guard, old = tmp_path / ".lock", tmp_path / ".lock.takeover", dead_pid()
+    path.write_text(str(old), encoding="utf-8")
+    guard.write_text(str(old), encoding="utf-8")
+    with caplog.at_level("WARNING", logger=impl.locks.__name__), impl.locks.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert [r.getMessage() for r in caplog.records] == [f"removed take-over guard {guard} of process {old}",
+                                                        f"took over stale lock {path} of process {old}"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_take_over_guard_of_a_live_process_is_busy_naming_it_and_kept(impl, tmp_path):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
+        path.write_text(str(dead_pid()), encoding="utf-8")
+        guard.write_text(str(child.pid), encoding="utf-8")
+        with pytest.raises(impl.Busy, match=f"is being taken over by process {child.pid}$"), impl.locks.exclusive_lock(path):
+            pass
+        assert guard.read_text(encoding="utf-8") == str(child.pid)
+        assert sorted(p.name for p in tmp_path.iterdir()) == [".lock", ".lock.takeover"]
+    finally:
+        child.kill()
+        child.wait()
 
 
 @pytest.mark.parametrize("text", ["", "²", "123 2026-12-15T09:00:00", "99999999999999999999"])
@@ -220,11 +267,13 @@ def test_app_an_old_format_lock_written_before_the_machine_started_is_taken_over
     assert [r.getMessage() for r in caplog.records] == [f"took over stale lock {path} of process {named}"]
 
 
-def test_app_a_take_over_guard_written_before_the_machine_started_is_cleared(tmp_path, monkeypatch):
-    """A crash inside the guard can't leave exit 2 for good: after a restart the guard is removed and the stale lock taken over."""
+@pytest.mark.parametrize("holder", ["no process id", "a live process"])
+def test_app_a_take_over_guard_written_before_the_machine_started_is_cleared(tmp_path, monkeypatch, holder):
+    """A crash inside the guard can't leave exit 2 for good: after a restart the guard is removed and the stale lock taken over,
+    whatever it holds (its process id may belong to another program since the restart, as with a lock)."""
     path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
     path.write_text(str(dead_pid()), encoding="utf-8")
-    guard.touch()
+    guard.write_text("" if holder == "no process id" else str(os.getppid()), encoding="utf-8")
     written = time.time() - 2 * 3600
     os.utime(guard, (written, written))
     monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
