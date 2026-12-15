@@ -17,6 +17,7 @@ from pathlib import Path
 import pandas as pd
 
 from app import cli
+from app.fileio import write_bytes_atomic, write_text_atomic
 from app.market import common as market_common
 from app.market.fetcher import Fetcher
 from app.market.tradingcal import Calendar
@@ -107,7 +108,7 @@ def run_scan(cfg: dict) -> dict:
         "universe": {b: len(s) for b, s in data.buckets.items()}, "withHistory": len(data.series), "noHistory": data.missing(),
         "firstDate": {t: df.Date.iloc[0] for t, df in data.series.items()}, "dividendsLoaded": divs is not None,
         "calendar": cal, "anomalies": anomalies.Kind.value_counts().to_dict(), "dataHash": data.data_hash()}
-    market_common.atomic(out_dir(cfg) / "data_report.json", lambda tmp: tmp.write_text(json.dumps(report, indent=2), encoding="utf-8"))
+    write_text_atomic(out_dir(cfg) / "data_report.json", json.dumps(report, indent=2))
     log.info("scan: %d tickers, %d anomalies %s; calendar: %d index days the calendar calls closed, %d trading days without an index row",
              len(data.series), len(anomalies), report["anomalies"], len(cal["notTrading"]), len(cal["noIndexRow"]))
     if divs is None:
@@ -181,7 +182,7 @@ def run_benchmark(cfg: dict, path: Path) -> Path:
         log.warning("benchmark: the trading calendar has no holidays for part of %s..%s; gaps checked against weekdays",
                     df.Date.iloc[0], df.Date.iloc[-1])
     target = out_dir(cfg) / BENCHMARK_FILE
-    market_common.atomic(target, lambda tmp: df.to_parquet(tmp, index=False))
+    write_bytes_atomic(target, df.to_parquet(index=False))
     first, last = (datetime.fromisoformat(d).date() for d in (df.Date.iloc[0], df.Date.iloc[-1]))
     name = next(CLOSE_LABELS[k] for k in CLOSE_NAMES if k == _key(column))  # the known name, not the file's text, goes in the log
     log.info("benchmark: %d rows %s..%s from column %r -> %s", len(df), first, last, name, target)

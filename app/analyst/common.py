@@ -2,19 +2,17 @@
 
 import json
 import logging
-import os
 import re
 import sys
-import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
+from app import fileio
 from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
 from app.cli import FAILED, Busy, Gate, exit_code, parser
-from app.market.common import IST, atomic, iso, require_parquet_engine, safe_path
+from app.market.common import IST, iso, require_parquet_engine, run_lock, safe_path
 from app.market.tradingcal import Calendar
 
 CONFIG_PATH = "app/config/analyst.json"
@@ -33,7 +31,7 @@ def tracked_symbol(tradingsymbol: str, known) -> str | None:
 
 
 def load_config() -> dict:
-    cfg = json.loads(safe_path(CONFIG_PATH).read_text(encoding="utf-8"))
+    cfg = fileio.read_json(safe_path(CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     validate(cfg)
     return cfg
@@ -49,7 +47,7 @@ def _num(v, minimum: float = 0) -> bool:
 
 def validate(cfg: dict) -> None:
     """Config rules from the TDD ("Validation at load"). Raises ValueError naming the first violation."""
-    buckets = {b["name"] for b in json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))["filter"]["capBuckets"]}
+    buckets = {b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]}
     comp = cfg["composition"]
     if not set(comp) <= buckets:
         raise ValueError(f"composition buckets not in the Metadata config: {sorted(set(comp) - buckets)}")
@@ -126,25 +124,6 @@ def _leaves(d: dict, prefix: str = ""):
             yield f"{prefix}{k}", v
 
 
-@contextmanager
-def run_lock(cfg: dict, log: logging.Logger):
-    path = safe_path(Path(cfg["paths"]["analyst"]) / ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and time.time() - path.stat().st_mtime > cfg["lock"]["staleAfterHours"] * 3600:
-        log.warning("Taking over a stale run lock")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Busy from None
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{os.getpid()} {datetime.now(IST).isoformat(timespec='seconds')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
-
-
 def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
     log_file = Path(cfg["paths"]["logs"]) / f"analyst_{stage}_{today}.log"
     log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -191,7 +170,7 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
         "status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"),
         **report.block, "lastGoodRunDate": good,
     }
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(data, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(path, json.dumps(data, indent=2))
 
 
 def check_stage(stage: str) -> int:
@@ -226,7 +205,7 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
     log = setup_logging(stage, cfg, now.date())
     report = Report(stage)
     try:
-        with run_lock(cfg, log):
+        with run_lock(cfg, "analyst"):
             try:
                 require_parquet_engine()  # price archives are Parquet; fail fast, before any work
                 run(cfg, now, log, report, args)
@@ -241,7 +220,7 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
                 write_status(cfg, report, now)
                 mailer.send(cfg, *report.digest(now), log)
     except Busy as busy:
-        log.error("busy: another stage holds the run lock")
+        log.error("%s", busy)
         sys.exit(exit_code(busy))
     if report.error:
         sys.exit(FAILED)

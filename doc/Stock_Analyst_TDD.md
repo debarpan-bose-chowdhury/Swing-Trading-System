@@ -61,7 +61,7 @@ Raised while implementing against the built Ticker Data and Metadata systems and
 
 | # | Topic | Decision |
 |---|---|---|
-| D25 | Signals gate | Checks `market/status.json` `status` (ok or partial), that `lastTradingDay` equals the rebalance date **when it is set**, and the absence of `market/.lock`. The Archiver also writes that file, with no `lastTradingDay`; after it runs the index-row and missing-share checks decide readiness. `stage` is not checked |
+| D25 | Signals gate | Checks `market/status.json` `status` (ok or partial), that `lastTradingDay` equals the rebalance date **when it is set**, and that `market/.lock` is not held by a running process. The Archiver also writes that file, with no `lastTradingDay`; after it runs the index-row and missing-share checks decide readiness. `stage` is not checked |
 | D26 | Rebalance date | Last **Monday to Friday** trading day of the ISO week, in history and live. Weekend special sessions (Muhurat) are ignored. A week with no such day is skipped |
 | D27 | `--as-of` | Read-only replay: recomputes regime and selection for the rebalance date on or before the given date, prints the target JSON, writes nothing, skips the freshness gates and the delta. It uses the bucket file on disk (the Cleaner keeps one per quarter), so it reproduces a run but is not a backtest |
 | D28 | Ledger state *(phase 2)* | `ledger/fills.csv` is the single source of truth; `book.csv` is replayed from the seed plus fills (and synthetic adjustment rows for CORP_ACTION, MISSED_BUY and ESTIMATED sells). Journal rows are appended idempotently by deterministic `trade_id`, so the pending-file merge is dropped; a journal that Excel holds open catches up on the next run. The Ledger block of `analyst_status.json` keeps a persisted `lastGoodRunDate` (used for the stale-holdings check and the "already succeeded today" exit). The Ledger skips the broker login on non-trading days |
@@ -344,7 +344,7 @@ The Risk Manager reads one file per rebalance: app/data/analyst/targets/targets_
 Signals writes targets only when every condition holds; otherwise it exits 3 ("gate not met") and the hourly retry tries again.
 
 - market/status.json has stage = updator, status ok or partial, and lastTradingDay equal to the rebalance date.
-- market/.lock does not exist (no Ticker Data run in progress).
+- market/.lock is not held by a running process (no Ticker Data run in progress; a lock left by a process that has ended does not block).
 - The index series contains a row for the rebalance date.
 - The calendar guard from "Regime classifiers" passes and placeholders in analyst.json is false.
 
@@ -464,7 +464,7 @@ Double them on gap days. A minTradeNotionalInr of ₹20,000 is a starting value:
 
 ## Cross-cutting behaviour
 
-**Concurrency.** Ledger and Signals take app/data/analyst/.lock at start with an atomic create holding the PID and a timestamp. A stage that cannot get it exits 2 ("busy"). A lock older than 6 hours is stale and may be taken over. Signals only checks whether market/.lock exists; it never takes or writes the Ticker Data lock. Every file write goes to a temp file and is atomically renamed.
+**Concurrency.** Ledger and Signals take app/data/analyst/.lock at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Signals only checks whether market/.lock is held by a running process; it never takes or writes the Ticker Data lock. Every file write goes to a temp file and is atomically renamed.
 
 **Idempotency.** Rerunning Ledger on the same day is safe: fills are de-duplicated by fill_key and journal rows by the book state. Signals is idempotent per rebalance date (see "Target list").
 

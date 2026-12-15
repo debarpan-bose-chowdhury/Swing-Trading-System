@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from app.analyst.regime import rebalance_dates
+from app.fileio import read_json, write_bytes_atomic, write_text_atomic
 from backtest import adjust, bhav, links
 
 PIT_DIR = "pit"
@@ -29,7 +30,7 @@ SERIES_FILE, MEMBER_FILE, REPORT_FILE = "series.parquet", "membership.parquet", 
 
 def band_sizes(app_config: Path) -> dict[str, int]:
     """bucket -> how many names it holds, highest tier first (the live capBuckets topN)."""
-    return {b["name"]: int(b["topN"]) for b in json.loads((app_config / "config.json").read_text(encoding="utf-8"))["filter"]["capBuckets"]}
+    return {b["name"]: int(b["topN"]) for b in read_json(app_config / "config.json")["filter"]["capBuckets"]}
 
 
 def value_panel(rows: pd.DataFrame, final: dict[str, str]) -> pd.DataFrame:
@@ -160,8 +161,9 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
     sizes = band_sizes(Path(cfg["paths"]["appConfig"]))
     mem, holes = memberships(med, lambda s, d: s in allseries and usable(allseries[s], d), sizes, u["excludePattern"])
 
-    pd.concat(derived.values(), ignore_index=True).to_parquet(out / SERIES_FILE, index=False) if derived else None
-    mem.to_parquet(out / MEMBER_FILE, index=False)
+    if derived:
+        write_bytes_atomic(out / SERIES_FILE, pd.concat(derived.values(), ignore_index=True).to_parquet(index=False))
+    write_bytes_atomic(out / MEMBER_FILE, mem.to_parquet(index=False))
     h = pd.Series(holes)
     report = {
         "scope": len(scope),
@@ -179,7 +181,7 @@ def build(cfg: dict, yahoo_series: dict[str, pd.DataFrame], index_dates: list[st
             "byYear": {y: round(float(g.mean()), 1) for y, g in h.groupby(h.index.str[:4])},
         },
     }
-    (out / REPORT_FILE).write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    write_text_atomic(out / REPORT_FILE, json.dumps(report, indent=2, default=str))
     return report
 
 

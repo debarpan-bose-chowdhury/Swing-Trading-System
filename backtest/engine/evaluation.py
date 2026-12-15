@@ -16,12 +16,12 @@ per strategy name; a later opening needs a reason. The verdict passes only when 
 """
 
 import json
-import os
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 
+from app.fileio import write_text_atomic
 from app.risk import evaluator
 from app.risk.evaluator import num
 from backtest.engine.analyzer import cagr, date_series
@@ -108,18 +108,7 @@ class Holdout:
         clean = {"start": data["start"],
                  "strategies": {name: [{k: o.get(k) for k in ENTRY_KEYS} for o in data["strategies"][name]]
                                 for name in sorted(data["strategies"])}}
-        text = json.dumps(clean, indent=2, ensure_ascii=False) + "\n"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")  # plain open(): the usual permissions (the file is committed)
-        try:
-            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-                f.write(text)
-                f.flush()
-                os.fsync(f.fileno())  # on disk before the replace, so a crash leaves the old file or the new one
-            os.replace(tmp, self.path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        write_text_atomic(self.path, json.dumps(clean, indent=2, ensure_ascii=False) + "\n")
 
     def peek_start(self, data_end: str) -> tuple[str, bool]:
         """(the holdout start, whether it is pinned in the file) without writing anything: the file's start, else what start()

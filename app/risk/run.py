@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from app import fileio
 from app.analyst import costs
 from app.analyst.ledger import read_fills
 from app.market.common import IST, iso, newest_dated, read_symbols
@@ -74,7 +75,7 @@ def check_gate(cfg: dict, cal: Calendar, asof: str, now: datetime, ctx: Context)
     market, notes = Path(cfg["paths"]["market"]), []
     status = read_json(market / "status.json")
     last = (status or {}).get("lastTradingDay")
-    if (market / ".lock").exists():
+    if fileio.lock_held(market / ".lock"):
         raise Gate("a Ticker Data run is in progress")
     if not status or status.get("status") not in ("ok", "partial") or (last is not None and last != asof):
         raise Gate(f"Ticker Data has not finished {asof}")

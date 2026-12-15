@@ -1,15 +1,16 @@
 """NSE trading calendar (weekends and holidays from nse_calendar.json, plus special sessions) and the rebalance schedule."""
 
-import json
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import pandas as pd
 
+from app.fileio import read_json
+
 
 class Calendar:
     def __init__(self, path: str | Path):
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = read_json(path)
         self.holidays = set(data.get("holidays", []))
         self.special = set(data.get("specialSessions", []))
 

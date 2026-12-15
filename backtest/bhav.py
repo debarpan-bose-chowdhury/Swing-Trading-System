@@ -27,7 +27,8 @@ import numpy as np
 import pandas as pd
 
 from app import cli
-from app.market.common import atomic, write_csv
+from app.fileio import write_bytes_atomic, write_text_atomic
+from app.market.common import write_csv
 from app.market.tradingcal import Calendar
 from app.metadata.data_source import NseClient
 from backtest import config, prep
@@ -137,7 +138,7 @@ def probe(cfg: dict, client: BhavClient) -> dict:
             res = {"day": day, "url": fmt["url"].format(yyyy=day[:4], dd=day[8:], MON=MONTHS[int(day[5:7]) - 1], yyyymmdd=day.replace("-", ""))}
             try:
                 text = unzip(client.get(res["url"]))
-                (samples / f"{name}_{day}.csv").write_text(text, encoding="utf-8")
+                write_text_atomic(samples / f"{name}_{day}.csv", text)
                 res["header"] = text.splitlines()[0] if text else ""
                 rows = parse(text, fmt, cfg["bhav"]["seriesKeep"], day)
                 res |= {"ok": len(rows) > 100, "rows": len(rows), "sample": rows.head(2).to_dict("records")}
@@ -147,7 +148,7 @@ def probe(cfg: dict, client: BhavClient) -> dict:
                 res |= {"ok": False, "error": repr(e)}
             results.append(res)
         out[name] = {"ok": all(r["ok"] for r in results), "days": results}
-    atomic(folder(cfg) / "probe.json", lambda tmp: tmp.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8"))
+    write_text_atomic(folder(cfg) / "probe.json", json.dumps(out, indent=2, default=str))
     return out
 
 
@@ -190,11 +191,11 @@ def download(cfg: dict, client: BhavClient, cal: Calendar, start: str, end: str,
         try:
             text = unzip(client.get(url_for(cfg, day)))
             parse(text, cfg["bhav"]["formats"][format_for(cfg, day)], cfg["bhav"]["seriesKeep"], day)  # never cache a file we cannot read
-            atomic(raw / f"{day}.csv", lambda tmp, t=text: tmp.write_text(t, encoding="utf-8"))
+            write_text_atomic(raw / f"{day}.csv", text)
             done["fetched"] += 1
             streak = 0
         except NotFound:
-            (raw / f"{day}.missing").write_text("404", encoding="utf-8")
+            write_text_atomic(raw / f"{day}.missing", "404")
             done["missing"] += 1
         except Exception as e:
             log.warning("%s: %r", day, e)
@@ -223,7 +224,7 @@ def build(cfg: dict) -> dict:
     counts = {}
     for year, frames in by_year.items():
         df = pd.concat(frames, ignore_index=True).sort_values(["Ticker", "Date"], ignore_index=True)
-        atomic(out / f"bhav_{year}.parquet", lambda tmp, d=df: d.to_parquet(tmp, index=False))
+        write_bytes_atomic(out / f"bhav_{year}.parquet", df.to_parquet(index=False))
         counts[year] = len(df)
     return counts
 

@@ -5,6 +5,7 @@ import logging
 from datetime import date, datetime
 from pathlib import Path
 
+from app.fileio import write_text_atomic
 from app.metadata.common import run_stage
 
 
@@ -17,9 +18,7 @@ def run(cfg: dict, today: date, log: logging.Logger) -> dict:
         "checkedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
         "missing": missing,
     }
-    path = Path(cfg["paths"]["health"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(health, indent=2), encoding="utf-8")
+    write_text_atomic(Path(cfg["paths"]["health"]), json.dumps(health, indent=2))
     if missing:
         log.error("Unhealthy, missing: %s", missing)
     else:

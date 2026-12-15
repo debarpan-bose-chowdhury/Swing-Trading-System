@@ -2,7 +2,7 @@
 
 Applies to `app/`, `backtest/`, `hpo/`, `marketdata/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
 
-Some rules name a module or a check that the follow-up work adds (`app/fileio.py`, `app/stage.py`, `marketdata/`, PR-W, PR-H, and the `test_conventions` checks other than `test_doc_claims` and `test_one_doc_root`). Until it lands, such a rule binds new code through review.
+Some rules name a module or a check that the follow-up work adds (`app/stage.py`, `marketdata/`, PR-W, PR-H, and the `test_conventions` checks other than `test_doc_claims`, `test_one_doc_root`, `test_raw_writes` and `test_fileio_imports_only_the_standard_library_and_the_cli`). Until it lands, such a rule binds new code through review.
 
 ## 1. Exit codes
 
@@ -28,7 +28,7 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
-- **`FileLock`:** a lock with a live PID is never taken over, whatever its age; one with a dead PID, or written before the last boot, is stale. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test.
+- **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age; one with a dead PID, or written before the last boot, is stale. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test.
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
 - **Storage swaps:** build aside, rename through `.old`, and recover leftovers on start.
 
@@ -68,13 +68,13 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 - **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
 - **Import direction.** One way: `hpo` → `backtest` → `app`.
   - `app` imports none of the others, unless the Dockerfiles copy that package.
-  - `app/cli.py` and `app/fileio.py` import only the stdlib.
+  - `app/cli.py` imports only the stdlib; `app/fileio.py` only the stdlib and `app.cli` (for `Busy`).
   - `hpo/core` imports only the stdlib, numpy, pandas and optuna (ADR hpo-0007).
   - `marketdata/` imports at most `app.cli` and `app.fileio`; if fully standalone, it records an exception and joins the contract tests.
 - **One implementation per rule** (calendar, drawdown, costs, targets); a second copy is deleted or recorded as an exception.
 - **No third HTML report renderer.**
 
-*Check:* `test_conventions::test_layers`, `tests/hpo/test_boundary.py`, review.
+*Check:* `test_conventions::test_layers`, `test_conventions::test_fileio_imports_only_the_standard_library_and_the_cli`, `tests/hpo/test_boundary.py`, review.
 
 ## 8. Docstrings
 

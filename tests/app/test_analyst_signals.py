@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,7 @@ from app.analyst.common import Gate, Report
 from app.market import registry
 from app.market.common import COLS, IST
 from app.market.store import Store
+from tests.pids import dead_pid
 
 LOG = logging.getLogger("test.signals")
 CFG = common.load_config()  # read before the tests change the working directory
@@ -241,6 +243,15 @@ class GateTests(Env):
         self.set_calendar([])
         with self.assertRaisesRegex(ValueError, "no holidays"):
             self.run_signals()
+
+    def test_a_dead_ticker_data_lock_is_not_a_run_in_progress(self):
+        """A lock whose process is gone used to read as a Ticker Data run in progress, exit 3 every repeat until someone
+        removed it; the gate now uses the lock's own liveness test (P1-1)."""
+        lock = self.market / ".lock"
+        lock.write_text(str(dead_pid()))
+        old = time.time() - 4 * 86400
+        os.utime(lock, (old, old))
+        self.run_signals()
 
     def test_ticker_data_not_ready_is_a_gate_not_a_failure(self):
         (self.market / ".lock").write_text("1 x")

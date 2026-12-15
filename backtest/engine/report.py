@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import atomic
+from app.fileio import write_text_atomic
 from backtest import tax
 from backtest.engine import analyzer
 
@@ -241,14 +241,14 @@ def verdict_line(rep: dict) -> str:
 
 def write_json(rep: dict, path: Path) -> Path:
     path = Path(path)
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(rep, indent=1, ensure_ascii=False, allow_nan=False), encoding="utf-8"))
+    write_text_atomic(path, json.dumps(rep, indent=1, ensure_ascii=False, allow_nan=False))
     return path
 
 
 def write_html(rep: dict, path: Path) -> Path:
     path = Path(path)
     page = html_page(rep)
-    atomic(path, lambda tmp: tmp.write_text(page, encoding="utf-8"))
+    write_text_atomic(path, page)
     return path
 
 

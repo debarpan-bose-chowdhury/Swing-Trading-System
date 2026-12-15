@@ -1,10 +1,11 @@
 """Conventions checked from the source text alone (doc/CONVENTIONS.md §11): the docs' claims about the shipped files and
-commands, and one doc root. Reads files and parses Python with ast; imports nothing from the packages, so it runs in the
-root suite and covers app, backtest and hpo."""
+commands, one doc root, and every write going through app/fileio.py. Reads files and parses Python with ast; imports nothing
+from the packages, so it runs in the root suite and covers app, backtest and hpo."""
 
 import ast
 import json
 import re
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -12,7 +13,10 @@ REPO = Path(__file__).resolve().parents[2]
 # ADRs and doc/backtest/history.md are records as written.
 DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
         "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/Stock_Analyst_TDD.md", "doc/Risk_Manager_TDD.md"]
-FUTURE = {"app.fileio": "added by the fileio work (P1-1); CONVENTIONS §3 names it ahead"}
+FUTURE: dict[str, str] = {}  # dotted names the docs give ahead of the work that adds them -> that work
+# Files allowed to write directly (CONVENTIONS §3), each with its reason.
+RAW_WRITERS = {"app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file"}
+WRITE_MODES = re.compile(r"[wax+]")
 FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml"}
 
 
@@ -112,3 +116,52 @@ def test_one_doc_root():
                      if not any(part.startswith(".") or part == "data" for part in p.relative_to(REPO).parts)
                      and p.relative_to(REPO).parts[0] != "doc")
     assert outside == ["CLAUDE.md", "README.md"]
+
+
+def _raw_writes(path: str, source: str) -> list[str]:
+    """The direct writes in source: os.replace/os.rename/shutil.move, .write_text/.write_bytes, .to_csv/.to_parquet given a
+    path, and open/.open in a write mode."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute | ast.Name)):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else func.id
+        owner = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else None
+        at = 0 if isinstance(func, ast.Attribute) else 1  # Path.open(mode), open(file, mode)
+        mode = node.args[at] if name == "open" and len(node.args) > at else next((k.value for k in node.keywords if k.arg == "mode"), None)
+        if ((owner, name) in {("os", "replace"), ("os", "rename"), ("shutil", "move")} or name in {"write_text", "write_bytes"}
+                or (name in {"to_csv", "to_parquet"} and (node.args or any(k.arg in {"path", "path_or_buf"} for k in node.keywords)))
+                or (name == "open" and isinstance(mode, ast.Constant) and isinstance(mode.value, str) and WRITE_MODES.search(mode.value))):
+            found.append(f"{path}:{node.lineno}: {name}")
+    return found
+
+
+def test_raw_writes():
+    """app/, backtest/ and marketdata/ write only through app/fileio.py (atomic, retried, named in errors), apart from
+    RAW_WRITERS (CONVENTIONS §3)."""
+    found = []
+    for top in ("app", "backtest", "marketdata"):
+        for f in sorted((REPO / top).rglob("*.py")):
+            path = f.relative_to(REPO).as_posix()
+            if path not in RAW_WRITERS and ".venv" not in f.parts:
+                found += _raw_writes(path, f.read_text(encoding="utf-8"))
+    assert found == []
+
+
+def test_raw_writes_catch_what_they_check():
+    """Each pattern of test_raw_writes fires, and reads and in-memory serialisation do not."""
+    bad = ["os.replace(a, b)", "os.rename(a, b)", "shutil.move(a, b)", "p.write_text('x')", "p.write_bytes(b'')", "df.to_csv(p)",
+           "df.to_parquet(path=p)", "open(p, 'w')", "open(p, mode='ab')", "p.open('r+')", "df.to_csv(path_or_buf=p)"]
+    assert [len(_raw_writes("x", line)) for line in bad] == [1] * len(bad)
+    good = ["open(p)", "open(p, 'rb')", "p.open(newline='')", "df.to_csv(index=False)", "df.to_parquet(index=False)", "replace(a, b)",
+            "opener.open(url, timeout=30)", "fileio.write_text_atomic(p, 'x')"]
+    assert [_raw_writes("x", line) for line in good] == [[]] * len(good)
+
+
+def test_fileio_imports_only_the_standard_library_and_the_cli():
+    """app/fileio.py needs no installed package (CONVENTIONS §7): the stdlib, and app.cli for Busy (itself stdlib only)."""
+    tree = ast.parse((REPO / "app/fileio.py").read_text(encoding="utf-8"))
+    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    names |= {"." * n.level + (n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert {n for n in names if n.split(".")[0] not in sys.stdlib_module_names} == {"app.cli"}

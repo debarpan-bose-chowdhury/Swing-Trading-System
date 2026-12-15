@@ -15,6 +15,7 @@ from app.market.common import IST
 from app.risk import common
 from app.risk.common import Gate, Report
 from tests.app.risk_helpers import Env
+from tests.pids import dead_pid
 
 
 class ShippedConfigTests(unittest.TestCase):
@@ -233,17 +234,20 @@ class RunStageTests(Env):
         self.assertFalse((self.risk / ".lock").exists())
 
     def test_busy_exits_2_and_leaves_the_other_lock_alone(self):
-        self.risk.mkdir(parents=True, exist_ok=True)
-        (self.risk / ".lock").write_text("123 now")
-        self.assertEqual(self.stage(lambda *a: None), 2)
-        self.assertTrue((self.risk / ".lock").exists())
-
-    def test_a_stale_lock_is_taken_over(self):
+        """A live lock is never taken over, even 7 hours old (P1-1: the age alone used to decide)."""
         self.risk.mkdir(parents=True, exist_ok=True)
         lock = self.risk / ".lock"
-        lock.write_text("123 old")
+        lock.write_text(str(os.getppid()))
         old = time.time() - 7 * 3600
         os.utime(lock, (old, old))
+        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400):
+            self.assertEqual(self.stage(lambda *a: None), 2)
+        self.assertEqual(lock.read_text(), str(os.getppid()))
+
+    def test_a_dead_lock_is_taken_over(self):
+        self.risk.mkdir(parents=True, exist_ok=True)
+        lock = self.risk / ".lock"
+        lock.write_text(str(dead_pid()))
         ran = []
         common.run_stage("run", lambda *a: ran.append(1), argv=[])
         self.assertEqual(ran, [1])

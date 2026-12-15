@@ -39,8 +39,9 @@ from app import cli
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector, signals
 from app.analyst.common import Gate
+from app.fileio import write_text_atomic
 from app.market import registry
-from app.market.common import IST, atomic, newest_dated, read_symbols
+from app.market.common import IST, newest_dated, read_symbols
 from app.market.tradingcal import Calendar
 from app.risk import common as risk_common
 from app.risk.common import iso
@@ -327,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
             report["signals"] = check_signals(cfg, rcfg, tg, Calendar(rcfg["paths"]["calendar"]))
             lines += summarize("signals", report["signals"])
         out = Path(cfg["paths"]["data"]) / "parity" / "report.json"
-        atomic(out, lambda tmp: tmp.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8"))
+        write_text_atomic(out, json.dumps(report, indent=2, default=str))
         print("\n".join(lines))
         bad = sum(1 for part in ("targets", "signals") for r in report.get(part, {}).get("rows", []) if r["status"] in ("DIFF", "NO_BACKTEST_ROW"))
         print(f"parity: wrote {out}; " + ("MISMATCHES FOUND" if bad else "no mismatches (refused replays are listed above, not counted)"))

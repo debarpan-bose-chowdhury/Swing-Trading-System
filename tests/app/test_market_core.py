@@ -3,6 +3,7 @@
 import json
 import os
 import smtplib
+import time
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -14,6 +15,7 @@ from app.market.common import IST, Busy, Report
 from app.market.tradingcal import Calendar
 from app.market.validator import validate
 from tests.app.market_helpers import LOG, NOW, TODAY, Env, bars
+from tests.pids import dead_pid
 
 
 class ValidatorTests(Env):
@@ -137,30 +139,47 @@ class CalendarTests(Env):
 
 class CommonTests(Env):
     def test_lock_is_exclusive_and_released(self):
-        with common.run_lock(self.cfg, LOG):
+        with common.run_lock(self.cfg, "market"):
             self.assertTrue((self.market / ".lock").exists())
-            with self.assertRaises(Busy), common.run_lock(self.cfg, LOG):
+            with self.assertRaises(Busy), common.run_lock(self.cfg, "market"):
                 pass
         self.assertFalse((self.market / ".lock").exists())
 
     def test_lock_released_after_error(self):
-        with self.assertRaises(ValueError), common.run_lock(self.cfg, LOG):
+        with self.assertRaises(ValueError), common.run_lock(self.cfg, "market"):
             raise ValueError
         self.assertFalse((self.market / ".lock").exists())
 
-    def test_stale_lock_is_taken_over(self):
+    def test_a_lock_written_before_the_machine_started_is_taken_over(self):
+        """Its process id may belong to another program since the restart (P1-1)."""
         self.market.mkdir(parents=True)
         lock = self.market / ".lock"
-        lock.write_text("1 old")
-        os.utime(lock, (0, 0))
-        with common.run_lock(self.cfg, LOG):
-            self.assertNotEqual(lock.read_text(), "1 old")
+        lock.write_text("1")  # init: alive, but not the process that wrote the lock
+        written = time.time() - 2 * 3600
+        os.utime(lock, (written, written))
+        with patch("app.fileio._boot_time", return_value=time.time() - 3600), common.run_lock(self.cfg, "market"):
+            self.assertEqual(lock.read_text(), str(os.getpid()))
 
-    def test_fresh_lock_is_not_taken_over(self):
+    def test_a_live_lock_is_never_taken_over(self):
+        """A live holder keeps its lock whatever its age; the refusal names the process and the age (P1-1; it used to be
+        taken over after staleAfterHours)."""
         self.market.mkdir(parents=True)
-        (self.market / ".lock").write_text("1 recent")
-        with self.assertRaises(Busy), common.run_lock(self.cfg, LOG):
-            pass
+        lock = self.market / ".lock"
+        lock.write_text(str(os.getppid()))
+        old = time.time() - 7 * 3600
+        os.utime(lock, (old, old))
+        started = patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400)  # the machine has run for longer
+        with started, self.assertRaisesRegex(Busy, rf"held by process {os.getppid()}, for 7.0 hours \(more than staleAfterHours 6\)"):
+            with common.run_lock(self.cfg, "market"):
+                pass
+        self.assertEqual(lock.read_text(), str(os.getppid()))
+
+    def test_a_dead_lock_is_taken_over(self):
+        self.market.mkdir(parents=True)
+        lock = self.market / ".lock"
+        lock.write_text(str(dead_pid()))
+        with common.run_lock(self.cfg, "market"):
+            self.assertEqual(lock.read_text(), str(os.getpid()))
 
     def test_safe_path_keeps_paths_inside_the_working_directory(self):
         self.assertEqual(common.safe_path("a/b.csv"), self.root / "a" / "b.csv")
@@ -173,7 +192,7 @@ class CommonTests(Env):
         with self.assertRaises(ValueError):
             common.write_csv(pd.DataFrame({"a": [1]}), Path("../escape.csv"))
         self.cfg["paths"]["market"] = "../escape"
-        with self.assertRaises(ValueError), common.run_lock(self.cfg, LOG):
+        with self.assertRaises(ValueError), common.run_lock(self.cfg, "market"):
             pass
 
     def test_load_config_rejects_escaping_paths(self):
@@ -187,26 +206,6 @@ class CommonTests(Env):
         target = self.root / "x" / "f.csv"
         common.write_csv(pd.DataFrame({"a": [1]}), target)
         self.assertEqual([p.name for p in target.parent.iterdir()], ["f.csv"])
-
-    def test_atomic_retries_a_transiently_locked_destination(self):
-        target, real = self.root / "f.txt", common.os.replace
-        calls = []
-
-        def flaky(src, dst):
-            calls.append(src)
-            if len(calls) < 3:
-                raise PermissionError(13, "Access is denied")
-            real(src, dst)
-
-        with patch("app.market.common.os.replace", side_effect=flaky), patch("app.market.common.time.sleep"):
-            common.atomic(target, lambda tmp: tmp.write_text("ok"))
-        self.assertEqual((len(calls), target.read_text()), (3, "ok"))
-
-    def test_atomic_gives_up_when_the_destination_stays_locked(self):
-        with patch("app.market.common.os.replace", side_effect=PermissionError(13, "denied")) as rep, patch("app.market.common.time.sleep"):
-            with self.assertRaises(PermissionError):
-                common.atomic(self.root / "f.txt", lambda tmp: tmp.write_text("x"))
-        self.assertEqual(rep.call_count, common.REPLACE_ATTEMPTS)
 
     def test_report_status_and_summary(self):
         r = Report("updator")

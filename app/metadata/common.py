@@ -1,6 +1,7 @@
 """Shared helpers for the ticker-metadata pipeline stages."""
 
 import csv
+import io
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from app.cli import FAILED, parser
+from app.fileio import read_json, write_text_atomic
 
 CONFIG_PATH = "app/config/config.json"
 ROW_FIELDS = ["Symbol", "MarketCap", "InceptionDate"]
@@ -16,7 +18,7 @@ DATE_FORMATS = ("%d-%b-%Y", "%Y-%m-%d")
 
 
 def load_config() -> dict:
-    return json.loads(Path(os.environ.get("CONFIG_PATH", CONFIG_PATH)).read_text(encoding="utf-8"))
+    return read_json(os.environ.get("CONFIG_PATH", CONFIG_PATH))
 
 
 def parse_date(text: str) -> date | None:
@@ -29,11 +31,12 @@ def parse_date(text: str) -> date | None:
 
 
 def write_rows(path: Path, rows: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=ROW_FIELDS)
-        writer.writeheader()
-        writer.writerows(rows)
+    """Write rows as a CSV of ROW_FIELDS, atomically (app.fileio)."""
+    text = io.StringIO(newline="")
+    writer = csv.DictWriter(text, fieldnames=ROW_FIELDS)
+    writer.writeheader()
+    writer.writerows(rows)
+    write_text_atomic(path, text.getvalue())
 
 
 def read_rows(path: Path) -> list[dict]:

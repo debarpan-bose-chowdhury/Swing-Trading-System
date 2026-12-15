@@ -44,6 +44,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app import fileio
 from app.analyst import regime
 from app.cli import Refused
 from app.market.store import Store
@@ -522,8 +523,8 @@ def run_one(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
         df, text = diagnose.report(r, data, risk["costs"], cfg["capital"]["inr"])
         text = f"independent accounting check: {xcheck.account(r, data, risk['costs'], cfg['capital']['inr'])}\n{text}"
         stem = path.with_suffix("")
-        df.to_csv(f"{stem}_trades.csv", index=False)
-        Path(f"{stem}_losses.txt").write_text(text, encoding="utf-8")
+        fileio.write_text_atomic(Path(f"{stem}_trades.csv"), df.to_csv(index=False))
+        fileio.write_text_atomic(Path(f"{stem}_losses.txt"), text)
         print(text)
     print(f"run: wrote {path}\nrun: wrote {path.with_suffix('.html')}")
     return path

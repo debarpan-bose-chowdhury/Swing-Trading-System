@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.market.common import COLS, atomic, write_csv
+from app.fileio import write_bytes_atomic
+from app.market.common import COLS, write_csv
 
 KEYS = ["Ticker", "Date"]
 
@@ -16,7 +17,7 @@ def clean(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def write_parquet(df: pd.DataFrame, path: Path, compression: str) -> None:
-    atomic(path, lambda tmp: df.assign(Date=pd.to_datetime(df.Date).dt.date).to_parquet(tmp, compression=compression, index=False))
+    write_bytes_atomic(path, df.assign(Date=pd.to_datetime(df.Date).dt.date).to_parquet(compression=compression, index=False))
 
 
 def partition_name(df: pd.DataFrame) -> str:

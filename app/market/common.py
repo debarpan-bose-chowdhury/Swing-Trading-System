@@ -4,19 +4,17 @@ import json
 import logging
 import os
 import sys
-import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
 
+from app import fileio
 from app.cli import FAILED, Busy, exit_code, parser
 
 CONFIG_PATH = "app/config/market.json"
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
-REPLACE_ATTEMPTS = 6
 COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]
 
 
@@ -30,30 +28,14 @@ def safe_path(path: str | Path) -> Path:
 
 
 def load_config() -> dict:
-    cfg = json.loads(safe_path(CONFIG_PATH).read_text(encoding="utf-8"))
+    cfg = fileio.read_json(safe_path(CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     return cfg
 
 
-def atomic(path: Path, write) -> None:
-    """Write via write(tmp_path), then atomically rename over path."""
-    path = safe_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    write(tmp)
-    for attempt in range(REPLACE_ATTEMPTS):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            # Windows: a sync client (OneDrive), indexer or antivirus can briefly hold the destination open.
-            if attempt == REPLACE_ATTEMPTS - 1:
-                raise
-            time.sleep(0.1 * 2**attempt)
-
-
 def write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
-    atomic(path, lambda tmp: df.to_csv(tmp, index=False, **kw))
+    """Write df as CSV, without the index, atomically (app.fileio), to a path inside the working directory."""
+    fileio.write_text_atomic(safe_path(path), df.to_csv(index=False, **kw))
 
 
 def read_json(path: Path):
@@ -84,23 +66,9 @@ def shift(day: str, days: int) -> str:
     return iso(date.fromisoformat(day) + timedelta(days=days))
 
 
-@contextmanager
-def run_lock(cfg: dict, log: logging.Logger):
-    path = safe_path(Path(cfg["paths"]["market"]) / ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and time.time() - path.stat().st_mtime > cfg["lock"]["staleAfterHours"] * 3600:
-        log.warning("Taking over a stale run lock")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Busy from None
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{os.getpid()} {datetime.now(IST).isoformat(timespec='seconds')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
+def run_lock(cfg: dict, folder: str):
+    """The run lock of the stages that write cfg["paths"][folder] (app.fileio.exclusive_lock): `<folder>/.lock`."""
+    return fileio.exclusive_lock(safe_path(Path(cfg["paths"][folder]) / ".lock"), stale_after_hours=cfg["lock"]["staleAfterHours"])
 
 
 def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
@@ -215,7 +183,7 @@ def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
     log = setup_logging(stage, cfg, now.date())
     report = Report(stage)
     try:
-        with run_lock(cfg, log):
+        with run_lock(cfg, "market"):
             try:
                 require_parquet_engine()
                 run(cfg, now, log, report)
@@ -227,13 +195,10 @@ def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
                 if len(rej):
                     write_csv(rej, Path(cfg["paths"]["logs"]) / "rejects" / f"{now.date()}_{stage}.csv")
                 now = datetime.now(IST)
-                atomic(
-                    Path(cfg["paths"]["market"]) / "status.json",
-                    lambda tmp: tmp.write_text(json.dumps(report.summary(now), indent=2), encoding="utf-8"),
-                )
+                fileio.write_text_atomic(Path(cfg["paths"]["market"]) / "status.json", json.dumps(report.summary(now), indent=2))
                 mailer.send(cfg, *report.digest(now), log)
     except Busy as busy:
-        log.error("busy: another stage holds the run lock")
+        log.error("%s", busy)
         sys.exit(exit_code(busy))
     if report.error:
         sys.exit(FAILED)

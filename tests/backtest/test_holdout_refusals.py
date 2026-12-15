@@ -1,5 +1,6 @@
 """A refused backtest pins nothing: every refusal of backtest.run comes from validate(), before pin(), so the holdout file stays
-byte-identical (D-3). Each later refusal adds its rows here: unknown keys (D-4), --compare paths (D-17), malformed price files (D-9)."""
+byte-identical (D-3). Each later refusal adds its rows here: unknown keys (D-4), --compare paths (D-17), malformed price files (D-9),
+unreadable overlays (D-13)."""
 
 import json
 from pathlib import Path
@@ -20,6 +21,7 @@ def world():
     w.setUp()
     Path("pit.json").write_text(json.dumps({"universe": {"mode": "pit", "adjustValidated": True}}))  # no PIT universe is built
     Path("typo.json").write_text(json.dumps({"capitl": {"inr": 5}}))
+    Path("bad.json").write_text('{"risk": ')
     Path("dup").mkdir()
     Path("dup/no_stops.json").write_text(Path("backtest/config/ablate/no_stops.json").read_text())
     w.l1 = Path("app/data/market/fresh/L1.csv")
@@ -54,6 +56,9 @@ ROWS = {  # id: (argv given the world, exit code, text in stderr)
                                             "L1.csv: not a price file: no High, Low, Close, AdjClose, Volume column"),
     "D9-2 price file with a bad date": (lambda w: broken(w, w.l1_good.replace("L1,2021-05-21,", "L1,2021/05/21,")), 1,
                                         "L1.csv: the date '2021/05/21' is not YYYY-MM-DD"),
+    "D13-4 overlay missing": (lambda w: ["--overlay", "nope.json"], 1, "nope.json: no such file"),
+    "D13-5 overlay not JSON": (lambda w: ["--overlay", "bad.json"], 1, "bad.json: invalid JSON: Expecting value (line 1 column 10)"),
+    "D13 overlay folder": (lambda w: ["--overlay", "dup"], 1, "dup: can't be read"),
     "D12-1 check without a PIT universe": (lambda w: ["--check", "--overlay", "pit.json"], 3, "no point-in-time universe"),
 }
 

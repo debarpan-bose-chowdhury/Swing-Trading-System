@@ -1,11 +1,11 @@
 """Fetch -> validate -> commit steps shared by Migrator and Updator."""
 
-import json
 from pathlib import Path
 from typing import NamedTuple
 
 import pandas as pd
 
+from app.fileio import read_json
 from app.market.common import Report, shift
 from app.market.fetcher import Fetcher
 from app.market.store import Store
@@ -29,7 +29,7 @@ def build_series(cfg: dict, symbols: list[str], cutoff: str) -> list[Series]:
     market = Path(cfg["paths"]["market"])
     comp = cfg["archiver"]["parquet"]["compression"]
     eq, idx = Store(market, cutoff, comp), Store(market / "indices", cutoff, comp)
-    indices = json.loads(Path(cfg["paths"]["indices"]).read_text(encoding="utf-8"))["indices"]
+    indices = read_json(cfg["paths"]["indices"])["indices"]
     return [Series(s, f"{s}.NS", s, eq) for s in symbols] + [Series(i, i, i.lstrip("^"), idx) for i in indices]
 
 

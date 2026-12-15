@@ -241,7 +241,7 @@ One OPENING row is required: the cash balance of the tracked universe at the sta
 
 Run writes signals only when every condition holds. Otherwise it exits 3 ("gate not met") and the hourly retry tries again. A gate that is not met sends no email until the final attempt.
 
-- `asOf` is the latest NSE trading day (calendar) with a final bar. `market/status.json` has status ok or partial, `lastTradingDay` equal to asOf when it is set (the Archiver also writes this file without that field; then the index-row and missing-share checks decide, as in Analyst D25), and `market/.lock` does not exist.
+- `asOf` is the latest NSE trading day (calendar) with a final bar. `market/status.json` has status ok or partial, `lastTradingDay` equal to asOf when it is set (the Archiver also writes this file without that field; then the index-row and missing-share checks decide, as in Analyst D25), and `market/.lock` is not held by a running process.
 - The ^NSEI series has a row for asOf.
 - The Analyst's ledger succeeded on asOf: `analyst_status.json` ledger block has status ok or partial and `lastGoodRunDate` equal to asOf (`gate.maxLedgerLagTradingDays`, default 0). A partial run with a failed holdings fetch adds a warning, because the book is then unreconciled.
 - At most `gate.maxMissingShare` (10%) of the tickers needed this run (held plus, on rebalance days, selected) lack a row for asOf. Tickers without a row are skipped with a warning.
@@ -568,7 +568,7 @@ One email per run through the same SMTP settings and credentials as the other sy
 
 ## Cross-cutting behaviour
 
-**Concurrency.** All three stages take `app/data/risk/.lock` at start with an atomic create holding the PID and a timestamp. A stage that cannot get it exits 2 ("busy"). A lock older than 6 hours is stale and may be taken over. Run never takes the Analyst's or Ticker Data's lock; it only checks that `market/.lock` is absent. Every file write goes to a temp file and is atomically renamed.
+**Concurrency.** All three stages take `app/data/risk/.lock` at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Run never takes the Analyst's or Ticker Data's lock; it only checks that `market/.lock` is not held by a running process. Every file write goes to a temp file and is atomically renamed.
 
 **Idempotency.** Run is idempotent per asOf (see "Run gate"). Evaluate appends NAV rows keyed by date, so a rerun replaces the row for the same date rather than duplicating it. Surveillance is idempotent per date.
 

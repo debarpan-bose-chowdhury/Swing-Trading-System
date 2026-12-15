@@ -153,7 +153,7 @@ The point-in-time universe needs NSE bhavcopy downloads (`backtest.bhav --probe`
 | `requires-python` / syntax errors | use Python 3.12: `uv sync --python 3.12` |
 | File-not-found for config/data | run from the repo root |
 | Exit code 3 | an upstream stage has not produced today's output (e.g. health.json unhealthy) |
-| Exit code 2 | another run holds the lock; wait or check for a stale `.lock` in `app/data/market/` |
+| Exit code 2 | a running process holds the lock (the message names its process id, and its age past `staleAfterHours`); wait, or stop that process if it is stuck |
 | Signals refuses to start | `"placeholders": true` in `analyst.json` |
 | `NO_SURVEILLANCE_DATA` | fill `risk.json` sources via `app.risk.probe --check-nse` |
 | NSE/Yahoo errors | outbound access or rate limits; retry later |

@@ -2,11 +2,8 @@
 
 import json
 import logging
-import os
 import re
 import sys
-import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -14,8 +11,9 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.compute as pc
 
+from app import fileio
 from app.cli import FAILED, Busy, Gate, exit_code, parser
-from app.market.common import IST, atomic, iso, read_json, require_parquet_engine, safe_path, write_csv
+from app.market.common import IST, iso, read_json, require_parquet_engine, run_lock, safe_path, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -40,7 +38,7 @@ TABLES = {  # state/*.csv layouts (all strings on disk): name -> (file, columns)
 
 
 def write_json(path: Path, obj) -> None:
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(obj, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(safe_path(path), json.dumps(obj, indent=2))
 
 
 def is_date(v) -> bool:
@@ -62,7 +60,7 @@ def _int(v, minimum: int) -> bool:
 
 
 def load_config(stage: str = "run") -> dict:
-    cfg = json.loads(safe_path(CONFIG_PATH).read_text(encoding="utf-8"))
+    cfg = fileio.read_json(safe_path(CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     validate(cfg, stage)
     return cfg
@@ -73,8 +71,8 @@ def validate(cfg: dict, stage: str) -> None:
 
     Adds cfg["buckets"] (cap buckets, highest first) and cfg["costs"] (the Analyst's cost model, read-only).
     """
-    meta = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
-    analyst = json.loads(Path(cfg["paths"]["analystConfig"]).read_text(encoding="utf-8"))
+    meta = fileio.read_json(cfg["paths"]["metadataConfig"])
+    analyst = fileio.read_json(cfg["paths"]["analystConfig"])
     cfg["buckets"], cfg["costs"] = [b["name"] for b in meta["filter"]["capBuckets"]], analyst["costs"]
     cfg["rebalanceSchedule"] = analyst["rebalance"]["schedule"]
     buckets = cfg["buckets"]
@@ -147,7 +145,7 @@ def validate(cfg: dict, stage: str) -> None:
     ev = cfg["evaluator"]
     if not (_int(ev.get("tradingDaysPerYear", TRADING_DAYS_PER_YEAR), 1) and _int(cfg["shadow"].get("carryOverDays", CARRY_OVER_DAYS), 0)):
         raise ValueError("evaluator.tradingDaysPerYear >= 1 and shadow.carryOverDays >= 0 must be integers")
-    indices = json.loads(Path(cfg["paths"]["indices"]).read_text(encoding="utf-8"))["indices"]
+    indices = fileio.read_json(cfg["paths"]["indices"])["indices"]
     if ev["benchmark"] not in indices or not _num(ev["riskFreeRatePct"]):
         raise ValueError("evaluator.benchmark must be an index in indices.json and riskFreeRatePct a number of 0 or more")
 
@@ -155,25 +153,6 @@ def validate(cfg: dict, stage: str) -> None:
 # --- run lock, status, logging -----------------------------------------------------------------------------------
 def risk_dir(cfg: dict) -> Path:
     return Path(cfg["paths"]["risk"])
-
-
-@contextmanager
-def run_lock(cfg: dict, log: logging.Logger):
-    path = safe_path(risk_dir(cfg) / ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and time.time() - path.stat().st_mtime > cfg["lock"]["staleAfterHours"] * 3600:
-        log.warning("Taking over a stale run lock")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Busy from None
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{os.getpid()} {datetime.now(IST).isoformat(timespec='seconds')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
 
 
 def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
@@ -261,7 +240,7 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
     log = setup_logging(stage, cfg, now.date())
     report = Report(stage)
     try:
-        with run_lock(cfg, log):
+        with run_lock(cfg, "risk"):
             try:
                 require_parquet_engine()
                 run(cfg, now, log, report, args)
@@ -276,7 +255,7 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
                 write_status(cfg, report, now)
                 mailer.send(cfg, *report.digest(now), log)
     except Busy as busy:
-        log.error("busy: another stage holds the run lock")
+        log.error("%s", busy)
         sys.exit(exit_code(busy))
     if report.error:
         sys.exit(FAILED)

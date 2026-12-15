@@ -17,8 +17,9 @@ import pandas as pd
 from app.analyst import journal, secrets
 from app.analyst.broker import BROKER_SECRETS, EXPECTED, Broker, BrokerError, LoginFailed
 from app.analyst.common import Report, run_stage, tracked_symbol
+from app.fileio import write_text_atomic
 from app.market import registry
-from app.market.common import atomic, iso, read_json, write_csv
+from app.market.common import iso, read_json, write_csv
 from app.market.tradingcal import Calendar
 
 FILL_COLS = ["fill_key", "trade_date", "ticker", "broker_symbol", "side", "qty", "price", "fill_time", "order_id", "run_id", "kind"]
@@ -255,7 +256,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
                 log.warning("%s fetch failed: %r", name, e.code)
                 continue
             snap = {"fetchedAt": now.isoformat(timespec="seconds"), "endpoint": name, "rows": fetched[name]}
-            atomic(analyst / "snapshots" / f"{name}_{today}.json", lambda tmp, s=snap: tmp.write_text(json.dumps(s), encoding="utf-8"))
+            write_text_atomic(analyst / "snapshots" / f"{name}_{today}.json", json.dumps(snap))
     except LoginFailed as e:
         report.error = str(e)
         return
@@ -294,7 +295,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
         if extra:
             book, sells, anomalies = replay(fills)
         if first_run:
-            atomic(analyst / "seed.done", lambda tmp: tmp.write_text(today, encoding="utf-8"))
+            write_text_atomic(analyst / "seed.done", today)
     else:
         lines.append("Holdings not fetched: reconciliation skipped; the next run reconciles by diff")
 

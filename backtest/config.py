@@ -14,9 +14,9 @@ import hashlib
 import json
 import re
 from datetime import date
-from pathlib import Path
 
 from app.analyst import common as analyst_common
+from app.fileio import read_json
 from app.market.common import safe_path
 from app.risk import common as risk_common
 from app.risk import shadow
@@ -253,7 +253,7 @@ def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> 
 
 def load(path: str = CONFIG_PATH, sections=SECTIONS) -> dict:
     """backtest.json, validated in `sections` (default all; () to validate later, once overlays are merged)."""
-    cfg = contain_paths(json.loads(safe_path(path).read_text(encoding="utf-8")))
+    cfg = contain_paths(read_json(safe_path(path)))
     validate(cfg, sections)
     return cfg
 
@@ -269,7 +269,7 @@ def bucket_names(cfg: dict) -> list[str]:
     """The universe's buckets: the keys of the analyst composition (app/config/analyst.json with overrides.analyst applied).
 
     Reads the file alone: its validation (and the files it reads) is app_configs' job."""
-    live = json.loads(safe_path(analyst_common.CONFIG_PATH).read_text(encoding="utf-8"))["composition"]
+    live = read_json(safe_path(analyst_common.CONFIG_PATH))["composition"]
     return list({**live, **cfg.get("overrides", {}).get("analyst", {}).get("composition", {})})
 
 
@@ -334,7 +334,7 @@ def unknown_key(schema: dict, over: dict, path: tuple = ()) -> str | None:
 
 def _schema(cfg: dict) -> dict:
     """The keys an overlay or --set may set over cfg: cfg's own, and under overrides the live risk and analyst files as stored."""
-    live = {t: json.loads(safe_path(p).read_text(encoding="utf-8")) for t, p in (("risk", risk_common.CONFIG_PATH), ("analyst", analyst_common.CONFIG_PATH))}
+    live = {t: read_json(safe_path(p)) for t, p in (("risk", risk_common.CONFIG_PATH), ("analyst", analyst_common.CONFIG_PATH))}
     return {**cfg, "overrides": live}
 
 
@@ -373,7 +373,7 @@ def apply_overlay(cfg: dict, path: str | list[str] | None) -> dict:
     A list of files is merged in order, so a later file wins a key both set. A key that cfg (under overrides: the live config)
     does not have is refused naming the file."""
     for p in [path] if isinstance(path, str) else path or []:
-        over = json.loads(Path(p).read_text(encoding="utf-8"))
+        over = read_json(p)
         if bad := unknown_key(_schema(cfg), over):
             raise ValueError(f"{p}: {bad}: unknown key")
         cfg = deep_merge(cfg, over)

@@ -17,7 +17,8 @@ import numpy as np
 import pandas as pd
 
 from app import cli
-from app.market.common import atomic, write_csv
+from app.fileio import write_text_atomic
+from app.market.common import write_csv
 from backtest import adjust, bhav, config, links, prep
 
 
@@ -50,7 +51,7 @@ def probe_symbolchange(cfg: dict, client) -> str:
     sc = cfg["universe"]["symbolChange"]
     text = bhav.unzip(client.get(sc["url"]))
     path = data_dir(cfg) / "bhav" / "samples" / "symbolchange.csv"
-    atomic(path, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+    write_text_atomic(path, text)
     got = links.nse_links(path, sc["layout"])
     return (f"saved {path} ({len(text.splitlines())} lines); first lines as they are:\n" + "\n".join(text.splitlines()[:3])
             + f"\nparsed with the configured layout: {len(got)} links, e.g. " + "; ".join(f"{r.Old}->{r.New} {r.Date}" for r in got.head(3).itertuples()))

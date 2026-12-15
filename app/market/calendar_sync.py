@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.market.common import Report, atomic, iso, shift
+from app.fileio import read_json, write_text_atomic
+from app.market.common import Report, iso, shift
 from app.market.fetcher import Fetcher
 from app.metadata.data_source import NseClient
 
@@ -83,7 +84,7 @@ def sync(cfg: dict, fx: Fetcher, log: logging.Logger, report: Report, today: dat
             holidays |= h
             special |= s
 
-    indices = json.loads(Path(cfg["paths"]["indices"]).read_text(encoding="utf-8"))["indices"]
+    indices = read_json(cfg["paths"]["indices"])["indices"]
     kw = {"period": "max"} if full else {"start": shift(iso(today), -cfg["updator"]["lookbackDays"]), "end": shift(iso(today), 1)}
     frame = fx.fetch(indices, **kw) if indices else None
     if frame is None:
@@ -95,5 +96,5 @@ def sync(cfg: dict, fx: Fetcher, log: logging.Logger, report: Report, today: dat
 
     merged = merge(current, holidays, special)
     if merged != {k: sorted(current.get(k, [])) for k in ("holidays", "specialSessions")}:
-        atomic(path, lambda tmp: tmp.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8"))
+        write_text_atomic(path, json.dumps(merged, indent=2) + "\n")
         log.info("Calendar updated: %d holidays, %d special sessions", len(merged["holidays"]), len(merged["specialSessions"]))

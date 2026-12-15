@@ -9,10 +9,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from app import fileio
 from app.analyst import costs, regime, selector
 from app.analyst.common import Gate, Report, run_stage, tracked_symbol
 from app.market import registry
-from app.market.common import atomic, iso, read_json
+from app.market.common import iso, read_json, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -38,7 +39,7 @@ def check_gate(cfg: dict, cal: Calendar, rebalance: str) -> None:
     if not any(h.startswith(year) for h in cal.holidays):
         raise ValueError(f"nse_calendar.json has no holidays for {rebalance[:4]}; a holiday would look like a trading day")
     market = Path(cfg["paths"]["market"])
-    if (market / ".lock").exists():
+    if fileio.lock_held(market / ".lock"):
         raise Gate("a Ticker Data run is in progress")
     status = read_json(market / "status.json")
     last = (status or {}).get("lastTradingDay")
@@ -71,7 +72,7 @@ def load_holdings(cfg: dict, now: datetime, known) -> dict:
 def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series, now: datetime, holdings: dict | None, reg: pd.DataFrame) -> dict:
     market = Path(cfg["paths"]["market"])
     active = history_row.active_regime
-    meta = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
+    meta = fileio.read_json(cfg["paths"]["metadataConfig"])
     store, rows = Store(market, cutoff=""), selector.rows_needed(cfg)
     c = cfg["costs"]
 
@@ -180,7 +181,7 @@ def write_targets(cfg: dict, targets: dict, now: datetime, force: bool) -> Path:
         while old.exists():
             old, n = path.with_name(f"{path.stem}.superseded_{now.strftime('%H%M%S')}_{n}.json"), n + 1
         shutil.copy2(path, old)  # keep the original in place until the new file has replaced it
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(targets, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(path, json.dumps(targets, indent=2))
     cutoff = iso(date.fromisoformat(targets["rebalanceDate"]) - timedelta(weeks=cfg["signals"]["targetsRetentionWeeks"]))
     for old in folder.glob("targets_*.json"):
         m = TARGETS.match(old.name)
@@ -232,7 +233,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
         print(json.dumps(targets, indent=2))
         return
     regime_file = Path(cfg["paths"]["analyst"]) / "regime" / "regime_history.csv"
-    atomic(regime_file, lambda tmp: history.to_csv(tmp, index=False))
+    write_csv(history, regime_file)
     if targets is None:
         log.info("%s is not a %s rebalance date; regime history updated, no targets", rebalance, cfg["rebalance"]["schedule"])
         report.quiet = True

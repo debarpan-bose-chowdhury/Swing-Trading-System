@@ -4,7 +4,8 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-from app.market.common import atomic, iso
+from app.fileio import write_bytes_atomic
+from app.market.common import iso
 from app.market.tradingcal import Calendar
 from app.metadata.data_source import NseClient
 from app.risk import surveil
@@ -24,7 +25,7 @@ def download(cfg: dict, client: NseClient, log: logging.Logger, asof: str, folde
         src = cfg["surveillance"]["sources"][name]
         try:
             payloads[name] = client.get(src["url"])
-            atomic(folder / "raw" / f"{name}_{asof}.{src['format']}", lambda tmp, p=payloads[name]: tmp.write_bytes(p))
+            write_bytes_atomic(folder / "raw" / f"{name}_{asof}.{src['format']}", payloads[name])
         except Exception as e:
             log.warning("%s download failed: %r", name, e)
             payloads[name] = None
