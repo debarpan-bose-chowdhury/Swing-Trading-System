@@ -9,7 +9,7 @@ import pandas as pd
 
 from app.analyst import common, costs
 from app.risk import shadow
-from backtest.engine.execution import CircuitLock, FixedSlippage, Models, SqrtSlippage, VolumeCap, execute
+from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap, execute
 
 COSTS = common.load_config()["costs"]
 BUCKETS = ["LargeCap", "MidCap", "SmallCap"]
@@ -27,7 +27,7 @@ class ModelsOffTests(unittest.TestCase):
     def test_models_off_equal_fill_action(self):
         rng = random.Random(9)
         off = Models(COSTS)
-        fixed = Models(COSTS, slippage=FixedSlippage(COSTS))  # explicit fixed bps is the same as no model
+        fixed = Models(COSTS, slippage=SqrtSlippage(COSTS, {}))  # a model giving the fixed bps (no k) is the same as no model
         for _ in range(200):
             side = rng.choice(["BUY", "SELL"])
             o = order(side, rng.randint(0, 600), rng.choice(BUCKETS + ["Unknown"]))
@@ -41,11 +41,6 @@ class ModelsOffTests(unittest.TestCase):
 
 
 class SlippageTests(unittest.TestCase):
-    def test_fixed_slippage_is_todays_bucket_bps(self):
-        s = FixedSlippage(COSTS)
-        for b in BUCKETS + ["Unknown"]:
-            self.assertEqual(s.bps(b, 1e6, 1e7), costs.slippage(COSTS, b, 1.0))
-
     def test_sqrt_slippage_values(self):
         s = SqrtSlippage(COSTS, {"LargeCap": 40, "SmallCap": 100})  # k in basis points, as slippageBpsPerSide
         fixed = costs.slippage(COSTS, "LargeCap", 1.0)

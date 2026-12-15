@@ -120,8 +120,8 @@ def untracked(cfg: dict) -> list[str]:
     return ((read_json_or_none(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}).get("untracked", [])
 
 
-def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.DataFrame | None, bench: float, regimes: tuple, now: datetime,
-           run_id: str, untracked: list[str]) -> dict:
+def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.DataFrame | None, bench: float, regimes: tuple, run_id: str,
+           untracked: list[str]) -> dict:
     """Everything one portfolio produces for asOf, without reading or writing its files: {signal, nav_row, state, ...}.
 
     st is the portfolio's state (load_state), navs its NAV history (nav.read_nav), untracked the Ledger's untracked symbols.
@@ -209,7 +209,7 @@ def commit(pf: Portfolio, out: dict, now: datetime) -> Path:
     return path
 
 
-def housekeeping(cfg: dict, asof: str, today: date, log: logging.Logger) -> None:
+def housekeeping(cfg: dict, asof: str, today: date) -> None:
     """Backup state/, nav/, shadow/; purge old backups, surveillance files and signal files."""
     risk = risk_dir(cfg)
     for name in ("state", "nav", "shadow"):
@@ -281,7 +281,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     run_id = f"risk-{now.isoformat(timespec='seconds')}"
 
     outside = untracked(cfg)
-    out = decide(ctx, actual, load_state(actual.state), nav.read_nav(actual.nav_file), flows, bench, (cur, regimes), now, run_id, outside)
+    out = decide(ctx, actual, load_state(actual.state), nav.read_nav(actual.nav_file), flows, bench, (cur, regimes), run_id, outside)
     lines = list(notes)
     shadow_out = None
     if cfg["shadow"]["enabled"]:
@@ -290,7 +290,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
             shadow.seed(cfg, actual, asof)
             out["state"]["ladder"]["shadowStartDate"] = asof
         spf = shadow.apply(ctx)
-        shadow_out = decide(ctx, spf, load_state(spf.state), nav.read_nav(spf.nav_file), None, bench, (cur, regimes), now, run_id, outside)
+        shadow_out = decide(ctx, spf, load_state(spf.state), nav.read_nav(spf.nav_file), None, bench, (cur, regimes), run_id, outside)
         lines += [f"Shadow warning: {w}" for w in ctx.warnings] + [
             f"Shadow: {len(shadow_out['signal']['actions'])} signals, rung {shadow_out['signal']['ladder']['rung']}"
         ]
@@ -301,7 +301,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     sig = out["signal"]
     report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), weekly=bool(T), rung=sig["ladder"]["rung"], signalsFile=f"signals/{path.name}")
     try:
-        housekeeping(cfg, asof, now.date(), log)
+        housekeeping(cfg, asof, now.date())
     except OSError as e:
         log.warning("housekeeping failed: %r", e)
         lines.append("Backup/purge failed; see the log")

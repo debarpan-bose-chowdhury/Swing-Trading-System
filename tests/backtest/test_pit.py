@@ -25,28 +25,6 @@ class PitTests(TreeCase):
         self.assertEqual(d.missing(), ["CCC"])
         self.assertEqual(d.buckets["SmallCap"], [])
 
-    def test_store_view_hides_the_future(self):
-        d = self.load()
-        store = pit.PitStore(d)
-        store.asof = self.days[30]
-        df = store.read_fresh("AAA")
-        self.assertEqual(df.Date.iloc[-1], self.days[30])
-        self.assertEqual(len(df), 31)
-        self.assertTrue(store.read_archive("AAA").empty and store.read_fresh("ZZZ").empty)
-        store.asof = "2020-01-01"
-        self.assertTrue(store.read_fresh("AAA").empty)
-
-    def test_store_requires_asof(self):
-        with self.assertRaises(RuntimeError):
-            pit.PitStore(self.load()).read_fresh("AAA")
-
-    def test_works_with_the_apps_history_helper(self):
-        from app.risk.common import history
-        store = pit.PitStore(self.load())
-        store.asof = self.days[40]
-        df = history(store, "AAA", self.days[35], self.days[40])
-        self.assertEqual(df.Date.iloc[-1], self.days[40])
-
     def test_panels_align_and_value_is_close_times_volume(self):
         adj, value = self.load().panels()
         self.assertEqual(adj.shape, (80, 2))

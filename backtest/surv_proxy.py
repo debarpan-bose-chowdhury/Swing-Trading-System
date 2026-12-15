@@ -25,8 +25,6 @@ import pandas as pd
 from app import cli
 from backtest import config, pit
 
-KEYS = ("circuit", "thin")
-
 
 def no_surveillance(asof: str) -> dict:
     """The 'proxy off' surveillance dict: new buys allowed, nothing flagged."""

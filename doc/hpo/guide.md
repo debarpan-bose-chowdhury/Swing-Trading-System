@@ -408,7 +408,7 @@ let a study run on another backtest engine:
    | `build_setup(spec)` | A `Setup`: the three ports, the factory, the study's first day, a function from a try's settings to the candidate overlay's overrides, and a fingerprint of the configs the study runs on (so an edited config file stops a resume). Refuse a study the engine can't run with `ValueError`. |
    | `holdout_command(spec, candidate, openings)` | The command you run to open the holdout with the candidate overlay, quoting paths with `shell_arg`; or None when the engine has no holdout, and then nothing is printed. |
    | `seeds()` | The designs already run by hand, as `(strategy, label, try key)`, for `seed-ledger`; `[]` when there are none. |
-   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1; one that is an `app.cli.Gate` (an upstream input not there yet, such as `backtest.prep.MissingInput`) prints as `gate not met: …` with exit 3. |
+   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. An upstream input not there yet is an `app.cli.Gate` instead (such as `backtest.prep.MissingInput`); it prints as `gate not met: …` with exit 3 and needs no entry here. |
 
    `SwingEngine` at the end of `hpo/adapters/swing.py` is the full example; `FakeEngine` in `tests/hpo/fakes.py` is the
    smallest one.

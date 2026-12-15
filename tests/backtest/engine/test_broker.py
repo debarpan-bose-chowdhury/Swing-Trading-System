@@ -19,11 +19,11 @@ from app.risk.common import Context, Portfolio
 from app.strategy.base import Order
 from backtest import pit
 from backtest.engine.broker import Broker
-from backtest.engine.execution import CircuitLock, FixedSlippage, Models, SqrtSlippage, VolumeCap
+from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
 from backtest.pit import PitData
-from tests.backtest.helpers import bars, weekdays
+from tests.backtest.helpers import PitStore, bars, weekdays
 
 COSTS = common.load_config()["costs"]  # read before any test changes the working directory
 DAYS = weekdays("2024-01-01", 40)  # DAYS[0] is a Monday
@@ -164,7 +164,7 @@ class ShadowParity(unittest.TestCase):
                     df = df.drop(df.index[range(60, 75)]).reset_index(drop=True)  # gone for more than 7 days: the order lapses
                 series[s] = df.round(2)
         self.data = pit.PitData(series, series["L1"].assign(Ticker="^NSEI"), self.BUCKETS)
-        self.store = pit.PitStore(self.data)
+        self.store = PitStore(self.data)
         self.cfg = {"paths": {"risk": "data/risk"}, "costs": COSTS}
         self.bucket_of = {s: b for b, ss in self.BUCKETS.items() for s in ss}
 
@@ -370,10 +370,17 @@ class Slippage(unittest.TestCase):
         self.assertEqual(fs[0]["price"], round(100.0 * (1 + slip.bps("LargeCap", 100.0 * 100, adv)), 4))
         self.assertNotEqual(fs[0]["price"], round(100.0 * (1 + slip.bps("LargeCap", 100.0 * 100, feed.adv_value("T", DAYS[26]))), 4))
 
-    def test_fixed_slippage_reads_only_the_open(self):
-        """FixedSlippage ignores ADV, so the broker does not compute it (speed): the fill is the models-off fill."""
+    def test_a_model_that_needs_no_adv_reads_only_the_open(self):
+        """A model with needs_adv False (here the fixed bps) does not make the broker compute ADV (speed): the fill is the
+        models-off fill."""
+        class FixedBps:
+            needs_adv = False
+
+            def bps(self, bucket, order_value, adv_value):
+                return costs.slippage(COSTS, bucket, 1.0)
+
         feed = make_feed({"T": DAYS})
-        fixed, off = Broker(7, Models(COSTS, slippage=FixedSlippage(COSTS))), Broker(7, OFF)
+        fixed, off = Broker(7, Models(COSTS, slippage=FixedBps())), Broker(7, OFF)
         for broker in (fixed, off):
             broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 100, "B")])
         got = session(fixed, Ledger(CAPITAL, paise=False), DAYS[1], OpenOnly(feed))

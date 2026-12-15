@@ -158,11 +158,11 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
         "costModel": {"asOf": c["asOf"], "minTradeNotionalInr": c["minTradeNotionalInr"]},
     }
     report.block.update(rebalanceDate=rebalance, activeRegime=active, selectedCount=len(selected))
-    report.lines += digest_lines(targets, holdings, cfg)
+    report.lines += digest_lines(targets, cfg)
     return targets
 
 
-def digest_lines(t: dict, holdings: dict | None, cfg: dict) -> list[str]:
+def digest_lines(t: dict, cfg: dict) -> list[str]:
     r = t["regime"]
     lines = [f"Gate: passed. Rebalance date {t['rebalanceDate']}, execution {t['executionDate']} at the open",
              f"Regime: raw {r['raw']}, active {r['active']}, pending {r['pending']} ({r['pendingRemainingDays']} days left)"]

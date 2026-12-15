@@ -11,6 +11,7 @@ from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from app import stage as stage_module
 from app.cli import Gate
 from app.market.common import IST
 from app.risk import common
@@ -33,7 +34,7 @@ class ShippedConfigTests(unittest.TestCase):
         for stage, expected in (("run", 0), ("evaluate", 0), ("surveillance", 0)):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = common.check_stage(stage)
+                code = stage_module.check_stage(common.COMPONENT, stage)
             self.assertEqual(code, expected, stage)
             self.assertIn("check ok" if expected == 0 else "check FAILED", out.getvalue() + err.getvalue())
 
@@ -51,7 +52,7 @@ class ShippedConfigTests(unittest.TestCase):
 
     def test_check_fails_on_a_missing_config(self):
         with patch.object(common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(common.check_stage("run"), 1)
+            self.assertEqual(stage_module.check_stage(common.COMPONENT, "run"), 1)
 
     def test_the_shipped_cash_flow_template_is_header_only(self):
         self.assertEqual(Path("app/config/cash_flows.csv").read_text().strip(), "date,type,amount_inr,note")

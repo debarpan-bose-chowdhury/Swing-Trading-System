@@ -2,7 +2,7 @@
 app.risk.shadow.fill_action exactly: the open plus the bucket's fixed slippage, a sell capped at held, a buy shrunk until it and its
 charges fit in cash.
 
-- Slippage: FixedSlippage is today's per-bucket bps; SqrtSlippage adds k * sqrt(order value / ADV value) (ADR 10).
+- Slippage: none is today's per-bucket bps (fill_action's own); SqrtSlippage adds k * sqrt(order value / ADV value) (ADR 10).
 - VolumeCap: a fill uses at most a bucket's share of the session's volume; the rest is returned as the remaining qty, which the
   broker carries to the next session.
 - CircuitLock: a session whose bar is flat (Open = High = Low = Close) at least the band (less one 0.05 tick) away from the
@@ -40,18 +40,6 @@ class Slippage(Protocol):
     def bps(self, bucket: str, order_value: float, adv_value: float) -> float:
         """The slippage fraction for one order (10 bps = 0.001), what fill_action multiplies the open by."""
         ...
-
-
-class FixedSlippage:
-    """Today's fixed per-bucket slippage (costs.slippageBpsPerSide), whatever the order's size."""
-
-    needs_adv = False  # so the broker skips ADV and a compat run reads only open()
-
-    def __init__(self, costs_cfg: dict):
-        self.c = costs_cfg
-
-    def bps(self, bucket: str, order_value: float, adv_value: float) -> float:
-        return costs.slippage(self.c, bucket, 1.0)
 
 
 class SqrtSlippage:

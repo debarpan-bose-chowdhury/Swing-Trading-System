@@ -6,7 +6,7 @@ state files and commit()."""
 import copy
 import json
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import regime
+from app.market.common import IST
 from app.market.tradingcal import Calendar, rebalance_dates
 from app.risk import common as risk_common
 from app.risk import nav
@@ -297,12 +298,12 @@ class ThroughFiles(Engine):
         refuses paths outside it) and records, per session, LiveRules' in-memory state and NAV history beside what the files gave."""
         real = risk_run.decide
 
-        def decide(ctx, pf, st, navs, flows, bench, regimes, now, run_id, untracked):
+        def decide(ctx, pf, st, navs, flows, bench, regimes, run_id, untracked):
             ref = Portfolio(pf.name, folder / "state", folder / "nav.csv", folder / "signals", pf.book, pf.cash)
             on_disk, navs_on_disk = risk_run.load_state(ref.state), nav.read_nav(ref.nav_file)
             sessions.append((ctx.asof, st, navs, on_disk, navs_on_disk))
-            out = real(ctx, ref, on_disk, navs_on_disk, flows, bench, regimes, now, run_id, untracked)
-            risk_run.commit(ref, out, now)
+            out = real(ctx, ref, on_disk, navs_on_disk, flows, bench, regimes, run_id, untracked)
+            risk_run.commit(ref, out, datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
             return out
 
         return patch.object(risk_run, "decide", decide)

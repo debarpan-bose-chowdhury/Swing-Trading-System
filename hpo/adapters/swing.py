@@ -414,7 +414,7 @@ def check_overlays(strategy: str, overlays: list[str]) -> None:
 class SwingEngine:
     """The backtest engine of backtest/run.py over app/strategy, as the CLI uses it."""
 
-    errors = (prep.MissingInput, backtest_run.Refused, HoldoutError)
+    errors = (backtest_run.Refused, HoldoutError)
 
     def build_setup(self, spec: StudySpec) -> Setup:
         """Refuses overlays that escape the strategy's limits, a space they don't allow, and an imported TRI that doesn't cover

@@ -192,7 +192,6 @@ COMPONENT = stage.Component(
     check=lambda cfg: Calendar(cfg["paths"]["calendar"]), lock=lambda cfg: run_lock(cfg, "risk"), report=Report,
     finish=write_status, prepare=lambda cfg, log: require_parquet_engine(), force=True)
 run_stage = partial(stage.run_stage, COMPONENT)
-check_stage = partial(stage.check_stage, COMPONENT)
 
 
 # --- dates and trading days --------------------------------------------------------------------------------------

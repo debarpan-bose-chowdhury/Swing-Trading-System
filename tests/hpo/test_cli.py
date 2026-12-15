@@ -362,7 +362,6 @@ def test_a_missing_upstream_input_exits_3_in_one_line(fake, monkeypatch):
     def missing(spec):
         raise prep.MissingInput("no point-in-time universe for 2005-01-03; run backtest.prep --scan first")
 
-    assert prep.MissingInput in SWING.errors
     monkeypatch.setattr(fake.engine, "errors", SWING.errors)
     monkeypatch.setattr(fake.engine, "build_setup", missing)
     for command in ("--check", "run"):

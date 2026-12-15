@@ -205,7 +205,7 @@ def _status(reg, t: str) -> str:
     return "unknown" if reg is None or t not in reg.index else str(reg.at[t, "status"])
 
 
-def check_targets(cfg: dict, acfg: dict, tg: Backtest, recent: int, spread: int, replay=live_replay) -> dict:
+def check_targets(acfg: dict, tg: Backtest, recent: int, spread: int, replay=live_replay) -> dict:
     """replay(acfg, date) -> the app's targets for the date; see live_replay. The app's Gate is a refusal (LIVE_REFUSED, not
     counted); any other error from the replay propagates, so the check fails (exit 1) instead of calling a crash a refusal."""
     known = [d for d, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"]
@@ -242,7 +242,7 @@ def check_targets(cfg: dict, acfg: dict, tg: Backtest, recent: int, spread: int,
     return {"rows": rows}
 
 
-def check_signals(cfg: dict, rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
+def check_signals(rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
     folder = Path(rcfg["paths"]["risk"]) / "signals"
     rows = []
     for f in sorted(folder.glob("signals_*.json")) if folder.exists() else []:
@@ -283,7 +283,7 @@ def summarize(name: str, part: dict) -> list[str]:
     return lines
 
 
-def inputs(cfg: dict, acfg: dict, rcfg: dict) -> dict:
+def inputs(acfg: dict, rcfg: dict) -> dict:
     t, s = Path(acfg["paths"]["analyst"]) / "targets", Path(rcfg["paths"]["risk"]) / "signals"
     return {
         "storedTargets": len(list(t.glob("targets_*.json"))) if t.exists() else 0,
@@ -309,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = config.load()
         acfg, rcfg = analyst_common.load_config(), risk_common.load_config("run")
-        found = inputs(cfg, acfg, rcfg)
+        found = inputs(acfg, rcfg)
         print(
             f"parity: stored live targets {found['storedTargets']}, stored live signals {found['storedSignals']}, regime history file "
             f"{'yes' if found['regimeHistory'] else 'no'}"
@@ -322,10 +322,10 @@ def main(argv: list[str] | None = None) -> int:
         report: dict = {"generatedAt": datetime.now(IST).isoformat(timespec="seconds"), "inputs": found}
         lines: list[str] = []
         if args.targets:
-            report["targets"] = check_targets(cfg, acfg, tg, args.recent, args.spread, lambda a, d: live_replay(a, d, args.app_universe))
+            report["targets"] = check_targets(acfg, tg, args.recent, args.spread, lambda a, d: live_replay(a, d, args.app_universe))
             lines += summarize("targets", report["targets"])
         if args.signals:
-            report["signals"] = check_signals(cfg, rcfg, tg, Calendar(rcfg["paths"]["calendar"]))
+            report["signals"] = check_signals(rcfg, tg, Calendar(rcfg["paths"]["calendar"]))
             lines += summarize("signals", report["signals"])
         out = Path(cfg["paths"]["data"]) / "parity" / "report.json"
         write_text_atomic(out, json.dumps(report, indent=2, default=str))

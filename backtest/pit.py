@@ -1,5 +1,5 @@
-"""Point-in-time data: the stored price history loaded once (read-only), an as-of view that quacks like app.market.store.Store,
-and the wide panels the target builder slices. Nothing here touches the network or writes under app/."""
+"""Point-in-time data: the stored price history loaded once (read-only) and the wide panels the target builder slices (the
+engine's as-of view of it is backtest/engine/feed.py). Nothing here touches the network or writes under app/."""
 
 import hashlib
 import logging
@@ -138,18 +138,3 @@ class PitData:
             h.update(pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes())
         return h.hexdigest()
 
-
-class PitStore:
-    """Drop-in for the Store that app.risk.common.history reads: rows after `asof` do not exist for the caller."""
-
-    def __init__(self, data: PitData):
-        self.data, self.asof = data, None
-
-    def read_fresh(self, key: str) -> pd.DataFrame:
-        if self.asof is None:
-            raise RuntimeError("PitStore.asof is not set")
-        df = self.data.series.get(key)
-        return pd.DataFrame(columns=COLS) if df is None else df.iloc[:self.data.cut(key, self.asof)]
-
-    def read_archive(self, key: str) -> pd.DataFrame:
-        return pd.DataFrame(columns=COLS)

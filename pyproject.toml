@@ -25,11 +25,9 @@ pythonpath = ["."]
 
 [tool.coverage.run]
 source = ["app"]
-omit = ["tests/*"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
-exclude = ["build*", "*.egg-info*"]
 
 [tool.ruff]
 line-length = 160

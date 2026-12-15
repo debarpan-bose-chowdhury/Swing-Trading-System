@@ -25,7 +25,7 @@ CANDIDATES = {
 LINK = re.compile(r"""["'(]([^"'()\s]+\.(?:csv|json|xlsx?|zip))""", re.I)
 
 
-def describe(name: str, url: str, payload: bytes) -> list[str]:
+def describe(name: str, payload: bytes) -> list[str]:
     """What a fetched page or file shows: JSON keys, CSV header, or the data links an HTML page mentions."""
     text = payload.decode("utf-8-sig", errors="replace")
     head = text.lstrip()[:1]
@@ -68,7 +68,7 @@ def run(argv: list[str]) -> int:
     targets = dict(CANDIDATES) | {f"url{i}": u for i, u in enumerate(args.url, 1)}
     for name, url in targets.items():
         try:
-            print(*describe(name, url, client.get(url)), sep="\n")
+            print(*describe(name, client.get(url)), sep="\n")
         except Exception as e:
             print(f"{name}: failed {url}: {type(e).__name__}")
     return 0

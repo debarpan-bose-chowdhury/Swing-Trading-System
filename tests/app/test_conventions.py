@@ -16,7 +16,6 @@ REPO = Path(__file__).resolve().parents[2]
 # ADRs and doc/backtest/history.md are records as written.
 DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
         "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/Stock_Analyst_TDD.md", "doc/Risk_Manager_TDD.md"]
-FUTURE: dict[str, str] = {}  # dotted names the docs give ahead of the work that adds them -> that work
 # Files allowed to write directly (CONVENTIONS §3), each with its reason.
 RAW_WRITERS = {"app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file"}
 WRITE_MODES = re.compile(r"[wax+]")
@@ -82,7 +81,7 @@ def _claims(doc: str, n: int, line: str) -> list[str]:
                   if (a.startswith("tests/") or (i and args[i - 1] == "-c")) and "<" not in a and not (REPO / a.split("::")[0]).exists()]
     for m in re.finditer(r"`((?:app|backtest|hpo)(?:\.[A-Za-z_]\w*)+)", line):
         name = m.group(1)
-        if name.rsplit(".", 1)[1] not in FILE_SUFFIXES and name not in FUTURE and not _resolves(name):
+        if name.rsplit(".", 1)[1] not in FILE_SUFFIXES and not _resolves(name):
             found.append(f"{where}: `{name}` is not a module or a name defined in one")
     return found
 
@@ -271,7 +270,7 @@ def test_exceptions_have_reasons():
     """Every suppression gives its reason at the site: a `# noqa: <CODE> <reason>` comment, or a reason in an allowlist here."""
     assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "tests")
             for s in _suppressions_without_reason(path, source)] == []
-    assert all(isinstance(reason, str) and reason.strip() for reason in [*RAW_WRITERS.values(), *FUTURE.values()])
+    assert all(isinstance(reason, str) and reason.strip() for reason in RAW_WRITERS.values())
 
 
 def test_exceptions_have_reasons_catch_what_they_check():

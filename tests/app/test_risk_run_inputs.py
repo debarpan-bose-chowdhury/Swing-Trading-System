@@ -8,7 +8,7 @@ import pandas as pd
 from app.risk import ladder, nav
 from app.risk import run as risk_run
 from app.risk.common import TABLES
-from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env
+from tests.app.risk_helpers import FRIDAY, THURSDAY, Env
 
 
 def empty_state() -> dict:
@@ -38,7 +38,7 @@ class DecideInputsTests(Env):
         self.cfg["paths"]["analyst"] = str(self.empty)  # no analyst_status.json to read
         before = files(self.root) | files(self.empty)
         regimes = ({"raw": "BULL", "active": "BULL"}, ["BULL"])
-        out = risk_run.decide(ctx, pf, st, navs, None, 20000.0, regimes, NOW, "test-run", untracked)
+        out = risk_run.decide(ctx, pf, st, navs, None, 20000.0, regimes, "test-run", untracked)
         self.assertEqual(files(self.root) | files(self.empty), before)
         self.assertFalse(pf.state.exists())
         self.assertFalse(pf.nav_file.exists())
