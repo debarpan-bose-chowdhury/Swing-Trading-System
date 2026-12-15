@@ -9,17 +9,18 @@ import pandas as pd
 
 from app.analyst.journal import read as read_journal
 from app.analyst.ledger import read_fills
-from app.market.store import Store
-from app.market.tradingcal import Calendar
 from app.risk import evaluator, nav, tax
-from app.risk.common import SESSION_FINAL, WEEKDAYS, Gate, Report, history, read_json, risk_dir, run_stage, write_json
+from app.risk.common import SESSION_FINAL, WEEKDAYS, Gate, Report, read_json, risk_dir, run_stage, write_json
 from app.risk.run import final_attempt
+from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import write_csv
+from app.shared.market import Calendar, MarketData
 
 
-def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> None:
-    cal = Calendar(cfg["paths"]["calendar"])
+def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:
+    md = md or market.open_market()
+    cal = market.calendar(md)
     asof_d = cal.last_final_session(now, SESSION_FINAL)
     asof, risk = iso(asof_d), risk_dir(cfg)
     status = read_json(risk / "risk_status.json") or {}
@@ -45,7 +46,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
         return
     pos_file = risk / "nav" / "positions_daily.csv"
     old = evaluator.read_positions(pos_file)
-    new = evaluator.positions_rows(asof, sig["positions"], Store(cfg["paths"]["market"], cutoff=""), history)
+    with md.reading():
+        new = evaluator.positions_rows(asof, sig["positions"], md, market.history)
     positions = pd.concat([old[old.date != asof], pd.DataFrame(new, columns=evaluator.POSITION_COLS).astype(str)], ignore_index=True)
     write_csv(positions, pos_file)
     report.block.update(navRows=len(rows["actual"]))

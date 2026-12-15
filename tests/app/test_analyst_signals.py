@@ -1,4 +1,4 @@
-"""Signals end to end on a synthetic data tree: gates, regime, selection, delta, target file, replay."""
+"""Signals end to end on a synthetic data tree and a temp market data store: gates, regime, selection, delta, target file, replay."""
 
 import argparse
 import copy
@@ -15,13 +15,14 @@ import pandas as pd
 
 from app.analyst import common, signals
 from app.analyst.common import Gate, Report
-from app.market import registry
-from app.market.common import COLS
-from app.market.store import Store
 from app.shared.clock import IST
+from app.shared.market import COLS, Calendar
+from marketdata.errors import Busy
+from tests.app.market_helpers import make_store
 
 LOG = logging.getLogger("test.signals")
 CFG = common.load_config()  # read before the tests change the working directory
+CAPS = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap in each of config.json's buckets
 META = Path("app/config/config.json").read_text(encoding="utf-8")
 FRIDAY = "2026-09-25"
 NOW = datetime(2026, 9, 25, 21, 30, tzinfo=IST)
@@ -54,45 +55,41 @@ class Env(unittest.TestCase):
             "metadataConfig": "config/config.json", "calendar": "config/cal.json", "seed": "config/seed.csv", "logs": "data/logs"}.items()}
         (self.root / "config").mkdir()
         (self.root / "config/config.json").write_text(META, encoding="utf-8")
-        self.set_calendar(["2026-10-02"])
-        self.market, self.analyst = self.root / "data/market", self.root / "data/analyst"
-        self.store = Store(self.market, cutoff="")
-        self.idx_store = Store(self.market / "indices", cutoff="")
+        self.analyst = self.root / "data/analyst"
+        self.holidays = ["2026-10-02"]
+        self.frames: dict[str, pd.DataFrame] = {}
+        self.caps: dict[str, str] = {}  # symbol -> bucket
+        self.gaps: list[str] = []
         self.days = [d.date().isoformat() for d in pd.bdate_range(end=FRIDAY, periods=400)]
         self.index(self.days)
-        self.market_status()
-        self.tickers = {}
 
     def set_calendar(self, holidays):
-        (self.root / "config/cal.json").write_text(json.dumps({"holidays": holidays, "specialSessions": []}), encoding="utf-8")
+        self.holidays = holidays
 
-    def index(self, days):
-        self.idx_store.upsert("NSEI", rows("^NSEI", days, 10000, 10))
+    def index(self, days, close=None):
+        self.frames["^NSEI"] = rows("^NSEI", days, 10000, 10) if close is None else rows("^NSEI", days, 10000, 0).assign(Close=close)
 
-    def market_status(self, **over):
-        self.market.mkdir(parents=True, exist_ok=True)
-        data = {"status": "ok", "stage": "updator", "lastTradingDay": FRIDAY, **over}
-        (self.market / "status.json").write_text(json.dumps(data), encoding="utf-8")
+    def stored(self, ticker, days, step, volume=1e7):
+        self.frames[ticker] = rows(ticker, days, 100, step, volume)
 
-    def small_cap(self, specs: dict, inactive=()):
-        """specs: ticker -> (step, volume, last_day). Writes prices, the bucket file and the registry."""
-        storage = self.root / "data/storage"
-        storage.mkdir(parents=True, exist_ok=True)
-        for b in ("LargeCap", "MidCap"):
-            pd.DataFrame({"Symbol": [f"{b[:2].upper()}X"]}).to_csv(storage / f"{b}_{FRIDAY}.csv", index=False)
-        pd.DataFrame({"Symbol": list(specs)}).to_csv(storage / f"SmallCap_{FRIDAY}.csv", index=False)
-        reg = registry.load(self.market / "registry.csv")
-        registry.refresh(reg, dict.fromkeys([*specs, "LAX", "MIX"], FRIDAY))
-        for t in inactive:
-            reg.loc[t, "status"] = "inactive"
-        registry.save(reg, self.market / "registry.csv")
+    def small_cap(self, specs: dict):
+        """specs: ticker -> (step, volume, last_day). Writes prices and the day's market caps: the specs in SmallCap, LAX and MIX in
+        LargeCap and MidCap."""
+        self.caps = {"LAX": "LargeCap", "MIX": "MidCap", **dict.fromkeys(specs, "SmallCap")}
+        for t in [t for t in self.frames if not t.startswith("^")]:
+            del self.frames[t]
         for t, (step, volume, last_day) in specs.items():
-            days = [d for d in self.days[-220:] if d <= last_day]
-            self.store.upsert(t, rows(t, days, 100, step, volume))
+            self.stored(t, [d for d in self.days[-220:] if d <= last_day], step, volume)
+
+    def store(self):
+        caps = pd.DataFrame({"symbol": list(self.caps), "date": FRIDAY, "market_cap": [CAPS[b] for b in self.caps.values()]})
+        md = make_store(self.root, list(self.frames.values()), holidays=self.holidays, caps=caps, gaps=self.gaps)
+        self.addCleanup(md.close)
+        return md
 
     def run_signals(self, now=NOW, **kw):
         report = Report("signals")
-        signals.run(self.cfg, now, LOG, report, args(**kw))
+        signals.run(self.cfg, now, LOG, report, args(**kw), self.store())
         return report
 
     def targets(self) -> dict:
@@ -109,14 +106,14 @@ class Env(unittest.TestCase):
 
 class TargetsTests(Env):
     SPECS = {"FAST": (3.0, 1e7, FRIDAY), "MID": (2.0, 1e7, FRIDAY), "SLOW": (1.0, 1e7, FRIDAY), "OLD": (2.5, 1e7, "2026-09-24"),
-             "GONE": (2.0, 1e7, FRIDAY), "THIN": (2.2, 1e3, FRIDAY)}
+             "GONE": (2.0, 1e7, "2026-09-17"), "THIN": (2.2, 1e3, FRIDAY)}  # GONE: no bar in the last 5 sessions, so inactive
 
     def setUp(self):
         super().setUp()
         self.cfg["selector"]["maxMissingShare"] = 0.2  # OLD has no row on the date: 1 of 6
         for b in self.cfg["strategies"]["BULL"].values():
             b["top_n"] = 2  # these tests are about the file, not the shipped top_n
-        self.small_cap(self.SPECS, inactive=["GONE"])
+        self.small_cap(self.SPECS)
 
     def test_writes_the_target_file_with_the_agreed_schema(self):
         report = self.run_signals()
@@ -142,11 +139,7 @@ class TargetsTests(Env):
 
     def test_delta_keep_add_drop_capital_and_costs(self):
         self.ledger([("FAST", 10, 300.0), ("OLDHOLD", 20, 50.0), ("LAX", 5, 400.0)], {"FAST": 320.0, "OLDHOLD": 40.0, "LAX": 410.0}, untracked=["ABCD"])
-        # OLDHOLD must be a known symbol in a bucket file to get a bucket; LAX sits in the weight-0 LargeCap bucket
-        pd.DataFrame({"Symbol": ["LAX", "OLDHOLD"]}).to_csv(self.root / f"data/storage/LargeCap_{FRIDAY}.csv", index=False)
-        reg = registry.load(self.market / "registry.csv")
-        registry.refresh(reg, {"OLDHOLD": FRIDAY})
-        registry.save(reg, self.market / "registry.csv")
+        self.caps["OLDHOLD"] = "LargeCap"  # OLDHOLD gets a bucket from the market caps; LAX sits in the weight-0 LargeCap bucket
         self.run_signals()
         t = self.targets()
         statuses = {p["ticker"]: p["status"] for p in t["buckets"]["SmallCap"]["selected"]}
@@ -164,7 +157,7 @@ class TargetsTests(Env):
         self.assertEqual(cap["totalInr"], cap["floatingInr"] + cap["investedCostInr"])
         self.assertEqual(t["untracked"], ["ABCD"])
 
-    def test_held_ticker_in_no_bucket_file_is_dropped_as_not_selected_with_null_bucket(self):
+    def test_held_ticker_in_no_bucket_is_dropped_as_not_selected_with_null_bucket(self):
         self.ledger([("ORPHAN", 1, 10.0)], {"ORPHAN": 11.0})
         self.run_signals()
         d = self.targets()["delta"]["drop"][0]
@@ -184,10 +177,7 @@ class TargetsTests(Env):
         self.assertTrue(any("holdings unavailable" in line for line in report.lines))
 
     def test_unknown_regime_drops_every_holding(self):
-        self.index(self.days[-215:])  # 215 rows: raw regime exists but is never activated; archive of 400 replaced below
-        for f in (self.market / "indices/fresh").glob("*.csv"):
-            f.unlink()
-        self.index(self.days[-215:])
+        self.index(self.days[-215:])  # 215 rows: raw regime exists but is never activated
         self.ledger([("FAST", 10, 300.0)], {"FAST": 320.0})
         self.cfg["regime"]["persistenceWeeks"] = 40
         self.run_signals()
@@ -197,10 +187,7 @@ class TargetsTests(Env):
         self.assertEqual(t["delta"]["drop"][0]["reason"], "UNKNOWN_REGIME")
 
     def test_bear_regime_uses_the_composite_ranking(self):
-        close = [10000 - 10 * i for i in range(400)]  # steady decline: raw BEAR, activates at once
-        df = rows("^NSEI", self.days, 10000, -10)
-        df["Close"] = close
-        self.idx_store.upsert("NSEI", df)
+        self.index(self.days, [10000 - 10 * i for i in range(400)])  # steady decline: raw BEAR, activates at once
         self.run_signals()
         t = self.targets()
         self.assertEqual(t["regime"]["active"], "BEAR")
@@ -243,70 +230,63 @@ class GateTests(Env):
         with self.assertRaisesRegex(ValueError, "no holidays"):
             self.run_signals()
 
-    def test_ticker_data_not_ready_is_a_gate_not_a_failure(self):
-        (self.market / ".lock").write_text("1 x")
-        with self.assertRaisesRegex(Gate, "in progress"):
+    def test_market_data_not_ready_is_a_gate_not_a_failure(self):
+        md = self.store()
+        with mock.patch.object(type(md), "status", side_effect=Busy("held")), self.assertRaisesRegex(Gate, "still writing"):
+            signals.run(self.cfg, NOW, LOG, Report("signals"), args(), md)
+        for t, f in self.frames.items():
+            self.frames[t] = f[f.Date < FRIDAY]
+        with self.assertRaisesRegex(Gate, f"missing 1 final session\\(s\\): {FRIDAY}"):
             self.run_signals()
-        (self.market / ".lock").unlink()
-        for status in ({"status": "failed"}, {"lastTradingDay": "2026-09-24"}):
-            self.market_status(**status)
-            with self.assertRaises(Gate):
-                self.run_signals()
-        (self.market / "status.json").unlink()
-        with self.assertRaises(Gate):
-            self.run_signals()
+        with self.assertRaisesRegex(Gate, f"stock bars through 2026-09-24, not {FRIDAY} yet"):
+            self.run_signals(now=datetime(2026, 9, 25, 19, 30, tzinfo=IST))  # before 20:00 Friday is not final, so nothing is missing
 
-    def test_partial_status_and_an_archiver_status_without_a_trading_day_pass(self):
-        for status in ({"status": "partial"}, {"stage": "archiver", "lastTradingDay": None}):
-            self.market_status(**status)
-            self.run_signals(force=True)
-            self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+    def test_a_stock_without_the_days_row_and_a_surveillance_gap_do_not_hold_the_gate(self):
+        self.frames["MID"] = self.frames["MID"][self.frames["MID"].Date < FRIDAY]
+        self.cfg["selector"]["maxMissingShare"] = 0.5
+        self.gaps = ["2026-09-24"]
+        self.run_signals()
+        self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
 
-    def test_archiver_status_does_not_hide_missing_data(self):
-        self.market_status(stage="archiver", lastTradingDay=None)
-        for f in (self.market / "indices/fresh").glob("*.csv"):
-            f.unlink()
-        self.index(self.days[:-1])
+    def test_the_regime_index_row_check_stands_behind_the_gate(self):
+        self.cfg["regime"]["index"] = "^NSEBANK"  # the gate checks the NIFTY 50 benchmark; the regime may read another index
+        self.frames["^NSEBANK"] = rows("^NSEBANK", self.days[:-1], 10000, 10)
         with self.assertRaisesRegex(Gate, "no row"):
             self.run_signals()
 
-    def test_stale_file_of_an_unused_bucket_does_not_fail_the_run(self):
-        (self.root / f"data/storage/LargeCap_{FRIDAY}.csv").rename(self.root / "data/storage/LargeCap_2026-01-02.csv")
-        report = self.run_signals()
+    def test_stale_caps_fail_a_bucket_selected_from_and_only_warn_for_one_that_is_not(self):
+        with mock.patch.object(signals.selector, "bucket_universe", side_effect=lambda md, cfg, rules, b, day: (FRIDAY, [])
+                               if b == "SmallCap" else (_ for _ in ()).throw(ValueError("the market caps of 2026-01-02 are older than 7 days"))):
+            report = self.run_signals()
         self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
         self.assertTrue(any(line.startswith("WARNING LargeCap") and "older than" in line for line in report.lines))
-        self.cfg["composition"] = {"LargeCap": 0.5, "MidCap": 0, "SmallCap": 0.5}
-        with self.assertRaisesRegex(ValueError, "older than"):
+        self.caps = {}  # no caps at all: every bucket fails, and SmallCap is selected from
+        with self.assertRaisesRegex(ValueError, "no market caps"):
             self.run_signals(force=True)
 
     def test_bear_with_short_windows_counts_unscorable_tickers_instead_of_crashing(self):
-        df = rows("^NSEI", self.days, 10000, -10)
-        self.idx_store.upsert("NSEI", df)
+        self.frames["^NSEI"] = rows("^NSEI", self.days, 10000, -10)
         for regime_ in self.cfg["strategies"].values():
             regime_["SmallCap"].update(lookback=20, stock_trend_ma=20)
         self.small_cap({"FAST": (3.0, 1e7, FRIDAY)})
-        for f in (self.market / "fresh").glob("*.csv"):
-            f.unlink()
-        self.store.upsert("FAST", rows("FAST", self.days[-40:], 100, 3.0))  # 40 rows: enough for MA 20, short of 70
+        self.stored("FAST", self.days[-40:], 3.0)  # 40 rows: enough for MA 20, short of 70
         self.run_signals()
         t = self.targets()["buckets"]["SmallCap"]
         self.assertEqual((t["selected"], t["excluded"]["insufficientHistory"]), ([], 1))
 
-    def test_missing_index_row_for_the_rebalance_date_is_a_gate(self):
-        for f in (self.market / "indices/fresh").glob("*.csv"):
-            f.unlink()
+    def test_missing_benchmark_row_for_the_rebalance_date_is_a_gate(self):
         self.index(self.days[:-1])
-        with self.assertRaisesRegex(Gate, "no row"):
+        with self.assertRaisesRegex(Gate, f"missing 1 final session\\(s\\): {FRIDAY}"):
             self.run_signals()
 
     def test_too_many_tickers_missing_on_the_date_is_a_gate(self):
-        (self.market / "fresh" / "MID.csv").unlink()
-        self.store.upsert("MID", rows("MID", [d for d in self.days[-220:] if d <= "2026-09-24"], 100, 2.0))
+        self.stored("MID", [d for d in self.days[-220:] if d <= "2026-09-24"], 2.0)
         with self.assertRaisesRegex(Gate, "no row"):
             self.run_signals()
 
     def test_final_sunday_attempt_turns_a_gate_into_a_no_targets_failure(self):
-        self.market_status(lastTradingDay="2026-09-24")
+        for t, f in self.frames.items():
+            self.frames[t] = f[f.Date < FRIDAY]
         report = self.run_signals(now=SUNDAY)
         self.assertIn(f"no targets for week of {FRIDAY}", report.error)
         with self.assertRaises(Gate):  # an earlier attempt just retries
@@ -377,10 +357,7 @@ class HelperTests(unittest.TestCase):
     def test_execution_date_skips_weekends_and_holidays(self):
         from datetime import date
 
-        from app.market.tradingcal import Calendar
-
-        cal = Calendar.__new__(Calendar)
-        cal.holidays, cal.special = {"2026-09-28"}, {"2026-09-26"}  # Monday holiday, Saturday special session
+        cal = Calendar({"2026-09-28": "holiday", "2026-09-26": "special"})  # Monday holiday, Saturday special session
         self.assertEqual(cal.execution_date(date(2026, 9, 25)), date(2026, 9, 29))
 
     def test_last_attempt_is_the_one_before_the_retry_window_closes(self):

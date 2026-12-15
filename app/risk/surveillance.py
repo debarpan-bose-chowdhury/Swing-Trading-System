@@ -1,64 +1,63 @@
-"""Surveillance stage: download the NSE ASM / GSM / trade-for-trade / price-band lists and store the normalised file."""
+"""Surveillance: the NSE ASM / GSM / trade-for-trade / price-band lists as the market data store holds them (marketdata's daily update
+fetches them; this stage no longer downloads). load() is what the Run reads; the stage reports the day's counts once the store has
+the day's lists and is a gate (exit 3, retried) until then."""
 
 import logging
 from datetime import datetime
-from pathlib import Path
 
-from app.market.tradingcal import Calendar
-from app.metadata.data_source import NseClient
+import pandas as pd
+
 from app.risk import surveil
-from app.risk.common import Report, read_json, risk_dir, run_stage, write_json
+from app.risk.common import Gate, Report, read_json, risk_dir, run_stage, trading_days_between
+from app.shared import market
 from app.shared.clock import iso
-from app.shared.files import atomic
-
-NSE_HOME = "https://www.nseindia.com"  # fetched first so the session carries NSE's cookies
+from app.shared.market import Calendar, MarketData
 
 
-def download(cfg: dict, client: NseClient, log: logging.Logger, asof: str, folder: Path) -> dict:
-    """source -> payload bytes, or None when the download failed after its retries. Raw payloads are kept."""
-    try:
-        client.get(NSE_HOME)
-    except Exception as e:
-        log.warning("NSE home page not reachable: %r", e)
-    payloads = {}
-    for name in surveil.SOURCES:
-        src = cfg["surveillance"]["sources"][name]
-        try:
-            payloads[name] = client.get(src["url"])
-            atomic(folder / "raw" / f"{name}_{asof}.{src['format']}", lambda tmp, p=payloads[name]: tmp.write_bytes(p))
-        except Exception as e:
-            log.warning("%s download failed: %r", name, e)
-            payloads[name] = None
-    return payloads
+def lists(rows: pd.DataFrame, day: str) -> dict:
+    """One day's stored rows (list, symbol, stage) as the rules read them: asm {LT: symbol -> stage, ST: {}} (the store keeps no ASM
+    term, so every ASM name sits under LT), gsm symbol -> stage, t2t symbols, bandPct symbol -> band %."""
+    on = {name: rows[rows.list == name] for name in ("ASM", "GSM", "T2T", "BAND")}
+    return {"asOf": day, "asm": {"LT": dict(zip(on["ASM"].symbol, on["ASM"].stage.astype(int), strict=True)), "ST": {}},
+            "gsm": dict(zip(on["GSM"].symbol, on["GSM"].stage.astype(int), strict=True)), "t2t": sorted(on["T2T"].symbol),
+            "bandPct": dict(zip(on["BAND"].symbol, on["BAND"].stage.astype(float), strict=True))}  # fmt: skip
 
 
-def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, client: NseClient | None = None) -> None:
+def load(md: MarketData, cfg: dict, cal: Calendar, asof: str) -> dict:
+    """The newest stored lists on or before asof. entries: usable for new buys (dated asof); exits: the lists when at most
+    staleExitDays trading days old, else None; gaps: days on or before asof whose lists NSE no longer serves (the store keeps the last
+    known lists, so those days count as stale)."""
+    view = md.as_of(asof)
+    gaps = sorted(g.split(" ", 1)[1] for g in view.status().gaps if g.startswith("surveillance ") and g.split(" ", 1)[1] <= asof)
+    rows = view.surveillance()
+    if rows.empty:
+        return {"data": None, "status": "missing", "asOf": None, "entries": False, "exits": None, "gaps": gaps}
+    day = rows.date.max()  # a stored day holds all four lists, so a list with older rows was empty that day
+    data = lists(rows[rows.date == day], day)
+    fresh = trading_days_between(cal, day, asof) <= cfg["surveillance"]["staleExitDays"]
+    entries = day == asof
+    return {"data": data, "status": "ok" if entries else "stale", "asOf": day, "entries": entries, "exits": data if fresh else None,
+            "gaps": gaps}
+
+
+def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:
     asof = iso(now.date())
-    if not Calendar(cfg["paths"]["calendar"]).is_trading_day(asof):
+    md = md or market.open_market()
+    if not market.calendar(md).is_trading_day(asof):
         log.info("%s is not a trading day; nothing to do", asof)
         report.quiet = True
         return
-    folder = risk_dir(cfg) / "surveillance"
-    out = folder / f"surveillance_{asof}.json"
-    done = read_json(out)
-    if done and all(v == "ok" for v in done["sources"].values()) and not args.force:
-        log.info("%s already complete; nothing to do", out.name)
+    done = (read_json(risk_dir(cfg) / "risk_status.json") or {}).get("surveillance") or {}
+    if done.get("asOf") == asof and done.get("status") == "ok" and not args.force:
+        log.info("the %s lists are already reported; nothing to do", asof)
         report.quiet = True
         return
-    sv = cfg["surveillance"]
-    client = client or NseClient({"maxRetries": sv["maxRetries"], "backoffSeconds": sv["backoffSeconds"]})
-    data = surveil.normalise(sv["sources"], download(cfg, client, log, asof, folder), asof, now.isoformat(timespec="seconds"))
-    ok = [k for k, v in data["sources"].items() if v == "ok"]
-    n = surveil.counts(data)
-    report.lines.append("Sources: " + ", ".join(f"{k} {v}" for k, v in data["sources"].items()))
-    report.lines.append("Counts: " + ", ".join(f"{k} {v}" for k, v in n.items()))
-    if not ok:
-        report.error = "every NSE source failed; no list written"
-        return
-    write_json(out, data)
-    report.partial = len(ok) < len(surveil.SOURCES)
-    report.block.update(sources=data["sources"])
-    report.lines.append(f"Normalised file written: {out.name}")
+    s = load(md, cfg, market.calendar(md), asof)
+    if not s["entries"]:
+        gap = f"; NSE no longer serves {', '.join(s['gaps'])}" if s["gaps"] else ""
+        raise Gate(f"the market data store has no surveillance lists for {asof} yet (newest {s['asOf']}){gap}")
+    report.lines.append("Counts: " + ", ".join(f"{k} {v}" for k, v in surveil.counts(s["data"]).items()))
+    report.block.update(asOf=asof)
 
 
 if __name__ == "__main__":

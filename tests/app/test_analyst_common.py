@@ -122,6 +122,11 @@ class RunStageTests(unittest.TestCase):
             code, _ = self.run_stage(lambda *a: None, ["--check"])
         self.assertEqual(code, 1)
 
+    def test_check_fails_on_a_market_data_config_that_does_not_load(self):
+        with patch.dict(os.environ, {"MARKETDATA_CONFIG": str(self.root / "missing.json")}):
+            code, _ = self.run_stage(lambda *a: None, ["--check"])
+        self.assertEqual(code, 1)
+
     def test_success_writes_status_and_sends_digest(self):
         def run(c, now, log, report, args):
             report.block["selectedCount"] = 3

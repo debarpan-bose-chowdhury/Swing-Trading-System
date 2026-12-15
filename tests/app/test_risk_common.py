@@ -51,6 +51,11 @@ class ShippedConfigTests(unittest.TestCase):
         with patch.object(common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(common.check_stage("run"), 1)
 
+    def test_check_fails_on_a_market_data_config_that_does_not_load(self):
+        with patch.dict(os.environ, {"MARKETDATA_CONFIG": "app/config/missing.json"}), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(common.check_stage("run"), 1)
+        self.assertIn("check FAILED", err.getvalue())
+
     def test_the_shipped_cash_flow_template_is_header_only(self):
         self.assertEqual(Path("app/config/cash_flows.csv").read_text().strip(), "date,type,amount_inr,note")
 
@@ -152,18 +157,11 @@ class ValidationTests(Env):
         self.bad(lambda c: c["liquidity"]["maxParticipationPct"].update(SmallCap=2), "liquidity")
         self.bad(lambda c: c["liquidity"].update(advDays=0), "liquidity")
 
-    def test_surveillance_sources_are_only_required_by_the_surveillance_stage(self):
-        cfg = copy.deepcopy(self.cfg)
+    def test_surveillance_sources_are_required_by_no_stage(self):
+        cfg = copy.deepcopy(self.cfg)  # the lists come from the market data store: the stage no longer downloads them
         cfg["surveillance"]["sources"] = dict.fromkeys(("asm", "gsm", "t2t", "bands"), "<set after probe>")
-        common.validate(cfg, "run")
-        common.validate(cfg, "evaluate")
-        with self.assertRaisesRegex(ValueError, "surveillance.sources.asm"):
-            common.validate(cfg, "surveillance")
-        cfg["surveillance"]["sources"] = {n: {"url": f"https://x/{n}", "format": "csv", "symbolColumn": "S"} for n in ("asm", "gsm", "t2t", "bands")}
-        common.validate(cfg, "surveillance")
-        cfg["surveillance"]["sources"]["gsm"]["format"] = "xml"
-        with self.assertRaisesRegex(ValueError, "surveillance.sources.gsm"):
-            common.validate(cfg, "surveillance")
+        for stage in ("run", "evaluate", "surveillance"):
+            common.validate(cfg, stage)
 
     def test_surveillance_rules(self):
         self.bad(lambda c: c["surveillance"].update(staleExitDays=-1), "staleExitDays")
@@ -180,7 +178,7 @@ class ValidationTests(Env):
         self.bad(lambda c: c["gate"].update(maxLedgerLagTradingDays=-1), "gate")
 
     def test_evaluator(self):
-        self.bad(lambda c: c["evaluator"].update(benchmark="^NSEBANK"), "benchmark")  # not in this tree's indices.json
+        self.bad(lambda c: c["evaluator"].update(benchmark="^NOPE"), "benchmark")  # not an index the market data store holds
         self.bad(lambda c: c["evaluator"].update(riskFreeRatePct=-1), "riskFreeRatePct")
 
 

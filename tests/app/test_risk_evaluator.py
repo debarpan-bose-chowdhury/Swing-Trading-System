@@ -308,11 +308,11 @@ class PositionRowTests(Env):
     def test_positions_rows_value_day_pl_and_drawdown_from_the_high(self):
         self.price("XYZ", closes=[100.0] * 397 + [120.0, 110.0, 108.0])
         held = [{"ticker": "XYZ", "qty": 10, "trackStart": self.days[-3], "avgCostInr": 100.0}]
-        from app.risk.common import history
-        row, = evaluator.positions_rows(FRIDAY, held, self.store, history)
+        from app.shared.market import history
+        row, = evaluator.positions_rows(FRIDAY, held, self.md, history)
         self.assertEqual((row["value"], row["day_pl"], row["close"]), (1080.0, -20.0, 108.0))
         self.assertAlmostEqual(row["drawdown"], 108 / 120 - 1, places=5)
-        self.assertEqual(evaluator.positions_rows(FRIDAY, [{**held[0], "ticker": "NONE"}], self.store, history), [])
+        self.assertEqual(evaluator.positions_rows(FRIDAY, [{**held[0], "ticker": "NONE"}], self.md, history), [])
 
 
 class EvaluateStageTests(JournalEnv):
@@ -352,7 +352,7 @@ class EvaluateStageTests(JournalEnv):
 
     def go(self, now=None, force=False):
         report = Report("evaluate")
-        evaluate.run(self.cfg, now or self.now, LOG, report, argparse.Namespace(force=force))
+        evaluate.run(self.cfg, now or self.now, LOG, report, argparse.Namespace(force=force), self.md)
         return report
 
     def test_writes_position_rows_and_friday_statistics_and_tax(self):

@@ -1,7 +1,7 @@
 """Selector: exclusions, ranking, momentum skip, BEAR composite score, panel loading, bucket universe."""
 
 import copy
-import os
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,10 +10,11 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import common, rankers, selector
-from app.market.store import Store
-from tests.app.market_helpers import bars, weekdays
+from marketdata.core.models import Action
+from tests.app.market_helpers import bars, make_store, weekdays
 
-CFG = common.load_config()  # read before any test changes the working directory
+CFG = common.load_config()
+CFG_META = json.loads(Path(CFG["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
 RD = "2026-10-02"
 STRATEGY = {"top_n": 3, "lookback": 20, "stock_trend_ma": 50}
 
@@ -171,12 +172,14 @@ class BearTests(unittest.TestCase):
 
 class LoadingTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        previous = os.getcwd()
-        os.chdir(self.root)  # store paths must stay inside the working directory, like /app in the container
-        self.addCleanup(os.chdir, previous)
+
+    def store(self, frames, **kw):
+        md = make_store(self.root, frames, **kw)
+        self.addCleanup(md.close)
+        return md
 
     def test_rows_needed_covers_every_window(self):
         cfg = copy.deepcopy(CFG)
@@ -185,38 +188,44 @@ class LoadingTests(unittest.TestCase):
         self.assertEqual(selector.rows_needed(cfg), 168 + 21 + 2 + 5)
 
     def test_panel_stops_at_the_rebalance_date_and_never_fills(self):
-        store = Store("market", cutoff="2026-01-01")
         days = weekdays("2026-08-03", "2026-10-09")
-        store.upsert("A", bars("A", days))
-        store.upsert("B", bars("B", [d for d in days if d != RD]))
-        adj, value, missing = selector.load_panel(store, ["A", "B", "NONE"], RD, 30)
+        md = self.store([bars("A", days), bars("B", [d for d in days if d != RD])])
+        adj, value, missing = selector.load_panel(md, ["A", "B", "NONE"], RD, 30)
         self.assertEqual(adj.index.max(), pd.Timestamp(RD))
         self.assertEqual(len(adj), 31)  # A's 30 rows plus the one earlier day B's 30 rows reach
         self.assertTrue(np.isnan(adj.loc[RD, "B"]))
         self.assertEqual(missing, 1)
         self.assertEqual(value.loc[RD, "A"], 100.0 * 1000)
 
-    def test_archive_is_read_only_when_the_fresh_tier_is_too_short(self):
-        store = Store("market", cutoff="2026-09-01")
-        store.rebuild("A", bars("A", weekdays("2026-06-01", "2026-10-02")))  # old part goes to parquet
-        short, _, _ = selector.load_panel(store, ["A"], RD, 10)
-        long, _, _ = selector.load_panel(store, ["A"], RD, 80)
+    def test_rows_count_back_over_the_tickers_own_rows(self):
+        md = self.store([bars("A", weekdays("2026-06-01", "2026-10-02"))])
+        short, _, _ = selector.load_panel(md, ["A"], RD, 10)
+        long, _, _ = selector.load_panel(md, ["A"], RD, 80)
         self.assertEqual((len(short), len(long)), (10, 80))
         self.assertTrue(long.index.is_monotonic_increasing and long.index.is_unique)
 
-    def test_bucket_universe_picks_newest_file_on_or_before_the_date_and_rejects_stale_ones(self):
-        cfg = copy.deepcopy(CFG)
-        storage = self.root / "storage"
-        storage.mkdir()
-        cfg["paths"]["upstreamStorage"] = str(storage)
-        for day, syms in (("2026-09-29", "Symbol\nOLD\n"), ("2026-10-01", "Symbol\nB\nA\n"), ("2026-10-05", "Symbol\nFUTURE\n")):
-            (storage / f"SmallCap_{day}.csv").write_text(syms, encoding="utf-8")
-        (storage / "MidCap_2026-10-01.csv").write_text("Symbol\nNOPE\n", encoding="utf-8")
-        self.assertEqual(selector.bucket_universe(cfg, "SmallCap", RD), ("2026-10-01", ["A", "B"]))
-        with self.assertRaises(ValueError):
-            selector.bucket_universe(cfg, "SmallCap", "2026-10-30")  # newest file is 29 days old
-        with self.assertRaises(ValueError):
-            selector.bucket_universe(cfg, "LargeCap", RD)
+    def test_adjclose_is_dividend_adjusted_as_known_on_the_rebalance_date_and_value_is_close_x_volume(self):
+        days = weekdays("2026-08-03", "2026-10-09")
+        md = self.store([bars("A", days)], actions=[Action("A", "2026-09-21", "dividend", None, 1.0, "test")])
+        adj, value, _ = selector.load_panel(md, ["A"], RD, 30)
+        self.assertAlmostEqual(adj.iloc[0, 0], 100.0 * (1 - 1.0 / 100.0))
+        self.assertEqual(adj.loc[RD, "A"], 100.0)
+        self.assertEqual(set(value.A), {100.0 * 1000})
+        before, _, _ = selector.load_panel(md, ["A"], "2026-09-18", 30)
+        self.assertEqual(set(before.A), {100.0})  # the dividend is not known yet
+
+    def test_bucket_universe_reads_the_newest_caps_on_or_before_the_date_and_rejects_stale_ones(self):
+        caps = pd.DataFrame({"symbol": ["OLD", "B", "A", "NOPE", "FUTURE"], "market_cap": [2e11, 2e11, 3e11, 1e12, 2e11],
+                             "date": ["2026-09-29", "2026-10-01", "2026-10-01", "2026-10-01", "2026-10-05"]})  # fmt: skip
+        md = self.store([bars("A", weekdays("2026-09-01", "2026-10-30"))], caps=caps)
+        rules = CFG_META["filter"]
+        self.assertEqual(selector.bucket_universe(md, CFG, rules, "SmallCap", RD), ("2026-10-01", ["A", "B"]))
+        self.assertEqual(selector.bucket_universe(md, CFG, rules, "MidCap", RD), ("2026-10-01", ["NOPE"]))
+        self.assertEqual(selector.bucket_universe(md, CFG, rules, "LargeCap", RD), ("2026-10-01", []))
+        with self.assertRaisesRegex(ValueError, "market caps of 2026-10-05 are older than 7 days"):
+            selector.bucket_universe(md, CFG, rules, "SmallCap", "2026-10-30")
+        with self.assertRaisesRegex(ValueError, "no market caps on or before 2026-09-25"):
+            selector.bucket_universe(md, CFG, rules, "SmallCap", "2026-09-25")
 
 
 if __name__ == "__main__":

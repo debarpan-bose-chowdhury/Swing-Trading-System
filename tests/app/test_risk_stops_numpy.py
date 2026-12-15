@@ -6,8 +6,8 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from app.market.common import COLS
 from app.risk import stops
+from app.shared.market import COLS
 
 K, LO, HI, PERIOD = 3.5, 0.18, 0.28, 20
 

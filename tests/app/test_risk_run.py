@@ -3,13 +3,15 @@
 import json
 import unittest
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import pandas as pd
 
 from app.risk import common, run
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
-from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env
+from marketdata.errors import Busy
+from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env, bars
 
 SUNDAY_LATE = datetime(2026, 9, 27, 22, 30, tzinfo=IST)
 SATURDAY = datetime(2026, 9, 26, 10, 0, tzinfo=IST)
@@ -44,29 +46,36 @@ class GateTests(RunEnv):
                   "shadow/state/ladder_state.json", "backup/2026-09-25/state/ladder_state.json"):
             self.assertTrue((self.risk / f).exists(), f)
 
-    def test_market_status_must_be_ok_or_partial_for_asof_and_unlocked(self):
-        self.market_status(status="failed")
-        self.assertIn("has not finished", self.gate())
-        self.market_status(last="2026-09-24")
-        self.assertIn("has not finished", self.gate())
-        self.market_status(lock=True)
-        self.assertIn("in progress", self.gate())
-        self.market_status(status="partial")
-        self.ok()  # partial is accepted
+    def test_a_store_behind_asof_is_a_gate_naming_the_missing_sessions(self):
+        for t, f in list(self.prices.items()):
+            self.prices[t] = f[f.Date < FRIDAY]
+        self.changed()
+        self.assertIn(f"market data is missing 1 final session(s): {FRIDAY}; run python -m marketdata update", self.gate())
 
-    def test_status_without_last_trading_day_is_accepted(self):
-        (self.market / "status.json").write_text(json.dumps({"status": "ok", "stage": "archiver"}))
+    def test_an_update_still_writing_the_store_is_a_gate(self):
+        with patch.object(type(self.md), "status", side_effect=Busy("held")):
+            self.assertIn("still writing", self.gate())
+        with patch.object(type(self.md), "reading", side_effect=Busy("held")):
+            self.assertIn("still writing", self.gate())
+
+    def test_a_surveillance_gap_on_an_earlier_day_does_not_hold_the_gate(self):
+        self.surv_gaps = [THURSDAY]
+        self.changed()
         self.ok()
 
-    def test_missing_status_file_is_not_ready(self):
-        (self.market / "status.json").unlink()
-        self.assertIn("has not finished", self.gate())
+    def test_history_a_backfill_must_fix_is_not_ready(self):
+        for t in ("ABC", "DEF"):
+            self.price(t, days=[d for d in self.days if d != "2026-09-16"])  # no stock has a bar that session
+        self.assertIn("history: 1 session(s) in 2026-09-16 have no stock bars", self.gate())
 
-    def test_index_row_for_asof_is_required(self):
+    def test_benchmark_row_for_asof_is_required(self):
         self.index(days=self.days[:-1])
-        self.idx_store.fresh("NSEI").unlink()
-        self.index(days=self.days[:-1])
-        self.assertIn("NSEI series has no row", self.gate())
+        self.assertIn(f"missing 1 final session(s): {FRIDAY}", self.gate())  # the NIFTY 50 benchmark is part of the freshness guard
+        self.index()
+        self.cfg["evaluator"]["benchmark"] = "^NSEBANK"  # another benchmark: its own row check stands behind the guard
+        self.prices["^NSEBANK"] = bars("^NSEBANK", self.days[:-1], rng=0.0, base=40000.0)
+        self.changed()
+        self.assertIn("^NSEBANK series has no row", self.gate())
 
     def test_ledger_must_have_succeeded_on_asof(self):
         self.ledger_status(status="failed")
@@ -356,7 +365,7 @@ class StatusAndOutputTests(RunEnv):
         self.assertIn("[Risk] run OK", report.digest(NOW_FRI_LATE)[0])
 
     def test_digest_lists_blocked_entries_and_missing_surveillance(self):
-        (self.risk / "surveillance" / f"surveillance_{FRIDAY}.json").unlink()
+        self.no_surveillance(FRIDAY)
         report = self.ok()
         text = "\n".join(report.lines)
         self.assertIn("Blocked: ABC ENTRY NO_SURVEILLANCE_DATA", text)

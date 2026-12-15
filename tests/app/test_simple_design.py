@@ -8,8 +8,8 @@ from unittest import mock
 import numpy as np
 
 from app.analyst import common, rankers, selector
-from app.market import tradingcal
 from app.risk import sizer
+from app.shared import market
 from tests.app.test_analyst_selector import CFG, RD, STRATEGY, names, panel, pick, rising, sel
 
 
@@ -93,15 +93,15 @@ class KeepRankTests(unittest.TestCase):
 
 class ScheduleTests(unittest.TestCase):
     def test_weekly_is_every_week_and_monthly_the_last_week_of_the_month(self):
-        self.assertTrue(tradingcal.scheduled("2026-10-23", "weekly"))
-        self.assertFalse(tradingcal.scheduled("2026-10-23", "monthly"))
-        self.assertTrue(tradingcal.scheduled("2026-10-30", "monthly"))
-        self.assertTrue(tradingcal.scheduled(date(2026, 12, 31), "monthly"))  # a Thursday week end before a holiday
+        self.assertTrue(market.scheduled("2026-10-23", "weekly"))
+        self.assertFalse(market.scheduled("2026-10-23", "monthly"))
+        self.assertTrue(market.scheduled("2026-10-30", "monthly"))
+        self.assertTrue(market.scheduled(date(2026, 12, 31), "monthly"))  # a Thursday week end before a holiday
         fridays = [date(2026, 1, 2).toordinal() + 7 * i for i in range(52)]
         per_month = {}
         for o in fridays:
             d = date.fromordinal(o)
-            per_month[d.month] = per_month.get(d.month, 0) + tradingcal.scheduled(d, "monthly")
+            per_month[d.month] = per_month.get(d.month, 0) + market.scheduled(d, "monthly")
         self.assertEqual(set(per_month.values()), {1})
 
 

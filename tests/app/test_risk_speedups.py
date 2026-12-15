@@ -6,8 +6,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from app.market.common import COLS
 from app.risk import common, stops
+from app.shared.market import COLS
 from tests.app.test_risk_stops_numpy import as_production, series
 
 

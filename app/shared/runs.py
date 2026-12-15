@@ -14,7 +14,7 @@ import pandas as pd
 from app.shared.clock import IST, iso
 from app.shared.files import safe_path
 
-# Columns of an empty reject frame: the price row columns plus Reason (same as app.market.common.COLS + ["Reason"]).
+# Columns of an empty reject frame: the price row columns plus Reason (app.shared.market.COLS + ["Reason"]).
 _REJECT_COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume", "Reason"]
 
 

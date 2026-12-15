@@ -1,1 +1,1 @@
-"""Generic helpers shared by the app stages, the backtest and the tests (no market data here)."""
+"""Generic helpers shared by the app stages, the backtest and the tests, and the app's way into the market data store (market)."""

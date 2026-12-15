@@ -6,8 +6,8 @@ from datetime import date
 import pandas as pd
 
 from app.analyst import rankers
-from app.market.store import Store
-from app.shared.files import newest_dated, read_symbols
+from app.shared import market
+from app.shared.market import MarketData
 
 CRORE = 1e7
 
@@ -20,36 +20,32 @@ def rows_needed(cfg: dict) -> int:
     return max(need, rankers.bear_rows(sel["bearScore"]), sel["liquidity"]["windowDays"], sel.get("volAdjustDays", 0) + 2) + 5
 
 
-def bucket_universe(cfg: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
-    """Symbols of the newest bucket file dated on or before the rebalance date; fails when it is too old."""
-    found = newest_dated(cfg["paths"]["upstreamStorage"], bucket, rebalance)
-    if not found:
-        raise ValueError(f"no {bucket} bucket file on or before {rebalance}")
-    day, path = found
+def bucket_universe(md: MarketData, cfg: dict, rules: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
+    """(the caps' day, symbols) of the bucket in the live cap buckets on the rebalance date (rules: the metadata config's filter block),
+    from the newest market-cap snapshot on or before it; fails when there is none or it is too old."""
+    day = market.caps_date(md, rebalance)
+    if day is None:
+        raise ValueError(f"no market caps on or before {rebalance}")
     if (date.fromisoformat(rebalance) - date.fromisoformat(day)).days > cfg["selector"]["maxBucketFileAgeDays"]:
-        raise ValueError(f"{bucket} bucket file {day} is older than {cfg['selector']['maxBucketFileAgeDays']} days")
-    return day, read_symbols(path)
+        raise ValueError(f"the market caps of {day} are older than {cfg['selector']['maxBucketFileAgeDays']} days")
+    return day, market.bucket_symbols(md, rules, rebalance).get(bucket, [])
 
 
-def load_panel(store: Store, symbols: list[str], rebalance: str, rows: int) -> tuple[pd.DataFrame, pd.DataFrame, int]:
-    """Date-by-ticker AdjClose and traded value (raw Close x Volume), rows up to the rebalance date, no fill.
-
-    The archive tier is read only for tickers whose fresh file is too short. Returns (adj, value, tickers without data).
-    """
-    adj, value = {}, {}
-    for sym in symbols:
-        df = store.read_fresh(sym)
-        df = df[df.Date <= rebalance]
-        if len(df) < rows:
-            old = store.read_archive(sym)
-            df = pd.concat([old[old.Date <= rebalance], df]).drop_duplicates("Date", keep="last")
-        df = df.sort_values("Date").tail(rows)
-        if df.empty:
-            continue
-        idx = pd.DatetimeIndex(df.Date)
-        adj[sym] = pd.Series(df.AdjClose.to_numpy(float), index=idx)
-        value[sym] = pd.Series((df.Close * df.Volume).to_numpy(float), index=idx)
-    return pd.DataFrame(adj).sort_index(), pd.DataFrame(value).sort_index(), len(symbols) - len(adj)
+def load_panel(md: MarketData, symbols: list[str], rebalance: str, rows: int) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+    """Date-by-ticker AdjClose and traded value (Close x Volume), each ticker's last `rows` rows up to the rebalance date, no fill,
+    adjusted as known on it. Returns (adj, value, tickers without data)."""
+    view = md.as_of(rebalance)
+    with md.reading():
+        adj = view.panel("close", symbols, adjust="total")
+        value = view.panel("close", symbols, adjust="raw") * view.panel("volume", symbols, adjust="raw")
+    kept = adj.notna() & (adj.notna()[::-1].cumsum()[::-1] <= rows)  # each ticker's last `rows` rows
+    adj, value = adj.where(kept), value.where(kept)
+    with_data = adj.columns[kept.any()]
+    days = kept.any(axis=1)
+    adj, value = adj.loc[days, with_data], value.loc[days, with_data]
+    adj.index = value.index = pd.DatetimeIndex(adj.index)
+    adj.columns.name = value.columns.name = None
+    return adj, value, len(symbols) - len(with_data)
 
 
 def select_bucket(adj: pd.DataFrame, value: pd.DataFrame, rebalance: str, strategy: dict, regime: str, sel: dict) -> tuple[list[dict], dict]:

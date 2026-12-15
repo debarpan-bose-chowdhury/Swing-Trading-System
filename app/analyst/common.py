@@ -14,8 +14,7 @@ from pathlib import Path
 
 from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
-from app.market.common import require_parquet_engine
-from app.market.tradingcal import Calendar
+from app.shared import market
 from app.shared.clock import IST, iso
 from app.shared.files import atomic, safe_path
 from app.shared.runs import Busy
@@ -202,10 +201,10 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
 
 
 def check_stage(stage: str) -> int:
-    """`--check`: confirm config and calendar load; no network, lock, log file or data writes."""
+    """`--check`: confirm the stage's and the market data config load; no network, store, lock, log file or data writes."""
     try:
-        cfg = load_config()
-        Calendar(cfg["paths"]["calendar"])
+        load_config()
+        market.check_config()
     except Exception as e:
         print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
         return 1
@@ -235,7 +234,6 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
     try:
         with run_lock(cfg, log):
             try:
-                require_parquet_engine()  # price archives are Parquet; fail fast, before any work
                 run(cfg, now, log, report, args)
             except Gate as g:
                 log.warning("gate not met: %s", g)

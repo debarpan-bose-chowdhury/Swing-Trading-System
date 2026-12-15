@@ -10,3 +10,11 @@ dist
 
 .env
 *.env
+
+# Nested copies too (COPY marketdata takes the folder whole): a package's own env, caches and secrets never go into an image.
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/*.egg-info
+**/.env
+**/*.env

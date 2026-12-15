@@ -234,7 +234,7 @@ class FundingTests(Env):
         self.assertEqual([(b["intent"], b["reason"]) for b in blocked], [("TOPUP", "SURVEILLANCE")])
 
     def test_missing_or_stale_list_blocks_every_buy(self):
-        (self.risk / "surveillance" / f"surveillance_{FRIDAY}.json").unlink()
+        self.no_surveillance(FRIDAY)
         self.ctx = self.context()
         self.assertEqual(self.blocked([tgt()]), [("ABC", "ENTRY", "NO_SURVEILLANCE_DATA")])
         _, blocked, _ = self.buys([tgt("XYZ", n=60000.0)], held=[pos("XYZ", qty=40)], topups={"XYZ": 50000.0})

@@ -16,8 +16,8 @@ import pandas as pd
 from app.analyst import common, journal, ledger
 from app.analyst.broker import BrokerError, LoginFailed
 from app.analyst.common import Report
-from app.market import registry
 from app.shared.clock import IST
+from tests.app.market_helpers import bars, make_store, weekdays
 
 LOG = logging.getLogger("test.ledger")
 CFG = common.load_config()
@@ -63,6 +63,14 @@ class FakeBroker:
 
 
 class Env(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(tmp.cleanup)
+        days = weekdays("2026-09-01", "2026-09-25")  # the stocks the store holds, and the calendar's one holiday
+        cls.md = make_store(Path(tmp.name), [bars(t, days) for t in ("AAA", "BBB", "CCC", "BAJAJ-AUTO")], holidays=["2026-10-02"])
+        cls.addClassCleanup(cls.md.close)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -75,12 +83,7 @@ class Env(unittest.TestCase):
             "analyst": "data/analyst", "market": "data/market", "upstreamStorage": "data/storage", "metadataConfig": "config/config.json",
             "calendar": "config/cal.json", "seed": "config/seed.csv", "logs": "data/logs"}.items()}
         (self.root / "config").mkdir()
-        (self.root / "config/cal.json").write_text(json.dumps({"holidays": ["2026-10-02"], "specialSessions": []}))
         (self.root / "config/seed.csv").write_text("ticker,qty,entry_date,entry_price\n")
-        (self.root / "data/market").mkdir(parents=True)
-        reg = registry.load(self.root / "data/market/registry.csv")
-        registry.refresh(reg, dict.fromkeys(("AAA", "BBB", "CCC", "BAJAJ-AUTO"), "2026-09-01"))
-        registry.save(reg, self.root / "data/market/registry.csv")
         self.analyst = self.root / "data/analyst"
 
     def seed(self, text):
@@ -88,7 +91,7 @@ class Env(unittest.TestCase):
 
     def day(self, day, broker, force=False):
         report, now = Report("ledger"), at(day)
-        ledger.run(self.cfg, now, LOG, report, argparse.Namespace(force=force), broker=broker)
+        ledger.run(self.cfg, now, LOG, report, argparse.Namespace(force=force), broker=broker, md=self.md)
         if not report.quiet:
             common.write_status(self.cfg, report, now)
         return report
