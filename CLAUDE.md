@@ -43,14 +43,14 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Never edit `hpo/tries.json` by hand: it is the lifetime try ledger, it only grows, and it is committed. Writes go only to `hpo/data/` (git-ignored) and `hpo/tries.json`.
 
 ## Exit codes
-Every command (the app stages and probes, backtest, hpo) exits with one of these; the constants are in `app/cli.py`.
+Every command (the app stages and probes, backtest, hpo) exits with one of these; the constants and this table's wording are in `app/cli.py` (`app.cli.TABLE`).
 
 | Code | Meaning | Operator action |
 |---|---|---|
-| 0 | done, or nothing to do | — |
-| 1 | failed, refused, invalid config, or a usage error | fix what the error names; repeats fail the same way |
+| 0 | done, or nothing to do | none |
+| 1 | failed, refused, invalid config, or a usage error | find the error (on stderr, in the stage's log or in its digest); fix what it names, then re-run by hand (a network failure may pass on a re-run) |
 | 2 | busy: a live process holds the lock | another run holds the lock; the next repeat retries |
-| 3 | gate not met: an upstream output or input is missing or not ready, or a statistical gate said no | not ready: the next repeat retries; if the last still exits 3, fix the named upstream step (signals' last attempt exits 1). `hpo gate`: final, do not re-run |
+| 3 | gate not met: an upstream output or input is missing or not ready, or a statistical gate said no | not ready: the next repeat retries. The last scheduled attempt of signals, risk.run and risk.evaluate exits 1 instead, naming what was not ready; a command without a last-attempt rule keeps exiting 3: fix the named upstream step. `hpo gate`: final, do not re-run |
 
 Task Scheduler can't act on a code: stages retry through their repeat triggers. Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors.
 

@@ -1,6 +1,8 @@
 """Engines chosen by name (hpo/engines.py): every registered engine loads and is an Engine, an unknown name or a broken entry
-is refused naming it, the CLI imports no engine until a study asks for one, and the shell quoting rule."""
+is refused naming it, the CLI imports no engine until a study asks for one and of app only the stdlib-only app/cli.py, and the shell
+quoting rule."""
 
+import ast
 import re
 import subprocess
 import sys
@@ -37,6 +39,16 @@ def test_the_cli_imports_no_engine():
     probe = "import sys, hpo.run; print(sorted(m for m in sys.modules if m.split('.')[0] in ('app', 'backtest') or m.startswith('hpo.adapters')))"
     result = subprocess.run([sys.executable, "-c", probe], cwd=REPO, capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "['app', 'app.cli']", result.stdout
+
+
+def test_the_cli_module_imports_only_the_standard_library():
+    """app/cli.py, the one module of app that hpo/run.py imports (ADR hpo-0020), imports only the standard library, so the
+    command line needs nothing an engine would have to install."""
+    tree = ast.parse((REPO / "app/cli.py").read_text(encoding="utf-8"))
+    imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    imported |= {"." * node.level + (node.module or "") for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    assert imported
+    assert {name for name in imported if name.split(".")[0] not in sys.stdlib_module_names} == set()
 
 
 def test_shell_arg():

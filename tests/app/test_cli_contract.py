@@ -67,10 +67,11 @@ def test_risk_probe_check_alone_is_a_usage_error(world):
 
 
 def test_exit_table_matches_claude_md():
-    """CLAUDE.md's exit table holds exactly app/cli.py's codes, each with the meaning written beside its constant."""
+    """CLAUDE.md's exit table, all three columns, is app/cli.py's: one row per constant, with TABLE's meaning and operator action
+    (TABLE is the one source of the wording; doc/CONVENTIONS.md links to CLAUDE.md)."""
     section = (REPO / "CLAUDE.md").read_text(encoding="utf-8").split("\n## Exit codes\n", 1)[1].split("\n## ", 1)[0]
-    table = {int(code): meaning for code, meaning in re.findall(r"^\| (\d) \| ([^|]+?) \|", section, re.MULTILINE)}
-    source = (REPO / "app/cli.py").read_text(encoding="utf-8")
-    constants = {name: (int(code), meaning) for name, code, meaning in re.findall(r"^([A-Z]+) = (\d)  # (.+)$", source, re.MULTILINE)}
-    assert {name: getattr(cli, name) for name in constants} == {"OK": 0, "FAILED": 1, "BUSY": 2, "GATE": 3}
-    assert table == dict(constants.values())
+    rows = re.findall(r"^\| (\d) \| ([^|]+?) \| ([^|]+?) \|$", section, re.MULTILINE)
+    assert (cli.OK, cli.FAILED, cli.BUSY, cli.GATE) == (0, 1, 2, 3)
+    assert set(cli.TABLE) == {cli.OK, cli.FAILED, cli.BUSY, cli.GATE}
+    assert {int(code): (meaning, action) for code, meaning, action in rows} == cli.TABLE
+    assert len(rows) == len(cli.TABLE)

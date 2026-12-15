@@ -8,10 +8,10 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-# The docs that describe the repo as it is. ADRs and doc/backtest/history.md are records as written; the TDDs in doc/ are the
-# requirements they were written against.
+# The docs that describe the repo as it is, with the analyst and risk TDDs, whose claims about the shipped files must hold too.
+# ADRs and doc/backtest/history.md are records as written.
 DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
-        "doc/hpo/guide.md", "doc/hpo/architecture.md"]
+        "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/Stock_Analyst_TDD.md", "doc/Risk_Manager_TDD.md"]
 FUTURE = {"app.fileio": "added by the fileio work (P1-1); CONVENTIONS §3 names it ahead"}
 FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml"}
 

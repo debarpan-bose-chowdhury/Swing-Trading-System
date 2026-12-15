@@ -1,12 +1,18 @@
 """No test reaches the network: block_network, an autouse fixture that each suite's conftest.py imports, refuses any name
-lookup or socket connect that leaves the machine (loopback, such as the /health tests' own server, is allowed) and clears the
-proxy variables, since a proxy on loopback would carry a request out. A refused call raises NetworkBlocked, which is not an
-OSError, so no retry loop can swallow it."""
+lookup or socket connect that leaves the machine (loopback, such as the /health tests' own server, is allowed), clears the
+proxy variables, since a proxy on loopback would carry a request out, and stops curl_cffi (yfinance's HTTP client, which does
+its own lookups and sockets in C). A refused call raises NetworkBlocked, which is not an OSError, so no retry loop can swallow
+it; a curl_cffi attempt also fails the test at teardown, because yfinance swallows every exception of a download."""
 
 import ipaddress
 import socket
 
 import pytest
+
+try:
+    from curl_cffi.curl import Curl
+except ImportError:  # an environment without curl_cffi has nothing of it to stop
+    Curl = None
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
@@ -42,11 +48,26 @@ def _guarded_lookup(getaddrinfo):
     return guarded
 
 
+def _blocked_perform(attempts: list):
+    def perform(curl, *args, **kwargs):
+        attempts.append("curl_cffi Curl.perform")
+        raise NetworkBlocked("a test tried to reach the network through curl_cffi; tests run offline (tests/netguard.py)")
+
+    return perform
+
+
 @pytest.fixture(autouse=True)
 def block_network(monkeypatch):
-    """Refuse every name lookup and socket connect that leaves the machine for the test, and use no proxy."""
+    """Refuse every name lookup and socket connect that leaves the machine for the test, use no proxy, stop curl_cffi, and
+    fail the test at teardown if it tried curl_cffi, even when the caller swallowed the refusal."""
     for name in PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(socket, "getaddrinfo", _guarded_lookup(socket.getaddrinfo))
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect(socket.socket.connect))
     monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect(socket.socket.connect_ex))
+    attempts = []
+    if Curl is not None:
+        monkeypatch.setattr(Curl, "perform", _blocked_perform(attempts))
+    yield
+    if attempts:
+        pytest.fail(f"blocked network attempts (the caller may have swallowed the refusal): {attempts}", pytrace=False)

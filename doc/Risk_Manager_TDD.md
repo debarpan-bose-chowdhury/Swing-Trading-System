@@ -341,7 +341,7 @@ Python -m app.risk.surveillance downloads the daily lists from NSE and normalise
   "t2t": ["LMN"], "bandPct": { "XYZ": 5, "ABC": 2 } }
 ```
 
-**Sources are UNVERIFIED.** NSE's pages for the ASM list, GSM list, price bands and the daily price-band report exist, but no fetchable file location or column layout was confirmed in the research pass, and NSE blocks scripted requests that lack a browser-like session. `risk.json` ships with `surveillance.sources` set to `<set after probe>` and the stage refuses to run until the probe has filled them. The session handling (homepage first, cookies, realistic headers, 3 retries at 2, 4 and 8 seconds) reuses the helper in `app/metadata/data_source`.
+**Sources are UNVERIFIED.** NSE's pages for the ASM list, GSM list, price bands and the daily price-band report exist, but no fetchable file location or column layout was confirmed in the research pass, and NSE blocks scripted requests that lack a browser-like session. While a source in `risk.json`'s `surveillance.sources` is not filled in (`<set after probe>`), the Surveillance stage refuses to run; fill each from the probe's findings. The session handling (homepage first, cookies, realistic headers, 3 retries at 2, 4 and 8 seconds) reuses the helper in `app/metadata/data_source`.
 
 **Rules the Monitor and Sizer apply** (D21):
 
@@ -385,7 +385,7 @@ For bucket b with composition weight w_b, and NAV from the cash ledger:
 
 **Worked example.** NAV Rs 7,00,000; SmallCap; price Rs 250; ATR20 Rs 9 (3.6% of price). 3.5 x 3.6% = 12.6%, below the 18% lower clamp, so s = 18%. R = 1.25% x 7,00,000 = Rs 8,750. N = 8,750 / 0.18 = Rs 48,611, above the 6% name cap of Rs 42,000, so N = Rs 42,000. Quantity = floor(42,000 / 250) = **168 shares**, notional Rs 42,000, heat contribution 42,000 x 18% = Rs 7,560 (1.08% of NAV).
 
-With the Analyst's current placeholders (SmallCap weight 1, BULL top_n 2), two such names use 12% of NAV and 88% stays in cash. That is the intended behaviour of a risk-based sizer, not an error.
+With the Analyst's original placeholder values (SmallCap weight 1, BULL top_n 2), two such names use 12% of NAV and 88% stays in cash. That is the intended behaviour of a risk-based sizer, not an error.
 
 ### Quantity and funding order
 

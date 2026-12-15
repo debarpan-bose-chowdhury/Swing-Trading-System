@@ -36,4 +36,8 @@ engine would have needed its own command line or an edit to `hpo/run.py`.
 - The lifetime ledger is keyed by strategy name, so two engines that tune a strategy of the same name share its count.
   Counting more is the conservative side for the deflated Sharpe.
 - `tests/hpo/test_cli.py` runs a study end to end on a fake engine registered in the test, with the swing entry made
-  unloadable, and `tests/hpo/test_engines.py` checks that `hpo/run.py` imports neither `app` nor `backtest`.
+  unloadable, and `tests/hpo/test_engines.py` checks that `hpo/run.py` imports nothing from `backtest` and nothing from
+  `app` but `app.cli`.
+- Amended 15 Dec 2026 (fix PR, P0-4): `hpo/run.py` may import `app.cli`, the exit codes every command shares, and nothing
+  else from `app`. `app/cli.py` imports only the standard library (`tests/hpo/test_engines.py` checks it), so the command
+  line gains no dependency an engine would have to install.

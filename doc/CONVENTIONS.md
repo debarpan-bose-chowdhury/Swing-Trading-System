@@ -95,7 +95,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 
 - **Layout.** `tests/<component>/test_<module or area>.py`; new tests are plain pytest functions (§16). A bug fix adds a regression test whose docstring states the defect.
 - **Markers.** `slow` is the only marker (oracles, end-to-end runs, tests over 2 s); `--strict-markers` is on.
-- **No network.** Each suite's `conftest.py` uses the autouse `block_network` fixture (`tests/netguard.py`), which refuses non-loopback connects and name lookups, and clears proxy variables.
+- **No network.** Each suite's `conftest.py` uses the autouse `block_network` fixture (`tests/netguard.py`), which refuses non-loopback connects and name lookups, clears the proxy variables and stops curl_cffi; a blocked curl_cffi attempt fails the test even if the caller swallows it.
 - **Commands.** Run from the repo root, always naming the path:
   - `uv run pytest tests/app`
   - `uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest`
@@ -120,6 +120,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 - Today: three uv projects, each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
 - **Lock conflicts.** Never hand-merge a lock: take either side, then `uv lock`.
 - **Installs.** CI and Docker use `uv sync --frozen`. Docker installs only the app (`--no-dev --no-install-project`).
+- **uv version.** 0.11.32, the version that wrote the three locks; `build.yml` pins it in both `setup-uv` steps (`version`). Lock with the same version; a change of version moves the pin and relocks in one commit.
 
 *Check:* `uv lock --check` in CI; the image smoke job.
 
