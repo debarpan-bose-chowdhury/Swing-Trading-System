@@ -726,9 +726,9 @@ class Store:
 
     def bar_arrays(self, ids: Iterable[int] | None, start: str | None, end: str | None, fields: Iterable[str]) -> dict[str, np.ndarray]:
         """Bars as numpy arrays, in no particular order, for a fast wide read: instrument_id (int64), day (int32, days since 1970-01-01)
-        and each of fields (open, high, low, close, prev_close, volume, value) as float64; start, end inclusive (None = open)."""
+        and each of fields (open, high, low, close, prev_close, volume, value, open_interest) as float64; start, end inclusive (None = open)."""
         fields = list(fields)
-        bad = [f for f in fields if f not in ("open", "high", "low", "close", "prev_close", "volume", "value")]
+        bad = [f for f in fields if f not in ("open", "high", "low", "close", "prev_close", "volume", "value", "open_interest")]
         if bad:
             raise ValueError(f"bar_arrays fields must be bar columns, got {bad}")
         _iso("start", start)

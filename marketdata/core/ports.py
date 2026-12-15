@@ -83,3 +83,13 @@ class TotalReturn(Source, Protocol):
     def tri(self, name: str, start: str, end: str) -> pd.DataFrame:
         """TRI_COLS for one total return index, start to end inclusive."""
         ...
+
+
+@runtime_checkable
+class ContractMaster(Source, Protocol):
+    """Spec 6.11: the futures and options listed on as_of with their terms (kind future or option, underlying named as the source
+    names it, expiry, strike, option type, lot and tick size). A contract's day bars come through DailyBars (data set contractBars)."""
+
+    def contracts(self, as_of: str) -> list[Instrument]:
+        """The contracts listed on as_of."""
+        ...

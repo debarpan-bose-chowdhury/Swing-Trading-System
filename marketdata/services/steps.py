@@ -86,9 +86,9 @@ def ensure_indices(run: Run, names: list[str]) -> dict[str, int]:
 # ---------------------------------------------------------------------------------------------------- index bars
 
 
-def check_index(rows: pd.DataFrame, name: str, days: list[str]) -> tuple[pd.DataFrame, list[Rejection]]:
-    """Index bars the router doesn't validate: kept rows are dated on one of days, once each, with prices > 0 and low <= open, close
-    <= high. Volume may be null (stored as 0: bars.volume is NOT NULL); value and open_interest may be null."""
+def price_faults(rows: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+    """rows (index reset, the bar columns numeric) and, row by row, whether a price is <= 0 or null and whether the bar breaks low <=
+    open, close <= high: the checks every bar gets, without the stock rules (check_index, contracts.check_contracts)."""
     df = rows.reset_index(drop=True).copy()
     for col in ("open", "high", "low", "close", "volume", "value", "open_interest", "prev_close"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -96,6 +96,13 @@ def check_index(rows: pd.DataFrame, name: str, days: list[str]) -> tuple[pd.Data
     with np.errstate(invalid="ignore"):
         bad_price = ~((o > 0) & (h > 0) & (lo > 0) & (c > 0))
         bad_ohlc = ~((lo <= np.minimum(o, c)) & (np.maximum(o, c) <= h))
+    return df, bad_price, bad_ohlc
+
+
+def check_index(rows: pd.DataFrame, name: str, days: list[str]) -> tuple[pd.DataFrame, list[Rejection]]:
+    """Index bars the router doesn't validate: kept rows are dated on one of days, once each, with prices > 0 and low <= open, close
+    <= high. Volume may be null (stored as 0: bars.volume is NOT NULL); value and open_interest may be null."""
+    df, bad_price, bad_ohlc = price_faults(rows)
     bad_day = ~df.date.isin(days).to_numpy() | df.duplicated("date", keep=False).to_numpy()
     bad = bad_price | bad_ohlc | bad_day
     out = [

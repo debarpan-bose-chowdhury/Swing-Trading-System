@@ -21,7 +21,7 @@ import pandas as pd
 
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import BAR_COLS, Action
-from marketdata.core.ports import CorporateActions, DailyBars, Holidays, IndexBars, Instruments, MarketCaps, Surveillance, TotalReturn
+from marketdata.core.ports import ContractMaster, CorporateActions, DailyBars, Holidays, IndexBars, Instruments, MarketCaps, Surveillance, TotalReturn
 from marketdata.core.validate import DAY_SYMBOL, Rejection, check_bars, check_day, too_many_rejects
 from marketdata.errors import NoData, NotPublished, Paused, SourceError
 from marketdata.services import ratelimit
@@ -29,8 +29,9 @@ from marketdata.services.ratelimit import Breaker
 
 ROW_COLS = (*BAR_COLS, "source")
 MAX_FAILURES_IN_ROW = 5  # when quality has no maxFailuresInRow; Task 12's config sets it
-EMPTY_FAILS_OVER = {"dailyBars", "indexBars", "totalReturn", "marketCaps", "surveillance", "instruments"}  # not actions or holidays
-TAGGED = {"indexBars", "totalReturn"}  # frames fetch tags with source, besides dailyBars
+# An empty answer fails over for these, not for actions or holidays.
+EMPTY_FAILS_OVER = {"dailyBars", "indexBars", "totalReturn", "marketCaps", "surveillance", "instruments", "contractMaster", "contractBars"}
+TAGGED = {"indexBars", "totalReturn", "contractBars"}  # frames fetch tags with source, besides dailyBars
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,8 @@ DATASETS = {
     "holidays": Port(Holidays, "holidays", lambda a: f"{a[0]}-12-31"),  # (year,)
     "surveillance": Port(Surveillance, "lists", lambda a: a[0]),  # (day,)
     "totalReturn": Port(TotalReturn, "tri", lambda a: a[2]),  # (name, start, end)
+    "contractMaster": Port(ContractMaster, "contracts", lambda a: a[0]),  # (as_of,)
+    "contractBars": Port(DailyBars, "bars", lambda a: a[0]),  # (day, symbols): futures' and options' day bars, not the stock rules
 }
 
 
@@ -241,8 +244,8 @@ class Router:
         For the data sets in EMPTY_FAILS_OVER an empty answer (None or nothing in it) is a "source_empty" warning and the next source
         is asked; when every answer is empty the last one is returned with its source. Corporate actions and holidays take an empty
         answer as an answer. dailyBars here is one symbol's history: validated, rolled back (next source) when too_many_rejects, rows
-        tagged with source; indexBars and totalReturn frames are tagged with source too. Raises NotPublished when no source gave data
-        and every source failure was NotPublished (an empty answer is not a failure)."""
+        tagged with source; indexBars, totalReturn and contractBars frames are tagged with source too (not validated here). Raises
+        NotPublished when no source gave data and every source failure was NotPublished (an empty answer is not a failure)."""
         if dataset not in DATASETS:
             raise ValueError(f"unknown dataset {dataset!r}; one of {sorted(DATASETS)}")
         port = DATASETS[dataset]

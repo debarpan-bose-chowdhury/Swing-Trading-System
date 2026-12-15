@@ -1,7 +1,8 @@
 """Configuration: the packaged config.json overlaid by a file of the user's, the database folder, and the sources a run uses.
 
-load_config refuses a key the packaged file doesn't have (a typo would otherwise be ignored silently), except inside a block whose
-default is null (indexAliases, nseFiles.tapeRules, paths.home), which the overlay gives whole. Secrets are never in config: SmartAPI
+load_config refuses a key the packaged file doesn't have (a typo would otherwise be ignored silently), except sources.contractMaster and
+sources.contractBars (OPTIONAL_SOURCES: futures and options, not fetched unless an overlay names their sources), and inside a block whose
+default is null (indexAliases, underlyingAliases, nseFiles.tapeRules, paths.home), which the overlay gives whole. Secrets are never in config: SmartAPI
 reads ANGEL_* and the mailer SMTP_USER / SMTP_PASSWORD from the environment, filled in from the credentials file (load_env).
 """
 
@@ -25,16 +26,23 @@ CREDENTIALS_FILE = Path(__file__).with_name("credentials.env")  # git-ignored; c
 SECRET_NAMES = (*CREDENTIALS, "SMTP_USER", "SMTP_PASSWORD")
 FREE_KEYS = {"_comment"}  # allowed anywhere in an overlay
 SOURCE_NAMES = ("nse_files", "nse_site", "smartapi", "yahoo", "niftyindices")
+OPTIONAL_SOURCES = ("contractMaster", "contractBars")  # data sets config.json leaves out (none fetched); an overlay may add their blocks
+UNDERLYING_ALIASES = {"NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK"}  # NSE F&O name -> the stored index (config underlyingAliases: null)
 
 log = logging.getLogger("marketdata.config")
 
 
 def _overlay(base: dict, extra: dict, where: str) -> dict:
-    """base with extra's keys laid over it; a key base lacks raises ValueError naming its path."""
+    """base with extra's keys laid over it; a key base lacks raises ValueError naming its path (but an OPTIONAL_SOURCES block)."""
     out = dict(base)
     for key, value in extra.items():
         path = f"{where}.{key}" if where else key
         if key in FREE_KEYS:
+            out[key] = value
+            continue
+        if key not in base and where == "sources" and key in OPTIONAL_SOURCES:
+            if not isinstance(value, dict) or not isinstance(value.get("order"), list) or set(value) - {"order", "chosen", *FREE_KEYS}:
+                raise ValueError(f"config {path} must be {{\"order\": [source names], \"chosen\": false}}, got {value!r}")
             out[key] = value
             continue
         if key not in base:
@@ -108,8 +116,15 @@ def local_dirs(cfg: dict) -> list[Path]:
 
 
 def orders(cfg: dict) -> dict[str, list[str]]:
-    """Data set -> its source names in order (config sources.<dataset>.order)."""
+    """Data set -> its source names in order (config sources.<dataset>.order); a data set with no block has no sources."""
     return {dataset: list(block["order"]) for dataset, block in cfg["sources"].items()}
+
+
+def underlying_aliases(cfg: dict) -> dict[str, str]:
+    """A contract's underlying as an F&O source names it -> the stored instrument's symbol (config underlyingAliases, given whole; null:
+    UNDERLYING_ALIASES), so NSE's "NIFTY" finds the stored "NIFTY 50" instead of becoming a second Nifty."""
+    block = cfg.get("underlyingAliases")
+    return dict(UNDERLYING_ALIASES if block is None else block)
 
 
 class CalendarRef:

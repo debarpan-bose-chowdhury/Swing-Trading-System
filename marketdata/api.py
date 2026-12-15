@@ -15,6 +15,9 @@ can write while a MarketData stays open for hours. reading() holds one connectio
 update waits for it). Every cache is dropped when a write has committed since it was filled (the store's generation), so an open
 MarketData sees each new day. After close() every call raises. A MarketData and its views are for one thread.
 
+bars and panel read the stock market unless kind= names another kind ("index", "future", "option"; spec 6.11); a future's or an
+option's rows carry open_interest too. frame_compat and actions are for stocks only.
+
 Unknown symbols are left out of bars, panel and frame_compat without a warning, and an older symbol comes back under the name it held
 on the view's day (panel(["S03"]) has a column NEWCO): index by the returned names (Task 17's adapter decides on a mapping).
 """
@@ -49,6 +52,13 @@ PANEL_FIELDS = (*PRICES, "volume", "value")
 LONG_COLS = ["symbol", "date", "open", "high", "low", "close", "volume", "value", "source"]
 COMPAT_COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]  # today's COLS (app.market.common, backtest.adjust)
 ACTION_COLS = ["symbol", "ex_date", "kind", "ratio", "amount", "source"]
+CONTRACT_KINDS = ("future", "option")  # their bars and panels carry open_interest
+
+
+def _kind(kind: str) -> str:
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
+    return kind
 
 
 class MarketData:
@@ -129,25 +139,27 @@ class MarketData:
     def _rows(self, symbols, kind: str, start: str | None, end: str | None) -> pd.DataFrame:
         pairs = self._c.resolve(symbols, kind)
         if not pairs:
-            return pd.DataFrame(columns=["instrument_id", *LONG_COLS])
+            return pd.DataFrame(columns=["instrument_id", *LONG_COLS, "open_interest"])
         df = self._shared.store.bars([i for i, _ in pairs], start, _earlier(end, self.cut))
         return df.assign(symbol=df.instrument_id.map(dict(pairs)))
 
     @_reads
     def bars(self, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
-             adjusted_as_of: str | None = None) -> pd.DataFrame:  # fmt: skip
+             adjusted_as_of: str | None = None, kind: str = "equity") -> pd.DataFrame:  # fmt: skip
         """Stock bars, long: symbol, date, open, high, low, close, volume, value, source, by symbol and date. symbols: a list (or one;
         None: every stock of the view); start, end inclusive (None: open). value stays raw (money); adjusted volume is float64.
-        adjusted_as_of: adjust with the actions known on that day only (module text)."""
+        adjusted_as_of: adjust with the actions known on that day only (module text). kind: the instruments read (default the stocks);
+        a future's or an option's bars add open_interest (float64) and, having no actions, are the same in every adjust mode."""
         _mode(adjust)
         cut = self._factor_cut(adjusted_as_of)
-        df = self._rows(symbols, "equity", start, end)
+        df = self._rows(symbols, _kind(kind), start, end)
         if adjust != "raw" and len(df):
             iid, days = df.instrument_id.to_numpy(np.int64), to_days(df.date.to_numpy(str))
             price = self._factor(iid, days, adjust, cut)
             shares = price if adjust == "splits" else self._factor(iid, days, "splits", cut)
             df = df.assign(**{c: df[c].to_numpy(np.float64) * price for c in PRICES}, volume=df.volume.to_numpy(np.float64) / shares)
-        return df[LONG_COLS].sort_values(["symbol", "date"], kind="stable").reset_index(drop=True)
+        cols = [*LONG_COLS, "open_interest"] if kind in CONTRACT_KINDS else LONG_COLS
+        return df[cols].sort_values(["symbol", "date"], kind="stable").reset_index(drop=True)
 
     @_reads
     def frame_compat(self, symbol: str, start: str | None = None, end: str | None = None, adjusted_as_of: str | None = None) -> pd.DataFrame:
@@ -166,15 +178,16 @@ class MarketData:
 
     @_reads
     def panel(self, field: str, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
-              adjusted_as_of: str | None = None) -> pd.DataFrame:  # fmt: skip
+              adjusted_as_of: str | None = None, kind: str = "equity") -> pd.DataFrame:  # fmt: skip
         """Date x symbol (ISO dates ascending; symbols as asked, None: every stock by name) of one field: a price (adjusted), volume
         (in split-adjusted shares unless raw) or value (raw). NaN where a stock has no bar. adjusted_as_of: adjust with the actions
-        known on that day only."""
-        if field not in PANEL_FIELDS:
-            raise ValueError(f"field must be one of {PANEL_FIELDS}, got {field!r}")
+        known on that day only. kind: the instruments read (default the stocks); for a future or an option field may also be
+        open_interest (raw)."""
+        if field not in PANEL_FIELDS and not (field == "open_interest" and kind in CONTRACT_KINDS):
+            raise ValueError(f"field must be one of {PANEL_FIELDS} (or open_interest for a future or option), got {field!r} for kind {kind!r}")
         _mode(adjust)
         cut = self._factor_cut(adjusted_as_of)
-        pairs = self._c.resolve(symbols, "equity")
+        pairs = self._c.resolve(symbols, _kind(kind))
         names = pd.Index([n for _, n in pairs], name="symbol")
         ids = np.array([i for i, _ in pairs], dtype=np.int64)
         arr = self._shared.store.bar_arrays(ids, start, _earlier(end, self.cut), [field]) if len(ids) else {"day": ids}
@@ -188,7 +201,7 @@ class MarketData:
         col[ids] = np.arange(len(ids))
         out = np.full((len(uniq), len(ids)), np.nan)
         out[(np.cumsum(has) - 1)[day - d0], col[arr["instrument_id"]]] = arr[field]
-        if adjust != "raw" and field != "value":
+        if adjust != "raw" and field not in ("value", "open_interest"):
             scheds = self._shared.factors.many(ids.tolist(), cut, "splits" if field == "volume" else adjust)
             for c, iid in enumerate(ids.tolist()):
                 if len(scheds[iid].ends):
@@ -212,13 +225,12 @@ class MarketData:
     @_reads
     def instruments(self, kind: str = "equity", underlying: str | None = None, expiry: str | None = None) -> pd.DataFrame:
         """The instruments of kind that exist on the view's day, by symbol: read.view.OUT_COLS (listed: the stored listing or the first
-        bar, whichever is earlier; first_bar, last_bar on the day; active: a bar in the last quality.dormantAfterSessions sessions)."""
-        if kind not in KINDS:
-            raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
+        bar, whichever is earlier; first_bar, last_bar on the day; active: a bar in the last quality.dormantAfterSessions sessions).
+        underlying: the stored name, or the F&O source's name for it (config underlyingAliases: "NIFTY" finds "NIFTY 50")."""
         r = self._c.rows
-        r = r[r.kind == kind]
+        r = r[r.kind == _kind(kind)]
         if underlying is not None:
-            r = r[r.underlying == underlying]
+            r = r[r.underlying == config.underlying_aliases(self._shared.cfg).get(underlying, underlying)]
         if expiry is not None:
             r = r[r.expiry == _iso("expiry", expiry)]
         return r.drop(columns="instrument_id").reset_index(drop=True)

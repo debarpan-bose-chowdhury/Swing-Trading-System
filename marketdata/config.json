@@ -1,5 +1,5 @@
 {
-  "_comment": "Defaults for python -m marketdata. A file named by MARKETDATA_CONFIG overrides any key here (unknown keys are refused). The source orders are PROVISIONAL placeholders (chosen: false) until Deba runs python -m marketdata verify on Beast and picks the main source and backups from its numbers (spec section 12); dailyBars starts with nse_files, today's app source.",
+  "_comment": "Defaults for python -m marketdata. A file named by MARKETDATA_CONFIG overrides any key here (unknown keys are refused). The source orders are PROVISIONAL placeholders (chosen: false) until Deba runs python -m marketdata verify on Beast and picks the main source and backups from its numbers (spec section 12); dailyBars starts with nse_files, today's app source. No futures or options are fetched (spec 6.11): an overlay may add sources.contractMaster and sources.contractBars blocks (an order and chosen, like the others) once a source for them exists; underlyingAliases (null: NIFTY -> NIFTY 50, BANKNIFTY -> NIFTY BANK) maps a contract's underlying as the F&O source names it to the stored index or stock.",
   "paths": {
     "home": null
   },
@@ -46,6 +46,7 @@
   "indices": ["NIFTY 50", "NIFTY BANK", "SENSEX"],
   "tri": ["NIFTY 50"],
   "indexAliases": null,
+  "underlyingAliases": null,
   "nseFiles": {
     "_comment": "localDirs: folders read for a day's bhavcopy (<ISO day>.csv, or a <ISO day>.missing marker) before the network; a relative entry resolves against the repository root, so the default is the backtest's raw bhavcopy cache (spec 6.10). cacheDir: relative to the database folder.",
     "cacheDir": "cache/nse_files",

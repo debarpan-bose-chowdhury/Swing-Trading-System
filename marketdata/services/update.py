@@ -2,11 +2,12 @@
 
 Order: calendar -> stock bars (every session since the newest stored, by the day pass: each day's instrument list with its bars, so
 a missed span has its listings, delistings and renames on their own days; then the sample check against the next source) ->
-instruments (today's list, when the day pass didn't store it) -> market caps -> index bars -> corporate actions -> surveillance lists
--> TRI -> health summary (and mail, if set, when the run has news: services.mailer). The spec lists instruments before bars; they
-come after so a rename inside a missed span is dated on its day, not on today. The run holds the writer lock throughout (another
-writer: busy, exit 2, nothing written). Each step commits on its own and works out what to fetch from the store, so running twice does
-nothing the second time and a missed or failed run is caught up by the next one.
+instruments (today's list, when the day pass didn't store it) -> market caps -> index bars -> futures and options (services.contracts;
+none fetched while config contractMaster's order is empty, the default) -> corporate actions -> surveillance lists -> TRI -> health
+summary (and mail, if set, when the run has news: services.mailer). The spec lists instruments before bars; they come after so a rename
+inside a missed span is dated on its day, not on today. The run holds the writer lock throughout (another writer: busy, exit 2, nothing
+written). Each step commits on its own and works out what to fetch from the store, so running twice does nothing the second time and a
+missed or failed run is caught up by the next one.
 
 Exit codes: 0 ok, 1 failed or partial (a step failed; earlier steps stay committed), 2 busy, 3 behind (the newest final session's
 stock bars or benchmark bar aren't out yet, a data set needs a backfill first, or no backfill has yet covered config historyStart:
@@ -23,7 +24,7 @@ from datetime import datetime
 from marketdata.config import CalendarRef, SourceSet, build_sources, home, load_env
 from marketdata.core.calendar import Calendar
 from marketdata.errors import Busy
-from marketdata.services import actions, barstep, mailer, reference, steps
+from marketdata.services import actions, barstep, contracts, mailer, reference, steps
 from marketdata.services.history import history_problems
 from marketdata.services.run import CLEARED, CallLog, Run, RunResult, busy, next_run_id, standing_refusals
 from marketdata.storage.duckdb_store import Store
@@ -97,6 +98,7 @@ def _update(cfg: dict, now: datetime, sources, store: Store, env: Mapping[str, s
             run.step("instruments", lambda: reference.instruments_step(run))
             run.step("marketCaps", lambda: reference.day_only_step(run, "marketCaps", "caps"))
             run.step("indexBars", lambda: steps.index_step(run, list(cfg["indices"])))
+            run.step("contractMaster", lambda: contracts.contracts_step(run, prev))  # after the indices: their contracts' underlyings
             run.step("corporateActions", lambda: actions.actions_step(run, prev))
             run.step("surveillance", lambda: reference.day_only_step(run, "surveillance", "surveillance"))
             run.step("totalReturn", lambda: reference.tri_step(run))
