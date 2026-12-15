@@ -178,7 +178,14 @@ class CallTests(unittest.TestCase):
     def test_the_client_exposes_no_order_or_gtt_method(self):
         names = [n for n in dir(Broker) if not n.startswith("_")]
         self.assertFalse([n for n in names if "order" in n.lower() or "gtt" in n.lower() or "place" in n.lower()])
-        self.assertFalse([r for r in broker.ROUTES if "order/v1/place" in broker.ROUTES[r][1] or "gtt" in broker.ROUTES[r][1]])
+        self.assertEqual(broker.ROUTES, {  # exactly the read-only set: a new route (an order, a modify, a cancel, a GTT) fails here
+            "login": ("POST", "/rest/auth/angelbroking/user/v1/loginByPassword"),
+            "logout": ("POST", "/rest/secure/angelbroking/user/v1/logout"),
+            "holdings": ("GET", "/rest/secure/angelbroking/portfolio/v1/getHolding"),
+            "positions": ("GET", "/rest/secure/angelbroking/order/v1/getPosition"),
+            "tradebook": ("GET", "/rest/secure/angelbroking/order/v1/getTradeBook"),
+            "funds": ("GET", "/rest/secure/angelbroking/user/v1/getRMS"),
+        })
 
 
 class ProbeTests(unittest.TestCase):

@@ -5,9 +5,12 @@ from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from app.market.common import COLS
 from app.risk import stops
+
+pytestmark = pytest.mark.slow  # an equivalence oracle (A-4): CI runs it, -m "not slow" leaves it out
 
 K, LO, HI, PERIOD = 3.5, 0.18, 0.28, 20
 

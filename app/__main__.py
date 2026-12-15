@@ -16,6 +16,8 @@ SECURITY_HEADERS = {
 
 
 class ApplicationHandler(BaseHTTPRequestHandler):
+    timeout = 10  # seconds a connection may sit idle, the TLS handshake included (it runs here, not in accept())
+
     def version_string(self) -> str:
         return "app"  # do not leak server/Python versions
 
@@ -44,12 +46,18 @@ def main() -> None:
     if not certfile or not keyfile:
         raise RuntimeError("TLS_CERTFILE and TLS_KEYFILE must be set for HTTPS.")
 
-    server = ThreadingHTTPServer(("0.0.0.0", port), ApplicationHandler)
+    tls_server(("0.0.0.0", port), certfile, keyfile).serve_forever()
+
+
+def tls_server(address: tuple[str, int], certfile: str, keyfile: str) -> ThreadingHTTPServer:
+    """The HTTPS server. The handshake is left to each connection's thread (do_handshake_on_connect=False), so a client that
+    connects and sends nothing holds only its own thread, for at most ApplicationHandler.timeout, and not accept()."""
+    server = ThreadingHTTPServer(address, ApplicationHandler)
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(certfile=certfile, keyfile=keyfile)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    server.serve_forever()
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    return server
 
 
 if __name__ == "__main__":
