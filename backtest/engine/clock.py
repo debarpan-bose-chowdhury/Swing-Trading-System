@@ -2,8 +2,8 @@
 
 from datetime import date
 
+from backtest.data import BENCHMARK_MAX_GAP
 from backtest.engine.feed import Feed
-from backtest.prep import BENCHMARK_MAX_GAP
 from marketdata.core.calendar import Calendar
 
 

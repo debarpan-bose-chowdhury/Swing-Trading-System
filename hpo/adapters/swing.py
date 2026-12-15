@@ -27,7 +27,7 @@ import pandas as pd
 
 from app.strategy.registry import strategy_class
 from app.strategy.tunable import as_plain
-from backtest import config, prep, workers
+from backtest import config, workers
 from backtest import data as bt_data
 from backtest import run as backtest_run
 from backtest.config import app_configs, deep_merge
@@ -199,7 +199,7 @@ class SwingGuard:
     def first_locked_day(self) -> str:
         dates = backtest_run.index_frame(self.md or bt_data.open_market()).Date
         if dates.empty:
-            raise prep.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
+            raise bt_data.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
         return self.holdout.peek_start(str(dates.iloc[-1]))[0]
 
     def openings(self, strategy: str) -> int:
@@ -358,7 +358,7 @@ def check_overlays(strategy: str, overlays: list[str]) -> None:
 class SwingEngine:
     """The backtest engine of backtest/run.py over app/strategy, as the CLI uses it."""
 
-    errors = (prep.MissingInput, backtest_run.Refused, HoldoutError)
+    errors = (bt_data.MissingInput, backtest_run.Refused, HoldoutError)
 
     def build_setup(self, spec: StudySpec) -> Setup:
         """Refuses overlays that escape the strategy's limits, a space they don't allow, and a stored TRI that doesn't cover

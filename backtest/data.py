@@ -38,6 +38,7 @@ from marketdata.api import MarketData
 from marketdata.core.calendar import Calendar
 
 INDEX_NAME = "NIFTY 50"  # the store's name of the benchmark index and of its TRI
+BENCHMARK_MAX_GAP = 5  # trading sessions a TRI may miss at either end of a run's span (backtest.run) and the clock's longest index gap
 DIVIDEND_COLS = ["Ticker", "ExDate", "Amount"]
 log = logging.getLogger(__name__)
 

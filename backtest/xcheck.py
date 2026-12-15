@@ -22,7 +22,7 @@ import pandas as pd
 
 from app.analyst import regime
 from app.risk import evaluator
-from backtest import config, prep, run
+from backtest import config, run
 from backtest import data as bt_data
 from backtest.engine import analyzer
 
@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         return _check(a)
-    except prep.MissingInput as e:  # exit codes as backtest.run's
+    except bt_data.MissingInput as e:  # exit codes as backtest.run's
         print(f"xcheck: {e}", file=sys.stderr)
         return 3
     except run.Refused as e:
@@ -179,7 +179,7 @@ def _check(a: argparse.Namespace) -> int:
     md = bt_data.open_market()
     index = run.index_frame(md)
     if index.empty:
-        raise prep.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
+        raise bt_data.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
     # The holdout stays locked here: the start is only peeked (never pinned or recorded) and the data is cut before it, as a locked
     # run of backtest.run is. Holdout results come only from run.py's recorded --open-holdout.
     hstart, _ = run.holdout_of(cfg).peek_start(index.Date.iloc[-1])

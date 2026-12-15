@@ -17,7 +17,7 @@ import pandas as pd
 
 from app.strategy import registry
 from app.strategy.base import Decision
-from backtest import config, prep
+from backtest import config
 from backtest import data as bt_data
 from backtest import run as runner
 from backtest.engine import loop, report
@@ -411,7 +411,7 @@ class Benchmark(Runner):
 
 
 class TriCoverage(Runner):
-    """A stored TRI that does not cover the run's span (beyond prep.BENCHMARK_MAX_GAP sessions at either end) is refused before
+    """A stored TRI that does not cover the run's span (beyond bt_data.BENCHMARK_MAX_GAP sessions at either end) is refused before
     the holdout is checked, opened, pinned or recorded, and before anything is simulated; --check fails on it too."""
 
     def refused(self, *argv: str) -> str:
@@ -451,7 +451,7 @@ class TriCoverage(Runner):
     def test_a_gap_inside_the_tri_longer_than_benchmark_max_gap_is_refused(self):
         """No source checks the TRI for gaps (import-tri, the update, the backfill): the run refuses more than BENCHMARK_MAX_GAP
         sessions in a row missing inside its span, and names the first such gap; a shorter gap, or one outside the span, passes."""
-        n, idx = prep.BENCHMARK_MAX_GAP, self.frames["^NSEI"]
+        n, idx = bt_data.BENCHMARK_MAX_GAP, self.frames["^NSEI"]
 
         def holed(*holes: range) -> None:
             missing = {self.days[i] for r in holes for i in r}
@@ -465,7 +465,7 @@ class TriCoverage(Runner):
         self.assertEqual(self.simulate()["benchmark"], "tri")
 
     def test_a_gap_within_benchmark_max_gap_is_accepted(self):
-        n = prep.BENCHMARK_MAX_GAP
+        n = bt_data.BENCHMARK_MAX_GAP
         self.tri(400 + n, 559 - n)  # the locked run spans days[400] .. days[559]
         r = self.simulate()
         self.assertEqual(r["benchmark"], "tri")
@@ -559,7 +559,7 @@ class StartChecks(Runner):
 
 class IndexGaps(Runner):
     """A trading day the stored index lacks (as 2019-02-13 and 2019-03-29 in the real data) is still a session: the previous index
-    close is carried, a BENCH_GAP warning names the day, and more than prep.BENCHMARK_MAX_GAP such days in a row stop the run."""
+    close is carried, a BENCH_GAP warning names the day, and more than bt_data.BENCHMARK_MAX_GAP such days in a row stop the run."""
 
     def drop_index(self, days: list[str]) -> None:
         self.assertEqual(self.market.drop_bars("^NSEI", days), len(days))
@@ -594,7 +594,7 @@ class IndexGaps(Runner):
         so it raises no BENCH_GAP and no index-gap label; a gap longer than BENCHMARK_MAX_GAP wholly before the start is left as
         stored, and the run that starts after it finishes."""
         before = self.simulate()
-        short, long = [self.days[350]], self.days[200:201 + prep.BENCHMARK_MAX_GAP]
+        short, long = [self.days[350]], self.days[200:201 + bt_data.BENCHMARK_MAX_GAP]
         self.drop_index(short + long)
         r = self.simulate()
         self.assertEqual(r["window"]["sessions"], before["window"]["sessions"])
@@ -604,7 +604,7 @@ class IndexGaps(Runner):
             self.simulate(start=self.days[150])  # a start before the long gap stops on it
 
     def test_more_than_benchmark_max_gap_in_a_row_is_refused(self):
-        n = prep.BENCHMARK_MAX_GAP
+        n = bt_data.BENCHMARK_MAX_GAP
         gap = self.days[450:451 + n]
         self.drop_index(gap)
         with self.assertRaisesRegex(ValueError, f"no benchmark row for {gap[0]} to {gap[-1]}: {n + 1} consecutive trading days"):

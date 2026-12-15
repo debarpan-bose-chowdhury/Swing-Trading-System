@@ -23,7 +23,7 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a f
   the price index.
 - --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
 - The write-off share of a held name whose series ended is ledger.writeOffShare (the compare overlays set 0, 0.5 and 1).
-- A stored Nifty 50 TRI must cover the run's first and last session (up to prep.BENCHMARK_MAX_GAP sessions short at either end,
+- A stored Nifty 50 TRI must cover the run's first and last session (up to bt_data.BENCHMARK_MAX_GAP sessions short at either end,
   and no more than that many missing in a row inside the span);
   otherwise the run is refused before anything is opened or recorded, and --check fails, so a stale TRI cannot skew a verdict.
 - The prices, index, universe, dividends, TRI and trading calendar come from the market data store (backtest.data, read-only;
@@ -47,7 +47,7 @@ import pandas as pd
 from app.analyst import regime
 from app.risk import evaluator
 from app.strategy import registry
-from backtest import checks, config, diagnose, pit, prep, surv_proxy, tax, workers, xcheck
+from backtest import checks, config, diagnose, pit, surv_proxy, tax, workers, xcheck
 from backtest import data as bt_data
 from backtest.dividends import Dividends
 from backtest.engine import analyzer, clock, evaluation, loop, report
@@ -126,14 +126,14 @@ def tri_dates(md) -> list[str] | None:
 
 
 def _first_hole(tri: list[str], span: list[str]) -> list[str] | None:
-    """The first run of more than prep.BENCHMARK_MAX_GAP sessions of span in a row, between the TRI's first and last rows, that the
+    """The first run of more than bt_data.BENCHMARK_MAX_GAP sessions of span in a row, between the TRI's first and last rows, that the
     TRI has no row for; None when there is none."""
     have, hole = set(tri), []
     for d in [*span, None]:  # None ends the last run
         if d is not None and tri[0] <= d <= tri[-1] and d not in have:
             hole.append(d)
             continue
-        if len(hole) > prep.BENCHMARK_MAX_GAP:
+        if len(hole) > bt_data.BENCHMARK_MAX_GAP:
             return hole
         hole = []
     return None
@@ -141,7 +141,7 @@ def _first_hole(tri: list[str], span: list[str]) -> list[str] | None:
 
 def tri_gap(tri: list[str], index: list[str], start: str, end: str) -> str | None:
     """Why the TRI does not cover the run's span, or None when it does. The span is the index's rows from start to end (the run's
-    sessions); up to prep.BENCHMARK_MAX_GAP of them may fall before the TRI's first row or after its last, or be missing in a row
+    sessions); up to bt_data.BENCHMARK_MAX_GAP of them may fall before the TRI's first row or after its last, or be missing in a row
     inside it (no source checks the stored TRI for gaps: import-tri, the update and the backfill all write it). A TRI that stops
     short or has a long hole would give a benchmark over a different period than the strategy's."""
     span = [d for d in index if start <= d <= end]
@@ -151,14 +151,14 @@ def tri_gap(tri: list[str], index: list[str], start: str, end: str) -> str | Non
         return f"the stored Nifty 50 TRI is empty but the run spans {span[0]} to {span[-1]}"
     early, late = sum(d < tri[0] for d in span), sum(d > tri[-1] for d in span)
     hole = _first_hole(tri, span)
-    if early <= prep.BENCHMARK_MAX_GAP and late <= prep.BENCHMARK_MAX_GAP and hole is None:
+    if early <= bt_data.BENCHMARK_MAX_GAP and late <= bt_data.BENCHMARK_MAX_GAP and hole is None:
         return None
     short = [f"{n} session(s) {where}" for n, where in ((early, f"before its first row {tri[0]}"), (late, f"after its last row {tri[-1]}"))
-             if n > prep.BENCHMARK_MAX_GAP]
+             if n > bt_data.BENCHMARK_MAX_GAP]
     if hole is not None:
         short.append(f"{len(hole)} session(s) in a row missing from {hole[0]} to {hole[-1]}")
     return (f"the stored Nifty 50 TRI ({tri[0]} to {tri[-1]}) does not cover the run's span {span[0]} to {span[-1]}: "
-            f"{' and '.join(short)} (at most {prep.BENCHMARK_MAX_GAP} allowed); import a TRI file that covers the data with "
+            f"{' and '.join(short)} (at most {bt_data.BENCHMARK_MAX_GAP} allowed); import a TRI file that covers the data with "
             "python -m marketdata import-tri FILE, or choose --start/--end inside the TRI")
 
 
@@ -197,7 +197,7 @@ def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
     idx = index_frame(md)
     dates = list(idx.Date)
     if not dates:
-        raise prep.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
+        raise bt_data.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
     holdout = holdout_of(cfg)
     hstart, _ = holdout.peek_start(dates[-1])  # pinned below, once nothing refuses the run
     end = end or cfg["window"]["end"]
@@ -614,7 +614,7 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
             notes.append("tax schedule is a draft: set tax.confirmed once you have verified it")
         try:
             md = bt_data.open_market()
-        except prep.MissingInput as e:
+        except bt_data.MissingInput as e:
             notes.append(f"no market data store: {e}; the holdout start and the TRI are not checked here")
             md = None
         idx = index_frame(md) if md else pd.DataFrame(columns=["Date"])
@@ -631,7 +631,7 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
                          "(python -m marketdata import-tri FILE)")
         elif dates:  # the widest span a run uses: an opened run's, from the default start to the end of the data (or window.end)
             _check_tri(cfg, tri, idx, None, cfg["window"]["end"] or dates[-1], None)
-            notes.append(f"Nifty 50 TRI covers the runs' span (up to {prep.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
+            notes.append(f"Nifty 50 TRI covers the runs' span (up to {bt_data.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
     except Exception as e:
         print(f"run: check FAILED: {e!r}", file=sys.stderr)
         return 1
@@ -701,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         run_one(load_config(args.overlay, args.set, args.strategy), args.start, args.end, args.open_holdout, args.reopen_holdout, args.losses)
         return 0
-    except prep.MissingInput as e:
+    except bt_data.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)
         return 3
     except (Refused, evaluation.HoldoutError) as e:

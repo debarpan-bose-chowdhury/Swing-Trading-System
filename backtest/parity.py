@@ -48,7 +48,7 @@ from app.shared import market
 from app.shared.clock import IST
 from app.shared.files import atomic
 from app.strategy.live_rules import LiveRules
-from backtest import config, prep
+from backtest import config
 from backtest import data as bt_data
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
@@ -340,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         bad = sum(1 for part in ("targets", "signals") for r in report.get(part, {}).get("rows", []) if r["status"] in ("DIFF", "NO_BACKTEST_ROW"))
         print(f"parity: wrote {out}; " + ("MISMATCHES FOUND" if bad else "no mismatches (refused replays are listed above, not counted)"))
         return 1 if bad else 0
-    except prep.MissingInput as e:
+    except bt_data.MissingInput as e:
         print(f"parity: {e}", file=sys.stderr)
         return 3
     except Exception as e:

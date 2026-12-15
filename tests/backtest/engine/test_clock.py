@@ -9,11 +9,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from backtest.data import calendar_file
+from backtest.data import BENCHMARK_MAX_GAP, calendar_file
 from backtest.engine.clock import sessions
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
-from backtest.prep import BENCHMARK_MAX_GAP
 from marketdata.core.calendar import Calendar
 from tests.backtest.helpers import bars, weekdays
 
