@@ -308,9 +308,9 @@ class TestSwingAdapter(SwingWorld):
             check_overlays("live_rules", [over])
 
     def test_an_invalid_config_is_named_as_such(self):
-        costs = self.overlay("costs", {"overrides": {"risk": {"costs": {"brokerage": 0}}}})
-        with pytest.raises(ValueError, match="can't be read or the config is invalid: overrides.risk.costs has no effect"):
-            check_overlays("live_rules", [costs])
+        buffer = self.overlay("buffer", {"overrides": {"risk": {"sizing": {"cashBufferPct": 5}}}})
+        with pytest.raises(ValueError, match="can't be read or the config is invalid: sizing: percentages must be in"):
+            check_overlays("live_rules", [buffer])
 
     def test_an_overlay_cannot_move_the_holdout(self):
         """The guard reads the holdout from the base config, and check_overlays refuses an overlay that moves it."""

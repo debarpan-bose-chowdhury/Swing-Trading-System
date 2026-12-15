@@ -2,6 +2,7 @@ import contextlib
 import copy
 import io
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -31,24 +32,15 @@ class ConfigTests(unittest.TestCase):
     def test_tax_schedule_must_ascend(self):
         self.bad(lambda c: c["tax"]["schedule"].reverse())
 
-    def test_composition_and_window(self):
-        self.bad(lambda c: c["capital"].update(composition={"LargeCap": 1.0}))  # removed: the analyst composition is the only one
+    def test_window(self):
         self.bad(lambda c: c["window"].update(start="2008-13-01"))
 
     def test_stress_windows_and_compute(self):
         self.bad(lambda c: c["stress"].update(x=[["2020-02-01", "2019-01-01"]]))
         self.bad(lambda c: c["compute"].update(workers=9))
 
-    def test_old_realism_switches_are_refused(self):
-        self.bad(lambda c: c["fill"].update(realism={"bands": False}))  # removed: the realism models are the execution block
-        self.bad(lambda c: c["execution"].update(circuitLocks=True))  # replaced by execution.circuitBandPct
-
     def test_circuit_band_pct_is_off_by_default_and_a_per_bucket_band(self):
         self.assertIsNone(cfg()["execution"]["circuitBandPct"])  # off: the default run has no circuit locks
-        with self.assertRaisesRegex(ValueError, "circuitBandPct"):
-            c = cfg()
-            c["execution"]["circuitLocks"] = True
-            config.validate(c)  # the refusal points to the new key
         for bad in (0, 20, {}, {"LargeCap": 0}, {"LargeCap": -5}, {"LargeCap": 120}, {"LargeCap": True}, {"LargeCap": "20"}):
             self.bad(lambda c, bad=bad: c["execution"].update(circuitBandPct=bad))
         with self.assertRaisesRegex(ValueError, "unknown"):
@@ -59,17 +51,10 @@ class ConfigTests(unittest.TestCase):
             c = cfg()
             c["execution"]["circuitBandPct"] = good
             config.validate(c, buckets=["LargeCap", "MidCap", "SmallCap"])  # a bucket left out has no band (no lock)
-        c = cfg()
-        c["execution"]["circuitLocks"] = False  # the old switch set false is accepted: it changes nothing
-        config.validate(c)
 
     def test_write_off_share_is_a_ledger_setting(self):
         c = cfg()
         self.assertEqual(c["ledger"]["writeOffShare"], 0.0)  # the default run writes nothing off (spec 16.2)
-        self.assertNotIn("vanishHaircuts", c["universe"])  # the old engine's compare levels: removed
-        old = cfg()
-        old["universe"]["vanishHaircuts"] = [0.5, 1.0]
-        config.validate(old)  # an old overlay that still sets the key is ignored, not refused
         for v in (-0.1, 1.5, True, "0.5", None):
             self.bad(lambda c, v=v: c["ledger"].update(writeOffShare=v))
         self.bad(lambda c: c["ledger"].pop("writeOffShare"))
@@ -78,8 +63,43 @@ class ConfigTests(unittest.TestCase):
             ok["ledger"]["writeOffShare"] = v
             config.validate(ok)
 
-    def test_unsupported_fill_mode(self):
-        self.bad(lambda c: c["fill"].update(mode="vwap"))
+
+class UnknownKeys(unittest.TestCase):
+    """An overlay or --set key that backtest.json (under overrides: the live config) does not have is refused, naming the file
+    and the key (D-4); the old keys that had a hint are now refused the same way."""
+
+    def refused(self, over: dict, key: str, base: dict | None = None) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "over.json")
+            path.write_text(json.dumps(over))
+            with self.assertRaisesRegex(ValueError, f"^{re.escape(f'{path}: {key}: unknown key')}$"):
+                config.apply_overlay(base or cfg(), str(path))
+
+    def test_an_unknown_overlay_key_at_any_depth_is_refused(self):
+        self.refused({"capitl": {"inr": 5}}, "capitl")
+        self.refused({"execution": {"slippage": {"modle": "sqrt"}}}, "execution.slippage.modle")
+        self.refused({"overrides": {"risk": {"sizing": {"noSuchKey": 3}}}}, "overrides.risk.sizing.noSuchKey")
+        self.refused({"overrides": {"analyst": {"strategies": {"BULL": {"LargeCap": {"topN": 3}}}}}},
+                     "overrides.analyst.strategies.BULL.LargeCap.topN")
+        self.refused({"strategy": {"lookback": 5}}, "strategy.lookback")  # nothing passes other strategy keys on
+        for old, key in (({"broker": {}}, "broker"), ({"fill": {"mode": "vwap"}}, "fill.mode"), ({"fill": {"realism": {}}}, "fill.realism"),
+                         ({"capital": {"composition": {}}}, "capital.composition"), ({"execution": {"circuitLocks": False}}, "execution.circuitLocks"),
+                         ({"universe": {"vanishHaircuts": [0.5]}}, "universe.vanishHaircuts")):
+            self.refused(old, key)
+
+    def test_known_keys_names_and_values_below_a_null_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "over.json")
+            path.write_text(json.dumps({"_note": "x", "ledger": {"_note": "y"}, "strategy": {"label": "x"},
+                                        "stress": {"2030 crash": [["2030-01-01", "2030-02-01"]]}, "execution": {"volumeCapPct": {"LargeCap": 1}},
+                                        "overrides": {"analyst": {"selector": {"trendBuffer": 0, "keepRank": 20}}}}))
+            config.validate(config.apply_overlay(cfg(), str(path)))
+
+    def test_an_unknown_set_path_is_refused(self):
+        for item, key in (("risk.sizing.noSuchKey=3", "risk.sizing.noSuchKey"), ("analyst.selector.nosuch=1", "analyst.selector.nosuch"),
+                          ("analyst.composition={\"Mega\": 1}", "analyst.composition.Mega")):
+            with self.assertRaisesRegex(ValueError, f"^{re.escape(f'--set: {key}: unknown key')}$"):
+                config.apply_set(cfg(), [item])
 
 
 def _subset(over, merged) -> bool:
@@ -111,9 +131,18 @@ class OverlayFiles(unittest.TestCase):
                 config.validate(layer)
                 config.app_configs(layer)
         with self.assertRaisesRegex(ValueError, "overrides.analyst.costs"):  # the risk config would overwrite it with the file's costs
-            config.app_configs(run.load_config(sets=["risk.costs.slippageBpsPerSide.LargeCap=1"]))
+            config.app_configs(config.deep_merge(cfg(), {"overrides": {"risk": {"costs": {"slippageBpsPerSide": {"LargeCap": 1}}}}}))
         half = config.app_configs(run.load_config([str(CONFIGS / "ablate/half_slippage.json")]))[0]["costs"]["slippageBpsPerSide"]
         self.assertEqual(half, {b: v / 2 for b, v in base_risk["costs"]["slippageBpsPerSide"].items()})  # today's bps, halved
+
+
+    def test_every_shipped_overlay_loads(self):
+        """No shipped overlay sets a key the config does not have (the unknown-key refusal, D-4)."""
+        files = [f for f in sorted(CONFIGS.rglob("*.json")) if f.name != "backtest.json"]
+        self.assertGreater(len(files), 15)
+        for f in files:
+            with self.subTest(f.relative_to(CONFIGS).as_posix()):
+                config.validate(run.load_config([str(f)]))
 
 
 class SetTests(unittest.TestCase):

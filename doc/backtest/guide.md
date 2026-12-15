@@ -350,15 +350,17 @@ and run it with an overlay such as `{"strategy": {"name": "hold_one", "ticker": 
 
 ## 9. Config reference
 
-`backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. Keys that were
-removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital.composition`).
+`backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. An overlay key that
+`backtest.json` does not have, at any depth, is refused as `<file>: <key>: unknown key`; so is an `overrides` key (or a `--set`
+path) that the live `risk.json` or `analyst.json` does not have, apart from the selector keys with a default (`volAdjustDays`,
+`keepRank`, `rankers`). An overlay may add `strategy.label`, new `stress` periods and a `_note` at any depth.
 
 | Block | Key | Default | Meaning |
 |---|---|---|---|
 | `window` | `start`, `end` | `null` | First and last day; `null`: the first known regime, and the day before the holdout start. |
 | `capital` | `inr` | `300000` | Starting cash. |
 | `fill` | `carryOverDays` | `null` | Calendar days an unfilled order is retried; `null` uses the live `shadow.carryOverDays` (7). |
-| `strategy` | `name` | `"live_rules"` | A name in `app.strategy.registry`. Other keys in the block are passed to the strategy's factory. |
+| `strategy` | `name` | `"live_rules"` | A name in `app.strategy.registry`. |
 | | `label` | `name` | The strategy's label: the holdout key, the manifest's `strategy` (the manifest's `strategyClass` keeps `name`), the strategy named on the report's second line and part of the run file name. Letters, digits, `.`, `_` and `-`. The simple designs set `simple`, `simple_keep30`, `simple_no_small`. `--strategy NAME` that changes the class drops it (the label becomes NAME); to run a class under its own label, set both `name` and `label` in an overlay. |
 | | `singlePath` | `true` | `live_rules`: one selection window for both universe modes; compat on today's names forces `false`. |
 | `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a day without an index row uses the previous close (`BENCH_GAP`; warm-up gaps are carried too), more than 5 in a row that reach the run stop it. |
@@ -368,7 +370,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the analyst's costs; `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
 | | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
 | | `volumeCapPct` | `null` | `null` (off) or `{bucket: percent of the session's volume}`, e.g. `{"SmallCap": 1}`. |
-| | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. The old `circuitLocks` switch is gone: `true` is refused with a hint to this key, `false` is ignored. |
+| | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. |
 | `evaluation` | `windowPassShare` | `0.6` | Share of rolling windows the strategy must win. |
 | | `windowYears`, `stepYears` | `3`, `1` | Rolling window length and step. |
 | | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
@@ -383,7 +385,6 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | | `adjustValidated` | `true` | `pit` is refused while false. |
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope. |
 | | `symbolMap`, `excludePattern`, `symbolChange`, `adjust` | see the file | Symbol links, excluded series, NSE symbol-change layout, split detector. |
-| | `vanishHaircuts` | removed | The old engine's compare levels; an old overlay that still sets it is ignored. The write-off share is `ledger.writeOffShare`. |
 | `compute` | `workers` | `8` | Processes for `--compare` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `dividendsFrom`, `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Dividend fetch start and anomaly-scan thresholds. |
 | `bhav` | | see the file | NSE bhavcopy URLs, columns, series kept, client and cross-check settings. |
@@ -400,8 +401,7 @@ removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital
 | `the imported Nifty 50 TRI (...) does not cover the run's span` | Re-import a TRI CSV that covers the data (`prep --benchmark`), or choose `--start`/`--end` inside it. |
 | `no point-in-time universe: run ... --build-pit first` (exit 3) | Build the universe (section 2.1), or run today's names with `--overlay backtest/config/compare/today.json`. |
 | `universe.mode is 'pit' but universe.adjustValidated is false` | Run `backtest.universe --validate-adjust`, then set it true. |
-| `broker was removed: ...` | Charges and slippage come from the analyst's costs: edit them through `overrides.analyst.costs` in an overlay. The other removed keys (`fill.mode`, `fill.realism`, `capital.composition`) print their replacement the same way. |
-| `execution.circuitLocks: true was replaced by execution.circuitBandPct ...` | Set `execution.circuitBandPct` to a band per bucket (section 9) and drop `circuitLocks` (ADR 9). |
+| `<file>: <key>: unknown key` (or `--set: <key>: unknown key`) | A misspelt or removed key: fix it, or drop it (section 9). Charges and slippage are the analyst's costs (`overrides.analyst.costs`); circuit locks are `execution.circuitBandPct` (ADR 9). |
 | `execution.slippage: model sqrt needs k ...` | Give `k` in bps for every bucket. |
 | `unknown strategy '<name>'; known: ...` | Register the strategy (section 8) or fix `strategy.name`. |
 | `--set expects risk.<path>=value or analyst.<path>=value` | `--set` edits the live configs only; change backtest keys in an overlay. |

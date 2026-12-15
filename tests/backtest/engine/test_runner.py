@@ -331,13 +331,10 @@ class Cli(Runner):
 
     def test_compare_overlays_set_the_write_off_share(self):
         want = {"pit_0": ("pit", 0.0), "pit_50": ("pit", 0.5), "pit_100": ("pit", 1.0), "today": ("today", 0.0)}
-        Path("old.json").write_text(json.dumps({"universe": {"vanishHaircuts": [0.5, 1.0]}}))  # an overlay written for the old key
         for ov in runner.DEFAULT_COMPARE:
-            for user in ([], ["old.json"]):
-                c = runner.load_config([*user, ov])
-                config.validate(c)
-                self.assertEqual((c["universe"]["mode"], c["ledger"]["writeOffShare"]), want[Path(ov).stem], ov)
-        self.assertEqual(runner.load_config(["old.json"])["ledger"]["writeOffShare"], 0.0)  # the legacy list no longer sets the run's share
+            c = runner.load_config([ov])
+            config.validate(c)
+            self.assertEqual((c["universe"]["mode"], c["ledger"]["writeOffShare"]), want[Path(ov).stem], ov)
 
     def test_the_run_writes_off_ledger_write_off_share(self):
         self.cfg["ledger"]["writeOffShare"] = 0.5
@@ -781,14 +778,12 @@ class ConfigBlocks(unittest.TestCase):
         self.bad(lambda c: c["execution"]["slippage"].update(model="sqrt"), "sqrt needs k")
         self.bad(lambda c: c["execution"]["slippage"].update(model="sqrt", k={"LargeCap": 5}), "missing", buckets)
         self.bad(lambda c: c["execution"]["slippage"].update(model="sqrt", k={"LargeCap": 0, "MidCap": 5, "SmallCap": 5}), "slippage.k")
-        self.bad(lambda c: c["execution"].update(circuitLocks=True), "replaced by execution.circuitBandPct")
         self.bad(lambda c: c["execution"].update(circuitBandPct={"LargeCap": 0}), "circuitBandPct")
         self.bad(lambda c: c["execution"].update(circuitBandPct={"Mega": 20}), "unknown", buckets)
         self.bad(lambda c: c["evaluation"].update(windowPassShare=0), "evaluation")
         self.bad(lambda c: c["ledger"].update(delistGraceSessions=-1), "ledger")
         for v in (-0.01, 1.01, True, "0.5"):
             self.bad(lambda c, v=v: c["ledger"].update(writeOffShare=v), "writeOffShare")
-        self.bad(lambda c: c.update(broker={"profile": "angelone"}), "broker was removed")
         ok = copy.deepcopy(self.cfg)
         ok["execution"].update(volumeCapPct={"LargeCap": 1, "SmallCap": 0.5},
                                slippage={"model": "sqrt", "k": {"LargeCap": 5, "MidCap": 10, "SmallCap": 20}})

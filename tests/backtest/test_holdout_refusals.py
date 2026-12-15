@@ -19,6 +19,7 @@ def world():
     w = Runner()
     w.setUp()
     Path("pit.json").write_text(json.dumps({"universe": {"mode": "pit", "adjustValidated": True}}))  # no PIT universe is built
+    Path("typo.json").write_text(json.dumps({"capitl": {"inr": 5}}))
     Path("dup").mkdir()
     Path("dup/no_stops.json").write_text(Path("backtest/config/ablate/no_stops.json").read_text())
     w.hfile.write_text(UNPINNED)
@@ -40,6 +41,10 @@ ROWS = {  # id: (argv given the world, exit code, text in stderr)
     "D3-9 compare missing case": (lambda w: ["--compare", "backtest/config/ablate/no_stops.json", "backtest/config/ablate/nope.json",
                                              "--workers", "1"], 1, ""),
     "D3-10 locked end": (lambda w: ["--end", w.days[-1]], 1, "holdout is locked"),
+    "D4-1 unknown --set risk key": (lambda w: ["--set", "risk.sizing.noSuchKey=3"], 1, "--set: risk.sizing.noSuchKey: unknown key"),
+    "D4-2 unknown --set analyst key": (lambda w: ["--set", "analyst.selector.nosuch=1"], 1, "--set: analyst.selector.nosuch: unknown key"),
+    "D4-3 unknown overlay key": (lambda w: ["--overlay", "typo.json", "--overlay", "backtest/config/compare/today.json"], 1,
+                                 "typo.json: capitl: unknown key"),
     "D12-1 check without a PIT universe": (lambda w: ["--check", "--overlay", "pit.json"], 3, "no point-in-time universe"),
 }
 

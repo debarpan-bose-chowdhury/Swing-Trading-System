@@ -168,7 +168,7 @@ flowchart TB
 | Part | Job |
 |---|---|
 | `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--check`. |
-| `backtest/config.py` | Validation per section; a run validates only what it uses; removed keys are refused with a hint. |
+| `backtest/config.py` | Validation per section; a run validates only what it uses; an unknown overlay key or `--set` path is refused, naming the file and the key. |
 | `backtest/tax.py` | FIFO lots, tax by sale date from the dated schedule, post-tax curve, taxed buy-and-hold of the benchmark. |
 | `backtest/pit.py`, `pituniverse.py`, `prep.py` | Load the stored prices and index (`PitData`), attach the point-in-time membership, the data stages (`--dividends`, `--scan`, `--benchmark`). |
 | `backtest/bhav.py`, `links.py`, `adjust.py`, `universe.py` | NSE bhavcopy download and build, symbol links, split detection, point-in-time membership build. |
