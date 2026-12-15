@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import shutil
+from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -203,21 +204,25 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
                     log.info("targets_%s.json already exists; nothing to do", rebalance)
                     report.quiet = True
                     return
-                check_gate(cfg, md, cal, rebalance, now)
-            close = regime.index_close(md, cfg)
-            history = regime.regime_history(close, cfg["regime"]["persistenceWeeks"], regime.windows_of(cfg), **regime.shape_of(cfg))
-            if replay:
-                before = history.date[history.date <= args.as_of]
-                if before.empty:
-                    raise ValueError(f"--as-of {args.as_of} is before the first rebalance date {history.date.iloc[0]}")
-                rebalance = before.max()
-            elif rebalance not in set(history.date):
-                raise Gate(f"the {cfg['regime']['index']} series has no row for {rebalance}")
-            row = history[history.date == rebalance].iloc[0]
-            targets = None
-            if replay or scheduled(rebalance, cfg["rebalance"]["schedule"]):
-                holdings = None if replay else load_holdings(cfg, now, known_symbols(cfg, md, iso(now.date())))
-                targets = build_targets(cfg, md, cal, log, report, rebalance, row, now, holdings)
+            # A live run checks "no update running" in the snapshot of the reads it guards: one session, so an update that starts
+            # after the check is not read part way (a replay keeps one session per read).
+            with nullcontext() if replay else md.reading():
+                if not replay:
+                    check_gate(cfg, md, cal, rebalance, now)
+                close = regime.index_close(md, cfg)
+                history = regime.regime_history(close, cfg["regime"]["persistenceWeeks"], regime.windows_of(cfg), **regime.shape_of(cfg))
+                if replay:
+                    before = history.date[history.date <= args.as_of]
+                    if before.empty:
+                        raise ValueError(f"--as-of {args.as_of} is before the first rebalance date {history.date.iloc[0]}")
+                    rebalance = before.max()
+                elif rebalance not in set(history.date):
+                    raise Gate(f"the {cfg['regime']['index']} series has no row for {rebalance}")
+                row = history[history.date == rebalance].iloc[0]
+                targets = None
+                if replay or scheduled(rebalance, cfg["rebalance"]["schedule"]):
+                    holdings = None if replay else load_holdings(cfg, now, known_symbols(cfg, md, iso(now.date())))
+                    targets = build_targets(cfg, md, cal, log, report, rebalance, row, now, holdings)
     except Gate as g:
         if replay or not is_last_attempt(now, cfg):
             raise

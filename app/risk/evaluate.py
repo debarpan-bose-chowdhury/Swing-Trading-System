@@ -35,8 +35,6 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     try:
         if not sig or sig.get("status") != "ok":
             raise Gate(f"Run has not written signals for {asof}")
-        if problems := market.running(md, now):  # the position rows read the store's prices: never mid-update
-            raise Gate("; ".join(problems))
     except Gate as g:
         if not final_attempt(cfg, now, asof_d):
             raise
@@ -50,7 +48,9 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     pos_file = risk / "nav" / "positions_daily.csv"
     old = evaluator.read_positions(pos_file)
     try:
-        with market.busy_as(Gate), md.reading():
+        with market.busy_as(Gate), md.reading():  # the running check in the snapshot of the reads it guards
+            if problems := market.running(md, now):  # the position rows read the store's prices: never mid-update
+                raise Gate("; ".join(problems))
             new = evaluator.positions_rows(asof, sig["positions"], md, market.history)
     except Gate as g:
         if not final_attempt(cfg, now, asof_d):

@@ -15,6 +15,7 @@ from app.risk import common, evaluate, evaluator, tax
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
 from marketdata.errors import Busy
+from tests.app.market_helpers import status_sessions
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
 
 
@@ -408,6 +409,13 @@ class EvaluateStageTests(JournalEnv):
         self.running = final - timedelta(minutes=10)
         self.changed()
         self.assertIn("a market data update or backfill is still running", self.go(final).error)
+
+    def test_the_running_check_reads_the_status_in_the_snapshot_of_the_position_rows(self):
+        """No update can start between the "no run in progress" check and the position rows' reads: one reading() session (review 2
+        I-B)."""
+        with status_sessions(self.md) as seen:
+            self.assertEqual(self.go().status(), "ok")
+        self.assertTrue(seen and all(seen), seen)
 
     def test_a_store_held_by_the_update_is_a_gate_and_on_the_final_attempt_a_failed_evaluation(self):
         """Busy reading the positions' prices goes through the final-attempt rule (review I5)."""

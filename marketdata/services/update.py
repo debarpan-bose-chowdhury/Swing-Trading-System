@@ -86,22 +86,22 @@ def _update(cfg: dict, now: datetime, sources, store: Store, env: Mapping[str, s
     calendar, calls = CalendarRef(Calendar(store.calendar())), CallLog()
     built, close = sources_for(cfg, env, sources, calendar, now, calls)
     try:
-        run = Run(cfg, store, built, calls, calendar, now, sleep=sleep)
-        run.step("calendar", lambda: reference.calendar_step(run))
-        run.newest = calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()
-        prev = store.last_session("bars")
-        last: dict = {}
-        run.step("dailyBars", lambda: last.update(day=barstep.bars_step(run, prev)))
-        if last.get("day"):
-            run.step("sampleCheck", lambda: barstep.sample_step(run, *last["day"]))
-        run.step("instruments", lambda: reference.instruments_step(run))
-        run.step("marketCaps", lambda: reference.day_only_step(run, "marketCaps", "caps"))
-        run.step("indexBars", lambda: steps.index_step(run, list(cfg["indices"])))
-        run.step("corporateActions", lambda: actions.actions_step(run, prev))
-        run.step("surveillance", lambda: reference.day_only_step(run, "surveillance", "surveillance"))
-        run.step("totalReturn", lambda: reference.tri_step(run))
-        history_check(run)
-        return run.finish("update")
+        with Run(cfg, store, built, calls, calendar, now, sleep=sleep) as run:  # an error outside a step ends the run failed
+            run.step("calendar", lambda: reference.calendar_step(run))
+            run.newest = calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()
+            prev = store.last_session("bars")
+            last: dict = {}
+            run.step("dailyBars", lambda: last.update(day=barstep.bars_step(run, prev)))
+            if last.get("day"):
+                run.step("sampleCheck", lambda: barstep.sample_step(run, *last["day"]))
+            run.step("instruments", lambda: reference.instruments_step(run))
+            run.step("marketCaps", lambda: reference.day_only_step(run, "marketCaps", "caps"))
+            run.step("indexBars", lambda: steps.index_step(run, list(cfg["indices"])))
+            run.step("corporateActions", lambda: actions.actions_step(run, prev))
+            run.step("surveillance", lambda: reference.day_only_step(run, "surveillance", "surveillance"))
+            run.step("totalReturn", lambda: reference.tri_step(run))
+            history_check(run)
+            return run.finish("update")
     finally:
         if close:
             built.close()

@@ -18,7 +18,7 @@ from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
 from app.shared import market
 from app.shared.clock import IST, iso
-from app.shared.files import atomic, safe_path
+from app.shared.files import atomic, read_json, safe_path
 from app.shared.runs import Busy
 
 CONFIG_PATH = "app/config/analyst.json"
@@ -37,17 +37,31 @@ def tracked_symbol(tradingsymbol: str, known) -> str | None:
 
 
 def known_symbols(cfg: dict, md: market.MarketData, today: str) -> set[str]:
-    """The NSE symbols the Stock Analyst tracks on today: every stock in today's live cap buckets (all the metadata config's
-    filter.capBuckets, from the newest market-cap snapshot on or before today) and every ticker in the Ledger's book and fills, so a
-    position the strategy took stays tracked after its stock leaves the buckets. The old Ticker Data registry held every symbol ever
-    in a bucket file; a stock that left the buckets with no position is now untracked, and so is a holding that was never in them (a
-    personal long-term one). capital.ignoreSymbols stays with the callers."""
+    """The NSE symbols the Stock Analyst tracks on today, so a position the strategy took stays tracked after its stock leaves the
+    buckets (caps are stored daily, so a stock at a bucket's edge moves in and out):
+    - every stock in today's live cap buckets (all the metadata config's filter.capBuckets, from the newest market-cap snapshot on or
+      before today);
+    - every ticker in the Ledger's book and fills;
+    - every selected ticker of the kept targets files (status ok; signals prunes them to targetsRetentionWeeks), so a pick bought on
+      the execution day is tracked though the ledger first records it on a day its stock has left the buckets;
+    - every row of the seed file until the first ledger run is done (seed.done).
+    The old Ticker Data registry held every symbol ever in a bucket file; a stock that left the buckets with no position, pick or seed
+    row is now untracked, and so is a holding that was never in them (a personal long-term one). capital.ignoreSymbols stays with the
+    callers."""
     rules = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))["filter"]
     known = {s for symbols in market.bucket_symbols(md, rules, today).values() for s in symbols}
+    analyst = Path(cfg["paths"]["analyst"])
     for name in ("book.csv", "fills.csv"):
-        path = Path(cfg["paths"]["analyst"]) / "ledger" / name
+        path = analyst / "ledger" / name
         if path.exists():
             known.update(pd.read_csv(path, usecols=["ticker"], dtype=str, keep_default_na=False).ticker)
+    for path in (analyst / "targets").glob("targets_*.json"):
+        targets = read_json(path) or {}
+        if targets.get("status") == "ok":
+            known.update(p["ticker"] for b in targets["buckets"].values() for p in b["selected"])
+    seed = Path(cfg["paths"]["seed"])
+    if seed.exists() and not (analyst / "seed.done").exists():
+        known.update(t for t in pd.read_csv(seed, usecols=["ticker"], dtype=str, keep_default_na=False).ticker.str.strip() if t)
     return known
 
 

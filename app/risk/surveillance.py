@@ -52,9 +52,10 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         log.info("the %s lists are already reported; nothing to do", asof)
         report.quiet = True
         return
-    if problems := market.running(md, now):
-        raise Gate("; ".join(problems))
-    s = load(md, cfg, market.calendar(md), asof)
+    with market.busy_as(Gate), md.reading():  # the running check in the snapshot of the lists it guards
+        if problems := market.running(md, now):
+            raise Gate("; ".join(problems))
+        s = load(md, cfg, market.calendar(md), asof)
     if not s["entries"]:
         gap = f"; NSE no longer serves {', '.join(s['gaps'])}" if s["gaps"] else ""
         raise Gate(f"the market data store has no surveillance lists for {asof} yet (newest {s['asOf']}){gap}")

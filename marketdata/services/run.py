@@ -3,7 +3,9 @@
 Each step writes on its own (Store.write: all of a write lands or none does), so a step that fails leaves the steps before it
 committed; readers see the run marked running (Store.start_run) from its start until finish. A step that raises is recorded (an
 issues row of kind "step_failed") and the run goes on with the next step; Busy (another writer took the lock over) and anything that
-isn't an Exception (Ctrl-C) end the run, leaving the mark for the next run to close (readers drop it after lock.staleAfterHours).
+isn't an Exception (Ctrl-C) end the run. A run that ends on an error outside finish (Ctrl-C, or an error outside a step) is set failed
+on its way out (with Run as a context manager), best effort, so its mark ends; on Busy the run that took over has closed it, and after
+a crash or power cut the next run closes it (readers drop it after lock.staleAfterHours).
 """
 
 import logging
@@ -93,10 +95,6 @@ class Run:
         self.cfg, self.store, self.sources, self.calls, self.calendar, self.now = cfg, store, sources, calls, calendar, now
         self.sleep = sleep
         self.run_id = next_run_id(store)
-        store.start_run(self.run_id)  # readers see the store is being written until finish()
-        self.refused = standing_refusals(store)
-        self.order = {ds: [n for n in names if n in sources.registry and n not in self.refused] for ds, names in orders(cfg).items()}
-        self.router = self.router_for(self.order)
         self.newest: str | None = None  # the newest final session, set once the calendar is known
         self.caught: dict[str, list[str]] = {}
         self.gaps: list[str] = []
@@ -106,6 +104,35 @@ class Run:
         self.notes: list[str] = []
         self.counts: Counter = Counter()  # issues logged, by kind
         self.stored = False  # a step committed data
+        self.ended = False  # finish_run has set the run's status and ended its mark
+        store.start_run(self.run_id)  # readers see the store is being written until finish()
+        try:
+            self.refused = standing_refusals(store)
+            self.order = {ds: [n for n in names if n in sources.registry and n not in self.refused] for ds, names in orders(cfg).items()}
+            self.router = self.router_for(self.order)
+        except BaseException as exc:  # the with block doesn't cover the constructor
+            self.abandon(exc)
+            raise
+
+    def __enter__(self) -> "Run":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if exc is not None:
+            self.abandon(exc)
+
+    def abandon(self, exc: BaseException) -> None:
+        """Set a run that ends on exc before finish failed, best effort, so its running mark ends (else readers see it running for
+        lock.staleAfterHours). Nothing when finish_run has run already, or on Busy: the writer that took the lock over closed the mark
+        in its own start_run, and this run writes nothing more."""
+        if self.ended or isinstance(exc, Busy):
+            return
+        reason = "; ".join([*self.failed, f"run ended: {type(exc).__name__}: {exc}"[:300]])[:500]
+        try:
+            self.store.finish_run(self.run_id, "failed", reason)
+            self.ended = True
+        except Exception:  # the error that ended the run is the one to report
+            log.exception("could not end the running mark of run %s", self.run_id)
 
     def router_for(self, order: dict[str, list[str]], registry: dict | None = None) -> Router:
         """A Router over the run's sources (or registry) and breakers with this order."""
@@ -185,6 +212,7 @@ class Run:
                 pass
         status = ("partial" if self.stored else "failed") if self.failed else "behind" if self.behind else "ok"
         self.store.finish_run(self.run_id, status, "; ".join(self.failed)[:500] or None)
+        self.ended = True
         sessions = self.caught.get("dailyBars", [])
         result = RunResult(status, sessions, list(self.gaps), EXIT_CODES[status], list(self.drift), list(self.behind), list(self.failed))
         result.summary = self.summary(title, status)

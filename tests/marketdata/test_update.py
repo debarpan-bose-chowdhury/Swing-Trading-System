@@ -11,7 +11,7 @@ import pytest
 
 from marketdata.api import MarketData
 from marketdata.config import CalendarRef, build_sources, home, load_config
-from marketdata.errors import NotPublished, SourceError
+from marketdata.errors import Busy, NotPublished, SourceError
 from marketdata.providers.http import CallRecord
 from marketdata.services.run import CallLog
 from marketdata.services.update import run_update
@@ -331,3 +331,73 @@ def test_a_reader_between_steps_sees_the_run_in_progress(tmp_path, cfg):
     assert r.status == "ok" and seen and seen[0] == ("2026-12-14", [], 2)  # the seed wrote run 1
     with MarketData.open(store.home, cfg) as md:
         assert md.status(ist("2026-12-14")).running == {}
+
+
+def test_a_run_that_raises_outside_a_step_ends_its_running_mark(tmp_path, cfg, monkeypatch):
+    """An error outside a step (here the history check) ends the run failed and clears its mark, so readers name no run still
+    writing for the next staleAfterHours (Task 16 review 2 m-a)."""
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+
+    def broken(run):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("marketdata.services.update.history_check", broken)
+    with pytest.raises(OSError, match="disk full"):
+        run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert store.running() == {}
+    run = store.runs(1).iloc[0]
+    assert (run.run_id, run.status) == (2, "failed") and "OSError: disk full" in run.error
+
+
+def test_a_run_that_fails_while_starting_ends_its_running_mark(tmp_path, cfg, monkeypatch):
+    """Run.__init__ marks the run running first; an error after that (reading the standing refusals) clears the mark (m-a)."""
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+
+    def broken(store):
+        raise OSError("cannot read the issues")
+
+    monkeypatch.setattr("marketdata.services.run.standing_refusals", broken)
+    with pytest.raises(OSError):
+        run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert store.running() == {}
+    assert store.runs(1).iloc[0].status == "failed"
+
+
+def test_a_run_that_finished_and_then_raised_keeps_its_status(tmp_path, cfg, monkeypatch):
+    """finish_run already ended the mark with the run's own status: an error after it (building the summary) doesn't rewrite it."""
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+
+    def broken(self, title, status):
+        raise ValueError("summary")
+
+    monkeypatch.setattr("marketdata.services.run.Run.summary", broken)
+    with pytest.raises(ValueError):
+        run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert store.running() == {} and store.runs(1).iloc[0].status == "ok"
+
+
+def test_busy_outside_a_step_leaves_the_mark_to_the_run_that_took_over(tmp_path, cfg, monkeypatch):
+    """Busy means another writer took the lock over: its own start_run closes this run's mark, so this run writes nothing more."""
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    ended = []
+
+    def taken_over(run):
+        raise Busy("another writer took the lock over")
+
+    monkeypatch.setattr("marketdata.services.update.history_check", taken_over)
+    monkeypatch.setattr(Store, "finish_run", lambda self, *a, **k: ended.append(a))
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert r.exit_code == 2 and ended == []
+
+
+def test_busy_while_starting_leaves_the_mark_to_the_run_that_took_over(tmp_path, cfg, monkeypatch):
+    """Busy in Run.__init__ after start_run: no finish_run either (the run that took over closes the mark)."""
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    ended = []
+
+    def taken_over(store):
+        raise Busy("another writer took the lock over")
+
+    monkeypatch.setattr("marketdata.services.run.standing_refusals", taken_over)
+    monkeypatch.setattr(Store, "finish_run", lambda self, *a, **k: ended.append(a))
+    assert run_update(cfg, ist("2026-12-14"), src, store, env={}).exit_code == 2 and ended == []

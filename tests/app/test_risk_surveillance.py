@@ -14,6 +14,7 @@ import pandas as pd
 from app.risk import common, probe, surveil, surveillance
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
+from tests.app.market_helpers import status_sessions
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
 
 ROWS = pd.DataFrame([("ASM", "XYZ", "2"), ("ASM", "ABC", "1"), ("GSM", "QRS", "3"), ("T2T", "LMN", "BE"), ("T2T", "ZZZ", "BZ"), ("BAND", "BND", "5"),
@@ -142,6 +143,13 @@ class StageTests(Env):
         self.running = None
         self.changed()
         self.assertEqual(self.go().status(), "ok")
+
+    def test_the_running_check_reads_the_status_in_the_snapshot_of_the_lists(self):
+        """The "no run in progress" check and the lists' reads share one reading() session (review 2 I-B, for uniformity)."""
+        self.surveillance()
+        with status_sessions(self.md) as seen:
+            self.assertEqual(self.go().status(), "ok")
+        self.assertTrue(seen and all(seen), seen)
 
     def test_a_gap_is_named_in_the_gate(self):
         self.surveillance(day=THURSDAY)

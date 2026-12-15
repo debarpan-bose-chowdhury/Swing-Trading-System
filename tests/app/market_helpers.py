@@ -6,7 +6,8 @@ import logging
 import os
 import tempfile
 import unittest
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -101,6 +102,30 @@ def make_store(tmp_path: Path, frames, *, holidays: Iterable[str] = (), special:
     cfg["historyStart"] = first if isinstance(first, str) else cfg["historyStart"]
     cfg["indices"] = sorted(INDEX_NAMES[k] for k in set(rows.Ticker[index]))
     return MarketData.open(home, cfg)
+
+
+@contextmanager
+def status_sessions(md: MarketData) -> Iterator[list[bool]]:
+    """While the block runs, each status() call on md (or a view of it) appends whether a reading() session was open around it: a gate
+    that reads the status must read it in the snapshot of the reads it guards (review 2 I-B)."""
+    cls, depth, seen = type(md), [0], []
+    reading, status = cls.reading, cls.status
+
+    @contextmanager
+    def counted(self):
+        with reading(self):
+            depth[0] += 1
+            try:
+                yield self
+            finally:
+                depth[0] -= 1
+
+    def watched(self, *args, **kw):
+        seen.append(depth[0] > 0)
+        return status(self, *args, **kw)
+
+    with patch.object(cls, "reading", counted), patch.object(cls, "status", watched):
+        yield seen
 
 
 def _bars(df: pd.DataFrame) -> pd.DataFrame:

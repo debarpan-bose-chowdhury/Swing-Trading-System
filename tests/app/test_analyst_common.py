@@ -215,14 +215,16 @@ class RunStageTests(unittest.TestCase):
 
 
 class KnownSymbolsTests(unittest.TestCase):
-    """The symbols the Stock Analyst tracks: today's live buckets and the ledger's tickers, not every stock the store holds (review I2)."""
+    """The symbols the Stock Analyst tracks: today's live buckets, the ledger's tickers, the kept targets' picks and the seed rows until
+    the first ledger run, not every stock the store holds (review I2; review 2 I-A)."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         (self.root / "config.json").write_text(META, encoding="utf-8")
-        self.cfg = {"paths": {"analyst": str(self.root / "analyst"), "metadataConfig": str(self.root / "config.json")}}
+        self.cfg = {"paths": {"analyst": str(self.root / "analyst"), "metadataConfig": str(self.root / "config.json"),
+                              "seed": str(self.root / "seed.csv")}}  # fmt: skip
         days = weekdays("2026-09-01", "2026-09-25")
         caps = pd.DataFrame({"symbol": ["AAA", "BBB", "OUT"], "date": ["2026-09-01", "2026-09-01", "2026-09-01"],
                              "market_cap": [3e12, 2e11, 2e11]})  # fmt: skip
@@ -243,6 +245,28 @@ class KnownSymbolsTests(unittest.TestCase):
     def test_the_ledgers_book_and_fills_stay_tracked_after_leaving_the_buckets(self):
         self.ledger_files(book=["OUT"], fills=["HELD"])
         self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT", "HELD"})  # PERSONAL: untracked
+
+    def targets(self, day, picks, status="ok", name=None):
+        folder = self.root / "analyst/targets"
+        folder.mkdir(parents=True, exist_ok=True)
+        t = {"status": status, "rebalanceDate": day, "buckets": {b: {"selected": [{"ticker": p} for p in ps]} for b, ps in picks.items()}}
+        (folder / (name or f"targets_{day}.json")).write_text(json.dumps(t), encoding="utf-8")
+
+    def test_the_kept_targets_picks_stay_tracked_after_leaving_the_buckets(self):
+        """A pick bought on the execution day stays tracked when the ledger first records it on a day its stock has left the daily caps
+        buckets (review 2 I-A): every selected ticker of a kept targets file counts, a superseded one too; a file not ok doesn't."""
+        self.targets("2026-09-18", {"SmallCap": ["OUT"], "MidCap": ["AAA"]})
+        self.targets("2026-09-11", {"SmallCap": ["HELD"]}, name="targets_2026-09-11.superseded_220000.json")
+        self.targets("2026-09-04", {"SmallCap": ["PERSONAL"]}, status="failed")
+        (self.root / "analyst/targets/targets_2026-08-28.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT", "HELD"})
+
+    def test_seed_rows_are_tracked_until_the_first_ledger_run_is_done(self):
+        (self.root / "seed.csv").write_text("ticker,qty,entry_date,entry_price\nOUT ,10,2026-08-01,100\n,1,2026-08-01,1\n", encoding="utf-8")
+        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT"})
+        (self.root / "analyst").mkdir()
+        (self.root / "analyst/seed.done").write_text("2026-09-25", encoding="utf-8")
+        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB"})
 
 
 if __name__ == "__main__":

@@ -124,3 +124,18 @@ def test_backfill_busy(tmp_path, cfg):
 def test_chunks_cut_at_new_year():
     assert chunks("2025-11-03", "2027-02-01") == [("2025-11-03", "2025-12-31"), ("2026-01-01", "2026-12-31"), ("2027-01-01", "2027-02-01")]
     assert chunks("2026-03-01", "2026-03-01") == [("2026-03-01", "2026-03-01")]
+
+
+def test_a_backfill_that_raises_outside_a_step_ends_its_running_mark(tmp_path, cfg, monkeypatch):
+    """An error outside a step (here storing the login refusals in finish) ends the backfill failed and clears its mark, so readers
+    don't wait staleAfterHours on a run that is over (Task 16 review 2 m-a)."""
+    store, market, src = setup(tmp_path)
+
+    def broken(self):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("marketdata.services.run.Run.remember_refusals", broken)
+    with pytest.raises(OSError, match="disk full"):
+        run_backfill(cfg, "2026-09-07", "2026-09-11", src, store, now=ist(LAST), env={})
+    assert store.running() == {}
+    assert store.runs(1).iloc[0].status == "failed" and "OSError: disk full" in store.runs(1).iloc[0].error

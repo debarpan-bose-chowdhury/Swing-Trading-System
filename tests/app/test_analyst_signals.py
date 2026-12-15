@@ -18,7 +18,7 @@ from app.analyst.common import Gate, Report
 from app.shared.clock import IST
 from app.shared.market import COLS, Calendar
 from marketdata.errors import Busy
-from tests.app.market_helpers import make_store
+from tests.app.market_helpers import make_store, status_sessions
 
 LOG = logging.getLogger("test.signals")
 CFG = common.load_config()  # read before the tests change the working directory
@@ -251,6 +251,14 @@ class GateTests(Env):
         self.running = SUNDAY - timedelta(minutes=10)
         report = self.run_signals(now=SUNDAY)  # the week's last attempt: the "no targets" failure
         self.assertIn(f"no targets for week of {FRIDAY}: a market data update or backfill is still running", report.error)
+
+    def test_the_gate_reads_the_status_in_the_snapshot_of_the_reads_it_guards(self):
+        """No update can start between the "no run in progress" check and the reads it guards: one reading() session (review 2 I-B)."""
+        md = self.store()
+        with status_sessions(md) as seen:
+            signals.run(self.cfg, NOW, LOG, Report("signals"), args(), md)
+        self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+        self.assertTrue(seen and all(seen), seen)
 
     def test_a_store_held_by_the_update_on_any_read_is_a_gate(self):
         """Busy on the calendar, the regime index or the price panel is a gate (exit 3), never a failure; on the last attempt it is the

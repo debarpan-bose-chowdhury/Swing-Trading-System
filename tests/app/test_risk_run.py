@@ -11,6 +11,7 @@ from app.risk import common, run
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
 from marketdata.errors import Busy
+from tests.app.market_helpers import status_sessions
 from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env, bars
 
 SUNDAY_LATE = datetime(2026, 9, 27, 22, 30, tzinfo=IST)
@@ -57,6 +58,13 @@ class GateTests(RunEnv):
             self.assertIn("still writing", self.gate())
         with patch.object(type(self.md), "reading", side_effect=Busy("held")):
             self.assertIn("still writing", self.gate())
+
+    def test_the_gate_reads_the_status_in_the_snapshot_of_the_run(self):
+        """The running check and every read of the run share one reading() session (review C1; pinned with signals and evaluate in
+        review 2 I-B)."""
+        with status_sessions(self.md) as seen:
+            self.ok()
+        self.assertTrue(seen and all(seen), seen)
 
     def test_a_store_mid_update_is_a_gate(self):
         """Bars and the benchmark for asof are in, the day's lists not yet, and the update still runs (its steps commit one by one):

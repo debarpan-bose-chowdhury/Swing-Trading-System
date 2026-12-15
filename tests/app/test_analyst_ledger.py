@@ -244,6 +244,26 @@ class LedgerRunTests(Env):
         self.assertEqual(r.block["untracked"], ["PERSONAL-EQ"])
         self.assertEqual(list(self.book().index), ["LEFT"])
 
+    def test_a_pick_bought_after_its_stock_left_the_buckets_enters_the_book(self):
+        """The newest targets picked LEFT; it left the daily caps buckets on TUE, the day the ledger first records the buy. It is still
+        tracked (the kept targets' picks count), so it enters the book; PERSONAL stays untracked (review 2 I-A)."""
+        targets = self.analyst / "targets"
+        targets.mkdir(parents=True)
+        (targets / "targets_2026-09-18.json").write_text(json.dumps({"status": "ok", "buckets": {"SmallCap": {"selected": [{"ticker": "LEFT"}]}}}))
+        r = self.day(TUE, FakeBroker(tradebook=[tb("LEFT-EQ", "BUY", 3, 100, "1")], holdings=[hold("LEFT-EQ", 3, 100), hold("PERSONAL-EQ", 5, 100)]))
+        self.assertEqual(r.block["untracked"], ["PERSONAL-EQ"])
+        row = self.book().loc["LEFT"]
+        self.assertEqual((row.qty, row.avg_price, row.entry_date, row.entry_source), (3, 100.0, TUE, "FILLS"))
+
+    def test_a_seed_row_outside_todays_buckets_is_seeded_on_the_first_run(self):
+        """A seed row counts as tracked until seed.done, so a stock that left the buckets is still seeded (review 2 I-A)."""
+        self.seed("LEFT,10,2026-08-01,100\n")
+        r = self.day(TUE, FakeBroker(holdings=[hold("LEFT-EQ", 10, 100), hold("PERSONAL-EQ", 5, 100)]))
+        row = self.book().loc["LEFT"]
+        self.assertEqual((row.qty, row.avg_price, row.entry_date, row.entry_source), (10, 100.0, "2026-08-01", "SEED"))
+        self.assertEqual(r.block["untracked"], ["PERSONAL-EQ"])
+        self.assertFalse(any("Seed rows for untracked" in line for line in r.lines))
+
     def test_series_suffix_matching_handles_hyphenated_symbols(self):
         self.day(MON, FakeBroker(tradebook=[tb("BAJAJ-AUTO-EQ", "BUY", 2, 9000, "1")], holdings=[hold("BAJAJ-AUTO-EQ", 2, 9000)]))
         self.assertEqual(self.book().loc["BAJAJ-AUTO", "qty"], 2)

@@ -83,26 +83,26 @@ def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources, st
     calendar, calls = CalendarRef(Calendar(store.calendar())), CallLog()
     built, close = sources_for(cfg, env, sources, calendar, now, calls)
     try:
-        run = Run(cfg, store, built, calls, calendar, now, sleep=sleep)
-        final = lambda: calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()  # noqa: E731
-        run.step("calendar", lambda: reference.calendar_step(run, years(store, start, min(end or final(), final())), strict=False))
-        run.newest = min(end or final(), final())
-        if run.newest < start:
-            run.failed.append(f"backfill: start {start} is after the newest final session {run.newest}")
+        with Run(cfg, store, built, calls, calendar, now, sleep=sleep) as run:  # an error outside a step ends the run failed
+            final = lambda: calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()  # noqa: E731
+            run.step("calendar", lambda: reference.calendar_step(run, years(store, start, min(end or final(), final())), strict=False))
+            run.newest = min(end or final(), final())
+            if run.newest < start:
+                run.failed.append(f"backfill: start {start} is after the newest final session {run.newest}")
+                return run.finish("backfill")
+            run.step("dailyBars", lambda: bars_by_day(run, start))
+            run.step("instruments", lambda: reference.instruments_step(run))
+            run.step("stockBars", lambda: stock_pass(run, start))
+            run.step("dailyBarsReach", lambda: reach_check(run, start))
+            run.step("indexBars", lambda: index_pass(run, list(cfg["indices"]), start))
+            run.step("corporateActions", lambda: actions_pass(run, start))
+            run.step("totalReturn", lambda: reference.tri_step(run, start=start))
+            stored = store.last_session("bars")
+            if stored is not None and stored < run.newest and not any(b.startswith("dailyBars") for b in run.behind):
+                run.behind.append(f"dailyBars: stored through {stored}; python -m marketdata update fetches the rest")
+            if not run.failed:
+                history_mark(run, start)
             return run.finish("backfill")
-        run.step("dailyBars", lambda: bars_by_day(run, start))
-        run.step("instruments", lambda: reference.instruments_step(run))
-        run.step("stockBars", lambda: stock_pass(run, start))
-        run.step("dailyBarsReach", lambda: reach_check(run, start))
-        run.step("indexBars", lambda: index_pass(run, list(cfg["indices"]), start))
-        run.step("corporateActions", lambda: actions_pass(run, start))
-        run.step("totalReturn", lambda: reference.tri_step(run, start=start))
-        stored = store.last_session("bars")
-        if stored is not None and stored < run.newest and not any(b.startswith("dailyBars") for b in run.behind):
-            run.behind.append(f"dailyBars: stored through {stored}; python -m marketdata update fetches the rest")
-        if not run.failed:
-            history_mark(run, start)
-        return run.finish("backfill")
     finally:
         if close:
             built.close()
