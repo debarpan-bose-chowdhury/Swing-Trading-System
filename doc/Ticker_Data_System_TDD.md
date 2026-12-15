@@ -345,7 +345,7 @@ Consumers read `fresh/` and `archive/` directly (for example pandas or DuckDB ov
 | Split or dividend detected | Full re-fetch and rebuild of that ticker; listed in digest |
 | Crash mid-Migrator | Resume from `migration_checkpoint.json`; unfinished ticker redone |
 | Crash between Parquet write and CSV rewrite (Archiver) | Duplicates across tiers, no loss; cleaned on next run |
-| Lock held by another stage | Exit "busy", non-zero code; a lock older than 6 h is taken over |
+| Lock held by another stage | Exit "busy", non-zero code; a lock whose process has ended, or written before the last boot, is taken over and logged with its PID |
 | Email send fails | Logged; run result unaffected |
 | Disk loss | No recovery. No backup by design (⚠ accepted risk) |
 

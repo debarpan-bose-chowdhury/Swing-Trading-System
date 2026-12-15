@@ -443,11 +443,10 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
 - The holdout start is pinned by the first backtest run (any `backtest.run` that isn't refused, not only an opening); the
   HPO engine never pins it. Until it is pinned its start moves as new data arrives, and after a data update that moves it
   an old study can't be resumed, gated or re-reported. Its last `report.json` and `report.html` stay as they were.
-- Two runs of the same study started within the same few milliseconds after a crash can both take over the old lock. Don't
-  start a study twice at once; if it happens, stop one and start the study again under a new name. Both runs append to the
-  same `trials.jsonl`, so a try can be asked twice under one number (the later record wins); the ledger counts distinct
-  settings, so it still counts once. If the same race hits the ledger's lock, a setting one run added can be lost from
-  `hpo/tries.json`, and that run stops at its next ledger read with `tries ledger shrank`.
+- A lock left by a crash is taken over under a guard file (`<lock>.takeover`), and only if it is unchanged, so two runs
+  started together after a crash can't both hold it: one exits 2. The take-over prints a warning naming the old process id.
+  A crash inside the take-over itself leaves the guard file, and the lock then gives exit 2 with a message naming that file:
+  delete it when no run is going.
 
 ## 17. When something goes wrong
 

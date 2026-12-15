@@ -311,8 +311,9 @@ or scripts.
 
 ### Locks (WAF: reliability)
 
-A lock is a file created exclusively that holds the owner's process id. A lock whose process is gone is taken over. No
-`fcntl`, so it works on Windows. The study lock is taken once per command and fails at once (exit 2). The ledger lock is
+A lock is a file created exclusively that holds the owner's process id. A lock whose process is gone is taken over, under a
+guard file created exclusively (`<lock>.takeover`) and only if it still holds the id judged stale, with a warning naming that
+id. No `fcntl`, so it works on Windows. The study lock is taken once per command and fails at once (exit 2). The ledger lock is
 taken for every read and add and waits up to 10 seconds.
 
 ### Recorded conditions (WAF: reliability)
@@ -406,7 +407,7 @@ plateau share at least 0.8. All four must pass.
 | The first `spawn` run with several workers, and Ctrl-C with several workers on Windows, are untested until the Beast smoke test. | A Windows-only surprise could stop the first real study. | Run a small study with 2 workers on Beast first; press Ctrl-C once in it. |
 | A second Ctrl-C drops the results of tries still running in the pool. | Those tries run again on resume (no loss of finished tries, only time). | Press Ctrl-C once and wait. |
 | The holdout is unpinned until the first backtest run (any `backtest.run`, not only an opening) pins it, so until then its start moves as the data grows. | After a data update an old study can't be resumed or re-reported; its last `report.json` stays. | Start a new study under a new name after a data update. |
-| Two runs of one study started in the same few milliseconds after a crash can both take over the stale lock. | Both append to one store; a try may be asked twice under one number. | Don't start two runs of one study at once; if it happens, stop one and start the study again under a new name. |
+| A crash inside a lock take-over leaves the guard file `<lock>.takeover`. | That lock gives exit 2 until the guard is removed. | Delete the file the message names when no run is going. |
 | PBO uses the feasible search tries only; a study with few feasible tries has a weak PBO. | PBO may fail or be noisy for small studies. | Use enough tries (the examples use 120). |
 | The deflated Sharpe's N counts every distinct try for life, cost ablations included. | N only grows, so later studies face a harder bar. | Intended: counting more is the conservative side. |
 | A temp parquet file from a crash is not cleaned up. | A stray file in `returns/`. | Harmless; delete it by hand if it bothers you. |

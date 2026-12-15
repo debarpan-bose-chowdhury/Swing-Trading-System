@@ -677,7 +677,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 | No cash_flows.csv OPENING row | Run fails fast naming the file |
 | ATR cannot be computed (fewer than 21 rows) | Upper clamp used, warning |
 | Held ticker in no bucket file and never seen in one | bucketFallback used, warning |
-| Stale lock | A lock older than 6 hours is taken over; a fresh lock gives exit 2 "busy" |
+| Stale lock | A lock whose process has ended, or written before the last boot, is taken over and logged with its PID; a live lock gives exit 2 "busy" |
 | Evaluate fails | Logged and digested; signals and state are unaffected |
 | Email send fails | Logged; run result unaffected |
 | Ladder file corrupt or missing | Run fails, no signals; restore from `backup/` or delete to restart from the current NAV (deletion resets the peak, so use `restartFrom`) |

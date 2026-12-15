@@ -3,11 +3,13 @@ appended and synced, a batch's asked lines in one append; returns/<number>.parqu
 returns, written atomically (hpo.core.files); conditions.json holds the in-sample span and caps the tries are scored under,
 written atomically. records() folds the events into one record per try. exclusive_lock
 is the run lock: a file created exclusively that holds the owner's process id; a lock whose process is gone, or that holds
-this process's id without this process holding it (a reused id after a restart), is taken over. Given a wait, it retries a
-busy lock until the wait runs out, except one this process already holds."""
+this process's id without this process holding it (a reused id after a restart), is taken over, under a guard file created
+exclusively (`<lock>.takeover`) and only if it still holds the text judged stale, with a warning naming the old holder. Given a
+wait, it retries a busy lock until the wait runs out, except one this process already holds."""
 
 import io
 import json
+import logging
 import math
 import os
 import random
@@ -33,6 +35,7 @@ _DIGITS = re.compile("[0-9]{1,10}")
 _MAX_PID = 2**31 - 1
 _HELD: set[Path] = set()
 _GUARD = threading.Lock()  # makes taking and releasing atomic within this process, across threads
+_log = logging.getLogger(__name__)
 
 
 class Busy(RuntimeError):
@@ -100,11 +103,31 @@ def _acquire(path: Path, key: Path) -> None:
             raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
         if (key in _HELD) if holder == os.getpid() else _running(holder):
             raise Busy(f"busy: {path} is held by process {holder}")
-        try:
-            path.unlink(missing_ok=True)
-        except PermissionError as error:
-            raise Busy(f"busy: {path} can't be removed ({error}); another run may be holding it") from None
+        _take_over(path, text)
     raise Busy(f"busy: {path} was taken by another run")
+
+
+def _take_over(path: Path, text: str) -> None:
+    """Remove the stale lock at path, read as text, if it still holds text: under the guard file, so no other run can take the
+    lock between that check and the removal."""
+    guard = path.with_name(path.name + ".takeover")
+    try:
+        os.close(os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going") from None
+    except PermissionError as error:
+        raise Busy(f"busy: {guard} can't be created ({error}); another run may be taking {path} over") from None
+    try:
+        if path.read_text(encoding="utf-8") != text:
+            return  # a newer run took the lock since it was judged stale: it keeps it
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except PermissionError as error:
+        raise Busy(f"busy: {path} can't be removed ({error}); another run may be holding it") from None
+    finally:
+        guard.unlink(missing_ok=True)
+    _log.warning("took over stale lock %s of process %s", path, _pid(text))
 
 
 def _holder(path: Path) -> int | None:

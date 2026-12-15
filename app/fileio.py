@@ -10,9 +10,12 @@ temp file is removed on any failure. read_json names the file in every error and
 The run lock is a file created exclusively that holds its owner's process id. A lock whose process is alive is never taken
 over, whatever its age; one whose process is gone, that holds this process's id without this process holding it, or that was
 written before the machine last started (its process id may since belong to another program) is stale and is taken over.
+A take-over runs under a guard file created exclusively (`<lock>.takeover`) and removes the lock only if it still holds the text
+judged stale, so two runs meeting one stale lock can't both end up holding it; it logs a warning naming the old holder.
 Imports only the standard library and app.cli (for Busy, defined once there)."""
 
 import json
+import logging
 import os
 import random
 import re
@@ -35,6 +38,7 @@ _DIGITS = re.compile("[0-9]{1,10}")
 _MAX_PID = 2**31 - 1
 _HELD: set[Path] = set()
 _GUARD = threading.Lock()  # makes taking and releasing atomic within this process, across threads
+_log = logging.getLogger(__name__)
 
 
 def write_bytes_atomic(path: Path, data: bytes) -> Path:
@@ -192,11 +196,41 @@ def _acquire(path: Path, key: Path, stale_after_hours: float | None) -> None:
                 raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
             if (key in _HELD) if holder == os.getpid() else _running(holder):
                 raise Busy(f"busy: {path} is held by process {holder}{_age_note(path, stale_after_hours)}")
-        try:
-            path.unlink(missing_ok=True)
-        except PermissionError as error:
-            raise Busy(f"busy: {path} can't be removed ({error}); another run may be holding it") from None
+        _take_over(path, text)
     raise Busy(f"busy: {path} was taken by another run")
+
+
+def _take_over(path: Path, text: str) -> None:
+    """Remove the stale lock at path, read as text, if it still holds text: under the guard file, so no other run can take the
+    lock between that check and the removal. A guard written before the last boot was left by a crash and is removed instead
+    (the caller tries again)."""
+    guard = path.with_name(path.name + ".takeover")
+    try:
+        os.close(os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        if _before_boot(guard):
+            guard.unlink(missing_ok=True)
+            return
+        raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going") from None
+    except PermissionError as error:
+        raise Busy(f"busy: {guard} can't be created ({error}); another run may be taking {path} over") from None
+    try:
+        if path.read_text(encoding="utf-8") != text:
+            return  # a newer run took the lock since it was judged stale: it keeps it
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except PermissionError as error:
+        raise Busy(f"busy: {path} can't be removed ({error}); another run may be holding it") from None
+    finally:
+        guard.unlink(missing_ok=True)
+    _log.warning("took over stale lock %s of process %s", path, _holder_named(text))
+
+
+def _holder_named(text: str) -> str:
+    """The process id a lock holds, or its text as written when it holds none (an old-format lock)."""
+    holder = _pid(text)
+    return str(holder) if holder is not None else repr(text.strip())
 
 
 def _age_note(path: Path, stale_after_hours: float | None) -> str:

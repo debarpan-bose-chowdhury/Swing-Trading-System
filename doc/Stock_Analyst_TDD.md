@@ -592,7 +592,7 @@ app/config/analyst.json holds every tunable, with the owner's values. The strate
 | Bucket file older than 7 days | Signals fails, no targets |
 | More than 10% of a bucket has no row on the rebalance date | Signals fails and retries hourly |
 | Holdings snapshot older than 3 days | Targets written with delta.available false |
-| Lock held by another stage | Exit 2 "busy"; a lock older than 6 h is taken over |
+| Lock held by another stage | Exit 2 "busy"; a lock whose process has ended, or written before the last boot, is taken over and logged with its PID |
 | Email send fails | Logged; run result unaffected |
 | Disk loss | The 30-day backup lives on the same disk, so fills, book and journal are lost. ⚠ Back up the host folder separately |
 

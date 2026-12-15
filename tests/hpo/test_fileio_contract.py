@@ -1,6 +1,6 @@
 """app/fileio.py and hpo/core (files.py, and the lock in store.py) are two copies of one behaviour (ADR hpo-0007 keeps hpo/core
-free of repo code): the same cases run against both. App-only, and tested on app.fileio alone: a lock written before the
-machine last started is stale, a live lock older than staleAfterHours is named with its age, read_json names the file, and a
+free of repo code): the same cases run against both. App-only, and tested on app.fileio alone: a lock or a take-over guard
+written before the machine last started is stale, a live lock older than staleAfterHours is named with its age, read_json names the file, and a
 write the destination still refuses reads "<path> is open in another program". This suite is the one environment that can
 import both copies."""
 
@@ -113,12 +113,68 @@ def test_a_lock_held_by_a_live_process_is_busy_and_kept(impl, tmp_path):
 
 
 @pytest.mark.parametrize("holder", ["dead", "this process, not holding it"])
-def test_a_stale_lock_is_taken_over(impl, tmp_path, holder):
-    path = tmp_path / ".lock"
-    path.write_text(str(dead_pid() if holder == "dead" else os.getpid()), encoding="utf-8")
-    with impl.locks.exclusive_lock(path):
+def test_a_stale_lock_is_taken_over_with_a_warning_naming_the_old_holder(impl, tmp_path, holder, caplog):
+    path, old = tmp_path / ".lock", dead_pid() if holder == "dead" else os.getpid()
+    path.write_text(str(old), encoding="utf-8")
+    with caplog.at_level("WARNING", logger=impl.locks.__name__), impl.locks.exclusive_lock(path):
         assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [("WARNING", f"took over stale lock {path} of process {old}")]
+    assert list(tmp_path.iterdir()) == []  # no lock and no take-over guard left
+
+
+CHILD = """import importlib, sys, time
+from pathlib import Path
+locks = importlib.import_module(sys.argv[1])
+lock, held, release = map(Path, sys.argv[2:])
+with locks.exclusive_lock(lock):
+    held.write_text("1")
+    while not release.exists():
+        time.sleep(0.02)
+"""
+
+
+def test_two_runs_meeting_one_stale_lock_never_both_hold_it(impl, tmp_path, monkeypatch):
+    """B-1 (review round 5): B read a dead process's lock, another run took the lock over before B removed it, and B's unlink
+    then removed that run's fresh lock, so both held it. B now removes the lock only if it still holds the text it judged."""
+    path, held, release = tmp_path / ".lock", tmp_path / "held", tmp_path / "release"
+    dead = dead_pid()
+    path.write_text(str(dead), encoding="utf-8")
+    real, other = impl.locks._running, []
+
+    def running(pid):
+        if pid == dead and not other:  # B has read the stale lock: the other run takes it over now
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+            other.append(subprocess.Popen([sys.executable, "-c", CHILD, impl.locks.__name__, str(path), str(held), str(release)], env=env))
+            deadline = time.monotonic() + 30
+            while not held.exists():
+                assert other[0].poll() is None and time.monotonic() < deadline, "the other run never took the lock"
+                time.sleep(0.02)
+        return real(pid)
+
+    monkeypatch.setattr(impl.locks, "_running", running)
+    try:
+        with pytest.raises(impl.Busy) as busy, impl.locks.exclusive_lock(path):
+            pass
+        assert f"is held by process {other[0].pid}" in str(busy.value)
+        assert path.read_text(encoding="utf-8") == str(other[0].pid)
+        assert other[0].poll() is None
+    finally:
+        release.write_text("1")
+        for child in other:
+            child.wait(timeout=30)
+    assert other[0].returncode == 0
     assert not path.exists()
+
+
+def test_a_take_over_guard_left_behind_is_busy_and_names_it(impl, tmp_path):
+    """A crash between taking the guard and removing it leaves the guard; the stale lock then stays until it is removed."""
+    path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
+    path.write_text(str(dead_pid()), encoding="utf-8")
+    guard.touch()
+    with pytest.raises(impl.Busy, match=f"is being taken over by another run; remove {guard} if no run is going"):
+        with impl.locks.exclusive_lock(path):
+            pass
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".lock", ".lock.takeover"]
 
 
 @pytest.mark.parametrize("text", ["", "²", "123 2026-12-15T09:00:00", "99999999999999999999"])
@@ -150,6 +206,31 @@ def test_app_a_lock_written_before_the_machine_started_is_stale(tmp_path, monkey
     assert not fileio.lock_held(path)
     with fileio.exclusive_lock(path):
         assert path.read_text(encoding="utf-8") == str(os.getpid())
+
+
+@pytest.mark.parametrize(("text", "named"), [("", "''"), ("123 2026-12-15T09:00:00", "'123 2026-12-15T09:00:00'")])
+def test_app_an_old_format_lock_written_before_the_machine_started_is_taken_over_naming_its_text(tmp_path, monkeypatch, caplog, text, named):
+    path = tmp_path / ".lock"
+    path.write_text(text, encoding="utf-8")
+    written = time.time() - 2 * 3600
+    os.utime(path, (written, written))
+    monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
+    with caplog.at_level("WARNING", logger="app.fileio"), fileio.exclusive_lock(path):
+        pass
+    assert [r.getMessage() for r in caplog.records] == [f"took over stale lock {path} of process {named}"]
+
+
+def test_app_a_take_over_guard_written_before_the_machine_started_is_cleared(tmp_path, monkeypatch):
+    """A crash inside the guard can't leave exit 2 for good: after a restart the guard is removed and the stale lock taken over."""
+    path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
+    path.write_text(str(dead_pid()), encoding="utf-8")
+    guard.touch()
+    written = time.time() - 2 * 3600
+    os.utime(guard, (written, written))
+    monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
+    with fileio.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_app_a_live_lock_older_than_stale_after_is_named_with_its_age_and_kept(tmp_path, monkeypatch):

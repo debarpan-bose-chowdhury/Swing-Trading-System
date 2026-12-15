@@ -23,6 +23,7 @@ from app.market import common as market_common
 from app.stage import IST
 from tests.app.test_analyst_signals import FRIDAY
 from tests.app.test_analyst_signals import Env as SignalsEnv
+from tests.pids import dead_pid
 
 REPO = Path(__file__).resolve().parents[2]
 SHIPPED = ["analyst.json", "config.json", "nse_calendar.json", "risk.json", "indices.json", "market.json", "cash_flows.csv", "seed_positions.csv"]
@@ -137,6 +138,21 @@ class LoggingStartsBeforeTheConfig(ShippedConfig):
             market_common.run_stage("updator", boom, [])
         self.assertEqual([line.split(" ", 2)[2] for line in out.getvalue().splitlines()], ["ERROR market.updator: updator failed: boom"])
         self.assertIn("Traceback", (self.root / "app/data/logs/market_updator_2026-10-02.log").read_text(encoding="utf-8"))
+
+    def test_a_stale_lock_taken_over_is_logged_naming_its_process(self):
+        """Support S-1 (review round 5): taking over a dead run's lock logged nothing, so a run that died holding it went unseen;
+        app.fileio's warning now reaches the stage's console and log file."""
+        dead, lock = dead_pid(), self.root / "app/data/market/.lock"
+        lock.parent.mkdir(parents=True)
+        lock.write_text(str(dead), encoding="utf-8")
+        out = io.StringIO()
+        with patch("app.market.mailer.send"), patch("app.stage.datetime") as dt, contextlib.redirect_stdout(out):
+            dt.now.return_value = datetime(2026, 10, 2, 21, 30, tzinfo=IST)
+            market_common.run_stage("updator", lambda *a: None, [])
+        line = f"WARNING app.fileio: took over stale lock {lock} of process {dead}"
+        self.assertIn(line, [row.split(" ", 2)[2] for row in out.getvalue().splitlines()])
+        self.assertIn(line, (self.root / "app/data/logs/market_updator_2026-10-02.log").read_text(encoding="utf-8"))
+        self.assertFalse(lock.exists())
 
     def test_the_log_is_named_by_the_ist_date(self):
         """00:30 IST is still the previous day in UTC; the metadata stages used the host's date."""

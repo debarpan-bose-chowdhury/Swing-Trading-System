@@ -77,6 +77,9 @@ def _logger(component: Component, stage: str, now: datetime, folder: Path | None
         file = _LogFile(folder / f"{component.name}_{stage}_{now.date()}.log")
         file.setFormatter(logging.Formatter(FORMAT))
         log.addHandler(file)
+    shared = logging.getLogger(fileio.__name__)  # a stale run lock taken over is logged with the stage's records
+    shared.setLevel(logging.INFO)
+    shared.handlers[:] = log.handlers
     return log
 
 
