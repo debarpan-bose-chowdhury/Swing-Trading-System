@@ -33,6 +33,7 @@ import pandas as pd
 from marketdata import config
 from marketdata.core.adjust import Mode
 from marketdata.core.calendar import IST, Calendar
+from marketdata.core.models import CONTRACT_KINDS  # their bars and panels carry open_interest
 from marketdata.core.universe import Membership, live_buckets
 from marketdata.errors import NotBackfilled, Stale
 from marketdata.read.checks import PIT_RULES  # noqa: F401 (the rule keys, for callers)
@@ -52,7 +53,6 @@ PANEL_FIELDS = (*PRICES, "volume", "value")
 LONG_COLS = ["symbol", "date", "open", "high", "low", "close", "volume", "value", "source"]
 COMPAT_COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]  # today's COLS (app.market.common, backtest.adjust)
 ACTION_COLS = ["symbol", "ex_date", "kind", "ratio", "amount", "source"]
-CONTRACT_KINDS = ("future", "option")  # their bars and panels carry open_interest
 
 
 def _kind(kind: str) -> str:

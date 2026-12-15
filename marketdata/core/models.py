@@ -7,6 +7,7 @@ from typing import Literal, get_args
 Kind = Literal["equity", "index", "future", "option"]
 ActionKind = Literal["split", "bonus", "dividend"]
 OptionType = Literal["CE", "PE"]
+CONTRACT_KINDS = ("future", "option")  # the derivatives: their bars carry open_interest; each has an underlying
 
 # Frame schemas: the columns a frame of each data set carries, in order.
 BAR_COLS = ("symbol", "date", "open", "high", "low", "close", "prev_close", "volume", "value", "open_interest")

@@ -2,7 +2,8 @@
 
 load_config refuses a key the packaged file doesn't have (a typo would otherwise be ignored silently), except sources.contractMaster and
 sources.contractBars (OPTIONAL_SOURCES: futures and options, not fetched unless an overlay names their sources), and inside a block whose
-default is null (indexAliases, underlyingAliases, nseFiles.tapeRules, paths.home), which the overlay gives whole. Secrets are never in config: SmartAPI
+default is null (indexAliases, underlyingAliases, nseFiles.tapeRules, paths.home), which the overlay gives whole; underlyingAliases must
+then map names to names. Secrets are never in config: SmartAPI
 reads ANGEL_* and the mailer SMTP_USER / SMTP_PASSWORD from the environment, filled in from the credentials file (load_env).
 """
 
@@ -62,7 +63,15 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
     extra = path if path is not None else env.get("MARKETDATA_CONFIG")
     if extra:
         cfg = _overlay(cfg, json.loads(Path(extra).read_text(encoding="utf-8")), "")
+    _check_aliases(cfg.get("underlyingAliases"))
     return cfg
+
+
+def _check_aliases(block) -> None:
+    """config underlyingAliases is null or maps names to names (non-empty text to non-empty text); else ValueError."""
+    names = lambda *xs: all(isinstance(x, str) and x for x in xs)  # noqa: E731
+    if block is not None and not (isinstance(block, dict) and all(names(k, v) for k, v in block.items())):
+        raise ValueError(f"config underlyingAliases must be null or map an F&O source's underlying name to a stored symbol, got {block!r}")
 
 
 def load_env(env: Mapping[str, str] | None = None, path: Path | None = None) -> dict[str, str]:

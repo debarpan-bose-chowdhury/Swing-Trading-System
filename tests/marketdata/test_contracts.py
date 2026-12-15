@@ -8,11 +8,15 @@ import socket
 import pandas as pd
 import pytest
 
+from marketdata import api
 from marketdata.api import LONG_COLS, MarketData
 from marketdata.config import load_config, underlying_aliases
+from marketdata.core import models
 from marketdata.core.models import BAR_COLS, Instrument, SourceLimits
 from marketdata.core.ports import ContractMaster, DailyBars
 from marketdata.errors import NotPublished, SourceError
+from marketdata.services import contracts as contract_step
+from marketdata.services import update as update_module
 from marketdata.services.routing import Router
 from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import Store
@@ -137,6 +141,22 @@ def test_config_fetches_no_contracts_unless_an_overlay_names_their_sources(tmp_p
     assert underlying_aliases({**cfg, "underlyingAliases": {"FINNIFTY": "NIFTY FIN SERVICE"}}) == {"FINNIFTY": "NIFTY FIN SERVICE"}
 
 
+def test_config_refuses_underlying_aliases_that_do_not_map_names_to_names(tmp_path):
+    extra = tmp_path / "mine.json"
+    for good in (None, {}, {"FINNIFTY": "NIFTY FIN SERVICE"}):
+        extra.write_text(json.dumps({"underlyingAliases": good}), encoding="utf-8")
+        assert load_config(extra, env={})["underlyingAliases"] == good
+    for bad in (["NIFTY", "NIFTY 50"], "NIFTY 50", {"NIFTY": 50}, {"NIFTY": None}, {"NIFTY": ""}, {"": "NIFTY 50"}):
+        extra.write_text(json.dumps({"underlyingAliases": bad}), encoding="utf-8")
+        with pytest.raises(ValueError, match="^config underlyingAliases must"):
+            load_config(extra, env={})
+
+
+def test_contract_kinds_are_defined_once_in_the_core_models():
+    assert models.CONTRACT_KINDS == ("future", "option")
+    assert api.CONTRACT_KINDS is models.CONTRACT_KINDS and contract_step.CONTRACT_KINDS is models.CONTRACT_KINDS
+
+
 def test_router_fails_over_for_the_contract_list_and_tags_contract_bars():
     broken, good = Fno("a", fail=raising(SourceError("a", "down"), "contracts")), Fno("b")
     assert isinstance(good, ContractMaster) and isinstance(good, DailyBars)
@@ -178,6 +198,75 @@ def test_empty_contract_order_adds_no_call_and_no_row(tmp_path, cfg):
         a.close()
         b.close()
     assert "contract" not in with_fno_result.summary.lower()
+
+
+@pytest.mark.parametrize("only", ["contractMaster", "contractBars"])
+def test_one_contract_order_alone_asks_nothing_and_marks_nothing(tmp_path, cfg, only):
+    fno = Fno()
+    cfg["sources"][only] = {"order": ["fno"], "chosen": False}
+    result, _ = update(tmp_path / "home", cfg, fno)
+    assert (result.status, result.failed, fno.calls) == ("ok", [], [])
+    store = reopen(tmp_path / "home")
+    try:
+        assert store.mark("contracts") is None and store.instruments("future").empty and store.instruments("option").empty
+    finally:
+        store.close()
+
+    again, _ = update(tmp_path / "home", with_fno(cfg, "fno"), fno, seeded=False)  # both orders now: the bars come with every list
+    assert again.status == "ok" and fno.asked("contracts") == fno.asked("bars") == [WEEK[-1]]
+
+
+def test_switching_fno_on_when_the_stocks_are_current_collects_the_newest_session(tmp_path, cfg):
+    plain, _ = update(tmp_path / "home", cfg)
+    assert plain.status == "ok"
+    fno = Fno()
+    result, _ = update(tmp_path / "home", with_fno(cfg, "fno"), fno, seeded=False)
+    assert (result.status, result.failed) == ("ok", [])
+    assert fno.asked("contracts") == [WEEK[-1]] and fno.asked("bars") == [WEEK[-1]]
+    store = reopen(tmp_path / "home")
+    try:
+        assert store.mark("contracts") == WEEK[-1]
+        assert store.bars(store.instruments("option").instrument_id.tolist(), None, None).date.tolist() == [WEEK[-1]]
+    finally:
+        store.close()
+
+
+def test_bars_that_match_none_of_the_listed_contracts_fail_the_step_and_keep_the_session(tmp_path, cfg):
+    class Renamed(Fno):
+        renamed = True
+
+        def bars(self, day, symbols):
+            df = super().bars(day, None)
+            return df.assign(symbol=df.symbol + "-X") if self.renamed else df[df.symbol.isin(symbols)].reset_index(drop=True)
+
+    fno = Renamed()
+    result, _ = update(tmp_path / "home", with_fno(cfg, "fno"), fno)
+    assert result.status == "partial" and result.sessions == WEEK
+    assert len(result.failed) == 1 and result.failed[0].startswith(f"contractMaster: StepFailed: no bars for the listed contracts on {WEEK[0]} from fno")
+    store = reopen(tmp_path / "home")
+    try:
+        assert store.mark("contracts") == "2026-12-07" and store.instruments("option").empty  # the session stays to fetch
+    finally:
+        store.close()
+
+    fno.renamed = False  # a later good run catches every session up
+    again, _ = update(tmp_path / "home", cfg, fno, seeded=False)
+    assert (again.status, again.failed) == ("ok", [])
+    store = reopen(tmp_path / "home")
+    try:
+        assert store.mark("contracts") == WEEK[-1]
+        assert store.bars(store.instruments("option").instrument_id.tolist(), None, None).date.tolist() == WEEK
+    finally:
+        store.close()
+
+
+def test_the_contracts_step_runs_after_the_total_return_step(tmp_path, cfg, monkeypatch):
+    seen = []
+    for module, name in ((update_module.actions, "actions_step"), (update_module.reference, "tri_step"), (update_module.contracts, "contracts_step")):
+        original = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *a, _fn=original, _name=name: (seen.append(_name), _fn(*a))[1])
+    result, _ = update(tmp_path / "home", with_fno(cfg, "fno"), Fno())
+    assert result.status == "ok" and seen == ["actions_step", "tri_step", "contracts_step"]
 
 
 def test_update_stores_the_contracts_and_their_bars_under_the_aliased_underlying(tmp_path, cfg):

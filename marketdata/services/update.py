@@ -2,10 +2,11 @@
 
 Order: calendar -> stock bars (every session since the newest stored, by the day pass: each day's instrument list with its bars, so
 a missed span has its listings, delistings and renames on their own days; then the sample check against the next source) ->
-instruments (today's list, when the day pass didn't store it) -> market caps -> index bars -> futures and options (services.contracts;
-none fetched while config contractMaster's order is empty, the default) -> corporate actions -> surveillance lists -> TRI -> health
-summary (and mail, if set, when the run has news: services.mailer). The spec lists instruments before bars; they come after so a rename
-inside a missed span is dated on its day, not on today. The run holds the writer lock throughout (another writer: busy, exit 2, nothing
+instruments (today's list, when the day pass didn't store it) -> market caps -> index bars -> corporate actions -> surveillance lists ->
+TRI -> futures and options (services.contracts, last so a long catch-up delays no other data set; none fetched unless config
+sources.contractMaster and sources.contractBars both name a source, and by default neither does) -> health summary (and mail, if
+set, when the run has news: services.mailer). The spec lists instruments before bars; they come after so a rename inside a missed
+span is dated on its day, not on today. The run holds the writer lock throughout (another writer: busy, exit 2, nothing
 written). Each step commits on its own and works out what to fetch from the store, so running twice does nothing the second time and a
 missed or failed run is caught up by the next one.
 
@@ -98,10 +99,10 @@ def _update(cfg: dict, now: datetime, sources, store: Store, env: Mapping[str, s
             run.step("instruments", lambda: reference.instruments_step(run))
             run.step("marketCaps", lambda: reference.day_only_step(run, "marketCaps", "caps"))
             run.step("indexBars", lambda: steps.index_step(run, list(cfg["indices"])))
-            run.step("contractMaster", lambda: contracts.contracts_step(run, prev))  # after the indices: their contracts' underlyings
             run.step("corporateActions", lambda: actions.actions_step(run, prev))
             run.step("surveillance", lambda: reference.day_only_step(run, "surveillance", "surveillance"))
             run.step("totalReturn", lambda: reference.tri_step(run))
+            run.step("contractMaster", lambda: contracts.contracts_step(run, prev))  # last: a long catch-up delays no other data set
             history_check(run)
             return run.finish("update")
     finally:
