@@ -213,9 +213,9 @@ def test_import_tri(tmp_path, capsys):
     assert code == 1 and "absent.csv" in out
 
 
-def test_verify_is_not_built_yet(tmp_path, capsys):
-    code, out = run(["verify"], env_for(tmp_path / "home", tmp_path), capsys)
-    assert code == 1 and "not built yet" in out
+def test_verify_refuses_a_bad_number(tmp_path, capsys):
+    code, out = run(["verify", "--years", "0"], env_for(tmp_path / "home", tmp_path), capsys)
+    assert code == 1 and "--years" in out  # the command itself is tested in test_compare
 
 
 def test_usage_errors_exit_1_not_the_busy_code(tmp_path, capsys):
