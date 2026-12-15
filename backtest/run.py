@@ -22,7 +22,8 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a f
   the taxed Nifty 50 TRI and records the opening; a second opening of the same strategy needs --reopen-holdout "<reason>".
   With no TRI imported --open-holdout is refused (before anything is pinned or recorded): the opening is never spent against
   the price index.
-- --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
+- --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool. A
+  folder means its *.json files, sorted; a wildcard is refused (cmd does not expand it), and so is a path that does not exist.
 - The write-off share of a held name whose series ended is ledger.writeOffShare (the compare overlays set 0, 0.5 and 1).
 - An imported Nifty 50 TRI must cover the run's first and last session (up to prep.BENCHMARK_MAX_GAP sessions short at either end);
   otherwise the run is refused before anything is opened or recorded, and --check fails, so a stale TRI cannot skew a verdict.
@@ -567,11 +568,32 @@ def _run_cases(what: str, plans: list[Plan], workers_n: int | None) -> dict[str,
     return got
 
 
+def compare_cases(args: list[str]) -> list[str]:
+    """--compare's arguments as overlay files, in order: a folder means its *.json files, sorted. A path that does not exist, a
+    folder with no *.json file and an argument with a wildcard (cmd passes it on unexpanded) are refused, naming it."""
+    cases = []
+    for arg in args:
+        if "*" in arg or "?" in arg:
+            raise Refused(f"--compare {arg}: cmd does not expand wildcards; pass the folder or list the files")
+        path = Path(arg)
+        if path.is_dir():
+            files = sorted(path.glob("*.json"))
+            if not files:
+                raise Refused(f"--compare {arg}: the folder has no .json file")
+            cases += [str(f) for f in files]
+        elif path.is_file():
+            cases.append(arg)
+        else:
+            raise Refused(f"--compare {arg}: no such file or folder")
+    return cases
+
+
 def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: list[str] | None, start: str | None, end: str | None,
             workers_n: int | None = None) -> tuple[str, list[Path]]:
-    """One case per overlay in `cases` (default DEFAULT_COMPARE), each over backtest.json + `overlays` + the case + `sets`. The
-    cases run in a process pool (one native thread each) when workers_n > 1; the parent writes every result and returns the table."""
-    cases = cases or DEFAULT_COMPARE
+    """One case per overlay in `cases` (files or folders, compare_cases; default DEFAULT_COMPARE), each over backtest.json +
+    `overlays` + the case + `sets`. The cases run in a process pool (one native thread each) when workers_n > 1; the parent
+    writes every result and returns the table."""
+    cases = compare_cases(cases) if cases else list(DEFAULT_COMPARE)
     labels = [Path(ov).stem for ov in cases]
     if len(set(labels)) != len(labels):
         raise Refused(f"--compare: two overlays share a file name ({labels}); the results would overwrite each other")
@@ -671,7 +693,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reopen-holdout", metavar="REASON", help="with --open-holdout: the reason for opening it again for this strategy")
     p.add_argument("--losses", action="store_true", help="also write the trade-by-trade loss report next to the run file")
     p.add_argument("--compare", nargs="*", metavar="OVERLAY",
-                   help="one case per overlay in parallel processes (default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
+                   help="one case per overlay file in parallel processes; a folder means its *.json files, sorted "
+                        "(default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
     p.add_argument("--workers", type=int, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
     given = sys.argv[1:] if argv is None else argv
     removed = [hint for flag, hint in REMOVED_FLAGS.items() if any(a == flag or a.startswith(flag + "=") for a in given)]

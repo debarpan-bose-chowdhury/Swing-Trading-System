@@ -126,7 +126,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--open-holdout` | Run through the end of the data and score the holdout (recorded, see section 6). |
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
 | `--losses` | Also write `<run>_trades.csv` (every lot with its reasons and costs) and `<run>_losses.txt` (summary tables and an independent accounting check). Single runs only. |
-| `--compare [OVERLAY ...]` | One case per overlay, in parallel processes (section 5). |
+| `--compare [OVERLAY ...]` | One case per overlay file, in parallel processes; a folder means its `*.json` files, sorted (section 5). |
 | `--workers N` | `--compare`: parallel processes (default `compute.workers`; 1 = one after another). |
 
 A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy). Flags of the old CLI are refused
@@ -157,7 +157,7 @@ Shipped overlays:
 | `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. |
 | `backtest/config/simple.json` | The simple design (monthly 12-1 momentum over volatility, 10 names a bucket, no ATR stops, heat cap, ladder or BEAR cap). |
 | `backtest/config/simple_keep30.json`, `simple_no_small.json` | Stacked on `simple.json`: hold while in the top 30; no small caps. |
-| `backtest/config/ablate/*.json` | One layer of the default strategy switched off each (`shipped`, `no_ladder`, `no_stops`, `no_ladder_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`). |
+| `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_ladder`, `no_stops`, `no_ladder_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`). |
 
 The simple design and its variants are settings of the `live_rules` strategy, but each sets its own `strategy.label`
 (`simple`, `simple_keep30`, `simple_no_small`; a stacked file's label wins), so their runs, files and holdout entries carry that
@@ -186,14 +186,15 @@ With no overlay names, `--compare` runs the standard set: `pit_0`, `pit_50`, `pi
 per case (`run_..._<case>.json` and `.html`) and prints a table: post-tax CAGR, max drawdown, Sharpe, excess over the
 benchmark, windows won, write-off exits, rupees written off, owner restarts, fills.
 
-Pass your own cases as overlay files, for example the ablations:
+Pass your own cases as overlay files or folders; a folder means its `*.json` files, sorted. For example the ablations:
 
 ```
-uv run --project backtest python -m backtest.run --compare backtest/config/ablate/*.json
-uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --compare backtest/config/ablate/*.json
+uv run --project backtest python -m backtest.run --compare backtest/config/ablate
+uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --compare backtest/config/ablate
 ```
 
-Two cases may not share a file name. `--compare` never opens the holdout and does not take `--losses`. If a case makes no
+An argument with a wildcard (`*` or `?`) is refused (cmd passes it on unexpanded): give the folder or list the files. A path that
+does not exist is refused by name. `--overlay` takes files only. Two cases may not share a file name. `--compare` never opens the holdout and does not take `--losses`. If a case makes no
 fills, the table says so: the live sizing minimums may stop every order at the backtest's capital; re-run with lower
 minimums (`--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500`).
 

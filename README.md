@@ -272,7 +272,7 @@ uv run --project backtest python -m backtest.prep --dividends     # Yahoo divide
 uv run --project backtest python -m backtest.run --losses     # one run of app/config -> backtest/data/runs/run_*.json and .html (+ loss report)
 uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --losses   # the simple design, app/config unchanged
 uv run --project backtest python -m backtest.run --compare --set risk.sizing.minNewOrderInr=3000   # today's names vs point-in-time, 0/50/100% write-off of vanished names
-uv run --project backtest python -m backtest.run --compare backtest/config/ablate/*.json   # switch one layer off at a time (ladder, stops, BEAR cap, heat cap, ...)
+uv run --project backtest python -m backtest.run --compare backtest/config/ablate   # a folder: its *.json files; switch one layer off at a time (ladder, stops, BEAR cap, heat cap, ...)
 uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest   # offline tests
 ```
 

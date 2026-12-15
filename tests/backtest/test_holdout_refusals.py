@@ -1,5 +1,5 @@
 """A refused backtest pins nothing: every refusal of backtest.run comes from validate(), before pin(), so the holdout file stays
-byte-identical (D-3). Later refusals (unknown keys, --compare paths, price files, --workers) add their rows here."""
+byte-identical (D-3). Each later refusal adds its rows here: unknown keys (D-4), --compare paths (D-17), price files (D-9)."""
 
 import json
 from pathlib import Path
@@ -39,12 +39,15 @@ ROWS = {  # id: (argv given the world, exit code, text in stderr)
     "D3-8 compare duplicate names": (lambda w: ["--compare", "backtest/config/ablate/no_stops.json", "dup/no_stops.json", "--workers", "1"],
                                      1, "share a file name"),
     "D3-9 compare missing case": (lambda w: ["--compare", "backtest/config/ablate/no_stops.json", "backtest/config/ablate/nope.json",
-                                             "--workers", "1"], 1, ""),
+                                             "--workers", "1"], 1, "--compare backtest/config/ablate/nope.json: no such file or folder"),
     "D3-10 locked end": (lambda w: ["--end", w.days[-1]], 1, "holdout is locked"),
     "D4-1 unknown --set risk key": (lambda w: ["--set", "risk.sizing.noSuchKey=3"], 1, "--set: risk.sizing.noSuchKey: unknown key"),
     "D4-2 unknown --set analyst key": (lambda w: ["--set", "analyst.selector.nosuch=1"], 1, "--set: analyst.selector.nosuch: unknown key"),
     "D4-3 unknown overlay key": (lambda w: ["--overlay", "typo.json", "--overlay", "backtest/config/compare/today.json"], 1,
                                  "typo.json: capitl: unknown key"),
+    "D17-1 compare wildcard": (lambda w: ["--compare", "backtest/config/ablate/no_st*.json", "--workers", "1"], 1, "cmd does not expand wildcards"),
+    "D17-2 compare missing folder": (lambda w: ["--compare", "backtest/config/nosuchdir", "--workers", "1"], 1,
+                                     "--compare backtest/config/nosuchdir: no such file or folder"),
     "D12-1 check without a PIT universe": (lambda w: ["--check", "--overlay", "pit.json"], 3, "no point-in-time universe"),
 }
 
