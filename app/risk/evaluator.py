@@ -38,16 +38,23 @@ def xirr(flows: list[tuple[str, float]]) -> float | None:
     return (lo + hi) / 2
 
 
-def drawdown_days(curve: pd.Series) -> int:
-    """Longest peak-to-recovery spell in calendar days (an unrecovered drawdown runs to the last date)."""
-    peak, peak_day, best = -math.inf, None, 0
+def drawdown_days(curve: pd.Series) -> int | None:
+    """The longest spell under a previous peak, in calendar days: from the last date at the running peak to the first later date
+    back at or above it (the last date when not recovered). 0 for a curve that never falls; None for fewer than two points.
+    The one rule for the live drawdownDurationDays and the backtest timeUnderWaterDays."""
+    if len(curve) < 2:
+        return None
+    peak, peak_day, under, best = -math.inf, None, False, 0
     for day, v in curve.items():
         if v >= peak:
-            best = max(best, (date.fromisoformat(day) - date.fromisoformat(peak_day)).days if peak_day and v > peak else 0)
-            peak, peak_day = v, day
-    if peak_day and curve.iloc[-1] < peak:
+            if under:
+                best = max(best, (date.fromisoformat(day) - date.fromisoformat(peak_day)).days)
+            peak, peak_day, under = v, day, False
+        else:
+            under = True
+    if under:
         best = max(best, (date.fromisoformat(curve.index[-1]) - date.fromisoformat(peak_day)).days)
-    return best
+    return int(best)
 
 
 def perf(r: pd.Series, rf: float, flows: list | None = None, days: int = DAYS) -> dict:

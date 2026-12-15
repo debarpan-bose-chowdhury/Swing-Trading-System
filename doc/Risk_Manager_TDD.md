@@ -539,7 +539,7 @@ Windows: since inception, trailing 252 trading days, and each financial year (Ap
 | Group | Metrics |
 |---|---|
 | Returns | Total return, CAGR (XIRR when flows exist, otherwise on twr_index), yearly returns by calendar year and by financial year |
-| Risk | Annualised volatility (daily sigma x sqrt 252), maximum drawdown depth, drawdown duration (peak to recovery in days), ulcer index, 95% CVaR of daily returns |
+| Risk | Annualised volatility (daily sigma x sqrt 252), maximum drawdown depth, drawdown duration (the longest spell under a previous peak, in calendar days, from the last day at the peak to the first day back at or above it; the rule of the backtest timeUnderWaterDays), ulcer index, 95% CVaR of daily returns |
 | Risk-adjusted | Sharpe and Sortino using `evaluator.riskFreeRatePct`, Calmar |
 | Versus benchmark | Beta, Jensen's alpha (annualised) from daily excess returns against ^NSEI, up and down capture. Notes that ^NSEI is a price index, so alpha is flattered by the dividends it omits (D12) |
 | Bear statistics | Number of negative days for the strategy and for ^NSEI; **bear period** = days whose Analyst active regime was BEAR; compound return of the strategy and of ^NSEI over the bear period |

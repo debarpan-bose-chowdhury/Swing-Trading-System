@@ -10,11 +10,11 @@ Conventions (one place, so the report, the verdict and xcheck agree):
 - maxDrawdown comes from evaluator.perf (kept for agreement with the old report). perf compounds the daily returns, so the
   first point of its curve is the NAV after the first daily return (the second NAV), and the running peak starts there, not at
   the starting NAV: a drop on the first day from the starting NAV is missed (NAV 100, 95, 97 gives maxDrawdown 0, not -5%).
-- maxDrawdownDays and timeUnderWaterDays are computed here on the full NAV curve (starting NAV included), in calendar days,
-  with one peak/recovery rule: a spell starts on the last date the curve stood at its running peak and ends on the first later
-  date it is back at or above that peak (or the last date, when never recovered). maxDrawdownDays is the spell that holds the
-  deepest trough; timeUnderWaterDays is the longest spell, so it is never shorter than maxDrawdownDays and is 0 for a curve that
-  never falls (weekends included).
+- maxDrawdownDays (here) and timeUnderWaterDays (evaluator.drawdown_days, the rule of the live drawdownDurationDays) are
+  computed on the full NAV curve (starting NAV included), in calendar days, with one peak/recovery rule: a spell starts on the
+  last date the curve stood at its running peak and ends on the first later date it is back at or above that peak (or the last
+  date, when never recovered). maxDrawdownDays is the spell that holds the deepest trough; timeUnderWaterDays is the longest
+  spell, so it is never shorter than maxDrawdownDays and is 0 for a curve that never falls (weekends included).
 - sharpeTV / sortinoTV follow TradingView's documentation: monthly returns from month-end NAV, a 2% annual risk-free rate
   (0.02 / 12 a month), not annualised. They are from TradingView's documentation; whether TradingView annualises, and its
   exact standard deviation, are not confirmed.
@@ -77,24 +77,6 @@ def _max_drawdown_days(curve: pd.Series) -> int | None:
     rec = after[after >= peak.loc[trough]]
     end = rec.index[0] if len(rec) else curve.index[-1]
     return (date.fromisoformat(end) - date.fromisoformat(peak_day)).days
-
-
-def _time_under_water_days(curve: pd.Series) -> int | None:
-    """The longest spell under a previous peak, in calendar days: from the last date at the running peak to the first later date
-    back at or above it (the last date when not recovered). 0 for a curve that never falls; the rule of _max_drawdown_days."""
-    if len(curve) < 2:
-        return None
-    peak, peak_day, under, best = -math.inf, None, False, 0
-    for day, v in curve.items():
-        if v >= peak:
-            if under:
-                best = max(best, (date.fromisoformat(day) - date.fromisoformat(peak_day)).days)
-            peak, peak_day, under = v, day, False
-        else:
-            under = True
-    if under:
-        best = max(best, (date.fromisoformat(curve.index[-1]) - date.fromisoformat(peak_day)).days)
-    return int(best)
 
 
 def tv_ratios(nav: pd.Series) -> dict:
@@ -182,7 +164,7 @@ def metrics(nav, bench: pd.Series | None, rf: float, trades: pd.DataFrame | None
     return {
         "cagr": p.get("cagr"), "vol": p.get("volatility"), "sharpe": p.get("sharpe"), "sortino": p.get("sortino"), "calmar": p.get("calmar"),
         "maxDrawdown": p.get("maxDrawdown"), "maxDrawdownDays": _max_drawdown_days(curve),
-        "timeUnderWaterDays": _time_under_water_days(curve),
+        "timeUnderWaterDays": evaluator.drawdown_days(curve),
         **tv_ratios(curve),
         **_trade_stats(trades, curve, days, capital),
         "exposure": num(float((pos > 0).mean())) if pos is not None and len(pos) else None,
