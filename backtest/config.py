@@ -223,10 +223,13 @@ def _universe(cfg: dict) -> None:
         )
 
 
+MAX_WORKERS = 8  # the largest compute.workers and --workers
+
+
 def _compute(cfg: dict) -> None:
     c = cfg["compute"]
-    if not (isinstance(c["workers"], int) and 1 <= c["workers"] <= 8):
-        raise ValueError("compute: workers an integer from 1 to 8")
+    if not (isinstance(c["workers"], int) and 1 <= c["workers"] <= MAX_WORKERS):
+        raise ValueError(f"compute: workers an integer from 1 to {MAX_WORKERS}")
 
 
 _CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "ladder": _ladder, "stress": _stress,

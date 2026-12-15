@@ -295,9 +295,8 @@ class Cli(Runner):
         [path] = self.runs()
         r = json.loads(path.read_text())
         m = r["manifest"]
-        self.assertEqual(set(m), set(runner.MANIFEST_KEYS))
-        self.assertEqual(set(runner.MANIFEST_KEYS), {"gitCommit", "configHash", "dataHash", "strategy", "strategyClass", "strategyVersion",
-                                                     "engineVersion", "python", "packages", "start", "end", "wallSeconds"})
+        self.assertEqual(set(m), {"gitCommit", "configHash", "dataHash", "strategy", "strategyClass", "strategyVersion", "engineVersion", "python",
+                                  "packages", "start", "end", "wallSeconds"})
         self.assertEqual(set(m["packages"]), {"numpy", "pandas", "pyarrow"})
         self.assertEqual((m["strategy"], m["strategyClass"], m["strategyVersion"], m["engineVersion"]),
                          ("live_rules", "live_rules", "1", runner.ENGINE_VERSION))  # no strategy.label: the label is the name
@@ -459,7 +458,7 @@ class CircuitLocks(Runner):
         first = next(f for f in self.simulate()["fills"] if f["side"] == "BUY")
         t, day = first["ticker"], first["trade_date"]
         self.lock(t, day)
-        filled = lambda r: [f for f in r["fills"] if (f["ticker"], f["trade_date"], f["side"]) == (t, day, "BUY")]  # noqa: E731
+        filled = lambda r: [f for f in r["fills"] if (f["ticker"], f["trade_date"], f["side"]) == (t, day, "BUY")]
         off = self.simulate()
         self.assertTrue(filled(off), "with locks off the flat bar still fills")
         self.assertNotIn(f"CIRCUIT_LOCK:{t}", off["warnings"]["counts"])

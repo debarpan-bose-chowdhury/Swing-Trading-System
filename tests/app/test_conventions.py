@@ -1,11 +1,14 @@
-"""Conventions checked from the source text alone (doc/CONVENTIONS.md §11): the docs' claims about the shipped files and
-commands, one doc root, and every write going through app/fileio.py. Reads files and parses Python with ast; imports nothing
-from the packages, so it runs in the root suite and covers app, backtest and hpo."""
+"""Conventions checked from the source text alone (doc/CONVENTIONS.md): the docs' claims about the shipped files and commands,
+one doc root, every write going through app/fileio.py, the import layers, no literal exit codes, a reason on every suppression
+and the network guard in every suite. Reads files and parses Python with ast; imports nothing from the packages, so it runs in
+the root suite and covers app, backtest and hpo."""
 
 import ast
+import io
 import json
 import re
 import sys
+import tokenize
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -165,3 +168,118 @@ def test_fileio_imports_only_the_standard_library_and_the_cli():
     names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {"." * n.level + (n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert {n for n in names if n.split(".")[0] not in sys.stdlib_module_names} == {"app.cli"}
+
+
+def _sources(*tops: str) -> list[tuple[str, str]]:
+    """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
+    return [(f.relative_to(REPO).as_posix(), f.read_text(encoding="utf-8")) for top in tops for f in sorted((REPO / top).rglob("*.py"))
+            if not any(part.startswith(".") for part in f.relative_to(REPO).parts)]
+
+
+def _imports(source: str) -> set[str]:
+    """The absolute names a module imports: `import a.b` gives a.b; `from a import b` gives a and a.b. Relative imports stay
+    inside their package and are left out."""
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            names |= {node.module} | {f"{node.module}.{a.name}" for a in node.names}
+    return names
+
+
+def _layer_breaks(path: str, source: str) -> list[str]:
+    """The imports of path that break CONVENTIONS §7 (hpo/core has its own test, tests/hpo/test_boundary.py)."""
+    copied = {m.group(1) for f in REPO.glob("Dockerfile*") for m in re.finditer(r"^COPY (\w+) ", f.read_text(encoding="utf-8"), re.M)}
+    top = path.split("/")[0]
+    names = _imports(source)
+    if path == "app/cli.py":
+        bad = {n for n in names if n.split(".")[0] not in sys.stdlib_module_names}
+    elif top == "app":  # app imports none of the others, unless the Dockerfiles copy that package
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata"} - copied}
+    elif top == "backtest":
+        bad = {n for n in names if n.split(".")[0] == "hpo"}
+    elif top == "marketdata":  # at most app.cli and app.fileio
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"}
+               or (n.split(".")[0] == "app" and n != "app" and n not in {"app.cli", "app.fileio"})}
+    else:
+        bad = set()
+    return [f"{path}: imports {n}" for n in sorted(bad)]
+
+
+def test_layers():
+    """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ uses at most app.cli and app.fileio."""
+    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata") for b in _layer_breaks(path, source)] == []
+
+
+def test_layers_catch_what_they_check():
+    """Each layer rule fires on an import that breaks it, and a permitted import passes."""
+    bad = [("app/x.py", "from backtest import run"), ("app/x.py", "import hpo.core"), ("backtest/x.py", "from hpo.core import files"),
+           ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.market import common"), ("marketdata/x.py", "import backtest")]
+    assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
+    good = [("app/x.py", "from app.market import common"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
+            ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common")]
+    assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
+
+
+def _literal_exits(path: str, source: str) -> list[str]:
+    """sys.exit(<int>) and SystemExit(<int>): a code written as a number instead of an app.cli constant or main()'s result."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) and type(node.args[0].value) is int):
+            continue
+        func = node.func
+        if ((isinstance(func, ast.Attribute) and func.attr == "exit" and isinstance(func.value, ast.Name) and func.value.id == "sys")
+                or (isinstance(func, ast.Name) and func.id == "SystemExit")):
+            found.append(f"{path}:{node.lineno}")
+    return found
+
+
+def test_no_literal_exit():
+    """Exit codes come from app/cli.py (CONVENTIONS §1): no sys.exit(<int>) or SystemExit(<int>) anywhere else."""
+    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata") if path != "app/cli.py"
+            for e in _literal_exits(path, source)] == []
+
+
+def test_no_literal_exit_catches_what_it_checks():
+    bad = ["sys.exit(3)", "raise SystemExit(1)", "sys.exit(0)"]
+    assert [len(_literal_exits("x", line)) for line in bad] == [1] * len(bad)
+    good = ["sys.exit(main())", "raise SystemExit(main())", "sys.exit(cli.GATE)", "exit_code(e)", "sys.exit('a message')"]
+    assert [_literal_exits("x", line) for line in good] == [[]] * len(good)
+
+
+NOQA = re.compile(r"#\s*noqa\b(?P<codes>:\s*[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)?(?P<rest>.*)")
+
+
+def _suppressions_without_reason(path: str, source: str) -> list[str]:
+    """`# noqa` comments that name no code, or no reason after the codes (CONVENTIONS §16)."""
+    found = []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        m = NOQA.search(token.string) if token.type == tokenize.COMMENT else None
+        if m and not (m.group("codes") and m.group("rest").strip(" -:()")):
+            found.append(f"{path}:{token.start[0]}: {token.string.strip()}")
+    return found
+
+
+def test_exceptions_have_reasons():
+    """Every suppression gives its reason at the site: a `# noqa: <CODE> <reason>` comment, or a reason in an allowlist here."""
+    assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "tests")
+            for s in _suppressions_without_reason(path, source)] == []
+    assert all(isinstance(reason, str) and reason.strip() for reason in [*RAW_WRITERS.values(), *FUTURE.values()])
+
+
+def test_exceptions_have_reasons_catch_what_they_check():
+    bad = ["import x  # noqa", "import x  # noqa: F401", "import x  # noqa: F401, E402 -", "x = 1  # noqa:E501 ()"]
+    assert [len(_suppressions_without_reason("x", line + "\n")) for line in bad] == [1] * len(bad)
+    good = ["import x  # noqa: F401 - imported to see that it is installed", "f = 1  # noqa: E731 (a named lambda)", "s = '# noqa'"]
+    assert [_suppressions_without_reason("x", line + "\n") for line in good] == [[]] * len(good)
+
+
+def test_suites_use_netguard():
+    """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
+    suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")))
+    assert [s.name for s in suites] == ["app", "backtest", "hpo"]
+    for suite in suites:
+        conftest = suite / "conftest.py"
+        assert conftest.is_file(), suite
+        assert "tests.netguard.block_network" in _imports(conftest.read_text(encoding="utf-8")), conftest

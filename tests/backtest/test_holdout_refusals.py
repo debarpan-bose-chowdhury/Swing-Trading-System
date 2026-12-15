@@ -1,6 +1,6 @@
 """A refused backtest pins nothing: every refusal of backtest.run comes from validate(), before pin(), so the holdout file stays
 byte-identical (D-3). Each later refusal adds its rows here: unknown keys (D-4), --compare paths (D-17), malformed price files (D-9),
-unreadable overlays (D-13)."""
+unreadable overlays (D-13), --workers outside 1..8 (D-14)."""
 
 import json
 from pathlib import Path
@@ -60,6 +60,8 @@ ROWS = {  # id: (argv given the world, exit code, text in stderr)
     "D13-5 overlay not JSON": (lambda w: ["--overlay", "bad.json"], 1, "bad.json: invalid JSON: Expecting value (line 1 column 10)"),
     "D13 overlay folder": (lambda w: ["--overlay", "dup"], 1, "dup: can't be read"),
     "D12-1 check without a PIT universe": (lambda w: ["--check", "--overlay", "pit.json"], 3, "no point-in-time universe"),
+    **{f"D14 --workers {n}": (lambda w, n=n: ["--compare", "backtest/config/ablate/no_stops.json", "--workers", n], 1,
+                              f"argument --workers: '{n}' is not a whole number from 1 to 8") for n in ("0", "-1", "9", "99")},
 }
 
 

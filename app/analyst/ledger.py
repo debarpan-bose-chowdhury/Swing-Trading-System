@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import shutil
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -239,7 +240,7 @@ def missed_days(cal: Calendar, analyst: Path, last_good: str | None, today: date
     return [iso(d) for d in cal.days(start, today - timedelta(days=1)) if not any((analyst / "snapshots").glob(f"*_{d}.json"))]
 
 
-def last_known_ltp(analyst: Path, today: str, known):
+def last_known_ltp(analyst: Path, today: str, known) -> Callable[[str], float | None]:
     """ltp from the newest holdings snapshot before today that shows the ticker."""
     files = sorted((f for f in (analyst / "snapshots").glob("holdings_*.json") if not f.stem.endswith(today)), reverse=True)
 

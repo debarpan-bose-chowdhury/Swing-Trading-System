@@ -70,7 +70,7 @@ def load_holdings(cfg: dict, now: datetime, known) -> dict:
             if sym and row.get(HOLDING_LTP):
                 ltp[sym] = float(row[HOLDING_LTP])
     limit = cfg["signals"]["maxHoldingsSnapshotAgeDays"]
-    fresh = lambda day: day is not None and (now.date() - date.fromisoformat(day)).days <= limit  # noqa: E731
+    fresh = lambda day: day is not None and (now.date() - date.fromisoformat(day)).days <= limit
     return {"book": book, "ltp": ltp, "asOf": good, "available": book_path.exists() and fresh(good) and fresh(snap_day),
             "untracked": (status.get("ledger") or {}).get("untracked", [])}
 
@@ -111,7 +111,7 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
 
     book = holdings["book"] if holdings else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
     held = {r.ticker: r for r in book.itertuples()}
-    ltp = lambda t: (holdings["ltp"].get(t) or held[t].avg_price) if holdings else None  # noqa: E731
+    ltp = lambda t: (holdings["ltp"].get(t) or held[t].avg_price) if holdings else None
     available = bool(holdings and holdings["available"])
     selected = set()
     for b, entry in buckets.items():

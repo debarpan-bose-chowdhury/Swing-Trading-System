@@ -82,7 +82,7 @@ def adjust_security(raw: pd.DataFrame, ticker: str, tol: dict | None = None) -> 
             factor[:idx[r.Date]] /= r.k
         elif r.kind == "reverse":
             factor[:idx[r.Date]] *= r.k
-    price = lambda col: df[col].to_numpy(float) * factor  # noqa: E731
+    price = lambda col: df[col].to_numpy(float) * factor
     out = pd.DataFrame({"Ticker": ticker, "Date": df.Date.to_numpy(), "Open": price("Open"), "High": price("High"), "Low": price("Low"),
                         "Close": price("Close"), "AdjClose": price("Close"), "Volume": np.rint(df.Volume.to_numpy(float) / factor).astype("int64")})
     return out[COLS], {"events": ev, "cutAt": cuts, "rows": len(df)}

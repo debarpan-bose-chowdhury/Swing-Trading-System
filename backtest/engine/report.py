@@ -17,6 +17,7 @@ import math
 import re
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -87,7 +88,7 @@ def definitions(rf: float, days: int) -> dict[str, str]:
 
 
 # --- JSON-safe values --------------------------------------------------------------------------------------------------
-def clean(x):
+def clean(x) -> Any:
     """x with JSON types only: dict keys as text, tuples and arrays as lists, numpy scalars as Python ones, NaN/inf/NA as None, dates
     as ISO text (a datetime at midnight as its date), a Path as text."""
     if isinstance(x, dict):

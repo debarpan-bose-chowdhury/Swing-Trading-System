@@ -6,7 +6,7 @@ imports the HPO engine; as_plain gives the plain shape it reads.
 """
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 TOLERANCE = 1e-9  # limits and constraints
 GRID_TOLERANCE = 1e-6  # steps from low, for floats
@@ -95,7 +95,7 @@ def write_paths(cfg: dict, paths, value) -> None:
         parent[key] = value
 
 
-def read_value(cfg: dict, paths):
+def read_value(cfg: dict, paths) -> Any:
     """The one value every place the paths match holds; ValueError when they disagree, KeyError when a path matches nothing."""
     found = {where: parent[key] for parent, key, where in resolve(cfg, paths)}
     values = list(found.values())

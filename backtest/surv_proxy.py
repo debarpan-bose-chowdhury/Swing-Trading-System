@@ -16,6 +16,7 @@ import itertools
 import json
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -60,7 +61,7 @@ class Proxy:
 
     def flagged(self, asof: str) -> tuple[list[str], list[str]]:
         ts = pd.Timestamp(asof)
-        pick = lambda f: sorted(f.columns[f.loc[ts].to_numpy()]) if ts in f.index else []  # noqa: E731
+        pick = lambda f: sorted(f.columns[f.loc[ts].to_numpy()]) if ts in f.index else []
         return pick(self.asm), pick(self.t2t)
 
     def __call__(self, asof: str) -> dict:
@@ -72,7 +73,7 @@ class Proxy:
         return s
 
 
-def surveillance_for(data: pit.PitData, cfg: dict):
+def surveillance_for(data: pit.PitData, cfg: dict) -> Callable[[str], dict]:
     """The callable simulate() takes: the proxy when the thresholds are set and enabled, else the 'not modelled' placeholder."""
     p = cfg["surv"]
     return Proxy(data, p) if p["proxy"] else no_surveillance

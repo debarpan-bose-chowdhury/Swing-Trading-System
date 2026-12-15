@@ -2,7 +2,7 @@
 
 Applies to `app/`, `backtest/`, `hpo/`, `marketdata/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
 
-Some rules name a module or a check that the follow-up work adds (`marketdata/`, PR-W, PR-H, and the `test_conventions` checks other than `test_doc_claims`, `test_one_doc_root`, `test_raw_writes` and `test_fileio_imports_only_the_standard_library_and_the_cli`). Until it lands, such a rule binds new code through review.
+Some rules name a module or a check that the follow-up work adds (`marketdata/`, PR-W, PR-H, and ruff `ANN001`). Until it lands, such a rule binds new code through review.
 
 ## 1. Exit codes
 
@@ -12,7 +12,7 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 `app/cli.py` holds the constants and `Busy`, `Gate`, `Refused` once, and maps exceptions to codes; `hpo/run.py` maps `hpo/core`'s `Busy` (§16) to 2.
 
-*Check:* `test_exit_table_matches_claude_md`; `test_conventions::test_no_literal_exit` (no `sys.exit(<int>)` outside `app/cli.py`).
+*Check:* `test_exit_table_matches_claude_md`; `test_conventions::test_no_literal_exit` (no `sys.exit(<int>)` or `SystemExit(<int>)` outside `app/cli.py`).
 
 ## 2. Command lines
 

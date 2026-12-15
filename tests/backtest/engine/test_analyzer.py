@@ -225,7 +225,7 @@ class BuyAndHoldTax(unittest.TestCase):
         self.assertEqual(due, 39000.0)
         self.assertAlmostEqual(got.iloc[-1], 1500000.0 - due, places=6)
         piece = pd.DataFrame([{"ticker": "X", "buy_date": "2023-01-02", "sell_date": "2024-06-03", "qty": 1.0, "pnl": 500000.0,
-                               "long": True, "book_long": True}])
+                               "long": True}])
         self.assertEqual(tax.assess(piece, SCHEDULE)["2024-25"]["taxInr"], due)  # the same figure as assess
         # short-term, sold 2024-06-03: the 2018 row's 15%
         short = tax.buy_and_hold_after_tax(self.curve(["2024-01-02", "2024-06-03"], [100, 110]), "2024-01-01", "2024-06-30", SCHEDULE,

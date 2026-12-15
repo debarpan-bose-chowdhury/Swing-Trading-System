@@ -1,5 +1,6 @@
 """Fetch -> validate -> commit steps shared by Migrator and Updator."""
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -59,7 +60,8 @@ def _validated(fx: Fetcher, cal: Calendar, cfg: dict, s: Series, raw: pd.DataFra
     return valid, rej
 
 
-def fetch_valid(fx: Fetcher, cal: Calendar, cfg: dict, report: Report, series: list[Series], last: str, **kw):
+def fetch_valid(fx: Fetcher, cal: Calendar, cfg: dict, report: Report, series: list[Series], last: str,
+                **kw) -> Iterator[tuple[Series, pd.DataFrame, pd.DataFrame, pd.DataFrame]]:
     """Yield (series, valid, rejects, raw) per fetched series; equities batched, indices one at a time.
 
     last is the last final session (ISO); later rows are dropped so no partial bar is ever stored.

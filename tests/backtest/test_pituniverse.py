@@ -1,13 +1,18 @@
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 
+from app.market.tradingcal import Calendar
+from app.strategy.live_rules import LiveRules
 from backtest import pit, prep
 from backtest import pituniverse as pu
-from tests.backtest.helpers import TreeCase, bars, repo_config, weekdays
+from backtest.engine.feed import Feed
+from backtest.parity import Backtest
+from tests.backtest.helpers import BUCKETS, Engine, TreeCase, bars, repo_config, weekdays
 
 REPO = Path(__file__).resolve().parents[2]
 SIZES = {"LargeCap": 2, "MidCap": 2, "SmallCap": 2}
@@ -164,15 +169,6 @@ class BuildTests(TreeCase):
         shutil_cfg["universe"]["adjustValidated"] = True
         with self.assertRaisesRegex(prep.MissingInput, "build-pit"):
             prep.load_pit(shutil_cfg)  # validated, but the layer has not been built
-
-
-from types import SimpleNamespace  # noqa: E402
-
-from app.market.tradingcal import Calendar  # noqa: E402
-from app.strategy.live_rules import LiveRules  # noqa: E402
-from backtest.engine.feed import Feed  # noqa: E402
-from backtest.parity import Backtest  # noqa: E402
-from tests.backtest.helpers import BUCKETS, Engine  # noqa: E402
 
 
 class PitModeEngine(Engine):

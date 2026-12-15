@@ -127,7 +127,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
 | `--losses` | Also write `<run>_trades.csv` (every lot with its reasons and costs) and `<run>_losses.txt` (summary tables and an independent accounting check). Single runs only. |
 | `--compare [OVERLAY ...]` | One case per overlay file, in parallel processes; a folder means its `*.json` files, sorted (section 5). |
-| `--workers N` | `--compare`: parallel processes (default `compute.workers`; 1 = one after another). |
+| `--workers N` | `--compare`: parallel processes (1 to 8; default `compute.workers`; 1 = one after another). |
 
 A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy). Flags of the old CLI are refused
 with what replaced them:

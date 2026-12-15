@@ -268,7 +268,7 @@ class ExposedSelectorNumbers(unittest.TestCase):
         self.assertEqual(rankers.bear_rows({"windows": {"longDays": 100}}), 107)
         need = lambda longest: selector.rows_needed(
             {**CFG, "selector": {**CFG["selector"], "bearScore": {**CFG["selector"]["bearScore"], "windows": {"longDays": longest}}}}
-        )  # noqa: E731
+        )
         self.assertGreater(need(300), need(63))
 
     def test_h2_min_momentum_filters_candidates_in_every_regime(self):
@@ -291,7 +291,7 @@ class ExposedSelectorNumbers(unittest.TestCase):
         steady = list(np.linspace(150, 180, 120))
         strategy = {**STRATEGY, "stock_trend_ma": 20}
         invert = {"mom20": -1.0, "mom63": -1.0, "hit20": 0.0, "vol20": 0.0, "dd63": 0.0}  # B scores higher than A, but only A has positive momentum
-        tiered = lambda **o: names(pick({"B": pullback, "A": steady}, strategy, regime="BEAR", s=sel(bearScore={**invert, **o}))[0])  # noqa: E731
+        tiered = lambda **o: names(pick({"B": pullback, "A": steady}, strategy, regime="BEAR", s=sel(bearScore={**invert, **o}))[0])
         self.assertEqual(tiered(), ["A", "B"])
         self.assertEqual(tiered(confirmThreshold=0.0), ["A", "B"])
         self.assertEqual(tiered(confirmThreshold=-0.9), ["B", "A"])  # both confirm now: the score alone orders them

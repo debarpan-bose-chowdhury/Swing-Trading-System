@@ -175,7 +175,7 @@ class ProbeDownloadTests(TreeCase):
 
     def test_repeated_failures_stop_the_download_and_keep_what_was_cached(self):
         bhav.probe(self.cfg, FakeClient(self.cfg, make=self.make))
-        bad = lambda day: self.make(day) if day < "2024-01-05" else "not,a,bhavcopy\n1,2,3\n"  # noqa: E731
+        bad = lambda day: self.make(day) if day < "2024-01-05" else "not,a,bhavcopy\n1,2,3\n"
         c = FakeClient(self.cfg, make=bad)
         out = bhav.download(self.cfg, c, self.cal, "2024-01-01", "2024-03-29", sleep=lambda s: None)
         self.assertTrue(out["aborted"])

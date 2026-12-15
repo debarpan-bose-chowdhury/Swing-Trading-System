@@ -3,10 +3,12 @@
 import json
 import logging
 import os
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -37,7 +39,7 @@ def write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
     fileio.write_text_atomic(safe_path(path), df.to_csv(index=False, **kw))
 
 
-def read_json(path: Path):
+def read_json(path: Path) -> Any:
     """The parsed file, None when it is missing or unreadable."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -65,7 +67,7 @@ def shift(day: str, days: int) -> str:
     return iso(date.fromisoformat(day) + timedelta(days=days))
 
 
-def run_lock(cfg: dict, folder: str):
+def run_lock(cfg: dict, folder: str) -> AbstractContextManager[None]:
     """The run lock of the stages that write cfg["paths"][folder] (app.fileio.exclusive_lock): `<folder>/.lock`."""
     return fileio.exclusive_lock(safe_path(Path(cfg["paths"][folder]) / ".lock"), stale_after_hours=cfg["lock"]["staleAfterHours"])
 
@@ -128,9 +130,9 @@ class Report:
 def require_parquet_engine() -> None:
     """Fail fast, before any network fetch, when no parquet engine is installed."""
     try:
-        import pyarrow  # noqa: F401
+        import pyarrow  # noqa: F401 - imported only to see that it is installed
     except ImportError as e:
-        raise RuntimeError("pyarrow is required for parquet storage; run `pip install -e .`") from e
+        raise RuntimeError("pyarrow is required for parquet storage; run `uv sync`") from e
 
 
 def _check(cfg: dict) -> None:

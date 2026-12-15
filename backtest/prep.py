@@ -26,8 +26,9 @@ from backtest import checks, config, pit
 log = logging.getLogger("backtest.prep")
 
 
-class MissingInput(Exception):
-    """Upstream data the stage needs is not there yet (exit 3)."""
+class MissingInput(cli.Gate):
+    """Upstream data the stage needs is not there yet (exit 3). A cli.Gate, so `python -m backtest.prep` also catches the one
+    pituniverse raises: that is backtest.prep's class, not the class of the __main__ module."""
 
 
 class BadInput(Exception):
@@ -132,7 +133,12 @@ def _date(text: str) -> str:
 def read_benchmark(path: Path) -> tuple[pd.DataFrame, str]:
     """([Date (ISO, ascending, unique), Close (float)], the source column's header) from a niftyindices.com CSV: a Date column
     and a Total Returns Index or Close column (header case and spaces ignored). When both exist, the total-return column is used."""
-    raw = pd.read_csv(path, dtype=str, skipinitialspace=True)
+    try:
+        raw = pd.read_csv(path, dtype=str, skipinitialspace=True)
+    except OSError as e:  # missing, a folder, no permission
+        raise BadInput(f"{path}: can't be read ({e.strerror})") from None
+    except pd.errors.EmptyDataError:
+        raise BadInput(f"{path}: empty file") from None
     cols = {_key(c): c for c in raw.columns}
     close = next((cols[k] for k in CLOSE_NAMES if k in cols), None)
     if "date" not in cols or close is None:
@@ -224,9 +230,9 @@ def main(argv: list[str] | None = None) -> int:
             run_benchmark(cfg, args.benchmark)
         else:
             run_scan(cfg)
-    except MissingInput as e:
+    except cli.Gate as e:
         log.error("%s", e)
-        return 3
+        return cli.GATE
     except BadInput as e:
         log.error("%s", e)
         return 1

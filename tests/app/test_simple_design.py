@@ -51,7 +51,7 @@ class TrendAndBearTests(unittest.TestCase):
 class RankerTests(unittest.TestCase):
     def test_a_new_ranker_changes_the_order_and_nothing_else(self):
         prices = {"A": rising(step=1), "B": rising(step=3), "C": rising(step=2)}
-        by_name = lambda frame, hist, s: (frame.sort_index(), 0)  # noqa: E731
+        by_name = lambda frame, hist, s: (frame.sort_index(), 0)
         with mock.patch.dict(rankers.RANKERS, {"byName": by_name}):
             self.assertEqual(names(pick(prices, s=sel(rankers={"BULL": "byName"}))[0]), ["A", "B", "C"])
         self.assertEqual(names(pick(prices)[0]), ["B", "C", "A"])

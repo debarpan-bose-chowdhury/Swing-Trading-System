@@ -202,7 +202,7 @@ class LedgerRunTests(Env):
     def test_rerunning_the_same_day_changes_nothing(self):
         self.seed("AAA,10,2026-08-01,100\n")
         self.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100)]))
-        b = lambda: FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 110, "2")], holdings=[hold("AAA-EQ", 6, 100)])  # noqa: E731
+        b = lambda: FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 110, "2")], holdings=[hold("AAA-EQ", 6, 100)])
         self.day(TUE, b())
         before = (self.fills().copy(), self.journal().copy(), self.book().copy())
         r = self.day(TUE, b(), force=True)
@@ -334,7 +334,7 @@ class FailureTests(Env):
     def test_journal_locked_by_excel_catches_up_on_the_next_run(self):
         self.seed("AAA,10,2026-08-01,100\n")
         self.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100)]))
-        sale = lambda: FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 10, 110, "2")], holdings=[])  # noqa: E731
+        sale = lambda: FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 10, 110, "2")], holdings=[])
         with patch("app.analyst.journal.write_csv", side_effect=PermissionError("locked")):
             r = self.day(TUE, sale())
         self.assertEqual(r.status(), "partial")

@@ -51,6 +51,7 @@ from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import evaluator
 from app.strategy import registry
+from app.strategy.base import Strategy
 from backtest import checks, config, diagnose, pit, prep, surv_proxy, tax, workers, xcheck
 from backtest.dividends import Dividends
 from backtest.engine import analyzer, clock, evaluation, loop, report
@@ -61,8 +62,6 @@ from backtest.engine.ledger import Ledger
 from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
 
 ENGINE_VERSION = "1"
-MANIFEST_KEYS = ("gitCommit", "configHash", "dataHash", "strategy", "strategyClass", "strategyVersion", "engineVersion", "python", "packages",
-                 "start", "end", "wallSeconds")
 PACKAGES = ("numpy", "pandas", "pyarrow")
 COMPAT_OVERLAY = "backtest/config/compat.json"
 DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "pit_50", "pit_100", "today"))
@@ -90,7 +89,7 @@ def single_path(cfg: dict) -> bool:
     return False if cfg["engine"]["compat"] and cfg["universe"]["mode"] == "today" else cfg["strategy"]["singlePath"]
 
 
-def build_strategy(cfg: dict, risk: dict, analyst: dict):
+def build_strategy(cfg: dict, risk: dict, analyst: dict) -> Strategy:
     s = {**cfg["strategy"], "singlePath": single_path(cfg), "restartAfter": config.restart_after(cfg)}
     return registry.strategy_for({"strategy": s, "risk": risk, "analyst": analyst})
 
@@ -674,6 +673,13 @@ REMOVED_FLAGS = {
 }
 
 
+def _workers(text: str) -> int:
+    """--workers: a whole number from 1 to config.MAX_WORKERS, the bound of compute.workers."""
+    if not (text.isdigit() and 1 <= int(text) <= config.MAX_WORKERS):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number from 1 to {config.MAX_WORKERS}")
+    return int(text)
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str):
         """A command line argparse rejects: main prints it with the usage and exits 1, not argparse's 2 (2 means busy)."""
@@ -697,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--compare", nargs="*", metavar="OVERLAY",
                    help="one case per overlay file in parallel processes; a folder means its *.json files, sorted "
                         "(default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
-    p.add_argument("--workers", type=int, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
+    p.add_argument("--workers", type=_workers, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
     given = sys.argv[1:] if argv is None else argv
     removed = [hint for flag, hint in REMOVED_FLAGS.items() if any(a == flag or a.startswith(flag + "=") for a in given)]
     try:

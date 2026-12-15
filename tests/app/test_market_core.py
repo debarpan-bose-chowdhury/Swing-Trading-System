@@ -274,7 +274,7 @@ class CommonTests(Env):
         ran.assert_not_called()
         self.assertEqual(json.loads((self.market / "status.json").read_text())["status"], "failed")
         send.assert_called_once()
-        self.assertIn("pyarrow is required", send.call_args.args[2])
+        self.assertIn("pyarrow is required for parquet storage; run `uv sync`", send.call_args.args[2])
 
     def test_run_stage_busy_exits_2_and_keeps_other_lock(self):
         self.market.mkdir(parents=True)

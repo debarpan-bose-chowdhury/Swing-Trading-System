@@ -28,7 +28,7 @@ def num(x) -> float | None:
 def xirr(flows: list[tuple[str, float]]) -> float | None:
     """Annual rate r with sum(amount / (1 + r) ** (days / 365)) = 0, by bisection; None without a sign change."""
     t0 = date.fromisoformat(flows[0][0])
-    f = lambda r: sum(a / (1 + r) ** ((date.fromisoformat(d) - t0).days / 365) for d, a in flows)  # noqa: E731
+    f = lambda r: sum(a / (1 + r) ** ((date.fromisoformat(d) - t0).days / 365) for d, a in flows)
     lo, hi = -0.99, 100.0
     if f(lo) * f(hi) > 0:
         return None
@@ -187,7 +187,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
             s = prior[-1]
             slip.append({"bucket": s["bucket"], "pct": (s["stopPrice"] - float(r.exit_price)) / s["stopPrice"]})
     sl = pd.DataFrame(slip, columns=["bucket", "pct"])
-    stat = lambda x: {"count": len(x), "mean": num(x.mean()), "p95": num(x.quantile(0.95)), "p99": num(x.quantile(0.99))} if len(x) else {"count": 0}  # noqa: E731
+    stat = lambda x: {"count": len(x), "mean": num(x.mean()), "p95": num(x.quantile(0.95)), "p99": num(x.quantile(0.99))} if len(x) else {"count": 0}
     reselected = 0
     for t, sigs in stops.items():
         d0 = date.fromisoformat(sigs[0]["asOf"])

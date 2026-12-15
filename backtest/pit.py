@@ -122,7 +122,7 @@ class PitData:
     def panels(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Date-by-ticker AdjClose and traded value (raw Close x Volume) over the whole history, built once."""
         if self._panels is None:
-            idx = lambda df: pd.DatetimeIndex(df.Date)  # noqa: E731
+            idx = lambda df: pd.DatetimeIndex(df.Date)
             adj = pd.DataFrame({k: pd.Series(df.AdjClose.to_numpy(float), index=idx(df)) for k, df in self.series.items()}).sort_index()
             value = pd.DataFrame({k: pd.Series((df.Close * df.Volume).to_numpy(float), index=idx(df)) for k, df in self.series.items()}).sort_index()
             self._panels = (adj, value)

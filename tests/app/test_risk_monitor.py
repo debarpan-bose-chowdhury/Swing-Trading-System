@@ -265,7 +265,7 @@ class CapReductionTests(MonitorEnv):
         self.assertEqual(acts, {"XYZ": "STOP"})
 
     def test_largest_risk_contribution_goes_first_ties_small_cap_first(self):
-        mk = lambda t, b, value=100000.0: {"ticker": t, "bucket": b, "qty": 400, "value": value, "close": 250.0, "adj": 250.0, "stop": 200.0, "has_row": True}  # noqa: E731
+        mk = lambda t, b, value=100000.0: {"ticker": t, "bucket": b, "qty": 400, "value": value, "close": 250.0, "adj": 250.0, "stop": 200.0, "has_row": True}
         ctx = self.context()
         held = [mk("ZZZ", "LargeCap"), mk("BBB", "SmallCap"), mk("AAA", "SmallCap"), mk("MMM", "MidCap"), mk("BIG", "LargeCap", 200000.0)]
         cands = monitor.new_cands()

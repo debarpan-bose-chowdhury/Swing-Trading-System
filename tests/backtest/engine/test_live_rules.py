@@ -324,7 +324,7 @@ class ThroughFiles(Engine):
         self.assertEqual(r_fast.reasons, r_slow.reasons)
         self.assertEqual(r_fast.warnings, r_slow.warnings)
         self.assertEqual(r_fast.restarts, r_slow.restarts)
-        strip = lambda sigs: [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]  # noqa: E731
+        strip = lambda sigs: [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]
         self.assertEqual(strip(r_fast.signals), strip(r_slow.signals))
         # LiveRules' in-memory copy equals what the files give back, before every session and after the last
         for asof, st, navs, on_disk, navs_on_disk in sessions:

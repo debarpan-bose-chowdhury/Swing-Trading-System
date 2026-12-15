@@ -414,7 +414,7 @@ class HousekeepingTests(RunEnv):
 
     def test_old_files_are_purged_and_recent_ones_kept(self):
         today = NOW.date()
-        d = lambda n: str(today - timedelta(days=n))  # noqa: E731
+        d = lambda n: str(today - timedelta(days=n))
         old = [
             self.touch(f"backup/{d(31)}/state/x.json", 0),
             self.touch(f"surveillance/raw/asm_{d(31)}.csv", 0),

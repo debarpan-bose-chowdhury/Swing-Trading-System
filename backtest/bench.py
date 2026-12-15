@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--profile", type=int, default=0, help="print the cProfile top N")
     p.add_argument("--dump", default=None, help="also write the cProfile stats to this file (pstats format)")
     a = p.parse_args(argv)
-    from backtest import run as runner  # noqa: PLC0415
+    from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
 
     with tempfile.TemporaryDirectory() as tmp:
         cal_path = "app/config/nse_calendar.json"

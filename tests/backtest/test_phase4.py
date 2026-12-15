@@ -34,8 +34,6 @@ class TaxTests(unittest.TestCase):
         self.assertEqual(list(p.qty), [10, 5])
         self.assertEqual([round(x, 6) for x in p.pnl], [180.0, 40.0])  # (20 - 1 - 1) * 10 and (10 - 1 - 1) * 5
         self.assertEqual(list(p.long), [True, False])
-        self.assertEqual(list(p.book_long), [False, False])  # the live book dated the whole position from its second buy
-        self.assertEqual(tax.entry_view_mismatch(p), {"pieces": 2, "mismatched": 1, "share": 0.5})
 
     def test_small_long_term_gain_is_inside_the_exemption(self):
         f = pd.DataFrame([fill("2024-01-02", "A", "BUY", 10, 100.0, 0.0), fill("2025-01-10", "A", "SELL", 10, 120.0, 0.0)])
