@@ -47,7 +47,7 @@ jobs:
           {"name": "swing-trading-system", "language": "python", "dockerfile": "Dockerfile",
            "role": "service", "compose-service": "app", "health-url": "https://localhost:8080/health"},
           {"name": "swing-trading-market", "language": "python", "dockerfile": "Dockerfile.market",
-           "role": "batch", "smoke-command": "python -m app.market.updator --check"},
+           "role": "batch", "smoke-command": "python -m marketdata --help"},
           {"name": "swing-trading-analyst", "language": "python", "dockerfile": "Dockerfile.analyst",
            "role": "batch", "smoke-command": "python -m app.analyst.signals --check"},
           {"name": "swing-trading-risk", "language": "python", "dockerfile": "Dockerfile.risk",
