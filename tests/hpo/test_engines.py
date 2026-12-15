@@ -33,9 +33,10 @@ def test_a_broken_entry_is_refused_naming_it(monkeypatch, entry):
 
 
 def test_the_cli_imports_no_engine():
+    """hpo/run.py loads an engine only when a study names it; of the repo's code it imports only app/cli.py, the stdlib-only exit codes."""
     probe = "import sys, hpo.run; print(sorted(m for m in sys.modules if m.split('.')[0] in ('app', 'backtest') or m.startswith('hpo.adapters')))"
     result = subprocess.run([sys.executable, "-c", probe], cwd=REPO, capture_output=True, text=True, check=True)
-    assert result.stdout.strip() == "[]", result.stdout
+    assert result.stdout.strip() == "['app', 'app.cli']", result.stdout
 
 
 def test_shell_arg():

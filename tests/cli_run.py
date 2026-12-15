@@ -13,11 +13,13 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def main_modules(package: str, skip: tuple[str, ...] = ()) -> list[str]:
-    """The modules under the repo's folder package that run as a command (they have a __main__ block), except skip."""
+    """The modules under the repo's folder package that run as a command (they have a __main__ block), except skip. Hidden folders
+    such as the package's own .venv are not part of it."""
     names = [
         ".".join(path.relative_to(REPO).with_suffix("").parts)
         for path in sorted((REPO / package).rglob("*.py"))
-        if 'if __name__ == "__main__":' in path.read_text(encoding="utf-8")
+        if not any(part.startswith(".") for part in path.relative_to(REPO).parts)
+        and 'if __name__ == "__main__":' in path.read_text(encoding="utf-8")
     ]
     return [name for name in names if name not in skip]
 
