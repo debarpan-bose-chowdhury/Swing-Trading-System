@@ -2,7 +2,7 @@
 
 Applies to `app/`, `backtest/`, `hpo/`, `marketdata/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
 
-Some rules name a module or a check that the follow-up work adds (`marketdata/`, PR-W, PR-H, and ruff `ANN001`). Until it lands, such a rule binds new code through review.
+Some rules name a module or a check that the follow-up work adds (`marketdata/`, PR-W and PR-H). Until it lands, such a rule binds new code through review.
 
 ## 1. Exit codes
 
@@ -90,7 +90,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 - **Return types:** every public function has one.
 - **Argument types:** required in `app/cli.py`, `app/fileio.py`, `app/stage.py`, `marketdata/` and `hpo/core` (§16); elsewhere added when a file is rewritten, never in a sweep.
 
-*Check:* ruff `ANN201` (tests excluded); `ANN001` via scoped `per-file-ignores`.
+*Check:* ruff `ANN201` (tests excluded); ruff `ANN001` in `app/cli.py`, `app/fileio.py` and `app/stage.py` (every other file is in its `per-file-ignores`).
 
 ## 10. Tests
 

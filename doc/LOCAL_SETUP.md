@@ -99,7 +99,7 @@ python -m app.analyst.ledger            # optional, needs ANGEL_* (read-only bro
 ```
 
 Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals: no lock, log file, status or mail).
-Exit codes: `0` ok, `1` failed, `2` busy (run lock held), `3` gate not met (run the upstream stage first).
+Exit codes, and what to do for each: CLAUDE.md, [Exit codes](../CLAUDE.md#exit-codes).
 
 Outputs to inspect: `app/data/health.json`, `app/data/market/status.json`,
 `app/data/analyst/targets/targets_<date>.json`, `app/data/risk/signals/signals_<asOf>.json`.

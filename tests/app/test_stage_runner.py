@@ -200,6 +200,8 @@ class ReplayIsReadOnly(SignalsEnv):
             with patch("app.market.mailer.send") as send, patch("app.fileio.exclusive_lock", side_effect=AssertionError("no lock")):
                 code, out, err = main("app.analyst.signals", "--as-of", as_of)
             self.assertEqual(code, expect, err)
+            if as_of == "2022-02-30":  # the message names the flag (D5-1 said only "day is out of range for month")
+                self.assertIn("signals failed: --as-of 2022-02-30: day is out of range for month", err)
             send.assert_not_called()
             self.assertEqual(tree(self.root), before, as_of)
         self.assertEqual(json.loads(out)["rebalanceDate"], FRIDAY)  # stdout holds only the targets; the log went to stderr

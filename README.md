@@ -162,8 +162,8 @@ Risk Manager. It places no orders. Stages: Ledger (broker -> fills, book, journa
 | Probe | `python -m app.analyst.probe --check-broker` | Manual, before go-live and after any Angel One change | Logs in and prints the field names and value types (never values) each read endpoint returns, and flags missing expected fields |
 | Replay | `python -m app.analyst.signals --as-of 2026-09-25` | Manual | Read-only: prints the target JSON for that rebalance date and writes nothing (no log file, status, mail or lock; the log goes to stderr) |
 
-Every stage accepts `--check` (config and imports; Signals also refuses placeholders, Ledger reads `seed_positions.csv`). Exit codes: 0 ok, 1 failed, 2 busy (run lock), 3 gate not met
-(the hourly retry tries again; no email until the final Sunday attempt). A target file is never edited; a rerun for the
+Every stage accepts `--check` (config and imports; Signals also refuses placeholders, Ledger reads `seed_positions.csv`). Exit codes and their operator actions: CLAUDE.md,
+[Exit codes](CLAUDE.md#exit-codes). A gate not met sends no email until the final Sunday attempt. A target file is never edited; a rerun for the
 same date is a no-op unless `--force`, which renames the old file `targets_{date}.superseded_{time}.json`.
 
 Configuration: `app/config/analyst.json`. The `limits` block in the target file is informational: the Risk Manager ignores it and takes
@@ -211,8 +211,8 @@ Risk Monitor (daily trailing stops, drawdown ladder, exposure caps, surveillance
 | Evaluate | `python -m app.risk.evaluate` | Mon-Fri 22:30 IST, hourly retry until 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
 | Probe | `python -m app.risk.probe --check-nse` | Manual, before go-live and after any NSE site change | Fetches the candidate NSE list pages and prints file locations and column names (never cookies) |
 
-Every stage accepts `--check` (config and imports, no network, no writes; Run also reads `cash_flows.csv`). Exit codes: 0 ok, 1 failed, 2 busy (run lock),
-3 gate not met (the hourly retry tries again; no email until the final attempt, which becomes a failed run "no signals for {asOf}").
+Every stage accepts `--check` (config and imports, no network, no writes; Run also reads `cash_flows.csv`). Exit codes and their operator actions: CLAUDE.md,
+[Exit codes](CLAUDE.md#exit-codes). A gate not met sends no email until the final attempt, which becomes a failed run "no signals for {asOf}".
 A signal file is written once; a rerun for the same asOf is a no-op unless `--force`, which renames the old file
 `signals_{asOf}.superseded_{time}.json`. Nothing is ever liquidated because of a technical fault.
 

@@ -164,7 +164,8 @@ tries: 3 (0 finished in hpo/data/tiny)
 check ok: nothing written
 ```
 
-On a PC with no market data it stops with `error: no index under app/data/market; run the Ticker Data stages first`.
+On a PC with no market data it stops with `gate not met: no index under app/data/market; run the Ticker Data stages first`
+(exit 3, as for a missing point-in-time universe).
 
 ## 5. Run a study on Beast
 
@@ -407,7 +408,7 @@ let a study run on another backtest engine:
    | `build_setup(spec)` | A `Setup`: the three ports, the factory, the study's first day, a function from a try's settings to the candidate overlay's overrides, and a fingerprint of the configs the study runs on (so an edited config file stops a resume). Refuse a study the engine can't run with `ValueError`. |
    | `holdout_command(spec, candidate, openings)` | The command you run to open the holdout with the candidate overlay, quoting paths with `shell_arg`; or None when the engine has no holdout, and then nothing is printed. |
    | `seeds()` | The designs already run by hand, as `(strategy, label, try key)`, for `seed-ledger`; `[]` when there are none. |
-   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. |
+   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1; one that is an `app.cli.Gate` (an upstream input not there yet, such as `backtest.prep.MissingInput`) prints as `gate not met: …` with exit 3. |
 
    `SwingEngine` at the end of `hpo/adapters/swing.py` is the full example; `FakeEngine` in `tests/hpo/fakes.py` is the
    smallest one.

@@ -153,13 +153,18 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
 
 
 def prepare(cfg: dict, log: logging.Logger) -> None:
-    """Before a market stage, under its lock: the Parquet engine, then any archive swap a crash interrupted (Store.recover)."""
+    """Before a market stage, under its lock: the Parquet engine, then any archive swap a crash interrupted (Store.recover). A
+    swap the version before cut short (`.tmp/<key>/old_archive`) is not put right, only named, once per stage start."""
     from app.market.store import Store  # store imports this module
 
     require_parquet_engine()
     for root in (Path(cfg["paths"]["market"]), Path(cfg["paths"]["market"]) / "indices"):
         for key in Store(root, cutoff="").recover():
             log.warning("%s: put right an archive swap that a crash interrupted", key)
+        legacy = sorted(p.parent.name for p in (root / ".tmp").glob("*/old_archive"))
+        if legacy:
+            log.warning("%s: an archive swap from before the upgrade was cut short for %s: move .tmp/<key>/old_archive back to "
+                        "archive/<key> where that is missing, then delete .tmp", root, ", ".join(legacy))
 
 
 COMPONENT = stage.Component(

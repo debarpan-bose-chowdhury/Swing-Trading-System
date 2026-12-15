@@ -114,6 +114,17 @@ class StoreTests(Env):
         self.assertEqual(list(self.store.read_archive("A").Date), OLD)
         self.assertEqual(len(logged.output), 3)
 
+    def test_an_archive_swap_cut_short_before_the_upgrade_is_named_once_at_stage_start(self):
+        """B-4's recovery covers the new .new/.old names only; the old layout's `.tmp/<key>/old_archive` was left without a word."""
+        for key in ("M2", "M1"):
+            (self.market / ".tmp" / key / "old_archive").mkdir(parents=True)
+        with self.assertLogs(LOG, "WARNING") as logged:
+            common.prepare(self.cfg, LOG)
+        self.assertEqual([r.getMessage() for r in logged.records],
+                         [f"{self.market}: an archive swap from before the upgrade was cut short for M1, M2: move "
+                          ".tmp/<key>/old_archive back to archive/<key> where that is missing, then delete .tmp"])
+        self.assertTrue((self.market / ".tmp/M1/old_archive").is_dir())  # named, not touched
+
     def test_parquet_is_zstd_with_date_type(self):
         self.store.rebuild("A", bars("A", OLD + NEW))
         f = next((self.market / "archive" / "A").glob("*.parquet"))

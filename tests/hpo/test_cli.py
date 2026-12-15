@@ -19,6 +19,7 @@ import pandas as pd
 import pytest
 
 from app.market.store import Store
+from backtest import prep
 from backtest import run as backtest_run
 from backtest.pit import read_series
 from hpo import engines
@@ -353,6 +354,20 @@ def test_an_engine_refusal_is_one_line(fake, monkeypatch):
     for command in ("--check", "run"):
         assert fake.call(command)[1:] == ("", "error: no index under app/data/market\n"), command
     assert fake.call("run")[0] == 1
+
+
+def test_a_missing_upstream_input_exits_3_in_one_line(fake, monkeypatch):
+    """B (review round 5): hpo.run turned the swing engine's MissingInput (a cli.Gate: no point-in-time universe) into a refusal,
+    exit 1, where backtest.run exits 3 for the same missing input (CLAUDE.md row 3)."""
+    def missing(spec):
+        raise prep.MissingInput("no point-in-time universe for 2005-01-03; run backtest.prep --scan first")
+
+    assert prep.MissingInput in SWING.errors
+    monkeypatch.setattr(fake.engine, "errors", SWING.errors)
+    monkeypatch.setattr(fake.engine, "build_setup", missing)
+    for command in ("--check", "run"):
+        assert fake.call(command) == (3, "", "gate not met: no point-in-time universe for 2005-01-03; run backtest.prep --scan first\n"), command
+    assert not fake.folder.exists()
 
 
 def test_holdout_command():

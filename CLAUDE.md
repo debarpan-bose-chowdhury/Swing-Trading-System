@@ -49,10 +49,10 @@ Every command (the app stages and probes, backtest, hpo) exits with one of these
 |---|---|---|
 | 0 | done, or nothing to do | none |
 | 1 | failed, refused, invalid config, or a usage error | find the error (on stderr, in the stage's log or in its digest); fix what it names, then re-run by hand (a network failure may pass on a re-run) |
-| 2 | busy: a live process holds the lock | another run holds the lock; the next repeat retries |
+| 2 | busy: a live process holds the lock | another run holds the lock; the next repeat retries. If the message says to remove a file "if no run is going" (an old-format lock from before the PID-only format, or a take-over a crash cut short), delete that file once no run is going |
 | 3 | gate not met: an upstream output or input is missing or not ready, or a statistical gate said no | not ready: the next repeat retries. The last scheduled attempt of signals, risk.run and risk.evaluate exits 1 instead, naming what was not ready; a command without a last-attempt rule keeps exiting 3: fix the named upstream step. `hpo gate`: final, do not re-run |
 
-Task Scheduler can't act on a code: stages retry through their repeat triggers. Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors.
+Task Scheduler can't act on a code: stages retry through their repeat triggers. Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors. Start in: the repo folder (the configs' paths and the log folder are relative to it; Task Scheduler's default is `C:\Windows\System32`).
 
 ## Outputs
 `app/data/health.json`, `app/data/market/status.json`, `app/data/analyst/targets/targets_<date>.json`,

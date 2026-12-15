@@ -142,18 +142,18 @@ class HealthEndpointTests(unittest.TestCase):
 
 @pytest.fixture
 def tls_port(tmp_path):
-    """The port of app_main.tls_server on loopback, with a throwaway self-signed certificate."""
+    """(port, certificate) of app_main.tls_server on loopback, with a throwaway self-signed certificate for 127.0.0.1."""
     openssl = shutil.which("openssl")
     if openssl is None:
         pytest.skip("needs the openssl command to make a throwaway certificate")
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
                     "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
     server = app_main.tls_server(("127.0.0.1", 0), str(cert), str(key))
     server.handle_error = lambda request, address: None  # an idle client's handshake ends in an error when it closes
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield server.server_port
+    yield server.server_port, cert
     server.shutdown()
     thread.join()
     server.server_close()
@@ -161,16 +161,17 @@ def tls_port(tmp_path):
 
 def test_an_idle_client_does_not_stop_health(tls_port) -> None:
     """B-9: the TLS handshake ran inside accept(), so one client that connected and sent nothing stopped /health for everyone."""
-    with socket.create_connection(("127.0.0.1", tls_port)):
-        client = ssl.create_default_context()
-        client.check_hostname, client.verify_mode = False, ssl.CERT_NONE
-        with urlopen(f"https://127.0.0.1:{tls_port}/health", timeout=5, context=client) as response:
+    port, cert = tls_port
+    with socket.create_connection(("127.0.0.1", port)):
+        client = ssl.create_default_context(cafile=str(cert))  # verifies the throwaway certificate, host name included
+        with urlopen(f"https://127.0.0.1:{port}/health", timeout=5, context=client) as response:
             assert (response.status, json.load(response)) == (200, {"status": "ok"})
 
 
 def test_an_idle_client_is_dropped_after_the_timeout(tls_port) -> None:
     """B-9: the handler's timeout covers the handshake, so an idle client holds its thread for that long only."""
     assert ApplicationHandler.timeout == 10  # seconds; shortened below so the test is quick
-    with patch.object(ApplicationHandler, "timeout", 0.2), socket.create_connection(("127.0.0.1", tls_port)) as idle:
+    port, _ = tls_port
+    with patch.object(ApplicationHandler, "timeout", 0.2), socket.create_connection(("127.0.0.1", port)) as idle:
         idle.settimeout(5)
         assert idle.recv(1) == b""  # the server gave up and closed the connection

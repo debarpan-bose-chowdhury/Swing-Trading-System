@@ -7,6 +7,8 @@ build/
 dist/
 *.egg-info/
 app/data/
+# a write a crash cut short (app/fileio.py writes <file>.<pid>.tmp)
+*.tmp
 
 .env
 *.env

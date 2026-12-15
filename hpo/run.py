@@ -114,10 +114,11 @@ def _study(args: argparse.Namespace) -> tuple[StudySpec, Engine]:
 
 @contextlib.contextmanager
 def _refusing(errors: tuple[type[Exception], ...]) -> Iterator[None]:
-    """An engine's own refusals as the CLI's (exit 1, the message alone); a busy lock stays busy."""
+    """An engine's own refusals as the CLI's (exit 1, the message alone); a busy lock stays busy, and a missing upstream input
+    (a cli.Gate, such as the swing engine's MissingInput) stays a gate not met (exit 3), as in backtest.run."""
     try:
         yield
-    except Busy:
+    except (Busy, cli.Gate):
         raise
     except errors as error:
         raise cli.Refused(_line(error)) from None
@@ -339,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
     except Busy as error:  # the core's own Busy (hpo/core imports no repo code): the CLI's busy all the same
         print(_line(error), file=sys.stderr)
         return cli.BUSY
+    except cli.Gate as error:  # an upstream input missing (no point-in-time universe, no index): the next attempt retries
+        print(f"gate not met: {_line(error)}", file=sys.stderr)
+        return cli.GATE
     except KeyboardInterrupt:  # a second Ctrl-C during a search, or one outside it (setup, writing the report)
         print(_interrupted(args), file=sys.stderr)
         return 1

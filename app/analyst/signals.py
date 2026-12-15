@@ -202,7 +202,10 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     cal = Calendar(cfg["paths"]["calendar"])
     replay = args.as_of is not None
     if replay:
-        date.fromisoformat(args.as_of)  # a malformed value fails here, not as a silent string comparison
+        try:
+            date.fromisoformat(args.as_of)  # a malformed value fails here, not as a silent string comparison
+        except ValueError as e:
+            raise ValueError(f"--as-of {args.as_of}: {e}") from None
     rebalance = None if replay else cal.live_rebalance_date(now.date())
     if not replay and rebalance is None:
         log.info("No trading day this week; nothing to do")
