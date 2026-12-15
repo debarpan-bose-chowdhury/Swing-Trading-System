@@ -3,8 +3,11 @@ whose every method is cut at t, so nothing stored after t (a bar, an action firs
 instrument's later attributes, a run, a source refusal) reaches it. Each instrument is named by the symbol it held on the view's day.
 
 Prices are adjusted on read from the stored actions known on the view's day: "raw", "splits" (the default; volume in split-adjusted
-shares) or "total" (splits and dividends). Factor schedules are cached per (instrument, view's day, mode) in one functools.lru_cache of
-4,096 entries that every view of a MarketData shares.
+shares) or "total" (splits and dividends). adjusted_as_of=d (bars, frame_compat, panel, actions basis "splits") adjusts with the
+actions known on d only (ex-date and first seen on or before d, and on or before the view's day) and changes nothing else: the rows
+and the names stay the MarketData's, so a stock renamed after d is still found by its name now (an as_of(d) view would name it as on
+d), and a row after d is on d's basis. A backtest cut before a day freezes its in-sample prices this way. Factor schedules are
+cached per (instrument, factor day, mode) in one functools.lru_cache of 4,096 entries that every view of a MarketData shares.
 
 Concurrency (spec 6.5): a MarketData holds no connection between calls. Each call opens one read-only connection (one snapshot),
 waiting up to lock.readerWaitSeconds while the update writes, and closes it when it returns (tens of milliseconds), so the daily update
@@ -106,12 +109,16 @@ class MarketData:
 
     # ---------------------------------------------------------------- prices
 
-    def _factor(self, iid: np.ndarray, days: np.ndarray, mode: str) -> np.ndarray:
-        """The factor of each row (rows grouped by instrument, as the store orders them)."""
+    def _factor_cut(self, adjusted_as_of: str | None) -> str | None:
+        """The day the factors are as of: adjusted_as_of (checked) or the view's day, whichever is earlier."""
+        return _earlier(None if adjusted_as_of is None else _iso("adjusted_as_of", adjusted_as_of), self.cut)
+
+    def _factor(self, iid: np.ndarray, days: np.ndarray, mode: str, cut: str | None) -> np.ndarray:
+        """The factor of each row (rows grouped by instrument, as the store orders them), with the actions known on cut."""
         out = np.ones(len(days))
         if not len(days) or mode == "raw":
             return out
-        scheds = self._shared.factors.many(pd.unique(iid).tolist(), self.cut, mode)
+        scheds = self._shared.factors.many(pd.unique(iid).tolist(), cut, mode)
         starts = np.flatnonzero(np.r_[True, iid[1:] != iid[:-1]])
         for s, e in zip(starts, np.r_[starts[1:], len(iid)], strict=True):
             sched = scheds[int(iid[s])]
@@ -127,39 +134,46 @@ class MarketData:
         return df.assign(symbol=df.instrument_id.map(dict(pairs)))
 
     @_reads
-    def bars(self, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits") -> pd.DataFrame:
+    def bars(self, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
+             adjusted_as_of: str | None = None) -> pd.DataFrame:  # fmt: skip
         """Stock bars, long: symbol, date, open, high, low, close, volume, value, source, by symbol and date. symbols: a list (or one;
-        None: every stock of the view); start, end inclusive (None: open). value stays raw (money); adjusted volume is float64."""
+        None: every stock of the view); start, end inclusive (None: open). value stays raw (money); adjusted volume is float64.
+        adjusted_as_of: adjust with the actions known on that day only (module text)."""
         _mode(adjust)
+        cut = self._factor_cut(adjusted_as_of)
         df = self._rows(symbols, "equity", start, end)
         if adjust != "raw" and len(df):
             iid, days = df.instrument_id.to_numpy(np.int64), to_days(df.date.to_numpy(str))
-            price = self._factor(iid, days, adjust)
-            shares = price if adjust == "splits" else self._factor(iid, days, "splits")
+            price = self._factor(iid, days, adjust, cut)
+            shares = price if adjust == "splits" else self._factor(iid, days, "splits", cut)
             df = df.assign(**{c: df[c].to_numpy(np.float64) * price for c in PRICES}, volume=df.volume.to_numpy(np.float64) / shares)
         return df[LONG_COLS].sort_values(["symbol", "date"], kind="stable").reset_index(drop=True)
 
     @_reads
-    def frame_compat(self, symbol: str, start: str | None = None, end: str | None = None) -> pd.DataFrame:
+    def frame_compat(self, symbol: str, start: str | None = None, end: str | None = None, adjusted_as_of: str | None = None) -> pd.DataFrame:
         """One stock in today's COLS: Ticker, Date, Open/High/Low/Close split-adjusted, AdjClose total-adjusted, Volume split-adjusted
-        and rounded to int64 (as the old adjuster wrote it)."""
+        and rounded to int64 (as the old adjuster wrote it). adjusted_as_of: adjust with the actions known on that day only."""
+        cut = self._factor_cut(adjusted_as_of)
         df = self._rows([symbol], "equity", start, end)
         if df.empty:
             return pd.DataFrame(columns=COMPAT_COLS)
         iid, days = df.instrument_id.to_numpy(np.int64), to_days(df.date.to_numpy(str))
-        split, total = self._factor(iid, days, "splits"), self._factor(iid, days, "total")
+        split, total = self._factor(iid, days, "splits", cut), self._factor(iid, days, "total", cut)
         px = {c: df[c].to_numpy(np.float64) for c in PRICES}
         return pd.DataFrame({"Ticker": df.symbol.to_numpy(), "Date": df.date.to_numpy(), "Open": px["open"] * split, "High": px["high"] * split,
                              "Low": px["low"] * split, "Close": px["close"] * split, "AdjClose": px["close"] * total,
                              "Volume": np.rint(df.volume.to_numpy(np.float64) / split).astype(np.int64)})  # fmt: skip
 
     @_reads
-    def panel(self, field: str, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits") -> pd.DataFrame:
+    def panel(self, field: str, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
+              adjusted_as_of: str | None = None) -> pd.DataFrame:  # fmt: skip
         """Date x symbol (ISO dates ascending; symbols as asked, None: every stock by name) of one field: a price (adjusted), volume
-        (in split-adjusted shares unless raw) or value (raw). NaN where a stock has no bar."""
+        (in split-adjusted shares unless raw) or value (raw). NaN where a stock has no bar. adjusted_as_of: adjust with the actions
+        known on that day only."""
         if field not in PANEL_FIELDS:
             raise ValueError(f"field must be one of {PANEL_FIELDS}, got {field!r}")
         _mode(adjust)
+        cut = self._factor_cut(adjusted_as_of)
         pairs = self._c.resolve(symbols, "equity")
         names = pd.Index([n for _, n in pairs], name="symbol")
         ids = np.array([i for i, _ in pairs], dtype=np.int64)
@@ -175,7 +189,7 @@ class MarketData:
         out = np.full((len(uniq), len(ids)), np.nan)
         out[(np.cumsum(has) - 1)[day - d0], col[arr["instrument_id"]]] = arr[field]
         if adjust != "raw" and field != "value":
-            scheds = self._shared.factors.many(ids.tolist(), self.cut, "splits" if field == "volume" else adjust)
+            scheds = self._shared.factors.many(ids.tolist(), cut, "splits" if field == "volume" else adjust)
             for c, iid in enumerate(ids.tolist()):
                 if len(scheds[iid].ends):
                     f = scheds[iid].at(uniq)
@@ -210,11 +224,14 @@ class MarketData:
         return r.drop(columns="instrument_id").reset_index(drop=True)
 
     @_reads
-    def actions(self, symbols=None, start: str | None = None, end: str | None = None, basis: str = "raw") -> pd.DataFrame:
+    def actions(self, symbols=None, start: str | None = None, end: str | None = None, basis: str = "raw",
+                adjusted_as_of: str | None = None) -> pd.DataFrame:  # fmt: skip
         """Corporate actions known on the view's day (ex-date and first seen on or before it): symbol, ex_date, kind, ratio, amount,
-        source. basis "splits" puts each dividend on the view's split-adjusted share basis (the backtest's holdings)."""
+        source. basis "splits" puts each dividend on the view's split-adjusted share basis (the backtest's holdings); with
+        adjusted_as_of, on the basis of the splits known on that day only (the rows listed stay the view's)."""
         if basis not in ("raw", "splits"):
             raise ValueError(f"basis must be raw or splits, got {basis!r}")
+        cut = self._factor_cut(adjusted_as_of)
         pairs = self._c.resolve(symbols, "equity")
         if not pairs:
             return pd.DataFrame(columns=ACTION_COLS)
@@ -223,7 +240,7 @@ class MarketData:
         div = (df.kind == "dividend").to_numpy()
         if basis == "splits" and div.any():
             amount = df.amount.to_numpy(np.float64).copy()
-            amount[div] *= self._factor(df.instrument_id.to_numpy(np.int64)[div], to_days(df.ex_date.to_numpy(str)[div]), "splits")
+            amount[div] *= self._factor(df.instrument_id.to_numpy(np.int64)[div], to_days(df.ex_date.to_numpy(str)[div]), "splits", cut)
             df = df.assign(amount=amount)
         return df[ACTION_COLS].sort_values(["symbol", "ex_date", "kind"], kind="stable").reset_index(drop=True)
 

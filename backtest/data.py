@@ -3,12 +3,19 @@ TRI a run reads, each cut before a day (a locked run's holdout start) when asked
 written, no network.
 
 Prices: MarketData.frame_compat, today's COLS (Close split-adjusted, AdjClose split- and dividend-adjusted, Volume in split-adjusted
-shares), adjusted with the actions the store knows on its newest day, as the old Yahoo files were adjusted on the day they were
-fetched. The index is the store's NIFTY 50 (Ticker ^NSEI). The universe: universe.mode "today" is today's live cap buckets (the app's
-filter block in app/config/config.json, from the newest market-cap snapshot); "pit" is the store's point-in-time liquidity membership
-with the band sizes of that filter block and backtest.json's rankWindow, rankMinObs, excludePattern and scopeTop. The membership is
+shares). Cut before a day (a locked run, an HPO study), they are adjusted with the actions the store knew on the day before it only
+(frame_compat adjusted_as_of; the dividends' share basis moves with them), so a split or dividend on or after the cut changes no
+in-sample price, fill or hash. This is a deliberate change from the old Yahoo files, which a later action rescaled whole. An action
+the store learnt late (first seen after its ex-date) with its ex-date before the cut and first seen on or after it is left out of
+the in-sample factors; a backfill that adds an older action changes in-sample data (a correction). Uncut (an opened run, the tools),
+prices are adjusted with the actions the store knows on its newest day.
+
+The index is the store's NIFTY 50 (Ticker ^NSEI). The universe: universe.mode "today" is today's live cap buckets (the app's filter
+block in app/config/config.json, from the newest market-cap snapshot); "pit" is the store's point-in-time liquidity membership with
+the band sizes of that filter block and backtest.json's rankWindow, rankMinObs, excludePattern and scopeTop. The membership is
 ranked on the whole store, as backtest.pituniverse ranked the whole bhavcopy: with scopeTop the scope is chosen from every month end
 the store holds, those after `before` included (a look-ahead inherited from pituniverse, kept for parity; an open question for Deba).
+Until the scope is causal, a new month end can still move in-sample membership rows, and with them the HPO in-sample hash (rare).
 
 Symbols: the store names each stock by the symbol it holds now, and a renamed company is one series under that name (symbol_links),
 so the names the loader asks for (from the store itself) all resolve. A name the store does not know is never dropped silently: it
@@ -82,13 +89,14 @@ def pit_rules(cfg: dict) -> dict:
             "excludePattern": u["excludePattern"], "scopeTop": u["scopeTop"]}
 
 
-def _series(md: MarketData, symbols: list[str]) -> tuple[dict[str, pd.DataFrame], list[str]]:
-    """({name held now: compat frame}, the asked symbols the store does not know). A renamed symbol comes back under its newer name
-    (one series a company); a second ask for the same company is not read again."""
+def _series(md: MarketData, symbols: list[str], adjusted_as_of: str | None = None) -> tuple[dict[str, pd.DataFrame], list[str]]:
+    """({name held now: compat frame}, the asked symbols the store does not know), adjusted as of adjusted_as_of (None: the store's
+    newest day). A renamed symbol comes back under its newer name (one series a company); a second ask for the same company is not
+    read again."""
     out, unknown = {}, []
     with md.reading():
         for s in dict.fromkeys(symbols):
-            df = md.frame_compat(s)
+            df = md.frame_compat(s, adjusted_as_of=adjusted_as_of)
             if df.empty:
                 unknown.append(s)
                 continue
@@ -101,7 +109,8 @@ def _series(md: MarketData, symbols: list[str]) -> tuple[dict[str, pd.DataFrame]
 
 def load_pit(md: MarketData, cfg: dict, before: str | None) -> PitData:
     """The point-in-time data of cfg's universe (module text), every row, index row and membership row dated on or after `before`
-    left out (None: all). Raises MissingInput when the store holds no stock series or no NIFTY 50 rows."""
+    left out and the prices adjusted as of the day before it (None: all, adjusted as of the store's newest day). Raises MissingInput
+    when the store holds no stock series or no NIFTY 50 rows."""
     names = config.bucket_names(cfg)
     index = index_frame(md)
     if cfg["universe"]["mode"] == "pit":
@@ -113,7 +122,7 @@ def load_pit(md: MarketData, cfg: dict, before: str | None) -> PitData:
         live = md.universe("live", live_rules(cfg["paths"]["appConfig"]))
         buckets = {b: list(live.get(b, [])) for b in names}
         wanted = [s for b in buckets.values() for s in b]
-    series, unknown = _series(md, wanted)
+    series, unknown = _series(md, wanted, None if before is None else day_before(before))
     if unknown:
         log.warning("%d symbol(s) of the universe are not in the market data store and get no series: %s", len(unknown),
                     ", ".join(unknown[:20]) + (" ..." if len(unknown) > 20 else ""))
@@ -137,15 +146,16 @@ def cut(data: PitData, before: str) -> PitData:
 
 def load_dividends(md: MarketData, symbols, before: str | None) -> Dividends:
     """Cash dividends of the symbols (the names load_pit keyed the series by) dated before `before` (None: all), each amount on the
-    split-adjusted share basis of the stored series (md.actions basis "splits"). found is False when there is none: the run's report
-    then says no dividends were credited."""
+    split-adjusted share basis of load_pit's series with the same `before` (md.actions basis "splits", as of the day before it). found
+    is False when there is none: the run's report then says no dividends were credited."""
     asked = list(dict.fromkeys(symbols))
     known = set(md.instruments().symbol)
     unknown = [s for s in asked if s not in known]
     if unknown:
         log.warning("%d symbol(s) are not stocks the market data store holds now and get no dividends: %s", len(unknown),
                     ", ".join(unknown[:20]) + (" ..." if len(unknown) > 20 else ""))
-    acts = md.actions([s for s in asked if s in known], basis="splits") if len(known) and len(asked) > len(unknown) else None
+    at = None if before is None else day_before(before)
+    acts = md.actions([s for s in asked if s in known], basis="splits", adjusted_as_of=at) if len(known) and len(asked) > len(unknown) else None
     if acts is None or acts.empty:
         return Dividends(pd.DataFrame(columns=DIVIDEND_COLS), found=False)
     div = acts[acts.kind == "dividend"]

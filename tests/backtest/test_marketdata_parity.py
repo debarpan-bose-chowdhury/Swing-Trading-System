@@ -2,7 +2,7 @@
 with a split and a dividend in every stock is written through marketdata, and the hand-computed adjusted frames (what Yahoo's files
 held) through the old app/data stores; the old loader and backtest.data.load_pit give the same data hash, and the compat engine on
 each gives the same run. Also: a locked run's cut, made by load_pit, load_dividends and load_tri, holds nothing on or after the
-holdout start, on fake data (the real holdout is never read)."""
+holdout start, and a split or dividend dated on or after it changes nothing in it, on fake data (the real holdout is never read)."""
 
 import numpy as np
 import pandas as pd
@@ -76,32 +76,44 @@ class HoldoutCut(Engine):
         super().setUp()
         self.before = self.days[560]
         tri = self.frames["^NSEI"].assign(Close=self.frames["^NSEI"].Close * 1.5)
-        acts = [Action("L1", d, "dividend", None, 1.0, "test") for d in (self.days[300], self.days[560], self.days[700])]
-        self.market.write(tri=tri, actions=acts)
+        self.market.write(tri=tri, actions=[Action("L1", self.days[300], "dividend", None, 1.0, "test")])
         self.md = self.market.open()
 
+    def later_actions(self) -> None:
+        """A 1:2 split of L1 on the cut day and dividends on and after it."""
+        self.market.write(actions=[Action("L1", self.before, "split", 2.0, None, "test"), Action("L1", self.before, "dividend", None, 1.0, "test"),
+                                   Action("L1", self.days[700], "dividend", None, 1.0, "test")])  # fmt: skip
+
     def test_holdout_cut_unchanged(self):
-        for mode in ("today", "pit"):
-            cfg = bt_config("config", mode)
+        cfgs = {mode: bt_config("config", mode) for mode in ("today", "pit")}
+        for cfg in cfgs.values():
             cfg["universe"].update(rankWindow=20, rankMinObs=10, scopeTop=6)
-            full = bt_data.load_pit(self.md, cfg, None)
+        full = {mode: bt_data.load_pit(self.md, cfg, None) for mode, cfg in cfgs.items()}
+        cuts = {mode: bt_data.load_pit(self.md, cfg, self.before) for mode, cfg in cfgs.items()}
+        divs = bt_data.load_dividends(self.md, ["L1"], self.before)
+        self.later_actions()
+        for mode, cfg in cfgs.items():
             cut = bt_data.load_pit(self.md, cfg, self.before)
             self.assertLess(max(df.Date.iloc[-1] for df in cut.series.values()), self.before, mode)
             self.assertLess(cut.index.Date.iloc[-1], self.before, mode)
-            self.assertGreaterEqual(full.index.Date.iloc[-1], self.before, mode)  # not vacuous: the store holds later rows
-            same = runner.cut_data(full, self.before)  # the run's own cut gives the same rows
-            self.assertEqual(sorted(cut.series), sorted(same.series), mode)
-            for t, df in same.series.items():
-                pd.testing.assert_frame_equal(cut.series[t], df, check_exact=True)
-            pd.testing.assert_frame_equal(cut.index, same.index, check_exact=True)
+            self.assertGreaterEqual(full[mode].index.Date.iloc[-1], self.before, mode)  # not vacuous: the store holds later rows
+            for got in (cut, runner.cut_data(full[mode], self.before)):  # unchanged by the later actions; the run's own cut, the same
+                self.assertEqual(sorted(got.series), sorted(cuts[mode].series), mode)
+                for t, df in cuts[mode].series.items():
+                    pd.testing.assert_frame_equal(got.series[t], df, check_exact=True)
+                pd.testing.assert_frame_equal(got.index, cuts[mode].index, check_exact=True)
+                self.assertEqual(got.data_hash(), cuts[mode].data_hash(), mode)
             if mode == "pit":
-                self.assertTrue(len(full.membership.table) and (full.membership.table.date >= self.before).any())
+                self.assertTrue(len(full[mode].membership.table) and (full[mode].membership.table.date >= self.before).any())
                 self.assertTrue((cut.membership.table.date < self.before).all())
-                self.assertEqual(cut.membership.at(self.days[555]), full.membership.at(self.days[555]))
+                self.assertEqual(cut.membership.at(self.days[555]), full[mode].membership.at(self.days[555]))
             else:
                 self.assertIsNone(cut.membership)
-        divs = bt_data.load_dividends(self.md, ["L1"], self.before)
-        self.assertEqual(sorted(divs.by_date), [self.days[300]])
+            moved = bt_data.load_pit(self.md, cfg, None).series["L1"]  # an opened run's prices: adjusted as of the store's newest day
+            self.assertFalse((moved.Close.iloc[:300].to_numpy() == full[mode].series["L1"].Close.iloc[:300].to_numpy()).any(), mode)
+        after = bt_data.load_dividends(self.md, ["L1"], self.before)
+        self.assertEqual(sorted(after.by_date), [self.days[300]])
+        self.assertEqual(dict(after.by_date), dict(divs.by_date))  # the in-sample dividend keeps its share basis
         self.assertEqual(len(bt_data.load_dividends(self.md, ["L1"], None).by_date), 3)
         tri = bt_data.load_tri(self.md, self.before)
         self.assertLess(tri.Date.iloc[-1], self.before)

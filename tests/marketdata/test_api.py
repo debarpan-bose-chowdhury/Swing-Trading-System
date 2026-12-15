@@ -20,7 +20,7 @@ from marketdata.core.universe import live_buckets, pit_membership
 from marketdata.errors import NotBackfilled, Stale
 from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import DB_NAME, Store
-from tests.marketdata.fakes import FIRST, INDICES, LAST, Market, ist, seed, sources
+from tests.marketdata.fakes import DIVIDEND, FIRST, INDICES, LAST, Market, ist, seed, sources
 
 T = "2026-08-31"  # after the split (08-03) and the dividend (07-01), before the rename S03 -> NEWCO (09-01)
 LATE = ("S05", "2026-06-15", 2.0, "2026-10-01")  # a dividend the store learnt of after T
@@ -184,6 +184,56 @@ def test_frame_compat_columns_and_values(tmp_path):
         got = md.bars(["HAND"], adjust="total")
         np.testing.assert_allclose(got[["open", "high", "low", "close", "volume"]], want[["open", "high", "low", "close", "volume"]])
         assert md.frame_compat("NOPE").empty and list(md.frame_compat("NOPE").columns) == COLS
+
+
+def test_adjusted_as_of_adjusts_with_the_actions_known_on_that_day_only(tmp_path):
+    """adjusted_as_of cuts only the factors (actions with ex-date and first seen on or before it); rows and names stay the MarketData's."""
+    days, _ = hand_store(tmp_path)
+    with MarketData.open(tmp_path, config()) as md:
+        early = md.as_of("2024-01-04")
+        got = md.frame_compat("HAND", adjusted_as_of="2024-01-04")
+        assert got.Date.tolist() == days  # every row, though the factors stop at 01-04
+        pd.testing.assert_frame_equal(got.iloc[:4], early.frame_compat("HAND"))
+        np.testing.assert_allclose(got.AdjClose.iloc[4:], [50, 53])  # after the day: that day's basis (no later action applies)
+        raw = md.frame_compat("HAND", adjusted_as_of="2024-01-02")  # both 01-02/01-03 actions were first seen on 01-03
+        np.testing.assert_allclose(raw.Close, [100, 102, 51, 52, 50, 53])
+        np.testing.assert_allclose(raw.AdjClose, raw.Close)
+        assert raw.Volume.tolist() == [1000, 1000, 2000, 2000, 2000, 2000]
+        pd.testing.assert_frame_equal(early.frame_compat("HAND", adjusted_as_of="2024-01-08"), early.frame_compat("HAND"))  # the view's day wins
+        for mode in ("splits", "total"):
+            want = early.bars(["HAND"], adjust=mode)
+            pd.testing.assert_frame_equal(md.bars(["HAND"], end="2024-01-04", adjust=mode, adjusted_as_of="2024-01-04"), want)
+            pd.testing.assert_frame_equal(md.panel("close", ["HAND"], end="2024-01-04", adjust=mode, adjusted_as_of="2024-01-04"),
+                                          early.panel("close", ["HAND"], adjust=mode))
+        pd.testing.assert_frame_equal(md.panel("volume", ["HAND"], adjusted_as_of="2024-01-02"), md.panel("volume", ["HAND"], adjust="raw"))
+        acts = md.actions(["HAND"], basis="splits", adjusted_as_of="2024-01-02")
+        assert acts[acts.kind == "dividend"].amount.tolist() == [1.0, 2.0]  # no split known on 01-02: the raw share basis
+        with pytest.raises(ValueError, match="ISO"):
+            md.frame_compat("HAND", adjusted_as_of="2024-1-4")
+
+
+def test_adjusted_as_of_ignores_later_actions_and_finds_a_renamed_stock_by_its_name_now(tmp_path):
+    """A split and a dividend written after T move the plain read of every earlier row, not the read adjusted as of T; NEWCO (S03
+    until 09-01) still resolves under its name now, which an as_of(T) view would not."""
+    build(tmp_path, LAST)
+    with MarketData.open(tmp_path, config()) as md:
+        before = {s: md.frame_compat(s, end=T, adjusted_as_of=T) for s in ("NEWCO", "S02")}
+        plain = md.frame_compat("NEWCO", end=T)
+        divs = md.actions(["S02"], basis="splits", adjusted_as_of=T)
+        assert md.as_of(T).frame_compat("NEWCO").empty and before["NEWCO"].Ticker.unique().tolist() == ["NEWCO"]
+        store = Store.open(tmp_path, read_only=False, now=lambda: ist(LAST))
+        with store.write(None, 2) as w:
+            w.upsert_actions([Action("NEWCO", "2026-10-01", "split", 2.0, None, "nse_files"), Action("S02", "2026-10-01", "split", 5.0, None, "nse_files"),
+                              Action("NEWCO", "2026-11-02", "dividend", None, 3.0, "nse_site")], "2026-11-02")  # fmt: skip
+        store.finish_run(2, "ok")
+        store.close()
+        for s, want in before.items():
+            pd.testing.assert_frame_equal(md.frame_compat(s, end=T, adjusted_as_of=T), want)
+        dividend = lambda df: df[df.kind == "dividend"].reset_index(drop=True)  # the later split is listed: rows stay the view's
+        pd.testing.assert_frame_equal(dividend(md.actions(["S02"], basis="splits", adjusted_as_of=T)), dividend(divs))
+        moved = md.frame_compat("NEWCO", end=T)
+        assert not np.allclose(moved.Close, plain.Close) and not np.allclose(moved.AdjClose, plain.AdjClose)  # not vacuous
+        assert dividend(md.actions(["S02"], basis="splits")).amount.tolist() == [DIVIDEND[2] / 5]  # the later 1:5 split moves it
 
 
 def test_panel_shape(tmp_path):

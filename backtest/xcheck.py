@@ -189,7 +189,7 @@ def _check(a: argparse.Namespace) -> int:
                   "--open-holdout opens it)", file=sys.stderr)
             return 1
     risk, analyst = config.app_configs(cfg)
-    data = run.cut_data(bt_data.load_pit(md, cfg, None), hstart)
+    data = bt_data.load_pit(md, cfg, hstart)  # adjusted as of the day before the holdout start, as a locked run's
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
     history = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))
     start = a.start or run.first_known_regime(data.index, analyst)

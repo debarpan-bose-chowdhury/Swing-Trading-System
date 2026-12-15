@@ -15,8 +15,10 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a f
   --strategy NAME that changes the class away from strategy.name drops an overlay's label, so the label becomes NAME.
 - The holdout (evaluation.holdoutFile, backtest/holdout.json) is the last evaluation.holdoutDays of data, its start pinned the
   first time a run needs it. Without --open-holdout a run ends the day before it, and the data the engine gets is cut there,
-  so nothing on or after the holdout start can be read. --open-holdout runs through the data's end, scores the holdout against
-  the taxed Nifty 50 TRI and records the opening; a second opening of the same strategy needs --reopen-holdout "<reason>".
+  so nothing on or after the holdout start can be read: its prices and dividends are adjusted with the actions known the day
+  before (backtest.data), so a later split or dividend changes no fill or data hash. --open-holdout runs through the data's end,
+  scores the holdout against the taxed Nifty 50 TRI and records the opening; a second opening of the same strategy needs
+  --reopen-holdout "<reason>".
   With no TRI imported --open-holdout is refused (before anything is pinned or recorded): the opening is never spent against
   the price index.
 - --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
@@ -39,7 +41,6 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from app.analyst import regime
@@ -218,18 +219,9 @@ def _check_tri(cfg: dict, tri: list[str] | None, index: pd.DataFrame, start: str
 
 
 def cut_data(data: pit.PitData, before: str) -> pit.PitData:
-    """The data with every row dated on or after `before` removed (series and index); a series left empty is dropped. The
-    point-in-time membership is kept whole (as before the market data store; the engine asks it only for dates before `before`,
-    and the data hash, which hashes it, stays what it was). backtest.data.load_pit(..., before) cuts the membership too."""
-    series = {}
-    for t, df in data.series.items():
-        n = int(np.searchsorted(data.dates[t], before, side="left"))
-        if n:
-            series[t] = df.iloc[:n]
-    out = pit.PitData(series, data.index[data.index.Date < before].reset_index(drop=True), data.buckets)
-    if data.membership is not None:
-        out.add_pit({}, data.membership)
-    return out
+    """The data with every row dated on or after `before` removed (series, index and point-in-time membership, backtest.data.cut);
+    a series left empty is dropped. Its prices stay as loaded: load_pit(md, cfg, before) also adjusts them as of the day before."""
+    return bt_data.cut(data, before)
 
 
 def first_known_regime(index: pd.DataFrame, analyst: dict) -> str:
@@ -289,8 +281,9 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
 
     keep: when a list, (loop.Result, data, risk) is appended (for the loss report).
     data: backtest.data.load_pit of a cfg with the same universe settings, used instead of loading again; it goes through the same
-    holdout cut. Only the bucket names and the universe mode are checked. Its rows, index and buckets are not changed (a run with the
-    holdout opened may fill its panel cache, which depends only on the series).
+    holdout cut. A locked run takes only data loaded with before = its holdout start (adjusted as of the day before it): an index row
+    on or after the start is refused. Only the bucket names and the universe mode are checked besides. Its rows, index and buckets are
+    not changed (a run with the holdout opened may fill its panel cache, which depends only on the series).
     md: the market data store (None: open it; a compare worker opens its own)."""
     t0 = time.perf_counter()
     cfg = plan.cfg
@@ -298,10 +291,14 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     models = execution_models(cfg, risk)
     strategy = build_strategy(cfg, risk, analyst)
     md = md or bt_data.open_market()
-    full = bt_data.load_pit(md, cfg, None) if data is None else data
+    before = None if plan.opened else plan.holdout_start
+    full = bt_data.load_pit(md, cfg, before) if data is None else data
     if (full.membership is not None) != (cfg["universe"]["mode"] == "pit"):
         raise ValueError(f"the preloaded data's universe does not match universe.mode {cfg['universe']['mode']!r}")
-    data = full if plan.opened else cut_data(full, plan.holdout_start)  # nothing on or after the holdout start
+    if before is not None and len(full.index) and full.index.Date.iloc[-1] >= before:
+        raise ValueError(f"the preloaded data holds rows on or after the holdout start {before}: a locked run takes "
+                         "backtest.data.load_pit(md, cfg, holdout start), adjusted as of the day before it")
+    data = full if before is None else cut_data(full, before)  # nothing on or after the holdout start
     if list(risk["buckets"]) != list(data.buckets):
         raise ValueError(f"risk buckets {risk['buckets']} differ from the universe buckets {list(data.buckets)}")
     if data.index.empty:
@@ -315,7 +312,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
                       f"{data.index.Date.iloc[0]} to {data.index.Date.iloc[-1]})")
     _check_min_rows(data, analyst, sessions[0])
     closed = [d for d in checks.calendar_check(cal, list(data.index.Date))["notTrading"] if sessions[0] <= d <= sessions[-1]]
-    divs = _dividends(md, sorted(full.series), None if plan.opened else plan.holdout_start)
+    divs = _dividends(md, sorted(full.series), before)
     print(f"[{plan.label}] {config.strategy_label(cfg)} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
     r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg, risk), models, risk["liquidity"]["advDays"]),
                  Ledger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"]), sessions, divs, surv_proxy.surveillance_for(data, cfg), cal,
@@ -325,7 +322,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
                          f"{r.nav.date[r.nav.nav.isna()].iloc[0] if len(r.nav) else sessions[0]})")
     if keep is not None:
         keep.append((r, data, risk))
-    bench, kind = benchmark(md, r.nav, None if plan.opened else plan.holdout_start)
+    bench, kind = benchmark(md, r.nav, before)
     out = build_result(Outcome(plan, risk, analyst, str(strategy.version), r, data_hash, bench, kind, closed, divs.found, single_path(cfg),
                                [d for d in sessions if d in feed.carried]))  # warm-up days are carried too, but are not sessions
     out["manifest"]["wallSeconds"] = round(time.perf_counter() - t0, 3)

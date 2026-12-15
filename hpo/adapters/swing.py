@@ -8,8 +8,9 @@ the backtest command that opens the holdout for a candidate, and the designs alr
 
 An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
 to a locked run, without its pin) and the engine cuts the data before the holdout start. The data (prices, index, universe,
-dividends, TRI and calendar) comes from the market data store through backtest.data, read-only; md arguments name the store a
-caller already opened (None: open it)."""
+dividends, TRI and calendar) comes from the market data store through backtest.data, read-only, loaded cut before the holdout start:
+its prices and dividends are adjusted with the actions known the day before it, so a later split or dividend changes no try and no
+fingerprint. md arguments name the store a caller already opened (None: open it)."""
 
 import contextlib
 import copy
@@ -93,9 +94,8 @@ def _frame_hash(df: pd.DataFrame) -> str:
 
 
 def in_sample_data_hash(data, locked: str) -> str:
-    """The data hash of point-in-time data already cut before the holdout start (cut_data), with its membership table cut there
-    too: cut_data keeps the whole table, so a store that grows past the holdout would otherwise change the hash though no try
-    reads its new rows. In pit mode this differs from the manifest's dataHash, which hashes the whole table."""
+    """The data hash of point-in-time data cut before the holdout start (load_pit with it), membership table included, so a store
+    that grows past the holdout changes nothing; the same as a locked run's manifest dataHash."""
     return bt_data.cut(data, locked).data_hash()
 
 
@@ -104,10 +104,10 @@ def in_sample_inputs(strategy: str, cfg: dict, locked: str, md=None) -> dict:
     point-in-time data cut before the holdout start, membership included, in_sample_data_hash), engineVersion and
     strategyVersion; and hashes of the dividends (the store's, as the engine reads them, cut before the holdout), of the
     store's TRI rows before the holdout (None when it holds none) and of the trading calendar's days before the holdout (the
-    store's calendar, which the config fingerprint doesn't hold). A row or day on or after the holdout start changes nothing;
-    the commit doesn't either. cfg is the study's backtest config."""
+    store's calendar, which the config fingerprint doesn't hold). A row, day or corporate action on or after the holdout start
+    changes nothing; the commit doesn't either. cfg is the study's backtest config."""
     md = md or bt_data.open_market()
-    data = backtest_run.cut_data(bt_data.load_pit(md, cfg, None), locked)
+    data = bt_data.load_pit(md, cfg, locked)
     divs = bt_data.load_dividends(md, sorted(data.series), locked)
     rows = {day: sorted(held) for day, held in divs.by_date.items()}
     dividends = json.dumps({"found": divs.found, "rows": rows}, sort_keys=True)
@@ -270,7 +270,7 @@ class SwingEvaluator:
         self.md = md or bt_data.open_market()
         guard = SwingGuard(self.overlays, self.md)
         self.locked, self.openings = guard.first_locked_day(), guard.openings(strategy)
-        self.data = bt_data.load_pit(self.md, self.cfg, None)
+        self.data = bt_data.load_pit(self.md, self.cfg, self.locked)  # adjusted as of the day before the holdout start
         self.index_dates = [d for d in self.data.index.Date.astype(str) if d < self.locked]
         self.tri = backtest_run.tri_dates(self.md)
 

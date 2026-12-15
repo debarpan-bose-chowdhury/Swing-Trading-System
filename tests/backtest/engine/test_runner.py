@@ -68,9 +68,9 @@ class Runner(World):
         """The store's trading calendar: 2021-01-01 and these days are holidays."""
         self.market.clear("calendar").write(holidays=["2021-01-01", *holidays])
 
-    def load(self):
-        """backtest.data.load_pit of the run's config on the store (every row)."""
-        return bt_data.load_pit(self.market.open(), self.cfg, None)
+    def load(self, before: str | None = None):
+        """backtest.data.load_pit of the run's config on the store (every row, or cut before `before`)."""
+        return bt_data.load_pit(self.market.open(), self.cfg, before)
 
     @staticmethod
     def pin(path: Path, start: str | None) -> None:
@@ -127,14 +127,32 @@ class HoldoutLock(Runner):
         self.assertNotEqual(clean_open["metrics"], hit_open["metrics"])  # not vacuous: an opened run does read the poisoned rows
         self.assertEqual(clean_open["manifest"]["end"], self.days[620])
 
+    def test_a_split_or_dividend_on_or_after_the_holdout_start_leaves_a_locked_run_unchanged(self):
+        """A locked run's prices and dividends are adjusted with the actions known on the day before the holdout start: a split on it
+        and a dividend after it, in every stock, change no fill, NAV, dividend credit or data hash. An opened run's prices move."""
+        opened = self.cfg | {"evaluation": {**self.cfg["evaluation"], "holdoutFile": "hold/open.json"}}
+        self.pin(Path("hold/open.json"), self.hstart)
+        self.tri()
+        stocks = [s for names in BUCKETS.values() for s in names]
+        self.market.write(actions=[Action(s, self.days[450], "dividend", None, 2.0, "test") for s in stocks])  # in sample: credited
+        clean = self.simulate()
+        clean_open = self.simulate(opened, end=self.days[620], open_holdout=True)
+        self.market.write(actions=[a for s in stocks for a in (Action(s, self.hstart, "split", 2.0, None, "test"),
+                                                               Action(s, self.days[600], "dividend", None, 3.0, "test"))])
+        self.assertEqual(plain(self.simulate()), plain(clean))
+        self.assertGreater(len(clean["fills"]), 5)
+        self.assertNotEqual(self.simulate(opened, end=self.days[620], open_holdout=True)["manifest"]["dataHash"], clean_open["manifest"]["dataHash"])
+
     def test_simulate_with_preloaded_data(self):
-        """Preloaded data replaces the load and goes through the same holdout cut; the caller's data is left as it was."""
+        """Preloaded data replaces the load and goes through the same holdout cut; the caller's data is left as it was. A locked run
+        takes only data loaded with its holdout start (adjusted as of the day before it): data that holds later rows is refused."""
         plan = runner.prepare(self.cfg, self.days[400], None)
         clean = runner.simulate(plan)
-        self.assertEqual(plain(runner.simulate(plan, data=self.load())), plain(clean))
+        self.assertEqual(plain(runner.simulate(plan, data=self.load(self.hstart))), plain(clean))
+        with self.assertRaisesRegex(ValueError, "load_pit"):
+            runner.simulate(plan, data=self.load())
         self.poison_from(self.hstart)
-        given = self.load()
-        self.assertGreaterEqual(given.index.Date.iloc[-1], self.hstart)  # the preloaded frame holds holdout days
+        given = self.load(self.hstart)
         series, index, buckets = {t: df.copy() for t, df in given.series.items()}, given.index.copy(), copy.deepcopy(given.buckets)
         with patch.object(runner.loop, "run", wraps=runner.loop.run) as engine:
             hit = runner.simulate(plan, data=given)
@@ -149,7 +167,7 @@ class HoldoutLock(Runner):
         pd.testing.assert_frame_equal(given.index, index)
         self.assertEqual(given.buckets, buckets)
         self.assertEqual(plain(runner.simulate(plan, data=given)), plain(clean))  # a second try on the same object: nothing carried over
-        mismatched = self.load()
+        mismatched = self.load(self.hstart)
         mismatched.membership = object()  # a point-in-time universe given to a static-mode config
         with self.assertRaisesRegex(ValueError, "universe.mode"):
             runner.simulate(plan, data=mismatched)

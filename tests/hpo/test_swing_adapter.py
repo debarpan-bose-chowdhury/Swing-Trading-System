@@ -324,16 +324,25 @@ class TestSwingAdapter(SwingWorld):
             self.assertNotIn(now, seen, change)
             seen.add(now)
 
-    def test_a_later_dividend_is_cut_from_the_dividends_but_moves_the_adjusted_prices(self):
-        """A dividend on or after the holdout start is not in the in-sample dividends, but the store adjusts every earlier AdjClose
-        of the name with it (prices are adjusted as of the store's newest day, as Yahoo's files were when fetched): the in-sample
-        AdjClose the tries read moves by one constant factor, so the data hash, and the study's fingerprint, see it."""
+    def test_a_split_or_dividend_on_or_after_the_holdout_start_changes_no_in_sample_input(self):
+        """In-sample prices and dividends are adjusted with the actions known on the day before the holdout start (backtest.data):
+        a split on the holdout start and a dividend after it leave the data hash, the in-sample dividends (their share basis
+        included), the study's fingerprint and a try as they were, though the uncut series (an opened run's) moves with them."""
         cfg = backtest_run.load_config([], strategy="live_rules")
-        before = swing.in_sample_inputs("live_rules", cfg, self.hstart)
-        self.market.write(actions=[Action("L1", self.days[700], "dividend", None, 3.0, "test")])
-        after = swing.in_sample_inputs("live_rules", cfg, self.hstart)
-        self.assertEqual(after["dividends"], before["dividends"])
-        self.assertNotEqual(after["dataHash"], before["dataHash"])
+        study = load_study_text({"name": "later", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {}}, "tries": 1})
+        self.market.write(actions=[Action("L1", self.days[300], "dividend", None, 2.0, "test")])  # in sample: a later split must not rescale it
+        inputs, fingerprint = swing.in_sample_inputs("live_rules", cfg, self.hstart), ENGINE.build_setup(study).fingerprint
+        tried = SwingEvaluator("live_rules", []).evaluate({}, self.days[400], self.days[559])
+        uncut = bt_data.load_pit(self.market.open(), cfg, None).series["L1"]
+        self.market.write(actions=[Action("L1", self.hstart, "split", 2.0, None, "test"), Action("L1", self.days[700], "dividend", None, 3.0, "test")])
+        self.assertEqual(swing.in_sample_inputs("live_rules", cfg, self.hstart), inputs)
+        self.assertEqual(ENGINE.build_setup(study).fingerprint, fingerprint)
+        again = SwingEvaluator("live_rules", []).evaluate({}, self.days[400], self.days[559])
+        self.assertEqual(again.manifest["dataHash"], tried.manifest["dataHash"])
+        self.assertEqual((again.trades, again.metrics), (tried.trades, tried.metrics))
+        pd.testing.assert_series_equal(again.returns, tried.returns, check_exact=True)
+        moved = bt_data.load_pit(self.market.open(), cfg, None).series["L1"]
+        self.assertFalse((moved.Close.iloc[:300].to_numpy() == uncut.Close.iloc[:300].to_numpy()).any())  # not vacuous
 
     def test_the_data_hash_cuts_the_point_in_time_membership_at_the_holdout(self):
         """Membership rows on or after the holdout start (a store that grows past it) change nothing; an earlier row does."""
@@ -347,7 +356,7 @@ class TestSwingAdapter(SwingWorld):
         first = hashed(table)
         later = pd.concat([table, pd.DataFrame({"date": [self.days[700]], "bucket": ["L"], "symbol": ["L3"], "rank": [1]})])
         self.assertEqual(hashed(later), first)
-        earlier = table.assign(Symbol=["L1", "L3"])
+        earlier = table.assign(symbol=["L1", "L3"])
         self.assertNotEqual(hashed(earlier), first)
 
     def test_in_sample_start_takes_the_longest_look_backs(self):
