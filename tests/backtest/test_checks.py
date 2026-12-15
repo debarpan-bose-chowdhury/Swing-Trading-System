@@ -3,8 +3,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from app.market.tradingcal import Calendar
 from backtest import checks
+from backtest.data import calendar_file
 from tests.backtest.helpers import bars, weekdays
 
 PREP = {"bigMovePct": 0.25, "dividendStepMin": 0.002, "dividendTolerance": 0.05}
@@ -17,7 +17,7 @@ class CalendarTests(unittest.TestCase):
         import tempfile
         p = pathlib.Path(tempfile.mkdtemp()) / "c.json"
         p.write_text(json.dumps({"holidays": list(holidays), "specialSessions": list(special)}))
-        return Calendar(p)
+        return calendar_file(p)
 
     def test_clean_calendar(self):
         days = weekdays("2020-01-01", 30)

@@ -9,19 +9,16 @@ from tests.backtest.helpers import TreeCase, bars, weekdays
 class PitTests(TreeCase):
     def setUp(self):
         super().setUp()
-        self.days = weekdays("2024-11-01", 80)  # crosses the archive cutoff 2025-01-01
+        self.days = weekdays("2024-11-01", 80)
         self.bucket("LargeCap", ["AAA", "BBB"])
         self.bucket("MidCap", ["CCC"])
         self.put("AAA", bars("AAA", self.days, np.linspace(100, 180, 80)))
         self.put("BBB", bars("BBB", self.days[10:], 50.0))
         self.put("^NSEI", bars("^NSEI", self.days, 10000.0), index=True)
 
-    def load(self):
-        return pit.PitData.load("app/data", ["LargeCap", "MidCap", "SmallCap"])
-
-    def test_both_tiers_merge_in_order_and_symbols_without_history_are_reported(self):
+    def test_series_are_in_order_and_symbols_without_history_are_reported(self):
         d = self.load()
-        self.assertEqual(list(d.series["AAA"].Date), self.days)  # archive + fresh, no duplicates
+        self.assertEqual(list(d.series["AAA"].Date), self.days)
         self.assertEqual(d.missing(), ["CCC"])
         self.assertEqual(d.buckets["SmallCap"], [])
 

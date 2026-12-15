@@ -12,11 +12,9 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
-from app.market.store import Store
 from backtest import config as backtest_config
-from backtest import pituniverse, prep
+from backtest import data as bt_data
 from backtest import run as backtest_run
-from backtest.pit import read_series
 from hpo.adapters import swing
 from hpo.adapters.swing import (
     ENGINE,
@@ -35,6 +33,8 @@ from hpo.core.objectives import DEFAULT_CAPS, GOALS, score
 from hpo.core.ports import TrialResult
 from hpo.core.space import space_from_plain
 from hpo.core.study import load_study
+from marketdata.core.models import Action
+from marketdata.core.universe import Membership
 from tests.backtest.engine import test_runner as tr
 
 GOAL_KEYS = set(GOALS)
@@ -175,11 +175,7 @@ class TestSwingAdapter(SwingWorld):
             evaluator.evaluate({}, self.days[400], self.hstart)
 
     def test_evaluate_refuses_a_tri_that_does_not_cover_the_span(self):
-        index = backtest_run.index_frame(backtest_run.load_config([]))
-        index = index[index.Date <= self.days[340]]
-        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({"Date": index.Date, "Close": index.Close * 1.5}).to_parquet(path, index=False)
+        self.tri(last=340)
         evaluator = SwingEvaluator("live_rules", [])
         with pytest.raises(backtest_run.Refused, match="TRI"):
             evaluator.evaluate({}, self.days[400], self.days[559])
@@ -289,29 +285,25 @@ class TestSwingAdapter(SwingWorld):
 
     def edit_close(self, day: int, ticker: str = "L1") -> None:
         """Change one stored close of ticker on days[day]."""
-        store = Store(Path("app/data/market"), cutoff="")
-        rows = read_series(store, ticker)
+        rows = self.frames[ticker]
         row = rows[rows.Date == self.days[day]].copy()
         row["Close"] = row.Close * 1.01
-        store.upsert(ticker, row)
+        self.market.write(row)
+
+    def edit_tri(self, day: int, factor: float) -> None:
+        """Scale the stored TRI's value on days[day]."""
+        tri = bt_data.load_tri(self.market.open(), None)
+        self.market.write(tri=tri[tri.Date == self.days[day]].assign(Close=lambda d: d.Close * factor))
 
     def test_the_fingerprint_sees_in_sample_data_dividends_tri_and_code_not_later_rows(self):
         study = load_study_text({"name": "fp", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {}}, "tries": 1})
         self.tri()
-        Path("backtest/data/dividends.csv").write_text(f"Ticker,ExDate,Amount\nL1,{self.days[300]},2.0\n", encoding="utf-8")
+        self.market.write(actions=[Action("L1", self.days[300], "dividend", None, 2.0, "test")])
         first = ENGINE.build_setup(study).fingerprint
         self.assertEqual(ENGINE.build_setup(study).fingerprint, first)
         self.edit_close(600)  # on or after the holdout start: never read
-        with open("backtest/data/dividends.csv", "a", encoding="utf-8") as f:
-            f.write(f"L1,{self.days[700]},3.0\n")
-        self.tri(last=899)
-        tri = pd.read_parquet("backtest/data/benchmark/nifty50_tri.parquet")
-        tri.loc[tri.Date == self.days[650], "Close"] *= 2
-        tri.to_parquet("backtest/data/benchmark/nifty50_tri.parquet", index=False)
-        calendar = Path(backtest_config.app_configs(backtest_run.load_config([]))[0]["paths"]["calendar"])
-        days = json.loads(calendar.read_text(encoding="utf-8"))
-        later = {**days, "holidays": [*days["holidays"], "2999-01-01"]}
-        calendar.write_text(json.dumps(later), encoding="utf-8")
+        self.edit_tri(650, 2.0)
+        self.calendar(["2999-01-01"])
         self.assertEqual(ENGINE.build_setup(study).fingerprint, first)
         seen = {first}
         for change in ("data", "dividends", "tri", "calendar", "engine", "strategy"):
@@ -319,12 +311,11 @@ class TestSwingAdapter(SwingWorld):
                 if change == "data":
                     self.edit_close(300)
                 elif change == "dividends":
-                    Path("backtest/data/dividends.csv").write_text(f"Ticker,ExDate,Amount\nL1,{self.days[300]},2.5\n", encoding="utf-8")
+                    self.market.write(actions=[Action("L1", self.days[300], "dividend", None, 2.5, "test")])
                 elif change == "tri":
-                    tri.loc[tri.Date == self.days[450], "Close"] *= 2
-                    tri.to_parquet("backtest/data/benchmark/nifty50_tri.parquet", index=False)
+                    self.edit_tri(450, 2.0)
                 elif change == "calendar":
-                    calendar.write_text(json.dumps({**later, "holidays": sorted([*later["holidays"], "1990-01-01"])}), encoding="utf-8")
+                    self.calendar(["2999-01-01", "1990-01-01"])
                 elif change == "engine":
                     stack.enter_context(patch.object(backtest_run, "ENGINE_VERSION", "2"))
                 else:
@@ -333,17 +324,28 @@ class TestSwingAdapter(SwingWorld):
             self.assertNotIn(now, seen, change)
             seen.add(now)
 
+    def test_a_later_dividend_is_cut_from_the_dividends_but_moves_the_adjusted_prices(self):
+        """A dividend on or after the holdout start is not in the in-sample dividends, but the store adjusts every earlier AdjClose
+        of the name with it (prices are adjusted as of the store's newest day, as Yahoo's files were when fetched): the in-sample
+        AdjClose the tries read moves by one constant factor, so the data hash, and the study's fingerprint, see it."""
+        cfg = backtest_run.load_config([], strategy="live_rules")
+        before = swing.in_sample_inputs("live_rules", cfg, self.hstart)
+        self.market.write(actions=[Action("L1", self.days[700], "dividend", None, 3.0, "test")])
+        after = swing.in_sample_inputs("live_rules", cfg, self.hstart)
+        self.assertEqual(after["dividends"], before["dividends"])
+        self.assertNotEqual(after["dataHash"], before["dataHash"])
+
     def test_the_data_hash_cuts_the_point_in_time_membership_at_the_holdout(self):
-        """Membership rows on or after the holdout start (a later --build-pit) change nothing; an earlier row does."""
-        data = backtest_run.cut_data(prep.load_pit(backtest_run.load_config([])), self.hstart)
-        table = pd.DataFrame({"Date": [self.days[100], self.days[400]], "Bucket": ["L", "L"], "Symbol": ["L1", "L2"], "Rank": [1, 1]})
+        """Membership rows on or after the holdout start (a store that grows past it) change nothing; an earlier row does."""
+        data = backtest_run.cut_data(bt_data.load_pit(self.market.open(), backtest_run.load_config([]), None), self.hstart)
+        table = pd.DataFrame({"date": [self.days[100], self.days[400]], "bucket": ["L", "L"], "symbol": ["L1", "L2"], "rank": [1, 1]})
 
         def hashed(rows: pd.DataFrame) -> str:
-            data.membership = pituniverse.Membership(rows, ["L"])
+            data.membership = Membership(rows, ["L"])
             return swing.in_sample_data_hash(data, self.hstart)
 
         first = hashed(table)
-        later = pd.concat([table, pd.DataFrame({"Date": [self.days[700]], "Bucket": ["L"], "Symbol": ["L3"], "Rank": [1]})])
+        later = pd.concat([table, pd.DataFrame({"date": [self.days[700]], "bucket": ["L"], "symbol": ["L3"], "rank": [1]})])
         self.assertEqual(hashed(later), first)
         earlier = table.assign(Symbol=["L1", "L3"])
         self.assertNotEqual(hashed(earlier), first)
@@ -351,7 +353,7 @@ class TestSwingAdapter(SwingWorld):
     def test_in_sample_start_takes_the_longest_look_backs(self):
         items, constraints = SwingTunable().space("live_rules")
         limits = space_from_plain(items, constraints)
-        index = backtest_run.index_frame(backtest_run.load_config([]))
+        index = backtest_run.index_frame(self.market.open())
         index = index[index.Date < self.hstart]
         cfg = backtest_run.load_config([], strategy="live_rules")
         risk, analyst = backtest_config.app_configs(cfg)

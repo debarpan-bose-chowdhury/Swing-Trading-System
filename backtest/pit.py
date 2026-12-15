@@ -1,30 +1,15 @@
-"""Point-in-time data: the stored price history loaded once (read-only), an as-of view that quacks like app.market.store.Store,
-and the wide panels the target builder slices. Nothing here touches the network or writes under app/."""
+"""Point-in-time data: the price history loaded once (read-only; backtest.data fills it from the market data store), an as-of view
+that quacks like the app's two-tier price store, and the wide panels the target builder slices. Nothing here touches the network or
+writes under app/."""
 
 import hashlib
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from app.market.common import COLS
-from app.market.store import Store
-from app.shared.files import newest_dated, read_symbols
+from app.shared.market import COLS
 
-INDEX_KEY = "NSEI"
-
-
-def read_series(store: Store, key: str) -> pd.DataFrame:
-    """Both storage tiers of one key, fresh winning a duplicate date, ascending by date. Empty frame when the key has no data."""
-    df = pd.concat([store.read_archive(key), store.read_fresh(key)], ignore_index=True)
-    df = df.dropna(subset=["Close"]).drop_duplicates("Date", keep="last").sort_values("Date")
-    return df[COLS].reset_index(drop=True)
-
-
-def read_universe(storage: Path, buckets: list[str]) -> dict[str, list[str]]:
-    """bucket -> symbols of its newest storage file (today's membership; the v1 survivorship-biased universe)."""
-    found = {b: newest_dated(storage, b) for b in buckets}
-    return {b: read_symbols(f[1]) if f else [] for b, f in found.items()}
+INDEX_KEY = "NSEI"  # the benchmark's key in the data hash ("^NSEI") and the index frame's Ticker
 
 
 class PitData:
@@ -51,14 +36,6 @@ class PitData:
     def members(self, asof: str) -> dict[str, set]:
         """bucket -> symbols as of a date: the static buckets, or the newest point-in-time membership on or before it."""
         return self._static if self.membership is None else self.membership.at(asof)
-
-    @classmethod
-    def load(cls, app_data: str | Path, bucket_names: list[str]) -> "PitData":
-        market = Path(app_data) / "market"
-        buckets = read_universe(Path(app_data) / "storage", bucket_names)
-        eq, idx = Store(market, cutoff=""), Store(market / "indices", cutoff="")
-        series = {s: df for b in buckets.values() for s in b if not (df := read_series(eq, s)).empty}
-        return cls(series, read_series(idx, INDEX_KEY), buckets)
 
     def missing(self) -> list[str]:
         """Universe symbols with no stored history (not tradable; reported, never zero-filled)."""

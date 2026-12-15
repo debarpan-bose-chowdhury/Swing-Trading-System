@@ -27,10 +27,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.tradingcal import Calendar
-from app.metadata.data_source import NseClient
 from app.shared.files import atomic, write_csv
+from app.shared.http import NseClient
 from backtest import config, prep
+from backtest import data as bt_data
+from marketdata.core.calendar import Calendar
 
 log = logging.getLogger("backtest.bhav")
 NORMAL = ["Ticker", "Date", "Series", "Open", "High", "Low", "Close", "PrevClose", "Volume", "Value", "Isin"]
@@ -450,6 +451,11 @@ def client_for(cfg: dict) -> BhavClient:
     return BhavClient({"maxRetries": c["maxRetries"], "backoffSeconds": c["backoffSeconds"]})
 
 
+def _load_pit(cfg: dict):
+    """The point-in-time data of cfg's universe from the market data store (backtest.data)."""
+    return bt_data.load_pit(bt_data.open_market(), cfg, None)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="backtest.bhav")
     g = parser.add_mutually_exclusive_group(required=True)
@@ -472,10 +478,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{name} {d['day']}: {'OK' if d['ok'] else 'FAILED'} {d.get('error', '')}\n  header: {d.get('header', '')[:160]}")
             return 0 if probe_passed(cfg) else 3
         if args.download:
-            cal = Calendar(Path(cfg["paths"]["appConfig"]) / "nse_calendar.json")
+            cal = bt_data.calendar_file(Path(cfg["paths"]["appConfig"]) / "nse_calendar.json")
             start, end = args.start or cfg["bhav"]["from"], args.end or (date.today() - timedelta(days=1)).isoformat()
             try:
-                extra = extra_session_days(cal, list(prep.load_pit(cfg).index.Date), start, end)
+                extra = extra_session_days(cal, list(_load_pit(cfg).index.Date), start, end)
             except prep.MissingInput:
                 extra = []  # no price data yet: the calendar alone decides
             if extra:
@@ -488,16 +494,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"bhav: built {build(cfg)}")
             return 0
         if args.universe_stats:
-            data = prep.load_pit(cfg)
+            data = _load_pit(cfg)
             print(universe_stats(cfg, set(data.series)))
             return 0
         if args.summary:
             path = Path(cfg["paths"]["data"]) / "bhav_crosscheck.csv"
             if not path.exists():
                 raise prep.MissingInput("no bhav_crosscheck.csv: run --crosscheck first")
-            print(summarize(cfg, pd.read_csv(path, dtype={"Ticker": str, "Date": str, "Detail": str}, keep_default_na=False), data=prep.load_pit(cfg)))
+            print(summarize(cfg, pd.read_csv(path, dtype={"Ticker": str, "Date": str, "Detail": str}, keep_default_na=False), data=_load_pit(cfg)))
             return 0
-        data = prep.load_pit(cfg)
+        data = _load_pit(cfg)
         out = crosscheck(data.series, load(cfg, set(data.series)), cfg["bhav"]["crosscheck"])
         write_csv(out, Path(cfg["paths"]["data"]) / "bhav_crosscheck.csv")
         counts = out.Kind.value_counts().to_dict()

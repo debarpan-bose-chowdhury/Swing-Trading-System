@@ -5,7 +5,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app.market.tradingcal import Calendar
+from marketdata.core.calendar import Calendar
 
 ANOMALY_COLS = ["Ticker", "Date", "Kind", "Value", "Detail"]
 

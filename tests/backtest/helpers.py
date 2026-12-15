@@ -1,5 +1,7 @@
-"""Synthetic app/data trees in a temp working directory (config paths are relative to the cwd, like the app): TreeCase, an empty
-tree; World, the 900-session synthetic world with its live replay; Engine, that world with a risk config and the new engine in compat."""
+"""Synthetic market data stores and app trees in a temp working directory (config paths are relative to the cwd, like the app):
+Market, a marketdata store written like a backfill; TreeCase, an empty tree with an empty store; World, the 900-session synthetic
+world in a store, with its live replay; Engine, that world with a risk config and the new engine in compat. Each case points
+MARKETDATA_HOME at its own store, so code that opens the default store reads it (never a real one)."""
 
 import argparse
 import contextlib
@@ -12,22 +14,23 @@ import os
 import shutil
 import tempfile
 import unittest
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
+import duckdb
 import numpy as np
 import pandas as pd
 
 from app.analyst import common, signals
 from app.analyst.common import Report
-from app.market import registry
-from app.market.common import COLS
-from app.market.store import Store
-from app.market.tradingcal import Calendar
 from app.risk import common as risk_common
 from app.risk import shadow
 from app.shared.clock import IST
+from app.shared.market import COLS, INDEX_NAMES
 from app.strategy.live_rules import LiveRules
+from backtest import data as bt_data
 from backtest import pit, surv_proxy
 from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
@@ -35,8 +38,12 @@ from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
 from backtest.parity import PICK_KEYS
+from marketdata.api import MarketData
+from marketdata.config import load_config as market_config
+from marketdata.core.models import BAR_COLS, Action, Instrument
+from marketdata.storage import migrations
+from marketdata.storage.duckdb_store import Store as MarketStore
 
-CUTOFF = "2025-01-01"
 REPO = Path(__file__).resolve().parents[2]
 APP_CFG = common.load_config()  # read before the tests change the working directory
 RISK_CFG = risk_common.load_config("run")
@@ -46,6 +53,8 @@ NOW = datetime(2026, 9, 25, 21, 30, tzinfo=IST)
 BUCKETS = {"LargeCap": ["L1", "L2", "L3", "L4"], "MidCap": ["M1", "M2", "M3", "M4"], "SmallCap": ["S1", "S2", "S3", "S4", "S5"]}
 CAPITAL = 700000.0
 END = object()  # Engine.new: run to self.end (None runs to the data's last session)
+LISTED = "2000-01-01"  # every stock Market writes is listed then (older than the live filter's minInceptionDays)
+CAP_FLOOR = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap inside each live bucket of app/config/config.json
 
 
 def repo_config() -> dict:
@@ -87,8 +96,112 @@ def bars(ticker: str, days: list[str], close=100.0, volume=1000, adj_factor=1.0)
     return pd.DataFrame({"Ticker": ticker, "Date": days, "Open": c, "High": c + 1, "Low": c - 1, "Close": c, "AdjClose": c * f, "Volume": volume})
 
 
+def store_bars(df: pd.DataFrame) -> pd.DataFrame:
+    """COLS rows as the store's BAR_COLS (raw prices; AdjClose is dropped): prev_close the previous row's close, value close x volume."""
+    df = df.sort_values(["Ticker", "Date"], kind="stable")
+    close = df.Close.astype(float)
+    return pd.DataFrame({"symbol": df.Ticker, "date": df.Date, "open": df.Open.astype(float), "high": df.High.astype(float),
+                         "low": df.Low.astype(float), "close": close, "prev_close": close.groupby(df.Ticker).shift(),
+                         "volume": df.Volume.astype("int64"), "value": close * df.Volume, "open_interest": np.nan})[list(BAR_COLS)]
+
+
+def bucket_caps(buckets: dict[str, list[str]], day: str) -> pd.DataFrame:
+    """A market-cap snapshot on day that puts each bucket's names in that live bucket, in their order (symbol, date, market_cap)."""
+    rows = [(s, day, CAP_FLOOR[b] + 1e9 * (len(names) - i)) for b, names in buckets.items() for i, s in enumerate(names)]
+    return pd.DataFrame(rows, columns=["symbol", "date", "market_cap"])
+
+
+class Market:
+    """A marketdata store in a folder, written like a backfill and the daily updates would leave it. frames: price rows in COLS, raw
+    (AdjClose is not stored: the store adjusts on read from its actions); a Ticker that is an app index key (^NSEI) is that index.
+    Every stock named is an instrument listed LISTED. A later write replaces the rows it repeats (a poisoned price, a new TRI value)."""
+
+    def __init__(self, home: Path):
+        self.home, self.runs = Path(home), 0
+
+    def write(self, frames: Iterable[pd.DataFrame] | pd.DataFrame = (), *, holidays: Iterable[str] = (), special: Iterable[str] = (),
+              caps: pd.DataFrame | None = None, actions: Iterable[Action] = (), tri: pd.DataFrame | None = None,
+              links: pd.DataFrame | None = None) -> "Market":  # fmt: skip
+        """Write one transaction. tri: Date, Close of the NIFTY 50 TRI. links: old, new, date (a rename)."""
+        frames = [frames] if isinstance(frames, pd.DataFrame) else list(frames)
+        rows = pd.concat([f[COLS] for f in frames], ignore_index=True) if frames else pd.DataFrame(columns=COLS)
+        rows = rows.astype({"Ticker": str, "Date": str})
+        index, actions = rows.Ticker.isin(INDEX_NAMES), list(actions)
+        stocks = sorted({*rows.Ticker[~index], *(caps.symbol if caps is not None else ()), *(a.symbol for a in actions)})
+        self.runs += 1
+        store = MarketStore.open(self.home, read_only=False)
+        try:
+            with store.hold(), store.write(None, self.runs) as w:
+                days = {**dict.fromkeys(holidays, "holiday"), **dict.fromkeys(special, "special")}
+                if days:
+                    w.set_calendar(days)
+                w.upsert_instruments([Instrument(symbol=s, kind="equity", listed=LISTED) for s in w.unknown(stocks)])
+                w.upsert_instruments([Instrument(symbol=INDEX_NAMES[k], kind="index") for k in sorted(set(rows.Ticker[index]))])
+                if links is not None:
+                    w.add_links(links[["old", "new", "date"]], "test")
+                w.upsert_bars(store_bars(rows[~index]), "test")
+                w.upsert_bars(store_bars(rows[index].assign(Ticker=rows.Ticker[index].map(INDEX_NAMES))), "test", kind="index")
+                for a in actions:
+                    w.upsert_actions([a], a.ex_date)
+                if caps is not None:
+                    w.upsert_caps(caps[["symbol", "date", "market_cap"]], "test")
+                if tri is not None:
+                    w.upsert_tri(pd.DataFrame({"index": bt_data.INDEX_NAME, "date": tri.Date.astype(str), "value": tri.Close.astype(float)}), "test")
+        finally:
+            store.close()
+        return self
+
+    def clear(self, table: str) -> "Market":
+        """Delete every row of one table ("tri", "calendar", "actions", "market_caps"), as a committed write (the store's generation
+        moves on)."""
+        if table not in ("tri", "calendar", "actions", "market_caps"):
+            raise ValueError(f"not a table a test clears: {table}")
+        return self._delete(f"DELETE FROM {table}")
+
+    def drop_bars(self, ticker: str, days: Iterable[str]) -> int:
+        """Delete the bars of one ticker (an app index key such as ^NSEI is that index) on these days, as a committed write; returns
+        how many were deleted."""
+        kind, symbol = ("index", INDEX_NAMES[ticker]) if ticker in INDEX_NAMES else ("equity", ticker)
+        days = sorted(days)
+        before = self._count(symbol, kind)
+        marks = ", ".join("CAST(? AS DATE)" for _ in days)
+        self._delete(f"DELETE FROM bars WHERE date IN ({marks}) AND instrument_id IN "
+                     "(SELECT instrument_id FROM instruments WHERE symbol = ? AND kind = ?)", [*days, symbol, kind])
+        return before - self._count(symbol, kind)
+
+    def _count(self, symbol: str, kind: str) -> int:
+        with duckdb.connect(str(self.home / "marketdata.duckdb"), read_only=True) as con:
+            return con.execute("SELECT count(*) FROM bars JOIN instruments USING (instrument_id) WHERE symbol = ? AND kind = ?",
+                               [symbol, kind]).fetchone()[0]
+
+    def _delete(self, sql: str, params: list | None = None) -> "Market":
+        with duckdb.connect(str(self.home / "marketdata.duckdb")) as con:
+            con.execute("BEGIN TRANSACTION")
+            con.execute(sql, params or [])
+            migrations.bump_generation(con)
+            con.execute("COMMIT")
+        return self
+
+    def open(self) -> MarketData:
+        return MarketData.open(self.home, market_config(env={}))
+
+
+def use_market(case: unittest.TestCase, home: Path) -> Market:
+    """A store at home for the case, with MARKETDATA_HOME pointing at it until the case ends."""
+    env = patch.dict(os.environ, {"MARKETDATA_HOME": str(home)})
+    env.start()
+    case.addCleanup(env.stop)
+    return Market(home)
+
+
+def bt_config(app_config: str = "app/config", mode: str = "today") -> dict:
+    """The parts of a backtest config backtest.data.load_pit reads."""
+    return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None},
+            "paths": {"appConfig": app_config}, "overrides": {}}
+
+
 class TreeCase(unittest.TestCase):
-    """Temp cwd with app/data/{market,storage}, app/config/nse_calendar.json and backtest/data."""
+    """Temp cwd with app/config (the analyst and filter configs), backtest/data and an empty market data store (MARKETDATA_HOME)."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -97,18 +210,21 @@ class TreeCase(unittest.TestCase):
         previous = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
-        self.market, self.storage = Path("app/data/market"), Path("app/data/storage")
-        self.storage.mkdir(parents=True)
         Path("app/config").mkdir(parents=True)
         Path("app/config/nse_calendar.json").write_text(json.dumps({"holidays": [], "specialSessions": []}))
         shutil.copy(REPO / "app/config/analyst.json", "app/config/analyst.json")  # the universe's buckets are the analyst composition
-        self.eq, self.idx = Store(self.market, CUTOFF), Store(self.market / "indices", CUTOFF)
+        Path("app/config/config.json").write_text(META, encoding="utf-8")  # the live bucket rules
+        self.market = use_market(self, self.root / "marketdata")
 
-    def bucket(self, name: str, symbols: list[str], day="2026-09-01") -> None:
-        pd.DataFrame({"Symbol": symbols}).to_csv(self.storage / f"{name}_{day}.csv", index=False)
+    def bucket(self, name: str, symbols: list[str], day="2000-01-03") -> None:
+        """The names in today's live bucket `name` (a market-cap snapshot on day)."""
+        self.market.write(caps=bucket_caps({name: symbols}, day))
 
     def put(self, ticker: str, df: pd.DataFrame, index=False) -> None:
-        (self.idx if index else self.eq).rebuild(ticker.lstrip("^"), df)
+        self.market.write(df.assign(Ticker="^NSEI" if index else ticker))
+
+    def load(self, mode: str = "today") -> pit.PitData:
+        return bt_data.load_pit(self.market.open(), bt_config(mode=mode), None)
 
 
 def walk(rng, n, drift, vol, start=100.0):
@@ -153,22 +269,18 @@ class World(unittest.TestCase):
         index = np.r_[walk(rng, 450, 0.0015, 0.006, 10000), 0][:-1]
         index = np.r_[index, index[-1] * np.exp(np.cumsum(rng.normal(-0.003, 0.008, 150)))]
         index = np.r_[index, index[-1] * np.exp(np.cumsum(rng.normal(0.002, 0.007, 300)))]
-        market, storage = Path(self.data_dir) / "market", Path(self.data_dir) / "storage"
-        storage.mkdir(parents=True)
-        eq, idx = Store(market, cutoff=""), Store(market / "indices", cutoff="")
-        idx.upsert("NSEI", frame("^NSEI", days, index))
-        reg = registry.load(market / "registry.csv")
-        registry.refresh(reg, {s: days[-1] for ss in BUCKETS.values() for s in ss})
-        registry.save(reg, market / "registry.csv")
-        for b, symbols in BUCKETS.items():
-            pd.DataFrame({"Symbol": symbols}).to_csv(storage / f"{b}_{days[0]}.csv", index=False)
+        self.frames = {"^NSEI": frame("^NSEI", days, index)}  # what the store holds, by ticker (Runner.poison_from rewrites it)
+        for symbols in BUCKETS.values():
             for i, s in enumerate(symbols):
                 first, last = (250 if s == "M3" else 0), (700 if s == "S4" else 900)  # a late start, an early end
                 close = walk(rng, last - first, 0.0008 + 0.0004 * (i % 3), 0.012 + 0.004 * (i % 2))
                 df = frame(s, days[first:last], close, volume=1e3 if s == "L4" else 1e7)  # L4 is illiquid
                 if s == "S2":
                     df = df.drop(df.index[[300, 301, 560]]).reset_index(drop=True)  # halted days
-                eq.upsert(s, df)
+                self.frames[s] = df
+        Path(self.data_dir).mkdir(parents=True)
+        self.market = use_market(self, self.root / "marketdata").write(list(self.frames.values()), caps=bucket_caps(BUCKETS, days[0]))
+        self.md = self.market.open()
         self.cfg = copy.deepcopy(APP_CFG)
         self.cfg["placeholders"] = False
         self.cfg["selector"].update(maxBucketFileAgeDays=10**6, maxMissingShare=1.0)
@@ -178,13 +290,15 @@ class World(unittest.TestCase):
         Path("config").mkdir()
         Path("config/config.json").write_text(META, encoding="utf-8")
         Path("config/cal.json").write_text(json.dumps({"holidays": [], "specialSessions": []}), encoding="utf-8")
-        self.data = pit.PitData.load(self.data_dir, list(BUCKETS))
+        Path("app/config").mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / "app/config/analyst.json", "app/config/analyst.json")  # the universe's buckets are the analyst composition
+        self.data = bt_data.load_pit(self.md, bt_config("config"), None)
 
     def live(self, as_of: str) -> dict:
         """The app's own targets for the date: `python -m app.analyst.signals --as-of` on the synthetic tree."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            signals.run(self.cfg, NOW, LOG, Report("signals"), argparse.Namespace(force=False, as_of=as_of, check=False))
+            signals.run(self.cfg, NOW, LOG, Report("signals"), argparse.Namespace(force=False, as_of=as_of, check=False), md=self.md)
         return json.loads(out.getvalue())
 
     def view(self, t: dict) -> dict:
@@ -210,7 +324,7 @@ class Engine(World):
     def new(self, data: pit.PitData | None = None, *, single_path: bool = False, end=END, divs=None, haircut: float = 0.0,
             grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None) -> tuple[loop.Result, Ledger]:
         data = data or self.data
-        feed, cal = Feed(data), Calendar(self.risk["paths"]["calendar"])
+        feed, cal = Feed(data), self.md.calendar()
         ledger = Ledger(CAPITAL, paise=False)
         broker = Broker(shadow.carry_over_days(self.risk), Models(self.risk["costs"]))
         strategy = strategy or LiveRules(self.risk, self.cfg, restart_after, single_path)

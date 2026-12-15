@@ -15,12 +15,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-import pandas as pd
 import pytest
 
-from app.market.store import Store
-from backtest import run as backtest_run
-from backtest.pit import read_series
+from backtest import data as bt_data
 from hpo import engines
 from hpo import run as cli
 from hpo.adapters.swing import ENGINE as SWING
@@ -178,13 +175,11 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual(TrialStore(folder).records(), records)
         overlay.write_text(json.dumps({"ledger": {"writeOffShare": 0.0}}), encoding="utf-8")
         self.assertEqual(call("report", study)[0], 0)
-        market = Store(Path("app/data/market"), cutoff="")
-
         def edit_close(day: int) -> None:
-            rows = read_series(market, "L1")
+            rows = self.frames["L1"]
             row = rows[rows.Date == self.days[day]].copy()
             row["Close"] = row.Close * 1.01
-            market.upsert("L1", row)
+            self.market.write(row)
 
         edit_close(600)  # on or after the holdout start: never read
         self.assertEqual(call("report", study)[0], 0)
@@ -226,11 +221,7 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual(err, "error: simple: analyst.rebalance.schedule must be 'monthly' (got 'weekly')\n")
 
     def test_a_tri_short_of_the_span_is_refused_before_any_try(self):
-        index = backtest_run.index_frame(backtest_run.load_config([]))
-        index = index[index.Date <= self.days[340]]
-        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({"Date": index.Date, "Close": index.Close * 1.5}).to_parquet(path, index=False)
+        self.tri(last=340)
         study = self.study()
         for argv in (("--check", study), ("run", study)):
             code, out, err = call(*argv)
@@ -238,6 +229,22 @@ class TestCliOnTheSyntheticWorld(CliWorld):
             self.assertEqual(len(err.strip().splitlines()), 1)
             self.assertIn("TRI", err)
         self.assertFalse(Path("hpo/data").exists())
+
+
+    def test_hpo_runs_on_new_data(self):
+        """A two-try live_rules study on the swing engine finishes on the synthetic market data store (MARKETDATA_HOME, never a
+        real one): every try reads its prices through backtest.data, and nothing on or after the holdout start."""
+        study = self.study("smoke", tries=2)
+        with patch.object(bt_data, "load_pit", wraps=bt_data.load_pit) as load:
+            code, out, err = call("run", study)
+        self.assertIn(code, (0, 3), err)
+        self.assertEqual(err, "")
+        records = [r for r in TrialStore(Path("hpo/data/smoke")).records() if not r["plateau"]]
+        self.assertEqual(len(records), 2)
+        self.assertEqual({r["status"] for r in records}, {"ok"}, [r["error"] for r in records])
+        self.assertTrue(load.called)
+        self.assertEqual(os.environ["MARKETDATA_HOME"], str(self.market.home))  # the default store is the test's, never a real one
+        self.assertTrue(all(r["manifest"]["end"] < self.hstart for r in records))
 
 
 # --- the fakes ---------------------------------------------------------------------------------------------------------

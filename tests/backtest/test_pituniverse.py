@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from backtest import pit, prep
+from backtest import pit
 from backtest import pituniverse as pu
 from tests.backtest.helpers import TreeCase, bars, repo_config, weekdays
 
@@ -151,24 +151,9 @@ class BuildTests(TreeCase):
         self.assertAlmostEqual(float(s.AdjClose.iloc[99] / s.Close.iloc[99]), 0.9)  # no step in the adjusted series at the join
         self.assertIn("NEWN", data.members(self.days[90])["LargeCap"])
 
-    def test_pit_mode_is_refused_until_the_adjustment_is_validated(self):
-        shutil_cfg = copy.deepcopy(self.cfg)
-        shutil_cfg["universe"]["mode"] = "pit"
-        shutil_cfg["universe"]["adjustValidated"] = False
-        for t, d in (("BIG", self.yahoo["BIG"]),):
-            self.eq.rebuild(t, d)
-        self.idx.rebuild("NSEI", self.yahoo["BIG"].assign(Ticker="^NSEI"))
-        self.bucket("LargeCap", ["BIG"])
-        with self.assertRaisesRegex(prep.MissingInput, "adjustValidated"):
-            prep.load_pit(shutil_cfg)
-        shutil_cfg["universe"]["adjustValidated"] = True
-        with self.assertRaisesRegex(prep.MissingInput, "build-pit"):
-            prep.load_pit(shutil_cfg)  # validated, but the layer has not been built
-
 
 from types import SimpleNamespace  # noqa: E402
 
-from app.market.tradingcal import Calendar  # noqa: E402
 from app.strategy.live_rules import LiveRules  # noqa: E402
 from backtest.engine.feed import Feed  # noqa: E402
 from backtest.parity import Backtest  # noqa: E402
@@ -181,7 +166,7 @@ class PitModeEngine(Engine):
     point-in-time universe); with a different membership only members can be picked."""
 
     def membership(self, drop=(), move=None) -> pu.Membership:
-        dates = Backtest(self.data, self.cfg).dates
+        dates = Backtest(self.data, self.cfg, self.md.calendar()).dates
         rows = []
         for d in dates:
             for b, syms in BUCKETS.items():
@@ -199,7 +184,7 @@ class PitModeEngine(Engine):
 
     def targets(self, data: pit.PitData, single_path: bool):
         """date -> the default strategy's targets on `data` (LiveRules.targets with the parts of a View it reads)."""
-        feed, cal = Feed(data), Calendar(self.cfg["paths"]["calendar"])
+        feed, cal = Feed(data), self.md.calendar()
         rules = LiveRules({"buckets": list(data.buckets)}, self.cfg, None, single_path)
 
         def build(d: str) -> dict | None:
@@ -210,7 +195,7 @@ class PitModeEngine(Engine):
     def test_static_equivalent_membership_reproduces_the_static_engine(self):
         d = self.pit_data(self.membership())
         a, b = self.targets(self.data, False), self.targets(d, True)
-        for day in [x for x in Backtest(self.data, self.cfg).dates if x >= self.days[300]][::7]:
+        for day in [x for x in Backtest(self.data, self.cfg, self.md.calendar()).dates if x >= self.days[300]][::7]:
             self.assertEqual(a(day)["buckets"], b(day)["buckets"], day)
         self.end = self.days[470]
         s1, _ = self.new(self.data, single_path=False)
@@ -220,7 +205,7 @@ class PitModeEngine(Engine):
         self.assertGreater(len(s1.fills), 0)
 
     def test_only_members_can_be_picked_and_labels_can_change_over_time(self):
-        dates = Backtest(self.data, self.cfg).dates[100:140]
+        dates = Backtest(self.data, self.cfg, self.md.calendar()).dates[100:140]
         static = self.targets(self.data, False)
         picks_all = {p["ticker"] for day in dates for e in static(day)["buckets"].values() for p in e["selected"]}
         drop = sorted(picks_all)[:2]

@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.tradingcal import Calendar
 from backtest import bhav, prep
+from backtest.data import calendar_file
 from tests.backtest.helpers import TreeCase, bars, repo_config, weekdays
 
 CFG = repo_config()
@@ -130,7 +130,7 @@ class ProbeDownloadTests(TreeCase):
                 return udiff_text(day, many())
             return legacy_2007_text(day, many()) if day < "2010" else legacy_text(day, many())  # the real files changed layout over the years
         self.make = make
-        self.cal = Calendar("app/config/nse_calendar.json")
+        self.cal = calendar_file("app/config/nse_calendar.json")
 
     def test_probe_passes_and_unlocks_download(self):
         c = FakeClient(self.cfg, make=self.make)
@@ -390,7 +390,7 @@ class UniverseStatsTests(TreeCase):
 
 class ExtraSessionTests(TreeCase):
     def test_benchmark_sessions_missing_from_the_calendar_are_downloaded_too(self):
-        cal = Calendar("app/config/nse_calendar.json")
+        cal = calendar_file("app/config/nse_calendar.json")
         extra = bhav.extra_session_days(cal, ["2025-10-20", "2025-10-21", "2026-02-01", "2026-02-02", "2025-10-18"], "2025-10-01", "2026-12-31")
         self.assertEqual(extra, ["2025-10-18", "2026-02-01"])  # the two weekend sessions; 10-21 is a weekday the calendar already counts
         cfg = json.loads(json.dumps(CFG))

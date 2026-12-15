@@ -23,12 +23,12 @@ from datetime import date
 
 import pandas as pd
 
-from app.market.tradingcal import Calendar
 from app.risk import nav
 from app.strategy.base import Order, Strategy
 from backtest.engine.broker import Broker
 from backtest.engine.feed import AsOf, Feed
 from backtest.engine.ledger import FILL_COLS, Ledger
+from marketdata.core.calendar import Calendar
 
 
 @dataclass

@@ -30,14 +30,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import COLS
-from app.market.tradingcal import Calendar
+from app.shared.market import COLS
 from backtest import config, pit, surv_proxy
+from backtest import data as bt_data
 from backtest.dividends import Dividends
 from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
+from marketdata.core.calendar import Calendar
 
 FIRST = "2007-09-17"
 LAST = "2026-12-11"
@@ -172,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         cal_path = "app/config/nse_calendar.json"
         cfg, risk, analyst = setup(Path(tmp), cal_path, a.overlay)
-        cal = Calendar(cal_path)
+        cal = bt_data.calendar_file(cal_path)
         t0 = time.perf_counter()
         data, divs, _ = build(a.tickers, a.seed, cal)
         feed = Feed(data)

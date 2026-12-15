@@ -31,15 +31,17 @@ MAX_POINTS = 1000
 # --- labels every report carries (the runner picks the ones that apply) ------------------------------------------------
 LABELS = ["Charges at current Angel One rates for all years",
           "Tax is an estimate: no surcharge, loss carry-forward, 2018 grandfathering or dividend income tax"]
-PIT_LABEL = ("Point-in-time universe (liquidity-rank buckets, dead names included); residual bias: holes in the top 150, no dividends on "
-             "bhavcopy-derived names, mergers exit at the last price")
+PIT_LABEL = ("Point-in-time universe (liquidity-rank buckets from the market data store, dead names included); residual bias: holes in "
+             "the top 150, dividends only where the store has them, mergers exit at the last price")
 TODAY_LABEL = "today's names: biased upward (survivorship: today's bucket members with today's bucket labels)"
-PRICE_BENCH_LABEL = "benchmark: Nifty 50 price index — TRI not imported (run prep --benchmark); this understates the benchmark"
-TRI_BENCH_LABEL = "benchmark: Nifty 50 TRI (imported by prep --benchmark); the Nifty 50 price index is shown as a second line"
-SPLIT_LABEL = "Prices are split-adjusted (raw prices are not stored for the Yahoo names): quantities are in split-adjusted units"
+PRICE_BENCH_LABEL = ("benchmark: Nifty 50 price index — no TRI in the market data store (python -m marketdata import-tri FILE); this "
+                     "understates the benchmark")
+TRI_BENCH_LABEL = "benchmark: Nifty 50 TRI (from the market data store); the Nifty 50 price index is shown as a second line"
+SPLIT_LABEL = ("Prices are split-adjusted as of the store's newest day (the engine trades the adjusted series, not the raw prices): "
+               "quantities are in split-adjusted units")
 WINDOWS_LABEL = ("Rolling windows are cut from one run (one continuous post-tax curve, each window starting with what the strategy "
                  "held), not separate runs")
-NO_DIVIDENDS_LABEL = "No dividends file (backtest/data/dividends.csv; run prep --dividends): no dividends credited"
+NO_DIVIDENDS_LABEL = "No dividends in the market data store for these names: no dividends credited"
 VS_BENCH_LABEL = ("vs-benchmark figures compare each curve with the benchmark's pre-tax curve; the verdict compares the post-tax "
                   "curve with a taxed buy-and-hold of the benchmark")
 VERDICT_TAX_LABEL = ("The verdict's tax is not like for like: the benchmark is taxed as if sold at each window or holdout end, but the "

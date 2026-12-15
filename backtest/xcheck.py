@@ -22,7 +22,8 @@ import pandas as pd
 
 from app.analyst import regime
 from app.risk import evaluator
-from backtest import config, pit, prep, run
+from backtest import config, prep, run
+from backtest import data as bt_data
 from backtest.engine import analyzer
 
 
@@ -175,9 +176,10 @@ def _check(a: argparse.Namespace) -> int:
     cfg = config.load()
     if a.universe:
         cfg["universe"]["mode"] = a.universe
-    index = run.index_frame(cfg)
+    md = bt_data.open_market()
+    index = run.index_frame(md)
     if index.empty:
-        raise prep.MissingInput(f"no {pit.INDEX_KEY} index under {cfg['paths']['appData']}/market; run the Ticker Data stages first")
+        raise prep.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
     # The holdout stays locked here: the start is only peeked (never pinned or recorded) and the data is cut before it, as a locked
     # run of backtest.run is. Holdout results come only from run.py's recorded --open-holdout.
     hstart, _ = run.holdout_of(cfg).peek_start(index.Date.iloc[-1])
@@ -187,7 +189,7 @@ def _check(a: argparse.Namespace) -> int:
                   "--open-holdout opens it)", file=sys.stderr)
             return 1
     risk, analyst = config.app_configs(cfg)
-    data = run.cut_data(prep.load_pit(cfg), hstart)
+    data = run.cut_data(bt_data.load_pit(md, cfg, None), hstart)
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
     history = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))
     start = a.start or run.first_known_regime(data.index, analyst)

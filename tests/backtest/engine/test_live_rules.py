@@ -15,7 +15,6 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import regime
-from app.market.tradingcal import Calendar, rebalance_dates
 from app.risk import common as risk_common
 from app.risk import nav
 from app.risk import run as risk_run
@@ -24,6 +23,7 @@ from app.strategy.live_rules import LiveRules
 from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
+from marketdata.core.calendar import Calendar, rebalance_dates
 from tests.backtest.engine.test_golden import assert_same
 from tests.backtest.helpers import BUCKETS, RISK_CFG, Engine, Membership, World, digest
 
@@ -44,7 +44,7 @@ def view_at(feed: Feed, cal: Calendar, asof: str, book: pd.DataFrame | None = No
 class TargetsCase(World):
     def setUp(self):
         super().setUp()
-        self.feed, self.cal, self.risk = Feed(self.data), Calendar(self.cfg["paths"]["calendar"]), copy.deepcopy(RISK_CFG)
+        self.feed, self.cal, self.risk = Feed(self.data), self.md.calendar(), copy.deepcopy(RISK_CFG)
         self.assertEqual(self.risk["buckets"], list(BUCKETS))
 
     def rules(self, single_path: bool = False) -> LiveRules:

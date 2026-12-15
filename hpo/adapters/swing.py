@@ -7,7 +7,9 @@ escape the strategy's limits. ENGINE puts it together for the CLI (hpo/engines.p
 the backtest command that opens the holdout for a candidate, and the designs already run by hand.
 
 An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
-to a locked run, without its pin) and the engine cuts the data before the holdout start."""
+to a locked run, without its pin) and the engine cuts the data before the holdout start. The data (prices, index, universe,
+dividends, TRI and calendar) comes from the market data store through backtest.data, read-only; md arguments name the store a
+caller already opened (None: open it)."""
 
 import contextlib
 import copy
@@ -24,10 +26,10 @@ import pandas as pd
 
 from app.strategy.registry import strategy_class
 from app.strategy.tunable import as_plain
-from backtest import config, pituniverse, prep, workers
+from backtest import config, prep, workers
+from backtest import data as bt_data
 from backtest import run as backtest_run
 from backtest.config import app_configs, deep_merge
-from backtest.dividends import Dividends
 from backtest.engine.evaluation import HoldoutError
 from hpo.core.objectives import GOALS
 from hpo.core.ports import TrialResult
@@ -92,36 +94,29 @@ def _frame_hash(df: pd.DataFrame) -> str:
 
 def in_sample_data_hash(data, locked: str) -> str:
     """The data hash of point-in-time data already cut before the holdout start (cut_data), with its membership table cut there
-    too: cut_data keeps the whole table, so a later --build-pit would otherwise change the hash though no try reads its new rows.
-    In pit mode this differs from the manifest's dataHash, which hashes the whole table."""
-    membership = data.membership
-    if membership is not None:
-        data.membership = pituniverse.Membership(membership.table[membership.table.Date < locked], membership.names)
-    try:
-        return data.data_hash()
-    finally:
-        data.membership = membership
+    too: cut_data keeps the whole table, so a store that grows past the holdout would otherwise change the hash though no try
+    reads its new rows. In pit mode this differs from the manifest's dataHash, which hashes the whole table."""
+    return bt_data.cut(data, locked).data_hash()
 
 
-def in_sample_inputs(strategy: str, cfg: dict, locked: str) -> dict:
+def in_sample_inputs(strategy: str, cfg: dict, locked: str, md=None) -> dict:
     """What a study's tries read besides the configs, as the backtest's manifest names it where it does: dataHash (the
     point-in-time data cut before the holdout start, membership included, in_sample_data_hash), engineVersion and
-    strategyVersion; and hashes of the dividends (backtest/data/dividends.csv as the engine reads it, cut before the holdout),
-    of the imported TRI's rows before the holdout (None when none is imported) and of the trading calendar's days before the
-    holdout (the risk config names the calendar by path, which the config fingerprint leaves out). A row or day on or after
-    the holdout start changes nothing; the commit doesn't either. cfg is the study's backtest config."""
-    divs = Dividends.load(Path(cfg["paths"]["data"]) / "dividends.csv")
-    divs.cut(locked)
-    dividends = json.dumps({"found": divs.found, "rows": divs.by_date}, sort_keys=True)
-    tri_path = backtest_run.benchmark_path(cfg)
-    tri = None
-    if tri_path.exists():
-        frame = pd.read_parquet(tri_path, columns=["Date", "Close"])
-        frame = frame.assign(Date=frame.Date.astype(str))
-        tri = _frame_hash(frame[frame.Date < locked].sort_values("Date"))
-    days = json.loads(Path(app_configs(cfg)[0]["paths"]["calendar"]).read_text(encoding="utf-8"))
-    calendar = json.dumps({key: sorted(day for day in value if day < locked) for key, value in days.items()}, sort_keys=True)
-    return {"dataHash": in_sample_data_hash(backtest_run.cut_data(prep.load_pit(cfg), locked), locked),
+    strategyVersion; and hashes of the dividends (the store's, as the engine reads them, cut before the holdout), of the
+    store's TRI rows before the holdout (None when it holds none) and of the trading calendar's days before the holdout (the
+    store's calendar, which the config fingerprint doesn't hold). A row or day on or after the holdout start changes nothing;
+    the commit doesn't either. cfg is the study's backtest config."""
+    md = md or bt_data.open_market()
+    data = backtest_run.cut_data(bt_data.load_pit(md, cfg, None), locked)
+    divs = bt_data.load_dividends(md, sorted(data.series), locked)
+    rows = {day: sorted(held) for day, held in divs.by_date.items()}
+    dividends = json.dumps({"found": divs.found, "rows": rows}, sort_keys=True)
+    frame = bt_data.load_tri(md, locked)
+    tri = None if frame is None else _frame_hash(frame)
+    cal = md.calendar()
+    days = {"holidays": sorted(d for d in cal.holidays if d < locked), "open": sorted(d for d in cal.open if d < locked)}
+    calendar = json.dumps(days, sort_keys=True)
+    return {"dataHash": in_sample_data_hash(data, locked),
             "engineVersion": backtest_run.ENGINE_VERSION, "strategyVersion": str(strategy_class(strategy).version),
             "dividends": hashlib.sha256(dividends.encode()).hexdigest(), "tri": tri,
             "calendar": hashlib.sha256(calendar.encode()).hexdigest()}
@@ -156,25 +151,24 @@ def candidate_overrides(strategy: str, overlays: list[str], params: dict) -> dic
     return changed_overrides(risk, analyst, *strategy_class(strategy).apply_params(params, risk, analyst))
 
 
-def _index_before(cfg: dict, locked: str) -> pd.DataFrame:
-    index = backtest_run.index_frame(cfg)
-    return index[index.Date < locked].reset_index(drop=True)
+def _index_before(md, locked: str) -> pd.DataFrame:
+    return bt_data.index_frame(md, locked)
 
 
-def _check_run(cfg: dict, index_dates: list[str], start: str, end: str) -> None:
-    """backtest.run.prepare's checks for a locked run: the run sections are valid and the imported TRI (if any) covers the
+def _check_run(cfg: dict, tri: list[str] | None, index_dates: list[str], start: str, end: str) -> None:
+    """backtest.run.prepare's checks for a locked run: the run sections are valid and the stored TRI (its dates, if any) covers the
     index's sessions from start to end; raises Refused (or ValueError for the config)."""
     config.validate(cfg, config.RUN_SECTIONS)
-    tri = backtest_run.tri_dates(cfg)
     why = backtest_run.tri_gap(tri, index_dates, start, end) if tri is not None else None
     if why:
         raise backtest_run.Refused(why)
 
 
-def check_span(cfg: dict, locked: str, start: str, end: str) -> None:
+def check_span(cfg: dict, locked: str, start: str, end: str, md=None) -> None:
     """The checks every try's run makes, made once before the study starts (each try would fail on them): Refused when the
-    imported TRI doesn't cover the in-sample span start..end, ValueError when the run config cfg is invalid."""
-    _check_run(cfg, list(_index_before(cfg, locked).Date.astype(str)), start, end)
+    stored TRI doesn't cover the in-sample span start..end, ValueError when the run config cfg is invalid."""
+    md = md or bt_data.open_market()
+    _check_run(cfg, backtest_run.tri_dates(md), list(_index_before(md, locked).Date.astype(str)), start, end)
 
 
 def overlay_try_key(strategy: str, overlays: list[str]) -> str:
@@ -198,14 +192,14 @@ class SwingGuard:
     would pin for the index's last date. Reads only; never pins or opens the holdout. The holdout file and length come from the
     base config, so an overlay can't move the holdout (check_overlays refuses one that tries)."""
 
-    def __init__(self, overlays: list[str]):
-        self.cfg = backtest_run.load_config(overlays)
+    def __init__(self, overlays: list[str], md=None):
+        self.cfg, self.md = backtest_run.load_config(overlays), md
         self.holdout = backtest_run.holdout_of(backtest_run.load_config([]))
 
     def first_locked_day(self) -> str:
-        dates = backtest_run.index_frame(self.cfg).Date
+        dates = backtest_run.index_frame(self.md or bt_data.open_market()).Date
         if dates.empty:
-            raise prep.MissingInput(f"no index under {self.cfg['paths']['appData']}/market; run the Ticker Data stages first")
+            raise prep.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
         return self.holdout.peek_start(str(dates.iloc[-1]))[0]
 
     def openings(self, strategy: str) -> int:
@@ -265,22 +259,24 @@ def _metrics(result: dict, curve: pd.Series, nav: pd.DataFrame) -> dict[str, flo
 
 
 class SwingEvaluator:
-    """Runs one try of `strategy` on the backtest engine with the overlays applied: the point-in-time data is loaded once, when
-    the evaluator is built, and every try reuses it."""
+    """Runs one try of `strategy` on the backtest engine with the overlays applied: the market data store is opened and the
+    point-in-time data loaded once, when the evaluator is built, and every try reuses them."""
 
-    def __init__(self, strategy: str, overlays: list[str]):
+    def __init__(self, strategy: str, overlays: list[str], md=None):
         self.strategy, self.overlays = strategy, list(overlays)
         self.cls = strategy_class(strategy)
         self.cfg = backtest_run.load_config(self.overlays, strategy=strategy)
         self.risk, self.analyst = app_configs(self.cfg)
-        guard = SwingGuard(self.overlays)
+        self.md = md or bt_data.open_market()
+        guard = SwingGuard(self.overlays, self.md)
         self.locked, self.openings = guard.first_locked_day(), guard.openings(strategy)
-        self.data = prep.load_pit(self.cfg)
+        self.data = bt_data.load_pit(self.md, self.cfg, None)
         self.index_dates = [d for d in self.data.index.Date.astype(str) if d < self.locked]
+        self.tri = backtest_run.tri_dates(self.md)
 
     def _plan(self, cfg: dict, start: str, end: str) -> backtest_run.Plan:
-        """backtest.run.prepare's checks for a locked run (the run sections, the imported TRI covering the span), without pinning."""
-        _check_run(cfg, self.index_dates, start, end)
+        """backtest.run.prepare's checks for a locked run (the run sections, the stored TRI covering the span), without pinning."""
+        _check_run(cfg, self.tri, self.index_dates, start, end)
         return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.strategy}", prior_openings=self.openings)
 
     def evaluate(self, params: dict, start: str, end: str) -> TrialResult:
@@ -291,7 +287,7 @@ class SwingEvaluator:
         cfg["overrides"] = deep_merge(cfg["overrides"], changed_overrides(self.risk, self.analyst, risk, analyst))
         kept: list = []
         with contextlib.redirect_stdout(io.StringIO()):  # the engine's progress lines; the HPO runner reports its own
-            result = backtest_run.simulate(self._plan(cfg, start, end), kept, data=self.data)
+            result = backtest_run.simulate(self._plan(cfg, start, end), kept, data=self.data, md=self.md)
         curves = result["curves"]
         curve = pd.Series(curves["navPostTax"], index=pd.Index(curves["dates"], name="date"), dtype=float)
         return TrialResult(returns=curve.pct_change().iloc[1:], metrics=_metrics(result, curve, kept[0][0].nav), trades=len(result["trades"]),
@@ -312,7 +308,7 @@ class SwingFactory:
         return SwingEvaluator(self.strategy, list(self.overlays))
 
 
-def in_sample_start(strategy: str, cfg: dict, locked: str, space) -> str:
+def in_sample_start(strategy: str, cfg: dict, locked: str, space, md=None) -> str:
     """The study's first day (spec call 12): the first known regime of the index before the holdout start `locked`, with the
     backtest config cfg and every setting of `space` that needs more history the higher it is (HISTORY_LEAVES) at its high
     limit, and no earlier than the day the index first holds regime.minRows rows. Every try then starts on the same day."""
@@ -320,7 +316,7 @@ def in_sample_start(strategy: str, cfg: dict, locked: str, space) -> str:
     by_key = {p.key: p for p in cls.tunables()[0]}
     highs = {p.name: p.high for p in space.params if any(path.rsplit(".", 1)[-1] in HISTORY_LEAVES for path in by_key[p.name].paths)}
     _, analyst = cls.apply_params(highs, *app_configs(cfg))
-    index = _index_before(cfg, locked)
+    index = _index_before(md or bt_data.open_market(), locked)
     first = backtest_run.first_known_regime(index, analyst)
     rows = analyst["regime"]["minRows"]
     if len(index) < rows:
@@ -365,19 +361,20 @@ class SwingEngine:
     errors = (prep.MissingInput, backtest_run.Refused, HoldoutError)
 
     def build_setup(self, spec: StudySpec) -> Setup:
-        """Refuses overlays that escape the strategy's limits, a space they don't allow, and an imported TRI that doesn't cover
+        """Refuses overlays that escape the strategy's limits, a space they don't allow, and a stored TRI that doesn't cover
         the in-sample span. With more than one worker, caps this process at one native thread, so the spawn workers it starts
         inherit the cap (backtest/workers.py)."""
         overlays = list(spec.overlays)
         check_overlays(spec.strategy, overlays)
-        tunable, guard = SwingTunable(), SwingGuard(overlays)
+        md = bt_data.open_market()
+        tunable, guard = SwingTunable(), SwingGuard(overlays, md)
         cfg, locked = backtest_run.load_config(overlays, strategy=spec.strategy), guard.first_locked_day()
         limits, _ = study_spaces(spec, tunable)  # refuses a box outside the limits
-        start = in_sample_start(spec.strategy, cfg, locked, limits)  # the limits: plateau neighbours may step outside the box
-        check_span(cfg, locked, start, in_sample_end(start, locked))
+        start = in_sample_start(spec.strategy, cfg, locked, limits, md)  # the limits: plateau neighbours may step outside the box
+        check_span(cfg, locked, start, in_sample_end(start, locked), md)
         if spec.workers > 1:
             workers.limit_threads()
-        fingerprint = config_fingerprint(cfg, in_sample_inputs(spec.strategy, cfg, locked))
+        fingerprint = config_fingerprint(cfg, in_sample_inputs(spec.strategy, cfg, locked, md))
         return Setup(tunable, guard, SwingFactory(spec.strategy, tuple(overlays)), start,
                      lambda params: candidate_overrides(spec.strategy, overlays, params), fingerprint)
 

@@ -9,11 +9,12 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.market.tradingcal import Calendar
+from backtest.data import calendar_file
 from backtest.engine.clock import sessions
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
 from backtest.prep import BENCHMARK_MAX_GAP
+from marketdata.core.calendar import Calendar
 from tests.backtest.helpers import bars, weekdays
 
 DAYS = weekdays("2026-03-02", 15)  # Mon 2026-03-02 .. Fri 2026-03-20
@@ -27,7 +28,7 @@ def make_calendar(test: unittest.TestCase) -> Calendar:
     test.addCleanup(tmp.cleanup)
     path = Path(tmp.name) / "nse_calendar.json"
     path.write_text(json.dumps({"holidays": [HOLIDAY], "specialSessions": [SPECIAL]}), encoding="utf-8")
-    return Calendar(path)
+    return calendar_file(path)
 
 
 def make_feed(bench_days: list[str], closes=10000.0) -> Feed:

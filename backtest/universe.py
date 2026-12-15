@@ -19,6 +19,7 @@ import pandas as pd
 
 from app.shared.files import atomic, write_csv
 from backtest import adjust, bhav, config, links, prep
+from backtest import data as bt_data
 
 
 def data_dir(cfg: dict) -> Path:
@@ -181,7 +182,8 @@ def tune_adjust(cfg: dict, yahoo: dict[str, pd.DataFrame], raw: pd.DataFrame, ta
 
 def run_build_pit(cfg: dict) -> str:
     from backtest import pituniverse
-    data = prep.load_pit({**cfg, "universe": {**cfg["universe"], "mode": "today"}})  # Yahoo's series; the point-in-time layer is what gets built
+    md = bt_data.open_market()
+    data = bt_data.load_pit(md, {**cfg, "universe": {**cfg["universe"], "mode": "today"}}, None)  # stored series; the point-in-time layer is built
     r = pituniverse.build(cfg, data.series, list(data.index.Date))
     h = r["holesPerDate"]
     return "\n".join(
@@ -211,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.probe_symbolchange:
             print(probe_symbolchange(cfg, bhav.client_for(cfg)))
         else:
-            data = prep.load_pit(cfg)
+            data = bt_data.load_pit(bt_data.open_market(), cfg, None)
             path = data_dir(cfg) / "symbol_links.csv"
             table = pd.read_csv(path, dtype=str, keep_default_na=False) if path.exists() else pd.DataFrame(columns=links.LINK_COLS)
             raw = bhav.load(cfg, set(data.series) | set(table.Old))

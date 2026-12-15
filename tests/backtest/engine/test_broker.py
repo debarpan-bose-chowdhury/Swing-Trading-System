@@ -13,9 +13,9 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import common, costs
-from app.market.common import COLS
 from app.risk import shadow
 from app.risk.common import Context, Portfolio
+from app.shared.market import COLS
 from app.strategy.base import Order
 from backtest import pit
 from backtest.engine.broker import Broker

@@ -21,8 +21,10 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a f
   the price index.
 - --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
 - The write-off share of a held name whose series ended is ledger.writeOffShare (the compare overlays set 0, 0.5 and 1).
-- An imported Nifty 50 TRI must cover the run's first and last session (up to prep.BENCHMARK_MAX_GAP sessions short at either end);
+- A stored Nifty 50 TRI must cover the run's first and last session (up to prep.BENCHMARK_MAX_GAP sessions short at either end);
   otherwise the run is refused before anything is opened or recorded, and --check fails, so a stale TRI cannot skew a verdict.
+- The prices, index, universe, dividends, TRI and trading calendar come from the market data store (backtest.data, read-only;
+  MARKETDATA_HOME). No store is exit 3; nothing under app/ is read for data or written.
 """
 
 import argparse
@@ -41,11 +43,10 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import regime
-from app.market.store import Store
-from app.market.tradingcal import Calendar
 from app.risk import evaluator
 from app.strategy import registry
 from backtest import checks, config, diagnose, pit, prep, surv_proxy, tax, workers, xcheck
+from backtest import data as bt_data
 from backtest.dividends import Dividends
 from backtest.engine import analyzer, clock, evaluation, loop, report
 from backtest.engine.broker import Broker
@@ -111,19 +112,15 @@ def holdout_of(cfg: dict) -> evaluation.Holdout:
     return evaluation.Holdout(Path(ev["holdoutFile"]), ev["holdoutDays"])
 
 
-def index_frame(cfg: dict) -> pd.DataFrame:
-    """The benchmark index (Date, OHLC, ...) read alone from app/data, as prep.load_pit reads it (ascending). Writes nothing."""
-    return pit.read_series(Store(Path(cfg["paths"]["appData"]) / "market" / "indices", cutoff=""), pit.INDEX_KEY)
+def index_frame(md) -> pd.DataFrame:
+    """The benchmark index (Date, OHLC, ...) read alone from the market data store, as backtest.data.load_pit reads it (ascending)."""
+    return bt_data.index_frame(md)
 
 
-def benchmark_path(cfg: dict) -> Path:
-    return Path(cfg["paths"]["data"]) / prep.BENCHMARK_FILE
-
-
-def tri_dates(cfg: dict) -> list[str] | None:
-    """The imported TRI's dates (ascending), None when no TRI is imported."""
-    path = benchmark_path(cfg)
-    return sorted(pd.read_parquet(path, columns=["Date"]).Date.astype(str)) if path.exists() else None
+def tri_dates(md) -> list[str] | None:
+    """The stored TRI's dates (ascending), None when the store holds no Nifty 50 TRI."""
+    tri = bt_data.load_tri(md, None)
+    return None if tri is None else list(tri.Date)
 
 
 def tri_gap(tri: list[str], index: list[str], start: str, end: str) -> str | None:
@@ -134,15 +131,15 @@ def tri_gap(tri: list[str], index: list[str], start: str, end: str) -> str | Non
     if not span:
         return None  # no sessions: the run itself refuses that range
     if not tri:
-        return f"the imported Nifty 50 TRI is empty but the run spans {span[0]} to {span[-1]}"
+        return f"the stored Nifty 50 TRI is empty but the run spans {span[0]} to {span[-1]}"
     early, late = sum(d < tri[0] for d in span), sum(d > tri[-1] for d in span)
     if early <= prep.BENCHMARK_MAX_GAP and late <= prep.BENCHMARK_MAX_GAP:
         return None
     short = [f"{n} session(s) {where}" for n, where in ((early, f"before its first row {tri[0]}"), (late, f"after its last row {tri[-1]}"))
              if n > prep.BENCHMARK_MAX_GAP]
-    return (f"the imported Nifty 50 TRI ({tri[0]} to {tri[-1]}) does not cover the run's span {span[0]} to {span[-1]}: "
-            f"{' and '.join(short)} (at most {prep.BENCHMARK_MAX_GAP} allowed); re-run prep --benchmark with a TRI file that covers "
-            "the data, or choose --start/--end inside the TRI")
+    return (f"the stored Nifty 50 TRI ({tri[0]} to {tri[-1]}) does not cover the run's span {span[0]} to {span[-1]}: "
+            f"{' and '.join(short)} (at most {prep.BENCHMARK_MAX_GAP} allowed); import a TRI file that covers the data with "
+            "python -m marketdata import-tri FILE, or choose --start/--end inside the TRI")
 
 
 def run_start(cfg: dict, start: str | None, index: pd.DataFrame, analyst: dict) -> str:
@@ -171,15 +168,16 @@ class Plan:
 
 
 def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
-            label: str = "run") -> Plan:
+            label: str = "run", md=None) -> Plan:
     """Validate what a run uses, apply the lock, check the TRI covers the span, then pin the holdout start. Raises Refused (or
-    HoldoutError) before any simulation; a refused run writes nothing. An opening needs an imported TRI: the pass rule is "beats
-    the Nifty 50 TRI", so the one-time opening is never spent against the price index."""
+    HoldoutError) before any simulation; a refused run writes nothing. An opening needs a stored TRI: the pass rule is "beats
+    the Nifty 50 TRI", so the one-time opening is never spent against the price index. md: the market data store (None: open it)."""
     config.validate(cfg, config.RUN_SECTIONS)
-    idx = index_frame(cfg)
+    md = md or bt_data.open_market()
+    idx = index_frame(md)
     dates = list(idx.Date)
     if not dates:
-        raise prep.MissingInput(f"no {pit.INDEX_KEY} index under {cfg['paths']['appData']}/market; run the Ticker Data stages first")
+        raise prep.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
     holdout = holdout_of(cfg)
     hstart, _ = holdout.peek_start(dates[-1])  # pinned below, once nothing refuses the run
     end = end or cfg["window"]["end"]
@@ -190,11 +188,12 @@ def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
     if not open_holdout and end is not None and end >= hstart:
         raise Refused(f"the end {end} is on or after the holdout start {hstart}: the holdout is locked; add --open-holdout to open it "
                       f"(each opening is recorded in {holdout.path})")
-    if open_holdout and tri_dates(cfg) is None:
-        raise Refused("--open-holdout needs the Nifty 50 TRI: none is imported, so the holdout would be scored against the price index "
+    tri = tri_dates(md)
+    if open_holdout and tri is None:
+        raise Refused("--open-holdout needs the Nifty 50 TRI: none is stored, so the holdout would be scored against the price index "
                       "and the one-time opening spent on the weaker benchmark; import the TRI first with "
-                      "`python -m backtest.prep --benchmark FILE`")
-    _check_tri(cfg, idx, start, end or (dates[-1] if open_holdout else _day_before(hstart)), None if open_holdout else hstart)
+                      "`python -m marketdata import-tri FILE`")
+    _check_tri(cfg, tri, idx, start, end or (dates[-1] if open_holdout else _day_before(hstart)), None if open_holdout else hstart)
     holdout.start(dates[-1])
     if open_holdout:
         opening = holdout.check_open(config.strategy_label(cfg), reopen_reason)  # HoldoutError: before any simulation
@@ -202,10 +201,10 @@ def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
     return Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(config.strategy_label(cfg)))
 
 
-def _check_tri(cfg: dict, index: pd.DataFrame, start: str | None, end: str, before: str | None) -> None:
-    """Refuse (before any holdout check, opening or simulation) a run whose imported TRI does not cover its span. The index is cut
-    before `before` (the holdout start of a locked run), as the run's own data is. No TRI: nothing to check (price-index fallback)."""
-    tri = tri_dates(cfg)
+def _check_tri(cfg: dict, tri: list[str] | None, index: pd.DataFrame, start: str | None, end: str, before: str | None) -> None:
+    """Refuse (before any holdout check, opening or simulation) a run whose stored TRI (its dates) does not cover its span. The index
+    is cut before `before` (the holdout start of a locked run), as the run's own data is. No TRI: nothing to check (price-index
+    fallback)."""
     if tri is None:
         return
     if before is not None:
@@ -219,7 +218,9 @@ def _check_tri(cfg: dict, index: pd.DataFrame, start: str | None, end: str, befo
 
 
 def cut_data(data: pit.PitData, before: str) -> pit.PitData:
-    """The data with every row dated on or after `before` removed (series and index); a series left empty is dropped."""
+    """The data with every row dated on or after `before` removed (series and index); a series left empty is dropped. The
+    point-in-time membership is kept whole (as before the market data store; the engine asks it only for dates before `before`,
+    and the data hash, which hashes it, stays what it was). backtest.data.load_pit(..., before) cuts the membership too."""
     series = {}
     for t, df in data.series.items():
         n = int(np.searchsorted(data.dates[t], before, side="left"))
@@ -250,22 +251,18 @@ def _check_min_rows(data: pit.PitData, analyst: dict, first: str) -> None:
                       f"a gap included), need {need}; {ok}")
 
 
-def _dividends(cfg: dict, before: str | None) -> Dividends:
-    """backtest/data/dividends.csv cut before `before` (a locked run); found False (no file) puts the "no dividends file" label on the report."""
-    divs = Dividends.load(Path(cfg["paths"]["data"]) / "dividends.csv")
-    if before is not None:
-        divs.cut(before)
-    return divs
+def _dividends(md, symbols, before: str | None) -> Dividends:
+    """The store's cash dividends of the run's names cut before `before` (a locked run); found False (none stored) puts the "no
+    dividends" label on the report."""
+    return bt_data.load_dividends(md, symbols, before)
 
 
-def benchmark(cfg: dict, nav: pd.DataFrame, before: str | None) -> tuple[pd.Series, str]:
-    """(benchmark closes indexed by ISO date, "tri" or "price"): the imported Nifty 50 TRI (cut before `before`), else the run's own
+def benchmark(md, nav: pd.DataFrame, before: str | None) -> tuple[pd.Series, str]:
+    """(benchmark closes indexed by ISO date, "tri" or "price"): the stored Nifty 50 TRI (cut before `before`), else the run's own
     price-index closes."""
-    path = benchmark_path(cfg)
-    if path.exists():
-        df = pd.read_parquet(path)
-        s = pd.Series(df.Close.to_numpy(float), index=df.Date.astype(str).to_numpy())
-        return (s[s.index < before] if before else s), "tri"
+    tri = bt_data.load_tri(md, before)
+    if tri is not None:
+        return pd.Series(tri.Close.to_numpy(float), index=tri.Date.to_numpy()), "tri"
     return pd.Series(nav.bench_close.to_numpy(float), index=nav.date.astype(str).to_numpy()), "price"
 
 
@@ -287,19 +284,21 @@ class Outcome:
     bench_gaps: list[str] = field(default_factory=list)  # trading days the index had no row for (its previous close was carried)
 
 
-def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = None) -> dict:
+def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = None, md=None) -> dict:
     """One case: build the engine on the (cut) data, run it and return the result dict (build_result). Runs in a worker for compare.
 
     keep: when a list, (loop.Result, data, risk) is appended (for the loss report).
-    data: prep.load_pit of a cfg with the same paths and universe settings, used instead of loading again; it goes through the same
+    data: backtest.data.load_pit of a cfg with the same universe settings, used instead of loading again; it goes through the same
     holdout cut. Only the bucket names and the universe mode are checked. Its rows, index and buckets are not changed (a run with the
-    holdout opened may fill its panel cache, which depends only on the series)."""
+    holdout opened may fill its panel cache, which depends only on the series).
+    md: the market data store (None: open it; a compare worker opens its own)."""
     t0 = time.perf_counter()
     cfg = plan.cfg
     risk, analyst = config.app_configs(cfg)
     models = execution_models(cfg, risk)
     strategy = build_strategy(cfg, risk, analyst)
-    full = prep.load_pit(cfg) if data is None else data
+    md = md or bt_data.open_market()
+    full = bt_data.load_pit(md, cfg, None) if data is None else data
     if (full.membership is not None) != (cfg["universe"]["mode"] == "pit"):
         raise ValueError(f"the preloaded data's universe does not match universe.mode {cfg['universe']['mode']!r}")
     data = full if plan.opened else cut_data(full, plan.holdout_start)  # nothing on or after the holdout start
@@ -308,7 +307,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     if data.index.empty:
         raise Refused(f"no index rows before the holdout start {plan.holdout_start}")
     data_hash = data.data_hash()  # the stored data, before the clock carries index closes over its gaps
-    feed, cal = Feed(data), Calendar(risk["paths"]["calendar"])
+    feed, cal = Feed(data), md.calendar()
     start = run_start(cfg, plan.start, data.index, analyst)
     sessions = clock.sessions(cal, feed, start, plan.end, compat=cfg["engine"]["compat"])  # may add carried rows to data.index
     if not sessions:
@@ -316,7 +315,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
                       f"{data.index.Date.iloc[0]} to {data.index.Date.iloc[-1]})")
     _check_min_rows(data, analyst, sessions[0])
     closed = [d for d in checks.calendar_check(cal, list(data.index.Date))["notTrading"] if sessions[0] <= d <= sessions[-1]]
-    divs = _dividends(cfg, None if plan.opened else plan.holdout_start)
+    divs = _dividends(md, sorted(full.series), None if plan.opened else plan.holdout_start)
     print(f"[{plan.label}] {config.strategy_label(cfg)} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
     r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg, risk), models, risk["liquidity"]["advDays"]),
                  Ledger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"]), sessions, divs, surv_proxy.surveillance_for(data, cfg), cal,
@@ -326,7 +325,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
                          f"{r.nav.date[r.nav.nav.isna()].iloc[0] if len(r.nav) else sessions[0]})")
     if keep is not None:
         keep.append((r, data, risk))
-    bench, kind = benchmark(cfg, r.nav, None if plan.opened else plan.holdout_start)
+    bench, kind = benchmark(md, r.nav, None if plan.opened else plan.holdout_start)
     out = build_result(Outcome(plan, risk, analyst, str(strategy.version), r, data_hash, bench, kind, closed, divs.found, single_path(cfg),
                                [d for d in sessions if d in feed.carried]))  # warm-up days are carried too, but are not sessions
     out["manifest"]["wallSeconds"] = round(time.perf_counter() - t0, 3)
@@ -482,9 +481,10 @@ def summary(result: dict) -> str:
 def run_one(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
             losses: bool = False) -> Path:
     """One run, written to backtest/data/runs/. losses: also <run>_trades.csv and <run>_losses.txt (the loss report)."""
-    plan = prepare(cfg, start, end, open_holdout, reopen_reason)
+    md = bt_data.open_market()
+    plan = prepare(cfg, start, end, open_holdout, reopen_reason, md=md)
     kept: list = []
-    result = simulate(plan, kept)
+    result = simulate(plan, kept, md=md)
     if plan.opened:
         record_opening(plan, result)
     path = write(cfg, result, "_holdout" if plan.opened else "")
@@ -532,7 +532,8 @@ def _run_cases(what: str, plans: list[Plan], workers_n: int | None) -> dict[str,
     print(f"{what}: {len(plans)} cases on {n} process(es); a progress line is printed per 5% of each case", flush=True)
     got: dict[str, dict] = {}
     if n <= 1:
-        return dict(_case(p) for p in plans)
+        md = bt_data.open_market()
+        return {p.label: simulate(p, md=md) for p in plans}
     workers.limit_threads()
     with ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn"), initializer=workers.init_worker) as pool:  # no fork of a threaded parent
         for fut in as_completed([pool.submit(_case, p) for p in plans]):
@@ -545,10 +546,10 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
             workers_n: int | None = None) -> tuple[str, list[Path]]:
     """One case per overlay in `cases` (default DEFAULT_COMPARE), each over backtest.json + `overlays` + the case + `sets`. The
     cases run in a process pool (one native thread each) when workers_n > 1; the parent writes every result and returns the table."""
-    plans = []
+    plans, md = [], bt_data.open_market()
     for ov in cases or DEFAULT_COMPARE:
         cfg = load_config([*overlays, ov], sets, strategy)
-        plans.append(prepare(cfg, start, end, label=Path(ov).stem))
+        plans.append(prepare(cfg, start, end, label=Path(ov).stem, md=md))
     labels = [p.label for p in plans]
     if len(set(labels)) != len(labels):
         raise Refused(f"--compare: two overlays share a file name ({labels}); the results would overwrite each other")
@@ -595,18 +596,25 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
         build_strategy(cfg, risk, analyst)
         if not cfg["tax"]["confirmed"]:
             notes.append("tax schedule is a draft: set tax.confirmed once you have verified it")
-        idx = index_frame(cfg)
+        try:
+            md = bt_data.open_market()
+        except prep.MissingInput as e:
+            notes.append(f"no market data store: {e}; the holdout start and the TRI are not checked here")
+            md = None
+        idx = index_frame(md) if md else pd.DataFrame(columns=["Date"])
         dates = list(idx.Date)
+        tri = tri_dates(md) if md else None
         if dates:
             hs, pinned = holdout_of(cfg).peek_start(dates[-1])
             notes.append(f"holdout from {hs} ({'pinned in' if pinned else 'not pinned yet; the first run pins it in'} "
                          f"{cfg['evaluation']['holdoutFile']}); runs without --open-holdout end on {_day_before(hs)}")
-        else:
-            notes.append(f"no {pit.INDEX_KEY} index under {cfg['paths']['appData']}/market: the holdout start is not computed here")
-        if not benchmark_path(cfg).exists():
-            notes.append("no Nifty 50 TRI imported: runs compare with the price index and --open-holdout is refused (run prep --benchmark)")
+        elif md:
+            notes.append(f"no {bt_data.INDEX_NAME} index in the market data store: the holdout start is not computed here")
+        if md and tri is None:
+            notes.append("no Nifty 50 TRI stored: runs compare with the price index and --open-holdout is refused "
+                         "(python -m marketdata import-tri FILE)")
         elif dates:  # the widest span a run uses: an opened run's, from the default start to the end of the data (or window.end)
-            _check_tri(cfg, idx, None, cfg["window"]["end"] or dates[-1], None)
+            _check_tri(cfg, tri, idx, None, cfg["window"]["end"] or dates[-1], None)
             notes.append(f"Nifty 50 TRI covers the runs' span (up to {prep.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
     except Exception as e:
         print(f"run: check FAILED: {e!r}", file=sys.stderr)

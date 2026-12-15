@@ -143,12 +143,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.snapshot:
             print(f"surv_proxy: copied {snapshot(cfg)} surveillance files to {cfg['paths']['data']}/surveillance")
             return 0
-        from backtest import prep
+        from backtest import data as bt_data
         snaps = load_snapshots(Path(cfg["paths"]["data"]) / "surveillance")
         if not snaps:
             print("surv_proxy: no usable snapshots (run --snapshot after app.risk.surveillance has produced lists)", file=sys.stderr)
             return 3
-        data = prep.load_pit(cfg)
+        data = bt_data.load_pit(bt_data.open_market(), cfg, None)
         print(f"surv_proxy: calibrating on {len(snaps)} snapshot days ({min(snaps)} to {max(snaps)}); thresholds stay PROVISIONAL")
         for name, table in calibrate(data, snaps, GRID).items():
             print(f"\n{name}: best 8 of {len(table)}\n{table.head(8).to_string(index=False)}")
