@@ -2,8 +2,9 @@
 
 validate() works per section: `python -m backtest.run --check` validates every section, a run only the sections it uses
 (RUN_SECTIONS), and keys that were removed from the config are refused with a hint at their replacement (REMOVED).
-universe.vanishHaircuts, the old engine's compare levels, was removed without a refusal: an old overlay that still sets it is
-ignored, as nothing reads it.
+universe.vanishHaircuts (the old engine's compare levels), the bhav block, prep.dividendsFrom and universe.adjustValidated,
+symbolMap, symbolChange and adjust (the old bhavcopy tooling's) were removed without a refusal: an old overlay that still sets
+them is ignored, as nothing reads them.
 
 Also here: apply_overlay (--overlay files, deep-merged in order), apply_set (--set edits of the live configs), deep_merge,
 app_configs (the live risk and analyst configs with the overrides applied), config_hash (the hash in a run's manifest and file
@@ -33,9 +34,9 @@ REMOVED = {
     ("capital", "composition"): "the analyst composition is used (set overrides.analyst.composition to change it)",
 }
 # Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
-SECTIONS = ("removed", "window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "bhav", "universe", "compute",
+SECTIONS = ("removed", "window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "universe", "compute",
             "strategy", "engine", "ledger", "execution", "evaluation")
-RUN_SECTIONS = tuple(s for s in SECTIONS if s not in ("prep", "bhav"))
+RUN_SECTIONS = tuple(s for s in SECTIONS if s != "prep")
 CIRCUIT_LOCKS_MOVED = ("execution.circuitLocks: true was replaced by execution.circuitBandPct, a band in percent per bucket "
                        "(e.g. {\"LargeCap\": 20, \"MidCap\": 20, \"SmallCap\": 10}); null keeps circuit locks off. "
                        "Remove circuitLocks or set it false")
@@ -192,28 +193,12 @@ def _overrides(cfg: dict) -> None:
 
 def _prep(cfg: dict) -> None:
     pr = cfg["prep"]
-    if not (_is_date(pr["dividendsFrom"]) and _num(pr["bigMovePct"], 0, 1) and _num(pr["dividendStepMin"], 0, 1) and _num(pr["dividendTolerance"], 0, 1)):
-        raise ValueError("prep: dividendsFrom an ISO date; bigMovePct, dividendStepMin, dividendTolerance in [0, 1]")
-
-
-def _bhav(cfg: dict) -> None:
-    bh = cfg["bhav"]
-    cols = {"symbol", "series", "open", "high", "low", "close", "prevClose", "volume", "value", "isin"}
-    if not (_is_date(bh["from"]) and bh["seriesKeep"] and all(isinstance(x, str) for x in bh["seriesKeep"])
-            and _is_date(bh["formats"]["legacy"]["until"]) and _is_date(bh["formats"]["udiff"]["from"])
-            and bh["formats"]["legacy"]["until"] < bh["formats"]["udiff"]["from"]
-            and all(set(f["columns"]) == cols and "{" in f["url"] for f in bh["formats"].values())
-            and all(_num(bh["crosscheck"][k], 0, 1) for k in ("closeTolerance", "volumeTolerance"))
-            and _num(bh["client"]["gapSeconds"]) and isinstance(bh["client"]["abortAfterFailures"], int) and bh["client"]["abortAfterFailures"] >= 1
-            and set(bh["probeDays"]) == set(bh["formats"]) and all(days and all(_is_date(d) for d in days) for days in bh["probeDays"].values())):
-        raise ValueError(
-            "bhav: from/probe dates ISO, seriesKeep non-empty, legacy.until before udiff.from, both formats map every column, tolerances in [0, 1]"
-        )
+    if not (_num(pr["bigMovePct"], 0, 1) and _num(pr["dividendStepMin"], 0, 1) and _num(pr["dividendTolerance"], 0, 1)):
+        raise ValueError("prep: bigMovePct, dividendStepMin, dividendTolerance in [0, 1]")
 
 
 def _universe(cfg: dict) -> None:
     un = cfg["universe"]
-    ly, ad = un["symbolChange"]["layout"], un["adjust"]
     if not (
         un["mode"] in ("today", "pit")
         and isinstance(un["rankWindow"], int)
@@ -222,23 +207,9 @@ def _universe(cfg: dict) -> None:
         and 1 <= un["rankMinObs"] <= un["rankWindow"]
         and isinstance(un["scopeTop"], int)
         and un["scopeTop"] >= 1
-        and _num(ad["minMove"], 0.05, 0.9)
-        and _num(ad["niceTolerance"], 0, 0.1)
-        and _num(ad["volumeTolerance"], 0, 0.9)
-        and _num(ad["tightTolerance"], 0, 0.1)
-        and _num(ad["crashSpike"], 1, 100)
-        and isinstance(ad["volumeWindow"], int)
-        and ad["volumeWindow"] >= 5
-        and isinstance(ad["minPost"], int)
-        and 1 <= ad["minPost"] <= ad["volumeWindow"]
         and isinstance(un["excludePattern"], str)
-        and isinstance(un["adjustValidated"], bool)
-        and (ly is None or (set(ly["fromEnd"]) == {"old", "new", "date"} and isinstance(ly["dateFormat"], str)))
     ):
-        raise ValueError(
-            "universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, adjust settings in range, "
-            "excludePattern a regex, symbolChange.layout null or {fromEnd: {old, new, date}, dateFormat}"
-        )
+        raise ValueError("universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, excludePattern a regex")
 
 
 def _compute(cfg: dict) -> None:
@@ -248,7 +219,7 @@ def _compute(cfg: dict) -> None:
 
 
 _CHECKS = {"removed": refuse_removed, "window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "ladder": _ladder, "stress": _stress,
-           "surv": _surv, "overrides": _overrides, "prep": _prep, "bhav": _bhav, "universe": _universe, "compute": _compute,
+           "surv": _surv, "overrides": _overrides, "prep": _prep, "universe": _universe, "compute": _compute,
            "strategy": _strategy, "engine": _engine, "ledger": _ledger, "evaluation": _evaluation}
 
 

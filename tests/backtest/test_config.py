@@ -25,6 +25,14 @@ class ConfigTests(unittest.TestCase):
     def test_shipped_config_is_valid(self):
         config.validate(cfg())
 
+    def test_the_config_has_no_keys_of_the_old_bhavcopy_tooling(self):
+        c = cfg()
+        self.assertNotIn("bhav", c)
+        self.assertEqual(set(c["universe"]), {"mode", "rankWindow", "rankMinObs", "scopeTop", "excludePattern"})
+        self.assertEqual(set(c["prep"]), {"bigMovePct", "dividendStepMin", "dividendTolerance"})
+        self.bad(lambda c: c["universe"].update(excludePattern=None))
+        self.bad(lambda c: c["prep"].update(bigMovePct=2))
+
     def test_tax_schedule_must_ascend(self):
         self.bad(lambda c: c["tax"]["schedule"].reverse())
 

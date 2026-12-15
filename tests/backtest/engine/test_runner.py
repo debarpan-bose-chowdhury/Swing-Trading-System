@@ -830,9 +830,9 @@ class ConfigBlocks(unittest.TestCase):
 
     def test_a_run_validates_only_what_it_uses(self):
         c = copy.deepcopy(self.cfg)
-        c["bhav"]["from"] = "not a date"
+        c["prep"]["bigMovePct"] = 2
         config.validate(c, config.RUN_SECTIONS)
-        with self.assertRaisesRegex(ValueError, "bhav"):
+        with self.assertRaisesRegex(ValueError, "prep"):
             config.validate(c)
 
 
