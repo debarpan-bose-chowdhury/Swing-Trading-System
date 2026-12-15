@@ -6,7 +6,8 @@
   status [--json]               what is stored, why it is behind, the sources and their (provisional) order
   clear-refusal <source>        let the next run try a source whose login was refused (fix its credentials first)
   import-tri <csv> [--name N]   store a total return index from a niftyindices.com CSV
-  verify [--sources A,B] [--years N] [--limit N] [--stress]   the source test: writes <home>/verify/<time>/summary.md and data
+  verify [--sources A,B] [--years N] [--limit N] [--stress]   the source test: writes <home>/verify/<time>/summary.md and data; holds
+                                the writer lock (busy, exit 2, while an update or backfill runs)
   schedule --install|--show|--remove [--at HH:MM]   the Windows Task Scheduler task
 
 Exit codes: 0 ok, 1 failed (or a usage error), 2 busy (another writer holds the store), 3 behind or missing (the newest final session
@@ -66,7 +67,7 @@ def run_backfill(cfg: dict, start: str, end: str | None, *, now: datetime, env: 
     return backfill(cfg, start, end, now=now, env=env)
 
 
-def run_compare(cfg: dict, sources: list[str], years: int, limit: int | None, stress: bool, *, env: Mapping[str, str], now: datetime):
+def run_compare(cfg: dict, sources: list[str] | None, years: int, limit: int | None, stress: bool, *, env: Mapping[str, str], now: datetime):
     """services.compare.run_compare (the source test), imported on use."""
     from marketdata.services.compare import run_compare as verify
 
@@ -91,7 +92,7 @@ def parser() -> Parser:
     tri.add_argument("csv", type=Path)
     tri.add_argument("--name", default="NIFTY 50", help="the index (default NIFTY 50)")
     ver = sub.add_parser("verify", help="the source test: compare the sources on real data and suggest their order (config is not changed)")
-    ver.add_argument("--sources", default="nse_files,smartapi,yahoo", help="comma-separated (default nse_files,smartapi,yahoo)")
+    ver.add_argument("--sources", help="comma-separated (default: every source config names for dailyBars, indexBars and corporateActions)")
     ver.add_argument("--years", type=_count, default=2, help="the window before the newest final session (default 2)")
     ver.add_argument("--limit", type=_count, help="only the first N stocks of the list")
     ver.add_argument("--stress", action="store_true", help="also step each source's call rate up to its declared limit")
@@ -249,8 +250,8 @@ def _import_tri(args, cfg, env, now) -> int:
 
 
 def _verify(args, cfg, env, now) -> int:
-    """The source test; a bad source name or number is a ValueError, exit 1."""
-    sources = [s.strip() for s in args.sources.split(",") if s.strip()]
+    """The source test; a bad source name or number is a ValueError, exit 1; another writer holding the store is Busy, exit 2."""
+    sources = None if args.sources is None else [s.strip() for s in args.sources.split(",") if s.strip()]
     out = run_compare(cfg, sources, args.years, args.limit, args.stress, env=env, now=now)
     print(f"verify: wrote {out}; read {out / 'summary.md'} (its last section suggests a source order; config is not changed)")
     return EXIT["ok"]

@@ -62,7 +62,8 @@ class Emits:
 
     def _call(self, method, *args):
         if self.on_call is not None:
-            self.on_call(CallRecord(self.name, self.leak or f"https://fake.test/{method}", 200, 100, 0.01, "ok"))
+            path = "/".join([method, *(a.replace(" ", "_") for a in args if isinstance(a, str))])
+            self.on_call(CallRecord(self.name, self.leak or f"https://fake.test/{path}", 200, 100, 0.01, "ok"))
         super()._call(method, *args)
 
 
@@ -117,7 +118,8 @@ def go(out, reg, names=("nse_files", "smartapi", "yahoo", "nse_site"), *, cfg=No
             source.on_call = on_call
         return reg
 
-    path = run_compare(cfg or load_config(env={}), list(names), years=1, out=out, env=dict(SECRETS) if env is None else env, now=ist(LAST),
+    env = {**(dict(SECRETS) if env is None else env), "MARKETDATA_HOME": str(out.parent / "home")}
+    path = run_compare(cfg or load_config(env={}), None if names is None else list(names), years=1, out=out, env=env, now=ist(LAST),
                        build=build, sleep=lambda s: None, **kw)  # fmt: skip
     return path, json.loads((path / "results.json").read_text(encoding="utf-8"))
 
@@ -456,7 +458,7 @@ def test_speed_and_summary():
     res = {"run": {"finished": "t", "sources": ["nse_files"], "universe": ["TCS"], "sample": ["TCS"], "start": "a", "end": "b", "sessions": []},
            "speed": {"nse_files": {"daily": sp}}, "errors": ["e"]}  # fmt: skip
     md = summary_md(res)
-    assert "| nse_files | 2.0 | 2 | 2 | 100 | 50.0 | 1 | 1 | 0 | 0 |" in md
+    assert "| nse_files | 2.0 | 2 | 2 | 1 | 100 | 0 | 50.0 | 1 | 1 | 0 | 0 | 0 |" in md  # failed requests, empty and skipped columns
     assert "## Errors" in md and md.rstrip().splitlines()[0].startswith("# Source test")
     assert "## Suggested source order" in md
 
@@ -474,7 +476,7 @@ def test_cli_verify_runs_run_compare(tmp_path, monkeypatch, capsys):
     code = cli.main(["verify", "--sources", "nse_files, yahoo", "--years", "1", "--limit", "5", "--stress"], env=env, now=ist(LAST))
     out = capsys.readouterr().out
     assert code == 0 and seen == [(["nse_files", "yahoo"], 1, 5, True, str(tmp_path / "home"))] and str(tmp_path / "v" / "summary.md") in out
-    assert cli.main(["verify"], env=env, now=ist(LAST)) == 0 and seen[-1][:4] == (["nse_files", "smartapi", "yahoo"], 2, None, False)
+    assert cli.main(["verify"], env=env, now=ist(LAST)) == 0 and seen[-1][:4] == (None, 2, None, False)  # run_compare's default sources
     monkeypatch.undo()
     code = cli.main(["verify", "--sources", "nse_files,bloomberg"], env=env, now=ist(LAST))
     assert code == 1 and "bloomberg" in capsys.readouterr().err
@@ -505,8 +507,9 @@ def test_actions_agreement(full):
     acts = full.res["actions"]
     assert acts["sources"]["nse_files"]["splits"] == 1 and acts["sources"]["yahoo"]["splits"] == 1
     assert acts["sources"]["yahoo"]["dividends"] == 1 and acts["sources"]["nse_site"]["dividends"] == 1
-    assert acts["prev_close"]["yahoo"] == {"splits": 1, "shown": 1}  # NSE's prev_close shows the split Yahoo reports
-    assert acts["prev_close"]["nse_files"] == {"splits": 1, "shown": 1}
+    assert acts["prev_close"]["yahoo"] == {"splits": 1, "shown": 1, "own": False}  # NSE's prev_close shows the split Yahoo reports
+    assert acts["prev_close"]["nse_files"] == {"splits": 1, "shown": 1, "own": True}  # nse_files' splits are built from it
+    assert acts["sources"]["yahoo"]["confirmed"] == 2 and acts["sources"]["nse_files"]["confirmed"] == 1  # by Yahoo, not by itself
     assert acts["pairs"]["nse_files vs yahoo"]["splits_both"] == 1
     assert acts["pairs"]["nse_site vs yahoo"]["dividends_both"] == 1 and acts["pairs"]["nse_site vs yahoo"]["dividend_amount_differs"] == 0
     [split] = full.res["splits"]
@@ -594,3 +597,255 @@ def test_suggested_order_from_the_numbers(full):
     assert "### dailyBars: nse_files, yahoo, smartapi" in tail and '"chosen": true' in tail
     assert "not measured" in tail and "holidays" in tail  # data sets verify doesn't measure keep their order
     assert md.rstrip().endswith("```")  # the summary ends with the block to paste
+
+
+# ---------- fix round 1 (review 1) ---------------------------------------------------------------------------------------------
+def _outputs(out) -> dict[str, str]:
+    return {p.name: p.read_text(encoding="utf-8") for p in sorted(out.rglob("*")) if p.is_file()}
+
+
+def test_a_short_secret_is_never_scrubbed_out_of_dates(tmp_path, caplog):
+    """C1: a 4-digit MPIN equal to a date fragment (LAST's MMDD) must not be replaced inside URLs and labels: that would give it away."""
+    mmdd = LAST[5:7] + LAST[8:10]
+    scrub = cmp.scrubber({**SECRETS, "ANGEL_MPIN": mmdd, "ANGEL_CLIENT_CODE": LAST[:4]})
+    assert scrub(f"BhavCopy_{LAST.replace('-', '')}_F bars {LAST}") == f"BhavCopy_{LAST.replace('-', '')}_F bars {LAST}"
+    assert scrub(f"x?k={SECRETS['ANGEL_API_KEY']}&t={SECRETS['ANGEL_TOTP_SECRET']}") == "x?k=redacted&t=redacted"  # 8+ characters: scrubbed
+    market = Market(ist(LAST), stocks=4)
+    reg = fakes(market)
+
+    def down(method, *args):
+        if method == "bars":
+            raise SourceError("yahoo", "HTTP 502", 502)
+
+    reg["yahoo"].fail = down
+    env = {**SECRETS, "ANGEL_MPIN": mmdd}
+    with caplog.at_level(logging.DEBUG):
+        out, res = go(tmp_path / "out", reg, ("nse_files", "smartapi", "yahoo"), env=env, calendar=market.calendar)
+    texts = _outputs(out)
+    assert set(texts) == {"summary.md", "results.json", "requests.csv", "mismatches.csv"}
+    rows = pd.read_csv(out / "requests.csv", dtype=str, keep_default_na=False)
+    assert f"https://fake.test/bars/{LAST}" in set(rows[rows.source == "nse_files"].url)  # the URL keeps its date
+    assert any(f"yahoo daily bars {LAST} 4 stock(s): SourceError" in e for e in res["errors"])  # the label keeps its date
+    for name, text in [*texts.items(), ("log", caplog.text)]:
+        assert "redacted" not in text, name
+        for key in ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_TOTP_SECRET", "SMTP_PASSWORD"):
+            assert SECRETS[key] not in text, (name, key)
+
+
+def test_a_paused_or_stopped_source_is_reported_and_not_ranked(tmp_path):
+    """I1: SmartAPI paused in the daily phase and Yahoo stopped in the index phase show as such, in results.json, the speed tables
+    (a skipped column) and the suggested order (not measured, with the reason), and their data sets are not marked chosen."""
+    market = Market(ist(LAST), stocks=6)
+    reg = fakes(market)
+    asked = {"n": 0}
+
+    def burst(method, *args):
+        if method == "bars":
+            asked["n"] += 1
+            if asked["n"] == 3:
+                raise Paused("smartapi", "paused: too many rate-limit refusals this run")
+
+    def index_down(method, *args):
+        if method == "index_bars":
+            raise SourceError("yahoo", "HTTP 502", 502)
+
+    reg["smartapi"].fail, reg["yahoo"].fail = burst, index_down
+    cfg = load_config(env={})
+    cfg["quality"]["maxFailuresInRow"] = 1
+    out, res = go(tmp_path / "out", reg, cfg=cfg, calendar=market.calendar)
+    states = res["states"]
+    assert states["smartapi"]["daily"]["state"] == "paused" and "too many rate-limit refusals" in states["smartapi"]["daily"]["reason"]
+    assert states["smartapi"]["backfill"]["state"] == states["smartapi"]["index"]["state"] == "skipped"
+    assert states["nse_files"]["daily"]["state"] == states["nse_files"]["backfill"]["state"] == "measured"
+    assert states["yahoo"]["index"]["state"] == "stopped" and states["yahoo"]["daily"]["state"] == "measured"
+    assert res["paused"] == {"smartapi": {"phase": "daily", "reason": "paused: too many rate-limit refusals this run"}}
+    assert res["speed"]["smartapi"]["daily"]["skipped"] == len(res["run"]["universe"]) - 3
+    daily = res["suggested"]["dailyBars"]
+    assert daily["order"][-1] == "smartapi" and "smartapi" not in daily["ranked"]
+    assert daily["not_measured"]["smartapi"].startswith("paused in daily")
+    index = res["suggested"]["indexBars"]
+    assert "yahoo" not in index["ranked"] and index["not_measured"]["yahoo"].startswith("stopped in index")
+    md = (out / "summary.md").read_text(encoding="utf-8")
+    assert "## Sources not fully measured" in md and "- smartapi: paused in daily" in md and "- yahoo: stopped in index" in md
+    head = next(line for line in md.splitlines() if line.startswith("| source | seconds | asks"))
+    assert "skipped" in head and "empty" in head
+    tail = json.loads(md[md.rindex("```json") + 7 : md.rindex("```")])["sources"]
+    assert tail["dailyBars"]["chosen"] is False and "smartapi" in tail["dailyBars"]["_comment"]
+    assert tail["indexBars"]["chosen"] is False and tail["corporateActions"]["chosen"] is True
+
+
+def test_default_sources_cover_every_measured_data_set_and_chosen_needs_them_all(tmp_path):
+    """I2: the default sources are every source of dailyBars, indexBars and corporateActions (nse_site included); a data set is
+    marked chosen only when every source config names for it was measured, and the block to paste loads as a config file."""
+    cfg = load_config(env={})
+    assert cmp.default_sources(cfg) == ["nse_files", "nse_site", "smartapi", "yahoo"]
+    market = Market(ist(LAST), stocks=4)
+    out, res = go(tmp_path / "all", fakes(market), None, calendar=market.calendar)
+    assert res["run"]["asked"] == ["nse_files", "nse_site", "smartapi", "yahoo"]
+    assert all(res["suggested"][d]["not_measured"] == {} for d in cmp.MEASURED)
+    out, res = go(tmp_path / "some", fakes(market), ("nse_files", "smartapi", "yahoo"), calendar=market.calendar)
+    acts = res["suggested"]["corporateActions"]
+    assert acts["not_measured"] == {"nse_site": "not in --sources"} and acts["order"][-1] == "nse_site"
+    md = (out / "summary.md").read_text(encoding="utf-8")
+    block = md[md.rindex("```json") + 7 : md.rindex("```")]
+    pasted = json.loads(block)["sources"]
+    assert pasted["corporateActions"]["chosen"] is False and "nse_site" in pasted["corporateActions"]["_comment"]
+    assert pasted["dailyBars"] == {"order": res["suggested"]["dailyBars"]["order"], "chosen": True}
+    (tmp_path / "pasted.json").write_text(block, encoding="utf-8")
+    loaded = load_config(env={"MARKETDATA_CONFIG": str(tmp_path / "pasted.json")})
+    assert loaded["sources"]["corporateActions"]["chosen"] is False and loaded["sources"]["dailyBars"]["chosen"] is True
+
+
+def test_yahoo_quiet_failures_are_errors_and_empty_answers_are_counted(tmp_path):
+    """I3: yfinance logs a failed download and returns an empty frame: verify records an error, not a clean empty answer. A ticker
+    that is simply not served (possibly delisted) is no data. An empty answer is counted apart from rows."""
+    seen = []
+
+    def offline(tickers, **kw):
+        logging.getLogger("yfinance").error("\n1 Failed download:\n['TCS.NS']: ConnectionError('Failed to resolve query1.finance.yahoo.com')")
+        return pd.DataFrame()
+
+    def delisted(tickers, **kw):
+        logging.getLogger("yfinance").error("\n1 Failed download:\n['OLD.NS']: YFPricesMissingError('possibly delisted; no price data found')")
+        return pd.DataFrame()
+
+    def partly(tickers, **kw):
+        logging.getLogger("yfinance").error("\n1 Failed download:\n['INFY.NS']: ConnectionError('reset')")
+        return pd.DataFrame({"Close": [1.0]})
+
+    with pytest.raises(cmp.FailedDownload):
+        recorded_download(seen.append, offline)(["TCS.NS"])
+    assert len(recorded_download(seen.append, delisted)(["OLD.NS"])) == 0
+    assert len(recorded_download(seen.append, partly)(["TCS.NS", "INFY.NS"])) == 1
+    assert [r.outcome for r in seen] == ["error", "no_data", "error"]
+    from marketdata.providers.yahoo import Yahoo  # the real provider: the failure is a SourceError, so verify counts an error
+
+    v = Verify(Recorder(str), sleep=lambda s: None)
+    v.recorder.phase = "backfill"
+    yahoo = Yahoo(recorded_download(v.recorder, offline))
+    assert v.ask("yahoo", "history TCS", lambda: yahoo.history("TCS", "2026-12-01", "2026-12-11")) is None
+    m = v.meter("yahoo")
+    assert (m.asks, m.errors, m.rows, m.empty) == (1, 1, 0, 0) and v.recorder.rows[-1]["outcome"] == "error"
+    assert any("yahoo backfill history TCS: SourceError" in e for e in v.errors)
+    gone = Yahoo(recorded_download(v.recorder, delisted))
+    assert len(v.ask("yahoo", "history OLD", lambda: gone.history("OLD", "2026-12-01", "2026-12-11"))) == 0
+    assert (m.asks, m.errors, m.empty) == (2, 1, 1)
+    sp = speed(m, v.recorder.of("yahoo", "backfill"), 1.0)
+    assert sp["empty"] == 1 and sp["failed_requests"] == 3 and m.retries == 2  # the offline ask's three tries; the delisted one is no data
+    assert "| source | seconds | asks | requests | failed requests | rows | empty | rows/s |" in summary_md(
+        {"run": {}, "speed": {"yahoo": {"backfill": sp}}, "errors": []}
+    )
+    market = Market(ist(LAST), stocks=4)
+    reg = fakes(market)
+    reg["yahoo"].hide = set(market.sessions)  # every Yahoo answer is empty
+    _, res = go(tmp_path / "out", reg, ("nse_files", "yahoo"), calendar=market.calendar)
+    assert res["speed"]["yahoo"]["backfill"]["empty"] == res["speed"]["yahoo"]["backfill"]["asks"] > 0
+    assert any(e.startswith("yahoo backfill: every answer was empty") for e in res["errors"])
+    row = res["suggested"]["dailyBars"]["rows"]["yahoo"]
+    assert row["empty_answers"] > 0 and res["suggested"]["dailyBars"]["order"][0] == "nse_files"
+
+
+def test_verify_holds_the_writer_lock(tmp_path, capsys):
+    """I4: verify holds the store's writer lock for the whole run; a held lock is busy (exit 2) and nothing is built or written."""
+    from marketdata.errors import Busy
+    from marketdata.storage.lock import LOCK_NAME, WriterLock
+
+    home = tmp_path / "home"
+    market = Market(ist(LAST), stocks=4)
+    reg = fakes(market)
+    held = []
+    reg["nse_files"].fail = lambda method, *args: held.append((home / LOCK_NAME).exists())
+    go(tmp_path / "out", reg, ("nse_files",), calendar=market.calendar)
+    assert held and all(held) and not (home / LOCK_NAME).exists()  # held while sources are asked, released after
+    built = []
+    with WriterLock(home, 6):
+        with pytest.raises(Busy, match="update or backfill"):
+            run_compare(load_config(env={}), ["nse_files"], out=tmp_path / "busy", env={"MARKETDATA_HOME": str(home)}, now=ist(LAST),
+                        build=lambda *a: built.append(1))  # fmt: skip
+        env = {"MARKETDATA_HOME": str(home), "MARKETDATA_CREDENTIALS": str(tmp_path / "none.env")}
+        code = cli.main(["verify", "--sources", "nse_files"], env=env, now=ist(LAST))
+    assert code == 2 and "busy" in capsys.readouterr().err
+    assert not built and not (tmp_path / "busy").exists() and not (home / "verify").exists()
+
+
+def test_actions_are_ranked_on_agreement_not_count():
+    """m1: a source that reports more actions nobody confirms ranks below one whose actions the others confirm; nse_files' splits
+    come from NSE's prev_close, so prev_close doesn't confirm them."""
+    sample = {"A", "B", "C"}
+    found = {
+        "nse_files": [Action("A", "2026-08-03", "split", 2.0, None, "nse_files")],
+        "nse_site": [Action("B", "2026-07-01", "dividend", None, 5.0, "nse_site")],
+        "yahoo": [
+            Action("A", "2026-08-03", "split", 2.0, None, "yahoo"),
+            Action("B", "2026-07-01", "dividend", None, 5.0, "yahoo"),
+        ],
+        "noisy": [Action("C", f"2026-0{m}-01", "dividend", None, 1.0, "noisy") for m in range(1, 7)]
+        + [Action("A", "2026-08-03", "split", 5.0, None, "noisy")],  # a wrong ratio
+    }
+    covered = dict.fromkeys(found, sample)
+    implied = [Action("A", "2026-08-03", "split", 2.0, None, "nse_prev_close")]
+    got = cmp.actions_agreement(found, covered, implied, sample, sample, own_prev_close={"nse_files"})
+    src = got["sources"]
+    assert (src["yahoo"]["confirmed"], src["yahoo"]["differs"]) == (2, 0)
+    assert (src["noisy"]["confirmed"], src["noisy"]["differs"], src["noisy"]["found_on_sample"]) == (0, 1, 7)
+    assert src["nse_files"]["confirmed"] == 1  # by Yahoo's split, not by its own prev_close
+    only_self = cmp.actions_agreement({"nse_files": found["nse_files"]}, covered, implied, sample, sample, own_prev_close={"nse_files"})
+    assert only_self["sources"]["nse_files"]["confirmed"] == 0
+    run = {"universe": sorted(sample), "sample": sorted(sample), "sessions": [], "asked": list(found)}
+    states = {n: {"actions": {"state": "measured", "reason": ""}} for n in found}
+    res = {"run": run, "quality": {}, "index": {}, "actions": got, "speed": {}, "depth": {}, "agreement": {}, "coverage": {}, "states": states}
+    cfg = load_config(env={})
+    order = cmp.suggest(res, cfg, {})["corporateActions"]["order"]
+    assert order.index("yahoo") < order.index("noisy") and order.index("nse_files") < order.index("noisy")
+    assert cmp._shows(got, "nse_files").endswith("(its own prev_close)")
+
+
+def test_daily_bars_table_shows_rows_first_and_rejections_per_1000(full):
+    """m2: the dailyBars suggestion table starts with the rows the ranking reads first, and rejected rows are per 1,000 rows served."""
+    md = full.summary
+    tail = md[md.index("### dailyBars") :]
+    head = next(line for line in tail.splitlines() if line.startswith("| source |"))
+    assert head.startswith("| source | rows | coverage |") and "rejected per 1000" in head
+    assert "rejected per 1000" in md[md.index("## Data quality") :].splitlines()[2]
+    assert full.res["suggested"]["dailyBars"]["rows"]["nse_files"]["rejected_per_1000"] == 0.0
+
+
+def test_run_compare_through_the_real_build_path(tmp_path):
+    """m5: run_compare with its own builder: config.build_sources with the real NseFiles over a fake HTTP session serving a recorded
+    bhavcopy, and the real Yahoo provider over recorded_download and a fake yfinance download. No socket opens."""
+    from tests.marketdata.nse_fakes import UrlSession, fixture, zipped
+
+    day = "2024-07-08"
+    bhav = "BhavCopy_NSE_CM_0_0_0_20240708_F_0000.csv"
+    session = UrlSession(
+        {
+            f"https://nsearchives.nseindia.com/content/cm/{bhav}.zip": zipped(bhav, fixture(bhav)),
+            "https://nsearchives.nseindia.com/content/indices/ind_close_all_08072024.csv": fixture("ind_close_all_08072024.csv"),
+        }
+    )
+    prices = {"AAA": (100.5, 104.0, 99.0, 103.2, 12000), "BBB": (50.0, 51.0, 49.5, 50.5, 3000), "CCC": (7.1, 7.3, 7.0, 7.2, 900)}
+    downloads = []
+
+    def download(tickers, **kw):
+        downloads.append((tuple(tickers), kw.get("start")))
+        frames = {}
+        for t in tickers:
+            if t.endswith(".NS") and t[:-3] in prices and kw.get("start", day) <= day:
+                o, h, low, c, vol = prices[t[:-3]]
+                row = {"Open": o, "High": h, "Low": low, "Close": c, "Adj Close": c, "Volume": vol, "Dividends": 0.0, "Stock Splits": 0.0}
+                frames[t] = pd.DataFrame([row], index=pd.DatetimeIndex([day]))
+        return pd.concat(frames, axis=1) if frames else pd.DataFrame()
+
+    cfg, clock = load_config(env={}), Clock()  # the buckets' clock moves only when they sleep: no real wait
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    out = run_compare(cfg, ["nse_files", "yahoo"], years=1, out=tmp_path / "out", env=env, now=ist(day), session=session, download=download,
+                      calendar=Calendar({}), symbols=["AAA", "BBB", "CCC"], sleep=clock.sleep, clock=clock)  # fmt: skip
+    res = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    rows = pd.read_csv(out / "requests.csv", dtype=str, keep_default_na=False)
+    assert any(u.endswith(f"{bhav}.zip") for u in rows[rows.source == "nse_files"].url)
+    assert rows[rows.source == "yahoo"].url.str.startswith("yfinance download").all() and len(rows[rows.source == "yahoo"]) == len(downloads)
+    assert res["speed"]["nse_files"]["daily"]["rows"] == 4 and res["speed"]["yahoo"]["daily"]["rows"] == 3  # the file's kept-series rows
+    assert res["agreement"]["nse_files vs yahoo"]["matched"] == 3 and res["agreement"]["nse_files vs yahoo"]["share"] == 1.0
+    assert res["index"]["bars"]["NIFTY 50"]["nse_files"]["rows"] == 1
+    assert session.calls and all(c.startswith("https://nsearchives.nseindia.com/") for c in session.calls)
+    assert not (out / ".cache").exists()

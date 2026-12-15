@@ -26,8 +26,14 @@ minGapSeconds) between calls) and never above it, so it can't exceed a documente
 waits BACKOFF_SECONDS. The source's own token bucket paces it too.
 
 Read-only: SmartAPI is asked only for login, candles, the scrip master and logout (the provider has no other endpoint). No secret
-value is written: HttpClient redacts the URLs, error texts carry codes, and every text verify writes is scrubbed of the secret values
-in env (values shorter than 4 characters are not scrubbed).
+value is written: HttpClient redacts the URLs, error texts carry codes, the login body (the MPIN's only place) is not recorded, and
+every text verify writes is scrubbed of the secret values in env of SCRUB_MIN characters or more (never a shorter one: see scrubber).
+
+verify holds the store's writer lock for the whole run (Busy, exit 2, when an update or backfill holds it), so it never shares the
+sources' limits, or SmartAPI's breaker, with a running update. A source paused (breaker open, refused login) or stopped in a phase
+is reported per phase (results.json states and paused, the summary's skipped column and its list of sources not fully measured)
+and is not ranked in the suggested order of a data set it wasn't fully measured for; a data set is marked chosen in the block to
+paste only when every source config names for it was measured.
 """
 
 import copy
@@ -36,6 +42,7 @@ import itertools
 import json
 import logging
 import math
+import re
 import shutil
 import statistics
 import time
@@ -57,13 +64,14 @@ from marketdata.core.models import BAR_COLS, Action, Instrument
 from marketdata.core.ports import CorporateActions, DailyBars, IndexBars
 from marketdata.core.validate import check_bars
 from marketdata.credentials import CREDENTIALS, unset
-from marketdata.errors import NoData, NotPublished, Paused, RateLimited, SourceError
+from marketdata.errors import Busy, NoData, NotPublished, Paused, RateLimited, SourceError
 from marketdata.providers.http import CallRecord
 from marketdata.providers.yahoo import BLOCK
 from marketdata.services import ratelimit
 from marketdata.services.agreement import compare
 from marketdata.services.routing import Router
 from marketdata.storage.duckdb_store import inside_repo
+from marketdata.storage.lock import WriterLock
 
 SERIES = ("EQ", "BE", "BZ")
 SENSEX = "SENSEX"
@@ -85,6 +93,8 @@ CACHE = ".cache"
 REQUEST_COLS = ("at", "source", "phase", "url", "status", "bytes", "seconds", "outcome")
 MISMATCH_COLS = ("pair", "symbol", "date", "column", "a", "b", "rel_diff")
 MEASURED = ("dailyBars", "indexBars", "corporateActions")
+NEEDS = {"dailyBars": ("daily", "backfill"), "indexBars": ("index",), "corporateActions": ("actions",)}  # the phases each is measured in
+SCRUB_MIN = 8  # secret values at least this long are scrubbed from every text verify writes; shorter ones never are (see scrubber)
 
 log = logging.getLogger("marketdata.verify")
 
@@ -93,9 +103,12 @@ log = logging.getLogger("marketdata.verify")
 # Recording
 # ---------------------------------------------------------------------------------------------------------------------------------
 def scrubber(env: Mapping[str, str]) -> Callable[[object], str]:
-    """A function that turns a value into text with every secret value in env (config.SECRET_NAMES, 4 characters or more) replaced."""
+    """A function that turns a value into text with every secret value in env (config.SECRET_NAMES) of SCRUB_MIN characters or more
+    replaced, as a second guard behind the providers, which never echo a secret. A shorter value (the 4-digit MPIN) is never replaced:
+    as a substring it sits in dates and numbers, and the places it was cut from would give it away. It never reaches an output: it
+    travels only in SmartAPI's login body, which is not recorded."""
     values = sorted({env[n].strip() for n in config.SECRET_NAMES if not unset(env.get(n))}, key=len, reverse=True)
-    values = [v for v in values if len(v) >= 4]
+    values = [v for v in values if len(v) >= SCRUB_MIN]
 
     def scrub(text: object) -> str:
         out = str(text)
@@ -132,21 +145,46 @@ class Recorder:
         return [r for r in self.rows if r["source"] == source and r["phase"] == phase]
 
 
+FAILED = re.compile(r"failed download", re.I)
+FAILED_HEAD = re.compile(r"^\s*\d+ failed downloads?:?\s*$", re.I)
+NOT_SERVED = re.compile(r"possibly delisted|no (?:price )?data found|no timezone found|PricesMissing|TzMissing", re.I)
+
+
+class FailedDownload(Exception):
+    """A yfinance download that logged a failure (not a block, not a ticker it doesn't serve) and returned no rows."""
+
+
 class _Blocked(logging.Handler):
-    """yfinance logs a rate limit instead of raising it; listen for one while a download runs."""
+    """yfinance logs rate limits and failed downloads instead of raising them; listen for them while a download runs. failed counts
+    the tickers that failed (a network error, say), no_data those it doesn't serve (possibly delisted, no price data)."""
 
     def __init__(self):
         super().__init__()
         self.blocked = False
+        self.failed = 0
+        self.no_data = 0
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.blocked = self.blocked or bool(BLOCK.search(record.getMessage()))
+        text = record.getMessage()
+        if BLOCK.search(text):
+            self.blocked = True
+            return
+        if record.levelno < logging.ERROR and not FAILED.search(text):
+            return
+        lines = [line for line in text.splitlines() if line.strip() and not FAILED_HEAD.match(line)] or [text]
+        for line in lines:
+            if NOT_SERVED.search(line):
+                self.no_data += 1
+            else:
+                self.failed += 1
 
 
 def recorded_download(on_call: Callable[[CallRecord], None], download=None, clock=None):
     """yfinance.download (or download) wrapped so each download is reported to on_call as a CallRecord: Yahoo's provider opens its own
-    connections, so HttpClient never sees them. The outcome is rate_limited when yfinance logs or raises a block, error when it raises
-    anything else (which is raised on)."""
+    connections, so HttpClient never sees them. The outcome is rate_limited when yfinance logs or raises a block; error when it raises
+    anything else (which is raised on) or logs a failed ticker; no_data when it logs only tickers it doesn't serve. A download that
+    logged a failure and returned no rows raises FailedDownload, so the provider reports it as a SourceError instead of a clean empty
+    answer (yfinance swallows network errors); one that returned rows for some tickers is kept, its failure recorded."""
 
     def run(tickers, **kw):
         fn = download
@@ -159,7 +197,10 @@ def recorded_download(on_call: Callable[[CallRecord], None], download=None, cloc
         start, outcome = tick(), "ok"
         yf_log.addHandler(handler)
         try:
-            return fn(tickers, **kw)
+            got = fn(tickers, **kw)
+            if handler.failed and not handler.blocked and (got is None or not len(got)):
+                raise FailedDownload(f"{handler.failed} ticker(s) failed")
+            return got
         except Exception as exc:
             outcome = "rate_limited" if BLOCK.search(f"{type(exc).__name__} {exc}") else "error"
             raise
@@ -167,6 +208,10 @@ def recorded_download(on_call: Callable[[CallRecord], None], download=None, cloc
             yf_log.removeHandler(handler)
             if handler.blocked:
                 outcome = "rate_limited"
+            elif outcome == "ok" and handler.failed:
+                outcome = "error"
+            elif outcome == "ok" and handler.no_data:
+                outcome = "no_data"
             span = " ".join(f"{k}={kw[k]}" for k in ("start", "end", "period") if kw.get(k))
             n = len(tickers.split()) if isinstance(tickers, str) else len(tickers)
             on_call(CallRecord("yahoo", f"yfinance download {n} ticker(s) {span}".strip(), None, 0, tick() - start, outcome))
@@ -176,11 +221,13 @@ def recorded_download(on_call: Callable[[CallRecord], None], download=None, cloc
 
 @dataclass
 class Meter:
-    """One source's asks in one phase: port calls, rows served, seconds, retries, rate-limit refusals (each try), failed asks (after
-    retries), asks answered with no data (NoData, NotPublished), and asks not made (source paused or stopped)."""
+    """One source's asks in one phase: port calls, rows served, asks answered with an empty frame, seconds, retries, rate-limit
+    refusals (each try), failed asks (after retries), asks answered with no data (NoData, NotPublished), and asks not made (source
+    paused or stopped)."""
 
     asks: int = 0
     rows: int = 0
+    empty: int = 0
     seconds: float = 0.0
     retries: int = 0
     limit_hits: int = 0
@@ -203,6 +250,7 @@ class Verify:
         self.walls: dict[tuple[str, str], float] = {}
         self.errors: list[str] = []
         self.paused: dict[str, str] = {}
+        self.paused_in: dict[str, str] = {}  # the phase each paused source paused in
         self.last = ""  # the outcome of the last ask: ok, no_data, error or skipped
         self._in_row: Counter = Counter()
         self._stopped: set[tuple[str, str]] = set()
@@ -258,6 +306,7 @@ class Verify:
         m.retries += max(0, tries - 1)
         if error is None:
             m.rows += len(data) if isinstance(data, pd.DataFrame | list | dict) else 0
+            m.empty += int(isinstance(data, pd.DataFrame) and data.empty)
             self._in_row[(name, phase)] = 0
             self.last = "ok"
             return data
@@ -275,11 +324,25 @@ class Verify:
         self.note(f"{name} {phase} {label}: {type(error).__name__}" + (f": {error}" if isinstance(error, SourceError) else ""))
         if isinstance(error, Paused):
             self.paused[name] = self.scrub(error.reason)
+            self.paused_in[name] = phase
             return
         self._in_row[(name, phase)] += 1
         if self._in_row[(name, phase)] >= self.max_in_row:
             self._stopped.add((name, phase))
             self.note(f"{name} {phase}: stopped after {self.max_in_row} failures in a row; not asked again in this phase")
+
+    def state(self, name: str, phase: str) -> dict:
+        """How fully a source was measured in a phase: measured; paused (in this phase: asked, then not asked again); skipped (paused
+        in an earlier phase: not asked); stopped (failures in a row); not asked. reason says why for all but measured."""
+        m = self.meters.get((name, phase), Meter())
+        if (name, phase) in self._stopped:
+            return {"state": "stopped", "reason": f"stopped in {phase} after {self.max_in_row} failure(s) in a row"}
+        if name in self.paused and (self.paused_in[name] == phase or m.skipped):
+            where = self.paused_in[name]
+            return {"state": "paused" if where == phase else "skipped", "reason": f"paused in {where}: {self.paused[name]}"}
+        if not m.asks:
+            return {"state": "not asked", "reason": f"not asked in {phase}"}
+        return {"state": "measured", "reason": ""}
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -313,10 +376,24 @@ def verify_config(cfg: dict, cache: Path) -> dict:
     return out
 
 
-def _builder(now: datetime, download, clock, sleep):
+def default_sources(cfg: dict) -> list[str]:
+    """Every source config names for a data set verify measures (MEASURED), in config.SOURCE_NAMES order."""
+    named = {n for d in MEASURED for n in orders(cfg).get(d, [])}
+    return [n for n in config.SOURCE_NAMES if n in named]
+
+
+def _builder(now: datetime, download, clock, sleep, session=None):
     def build(cfg: dict, env: Mapping[str, str], calendar: CalendarRef, on_call: Recorder) -> SourceSet:
         return config.build_sources(
-            cfg, env, calendar=calendar, now=lambda: now, on_call=on_call, download=recorded_download(on_call, download, clock), sleep=sleep
+            cfg,
+            env,
+            calendar=calendar,
+            now=lambda: now,
+            on_call=on_call,
+            session=session,
+            download=recorded_download(on_call, download, clock),
+            clock=clock,
+            sleep=sleep,
         )
 
     return build
@@ -352,9 +429,10 @@ def speed(meter: Meter, requests: list[dict], wall: float | None) -> dict:
         "wall_seconds": None if wall is None else round(wall, 1),
         "asks": meter.asks,
         "rows": meter.rows,
+        "empty": meter.empty,
         "rows_per_second": round(meter.rows / wall, 1) if wall else None,
         "requests": len(requests),
-        "failed_requests": sum(r["outcome"] not in ("ok", "warm_up") for r in requests),
+        "failed_requests": sum(r["outcome"] not in ("ok", "warm_up", "no_data") for r in requests),
         "rate_limited_requests": sum(r["outcome"] == "rate_limited" for r in requests),
         "limit_hits": meter.limit_hits,
         "retries": meter.retries,
@@ -446,19 +524,51 @@ def _close(x: float, y: float, tol: float = ACTION_TOL) -> bool:
     return abs(x / y - 1) <= tol if y else x == y
 
 
-def actions_agreement(found: Mapping[str, list[Action]], covered: Mapping[str, set[str]], implied: list[Action], universe: set[str], sample: set[str]) -> dict:
+def actions_agreement(
+    found: Mapping[str, list[Action]],
+    covered: Mapping[str, set[str]],
+    implied: list[Action],
+    universe: set[str],
+    sample: set[str],
+    *,
+    own_prev_close: Iterable[str] = (),
+) -> dict:
     """Corporate actions per source (splits and bonuses, dividends, and both on the sample's stocks, which every source was asked
     for), each pair of sources on the stocks both were asked for (sorted names), and how many of each source's splits NSE's
-    prev_close shows (implied, on the same ex-date with the same ratio)."""
-    shown = _splits(implied, universe)
+    prev_close shows (implied, on the same ex-date with the same ratio).
+
+    Per source, of its actions on the sample's stocks: confirmed, those another source gives on the same ex-date with the same ratio
+    or amount (within ACTION_TOL), or for a split NSE's prev_close shows, except for own_prev_close (the sources whose bars the
+    prev_close came from: their splits are built from it, so it can't confirm them); differs, those another source gives on the same
+    ex-date with another ratio or amount, and nobody confirms."""
+    shown, own = _splits(implied, universe), set(own_prev_close)
     out = {"sources": {}, "pairs": {}, "prev_close": {}}
     for name, acts in found.items():
         sp, dv = _splits(acts, covered[name]), _dividends(acts, covered[name])
-        on_sample = len(_splits(acts, sample & covered[name])) + len(_dividends(acts, sample & covered[name]))
-        out["sources"][name] = {"stocks": len(covered[name]), "splits": len(sp), "dividends": len(dv), "found_on_sample": on_sample}
+        on = sample & covered[name]
+        mine_s, mine_d = _splits(acts, on), _dividends(acts, on)
+        others = [o for o in found if o != name]
+        theirs_s = [_splits(found[o], on & covered[o]) for o in others] + ([] if name in own else [shown])
+        theirs_d = [_dividends(found[o], on & covered[o]) for o in others]
+        confirmed = differs = 0
+        for mine, theirs in ((mine_s, theirs_s), (mine_d, theirs_d)):
+            for key, value in mine.items():
+                given = [t[key] for t in theirs if key in t]
+                agrees = any(_close(value, g) for g in given)
+                confirmed += int(agrees)
+                differs += int(bool(given) and not agrees)
+        out["sources"][name] = {
+            "stocks": len(covered[name]),
+            "splits": len(sp),
+            "dividends": len(dv),
+            "found_on_sample": len(mine_s) + len(mine_d),
+            "confirmed": confirmed,
+            "differs": differs,
+        }
         if implied:
             mine = {k: r for k, r in sp.items() if k[0] in universe}
-            out["prev_close"][name] = {"splits": len(mine), "shown": sum(k in shown and _close(r, shown[k]) for k, r in mine.items())}
+            shows = sum(k in shown and _close(r, shown[k]) for k, r in mine.items())
+            out["prev_close"][name] = {"splits": len(mine), "shown": shows, "own": name in own}
     for a, b in itertools.combinations(sorted(found), 2):
         common = covered[a] & covered[b]
         sa, sb = _splits(found[a], common), _splits(found[b], common)
@@ -598,12 +708,16 @@ def _checked(sources, years, limit, sample) -> list[str]:
 class _Study:
     """The state of one verify run, phase by phase."""
 
-    def __init__(self, cfg, names, registry, v: Verify, calendar: CalendarRef, env, now, years, symbols, limit, sample, sleep):
+    def __init__(self, cfg, names, registry, v: Verify, calendar: CalendarRef, env, now, years, symbols, limit, sample, sleep, keep=None):
         self.cfg, self.names, self.registry, self.v, self.calendar = cfg, names, registry, v, calendar
         self.env, self.now, self.years, self.limit, self.sample_size, self.sleep = env, now, years, limit, sample, sleep
         self.given = symbols
+        self.keep = keep  # called at each phase: the writer lock's refresh, so a long run isn't reclaimed as stale
         self.res: dict = {
             "run": {},
+            "left_out": {},
+            "states": {},
+            "paused": {},
             "speed": {},
             "quality": {},
             "coverage": {},
@@ -638,7 +752,8 @@ class _Study:
         for name in self.names:
             if name not in self.registry:
                 need = [c for c in CREDENTIALS if unset(self.env.get(c))] if name == "smartapi" else []
-                self.v.note(f"{name} left out: {', '.join(need)} not set" if need else f"{name} left out: not built")
+                self.res["left_out"][name] = f"left out: {', '.join(need)} not set" if need else "left out: not built"
+                self.v.note(f"{name} {self.res['left_out'][name]}")
         self.names = [n for n in self.names if n in self.registry]
         run["calendar"] = "given" if calendar_given else self._calendar()
         run["start"], run["end"], run["sessions"] = window(self.calendar, self.now, self.years, self.cfg["session"]["finalAfterIST"])
@@ -683,6 +798,8 @@ class _Study:
 
     # --- fetching phases --------------------------------------------------------------------------------------------------------
     def phase(self, name: str) -> None:
+        if self.keep is not None:
+            self.keep()
         self.v.recorder.phase = name
         log.info("verify: %s", name)
 
@@ -774,11 +891,12 @@ class _Study:
         tol = cfg.get("sampleCheck", {})
         price_tol, volume_tol = float(tol.get("priceTol", 0.005)), float(tol.get("volumeTol", 0.05))
         universe = set(run["universe"])
-        implied = []
+        implied, own = [], set()
         for name in whole:
             raw = _concat(self.backfill.get(name, []))
             if len(raw) and raw.prev_close.notna().any():
                 implied += [a for a in implied_actions(raw) if run["start"] <= a.ex_date <= run["end"]]
+                own.add(name)
         actions_all = [a for acts in self.found.values() for a in acts] + implied
         kept: dict[str, pd.DataFrame] = {}
         for name in self.has(DailyBars):
@@ -792,7 +910,7 @@ class _Study:
         self.mismatches.append(mism)
         self._index_measures(expected, price_tol)
         if self.found or implied:
-            res["actions"] = actions_agreement(self.found, self.covered, implied, universe, set(run["sample"]))
+            res["actions"] = actions_agreement(self.found, self.covered, implied, universe, set(run["sample"]), own_prev_close=own)
             prev = {f"{n} prev_close" for n in whole}
             tagged = [a for a in actions_all if a.source != "nse_prev_close"] + [
                 Action(a.symbol, a.ex_date, a.kind, a.ratio, a.amount, next(iter(sorted(prev)), a.source)) for a in implied
@@ -802,6 +920,12 @@ class _Study:
             res["speed"][name] = {
                 p: speed(self.v.meters[(name, p)], self.v.recorder.of(name, p), self.v.walls.get((name, p))) for p in PHASES if (name, p) in self.v.meters
             }
+            res["states"][name] = {p: self.v.state(name, p) for p in PHASES if (name, p) in self.v.meters}
+            for p in ("daily", "backfill", "index"):  # depth probes before a source's history begin are empty by design
+                m = self.v.meters.get((name, p))
+                if m is not None and m.asks and m.empty == m.asks:
+                    self.v.note(f"{name} {p}: every answer was empty ({m.asks} ask(s))")
+        res["paused"] = {n: {"phase": self.v.paused_in[n], "reason": r} for n, r in self.v.paused.items()}
         res["suggested"] = suggest(res, cfg, self.registry)
 
     def _index_measures(self, expected: list[str], price_tol: float) -> None:
@@ -841,9 +965,31 @@ def _wall(res: dict, name: str, phase: str) -> float | None:
     return res["speed"].get(name, {}).get(phase, {}).get("wall_seconds")
 
 
+def _unmeasured(res: dict, dataset: str, name: str) -> str | None:
+    """Why a source was not fully measured for a data set (None when it was): not asked for, left out, or not measured in one of the
+    data set's phases (NEEDS: paused, skipped after a pause, stopped, not asked)."""
+    if name not in res["run"].get("asked", []):
+        return "not in --sources"
+    if name in res.get("left_out", {}):
+        return res["left_out"][name]
+    states = res.get("states", {}).get(name, {})
+    for phase in NEEDS[dataset]:
+        state = states.get(phase, {"state": "not asked", "reason": f"not asked in {phase}"})
+        if state["state"] != "measured":
+            return state["reason"]
+    return None
+
+
+def _asks(res: dict, name: str, phases: Iterable[str]) -> tuple[int, int]:
+    """(asks, empty answers) of a source over phases."""
+    sp = res["speed"].get(name, {})
+    return sum(sp.get(p, {}).get("asks") or 0 for p in phases), sum(sp.get(p, {}).get("empty") or 0 for p in phases)
+
+
 def suggest(res: dict, cfg: dict, registry: Mapping[str, object]) -> dict:
-    """A suggested order per measured data set (MEASURED), the numbers behind it and the rule it was ranked by. Sources in config's
-    order that verify didn't measure are appended in their config order. Config is not changed."""
+    """A suggested order per measured data set (MEASURED), the numbers behind it and the rule it was ranked by. Only sources fully
+    measured for the data set are ranked; the rest of config's order and any source not fully measured follow, "not measured" with
+    the reason (_unmeasured). Config is not changed."""
     run, current = res["run"], orders(cfg)
     out = {}
     bars = {}
@@ -851,18 +997,22 @@ def suggest(res: dict, cfg: dict, registry: Mapping[str, object]) -> dict:
         per_stock = getattr(registry.get(name), "whole_market", False) is not True
         backfill = _wall(res, name, "backfill")
         projected = backfill * len(run["universe"]) / max(1, len(run["sample"])) if per_stock and backfill is not None else backfill
+        served = res["quality"][name]["rows"]
+        asks, empty = _asks(res, name, NEEDS["dailyBars"])
         bars[name] = {
+            "rows": res["quality"][name]["kept"],
             "coverage": res["coverage"].get(name),
             "agreement": _mean([p["share"] for pair, p in res["agreement"].items() if name in pair.split(" vs ")]),
-            "rejected_rows": res["quality"][name]["rejected_rows"],
+            "rejected_per_1000": round(1000 * res["quality"][name]["rejected_rows"] / served, 1) if served else None,
+            "empty_answers": empty,
+            "asks": asks,
             "limit_hits": _total(res, name, "limit_hits"),
             "errors": _total(res, name, "errors"),
             "daily_seconds": _wall(res, name, "daily"),
             "full_backfill_seconds": None if projected is None else round(projected, 1),
             "earliest": res["depth"].get(name, {}).get("earliest"),
-            "rows": res["quality"][name]["kept"],
         }
-    out["dailyBars"] = _ranked(bars, current.get("dailyBars", []), _bars_key, BARS_BASIS)
+    out["dailyBars"] = _ranked(res, "dailyBars", bars, current.get("dailyBars", []), _bars_key, BARS_BASIS)
     index = {}
     idx_bars, idx_agree = res["index"].get("bars", {}), res["index"].get("agreement", {})
     sessions = len(run["sessions"])
@@ -875,29 +1025,38 @@ def suggest(res: dict, cfg: dict, registry: Mapping[str, object]) -> dict:
             "limit_hits": _total(res, name, "limit_hits"),
             "seconds": _wall(res, name, "index"),
         }
-    out["indexBars"] = _ranked(index, current.get("indexBars", []), _index_key, INDEX_BASIS)
+    out["indexBars"] = _ranked(res, "indexBars", index, current.get("indexBars", []), _index_key, INDEX_BASIS)
     acts = {}
     for name, s in res["actions"].get("sources", {}).items():
-        prev = res["actions"].get("prev_close", {}).get(name, {})
         acts[name] = {
+            "confirmed": s["confirmed"],
+            "differs": s["differs"],
             "found_on_sample": s["found_on_sample"],
             "splits": s["splits"],
             "dividends": s["dividends"],
             "stocks": s["stocks"],
-            "prev_close_shows": f"{prev['shown']} of {prev['splits']}" if prev else None,
+            "prev_close_shows": _shows(res["actions"], name),
             "errors": _total(res, name, "errors"),
         }
-    out["corporateActions"] = _ranked(acts, current.get("corporateActions", []), _actions_key, ACTIONS_BASIS)
+    out["corporateActions"] = _ranked(res, "corporateActions", acts, current.get("corporateActions", []), _actions_key, ACTIONS_BASIS)
     return out
 
 
-BARS_BASIS = "rows served first, then coverage of the sample's stock-days, agreement with the other sources, no rate-limit refusals, the daily update's seconds"
+BARS_BASIS = (
+    "rows kept (none ranks last), then coverage of the sample's stock-days, agreement with the other sources, the fewest empty answers "
+    "per ask, no rate-limit refusals, the daily update's seconds"
+)
 INDEX_BASIS = "coverage of every index's sessions (Sensex included), then agreement, no rate-limit refusals, seconds"
-ACTIONS_BASIS = "splits and dividends found on the sample's stocks (every source was asked for them), then errors"
+ACTIONS_BASIS = (
+    "actions on the sample's stocks that another source confirms (same ex-date, same ratio or amount; or NSE's prev_close for a split, "
+    "except for the source built from it), then the fewest another source gives otherwise, then the most found, then errors"
+)
 
 
 def _bars_key(r: dict) -> tuple:
-    return r["rows"] == 0, -round(r["coverage"] or 0, 3), -round(r["agreement"] or 0, 3), r["limit_hits"] > 0, r["daily_seconds"] or math.inf
+    empty = r["empty_answers"] / r["asks"] if r["asks"] else 0.0
+    seconds = r["daily_seconds"] or math.inf
+    return r["rows"] == 0, -round(r["coverage"] or 0, 3), -round(r["agreement"] or 0, 3), round(empty, 3), r["limit_hits"] > 0, seconds
 
 
 def _index_key(r: dict) -> tuple:
@@ -905,13 +1064,21 @@ def _index_key(r: dict) -> tuple:
 
 
 def _actions_key(r: dict) -> tuple:
-    return -(r["found_on_sample"] or 0), r["errors"]
+    return -r["confirmed"], r["differs"], -(r["found_on_sample"] or 0), r["errors"]
 
 
-def _ranked(rows: dict[str, dict], current: list[str], key: Callable[[dict], tuple], basis: str) -> dict:
+def _ranked(res: dict, dataset: str, rows: dict[str, dict], current: list[str], key: Callable[[dict], tuple], basis: str) -> dict:
+    """order: the fully measured sources ranked by key (config order, then name, breaks ties), then the others, config's first, in
+    order; ranked: the ranked part; not_measured: source -> why; rows: every source's numbers, measured or not."""
     position = {n: i for i, n in enumerate(current)}
-    order = sorted(rows, key=lambda n: (*key(rows[n]), position.get(n, len(position)), n))
-    return {"order": order + [n for n in current if n not in rows], "not_measured": [n for n in current if n not in rows], "rows": rows, "basis": basis}
+    names = [*current, *sorted(n for n in rows if n not in position)]
+    not_measured = {}
+    for name in names:
+        why = _unmeasured(res, dataset, name) or (None if name in rows else "no numbers")
+        if why:
+            not_measured[name] = why
+    ranked = sorted((n for n in rows if n not in not_measured), key=lambda n: (*key(rows[n]), position.get(n, len(position)), n))
+    return {"order": ranked + list(not_measured), "ranked": ranked, "not_measured": not_measured, "rows": rows, "basis": basis}
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -935,6 +1102,61 @@ PHASE_TITLES = {
     "depth": "history depth probes",
     "stress": "rate-limit steps",
 }
+MAX_ERRORS_SHOWN = 50
+SPEED_HEAD = (
+    "source",
+    "seconds",
+    "asks",
+    "requests",
+    "failed requests",
+    "rows",
+    "empty",
+    "rows/s",
+    "rate-limit hits",
+    "retries",
+    "errors",
+    "no data",
+    "skipped",
+)
+SPEED_KEYS = (
+    "wall_seconds",
+    "asks",
+    "requests",
+    "failed_requests",
+    "rows",
+    "empty",
+    "rows_per_second",
+    "limit_hits",
+    "retries",
+    "errors",
+    "no_data",
+    "skipped",
+)
+QUALITY_HEAD = [
+    "source",
+    "stocks",
+    "rows",
+    "coverage (sample)",
+    "missing stock-days",
+    "rejected rows",
+    "rejected per 1000",
+    "jump warnings",
+    "rows on no session",
+    "latest",
+]
+BARS_HEAD = (
+    "rows",
+    "coverage",
+    "agreement",
+    "rejected_per_1000",
+    "empty_answers",
+    "asks",
+    "limit_hits",
+    "errors",
+    "daily_seconds",
+    "full_backfill_seconds",
+    "earliest",
+)
 AGREEMENT_HEAD = ["pair", "common", "agreeing", "share", "open", "high", "low", "close", "volume", "mismatch stocks"]
 
 
@@ -950,12 +1172,11 @@ def summary_md(res: dict) -> str:
     if nofile := run.get("no_file_sessions"):
         shown = ", ".join(nofile[:10]) + (f" ... {nofile[-1]}" if len(nofile) > 10 else "")
         lines += [f"Sessions no whole-market source had a file for ({len(nofile)}; a holiday the calendar lacks shows here): {shown}.", ""]
-    speed_head = ["source", "seconds", "asks", "requests", "rows", "rows/s", "rate-limit hits", "retries", "errors", "no data"]
-    keys = ("wall_seconds", "asks", "requests", "rows", "rows_per_second", "limit_hits", "retries", "errors", "no_data")
+    lines += _not_measured_md(res)
     for phase, what in PHASE_TITLES.items():
-        rows = [[name, *(sp[phase].get(k) for k in keys)] for name, sp in res.get("speed", {}).items() if phase in sp]
+        rows = [[name, *(sp[phase].get(k) for k in SPEED_KEYS)] for name, sp in res.get("speed", {}).items() if phase in sp]
         if rows:
-            lines += [f"## Speed: {phase} ({what})", "", *_table(speed_head, rows), ""]
+            lines += [f"## Speed: {phase} ({what})", "", *_table(list(SPEED_HEAD), rows), ""]
     if res.get("quality"):
         rows = []
         for name, q in res["quality"].items():
@@ -968,13 +1189,13 @@ def summary_md(res: dict) -> str:
                     res["coverage"].get(name),
                     q["missing_stock_days"],
                     rejected,
+                    round(1000 * q["rejected_rows"] / q["rows"], 1) if q["rows"] else None,
                     q["jump_warnings"],
                     q["rows_on_non_trading_days"],
                     q["latest"],
                 ]
             )
-        head = ["source", "stocks", "rows", "coverage (sample)", "missing stock-days", "rejected rows", "jump warnings", "rows on no session", "latest"]
-        lines += ["## Data quality (backfill window, by the validation rules)", "", *_table(head, rows), ""]
+        lines += ["## Data quality (backfill window, by the validation rules)", "", *_table(QUALITY_HEAD, rows), ""]
     if res.get("agreement"):
         rows = [
             [pair, a["matched"], a["agreeing"], a["share"], *(a["columns"].get(c) for c in PRICE_COLS), a["mismatch_stocks"]]
@@ -988,7 +1209,10 @@ def summary_md(res: dict) -> str:
         if rows:
             lines += [*_table(["index pair (prices only)", "common", "share"], rows), ""]
     if res.get("sensex") is not None and res.get("index", {}).get("bars"):
-        rows = [[n, b["rows"], b["first"], b["last"], b["missing_sessions"]] if b["rows"] else [n, 0, "not served", "-", "-"] for n, b in res["sensex"].items()]
+        rows = [
+            [n, b["rows"], b["first"], b["last"], b["missing_sessions"]] if b["rows"] else [n, 0, "no answer" if b["failed"] else "not served", "-", "-"]
+            for n, b in res["sensex"].items()
+        ]  # no answer: the ask failed or was not made (see Errors and the sources not fully measured)
         lines += ["## Sensex", "", *_table(["source", "rows", "first", "last", "missing sessions"], rows), ""]
     acts = res.get("actions") or {}
     if acts.get("sources"):
@@ -1031,37 +1255,59 @@ def summary_md(res: dict) -> str:
         lines += ["## Rate-limit steps (never above the declared rate; stopped at the first refusal)", "", *_table(head, rows), ""]
     errors = res.get("errors") or []
     if errors:
-        lines += ["## Errors", "", *(f"- {e}" for e in errors[:50])]
-        lines += ([f"- ... and {len(errors) - 50} more in results.json"] if len(errors) > 50 else []) + [""]
+        cut = max(0, len(errors) - MAX_ERRORS_SHOWN)
+        lines += [f"## Errors ({len(errors)})", "", *(f"- {e}" for e in errors[:MAX_ERRORS_SHOWN])]
+        lines += ([f"- ... {cut} more not shown here; results.json has all {len(errors)}"] if cut else []) + [""]
     lines += _suggestion_md(res)
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _not_measured_md(res: dict) -> list[str]:
+    """The sources asked for that were left out, or paused, stopped or skipped in some phase (results.json: left_out, states)."""
+    lines = [f"- {n}: {why}" for n, why in res.get("left_out", {}).items()]
+    for name, states in res.get("states", {}).items():
+        reasons = list(dict.fromkeys(s["reason"] for s in states.values() if s["state"] not in ("measured", "skipped")))
+        skipped = [p for p, s in states.items() if s["state"] == "skipped"]
+        if skipped:
+            reasons.append(f"not asked in {', '.join(skipped)}")
+        if reasons:
+            lines.append(f"- {name}: " + "; ".join(reasons))
+    if not lines:
+        return []
+    return ["## Sources not fully measured (their numbers cover only what they answered; the suggested order doesn't rank them)", "", *lines, ""]
+
+
 def _shows(acts: dict, name: str) -> str:
     prev = acts.get("prev_close", {}).get(name)
-    return f"{prev['shown']} of {prev['splits']}" if prev else "-"
+    if not prev:
+        return "-"
+    return f"{prev['shown']} of {prev['splits']}" + (" (its own prev_close)" if prev.get("own") else "")
 
 
 def _suggestion_md(res: dict) -> list[str]:
     sug = res.get("suggested") or {}
     lines = ["## Suggested source order (for you to accept or change; verify does not change config)", ""]
     heads = {
-        "dailyBars": ("coverage", "agreement", "rejected_rows", "limit_hits", "errors", "daily_seconds", "full_backfill_seconds", "earliest"),
+        "dailyBars": BARS_HEAD,
         "indexBars": ("coverage", "served", "agreement", "limit_hits", "seconds"),
-        "corporateActions": ("found_on_sample", "splits", "dividends", "stocks", "prev_close_shows", "errors"),
+        "corporateActions": ("confirmed", "differs", "found_on_sample", "splits", "dividends", "stocks", "prev_close_shows", "errors"),
     }
     chosen = {}
     for dataset in MEASURED:
         s = sug.get(dataset)
         if not s or not s["rows"]:
             continue
-        chosen[dataset] = {"order": s["order"], "chosen": True}
+        missing = s["not_measured"]
+        chosen[dataset] = {"order": s["order"], "chosen": not missing}
+        if missing:
+            chosen[dataset]["_comment"] = "not chosen: " + "; ".join(f"{n} {why}" for n, why in missing.items()) + ". Measure every source first."
         lines += [f"### {dataset}: {', '.join(s['order'])}", "", f"Ranked by {s['basis']}.", ""]
         keys = heads[dataset]
-        rows = [[n, *(", ".join(r[k]) if isinstance(r[k], list) else r[k] for k in keys)] for n, r in ((n, s["rows"][n]) for n in s["order"] if n in s["rows"])]
+        rows = [[n, *(", ".join(r[k]) if isinstance(r[k], list) else r[k] for k in keys)] for n, r in ((n, s["rows"][n]) for n in s["ranked"])]
         lines += _table(["source", *(k.replace("_", " ") for k in keys)], rows)
-        if s["not_measured"]:
-            lines.append(f"\nNot measured in this run (kept at the end, in config's order): {', '.join(s['not_measured'])}.")
+        if missing:
+            lines.append("\nNot measured in this run (kept at the end, not ranked; chosen stays false until they are measured):")
+            lines += [f"- {n}: {why}" for n, why in missing.items()]
         lines.append("")
     current = res.get("run", {}).get("config_orders", {})
     rest = [d for d in current if d not in chosen]
@@ -1116,9 +1362,23 @@ def _close_sources(built) -> None:
             closer()
 
 
+@contextmanager
+def _writer_lock(cfg: dict, env: Mapping[str, str]) -> Iterator[WriterLock]:
+    """The store's writer lock for the run (Busy when an update, a backfill or another verify holds it)."""
+    lock = WriterLock(config.home(cfg, env), float(cfg["lock"]["staleAfterHours"]))
+    try:
+        lock.__enter__()
+    except Busy as exc:
+        raise Busy(f"{exc}; an update or backfill is running: run verify after it") from None
+    try:
+        yield lock
+    finally:
+        lock.__exit__(None, None, None)
+
+
 def run_compare(
     cfg: dict,
-    sources: list[str],
+    sources: list[str] | None = None,
     years: int = 2,
     limit: int | None = None,
     stress: bool = False,
@@ -1133,15 +1393,19 @@ def run_compare(
     sample: int = SAMPLE,
     clock=None,
     sleep=None,
+    session=None,
 ) -> Path:
-    """The source test (see the module docstring); returns the folder it wrote. sources: names from config.SOURCE_NAMES; years: the
-    window before the newest final session; limit: only the first N stocks of the list; stress: also the rate-limit steps.
+    """The source test (see the module docstring); returns the folder it wrote. sources: names from config.SOURCE_NAMES (None:
+    default_sources); years: the window before the newest final session; limit: only the first N stocks of the list; stress: also the
+    rate-limit steps. The store's writer lock is held for the run: Busy, before anything is built or written, when another writer
+    holds it.
 
     env (default config.load_env()), now (aware), build(cfg, env, calendar, on_call) -> SourceSet or name -> provider (default
-    config.build_sources with the run's recorder), download (yfinance.download), calendar (default: holidays from the holidays
-    sources), symbols (default: the instruments sources' list as of the newest final session), sample, clock and sleep are for tests.
-    Bad arguments raise ValueError before anything is built or written; an out inside the repository is refused."""
-    names = _checked(sources, years, limit, sample)
+    config.build_sources with the run's recorder), download (yfinance.download), session (requests' for the HTTP sources), calendar
+    (default: holidays from the holidays sources), symbols (default: the instruments sources' list as of the newest final session),
+    sample, clock and sleep are for tests. Bad arguments raise ValueError before anything is built or written; an out inside the
+    repository is refused."""
+    names = _checked(default_sources(cfg) if sources is None else sources, years, limit, sample)
     env = config.load_env() if env is None else env
     now = datetime.now(IST) if now is None else now
     if now.tzinfo is None or now.utcoffset() is None:
@@ -1149,38 +1413,39 @@ def run_compare(
     out = Path(out).expanduser() if out is not None else config.home(cfg, env) / "verify" / now.astimezone(IST).strftime("%Y%m%d-%H%M%S")
     if inside_repo(out):
         raise ValueError(f"verify writes outside the repository {config.REPO}; set MARKETDATA_HOME elsewhere: {out}")
-    out.mkdir(parents=True, exist_ok=True)
-    cache, scrub = out / CACHE, scrubber(env)
-    recorder = Recorder(scrub)
-    cal = CalendarRef(calendar if calendar is not None else Calendar({}))
-    try:
-        built = (build or _builder(now, download, clock, sleep))(verify_config(cfg, cache), env, cal, recorder)
-    except Exception:
-        shutil.rmtree(cache, ignore_errors=True)
-        if not any(out.iterdir()):
-            out.rmdir()
-        raise
-    registry = built.registry if isinstance(built, SourceSet) else dict(built)
-    v = Verify(recorder, clock=clock, sleep=sleep, scrub=scrub, max_in_row=int(cfg["quality"].get("maxFailuresInRow", MAX_IN_ROW)))
-    study = _Study(cfg, names, registry, v, cal, env, now, years, symbols, limit, sample, sleep)
-    study.res["run"].update({"started": now.isoformat(timespec="seconds"), "asked": names, "years": years, "limit": limit, "stress": stress})
-    try:
-        study.setup(calendar is not None)
-        study.fetch_daily()
-        study.fetch_backfill()
-        study.fetch_index()
-        study.fetch_actions()
-        study.fetch_depth()
-        if stress:
-            study.fetch_stress()
-        study.measure()
-    finally:
+    with _writer_lock(cfg, env) as lock:
+        out.mkdir(parents=True, exist_ok=True)
+        cache, scrub = out / CACHE, scrubber(env)
+        recorder = Recorder(scrub)
+        cal = CalendarRef(calendar if calendar is not None else Calendar({}))
         try:
-            _close_sources(built)
-        finally:
-            study.res["run"]["finished"] = datetime.now(IST).isoformat(timespec="seconds")
-            study.res["run"]["config_orders"] = orders(cfg)
-            _write(out, study.res, recorder, study.mismatches)
+            built = (build or _builder(now, download, clock, sleep, session))(verify_config(cfg, cache), env, cal, recorder)
+        except Exception:
             shutil.rmtree(cache, ignore_errors=True)
-    log.info("verify: wrote %s", out)
-    return out
+            if not any(out.iterdir()):
+                out.rmdir()
+            raise
+        registry = built.registry if isinstance(built, SourceSet) else dict(built)
+        v = Verify(recorder, clock=clock, sleep=sleep, scrub=scrub, max_in_row=int(cfg["quality"].get("maxFailuresInRow", MAX_IN_ROW)))
+        study = _Study(cfg, names, registry, v, cal, env, now, years, symbols, limit, sample, sleep, keep=lock.refresh)
+        study.res["run"].update({"started": now.isoformat(timespec="seconds"), "asked": names, "years": years, "limit": limit, "stress": stress})
+        try:
+            study.setup(calendar is not None)
+            study.fetch_daily()
+            study.fetch_backfill()
+            study.fetch_index()
+            study.fetch_actions()
+            study.fetch_depth()
+            if stress:
+                study.fetch_stress()
+            study.measure()
+        finally:
+            try:
+                _close_sources(built)
+            finally:
+                study.res["run"]["finished"] = datetime.now(IST).isoformat(timespec="seconds")
+                study.res["run"]["config_orders"] = orders(cfg)
+                _write(out, study.res, recorder, study.mismatches)
+                shutil.rmtree(cache, ignore_errors=True)
+        log.info("verify: wrote %s", out)
+        return out
