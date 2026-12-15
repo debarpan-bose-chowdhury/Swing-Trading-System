@@ -30,15 +30,14 @@ cd Swing-Trading-System
 ## 3. Install dependencies
 
 ```bash
-uv sync --python 3.12              # creates .venv from uv.lock
-uv pip install pytest pytest-cov   # test tools (not in the lock file)
+uv sync --python 3.12              # creates .venv from uv.lock, test tools included
 source .venv/bin/activate          # or prefix every command below with `uv run`
 ```
 
 ## 4. Verify the install
 
 ```bash
-pytest                              # offline: Yahoo, NSE and the broker are faked
+pytest tests/app                    # offline: Yahoo, NSE and the broker are faked
 for m in app.metadata.data_source app.metadata.filter app.metadata.notifier app.metadata.cleaner \
          app.market.migrator app.market.updator app.market.archiver \
          app.analyst.signals app.analyst.ledger \
@@ -136,7 +135,7 @@ The backtest is a separate uv project (`backtest/`) that reads `app/data/` and w
 uv run --project backtest python -m backtest.run --check
 uv run --project backtest python -m backtest.prep --check
 uv run --project backtest python -m backtest.run
-uv run --project backtest pytest -c backtest/pyproject.toml    # offline tests
+uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest    # offline tests
 ```
 
 The point-in-time universe needs NSE bhavcopy downloads (`backtest.bhav --probe` then `--download`, slow and resumable). Full guide: `doc/backtest/guide.md`.

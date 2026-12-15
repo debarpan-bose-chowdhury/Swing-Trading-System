@@ -56,11 +56,10 @@ schedule). Buckets are evaluated highest threshold first regardless of list orde
 allowed. Set `CONFIG_PATH` to use a different file. The thresholds shipped are the TDD placeholders
 (2T / 500B / 100B INR, N = 50) and still need to be tuned.
 
-Run the tests (unit tests cover every stage; the NSE and Yahoo endpoints are never contacted; needs the dependencies from
-`pyproject.toml`, e.g. `pip install -e . pytest pytest-cov`):
+Run the tests (unit tests cover every stage; the NSE and Yahoo endpoints are never contacted; `uv sync` installs pytest):
 
 ```bash
-python -m unittest discover -s tests -v   # or: pytest
+uv run pytest tests/app
 ```
 
 #### Windows Task Scheduler (one task per stage)
@@ -274,7 +273,7 @@ uv run --project backtest python -m backtest.run --losses     # one run of app/c
 uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --losses   # the simple design, app/config unchanged
 uv run --project backtest python -m backtest.run --compare --set risk.sizing.minNewOrderInr=3000   # today's names vs point-in-time, 0/50/100% write-off of vanished names
 uv run --project backtest python -m backtest.run --compare backtest/config/ablate/*.json   # switch one layer off at a time (ladder, stops, BEAR cap, heat cap, ...)
-uv run --project backtest pytest -c backtest/pyproject.toml       # offline tests
+uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest   # offline tests
 ```
 
 Point-in-time universe (needs a machine that can reach NSE): `backtest.bhav --probe`, `--download`, `--build`, then

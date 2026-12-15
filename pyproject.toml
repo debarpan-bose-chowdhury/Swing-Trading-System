@@ -14,8 +14,12 @@ dependencies = [
     "requests>=2.31",
 ]
 
+[dependency-groups]
+dev = ["pytest", "pytest-cov", "ruff==0.16.9"]
+
 [tool.pytest.ini_options]
-addopts = "--cov=app --cov-branch --cov-report=term-missing"
+addopts = "--strict-markers"
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
 testpaths = ["tests/app"]
 pythonpath = ["."]
 
@@ -30,11 +34,11 @@ exclude = ["build*", "*.egg-info*"]
 [tool.ruff]
 line-length = 160
 target-version = "py312"
-extend-exclude = ["app/data", "backtest/.venv"]
+extend-exclude = ["app/data"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "C4", "SIM", "UP", "PLW"]
 ignore = ["E731", "SIM108", "SIM117", "C408"]  # house style: named lambdas, multi-line ternaries, nested assertRaises, dict(...) test rows
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "backtest", "tests"]
+known-first-party = ["app", "backtest", "hpo", "marketdata", "tests"]

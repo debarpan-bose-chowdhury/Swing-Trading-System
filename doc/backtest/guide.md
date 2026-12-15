@@ -27,7 +27,7 @@ a Nifty 50 TRI is imported. It needs no network and writes nothing.
 Tests (offline, synthetic data):
 
 ```
-uv run --project backtest pytest -c backtest/pyproject.toml
+uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest
 ```
 
 ## 2. Prepare data on Beast

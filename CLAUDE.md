@@ -18,7 +18,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Risk: `app/risk/` reads only the targets file and its own `risk.json` (its trend test for tax deferral is `tax.deferral.trendDays`).
 
 ## Commands
-- Tests: `uv run pytest` (offline; network is faked)
+- Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop)
 - Daily order: `app.metadata.data_source` -> `app.metadata.filter` -> `app.metadata.notifier` -> `app.market.updator` -> `app.risk.surveillance`
 - Fridays: `app.analyst.signals` -> `app.risk.run` -> `app.risk.evaluate`
 - One-time: `app.market.migrator` (slow, resumable). Quarterly: `app.market.archiver`, `app.metadata.cleaner`
@@ -26,7 +26,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Replay: `app.analyst.signals --as-of YYYY-MM-DD` (read-only)
 
 ## Backtest (sibling `backtest/`, personal use, in progress)
-- Docs: `doc/backtest/guide.md` (how to run), `doc/backtest/architecture.md` (arc42), `doc/backtest/adr/`; history: `doc/backtest/history.md`. Check: `uv run --project backtest python -m backtest.run --check`. Tests: `uv run --project backtest pytest -c backtest/pyproject.toml`.
+- Docs: `doc/backtest/guide.md` (how to run), `doc/backtest/architecture.md` (arc42), `doc/backtest/adr/`; history: `doc/backtest/history.md`. Check: `uv run --project backtest python -m backtest.run --check`. Tests: `uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest`.
 - Engine: `backtest/engine/` (event-driven daily loop); strategies: `app/strategy/` (protocol, registry, `live_rules` default). Config `backtest/config/backtest.json`; realism models off by default; `backtest/config/compat.json` is the old engine's behaviour.
 - Run: `backtest.run [--overlay FILE ...] [--set risk.<path>=V|analyst.<path>=V ...] [--strategy NAME] [--start D] [--end D] [--losses]` -> `backtest/data/runs/run_*.json` and `.html` (--overlay deep-merges a partial backtest.json, stacked in order, e.g. `backtest/config/simple.json`; --set edits one live key in memory, e.g. `--set risk.sizing.minNewOrderInr=3000`; backtest keys change only through an overlay; --losses writes the trade-by-trade loss report). `--compare [OVERLAY ...] [--workers N]`: one case per overlay in parallel processes (default `backtest/config/compare/` pit_0, pit_50, pit_100, today; e.g. `--compare backtest/config/ablate/*.json` switches one layer off at a time). `--strategy NAME` that changes the class runs under the label NAME, not an overlay's `strategy.label`.
 - Holdout: the last 730 days are locked; a run without `--open-holdout` ends the day before `backtest/holdout.json`'s start. `--open-holdout` is recorded in that file (commit it); a second opening for a strategy needs `--reopen-holdout "<reason>"`. Never open the holdout unless Deba asks.

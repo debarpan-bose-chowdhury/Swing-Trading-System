@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = ["swing-trading-backtest", "numpy", "pandas>=3.0", "pyarrow>=20", "optuna>=5,<6", "cmaes>=0.12"]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest", "pytest-cov"]
 
 [tool.uv]
 # Same numpy, pandas and pyarrow as the backtest lock, so the engine behaves as it does under backtest/.
@@ -21,7 +21,8 @@ swing-trading-backtest = { path = "../backtest", editable = true }
 swing-trading-system = { path = "..", editable = true }
 
 [tool.pytest.ini_options]
-testpaths = ["../tests/hpo"]
+addopts = "--strict-markers"
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
 pythonpath = [".."]
 
 [tool.setuptools]

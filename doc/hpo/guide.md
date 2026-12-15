@@ -426,10 +426,8 @@ with `monkeypatch.setitem(engines.ENGINES, ...)` and run a small study through `
 
 ```
 uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo
-uv run --project hpo pytest tests/app -o addopts=""
+uv run ruff check hpo tests/hpo
 ```
-
-(The lint check `ruff check hpo tests/hpo` needs ruff installed; it isn't part of the HPO project.)
 
 Tests are offline and need no market data. The first is the HPO suite; the second checks the strategy side and that live
 behaviour is unchanged.

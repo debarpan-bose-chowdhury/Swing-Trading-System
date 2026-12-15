@@ -10,13 +10,14 @@ requires-python = ">=3.12"
 dependencies = ["swing-trading-system", "numpy", "pandas>=3.0", "pyarrow>=20"]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest", "pytest-cov"]
 
 [tool.uv.sources]
 swing-trading-system = { path = "..", editable = true }
 
 [tool.pytest.ini_options]
-testpaths = ["../tests/backtest"]
+addopts = "--strict-markers"
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
 pythonpath = [".."]
 
 [tool.setuptools]

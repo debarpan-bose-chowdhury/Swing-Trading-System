@@ -1,6 +1,6 @@
-"""live_rules' tunable settings: the 43 settings, paths, limits and steps of the old backtest/config/params.json (main), which
-Deba confirmed, except the sizing minimums' upper limits, widened to 30,000 and 15,000 so today's live values are inside (spec
-call 7). One constraint: a minimum adjustment no larger than a minimum new order.
+"""live_rules' tunable settings, the one source of their paths, limits and steps: 43 settings, first taken from the limits Deba
+confirmed in the old backtest/config/params.json, with the sizing minimums' upper limits widened to 30,000 and 15,000 so today's
+live values are inside (spec call 7). One constraint: a minimum adjustment no larger than a minimum new order.
 """
 
 from app.strategy.tunable import LinearConstraint, TunableParam
