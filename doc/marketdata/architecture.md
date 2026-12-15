@@ -1,0 +1,287 @@
+# Market data module: architecture (as built)
+
+How the `marketdata` package is built. How to run it is in [guide.md](guide.md). The decisions behind it are in
+[adr/](adr/). Where this text and the code differ, the code wins; the module docstrings say the same things in more detail.
+
+## 1. What it does
+
+`marketdata/` owns every piece of market data the system uses: stock and index prices, corporate actions, the instrument
+list with symbol history, market caps, the trading calendar, NSE's surveillance lists and the Nifty 50 total return index
+(TRI). One command, `python -m marketdata update`, keeps it current. Every consumer reads it through one read API,
+`marketdata.api.MarketData`, live and point in time alike.
+
+- History starts on 2007-09-17 (config `historyStart`).
+- Stocks: every NSE stock in series EQ, BE and BZ. Indices: config `indices` (`NIFTY 50`, `NIFTY BANK`, `SENSEX`) and the TRI
+  of config `tri` (`NIFTY 50`).
+- It never places an order. SmartAPI use is read only: login, logout, daily candles and the scrip master.
+
+## 2. Layout
+
+| Folder | Holds | May import |
+|---|---|---|
+| `marketdata/core/` | Pure logic: models, ports, adjustment, validation, calendar, symbol links, universe ranking. | The standard library, pandas, numpy and `marketdata.core` only. |
+| `marketdata/providers/` | One module per source. Each implements only the ports it can serve. `http.py` is the shared HTTP client. | `marketdata` |
+| `marketdata/storage/` | `duckdb_store.py` (the only code that knows DuckDB), `schema.sql` and its migrations, the writer lock. | `marketdata` |
+| `marketdata/services/` | The update, the backfill, routing and failover, rate limits, the source test (`compare.py`), the schedule helper, the mailer. | `marketdata` |
+| `marketdata/read/` | The read side behind the API: sessions, factor caches, views, status. It loads no provider. | `marketdata` |
+| `marketdata/api.py` | `MarketData`, the read API. | `marketdata` |
+| `marketdata/cli.py` | `python -m marketdata <command>`. | `marketdata` |
+| `marketdata/config.json` | Defaults. A file named by `MARKETDATA_CONFIG` overlays it. | |
+
+`marketdata/` imports nothing from `app`, `backtest` or `hpo`. `tests/marketdata/test_boundary.py` fails if it does, or if a
+core module imports anything beyond its list.
+
+Consumers reach the module through two thin adapters: `app/shared/market.py` for the live stages and `backtest/data.py` for
+the backtest and HPO.
+
+## 3. Ports
+
+A port is a small interface for one data set (`marketdata/core/ports.py`). A source implements only the ports it can
+serve. The router checks a source instance against each port with `isinstance`.
+
+| Port | Gives | Sources that serve it |
+|---|---|---|
+| `DailyBars` | Raw open, high, low, close, volume and traded value per stock and day (`bars(day)` for the whole market, `history(symbol)` per stock) | `nse_files` (whole market), `smartapi`, `yahoo` |
+| `IndexBars` | Index open, high, low, close | `nse_files`, `smartapi`, `yahoo` |
+| `CorporateActions` | Splits, bonuses and dividends with ex-dates | `nse_files` (from `prev_close`), `nse_site`, `yahoo` |
+| `Instruments` | Symbol, ISIN, series, listing date, name | `nse_site`, `nse_files`, `smartapi` (scrip master) |
+| `MarketCaps` | Market cap per stock for one session | `nse_site` |
+| `Holidays` | Trading holidays and special sessions for a year | `nse_site` |
+| `Surveillance` | ASM, GSM, trade-for-trade and price-band lists for one session | `nse_site` |
+| `TotalReturn` | A total return index | `niftyindices` (`import-tri` reads the hand-downloaded CSV) |
+| `ContractMaster` | Futures and options listed on a day, with their terms | none yet (section 9) |
+
+Every source declares its name, its limits (`SourceLimits`: calls a second, minimum gap, rows and symbols a call, history
+start, hourly budget) and the environment variables it needs (`credentials`). The limits come from config `limits.<source>`.
+
+`DailyBars.whole_market` is true for a source that gives the whole market in one call. On a source that also serves
+`Instruments`, it also means the source can give a past day's instrument list, not only today's.
+
+## 4. Routing and failover
+
+Config `sources.<dataset>.order` lists the sources of each data set in order. `services/routing.py` asks the first. It moves
+to the next one, for what is still missing, when:
+
+- the source raises a source error after its retries (a `source_failed` warning);
+- the source has nothing for that day (`NoData`, a `source_no_data` warning; an empty answer, not a failure);
+- the answer is empty, for the data sets where an empty answer means a failure (bars, index bars, TRI, caps, surveillance,
+  instruments and the contract data sets);
+- its circuit breaker is open, or it paused itself (a refused login);
+- its history starts after the date asked.
+
+Rules that keep this safe:
+
+- **Retries.** Every call is retried 3 times with 2, 4 and 8 seconds of backoff and some jitter. "Not published yet", "no
+  data" and "paused" are not retried.
+- **Rate limits.** Each source has one token bucket. It spaces calls by `max(1 / callsPerSecond, minGapSeconds)` and keeps an
+  hour's calls within `hourlyBudget`. Calls are asked one after another; there is no worker pool, because the bucket spaces
+  calls from the end of each call.
+- **Circuit breaker.** After `breaker.tripAfter` (5) rate-limit refusals in a row, a source is not called again this run and
+  the next source takes over. Calls already made are not repeated.
+- **A refused SmartAPI login** is recorded in the store. Later runs skip SmartAPI until `clear-refusal smartapi`, so a wrong
+  MPIN costs one refused login, not one per retry.
+- **A source whose credentials are not all set** is left out of the run with one log line. The other sources still run.
+- **Every stored row records its source.**
+- **Sample check.** After each session's bars, `sampleCheck.stocks` (25) stocks are fetched again from the next source and
+  compared (`priceTol` 0.005, `volumeTol` 0.05). A disagreement is a `drift` issue. The backup's rows are never stored.
+
+Until Deba runs the source test (`verify`) and picks an order, every order is a placeholder and marked `"chosen": false`.
+`status` says so.
+
+## 5. Quality checks
+
+Rows are checked before anything is stored (`core/validate.py`, config `quality`):
+
+- Row rules drop a bad row: schema, empty value, OHLC order, duplicate in the batch, a non-trading day, a price of 0 or less.
+- A jump of more than `maxJumpWithoutAction` (35%) with no action that explains it is a warning, never a rejection.
+- A whole-market file with fewer than `minStocksPerDay` (1,000) rows is rejected whole, and the next source is asked.
+- A per-stock history fetch with more than `rejectShareRollback` (20%) of its rows rejected is dropped whole.
+- A stock missing from every source on a day gets an `issues` row. No price is made up. The rest of the day lands.
+
+## 6. Storage
+
+One DuckDB file, `<home>/marketdata.duckdb`. The home is `MARKETDATA_HOME`, else config `paths.home`, else `C:\MarketData` on
+Windows and `~/.marketdata` elsewhere. The store refuses a home inside the repository.
+
+### Tables
+
+Every table is keyed by `instrument_id`, never by a bare symbol. A stock, an index, a future and an option on the same name
+can sit side by side.
+
+| Table | Key | Holds |
+|---|---|---|
+| `instruments` | `instrument_id` | kind (`equity`, `index`, `future`, `option`), segment, current symbol, underlying, expiry, strike, option type, lot and tick size, ISIN, series, name, listed, delisted, first seen |
+| `bars` | `instrument_id`, `date` | raw open, high, low, close, previous close, volume, value, open interest (empty for stocks), source, first seen |
+| `actions` | `instrument_id`, `ex_date`, `kind` | split, bonus or dividend: ratio or amount, source, first seen |
+| `symbol_links` | `old`, `new`, `date` | renames and ISIN chains (refused, held and inferred flags) |
+| `market_caps` | `instrument_id`, `date` | market cap, source |
+| `calendar` | `date` | `trading`, `holiday` or `special` |
+| `surveillance` | `date`, `list`, `instrument_id` | stage or band, source |
+| `tri` | `index`, `date` | value, source |
+| `runs` | `run_id` | each update, backfill or maintenance write: start, end, status, kind, whether it is still running |
+| `calls` | `call_id` | each source call: source, what, ok, rows, seconds, error |
+| `issues` | `issue_id` | each rejected row, gap, drift or failed step, and why |
+| `meta` | `key` | the schema version, the generation, and the run marks (where the backfill, actions and contracts have got to) |
+
+Instrument ids are integers the store assigns. A rename, or a new ISIN after a face-value split, keeps the same id through
+`symbol_links`, so a stock's history stays one series. A retired symbol that NSE gives to a new company gets a new id.
+
+Schema changes are numbered migrations (`storage/migrations.py`). An applied migration is never edited. A read-only open of a
+store behind the newest migration refuses with "run python -m marketdata update once to migrate it".
+
+### One writer, many readers
+
+- **Writer lock.** The update, the backfill, `verify`, `import-tri` and `clear-refusal` take `<home>/writer.lock` (created with
+  `O_CREAT | O_EXCL`). A second writer gets `Busy` (exit 2). A lock left behind is reclaimed when its PID is dead, or when it
+  is older than `lock.staleAfterHours` (6).
+- **Writes.** A write is one transaction: all of its rows land or none do. A day's bars are one write.
+- **Short connections.** DuckDB lets one process write a file, and on Windows a writer blocks every other open. So the writer
+  opens its read-write connection only inside a write. A reader opens a read-only connection per call and closes it at once.
+- **Bounded waits.** A reader that meets a write retries with backoff for up to `lock.readerWaitSeconds` (120), then raises
+  `Busy`.
+- **Generation counter.** Every committed write adds one to `meta.generation` in the same transaction. A reader reads it when it
+  opens a connection and drops its caches when it has moved, so an open `MarketData` sees each new day.
+- **Running mark.** An update or backfill marks its `runs` row running from start to finish. The live stages read it and wait
+  (exit 3, retried) instead of reading half a run. A mark left by a crash is ignored after `lock.staleAfterHours`.
+
+## 7. Read API
+
+```python
+md = MarketData.open()                        # read-only; the home from MARKETDATA_HOME or config
+md.calendar()                                 # trading days, rebalance and execution dates
+md.bars(symbols, start, end, adjust="splits", adjusted_as_of=None, kind="equity")   # long frame
+md.panel(field, symbols, start, end, adjust="splits", adjusted_as_of=None, kind="equity")   # date x symbol
+md.frame_compat(symbol, start, end, adjusted_as_of=None)   # Ticker, Date, Open, High, Low, Close, AdjClose, Volume
+md.index(name, start, end) ; md.tri(name, start, end)
+md.instruments(kind="equity", underlying=None, expiry=None)
+md.actions(symbols, start, end, basis="raw", adjusted_as_of=None)
+md.universe("live" | "pit", rules) ; md.membership(rules)
+md.surveillance() ; md.status() ; md.require_fresh(now, catch_up)
+md.as_of(t)                                   # a view cut at day t
+with md.reading(): ...                        # many calls on one connection
+```
+
+- **Raw prices, adjusted on read.** The store keeps raw prices and an actions table. `adjust` is `"raw"`, `"splits"` (the
+  default) or `"total"` (splits and dividends). A split or bonus scales earlier prices by its ratio. A dividend scales earlier
+  prices by `1 - dividend / previous close`. Traded value stays raw, because it is money.
+- **`frame_compat`** gives the columns the app and backtest used before: `Close` split-adjusted, `AdjClose` adjusted for splits
+  and dividends.
+- **`as_of(t)`** is a view whose every method is cut at day `t`: no bar, action, cap, list, rename or run learnt after `t`
+  reaches it. Actions carry `first_seen`, so a split announced late is not visible earlier. One exception: calendar rows have
+  no first-seen day, so a holiday NSE added later at short notice shows in earlier views too.
+- **`adjusted_as_of=d`** adjusts only with the actions known on day `d`, and changes nothing else. A stock renamed after `d` is
+  still found by its name now. The backtest uses it to freeze in-sample prices (ADR 6).
+- **`kind=`** reads another instrument kind (`"index"`, `"future"`, `"option"`). A future's or an option's rows add
+  `open_interest`. `frame_compat` and `actions` are for stocks only.
+- **`reading()`** holds one connection across a block of calls: one snapshot, one open. It is for seconds, not hours: the
+  update waits while it is held.
+- **Unknown symbols** are left out of `bars`, `panel` and `frame_compat` without a warning, and an older symbol comes back under
+  the name it holds now.
+- **Universe.** `universe("live", rules)` gives the market-cap buckets from the app's `filter` block. `universe("pit", rules)`
+  and `membership(rules)` give the point-in-time liquidity membership, dead names included, ranked on the weekly rebalance
+  dates from stored traded value. The rules (thresholds, band sizes) are the caller's; the module holds only the data.
+- Factor schedules are cached in one LRU cache of 4,096 entries per `MarketData`.
+
+## 8. The daily run, at least once
+
+### Order of steps
+
+`python -m marketdata update` brings the store up to the newest final session. NSE marks a session final at 20:00 IST
+(`session.finalAfterIST`). The run never means "fetch today": it looks at the newest stored session of each data set and
+fetches every session since.
+
+calendar → stock bars, one day at a time (each day's instrument list, listings, delistings and renames with its bars) →
+sample check → instruments (today's list) → market caps → index bars → corporate actions → surveillance lists → TRI →
+futures and options → health summary (and mail, when set).
+
+Each step commits on its own. A failed step is an `issues` row; the run goes on with the next step, and the next run tries the
+failed one again. Running twice does nothing the second time.
+
+Exit codes: 0 ok, 1 failed or partial, 2 busy, 3 behind (the newest session is not out yet, or the history needs a backfill).
+
+### Three layers of "at least once"
+
+1. **Windows Task Scheduler.** `schedule --install` creates the task "MarketData Update": daily at 20:30 IST and again every
+   30 minutes for 3 hours, at start-up (5 minutes delay) and at log-on (2 minutes delay). It runs a missed start as soon as it
+   can, wakes the PC, runs whether or not the user is logged on, starts no second copy while one runs, and restarts a failed
+   run every 30 minutes up to 6 times. `update --scheduled` reports busy and behind to Task Scheduler as 0, because a restart
+   can't fix either; the next trigger catches up.
+2. **Catch-up inside the run.** Every run fills all sessions since the newest one stored. After a week offline, the first run
+   back fetches the whole week, with its listings and renames on their own days.
+3. **A freshness guard in the consumers.** `md.status()` says which final sessions are missing and whether a run is still
+   writing. The live stages wait (exit 3, retried) until the store holds their day. `md.require_fresh(now, catch_up=True)`
+   runs the update and looks again; still missing raises `Stale`.
+
+### Missed runs
+
+Bars, indices, actions and the TRI can always be caught up: NSE keeps its day files for years and the other sources serve
+any past day. Two lists can't: NSE serves the market-cap file and the surveillance lists for the newest session only. For a
+missed day the store keeps the last known list, logs the day as a `gap` issue, and `status` shows gaps from the last 30 days.
+The Risk Manager then treats the surveillance list as stale, as its `staleExitDays` setting says.
+
+### Backfill
+
+`python -m marketdata backfill --from 2007-09-17` fills every session from the start to the newest final session that the
+store lacks. It goes day by day from the whole-market source (one write a session) and stock by stock from per-stock sources
+for any range the day files don't reach. It is resumable: a stopped backfill keeps what it stored and the next call goes on.
+`nseFiles.localDirs` (default `backtest/data/bhav/raw`, the backtest's old bhavcopy cache) is read before the network, so a
+first fill on Beast downloads only what is missing. Until a backfill has covered `historyStart`, the update reports behind.
+
+## 9. Adding derivatives
+
+The store and the read API are ready for futures and options; no source fetches them yet.
+
+- `instruments` already has kind, segment, underlying, expiry, strike, option type, lot and tick size. `bars` already has
+  `open_interest`.
+- The `ContractMaster` port gives the contracts listed on a day. A contract's day bars come through the existing `DailyBars`
+  port as the data set `contractBars`.
+- The update's last step (`services/contracts.py`) stores, per session, the contract list and the contracts' day bars. Bars
+  get the index bars' checks (prices, OHLC order, the day asked), not the stock rules. A failure there fails that step only.
+- `md.bars(..., kind="future")`, `md.panel(..., kind="option")` and `md.instruments(kind="option", underlying=..., expiry=...)`
+  read them.
+- `tests/marketdata/test_derivatives_ready.py` adds a fake futures source and a fake option without changing a port, a table
+  key or a consumer.
+
+### How to add an F&O source
+
+1. Write the provider in `marketdata/providers/`. It implements `ContractMaster` (`contracts(as_of)`, returning `Instrument`s
+   of kind `future` or `option`) and `DailyBars` (`bars(day, symbols)` with `open_interest`).
+2. Add its name to `SOURCE_NAMES` in `marketdata/config.py`.
+3. Add a `limits.<name>` block to the packaged `marketdata/config.json`. `build_sources` builds a token bucket and a breaker for
+   every name in `SOURCE_NAMES` from that block.
+4. Build it in `config.build_sources`, next to the other providers. Leave it out when its credentials are not set.
+5. In the overlay file named by `MARKETDATA_CONFIG`, add `"sources": {"contractMaster": {"order": ["<name>"], "chosen": false},
+   "contractBars": {"order": ["<name>"], "chosen": false}}`. The step runs only when both orders name a source. With one alone
+   it fetches nothing and stores nothing.
+6. If the source names an underlying differently from the store, set `underlyingAliases` in the overlay. It is given whole and
+   replaces the default (`null`: `NIFTY` → `NIFTY 50`, `BANKNIFTY` → `NIFTY BANK`). A contract whose underlying the store
+   doesn't hold is an `instrument_refused` issue; the others are stored.
+
+A name in an order that is not in the run's sources is dropped from the run's order without a message, and `status` shows
+the configured order, so spell the name exactly.
+
+### Limits today
+
+- **No history before the first run.** The step starts where the run's stock pass starts (at the latest the session before
+  the newest). There is no derivatives backfill.
+- **The backfill skips contracts.** Only the update runs the contracts step.
+- **No chunking.** `contractBars` asks for all of a session's contracts in one call. A source with a per-call symbol limit
+  needs chunking first.
+
+## 10. WAF and SOLID
+
+| Pillar | How |
+|---|---|
+| Reliability | At-least-once schedule with catch-up; freshness guard in consumers; ordered failover per data set; retries; circuit breaker; one transaction per write; resumable backfill; writer lock with bounded reader waits; a running mark readers respect. |
+| Security | Secrets only from environment variables or the git-ignored credentials file, never logged or stored (`status` says only whether they are set); read-only broker use; inputs validated before storage; no store inside the repository. |
+| Cost | One file a day for the whole market where possible; no paid service; one DuckDB file. |
+| Operational excellence | One command; `runs`, `calls` and `issues` in the store; `check`, `status` and `verify`; a run log under `<home>/logs/`; a mail when a run has news. |
+| Performance | Columnar store; short read connections; adjustment vectorised with numpy and cached; each source paced at its declared limit. |
+
+SOLID:
+
+- **Single responsibility.** One module per source, one for the store, one per run step.
+- **Open/closed.** A new source is a provider, a name and a limits block; the router doesn't change.
+- **Liskov.** Every provider passes the shared contract checks (`tests/marketdata/contract.py`) for each port it claims.
+- **Interface segregation.** One small port per data set.
+- **Dependency inversion.** Services depend on ports, never on a concrete source; only `storage/duckdb_store.py` knows DuckDB.

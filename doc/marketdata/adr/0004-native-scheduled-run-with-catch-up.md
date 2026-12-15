@@ -1,0 +1,39 @@
+# 4. A native scheduled run, at least once a day, with catch-up
+
+Date: 2026-12-14
+
+## Status
+
+Accepted (14 Dec 2026). Decided: Deba for the requirement ("The task scheduler should be atleast once and what are the
+solution if a run is missed due to device being offline", design review). Running natively rather than in Docker is plan
+decision 6.
+
+## Context
+
+The old data stages ran in Docker from several Task Scheduler entries, and some relied on timing gaps instead of locks.
+The metadata stages fetched only today's files, so a day the PC was off was a day lost. Start-up and wake triggers need
+Docker Desktop running, which is not a given after a reboot.
+
+## Decision
+
+Three layers, so no single one has to be perfect:
+
+1. **One Task Scheduler task**, "MarketData Update", created by `python -m marketdata schedule --install`: daily at 20:30
+   IST and every 30 minutes for 3 hours after, at start-up and at log-on. It runs a missed start as soon as it can, wakes the
+   PC, runs whether or not the user is logged on, starts no second copy, and restarts a failed run every 30 minutes up to 6
+   times. It runs the module natively from the repository, not in a container.
+2. **Catch-up inside the run.** The update fills every session since the newest one stored, so it is safe to run any number
+   of times and a missed run is caught up by the next one.
+3. **A freshness guard in the consumers.** The live stages read `md.status()` and wait (exit 3, retried) until the store
+   holds their day and no update is writing it.
+
+`update --scheduled` reports busy and behind to Task Scheduler as 0, since a restart can't fix either.
+
+## Consequences
+
+- Lists NSE serves for the newest session only (market caps, surveillance) can't be recovered after a missed day. The store
+  keeps the last known list and logs a `gap`; `status` and the mail show it.
+- The run log under `<home>/logs/` is the only record of a scheduled run's output.
+- The task's action runs `uv run --project <repo>\marketdata python -m marketdata update --scheduled`. The repo's shared
+  conventions (§1) ask for the environment's own `python.exe` instead; that change is still to make.
+- The analyst and risk containers read the store through a bind mount of `MARKETDATA_HOME`; this must be checked on Beast.
