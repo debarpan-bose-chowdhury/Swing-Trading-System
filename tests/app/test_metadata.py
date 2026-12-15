@@ -6,12 +6,14 @@ import tempfile
 import unittest
 import unittest.mock
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from app.cli import Gate
 from app.metadata import cleaner, common, data_source, notifier
 from app.metadata import filter as filt
+from app.stage import IST
 
 TODAY = date(2026, 9, 28)
 LOG = logging.getLogger("test")
@@ -327,10 +329,19 @@ class NotifierTests(TmpCase):
     def health(self):
         return json.loads(Path(self.cfg["paths"]["health"]).read_text())
 
+    ROW = {"Symbol": "AAA", "MarketCap": "1", "InceptionDate": "2001-03-05"}
+
     def make_all(self):
-        self.write_raw([])
+        self.write_raw([self.ROW])
         for b in self.cfg["filter"]["capBuckets"]:
-            common.write_rows(self.storage(b["name"]), [])
+            common.write_rows(self.storage(b["name"]), [self.ROW])
+
+    def unhealthy(self) -> dict:
+        with self.assertRaises(Gate):  # exit 3: the downstream stages are not ready to run
+            notifier.run(self.cfg, TODAY, LOG)
+        health = self.health()
+        self.assertEqual(health["status"], "unhealthy")
+        return health
 
     def test_healthy_when_all_present(self):
         self.make_all()
@@ -338,31 +349,34 @@ class NotifierTests(TmpCase):
             result = notifier.run(self.cfg, TODAY, LOG)
         self.assertEqual(result, self.health())
         self.assertEqual(result["status"], "healthy")
-        self.assertEqual(result["missing"], [])
+        self.assertEqual((result["missing"], result["empty"]), ([], []))
         self.assertIn("T", result["checkedAt"])
         self.assertIn("fresh data", cm.output[0])
 
     def test_unhealthy_lists_missing_bucket_file(self):
         self.make_all()
         self.storage("MidCap").unlink()
-        result = notifier.run(self.cfg, TODAY, LOG)
-        self.assertEqual(result["status"], "unhealthy")
-        self.assertEqual(result["missing"], [str(self.storage("MidCap"))])
+        self.assertEqual(self.unhealthy()["missing"], [str(self.storage("MidCap"))])
+
+    def test_unhealthy_lists_a_file_with_no_rows(self):
+        """B-5: a bucket file with only its header (a truncated or empty filter output) is not healthy."""
+        self.make_all()
+        common.write_rows(self.storage("SmallCap"), [])
+        self.assertEqual(self.unhealthy(), {**self.health(), "missing": [], "empty": [str(self.storage("SmallCap"))]})
 
     def test_unhealthy_when_raw_missing(self):
         self.make_all()
         (Path(self.cfg["paths"]["rawData"]) / f"{TODAY}.csv").unlink()
-        self.assertEqual(len(notifier.run(self.cfg, TODAY, LOG)["missing"]), 1)
+        self.assertEqual(len(self.unhealthy()["missing"]), 1)
 
     def test_yesterdays_files_do_not_count(self):
         self.write_raw([], date(2026, 9, 27))
         for b in self.cfg["filter"]["capBuckets"]:
-            common.write_rows(self.storage(b["name"], date(2026, 9, 27)), [])
-        self.assertEqual(len(notifier.run(self.cfg, TODAY, LOG)["missing"]), 4)
+            common.write_rows(self.storage(b["name"], date(2026, 9, 27)), [self.ROW])
+        self.assertEqual(len(self.unhealthy()["missing"]), 4)
 
     def test_recovers_after_unhealthy(self):
-        notifier.run(self.cfg, TODAY, LOG)
-        self.assertEqual(self.health()["status"], "unhealthy")
+        self.unhealthy()
         self.make_all()
         notifier.run(self.cfg, TODAY, LOG)
         self.assertEqual(self.health()["status"], "healthy")
@@ -389,16 +403,16 @@ class CommonTests(TmpCase):
     def test_run_stage_logs_to_file_and_exits_nonzero_on_error(self):
         def boom(cfg, today, log):
             raise RuntimeError("boom")
-        with patch.object(common, "load_config", return_value=self.cfg), self.assertRaises(SystemExit) as cm, self.assertLogs("s", "ERROR"):
+        with patch.object(common, "load_config", return_value=self.cfg), self.assertRaises(SystemExit) as cm, self.assertLogs("metadata.s", "ERROR"):
             common.run_stage("s", boom, [])
         self.assertEqual(cm.exception.code, 1)
-        self.assertTrue(any((self.root / "logs").glob("s_*.log")))
+        self.assertTrue(any((self.root / "logs").glob("metadata_s_*.log")))
 
     def test_run_stage_success_does_not_exit(self):
         called = []
         with patch.object(common, "load_config", return_value=self.cfg):
             common.run_stage("s", lambda cfg, today, log: called.append(today), [])
-        self.assertEqual(called, [date.today()])
+        self.assertEqual(called, [datetime.now(IST).date()])  # the IST date, as every stage's
 
 
 if __name__ == "__main__":

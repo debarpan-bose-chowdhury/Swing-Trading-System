@@ -39,10 +39,10 @@ rolling top-N ticker lists per market-cap bucket. Four stages, each a separate c
 | Data Source | `python -m app.metadata.data_source` | Fetches NSE `EQUITY_L.csv` (listing dates) and the Bhavcopy (PR) `mcap` file (market caps) using a cookie session and 3 retries (2s/4s/8s), inner-joins on symbol (unmatched symbols are logged and dropped) and writes `app/data/raw/<date>.csv` (`Symbol,MarketCap,InceptionDate`). Exits non-zero if the fetch never succeeds. |
 | Filter | `python -m app.metadata.filter` | Drops tickers listed less than `minInceptionDays` (365) ago, assigns each ticker to the highest bucket whose `minMarketCap` it meets, keeps the top `topN` per bucket (ties: symbol ascending) and writes `app/data/storage/<Bucket>_<date>.csv`. |
 | Cleaner | `python -m app.metadata.cleaner` | Quarterly: keeps only the newest dated file per bucket in `storage/` and in `raw/` (by filename date). Skipped unless `health.json` is healthy. |
-| Notifier | `python -m app.metadata.notifier` | Checks that today's raw file and one file per bucket exist and writes `app/data/health.json` (`status`, `checkedAt`, `missing`). Notifying the downstream Ticker Data System / Artifact Handler is out of scope and is logged only. |
+| Notifier | `python -m app.metadata.notifier` | Checks that today's raw file and one file per bucket exist and have rows, and writes `app/data/health.json` (`status`, `checkedAt`, `missing`, `empty`); unhealthy exits 3. Notifying the downstream Ticker Data System / Artifact Handler is out of scope and is logged only. |
 
 Order: daily `Data Source -> Filter -> Notifier`; quarterly (1st of Jan/Apr/Jul/Oct) `Cleaner -> Notifier`.
-Every stage logs to stdout and `app/data/logs/<stage>_<date>.log`. The date is the host's local date.
+Every stage logs to stdout and `app/data/logs/metadata_<stage>_<date>.log` (IST date).
 
 Health gating decisions (deviations from / clarifications of the TDD):
 
@@ -89,7 +89,7 @@ recent rows as CSV, rows older than 365 days as Parquet + zstd.
 | Stage | Command | When | What it does |
 |---|---|---|---|
 | Migrator | `python -m app.market.migrator` | Manual, once | Needs today's healthy `health.json`. Seeds `registry.csv` from the upstream bucket files, downloads max history (50 tickers per batch, indices one at a time), splits at the cutoff. Resumable through `migration_checkpoint.json`; writes `migration.done` when every ticker and index is settled. |
-| Updator | `python -m app.market.updator` | Daily 21:00 IST | Refreshes the registry (only if upstream is healthy *today*), backfills new tickers, gap-fills new trading days plus a 30-day lookback, rebuilds a ticker's full history on a split/dividend or when Yahoo restates stored prices, sets a ticker inactive after 5 consecutive no-data trading days. |
+| Updator | `python -m app.market.updator` | Daily 21:00 IST | Refreshes the registry (only if upstream is healthy *today*), backfills new tickers, gap-fills new trading days plus a 30-day lookback, rebuilds a ticker's full history on a split/dividend or when Yahoo restates stored prices, sets a ticker inactive after 5 consecutive no-data trading days. An empty registry (the Migrator has not run) exits 3. |
 | Archiver | `python -m app.market.archiver` | 22:00 IST on the 2nd of Jan/Apr/Jul/Oct | Moves rows older than 365 days from the fresh CSV to a Parquet partition (write temp, verify row count and keys, rename, then trim the CSV). |
 
 Storage (`app/data/market/`): `registry.csv`, `fresh/{Ticker}.csv`, `archive/{Ticker}/Compressed_{First}_{Last}.parquet`,
@@ -160,9 +160,9 @@ Risk Manager. It places no orders. Stages: Ledger (broker -> fills, book, journa
 | Signals | `python -m app.analyst.signals` | Friday 21:30 IST, repeated hourly until Sunday 22:00 | Gate (Ticker Data `status.json` ok/partial for the rebalance date, no `market/.lock`, index row present, holidays loaded, `placeholders` false), regime from the `^NSEI` close (SMA50/SMA200/ROC63, weekly persistence, BEAR immediate), per-bucket selection (liquidity, full-window trend MA, momentum, BEAR composite ranking), delta against `ledger/book.csv` (KEEP/ADD/DROP, omitted when the book is missing or older than 3 days), cost estimates, target file |
 | Ledger | `python -m app.analyst.ledger` | Mon-Fri 16:30 IST, hourly retry until 20:30 | Logs in to Angel One (client code, MPIN, TOTP from the env-file), snapshots tradebook / positions / holdings / funds, appends today's NSE DELIVERY fills of tracked tickers to `ledger/fills.csv`, replays the open-position book `ledger/book.csv` (average cost) and appends closed sales to `trading_journal.csv` (P&L, estimated charges). Reconciles against holdings: corporate action (within 1% of cost), missed buy, missed sell (ESTIMATED journal row you correct later). Seeds from `seed_positions.csv` on the first run, then keeps 30-day backups and purges snapshots after 90 days. Skips non-trading days and a day that already succeeded |
 | Probe | `python -m app.analyst.probe --check-broker` | Manual, before go-live and after any Angel One change | Logs in and prints the field names and value types (never values) each read endpoint returns, and flags missing expected fields |
-| Replay | `python -m app.analyst.signals --as-of 2026-09-25` | Manual | Read-only: prints the target JSON for that rebalance date and writes nothing |
+| Replay | `python -m app.analyst.signals --as-of 2026-09-25` | Manual | Read-only: prints the target JSON for that rebalance date and writes nothing (no log file, status, mail or lock; the log goes to stderr) |
 
-Every stage accepts `--check` (config and imports only). Exit codes: 0 ok, 1 failed, 2 busy (run lock), 3 gate not met
+Every stage accepts `--check` (config and imports; Signals also refuses placeholders, Ledger reads `seed_positions.csv`). Exit codes: 0 ok, 1 failed, 2 busy (run lock), 3 gate not met
 (the hourly retry tries again; no email until the final Sunday attempt). A target file is never edited; a rerun for the
 same date is a no-op unless `--force`, which renames the old file `targets_{date}.superseded_{time}.json`.
 
@@ -211,7 +211,7 @@ Risk Monitor (daily trailing stops, drawdown ladder, exposure caps, surveillance
 | Evaluate | `python -m app.risk.evaluate` | Mon-Fri 22:30 IST, hourly retry until 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
 | Probe | `python -m app.risk.probe --check-nse` | Manual, before go-live and after any NSE site change | Fetches the candidate NSE list pages and prints file locations and column names (never cookies) |
 
-Every stage accepts `--check` (config and imports only, no network, no writes). Exit codes: 0 ok, 1 failed, 2 busy (run lock),
+Every stage accepts `--check` (config and imports, no network, no writes; Run also reads `cash_flows.csv`). Exit codes: 0 ok, 1 failed, 2 busy (run lock),
 3 gate not met (the hourly retry tries again; no email until the final attempt, which becomes a failed run "no signals for {asOf}").
 A signal file is written once; a rerun for the same asOf is a no-op unless `--force`, which renames the old file
 `signals_{asOf}.superseded_{time}.json`. Nothing is ever liquidated because of a technical fault.

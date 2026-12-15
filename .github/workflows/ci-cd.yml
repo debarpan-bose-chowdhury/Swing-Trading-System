@@ -35,6 +35,8 @@ jobs:
 
   # Same-repo PRs also build/stage/scan (without moving :latest) so deployment problems surface before merge.
   # The market image's smoke-run executes inside this workflow, so a broken market image blocks staging.
+  # The risk image smokes risk.evaluate: risk.run --check also reads cash_flows.csv, which ships header-only until the owner
+  # adds the OPENING row (doc/LOCAL_SETUP.md section 6).
   build-docker:
     needs: ci
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
@@ -51,7 +53,7 @@ jobs:
           {"name": "swing-trading-analyst", "language": "python", "dockerfile": "Dockerfile.analyst",
            "role": "batch", "smoke-command": "python -m app.analyst.signals --check"},
           {"name": "swing-trading-risk", "language": "python", "dockerfile": "Dockerfile.risk",
-           "role": "batch", "smoke-command": "python -m app.risk.run --check"}
+           "role": "batch", "smoke-command": "python -m app.risk.evaluate --check"}
         ]
     secrets:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}

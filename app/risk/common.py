@@ -3,17 +3,16 @@
 import json
 import logging
 import re
-import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
 import pyarrow.compute as pc
 
-from app import fileio
-from app.cli import FAILED, Busy, Gate, exit_code, parser
-from app.market.common import IST, iso, read_json, require_parquet_engine, run_lock, safe_path, write_csv
+from app import fileio, stage
+from app.market.common import iso, read_json, require_parquet_engine, run_lock, safe_path, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -155,19 +154,6 @@ def risk_dir(cfg: dict) -> Path:
     return Path(cfg["paths"]["risk"])
 
 
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["logs"]) / f"risk_{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"risk.{stage}")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
-
-
 @dataclass
 class Report:
     """What one run did; its `block` becomes this stage's entry in risk_status.json and the digest email."""
@@ -200,65 +186,13 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
     write_json(path, data)
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm config and calendar load; no network, lock, log file or data writes."""
-    try:
-        cfg = load_config(stage)
-        Calendar(cfg["paths"]["calendar"])
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
-
-
-def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met, 1 failure or a usage error.
-
-    run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
-    """
-    p = parser(f"app.risk.{stage}")
-    p.add_argument("--check", action="store_true")
-    p.add_argument("--force", action="store_true")
-    if extra_args:
-        extra_args(p)
-    args = p.parse_args(sys.argv[1:] if argv is None else argv)
-    if args.check:
-        sys.exit(check_stage(stage))
-
-    from app.market import mailer  # local import keeps smtplib out of the other modules
-
-    now = datetime.now(IST)
-    try:
-        cfg = load_config(stage)
-    except Exception as e:  # invalid config: fail with a digest if the mail block is readable
-        print(f"{stage}: config invalid: {e}", file=sys.stderr)
-        raw = read_json(safe_path(CONFIG_PATH)) or {}
-        if "mail" in raw:
-            mailer.send(raw, f"[Risk] {stage} FAILED {now.date()}", f"Config invalid: {e}", logging.getLogger("risk"))
-        sys.exit(FAILED)
-    log = setup_logging(stage, cfg, now.date())
-    report = Report(stage)
-    try:
-        with run_lock(cfg, "risk"):
-            try:
-                require_parquet_engine()
-                run(cfg, now, log, report, args)
-            except Gate as g:
-                log.warning("gate not met: %s", g)
-                sys.exit(exit_code(g))
-            except Exception as e:
-                log.exception("%s failed", stage)
-                report.error = str(e) or repr(e)
-            if not report.quiet:
-                now = datetime.now(IST)
-                write_status(cfg, report, now)
-                mailer.send(cfg, *report.digest(now), log)
-    except Busy as busy:
-        log.error("%s", busy)
-        sys.exit(exit_code(busy))
-    if report.error:
-        sys.exit(FAILED)
+COMPONENT = stage.Component(
+    "risk", load_config=load_config, config_file=lambda: str(safe_path(CONFIG_PATH)), logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report, args),
+    check=lambda cfg: Calendar(cfg["paths"]["calendar"]), lock=lambda cfg: run_lock(cfg, "risk"), report=Report,
+    finish=write_status, prepare=require_parquet_engine, force=True)
+run_stage = partial(stage.run_stage, COMPONENT)
+check_stage = partial(stage.check_stage, COMPONENT)
 
 
 # --- dates and trading days --------------------------------------------------------------------------------------

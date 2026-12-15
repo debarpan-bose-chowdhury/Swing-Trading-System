@@ -10,7 +10,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from app.analyst.common import Gate
+from app.cli import Gate
 from app.market.tradingcal import Calendar
 from app.risk.common import iso
 from backtest import parity

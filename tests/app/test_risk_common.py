@@ -11,9 +11,10 @@ from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from app.cli import Gate
 from app.market.common import IST
 from app.risk import common
-from app.risk.common import Gate, Report
+from app.risk.common import Report
 from tests.app.risk_helpers import Env
 from tests.pids import dead_pid
 
@@ -41,7 +42,7 @@ class ShippedConfigTests(unittest.TestCase):
         with (
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
-            patch.object(common, "setup_logging", side_effect=AssertionError("no log")),
+            patch("app.stage._logger", side_effect=AssertionError("no log")),
             patch.object(common, "run_lock", side_effect=AssertionError("no lock")),
             self.assertRaises(SystemExit) as cm,
         ):

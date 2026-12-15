@@ -11,7 +11,8 @@ import pandas as pd
 
 from app import fileio
 from app.analyst import costs, regime, selector
-from app.analyst.common import Gate, Report, run_stage, tracked_symbol
+from app.analyst.common import Report, run_stage, tracked_symbol
+from app.cli import Gate
 from app.market import registry
 from app.market.common import iso, read_json, write_csv
 from app.market.store import Store
@@ -31,10 +32,15 @@ def is_last_attempt(now: datetime, cfg: dict) -> bool:
     return now.weekday() == 6 and now.time() >= last
 
 
-def check_gate(cfg: dict, cal: Calendar, rebalance: str) -> None:
-    """Config problems raise ValueError (a failed run); data that is not ready yet raises Gate (retry later)."""
+def check_config(cfg: dict, now: datetime | None = None) -> None:
+    """Refuses the example values (ValueError); `--check` and every run that reaches the gate call it."""
     if cfg["placeholders"]:
         raise ValueError("analyst.json still has placeholders: true; replace the example values and set it to false")
+
+
+def check_gate(cfg: dict, cal: Calendar, rebalance: str) -> None:
+    """Config problems raise ValueError (a failed run); data that is not ready yet raises Gate (retry later)."""
+    check_config(cfg)
     year = f"{rebalance[:4]}-"
     if not any(h.startswith(year) for h in cal.holidays):
         raise ValueError(f"nse_calendar.json has no holidays for {rebalance[:4]}; a holiday would look like a trading day")
@@ -92,12 +98,14 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
         excluded = dict.fromkeys(EXCLUDED, 0)
         picks, reserve = [], []
         if selecting:
+            if not symbols:
+                raise Gate(f"{b}: its universe file lists no symbols")
             known = [s for s in symbols if s in reg.index]
             live = [s for s in known if reg.at[s, "status"] == "active"]
             adj, value, no_data = selector.load_panel(store, live, rebalance, rows)
             picks, reserve, counts = selector.pick(adj, value, rebalance, strategy, active, cfg["selector"])
             excluded.update(counts, inactive=len(known) - len(live), noPriceData=len(symbols) - len(known) + no_data)
-            if symbols and counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
+            if counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
                 raise Gate(f"{b}: {counts['noRowOnRebalanceDate']}/{len(symbols)} tickers have no row on {rebalance}")
         buckets[b] = {"strategy": strategy, "universe": len(symbols), "excluded": excluded, "selected": picks, **({"reserve": reserve} if reserve else {})}
 
@@ -244,8 +252,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
 
 
 def add_args(parser) -> None:
-    parser.add_argument("--as-of", help="read-only replay of the rebalance date on or before YYYY-MM-DD; writes nothing")
+    parser.add_argument("--as-of", help="read-only replay of the rebalance date on or before YYYY-MM-DD: no lock, log file, status or mail")
 
 
 if __name__ == "__main__":
-    run_stage("signals", run, extra_args=add_args)
+    run_stage("signals", run, extra_args=add_args, check_config=check_config, read_only=lambda args: args.as_of is not None)

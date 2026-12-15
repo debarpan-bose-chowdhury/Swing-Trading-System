@@ -1,20 +1,18 @@
 """Shared helpers for the Ticker Data System stages (migrator, updator, archiver)."""
 
 import json
-import logging
 import os
-import sys
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
 
-from app import fileio
-from app.cli import FAILED, Busy, exit_code, parser
+from app import fileio, stage
+from app.stage import IST as IST  # defined once in app.stage; app/ imports it from here
 
 CONFIG_PATH = "app/config/market.json"
-IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
 COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]
 
 
@@ -69,19 +67,6 @@ def shift(day: str, days: int) -> str:
 def run_lock(cfg: dict, folder: str):
     """The run lock of the stages that write cfg["paths"][folder] (app.fileio.exclusive_lock): `<folder>/.lock`."""
     return fileio.exclusive_lock(safe_path(Path(cfg["paths"][folder]) / ".lock"), stale_after_hours=cfg["lock"]["staleAfterHours"])
-
-
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["logs"]) / f"market_{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"market.{stage}")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
 
 
 @dataclass
@@ -139,26 +124,6 @@ class Report:
         return f"[Ticker Data] {self.stage} {self.status().upper()} {iso(now.date())}", "\n".join(lines)
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm the config and calendar load, with no network, lock, log file or data writes.
-
-    Importing the stage module (which `python -m` already did) proves its dependencies are installed.
-    """
-    from app.market.tradingcal import Calendar  # local import: only needed here
-
-    try:
-        cfg = load_config()
-        missing = [k for k in ("market", "logs", "calendar") if k not in cfg["paths"]]
-        if missing:
-            raise KeyError(f"paths missing from {CONFIG_PATH}: {', '.join(missing)}")
-        Calendar(cfg["paths"]["calendar"])
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
-
-
 def require_parquet_engine() -> None:
     """Fail fast, before any network fetch, when no parquet engine is installed."""
     try:
@@ -167,38 +132,26 @@ def require_parquet_engine() -> None:
         raise RuntimeError("pyarrow is required for parquet storage; run `pip install -e .`") from e
 
 
-def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
-    """Common entry point: lock, run, then reject file + status.json + digest. Exit 2 if busy, 1 on failure or a usage error.
+def _check(cfg: dict) -> None:
+    from app.market.tradingcal import Calendar  # local import: only needed here
 
-    With `--check` on the command line the stage only validates its environment (see check_stage).
-    """
-    p = parser(f"app.market.{stage}")
-    p.add_argument("--check", action="store_true", help="validate the config and calendar only (no network, no writes)")
-    if p.parse_args(sys.argv[1:] if argv is None else argv).check:
-        sys.exit(check_stage(stage))
+    missing = [k for k in ("market", "logs", "calendar") if k not in cfg["paths"]]
+    if missing:
+        raise KeyError(f"paths missing from {CONFIG_PATH}: {', '.join(missing)}")
+    Calendar(cfg["paths"]["calendar"])
 
-    from app.market import mailer  # local import keeps smtplib out of the other modules
 
-    cfg, now = load_config(), datetime.now(IST)
-    log = setup_logging(stage, cfg, now.date())
-    report = Report(stage)
-    try:
-        with run_lock(cfg, "market"):
-            try:
-                require_parquet_engine()
-                run(cfg, now, log, report)
-            except Exception as e:
-                log.exception("%s failed", stage)
-                report.error = repr(e)
-            if not report.quiet:
-                rej = report.rejected()
-                if len(rej):
-                    write_csv(rej, Path(cfg["paths"]["logs"]) / "rejects" / f"{now.date()}_{stage}.csv")
-                now = datetime.now(IST)
-                fileio.write_text_atomic(Path(cfg["paths"]["market"]) / "status.json", json.dumps(report.summary(now), indent=2))
-                mailer.send(cfg, *report.digest(now), log)
-    except Busy as busy:
-        log.error("%s", busy)
-        sys.exit(exit_code(busy))
-    if report.error:
-        sys.exit(FAILED)
+def write_status(cfg: dict, report: Report, now: datetime) -> None:
+    """The run's reject file (if any) and status.json."""
+    rej = report.rejected()
+    if len(rej):
+        write_csv(rej, Path(cfg["paths"]["logs"]) / "rejects" / f"{now.date()}_{report.stage}.csv")
+    fileio.write_text_atomic(Path(cfg["paths"]["market"]) / "status.json", json.dumps(report.summary(now), indent=2))
+
+
+COMPONENT = stage.Component(
+    "market", load_config=lambda name: load_config(), config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report), check=_check, lock=lambda cfg: run_lock(cfg, "market"),
+    report=Report, finish=write_status, prepare=require_parquet_engine)
+run_stage = partial(stage.run_stage, COMPONENT)
+check_stage = partial(stage.check_stage, COMPONENT)

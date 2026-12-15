@@ -1,18 +1,16 @@
 """Shared helpers for the Stock Analyst stages (signals, and later ledger/probe)."""
 
 import json
-import logging
 import re
-import sys
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 
-from app import fileio
+from app import fileio, stage
 from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
-from app.cli import FAILED, Busy, Gate, exit_code, parser
-from app.market.common import IST, iso, require_parquet_engine, run_lock, safe_path
+from app.market.common import iso, require_parquet_engine, run_lock, safe_path
 from app.market.tradingcal import Calendar
 
 CONFIG_PATH = "app/config/analyst.json"
@@ -124,19 +122,6 @@ def _leaves(d: dict, prefix: str = ""):
             yield f"{prefix}{k}", v
 
 
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["logs"]) / f"analyst_{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"analyst.{stage}")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
-
-
 @dataclass
 class Report:
     """What one run did; its `block` becomes this stage's entry in analyst_status.json and the digest email."""
@@ -173,54 +158,10 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
     fileio.write_text_atomic(path, json.dumps(data, indent=2))
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm config and calendar load; no network, lock, log file or data writes."""
-    try:
-        cfg = load_config()
-        Calendar(cfg["paths"]["calendar"])
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
-
-
-def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met, 1 failure or a usage error.
-
-    run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
-    """
-    p = parser(f"app.analyst.{stage}")
-    p.add_argument("--check", action="store_true")
-    p.add_argument("--force", action="store_true")
-    if extra_args:
-        extra_args(p)
-    args = p.parse_args(sys.argv[1:] if argv is None else argv)
-    if args.check:
-        sys.exit(check_stage(stage))
-
-    from app.market import mailer  # local import keeps smtplib out of the other modules
-
-    cfg, now = load_config(), datetime.now(IST)
-    log = setup_logging(stage, cfg, now.date())
-    report = Report(stage)
-    try:
-        with run_lock(cfg, "analyst"):
-            try:
-                require_parquet_engine()  # price archives are Parquet; fail fast, before any work
-                run(cfg, now, log, report, args)
-            except Gate as g:
-                log.warning("gate not met: %s", g)
-                sys.exit(exit_code(g))
-            except Exception as e:
-                log.exception("%s failed", stage)
-                report.error = repr(e)
-            if not report.quiet:
-                now = datetime.now(IST)
-                write_status(cfg, report, now)
-                mailer.send(cfg, *report.digest(now), log)
-    except Busy as busy:
-        log.error("%s", busy)
-        sys.exit(exit_code(busy))
-    if report.error:
-        sys.exit(FAILED)
+COMPONENT = stage.Component(
+    "analyst", load_config=lambda name: load_config(), config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report, args),
+    check=lambda cfg: Calendar(cfg["paths"]["calendar"]), lock=lambda cfg: run_lock(cfg, "analyst"), report=Report,
+    finish=write_status, prepare=require_parquet_engine, force=True)
+run_stage = partial(stage.run_stage, COMPONENT)
+check_stage = partial(stage.check_stage, COMPONENT)

@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from unittest.mock import patch
 
+from app.cli import Gate
 from app.market import archiver, migrator, updator
 from app.market.common import IST, Report
 from app.market.fetcher import Blocked
@@ -205,9 +206,15 @@ class UpdatorTests(StageEnv):
         self.run_stage(updator)
         self.assertFalse(self.report.registry_refreshed)
 
+    def test_an_empty_registry_is_a_gate(self):
+        """SE-10: no registry and an unhealthy upstream reported "OK, Updated: 0"; the migrator has not run."""
+        with self.assertRaisesRegex(Gate, "registry.csv lists no tickers"):
+            self.run_stage(updator)
+        self.assertFalse((self.market / "registry.csv").exists())
+
     def test_index_series_are_updated_in_their_own_folder(self):
         self.set_indices(["^NSEI"])
-        self.set_registry([])
+        self.seed()
         self.stored("^NSEI", HISTORY, store=self.idx_store)
         self.yahoo_has("^NSEI", HISTORY + [TODAY], Volume=0)
         self.run_stage(updator)

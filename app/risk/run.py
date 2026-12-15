@@ -12,6 +12,7 @@ import pandas as pd
 from app import fileio
 from app.analyst import costs
 from app.analyst.ledger import read_fills
+from app.cli import Gate
 from app.market.common import IST, iso, newest_dated, read_symbols
 from app.market.store import Store
 from app.market.tradingcal import Calendar
@@ -21,7 +22,6 @@ from app.risk.common import (
     SESSION_FINAL,
     WEEKDAYS,
     Context,
-    Gate,
     Portfolio,
     Report,
     add_trading_days,
@@ -240,6 +240,11 @@ def read_book(cfg: dict) -> pd.DataFrame:
     return df.astype({"qty": "int64", "avg_price": "float64"})
 
 
+def check_config(cfg: dict, now: datetime) -> None:
+    """`--check`: cash_flows.csv reads as the run reads it (nav.read_flows)."""
+    nav.read_flows(cfg, iso(now.date()))
+
+
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> None:
     cal = Calendar(cfg["paths"]["calendar"])
     asof_d = cal.last_final_session(now, SESSION_FINAL)
@@ -326,4 +331,4 @@ def digest(sig: dict, notes: list[str]) -> list[str]:
 
 
 if __name__ == "__main__":
-    run_stage("run", run)
+    run_stage("run", run, check_config=check_config)

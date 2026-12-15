@@ -38,7 +38,7 @@ import pandas as pd
 from app import cli
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector, signals
-from app.analyst.common import Gate
+from app.cli import Gate
 from app.fileio import write_text_atomic
 from app.market import registry
 from app.market.common import IST, newest_dated, read_symbols

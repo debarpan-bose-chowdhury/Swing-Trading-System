@@ -6,9 +6,10 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
+from app.cli import Gate
 from app.market.common import IST
 from app.risk import common, run
-from app.risk.common import Gate, Report
+from app.risk.common import Report
 from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env
 
 SUNDAY_LATE = datetime(2026, 9, 27, 22, 30, tzinfo=IST)

@@ -171,21 +171,43 @@ def reconcile(book: pd.DataFrame, observed: dict, tol: float, run_date: str, run
     return rows, lines, done
 
 
-def seed_fills(path: Path, known, ignore: set, run_id: str) -> tuple[list[dict], list[str]]:
-    """One SEED buy per tracked row of seed_positions.csv (ticker, qty, entry_date, entry_price)."""
+SEED_COLS = ["ticker", "qty", "entry_date", "entry_price"]
+
+
+def read_seed(path: Path) -> list[dict]:
+    """The rows of seed_positions.csv that name a ticker, qty and entry_price as numbers; none when the file is missing.
+    Raises ValueError naming the file for a missing column or a value that is not a number."""
     if not path.exists():
-        return [], []
+        return []
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    if missing := [c for c in SEED_COLS if c not in df.columns]:
+        raise ValueError(f"{path}: missing columns {missing}; the header is {','.join(SEED_COLS)}")
+    rows = []
+    for r in df.itertuples():
+        if t := r.ticker.strip():
+            try:
+                rows.append({"ticker": t, "qty": int(float(r.qty)), "entry_date": r.entry_date, "entry_price": float(r.entry_price)})
+            except ValueError:
+                raise ValueError(f"{path}: {t}: qty and entry_price must be numbers") from None
+    return rows
+
+
+def seed_fills(path: Path, known, ignore: set, run_id: str) -> tuple[list[dict], list[str]]:
+    """One SEED buy per tracked row of seed_positions.csv (read_seed)."""
     fills, skipped = [], []
-    for r in pd.read_csv(path, dtype=str, keep_default_na=False).itertuples():
-        t = r.ticker.strip()
-        if not t:
-            continue
+    for r in read_seed(path):
+        t = r["ticker"]
         if t not in known or t in ignore:
             skipped.append(t)
             continue
-        fills.append({"fill_key": f"SEED-{t}", "trade_date": r.entry_date, "ticker": t, "broker_symbol": "", "side": "BUY", "qty": int(float(r.qty)),
-                      "price": float(r.entry_price), "fill_time": "", "order_id": "", "run_id": run_id, "kind": "SEED"})
+        fills.append({"fill_key": f"SEED-{t}", "trade_date": r["entry_date"], "ticker": t, "broker_symbol": "", "side": "BUY", "qty": r["qty"],
+                      "price": r["entry_price"], "fill_time": "", "order_id": "", "run_id": run_id, "kind": "SEED"})
     return fills, skipped
+
+
+def check_config(cfg: dict, now: datetime) -> None:
+    """`--check`: the seed file reads as the first run will read it (read_seed)."""
+    read_seed(Path(cfg["paths"]["seed"]))
 
 
 # --- housekeeping ------------------------------------------------------------------------------------------------
@@ -333,4 +355,4 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
 
 
 if __name__ == "__main__":
-    run_stage("ledger", run)
+    run_stage("ledger", run, check_config=check_config)

@@ -10,8 +10,9 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
+from app.cli import Busy
 from app.market import common, mailer, registry
-from app.market.common import IST, Busy, Report
+from app.market.common import IST, Report
 from app.market.tradingcal import Calendar
 from app.market.validator import validate
 from tests.app.market_helpers import LOG, NOW, TODAY, Env, bars

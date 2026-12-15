@@ -52,7 +52,7 @@ The same check loop in cmd (in a `.bat` file, write `%%m` for `%m`):
 for %m in (app.metadata.data_source app.metadata.filter app.metadata.notifier app.metadata.cleaner app.market.migrator app.market.updator app.market.archiver app.analyst.signals app.analyst.ledger app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
 ```
 
-`--check` validates config and imports only: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
+`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `app.analyst.ledger`: `seed_positions.csv`; `app.risk.run`: `cash_flows.csv`, so it exits 1 until you add the `OPENING` row in section 6): no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
@@ -98,7 +98,7 @@ python -m app.risk.evaluate
 python -m app.analyst.ledger            # optional, needs ANGEL_* (read-only broker client)
 ```
 
-Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals).
+Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals: no lock, log file, status or mail).
 Exit codes: `0` ok, `1` failed, `2` busy (run lock held), `3` gate not met (run the upstream stage first).
 
 Outputs to inspect: `app/data/health.json`, `app/data/market/status.json`,

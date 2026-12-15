@@ -3,13 +3,12 @@
 import csv
 import io
 import json
-import logging
 import os
-import sys
 from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 
-from app.cli import FAILED, parser
+from app import stage
 from app.fileio import read_json, write_text_atomic
 
 CONFIG_PATH = "app/config/config.json"
@@ -55,50 +54,16 @@ def is_healthy(cfg: dict) -> bool:
         return False
 
 
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["health"]).parent / "logs" / f"{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(stage)
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
+def _check(cfg: dict) -> None:
+    missing = [k for k in ("rawData", "storage", "health") if k not in cfg["paths"]]
+    if missing:
+        raise KeyError(f"paths missing from the config: {', '.join(missing)}")
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm the config loads, with no network access, log file or data writes.
-
-    Importing the stage module (which `python -m` already did) proves its dependencies are installed.
-    """
-    try:
-        cfg = load_config()
-        missing = [k for k in ("rawData", "storage", "health") if k not in cfg["paths"]]
-        if missing:
-            raise KeyError(f"paths missing from the config: {', '.join(missing)}")
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
-
-
-def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
-    """Common entry point: load config, log to file+stdout, exit 1 on failure or a usage error.
-
-    With `--check` on the command line the stage only validates its environment (see check_stage).
-    """
-    p = parser(f"app.metadata.{stage}")
-    p.add_argument("--check", action="store_true", help="validate the config only (no network, no writes)")
-    if p.parse_args(sys.argv[1:] if argv is None else argv).check:
-        sys.exit(check_stage(stage))
-
-    cfg, today = load_config(), date.today()
-    log = setup_logging(stage, cfg, today)
-    try:
-        run(cfg, today, log)
-    except Exception:
-        log.exception("%s failed", stage)
-        sys.exit(FAILED)
+# No lock, status file or digest; a stage takes (cfg, today, log), today being the IST date.
+COMPONENT = stage.Component(
+    "metadata", load_config=lambda name: load_config(), config_file=lambda: os.environ.get("CONFIG_PATH", CONFIG_PATH),
+    logs=lambda cfg: Path(cfg["paths"]["health"]).parent / "logs", call=lambda run, cfg, now, log, report, args: run(cfg, now.date(), log),
+    check=_check)
+run_stage = partial(stage.run_stage, COMPONENT)
+check_stage = partial(stage.check_stage, COMPONENT)

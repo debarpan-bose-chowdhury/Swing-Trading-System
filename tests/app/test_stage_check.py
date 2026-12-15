@@ -19,7 +19,7 @@ class StageCheckTests(unittest.TestCase):
         return cm.exception.code, ran, out.getvalue(), err.getvalue()
 
     def test_market_check_passes_without_running_the_stage_or_writing(self):
-        with patch.object(market_common, "setup_logging", side_effect=AssertionError("no log files")), patch.object(
+        with patch("app.stage._logger", side_effect=AssertionError("no log files")), patch.object(
             market_common, "run_lock", side_effect=AssertionError("no lock")
         ):
             code, ran, out, _ = self.run_check(market_common, ["--check"])
@@ -33,7 +33,7 @@ class StageCheckTests(unittest.TestCase):
         self.assertIn("check FAILED", err)
 
     def test_metadata_check_passes_without_running_the_stage_or_writing(self):
-        with patch.object(metadata_common, "setup_logging", side_effect=AssertionError("no log files")):
+        with patch("app.stage._logger", side_effect=AssertionError("no log files")):
             code, ran, out, _ = self.run_check(metadata_common, ["--check"])
         self.assertEqual((code, ran), (0, []))
         self.assertIn("check ok", out)
@@ -46,9 +46,7 @@ class StageCheckTests(unittest.TestCase):
 
     def test_without_the_flag_the_stage_still_runs(self):
         ran = []
-        with patch.object(metadata_common, "load_config", return_value={"paths": {"health": "x/h.json"}}), patch.object(
-            metadata_common, "setup_logging"
-        ):
+        with patch.object(metadata_common, "load_config", return_value={"paths": {"health": "x/h.json"}}), patch("app.stage._logger"):
             metadata_common.run_stage("stage", lambda *a: ran.append(a), argv=[])
         self.assertEqual(len(ran), 1)
 

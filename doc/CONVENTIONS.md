@@ -2,7 +2,7 @@
 
 Applies to `app/`, `backtest/`, `hpo/`, `marketdata/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
 
-Some rules name a module or a check that the follow-up work adds (`app/stage.py`, `marketdata/`, PR-W, PR-H, and the `test_conventions` checks other than `test_doc_claims`, `test_one_doc_root`, `test_raw_writes` and `test_fileio_imports_only_the_standard_library_and_the_cli`). Until it lands, such a rule binds new code through review.
+Some rules name a module or a check that the follow-up work adds (`marketdata/`, PR-W, PR-H, and the `test_conventions` checks other than `test_doc_claims`, `test_one_doc_root`, `test_raw_writes` and `test_fileio_imports_only_the_standard_library_and_the_cli`). Until it lands, such a rule binds new code through review.
 
 ## 1. Exit codes
 
@@ -40,7 +40,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 ## 4. Logging and output
 
 - stdlib `logging`, one `getLogger(__name__)` per module; `app/stage.py` sets it up before the config loads.
-- Log files `<package>_<stage>_<YYYY-MM-DD>.log`, IST date. stderr gets one line; the traceback goes to the log.
+- Log files `<package>_<stage>_<YYYY-MM-DD>.log`, IST date. The console gets one line per record (stdout; stderr for a read-only run); the traceback goes to the log.
 - `print` only for a CLI's own result.
 
 *Check:* ruff `T20`; `per-file-ignores` for CLI modules only.

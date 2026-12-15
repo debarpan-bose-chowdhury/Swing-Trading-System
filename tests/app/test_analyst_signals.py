@@ -15,7 +15,8 @@ from unittest import mock
 import pandas as pd
 
 from app.analyst import common, signals
-from app.analyst.common import Gate, Report
+from app.analyst.common import Report
+from app.cli import Gate
 from app.market import registry
 from app.market.common import COLS, IST
 from app.market.store import Store
@@ -307,6 +308,12 @@ class GateTests(Env):
             f.unlink()
         self.index(self.days[:-1])
         with self.assertRaisesRegex(Gate, "no row"):
+            self.run_signals()
+
+    def test_a_selected_bucket_with_no_symbols_is_a_gate(self):
+        """B-5: an empty bucket file used to select nothing with status ok, and Risk then sold every holding in the bucket."""
+        pd.DataFrame({"Symbol": []}).to_csv(self.root / f"data/storage/SmallCap_{FRIDAY}.csv", index=False)
+        with self.assertRaisesRegex(Gate, "SmallCap: its universe file lists no symbols"):
             self.run_signals()
 
     def test_too_many_tickers_missing_on_the_date_is_a_gate(self):

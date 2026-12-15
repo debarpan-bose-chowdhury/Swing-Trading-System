@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.analyst import common, costs
+from app.cli import Gate
 from app.market.common import IST
 from tests.pids import dead_pid
 
@@ -101,7 +102,7 @@ class RunStageTests(unittest.TestCase):
         self.root = root
 
     def run_stage(self, run, argv=()):
-        with patch("app.analyst.common.datetime") as dt, patch("app.market.mailer.send") as send:
+        with patch("app.stage.datetime") as dt, patch("app.market.mailer.send") as send:
             dt.now.return_value = NOW
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
                 common.run_stage("signals", run, argv=list(argv))
@@ -112,7 +113,7 @@ class RunStageTests(unittest.TestCase):
         return json.loads((self.root / "app/data/analyst/analyst_status.json").read_text(encoding="utf-8"))
 
     def test_check_touches_nothing(self):
-        with patch.object(common, "setup_logging", side_effect=AssertionError("no log")), patch.object(
+        with patch("app.stage._logger", side_effect=AssertionError("no log")), patch.object(
             common, "run_lock", side_effect=AssertionError("no lock")
         ):
             code, _ = self.run_stage(lambda *a: None, ["--check"])
@@ -155,7 +156,7 @@ class RunStageTests(unittest.TestCase):
 
     def test_gate_exits_3_without_status_or_mail(self):
         def gate(*a):
-            raise common.Gate("not yet")
+            raise Gate("not yet")
         code, send = self.run_stage(gate)
         self.assertEqual(code, 3)
         send.assert_not_called()
