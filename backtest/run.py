@@ -175,10 +175,10 @@ class Plan:
 def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
              label: str = "run") -> Plan:
     """Everything that can refuse the run, before anything is written: the run sections, the app configs, the execution models,
-    the strategy, the holdout lock (and an opening), the TRI covering the span, the point-in-time universe, --start/--end, the
-    sessions and regime.minRows. Raises Refused, HoldoutError, prep.MissingInput or ValueError; writes nothing (pin() pins the
-    holdout start). An opening needs an imported TRI: the pass rule is "beats the Nifty 50 TRI", so the one-time opening is never
-    spent against the price index."""
+    the strategy, the holdout lock (and an opening), the TRI covering the span, the point-in-time universe, the price files'
+    columns and dates, --start/--end, the sessions and regime.minRows. Raises Refused, HoldoutError, prep.MissingInput or
+    ValueError; writes nothing (pin() pins the holdout start). An opening needs an imported TRI: the pass rule is "beats the
+    Nifty 50 TRI", so the one-time opening is never spent against the price index."""
     config.validate(cfg, config.RUN_SECTIONS)
     risk, analyst = config.app_configs(cfg)
     execution_models(cfg, risk)
@@ -203,6 +203,7 @@ def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool =
                       "`python -m backtest.prep --benchmark FILE`")
     _check_tri(cfg, idx, start, end or (dates[-1] if open_holdout else _day_before(hstart)), None if open_holdout else hstart)
     prep.require_pit(cfg)
+    pit.check_files(cfg["paths"]["appData"], config.bucket_names(cfg))
     if open_holdout:
         opening = holdout.check_open(config.strategy_label(cfg), reopen_reason)  # HoldoutError
         plan = Plan(cfg, start, end, hstart, True, opening, reopen_reason, label, data_end=dates[-1])

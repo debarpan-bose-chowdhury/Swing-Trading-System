@@ -114,7 +114,7 @@ forked); with one worker the cases run one after another in the run's own proces
 ```mermaid
 flowchart TB
   subgraph cli["backtest/run.py (runner and CLI)"]
-    plan[validate: configs, strategy, lock, TRI, PIT, sessions; then pin the holdout]
+    plan[validate: configs, strategy, lock, TRI, PIT, price files, sessions; then pin the holdout]
     sim[simulate: build engine, run loop]
     res[build_result: tax, windows, holdout, verdict]
     cmp[compare: process pool]
@@ -170,7 +170,7 @@ flowchart TB
 | `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--check`. |
 | `backtest/config.py` | Validation per section; a run validates only what it uses; an unknown overlay key or `--set` path is refused, naming the file and the key. |
 | `backtest/tax.py` | FIFO lots, tax by sale date from the dated schedule, post-tax curve, taxed buy-and-hold of the benchmark. |
-| `backtest/pit.py`, `pituniverse.py`, `prep.py` | Load the stored prices and index (`PitData`), attach the point-in-time membership, the data stages (`--dividends`, `--scan`, `--benchmark`). |
+| `backtest/pit.py`, `pituniverse.py`, `prep.py` | Load the stored prices and index (`PitData`; a malformed file is refused by name, and bad rows are dropped with a warning that counts them), attach the point-in-time membership, the data stages (`--dividends`, `--scan`, `--benchmark`). |
 | `backtest/bhav.py`, `links.py`, `adjust.py`, `universe.py` | NSE bhavcopy download and build, symbol links, split detection, point-in-time membership build. |
 | `backtest/dividends.py`, `surv_proxy.py`, `checks.py` | Dividends loader, the surveillance proxy (off by default), calendar check and anomaly scan. |
 | `backtest/parity.py`, `xcheck.py`, `diagnose.py`, `bench.py`, `workers.py` | Parity with the live app's stored files, an independent accounting check and momentum baseline, the trade-by-trade loss report (`--losses`), the offline speed benchmark, one-thread process workers. |
@@ -190,7 +190,7 @@ sequenceDiagram
   U->>R: python -m backtest.run [--overlay ...] [--open-holdout]
   R->>R: load + validate config, read index
   R->>H: peek start (no write)
-  R->>R: refuse a locked end, check TRI, PIT universe, sessions, minRows
+  R->>R: refuse a locked end, check TRI, PIT universe, price files, sessions, minRows
   R->>H: pin start (first time only, after every check)
   R->>R: load PitData, cut before holdout start (locked run)
   R->>L: run(feed, strategy, broker, ledger, sessions, ...)

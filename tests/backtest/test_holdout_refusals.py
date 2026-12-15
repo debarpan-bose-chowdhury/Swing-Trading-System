@@ -1,5 +1,5 @@
 """A refused backtest pins nothing: every refusal of backtest.run comes from validate(), before pin(), so the holdout file stays
-byte-identical (D-3). Each later refusal adds its rows here: unknown keys (D-4), --compare paths (D-17), price files (D-9)."""
+byte-identical (D-3). Each later refusal adds its rows here: unknown keys (D-4), --compare paths (D-17), malformed price files (D-9)."""
 
 import json
 from pathlib import Path
@@ -22,6 +22,8 @@ def world():
     Path("typo.json").write_text(json.dumps({"capitl": {"inr": 5}}))
     Path("dup").mkdir()
     Path("dup/no_stops.json").write_text(Path("backtest/config/ablate/no_stops.json").read_text())
+    w.l1 = Path("app/data/market/fresh/L1.csv")
+    w.l1_good = w.l1.read_text()
     w.hfile.write_text(UNPINNED)
     w.hstart = Holdout(w.hfile).peek_start(w.days[-1])[0]
     yield w
@@ -48,15 +50,28 @@ ROWS = {  # id: (argv given the world, exit code, text in stderr)
     "D17-1 compare wildcard": (lambda w: ["--compare", "backtest/config/ablate/no_st*.json", "--workers", "1"], 1, "cmd does not expand wildcards"),
     "D17-2 compare missing folder": (lambda w: ["--compare", "backtest/config/nosuchdir", "--workers", "1"], 1,
                                      "--compare backtest/config/nosuchdir: no such file or folder"),
+    "D9-1 price file without the columns": (lambda w: broken(w, "Ticker,Date,Open\nL1,notadate,abc\n"), 1,
+                                            "L1.csv: not a price file: no High, Low, Close, AdjClose, Volume column"),
+    "D9-2 price file with a bad date": (lambda w: broken(w, w.l1_good.replace("L1,2021-05-21,", "L1,2021/05/21,")), 1,
+                                        "L1.csv: the date '2021/05/21' is not YYYY-MM-DD"),
     "D12-1 check without a PIT universe": (lambda w: ["--check", "--overlay", "pit.json"], 3, "no point-in-time universe"),
 }
+
+
+def broken(w, text: str) -> list[str]:
+    """Replace L1's stored prices with text (the test puts them back) and run with no other argument."""
+    w.l1.write_text(text)
+    return []
 
 
 @pytest.mark.parametrize("row", ROWS)
 def test_a_refused_run_leaves_the_holdout_file_unchanged(world, row):
     argv, code, text = ROWS[row]
     world.hfile.write_text(UNPINNED)
-    got, _, err = world.main(*argv(world))
+    try:
+        got, _, err = world.main(*argv(world))
+    finally:
+        world.l1.write_text(world.l1_good)
     assert (got, world.hfile.read_text()) == (code, UNPINNED), err
     assert text in err
     assert world.runs() == []

@@ -401,6 +401,8 @@ path) that the live `risk.json` or `analyst.json` does not have, apart from the 
 | `--open-holdout needs the Nifty 50 TRI: none is imported ...` | Import the TRI first (`prep --benchmark FILE`, section 2.4), then open the holdout. |
 | `the imported Nifty 50 TRI (...) does not cover the run's span` | Re-import a TRI CSV that covers the data (`prep --benchmark`), or choose `--start`/`--end` inside it. |
 | `no point-in-time universe: run ... --build-pit first` (exit 3) | Build the universe (section 2.1), or run today's names with `--overlay backtest/config/compare/today.json`. |
+| `<path>.csv: not a price file: no ... column` or `<path>.csv: the date '...' is not YYYY-MM-DD` | A stored price file is malformed; the run is refused before anything is written. Fetch that ticker again through the Ticker Data System, or restore the file. |
+| `<ticker>: dropped <n> row(s) of <path> with an empty or non-numeric field or a price of 0 or less` (a warning) | Those rows are left out of the run and the rest of the file is used. A clean store gives none; re-fetch the ticker if the count is more than a stray row. |
 | `universe.mode is 'pit' but universe.adjustValidated is false` | Run `backtest.universe --validate-adjust`, then set it true. |
 | `<file>: <key>: unknown key` (or `--set: <key>: unknown key`) | A misspelt or removed key: fix it, or drop it (section 9). Charges and slippage are the analyst's costs (`overrides.analyst.costs`); circuit locks are `execution.circuitBandPct` (ADR 9). |
 | `execution.slippage: model sqrt needs k ...` | Give `k` in bps for every bucket. |
