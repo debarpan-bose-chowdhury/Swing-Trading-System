@@ -1,5 +1,9 @@
 # Backtest Engine: implementation plan (v1)
 
+> **Note (2026-12-15):** the market data module (`marketdata/`, `doc/marketdata/`) has since replaced the Ticker Data System,
+> the metadata pipeline and the backtest's own data stages (`bhav`, `universe`, `prep`, `pituniverse`). The names below are
+> history; the current commands are in `doc/backtest/guide.md`.
+
 > **Current design: `Backtest_Engine_TDD.md`.** This file is the decision history, the real-data findings and the runtime measurements; where they differ, the TDD is right (for example the tests now live in `tests/backtest`, and `universe.mode: "pit"` is built).
 
 Companion to `Backtest Engine.docx` (the TDD). The TDD stays the requirements source; where this plan differs, the difference is listed in section 1 and was decided with you. Written 2026-10-03 from a read of `app/risk/*`, `app/analyst/*`, `app/market/*` and `app/config/*`.

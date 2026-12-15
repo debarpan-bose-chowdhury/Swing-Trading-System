@@ -164,7 +164,7 @@ tries: 3 (0 finished in hpo/data/tiny)
 check ok: nothing written
 ```
 
-On a PC with no market data it stops with `error: no index under app/data/market; run the Ticker Data stages first`.
+On a PC with no market data it stops with `error: no market data store at ...: run python -m marketdata backfill first`.
 
 ## 5. Run a study on Beast
 
@@ -457,11 +457,11 @@ behaviour is unchanged.
 | `busy: the tries ledger ... could not be locked` | Another study is writing the ledger. Try again. |
 | `already holds N tries; resume with: ...` | Use `resume`, not `run`. |
 | `holds no tries; start it with: ...` | Use `run` first. |
-| `the conditions changed since its tries were scored (...)` | Something in the study, its configs, its in-sample data or the engine or strategy version changed, the holdout moved, or another `--ledger` was given. Start a new study under a new name. |
+| `the conditions changed since its tries were scored (...)` | Something in the study, its configs, its in-sample data or the engine or strategy version changed, the holdout moved, or another `--ledger` was given. Start a new study under a new name. A study made before the move to the market data store hits this once: its in-sample data changed on purpose (`doc/marketdata/adr/0006-frozen-in-sample-prices.md`). |
 | `the name '...' appears twice in one object` | The study file gives one key twice; JSON would keep only the last. Remove one. |
 | `caps.<metric>: ... loosens the default ...` | A study can only tighten the two stuck-in-cash caps. Remove the cap or tighten it. |
-| `no index under app/data/market` | This PC has no market data. Run the Ticker Data stages, or use Beast. |
-| `... TRI ...` | The imported total return index doesn't cover the in-sample span. Update it with the backtest's prep stages. |
+| `no market data store at ...` or `no NIFTY 50 index in the market data store` | This PC has no market data. Run `python -m marketdata backfill`, or use Beast. |
+| `... TRI ...` | The stored total return index doesn't cover the in-sample span. Import a newer one with `python -m marketdata import-tri FILE`. |
 | `the overlays leave X=... outside its limits` | An overlay sets a tunable setting to a value the strategy doesn't allow. Fix the overlay or use another. |
 | `simple: ... must be ...` | A `simple` study is missing `backtest/config/simple.json` in its overlays, or another overlay undoes one of its fixed settings. |
 | `tries ledger shrank` | Someone removed keys from `hpo/tries.json`. Restore it from git. |

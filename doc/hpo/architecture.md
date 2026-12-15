@@ -69,7 +69,7 @@ flowchart LR
     hpo[HPO engine<br/>hpo/]
     bt[Backtest engine<br/>backtest/]
     app[Strategies and configs<br/>app/strategy, app/config]
-    data[(Market data<br/>app/data, read only)]
+    data[(Market data<br/>store, read only)]
     holdout[(Holdout lock<br/>backtest/holdout.json)]
     ledger[(Lifetime try ledger<br/>hpo/tries.json, in git)]
     out[(Study files<br/>hpo/data/STUDY/)]

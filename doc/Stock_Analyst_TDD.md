@@ -2,6 +2,14 @@
 
 Oct 1, 2026 · @Deba · Status: Signals implemented, Ledger and Probe pending (see "As-built decisions")
 
+> **Note (2026-12-15): market data moved to `marketdata/`.** The Ticker Data System and the Metadata pipeline were replaced by
+> the market data module (`doc/marketdata/`). The Analyst now reads prices, the index, the instrument list, the live cap
+> buckets (from stored market caps and `app/config/config.json`'s filter block) and the calendar from its store through
+> `app/shared/market.py`. The Signals gate checks the store (the rebalance date's final session is stored and no update is
+> writing it) in place of `market/status.json` and `market/.lock`. `paths.market` and `paths.calendar` in `analyst.json` are
+> no longer read. Passages below that name `app/data/market`, `registry.csv`, bucket files, `nse_calendar.json`, `health.json`
+> or the Ticker Data and Metadata stages describe the old inputs; the README and `CLAUDE.md` give the current commands.
+
 The Stock Analyst is two batch jobs on the trading host: an end-of-day ledger that mirrors your Angel One portfolio into a trading journal, and a Friday signal run that turns the Nifty 50 regime and per-bucket momentum into a weekly target list for the Risk Manager. It places no orders.
 
 ## Overview
@@ -11,7 +19,7 @@ The Analyst reads three sources and writes two outputs. It reads your Angel One 
 | Stage | Command | Trigger | Purpose |
 |---|---|---|---|
 | Ledger | python -m app.analyst.ledger | Task Scheduler, Mon to Fri 16:30 IST, hourly retry until 20:30 | Log in to Angel One, snapshot the portfolio, record fills, update the open-position book, write journal rows for closed positions, purge old snapshots, back up the ledger files |
-| Signals | python -m app.analyst.signals | Friday 21:30 IST, hourly retry until Sunday 22:00 | Check Ticker Data is ready, compute the regime, select stocks per bucket, write the target list with KEEP, ADD and DROP against current holdings |
+| Signals | python -m app.analyst.signals | Friday 21:30 IST, hourly retry until Sunday 22:00 | Check the market data store holds the rebalance date, compute the regime, select stocks per bucket, write the target list with KEEP, ADD and DROP against current holdings |
 | Probe | python -m app.analyst.probe --check-broker | Manual, before go-live and after any Angel One change | Log in and list the field names Angel One returns, so the parsers can be confirmed |
 
 Every stage accepts --check (load config, prove imports, print <stage>: check ok, no network, no writes), matching the other stages in the repo.
@@ -92,14 +100,14 @@ The Analyst runs on the same Windows host as the other two pipelines, as separat
 | Image | New Dockerfile.analyst, built by CI as swing-trading-analyst with role batch (smoke-run python -m app.analyst.ledger --check, weekly scan, never deployed). Adds smartapi-python, pyotp, pandas, numpy, pyarrow to the base |
 | Trigger | One Task Scheduler entry per stage, each a docker run --rm with the same bind mounts as the other pipelines |
 | Volumes | C:\ProgramData\ticker-pipeline\data to /app/app/data, ...\config to /app/app/config (path still to confirm, as in the other TDDs) |
-| Config | app/config/analyst.json; one-off app/config/seed_positions.csv; nse_calendar.json is shared and read-only |
+| Config | app/config/analyst.json; one-off app/config/seed_positions.csv |
 | Secrets | Environment variables only: ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_MPIN, ANGEL_TOTP_SECRET, SMTP_USER, SMTP_PASSWORD. Never in files, never logged |
-| Read-only inputs | app/data/market/ (prices, registry.csv, status.json, .lock), app/data/storage/*.csv (bucket files), app/config/config.json (bucket names). The Analyst never writes to them |
+| Read-only inputs | the market data store (prices, index, instruments, market caps, calendar), app/config/config.json (bucket rules). The Analyst never writes to them |
 | Broker scope | Read endpoints only. The broker wrapper exposes no order or GTT call, so Angel One's static-IP order rules do not apply to this system |
 | Own data | app/data/analyst/ (section "Data layout") |
 | Run lock | app/data/analyst/.lock, shared by Ledger and Signals (section "Cross-cutting behaviour") |
 
-**Daily order.** Ledger 16:30 IST (after NSE close, independent of the price pipelines). Metadata 19:30, Ticker Data Updator 21:00, then on Fridays Signals 21:30. The Ticker Data Archiver runs on the 2nd of Jan/Apr/Jul/Oct at 22:00 and the Metadata Cleaner on the 1st, so neither shares a slot with Signals.
+**Daily order.** Ledger 16:30 IST (after NSE close, independent of market data). The market data update 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on), then on Fridays Signals 21:30.
 
 **Task Scheduler entries**
 
@@ -278,7 +286,7 @@ SMA50 and SMA200 need 50 and 200 observations. The 63-day return is pct_change(6
 ### Rebalance dates
 
 - **History:** for each ISO week (Monday to Sunday) present in the index data, the last date in the series.
-- **Live run:** the week's rebalance date is the last NSE trading day of the current ISO week according to nse_calendar.json, and the index series must contain a row for it. Weekends are always non-trading; holidays and special sessions come from the calendar.
+- **Live run:** the week's rebalance date is the last NSE trading day of the current ISO week according to the market data store's calendar, and the index series must contain a row for it. Weekends are always non-trading; holidays and special sessions come from the calendar.
 - **Guard:** if the calendar's holidays list for the run year is empty, Signals refuses to run and alerts, because a holiday would otherwise look like a normal trading day. This is the situation the README warns about.
 - A Saturday or Sunday retry belongs to the same ISO week, so it computes the same rebalance date as Friday.
 
@@ -343,9 +351,8 @@ The Risk Manager reads one file per rebalance: app/data/analyst/targets/targets_
 
 Signals writes targets only when every condition holds; otherwise it exits 3 ("gate not met") and the hourly retry tries again.
 
-- market/status.json has stage = updator, status ok or partial, and lastTradingDay equal to the rebalance date.
-- market/.lock does not exist (no Ticker Data run in progress).
-- The index series contains a row for the rebalance date.
+- The market data store holds the rebalance date's final session (stock bars and the index) and its history needs no backfill.
+- No market data update or backfill is writing the store.
 - The calendar guard from "Regime classifiers" passes and placeholders in analyst.json is false.
 
 If no run succeeds by Sunday 22:00, the digest says "no targets for week of {date}". The Metadata health.json is not used.
@@ -585,7 +592,7 @@ app/config/analyst.json holds every tunable. The strategy and composition number
 | Holding not in the registry, or renamed | Reported as untracked; excluded from book, journal and capital |
 | Split or bonus in holdings | Book adjusted from the broker; no journal row; CORP_ACTION in the digest |
 | Journal file locked by another program | 3 retries at 5 s, then a pending file and a digest note |
-| Ticker Data gate not met | Signals exits 3; hourly retry; "no targets for week" after Sunday 22:00 |
+| Market data gate not met | Signals exits 3; hourly retry; "no targets for week" after Sunday 22:00 |
 | Index has fewer than 210 rows, or no raw regime on a rebalance date | Signals fails, no targets written |
 | Holidays list empty for the run year | Signals refuses to run and alerts |
 | placeholders still true | Signals refuses to run and alerts |
@@ -617,7 +624,7 @@ app/config/analyst.json holds every tunable. The strategy and composition number
 - Set ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_MPIN, ANGEL_TOTP_SECRET, SMTP_USER and SMTP_PASSWORD on the host and confirm the 4-digit MPIN works for API login.
 - Run python -m app.analyst.probe --check-broker and check the tradebook fill fields, what quantity and t1quantity mean in holdings, and that holdings carry no buy date. Fix the parser mapping and the reconciliation rule from its output.
 - Replace every placeholder in analyst.json with real values (persistence weeks, strategies per regime and bucket, composition), put the real floating capital in, and set placeholders to false.
-- Fill holidays and specialSessions for the current year in nse_calendar.json. The Ticker Data README says it ships empty.
+- Check that the market data store holds the current year's holidays (`python -m marketdata status`).
 - Fill seed_positions.csv from your contract notes for every position you already hold.
 - Set the SMTP host, sender and recipients in analyst.json.
 - Confirm the bind-mount path C:\ProgramData\ticker-pipeline, still flagged "confirm" in the other TDDs.
@@ -639,7 +646,7 @@ app/config/analyst.json holds every tunable. The strategy and composition number
 - The journal carries est_charges and net_pl beyond the columns you listed.
 - ADD cost estimates use minTradeNotionalInr as the reference notional; DROP estimates use the held quantity at LTP.
 - The official smartapi-python SDK and pyotp are used, behind a read-only wrapper.
-- Stage code reuses the mailer, atomic-write, IST-time and calendar helpers from app/market/.
+- Stage code reuses the mailer, atomic-write, IST-time and market data helpers from app/shared/.
 - Target files are kept 104 weeks.
 
 ## Sources

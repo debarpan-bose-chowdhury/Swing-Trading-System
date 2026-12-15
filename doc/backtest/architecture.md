@@ -62,22 +62,18 @@ The engine:
 flowchart LR
   deba([Deba]) -- "run, compare, open holdout" --> bt[Backtest]
   bt -- "JSON + HTML report, verdict" --> deba
-  bt -- "reads" --> appdata[(app/data: prices, index, bucket files)]
-  bt -- "reads" --> appcfg[(app/config: risk, analyst, calendar)]
+  bt -- "reads" --> store[(market data store: prices, index, universe, dividends, TRI, calendar)]
+  bt -- "reads" --> appcfg[(app/config: risk, analyst, bucket rules)]
   bt -- "reads / pins / records" --> hold[(backtest/holdout.json, committed)]
-  bt -- "writes" --> btdata[(backtest/data: runs, benchmark, dividends, universe)]
-  nse[[NSE archives]] -. "prep stages only: bhavcopies, symbol changes" .-> bt
-  yahoo[[Yahoo]] -. "prep --dividends only" .-> bt
-  tri[[niftyindices.com CSV, downloaded by hand]] -. "prep --benchmark FILE" .-> bt
+  bt -- "writes" --> btdata[(backtest/data: runs, data report, anomalies)]
 ```
 
 | Neighbour | Interface |
 |---|---|
-| Ticker Data System (`app/market`) | Its stored prices and the `^NSEI` index under `app/data/market`, read through `backtest/pit.py`. |
+| Market data module (`marketdata/`) | Prices, the `^NSEI` index, the point-in-time universe, dividends, the Nifty 50 TRI and the calendar, read through its read API in `backtest/data.py`. |
 | Stock Analyst (`app/analyst`) | Its config (composition, strategies, regime, selector, costs) and code (regime, selector, costs), used in memory. |
 | Risk Manager (`app/risk`) | `decide()`, the stop and sizing code, `shadow.fill_action`, the evaluator's metrics. |
 | Strategy layer (`app/strategy`) | The `Strategy` protocol and registry. |
-| NSE, Yahoo, niftyindices.com | Only in the offline data stages (`bhav`, `universe`, `prep`); never during a run. |
 
 ### Technical context
 
@@ -92,7 +88,7 @@ forked); with one worker the cases run one after another in the run's own proces
 |---|---|
 | Replay the live rules exactly | The default strategy calls the live `app.risk.run.decide()` with its state and NAV history passed in (ADR 5); fills use the live shadow book's own `fill_action` (ADR 3). |
 | No look-ahead | The strategy sees only an as-of `View` whose reads are slices cut at the session; a locked run's data is cut before the holdout start; a canary test poisons all data after a day and requires every decision up to it to stay the same. |
-| Fail loudly | More than 5 (`prep.BENCHMARK_MAX_GAP`) consecutive trading days without an index row that reach the run stop it; shorter gaps are carried and labelled (`BENCH_GAP`); a TRI that does not cover the run's span is refused; a missing dividends file is a report label. |
+| Fail loudly | More than 5 (`data.BENCHMARK_MAX_GAP`) consecutive trading days without an index row that reach the run stop it; shorter gaps are carried and labelled (`BENCH_GAP`); a TRI that does not cover the run's span is refused; no stored dividends for the run's names is a report label. |
 | Trust a rewrite | A compat profile reproduces the old engine; a golden test proves it on synthetic data; a one-time parity run on Beast checked it on real data on 13 Dec 2026, after which the old engine was removed (ADR 1, ADR 7). |
 | Speed | Same algorithms on numpy arrays with identical output (ADR 6); cached per-session work in the strategy and ledger; `--compare` in a process pool. |
 | Overfitting | Rolling windows plus a holdout opened once per strategy and recorded (ADR 13). |
@@ -131,10 +127,9 @@ flowchart TB
   subgraph strategy["app/strategy/"]
     base[base: protocols] --- registry --- live[live_rules]
   end
-  subgraph data["offline data pipeline (backtest/)"]
-    pit[pit.py PitData] --- pituniverse --- prep
-    bhav --- universe --- links --- adjust
-    dividends --- surv_proxy
+  subgraph data["data (backtest/)"]
+    btdata[data.py: the store] --- pit[pit.py PitData]
+    dividends --- checks --- surv_proxy
   end
   subgraph tools["side tools (backtest/)"]
     parity --- xcheck --- diagnose --- bench
@@ -153,7 +148,7 @@ flowchart TB
 
 | Module | Job | Key points |
 |---|---|---|
-| `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `prep.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored; compat returns the index's own dates and carries nothing. |
+| `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `data.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored; compat returns the index's own dates and carries nothing. |
 | `feed.py` | Point-in-time market data. | Built once from `PitData`; `at(asof)` gives an `AsOf` view whose `store` has the two tiers the live code reads (`read_fresh`: the last 400 calendar days, `read_archive`: older), both `iloc` slices cut at the session; `open`, `bar`, `prev_close`, `adv_value` (strictly before the session), `has_row`, `last_date`, `last_close`, `bench_close`. |
 | `broker.py` | The order queue and the fill at each session's open. | Order lifetime `fill.carryOverDays`; oldest submission first; a ticker and side fills at most once per session; remainders from the cap or a lock, replaced by a new order of the same ticker and side (ADR 8). |
 | `execution.py` | Fill models. | `execute()` wraps `app.risk.shadow.fill_action`; `FixedSlippage`, `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
@@ -170,8 +165,7 @@ flowchart TB
 | `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--check`. |
 | `backtest/config.py` | Validation per section; a run validates only what it uses; removed keys are refused with a hint. |
 | `backtest/tax.py` | FIFO lots, tax by sale date from the dated schedule, post-tax curve, taxed buy-and-hold of the benchmark. |
-| `backtest/pit.py`, `pituniverse.py`, `prep.py` | Load the stored prices and index (`PitData`), attach the point-in-time membership, the data stages (`--dividends`, `--scan`, `--benchmark`). |
-| `backtest/bhav.py`, `links.py`, `adjust.py`, `universe.py` | NSE bhavcopy download and build, symbol links, split detection, point-in-time membership build. |
+| `backtest/data.py`, `pit.py` | Read the market data store (prices, index, point-in-time membership, dividends, TRI; cut before the holdout for a locked run) into `PitData`. |
 | `backtest/dividends.py`, `surv_proxy.py`, `checks.py` | Dividends loader, the surveillance proxy (off by default), calendar check and anomaly scan. |
 | `backtest/parity.py`, `xcheck.py`, `diagnose.py`, `bench.py`, `workers.py` | Parity with the live app's stored files, an independent accounting check and momentum baseline, the trade-by-trade loss report (`--losses`), the offline speed benchmark, one-thread process workers. |
 | `app/strategy/` | `base.py` (protocols), `registry.py` (`STRATEGIES`, `strategy_for`), `live_rules.py` (the default strategy). |
@@ -226,21 +220,24 @@ one after another in the parent), and the parent writes every report and prints 
 
 | Node | What runs there |
 |---|---|
-| Beast (Deba's machine with the full price history) | The data stages (`bhav`, `universe`, `prep`), full-history runs, `--compare`, and the holdout openings. |
+| Beast (Deba's machine with the full price history) | The market data store, full-history runs, `--compare`, and the holdout openings. |
 | Any checkout of the repo | `run --check`, the offline test suite on synthetic data (`tests/backtest`), `backtest.bench`. |
 | CI (`.github/workflows/ci-cd.yml`) | The app tests (`tests/app`), which guard the live code the default strategy calls. The backtest suite is run locally with its own project. |
 
-Files: inputs under `app/data/` and `app/config/` (read-only); outputs under `backtest/data/` (git-ignored): `runs/`,
-`benchmark/nifty50_tri.parquet`, `dividends.csv`, `data_report.json`, `anomalies.csv`, the bhavcopy cache and universe files.
+Files: inputs from the market data store, `app/data/` and `app/config/` (read-only); outputs under `backtest/data/`
+(git-ignored): `runs/`, `data_report.json`, `anomalies.csv`.
 `backtest/holdout.json` is the one output that is committed.
 
 ## 8. Cross-cutting concepts
 
 ### Point-in-time data and as-of reads
 
-Prices are the Ticker Data store's split-adjusted series (raw prices are not stored for the Yahoo names), so quantities are in
-split-adjusted units and the report says so. The universe is the point-in-time membership built from bhavcopies. Every read a
-strategy makes goes through the `View`, cut at the session. History tiers mirror the live `Store`.
+Prices are the market data store's split-adjusted series, computed from its raw prices and corporate actions, so quantities are
+in split-adjusted units and the report says so. A locked run's prices and dividends are adjusted as of the day before the holdout
+start, so an action inside the holdout changes no in-sample number; the move to the store changed results once, on purpose
+(`doc/marketdata/adr/0006-frozen-in-sample-prices.md`). The universe is the store's point-in-time membership, ranked by traded
+value, dead names included. Every read a
+strategy makes goes through the `View`, cut at the session; `pit.py`'s as-of view answers the same reads as the app's market module.
 
 ### Money and tax
 
@@ -265,7 +262,7 @@ and the risk and analyst configs as used.
 
 | Pillar | How the backtest meets it |
 |---|---|
-| Reliability | Deterministic runs (same inputs, same result; tested); fail loudly on data gaps (more than 5 consecutive trading days without an index row that reach the run; shorter gaps are carried and labelled `BENCH_GAP`, so a finished run is not proof of a gap-free index; a TRI that does not cover the span, `regime.minRows` not met before the first session); labels for the gaps that do not stop a run; resumable data steps (the bhavcopy download keeps a raw cache; outputs are written atomically). |
+| Reliability | Deterministic runs (same inputs, same result; tested); fail loudly on data gaps (more than 5 consecutive trading days without an index row that reach the run; shorter gaps are carried and labelled `BENCH_GAP`, so a finished run is not proof of a gap-free index; a TRI that does not cover the span, `regime.minRows` not met before the first session); labels for the gaps that do not stop a run; outputs are written atomically. |
 | Security | No secrets: the backtest reads no `.env` and has no broker block; it never places orders; no network during a run; the HTML has no scripts and no web addresses; data and results stay in git-ignored `backtest/data/`; public-repo rules (no data archive, no private branch pushed). |
 | Cost optimization | Run time is the main cost: numpy hot paths, cached per-session work, parallel compare; the charges model (Angel One, current rates) and tax are part of every result, so a strategy's own costs are never left out. |
 | Operational excellence | A manifest in every report (git commit, config hash, data hash, strategy and version, engine version, Python and package versions, span, wall time); a progress line per 5% with an ETA; `--check` before a run; exit codes; offline tests; this document, the ADRs and the guide. |
@@ -325,7 +322,7 @@ and the risk and analyst configs as used.
 | Circuit locks use a band per bucket, not each name's dated band (ADR 9). | Off by default, so locked days are fillable; when on, a name whose real band differs from its bucket's is judged against the wrong band. | `execution.circuitBandPct` names the bands and the report labels them; dated per-name bands would plug into `CircuitLock`'s per-name lookup. |
 | The verdict's tax is not like for like (ADR 13). | The benchmark is taxed as if sold at each window or holdout end (`buy_and_hold_after_tax`), but the strategy's post-tax curve (`tax.post_tax_curve`) is charged only the tax realised by each 31 March, so its unrealised gains and the current year's realised tax are not charged at a window end. This tilts pass/fail toward the strategy: small for short holds, larger for long ones. | Disclosed on every report (beside the windows and the holdout, and as a label) and in the guide. The proper fix: value the strategy as if liquidated at each window's start and end (tax on its open lots and on the year's realised gains), as the benchmark is. |
 | No calibrated `k` for square-root slippage (ADR 10). | Size-based slippage is a modelling choice per study. | The report names `k`. |
-| A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row that reach the run stop a default run (one wholly before its start does not). | Each carried day is a `BENCH_GAP` warning and is listed in a label; `prep --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, start after it, or use the compat engine for that run. |
+| A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row that reach the run stop a default run (one wholly before its start does not). | Each carried day is a `BENCH_GAP` warning and is listed in a label; `backtest.checks --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, start after it, or use the compat engine for that run. |
 | The live rules can get stuck in cash (not an engine fault). | After a drop of 15% or more, a small account's orders fall under the fixed ₹25,000 minimum, nothing is bought, the NAV stays flat and the ladder never steps back; the run then shows years of flat NAV. | Seen on Beast (calendar clock, from April 2013) and described in the guide's troubleshooting; changing the live minimum is a live-trading decision outside this engine. |
 | Rolling windows come from one continuous run. | Windows are not independent tests. | Stated on every report; the holdout is the out-of-sample test. |
 | Holdout lock depends on the committed file. | Editing or deleting `backtest/holdout.json` resets it. | The file is committed, so changes show in git history. |
@@ -341,7 +338,7 @@ and the risk and analyst configs as used.
 | Session | One NSE trading day the engine simulates. |
 | As-of view (`View`) | What a strategy may read on a session: data cut at that session, its book, cash and open orders. |
 | Bucket | LargeCap, MidCap or SmallCap: the universe's size groups, each with its own strategy settings and costs. |
-| Point-in-time (PIT) universe | Bucket membership as it was on each rebalance date, ranked by traded value from NSE bhavcopies, dead names included. |
+| Point-in-time (PIT) universe | Bucket membership as it was on each rebalance date, ranked by traded value from the market data store, dead names included. |
 | Today's names | The current bucket members applied to all of history (survivorship-biased). |
 | Overlay | A partial `backtest.json` deep-merged over the config (`--overlay`). |
 | Compat profile | `backtest/config/compat.json`: the engine set to the old engine's behaviour. |
