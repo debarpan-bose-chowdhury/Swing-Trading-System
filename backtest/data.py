@@ -91,8 +91,8 @@ def pit_rules(cfg: dict) -> dict:
 
 def _series(md: MarketData, symbols: list[str], adjusted_as_of: str | None = None) -> tuple[dict[str, pd.DataFrame], list[str]]:
     """({name held now: compat frame}, the asked symbols the store does not know), adjusted as of adjusted_as_of (None: the store's
-    newest day). A renamed symbol comes back under its newer name (one series a company); a second ask for the same company is not
-    read again."""
+    newest day). A renamed symbol comes back under its newer name (one series a company); a second ask for the same company is read
+    but not kept (the first frame stays)."""
     out, unknown = {}, []
     with md.reading():
         for s in dict.fromkeys(symbols):

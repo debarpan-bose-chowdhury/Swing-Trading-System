@@ -448,6 +448,22 @@ class TriCoverage(Runner):
         self.assertIn(f"20 session(s) before its first row {self.days[420]}", err)
         self.refused("--start", self.days[400], "--open-holdout")
 
+    def test_a_gap_inside_the_tri_longer_than_benchmark_max_gap_is_refused(self):
+        """No source checks the TRI for gaps (import-tri, the update, the backfill): the run refuses more than BENCHMARK_MAX_GAP
+        sessions in a row missing inside its span, and names the first such gap; a shorter gap, or one outside the span, passes."""
+        n, idx = prep.BENCHMARK_MAX_GAP, self.frames["^NSEI"]
+
+        def holed(*holes: range) -> None:
+            missing = {self.days[i] for r in holes for i in r}
+            self.market.clear("tri").write(tri=pd.DataFrame({"Date": idx.Date, "Close": idx.Close * 1.5})[~idx.Date.isin(missing)])
+
+        holed(range(450, 451 + n), range(500, 501 + n))  # two gaps of n + 1 inside the locked run's days[400] .. days[559]
+        err = self.refused("--start", self.days[400])
+        self.assertIn(f"{n + 1} session(s) in a row missing from {self.days[450]} to {self.days[450 + n]}", err)
+        self.assertNotIn(self.days[500], err)  # the first gap is named
+        holed(range(450, 450 + n), range(300, 320))  # n inside the span; a long gap before the run's start is not its concern
+        self.assertEqual(self.simulate()["benchmark"], "tri")
+
     def test_a_gap_within_benchmark_max_gap_is_accepted(self):
         n = prep.BENCHMARK_MAX_GAP
         self.tri(400 + n, 559 - n)  # the locked run spans days[400] .. days[559]

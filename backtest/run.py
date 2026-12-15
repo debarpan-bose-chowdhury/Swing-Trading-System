@@ -23,7 +23,8 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a f
   the price index.
 - --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
 - The write-off share of a held name whose series ended is ledger.writeOffShare (the compare overlays set 0, 0.5 and 1).
-- A stored Nifty 50 TRI must cover the run's first and last session (up to prep.BENCHMARK_MAX_GAP sessions short at either end);
+- A stored Nifty 50 TRI must cover the run's first and last session (up to prep.BENCHMARK_MAX_GAP sessions short at either end,
+  and no more than that many missing in a row inside the span);
   otherwise the run is refused before anything is opened or recorded, and --check fails, so a stale TRI cannot skew a verdict.
 - The prices, index, universe, dividends, TRI and trading calendar come from the market data store (backtest.data, read-only;
   MARKETDATA_HOME). No store is exit 3; nothing under app/ is read for data or written.
@@ -124,20 +125,38 @@ def tri_dates(md) -> list[str] | None:
     return None if tri is None else list(tri.Date)
 
 
+def _first_hole(tri: list[str], span: list[str]) -> list[str] | None:
+    """The first run of more than prep.BENCHMARK_MAX_GAP sessions of span in a row, between the TRI's first and last rows, that the
+    TRI has no row for; None when there is none."""
+    have, hole = set(tri), []
+    for d in [*span, None]:  # None ends the last run
+        if d is not None and tri[0] <= d <= tri[-1] and d not in have:
+            hole.append(d)
+            continue
+        if len(hole) > prep.BENCHMARK_MAX_GAP:
+            return hole
+        hole = []
+    return None
+
+
 def tri_gap(tri: list[str], index: list[str], start: str, end: str) -> str | None:
     """Why the TRI does not cover the run's span, or None when it does. The span is the index's rows from start to end (the run's
-    sessions); up to prep.BENCHMARK_MAX_GAP of them may fall before the TRI's first row or after its last (the import allows such a
-    gap inside the series too). A TRI that stops short would give a benchmark CAGR over a shorter period than the strategy's."""
+    sessions); up to prep.BENCHMARK_MAX_GAP of them may fall before the TRI's first row or after its last, or be missing in a row
+    inside it (no source checks the stored TRI for gaps: import-tri, the update and the backfill all write it). A TRI that stops
+    short or has a long hole would give a benchmark over a different period than the strategy's."""
     span = [d for d in index if start <= d <= end]
     if not span:
         return None  # no sessions: the run itself refuses that range
     if not tri:
         return f"the stored Nifty 50 TRI is empty but the run spans {span[0]} to {span[-1]}"
     early, late = sum(d < tri[0] for d in span), sum(d > tri[-1] for d in span)
-    if early <= prep.BENCHMARK_MAX_GAP and late <= prep.BENCHMARK_MAX_GAP:
+    hole = _first_hole(tri, span)
+    if early <= prep.BENCHMARK_MAX_GAP and late <= prep.BENCHMARK_MAX_GAP and hole is None:
         return None
     short = [f"{n} session(s) {where}" for n, where in ((early, f"before its first row {tri[0]}"), (late, f"after its last row {tri[-1]}"))
              if n > prep.BENCHMARK_MAX_GAP]
+    if hole is not None:
+        short.append(f"{len(hole)} session(s) in a row missing from {hole[0]} to {hole[-1]}")
     return (f"the stored Nifty 50 TRI ({tri[0]} to {tri[-1]}) does not cover the run's span {span[0]} to {span[-1]}: "
             f"{' and '.join(short)} (at most {prep.BENCHMARK_MAX_GAP} allowed); import a TRI file that covers the data with "
             "python -m marketdata import-tri FILE, or choose --start/--end inside the TRI")
