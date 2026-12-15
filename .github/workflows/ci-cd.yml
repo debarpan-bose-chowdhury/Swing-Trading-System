@@ -18,7 +18,7 @@ permissions:
 #
 # Two images are built from this repo (both Python):
 #   swing-trading-system  role=service  HTTPS health service, staged, DAST-scanned and deployed
-#   swing-trading-market  role=batch    Ticker Data System stages; built, smoke-run and scanned only
+#   swing-trading-market  role=batch    market data module (python -m marketdata); built, smoke-run and scanned only
 #   swing-trading-analyst role=batch    Stock Analyst stages; same handling as the market image
 #   swing-trading-risk    role=batch    Risk Manager stages; same handling as the market image
 #                                       (all three run from Windows Task Scheduler, so nothing is deployed)
