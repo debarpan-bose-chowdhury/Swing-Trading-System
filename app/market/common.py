@@ -167,4 +167,3 @@ COMPONENT = stage.Component(
     call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report), check=_check, lock=lambda cfg: run_lock(cfg, "market"),
     report=Report, finish=write_status, prepare=prepare)
 run_stage = partial(stage.run_stage, COMPONENT)
-check_stage = partial(stage.check_stage, COMPONENT)

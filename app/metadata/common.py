@@ -66,4 +66,3 @@ COMPONENT = stage.Component(
     logs=lambda cfg: Path(cfg["paths"]["health"]).parent / "logs", call=lambda run, cfg, now, log, report, args: run(cfg, now.date(), log),
     check=_check)
 run_stage = partial(stage.run_stage, COMPONENT)
-check_stage = partial(stage.check_stage, COMPONENT)
