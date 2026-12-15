@@ -47,7 +47,7 @@ def write_bytes_atomic(path: Path, data: bytes) -> Path:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        _replace(temp, path)
+        replace(temp, path)
     except BaseException:
         with suppress(OSError):
             temp.unlink()
@@ -98,15 +98,17 @@ def read_json(path: Path) -> object:
         raise ValueError(f"{path}: not UTF-8 text ({error.reason})") from None
 
 
-def _replace(temp: Path, path: Path) -> None:
+def replace(source: Path, target: Path) -> None:
+    """os.replace(source, target), a file or a folder, retrying a PermissionError (a sync client, indexer or antivirus that
+    briefly holds it on Windows); then raises "<target> is open in another program"."""
     pause = _REPLACE_FIRST_PAUSE
     for attempt in range(1, _REPLACE_TRIES + 1):
         try:
-            os.replace(temp, path)
+            os.replace(source, target)
             return
         except PermissionError:
             if attempt == _REPLACE_TRIES:
-                raise PermissionError(f"{path} is open in another program") from None
+                raise PermissionError(f"{target} is open in another program") from None
         time.sleep(pause)
         pause = min(pause * 2, _REPLACE_LONGEST_PAUSE)
 

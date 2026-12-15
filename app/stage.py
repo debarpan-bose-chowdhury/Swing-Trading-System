@@ -36,7 +36,7 @@ class Component:
     lock: Callable[[dict], AbstractContextManager] | None = None  # the run lock the stages share; None: no lock
     report: Callable[[str], object] | None = None  # Report(stage); None: no status file and no digest
     finish: Callable[[dict, object, datetime], None] | None = None  # writes the status of a run that has something to report
-    prepare: Callable[[], None] = lambda: None  # fails fast before any work (the Parquet engine)
+    prepare: Callable[[dict, logging.Logger], None] = lambda cfg, log: None  # under the lock, before the stage: fail fast, recover
     force: bool = False  # the stages take --force
 
 
@@ -127,7 +127,7 @@ def run_stage(component: Component, stage: str, run: Callable, argv: list[str] |
     try:
         with nullcontext() if reading or not component.lock else component.lock(cfg):
             try:
-                component.prepare()
+                component.prepare(cfg, log)
                 component.call(run, cfg, now, log, report, args)
             except Gate as g:
                 log.warning("gate not met: %s", g)

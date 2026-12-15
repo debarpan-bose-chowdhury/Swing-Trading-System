@@ -162,6 +162,6 @@ COMPONENT = stage.Component(
     "analyst", load_config=lambda name: load_config(), config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
     call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report, args),
     check=lambda cfg: Calendar(cfg["paths"]["calendar"]), lock=lambda cfg: run_lock(cfg, "analyst"), report=Report,
-    finish=write_status, prepare=require_parquet_engine, force=True)
+    finish=write_status, prepare=lambda cfg, log: require_parquet_engine(), force=True)
 run_stage = partial(stage.run_stage, COMPONENT)
 check_stage = partial(stage.check_stage, COMPONENT)

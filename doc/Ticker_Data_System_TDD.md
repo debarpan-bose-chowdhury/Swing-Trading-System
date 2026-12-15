@@ -180,7 +180,7 @@ Manual, run once in the system's lifetime, after upstream has produced at least 
 4. For each index in `indices.json`: one index at a time, `period=max`, daily timeframe, with retry, jitter and backoff on transient errors.
 5. Downloaded data goes through the **Validator** first, then to storage. This keeps a bad response from corrupting the bootstrap and lets the migration continue.
 6. Split at the archive cutoff (§6.4): rows older than 1 year → one Parquet+zstd partition; the rest → the fresh CSV.
-7. **Per ticker, atomic:** archive and fresh files for a ticker are written to a temporary folder and swapped in together (the shared `rebuild_ticker` routine, also used for corporate actions). Upsert on `(Ticker, Date)`. After each ticker commits, it is recorded in `migration_checkpoint.json`. A crashed run resumes from the checkpoint; a half-written ticker is simply redone.
+7. **Per ticker, atomic:** the new archive is built beside the old one (`archive/<ticker>.new`), the old one is renamed to `<ticker>.old`, the new one into place, and only then is `.old` deleted; the fresh CSV is replaced atomically after it (`Store.rebuild`, also used for corporate actions). A failed rename puts `.old` back, and every market stage puts right what a crash left before it starts (`Store.recover`). Upsert on `(Ticker, Date)`. After each ticker commits, it is recorded in `migration_checkpoint.json`. A crashed run resumes from the checkpoint; a half-written ticker is simply redone.
 8. When every registry ticker and index has committed, write `migration.done` and release the lock.
 9. Retries follow the shared retry contract (§7.3).
 
@@ -196,7 +196,7 @@ Automatic, daily at 21:00 IST.
    - *Lookback scan:* also list any trading day in the last **30 calendar days** with no stored row, and add it to the fetch.
 4. **Fetch** in batches of 50 with a 15 s gap, under the shared throttle and retry contract (§7.2, §7.3). Each fetch also requests dividend and split events.
 5. **Validate** (§6.1) and **commit** valid rows per ticker: read fresh CSV, upsert on `(Ticker, Date)`, write to a temp file, atomic rename.
-6. **Corporate actions (D24).** If a split or dividend event falls in the fetched window, or the rows in the lookback overlap disagree with stored values, that ticker is fully re-fetched (max history), validated, and rebuilt through `rebuild_ticker`: fresh CSV and archive Parquet partitions are replaced together. This is the only permitted change to archive files. Events are listed in the digest.
+6. **Corporate actions (D24).** If a split or dividend event falls in the fetched window, or the rows in the lookback overlap disagree with stored values, that ticker is fully re-fetched (max history), validated, and rebuilt through `Store.rebuild` (the Migrator's step 7). This is the only permitted change to archive files. Events are listed in the digest.
 7. **No-data tracking (D16).** A ticker for which Yahoo returns an empty response on a trading day (not a rate-limit block) has `no_data_days` incremented; any successful row resets it to 0. At **5** consecutive days the ticker is set `inactive` (no more fetches, history kept) and listed in the digest.
 8. Write `status.json`, send the digest email, release the lock.
 

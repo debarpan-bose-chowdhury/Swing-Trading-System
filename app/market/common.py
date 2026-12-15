@@ -1,6 +1,7 @@
 """Shared helpers for the Ticker Data System stages (migrator, updator, archiver)."""
 
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -149,9 +150,19 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
     fileio.write_text_atomic(Path(cfg["paths"]["market"]) / "status.json", json.dumps(report.summary(now), indent=2))
 
 
+def prepare(cfg: dict, log: logging.Logger) -> None:
+    """Before a market stage, under its lock: the Parquet engine, then any archive swap a crash interrupted (Store.recover)."""
+    from app.market.store import Store  # store imports this module
+
+    require_parquet_engine()
+    for root in (Path(cfg["paths"]["market"]), Path(cfg["paths"]["market"]) / "indices"):
+        for key in Store(root, cutoff="").recover():
+            log.warning("%s: put right an archive swap that a crash interrupted", key)
+
+
 COMPONENT = stage.Component(
     "market", load_config=lambda name: load_config(), config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
     call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report), check=_check, lock=lambda cfg: run_lock(cfg, "market"),
-    report=Report, finish=write_status, prepare=require_parquet_engine)
+    report=Report, finish=write_status, prepare=prepare)
 run_stage = partial(stage.run_stage, COMPONENT)
 check_stage = partial(stage.check_stage, COMPONENT)
