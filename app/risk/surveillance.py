@@ -1,6 +1,6 @@
 """Surveillance: the NSE ASM / GSM / trade-for-trade / price-band lists as the market data store holds them (marketdata's daily update
 fetches them; this stage no longer downloads). load() is what the Run reads; the stage reports the day's counts once the store has
-the day's lists and is a gate (exit 3, retried) until then."""
+the day's lists and no update is writing it, and is a gate (exit 3, retried) until then; so is a store the update holds (run_stage)."""
 
 import logging
 from datetime import datetime
@@ -52,6 +52,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         log.info("the %s lists are already reported; nothing to do", asof)
         report.quiet = True
         return
+    if problems := market.running(md, now):
+        raise Gate("; ".join(problems))
     s = load(md, cfg, market.calendar(md), asof)
     if not s["entries"]:
         gap = f"; NSE no longer serves {', '.join(s['gaps'])}" if s["gaps"] else ""

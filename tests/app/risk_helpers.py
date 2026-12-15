@@ -64,6 +64,7 @@ class Env(unittest.TestCase):
         self.cap_days: dict[str, dict[str, str]] = {}  # caps day -> symbol -> bucket
         self.surv_rows: list[tuple] = []  # surveillance rows: date, list, symbol, stage
         self.surv_gaps: list[str] = []
+        self.running: datetime | None = None  # an update still writing, its last write then (make_store's running)
         self._md: MarketData | None = None
         self.set_calendar(["2026-10-02"])
         self.days = [d.date().isoformat() for d in pd.bdate_range(end=FRIDAY, periods=400)]
@@ -86,7 +87,7 @@ class Env(unittest.TestCase):
             caps = pd.DataFrame([(s, day, CAPS[b]) for day, by in self.cap_days.items() for s, b in by.items()], columns=["symbol", "date", "market_cap"])
             lists = pd.DataFrame(self.surv_rows, columns=["date", "list", "symbol", "stage"])
             self._md = make_store(self.root, list(frames.values()), holidays=self.holidays, special=self.special, caps=caps, lists=lists,
-                                  gaps=self.surv_gaps)  # fmt: skip
+                                  gaps=self.surv_gaps, running=self.running)  # fmt: skip
             self.addCleanup(self._md.close)
         return self._md
 

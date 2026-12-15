@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from marketdata.api import MarketData
 from marketdata.config import CalendarRef, build_sources, home, load_config
 from marketdata.errors import NotPublished, SourceError
 from marketdata.providers.http import CallRecord
@@ -311,3 +312,22 @@ def test_call_log_stores_the_redacted_url_and_outcome():
         ("yahoo", "https://example.test/b", False, None, 0.1, "rate_limited"),
     ]
     assert log.records == []
+
+
+def test_a_reader_between_steps_sees_the_run_in_progress(tmp_path, cfg):
+    """Mid-update (bars stored, lists not yet) a reader's status shows the run still writing; once it ends, it doesn't (C1)."""
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    cfg["lock"]["readerWaitSeconds"] = 0  # the reader looks between writes: it never waits
+    seen = []
+
+    def look(method, *args):
+        if method == "lists":
+            with MarketData.open(store.home, cfg) as md:
+                st = md.status(ist("2026-12-14"))
+                seen.append((st.newest_stored["bars"], st.stale, st.running.get("run_id")))
+
+    src["nse_site"].fail = look
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert r.status == "ok" and seen and seen[0] == ("2026-12-14", [], 2)  # the seed wrote run 1
+    with MarketData.open(store.home, cfg) as md:
+        assert md.status(ist("2026-12-14")).running == {}

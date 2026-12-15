@@ -2,12 +2,12 @@
 yet: the daily update fixes it) from history that can't be trusted (no backfill has covered the configured start, or holes in it: only
 a backfill fixes it). Both reuse the update's own rules (Calendar.last_final_session, services.history.history_problems).
 
-A view's status is cut at its day: data dates, runs and source refusals as known then. Two things are read as they stand now: the
-backfillFrom mark (history lines) and the calendar through the end of the view's year (newest_stored["calendar"] may be after the
-view's day: NSE publishes a year's holidays ahead)."""
+A view's status is cut at its day: data dates, runs and source refusals as known then. Three things are read as they stand now: the
+backfillFrom mark (history lines), the calendar through the end of the view's year (newest_stored["calendar"] may be after the
+view's day: NSE publishes a year's holidays ahead) and the run still writing (running)."""
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import pandas as pd
 
@@ -26,7 +26,10 @@ class Status:
     "history:"); gaps: "<dataset> <day>" for each recent day-only list that could not be recovered; sources: data set -> {order, chosen,
     skipped: source -> why}; chosen: every source order chosen (not the provisional one); last_run: the newest update or backfill
     run's row ({} if none; a maintenance write is not one). stale: the final sessions whose stock bars or benchmark bar are not
-    stored (the update fixes them); history: why the stored history can't be trusted (a backfill fixes it)."""
+    stored (the update fixes them); history: why the stored history can't be trusted (a backfill fixes it). running: the update or
+    backfill still writing ({} if none): run_id, started and last_write (UTC); its steps commit one by one, so a reader that needs a
+    whole day waits for it. Told by the store, not a PID (a container sees it too); a mark whose last write is older than
+    lock.staleAfterHours was left by a run that died and is not shown. It is not a reason the store is behind."""
 
     newest_stored: dict[str, str]
     newest_final: str
@@ -37,6 +40,7 @@ class Status:
     last_run: dict
     stale: list[str] = field(default_factory=list)
     history: list[str] = field(default_factory=list)
+    running: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -88,6 +92,7 @@ def build_status(store: Store, cfg: dict, calendar: Calendar, now: datetime, cut
         last_run=_last_run(store, cut),
         stale=sorted(stale),
         history=history,
+        running=_running(store, cfg, now),
     )
 
 
@@ -96,6 +101,15 @@ def _gaps(store: Store, final: str) -> list[str]:
     rows = store.issues(since, kinds=["gap"])
     rows = rows[rows.date <= final]
     return [f"{detail.split(':', 1)[0]} {day}" for detail, day in zip(rows.detail, rows.date, strict=True)]
+
+
+def _running(store: Store, cfg: dict, now: datetime) -> dict:
+    """The run still writing as of now, {} when none or when its last write is older than lock.staleAfterHours (it died)."""
+    run = store.running()
+    if not run:
+        return {}
+    last = datetime.fromisoformat(run["last_write"]).replace(tzinfo=UTC)
+    return run if now - last <= timedelta(hours=float(cfg["lock"]["staleAfterHours"])) else {}
 
 
 def _last_run(store: Store, cut: str | None) -> dict:

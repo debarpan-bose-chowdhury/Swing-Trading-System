@@ -51,13 +51,15 @@ LISTED = "2000-01-01"  # every stock make_store writes is listed then (the old b
 
 
 def make_store(tmp_path: Path, frames, *, holidays: Iterable[str] = (), special: Iterable[str] = (), caps: pd.DataFrame | None = None,
-               lists: pd.DataFrame | None = None, actions: Iterable[Action] = (), gaps: Iterable[str] = ()) -> MarketData:  # fmt: skip
+               lists: pd.DataFrame | None = None, actions: Iterable[Action] = (), gaps: Iterable[str] = (),
+               running: datetime | None = None) -> MarketData:  # fmt: skip
     """A temp DuckDB store written through marketdata, opened read-only, as a backfill and the daily updates would leave it.
 
     frames: price rows in today's COLS (a frame or a list of them); a Ticker that is an app index key (^NSEI) is that index, any other
     a stock. They are stored as raw prices (AdjClose is not stored: the store adjusts on read from actions). holidays, special: the
     calendar's. caps: symbol, date, market_cap. lists: surveillance rows date, list, symbol, stage. actions: first seen on their
-    ex-date. gaps: days whose surveillance list could not be recovered. Every stock named anywhere is an instrument listed 2000-01-01.
+    ex-date. gaps: days whose surveillance list could not be recovered. running: an update still writing (run 2, marked running as
+    Store.start_run leaves it, its last write at this time); None: none. Every stock named anywhere is an instrument listed 2000-01-01.
     The backfill mark and config historyStart are the first stock bar's day and config indices the indices written, so status is ok
     when the stock bars leave no session out."""
     frames = [frames] if isinstance(frames, pd.DataFrame) else list(frames)
@@ -89,6 +91,12 @@ def make_store(tmp_path: Path, frames, *, holidays: Iterable[str] = (), special:
         store.finish_run(1, "ok")
     finally:
         store.close()
+    if running is not None:
+        store = MarketStore.open(home, read_only=False, now=lambda: running)
+        try:
+            store.start_run(2)
+        finally:
+            store.close()
     cfg = load_config(env={})
     cfg["historyStart"] = first if isinstance(first, str) else cfg["historyStart"]
     cfg["indices"] = sorted(INDEX_NAMES[k] for k in set(rows.Ticker[index]))

@@ -1,5 +1,6 @@
 """Analyst config validation, cost model (TDD worked example), run lock, status file, --check."""
 
+import argparse
 import contextlib
 import io
 import json
@@ -11,11 +12,17 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from app.analyst import common, costs
+import pandas as pd
+
+from app.analyst import common, costs, ledger, signals
+from app.shared import market
 from app.shared.clock import IST
+from marketdata.errors import Busy
+from tests.app.market_helpers import bars, make_store, weekdays
 
 LOG = logging.getLogger("test.analyst")
 NOW = datetime(2026, 10, 2, 21, 30, tzinfo=IST)
+META = Path("app/config/config.json").read_text(encoding="utf-8")  # read before the tests change the working directory
 
 
 def cfg() -> dict:
@@ -162,6 +169,38 @@ class RunStageTests(unittest.TestCase):
         self.assertEqual(code, 0)
         send.assert_not_called()
 
+    def test_a_store_the_update_holds_is_a_gate_in_every_stage(self):
+        """marketdata's Busy on a stage's first read exits 3 (retried) without a status or mail, never 1 (review I5)."""
+        md = make_store(self.root, [bars("AAA", weekdays("2026-09-01", "2026-10-01"))], holidays=["2026-10-02"])
+        self.addCleanup(md.close)
+        stages = (lambda c, now, log, report, a: ledger.run(c, now, log, report, a, broker=object(), md=md),
+                  lambda c, now, log, report, a: signals.run(c, now, log, report, argparse.Namespace(as_of=None, force=False), md))  # fmt: skip
+        for n, fn in enumerate(stages):
+            with self.subTest(n), patch.object(type(md), "calendar", side_effect=Busy("held")):
+                code, send = self.run_stage(fn)
+            self.assertEqual(code, 3)
+            send.assert_not_called()
+        self.assertFalse((self.root / "app/data/analyst/analyst_status.json").exists())
+
+    def test_no_store_exits_1_with_one_line_naming_the_path_and_the_backfill_and_no_traceback(self):
+        """A missing store is one plain line in the digest and the log, still exit 1: no scheduler retry fixes it (review I3)."""
+        home = self.root / "no-store-yet"
+        home.mkdir()
+        market.open_market.cache_clear()
+        self.addCleanup(market.open_market.cache_clear)
+        out = io.StringIO()
+        with patch.dict(os.environ, {"MARKETDATA_HOME": str(home)}), patch("app.analyst.common.datetime") as dt, \
+                patch("app.shared.mailer.send") as send, contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:  # fmt: skip
+            dt.now.return_value = NOW
+            common.run_stage("ledger", ledger.run, argv=[])
+        line = f"no market data store at {home / 'marketdata.duckdb'}: run python -m marketdata backfill first"
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn(f"FATAL: {line}", send.call_args.args[2])
+        self.assertIn(line, out.getvalue())
+        logs = "".join(f.read_text(encoding="utf-8") for f in (self.root / "app/data/logs").glob("*.log"))
+        self.assertIn(line, logs)
+        self.assertNotIn("Traceback", out.getvalue() + logs)
+
     def test_busy_exits_2_and_stale_lock_is_taken_over(self):
         lock = self.root / "app/data/analyst/.lock"
         lock.parent.mkdir(parents=True)
@@ -172,6 +211,38 @@ class RunStageTests(unittest.TestCase):
         os.utime(lock, (old, old))
         code, _ = self.run_stage(lambda *a: None)
         self.assertEqual(code, 0)
+
+
+
+class KnownSymbolsTests(unittest.TestCase):
+    """The symbols the Stock Analyst tracks: today's live buckets and the ledger's tickers, not every stock the store holds (review I2)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "config.json").write_text(META, encoding="utf-8")
+        self.cfg = {"paths": {"analyst": str(self.root / "analyst"), "metadataConfig": str(self.root / "config.json")}}
+        days = weekdays("2026-09-01", "2026-09-25")
+        caps = pd.DataFrame({"symbol": ["AAA", "BBB", "OUT"], "date": ["2026-09-01", "2026-09-01", "2026-09-01"],
+                             "market_cap": [3e12, 2e11, 2e11]})  # fmt: skip
+        later = pd.DataFrame({"symbol": ["AAA", "BBB"], "date": "2026-09-22", "market_cap": [3e12, 2e11]})  # OUT left the buckets
+        self.md = make_store(self.root, [bars(t, days) for t in ("AAA", "BBB", "OUT", "HELD", "PERSONAL")], caps=pd.concat([caps, later]))
+        self.addCleanup(self.md.close)
+
+    def ledger_files(self, book=(), fills=()):
+        folder = self.root / "analyst/ledger"
+        folder.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"ticker": list(book), "qty": 1, "avg_price": 1.0}).to_csv(folder / "book.csv", index=False)
+        pd.DataFrame({"ticker": list(fills), "side": "BUY"}).to_csv(folder / "fills.csv", index=False)
+
+    def test_todays_live_buckets(self):
+        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-21"), {"AAA", "BBB", "OUT"})
+        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB"})  # a stock outside every bucket is not
+
+    def test_the_ledgers_book_and_fills_stay_tracked_after_leaving_the_buckets(self):
+        self.ledger_files(book=["OUT"], fills=["HELD"])
+        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT", "HELD"})  # PERSONAL: untracked
 
 
 if __name__ == "__main__":

@@ -11,9 +11,12 @@ from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from app.risk import common
+from app.risk import common, evaluate, surveillance
+from app.risk import run as risk_run
 from app.risk.common import Gate, Report
+from app.shared import market
 from app.shared.clock import IST
+from marketdata.errors import Busy
 from tests.app.risk_helpers import Env
 
 
@@ -229,6 +232,30 @@ class RunStageTests(Env):
         self.assertEqual(self.stage(fn), 3)
         self.assertEqual((self.mails, (self.risk / "risk_status.json").exists()), ([], False))
         self.assertFalse((self.risk / ".lock").exists())
+
+    def test_a_store_the_update_holds_is_a_gate_in_every_stage(self):
+        """marketdata's Busy on a stage's first read exits 3 (retried) without a status or mail, never 1 (review I5)."""
+        md = self.md
+        for fn in (surveillance.run, risk_run.run, evaluate.run):
+            with self.subTest(fn.__module__), patch.object(type(md), "calendar", side_effect=Busy("held")):
+                self.assertEqual(self.stage(lambda cfg, now, log, report, args, fn=fn: fn(cfg, now, log, report, args, md=md)), 3)
+        self.assertEqual((self.mails, (self.risk / "risk_status.json").exists()), ([], False))
+
+    def test_no_store_exits_1_with_one_line_naming_the_path_and_the_backfill_and_no_traceback(self):
+        """A missing store is one plain line in the digest and the log, still exit 1: no scheduler retry fixes it (review I3)."""
+        home = self.root / "no-store-yet"
+        home.mkdir()
+        market.open_market.cache_clear()
+        self.addCleanup(market.open_market.cache_clear)
+        out = io.StringIO()
+        with patch.dict(os.environ, {"MARKETDATA_HOME": str(home)}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            self.assertEqual(self.stage(surveillance.run), 1)
+        line = f"no market data store at {home / 'marketdata.duckdb'}: run python -m marketdata backfill first"
+        self.assertIn(f"FATAL: {line}", self.mails[0][1])
+        self.assertIn(line, out.getvalue())
+        logs = "".join(f.read_text(encoding="utf-8") for f in Path(self.cfg["paths"]["logs"]).glob("*.log"))
+        self.assertIn(line, logs)
+        self.assertNotIn("Traceback", out.getvalue() + logs)
 
     def test_busy_exits_2_and_leaves_the_other_lock_alone(self):
         self.risk.mkdir(parents=True, exist_ok=True)

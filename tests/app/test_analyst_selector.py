@@ -227,6 +227,13 @@ class LoadingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no market caps on or before 2026-09-25"):
             selector.bucket_universe(md, CFG, rules, "SmallCap", "2026-09-25")
 
+    def test_a_bucket_the_metadata_config_does_not_define_fails(self):
+        """A selected bucket the cap rules lack fails the run, as the missing bucket file did; never an empty bucket (review m5)."""
+        caps = pd.DataFrame({"symbol": ["A"], "market_cap": [2e11], "date": ["2026-10-01"]})
+        md = self.store([bars("A", weekdays("2026-09-01", "2026-10-30"))], caps=caps)
+        with self.assertRaisesRegex(ValueError, "no TinyCap bucket in the metadata config's filter.capBuckets"):
+            selector.bucket_universe(md, CFG, CFG_META["filter"], "TinyCap", RD)
+
 
 if __name__ == "__main__":
     unittest.main()

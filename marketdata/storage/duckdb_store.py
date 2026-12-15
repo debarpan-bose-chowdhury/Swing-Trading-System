@@ -17,7 +17,7 @@ to join two securities is refused: kept but never used to resolve a symbol.
 
 Connections. DuckDB allows one read-write connection per file, and while it is open no other process may open the file (on Windows a
 read-write connection blocks every other open). So a writing Store opens its read-write connection only inside write() (and briefly
-in migrate() and finish_run()), after taking the WriterLock, and closes it when the write ends. hold() keeps the lock across the
+in migrate(), start_run() and finish_run()), after taking the WriterLock, and closes it when the write ends. hold() keeps the lock across the
 writes of a whole run. A read-only Store keeps its connection until close(): a long-lived reader blocks writers (on Windows
 completely), so close it, or use the Store as a context manager, as soon as the reads are done. A reader that lives long (the read
 API) closes it at once and reads inside session(): one read-only connection, one snapshot, held for the session only (seconds, not
@@ -533,9 +533,29 @@ class Store:
                 writer._closed = True
                 self._con = None
 
+    def start_run(self, run_id: int) -> None:
+        """Mark an update or backfill run as running (its runs row, before its first write) until finish_run, so a reader can tell
+        the store is still being written: each step commits on its own. A mark another run left (it died before finish_run; this run
+        holds the writer lock now) is closed. While the run runs, finished is the time of its newest write."""
+        with self._writing() as con:
+            now = self._utcnow()
+            con.execute("BEGIN TRANSACTION")
+            try:
+                con.execute("UPDATE runs SET running = false WHERE running")
+                con.execute(
+                    """INSERT INTO runs (run_id, started, finished, status, day, writes, failed, error, kind, running)
+                       VALUES (?, ?, ?, 'ok', NULL, 0, 0, NULL, 'run', true)""",
+                    [int(run_id), now, now],
+                )
+                migrations.bump_generation(con)
+                con.execute("COMMIT")
+            except BaseException:
+                self._rollback(con)
+                raise
+
     def finish_run(self, run_id: int, status: str, error: str | None = None) -> None:
-        """Set a run's status: ok, failed, partial or behind (upstream input missing or the store behind). A run that wrote nothing
-        gets its row now. A later write in the run recounts ok, failed or partial but leaves behind alone."""
+        """Set a run's status: ok, failed, partial or behind (upstream input missing or the store behind), and end its running mark.
+        A run that wrote nothing gets its row now. A later write in the run recounts ok, failed or partial but leaves behind alone."""
         if status not in RUN_STATUSES:
             raise ValueError(f"run status must be one of {RUN_STATUSES}, got {status!r}")
         with self._writing() as con:
@@ -545,7 +565,7 @@ class Store:
                 con.execute(
                     """INSERT INTO runs (run_id, started, finished, status, day, writes, failed, error) VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
                        ON CONFLICT (run_id) DO UPDATE SET finished = excluded.finished, status = excluded.status,
-                         error = coalesce(excluded.error, runs.error)""",
+                         error = coalesce(excluded.error, runs.error), running = false""",
                     [int(run_id), now, now, status, _text(error)],
                 )
                 migrations.bump_generation(con)
@@ -784,6 +804,15 @@ class Store:
             f" writes, failed, error, kind FROM runs{where} ORDER BY run_id DESC LIMIT ?",
             [*params, int(limit)],
         )
+
+    def running(self) -> dict:
+        """The run marked running (start_run, until finish_run): run_id, started and last_write (UTC, the time of its newest write);
+        {} when none. A run that died keeps its mark until the next run starts: judge it by the age of last_write."""
+        rows = self._frame(
+            "SELECT run_id, CAST(started AS VARCHAR) AS started, CAST(finished AS VARCHAR) AS last_write FROM runs WHERE running"
+            " ORDER BY run_id DESC LIMIT 1"
+        )
+        return {} if rows.empty else {"run_id": int(rows.run_id.iloc[0]), "started": rows.started.iloc[0], "last_write": rows.last_write.iloc[0]}
 
     def issues(self, since: str | None = None, kinds: Iterable[str] | None = None) -> pd.DataFrame:
         """Issues about days on or after since (None = all), of kinds (None = all), in the order logged."""

@@ -6,7 +6,7 @@ import contextlib
 import io
 import json
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pandas as pd
@@ -130,6 +130,17 @@ class StageTests(Env):
         with self.assertRaisesRegex(Gate, f"no surveillance lists for {FRIDAY} yet \\(newest {THURSDAY}\\)"):
             self.go()
         self.surveillance()
+        self.assertEqual(self.go().status(), "ok")
+
+    def test_an_update_still_running_is_a_gate(self):
+        """The store is read only once no market data update or backfill is writing it (review C1)."""
+        self.surveillance()
+        self.running = self.now - timedelta(minutes=10)
+        self.changed()
+        with self.assertRaisesRegex(Gate, "a market data update or backfill is still running"):
+            self.go()
+        self.running = None
+        self.changed()
         self.assertEqual(self.go().status(), "ok")
 
     def test_a_gap_is_named_in_the_gate(self):

@@ -16,7 +16,7 @@ import pandas as pd
 
 from app.analyst import journal, secrets
 from app.analyst.broker import BROKER_SECRETS, EXPECTED, Broker, BrokerError, LoginFailed
-from app.analyst.common import Report, run_stage, tracked_symbol
+from app.analyst.common import Report, known_symbols, run_stage, tracked_symbol
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import atomic, read_json, write_csv
@@ -242,7 +242,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
         report.quiet = True
         return
     run_id = f"ledger-{now.isoformat(timespec='seconds')}"
-    known, ignore = set(md.instruments().symbol), set(cfg["capital"]["ignoreSymbols"])  # every stock the market data store holds
+    known, ignore = known_symbols(cfg, md, today), set(cfg["capital"]["ignoreSymbols"])
     lines, fetched, failed = report.lines, {}, []
 
     broker = broker or Broker(cfg, secrets.load(BROKER_SECRETS), log)

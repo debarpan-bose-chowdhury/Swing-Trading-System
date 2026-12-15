@@ -1,8 +1,9 @@
 """One update or backfill run: its id, its writes, the issues it logs, its call log, the source refusals that outlast it, its result.
 
 Each step writes on its own (Store.write: all of a write lands or none does), so a step that fails leaves the steps before it
-committed. A step that raises is recorded (an issues row of kind "step_failed") and the run goes on with the next step; Busy (another
-writer took the lock over) and anything that isn't an Exception (Ctrl-C) end the run.
+committed; readers see the run marked running (Store.start_run) from its start until finish. A step that raises is recorded (an
+issues row of kind "step_failed") and the run goes on with the next step; Busy (another writer took the lock over) and anything that
+isn't an Exception (Ctrl-C) end the run, leaving the mark for the next run to close (readers drop it after lock.staleAfterHours).
 """
 
 import logging
@@ -92,6 +93,7 @@ class Run:
         self.cfg, self.store, self.sources, self.calls, self.calendar, self.now = cfg, store, sources, calls, calendar, now
         self.sleep = sleep
         self.run_id = next_run_id(store)
+        store.start_run(self.run_id)  # readers see the store is being written until finish()
         self.refused = standing_refusals(store)
         self.order = {ds: [n for n in names if n in sources.registry and n not in self.refused] for ds, names in orders(cfg).items()}
         self.router = self.router_for(self.order)

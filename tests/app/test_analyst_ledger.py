@@ -21,6 +21,7 @@ from tests.app.market_helpers import bars, make_store, weekdays
 
 LOG = logging.getLogger("test.ledger")
 CFG = common.load_config()
+META = Path("app/config/config.json").read_text(encoding="utf-8")  # read before the tests change the working directory
 MON, TUE, WED, THU, FRI = (f"2026-09-{d}" for d in (21, 22, 23, 24, 25))
 
 
@@ -68,7 +69,10 @@ class Env(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(tmp.cleanup)
         days = weekdays("2026-09-01", "2026-09-25")  # the stocks the store holds, and the calendar's one holiday
-        cls.md = make_store(Path(tmp.name), [bars(t, days) for t in ("AAA", "BBB", "CCC", "BAJAJ-AUTO")], holidays=["2026-10-02"])
+        tracked = ["AAA", "BBB", "CCC", "BAJAJ-AUTO"]  # in the live SmallCap bucket all along; LEFT until 2026-09-22; PERSONAL never
+        caps = pd.concat([pd.DataFrame({"symbol": [*tracked, "LEFT"], "date": "2026-09-01", "market_cap": 2e11}),
+                          pd.DataFrame({"symbol": tracked, "date": "2026-09-22", "market_cap": 2e11})])  # fmt: skip
+        cls.md = make_store(Path(tmp.name), [bars(t, days) for t in (*tracked, "LEFT", "PERSONAL")], holidays=["2026-10-02"], caps=caps)
         cls.addClassCleanup(cls.md.close)
 
     def setUp(self):
@@ -83,6 +87,7 @@ class Env(unittest.TestCase):
             "analyst": "data/analyst", "market": "data/market", "upstreamStorage": "data/storage", "metadataConfig": "config/config.json",
             "calendar": "config/cal.json", "seed": "config/seed.csv", "logs": "data/logs"}.items()}
         (self.root / "config").mkdir()
+        (self.root / "config/config.json").write_text(META, encoding="utf-8")
         (self.root / "config/seed.csv").write_text("ticker,qty,entry_date,entry_price\n")
         self.analyst = self.root / "data/analyst"
 
@@ -230,6 +235,14 @@ class LedgerRunTests(Env):
         self.assertTrue(self.book().empty)
         self.assertEqual(r.block["untracked"], ["CCC-EQ", "ZZZ-EQ"])
         self.assertEqual(self.fills().empty, True)
+
+    def test_a_holding_outside_the_buckets_is_untracked_unless_the_ledger_holds_it(self):
+        """Known = today's live buckets + the ledger's book and fills, not every stock the store holds (review I2): a personal holding
+        outside the buckets stays untracked; a position the strategy took stays tracked after its stock leaves the buckets."""
+        self.day(MON, FakeBroker(tradebook=[tb("LEFT-EQ", "BUY", 3, 100, "1")], holdings=[hold("LEFT-EQ", 3, 100), hold("PERSONAL-EQ", 5, 100)]))
+        r = self.day(TUE, FakeBroker(holdings=[hold("LEFT-EQ", 3, 100), hold("PERSONAL-EQ", 5, 100)]))  # LEFT left the buckets on TUE
+        self.assertEqual(r.block["untracked"], ["PERSONAL-EQ"])
+        self.assertEqual(list(self.book().index), ["LEFT"])
 
     def test_series_suffix_matching_handles_hyphenated_symbols(self):
         self.day(MON, FakeBroker(tradebook=[tb("BAJAJ-AUTO-EQ", "BUY", 2, 9000, "1")], holdings=[hold("BAJAJ-AUTO-EQ", 2, 9000)]))

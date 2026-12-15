@@ -20,7 +20,8 @@ from app.shared.market import Calendar, MarketData
 
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:
     md = md or market.open_market()
-    cal = market.calendar(md)
+    with market.busy_as(Gate):  # before the calendar the day isn't known: a store the update holds is a plain retry
+        cal = market.calendar(md)
     asof_d = cal.last_final_session(now, SESSION_FINAL)
     asof, risk = iso(asof_d), risk_dir(cfg)
     status = read_json(risk / "risk_status.json") or {}
@@ -34,6 +35,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     try:
         if not sig or sig.get("status") != "ok":
             raise Gate(f"Run has not written signals for {asof}")
+        if problems := market.running(md, now):  # the position rows read the store's prices: never mid-update
+            raise Gate("; ".join(problems))
     except Gate as g:
         if not final_attempt(cfg, now, asof_d):
             raise
@@ -46,8 +49,14 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         return
     pos_file = risk / "nav" / "positions_daily.csv"
     old = evaluator.read_positions(pos_file)
-    with md.reading():
-        new = evaluator.positions_rows(asof, sig["positions"], md, market.history)
+    try:
+        with market.busy_as(Gate), md.reading():
+            new = evaluator.positions_rows(asof, sig["positions"], md, market.history)
+    except Gate as g:
+        if not final_attempt(cfg, now, asof_d):
+            raise
+        report.error = f"no position rows for {asof}: {g}"
+        return
     positions = pd.concat([old[old.date != asof], pd.DataFrame(new, columns=evaluator.POSITION_COLS).astype(str)], ignore_index=True)
     write_csv(positions, pos_file)
     report.block.update(navRows=len(rows["actual"]))

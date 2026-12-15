@@ -4,7 +4,8 @@ import argparse
 import json
 import math
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -13,6 +14,7 @@ from app.analyst.journal import COLS as JOURNAL_COLS
 from app.risk import common, evaluate, evaluator, tax
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
+from marketdata.errors import Busy
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
 
 
@@ -394,6 +396,27 @@ class EvaluateStageTests(JournalEnv):
         report = self.go(datetime(2026, 9, 28, 7, 45, tzinfo=IST))
         self.assertEqual(report.status(), "failed")
         self.assertIn("no NAV rows", report.error)
+
+    def test_an_update_still_running_is_a_gate_and_on_the_final_attempt_a_failed_evaluation(self):
+        """Position rows read the store's prices: never while a market data update or backfill is writing it (review C1)."""
+        self.running = self.now - timedelta(minutes=10)
+        self.changed()
+        with self.assertRaisesRegex(Gate, "a market data update or backfill is still running"):
+            self.go()
+        self.assertFalse((self.risk / "nav/positions_daily.csv").exists())
+        final = datetime(2026, 9, 28, 7, 45, tzinfo=IST)
+        self.running = final - timedelta(minutes=10)
+        self.changed()
+        self.assertIn("a market data update or backfill is still running", self.go(final).error)
+
+    def test_a_store_held_by_the_update_is_a_gate_and_on_the_final_attempt_a_failed_evaluation(self):
+        """Busy reading the positions' prices goes through the final-attempt rule (review I5)."""
+        with patch.object(type(self.md), "reading", side_effect=Busy("held")):
+            with self.assertRaisesRegex(Gate, "the market data update is still writing the store"):
+                self.go()
+            report = self.go(datetime(2026, 9, 28, 7, 45, tzinfo=IST))
+        self.assertEqual(report.status(), "failed")
+        self.assertIn("the market data update is still writing the store", report.error)
 
     def test_a_missing_nav_row_fails_the_evaluation(self):
         path = self.risk / "nav/nav_shadow.csv"

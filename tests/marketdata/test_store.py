@@ -2,7 +2,7 @@
 
 import threading
 import time
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -959,3 +959,29 @@ def test_a_renamed_symbol_later_reused_keeps_its_history_with_the_renamed_compan
         assert "merge_refused" not in store.issues().kind.tolist()
     finally:
         store.close()
+
+
+def test_a_run_is_marked_running_from_its_start_until_finish_run(tmp_path):
+    """A reader must tell a run still writing (its steps commit one by one) from a finished one (Task 16 review C1)."""
+    clock = [datetime(2026, 12, 14, 15, 0, tzinfo=UTC)]
+    store = Store.open(tmp_path, read_only=False, now=lambda: clock[0])
+    assert store.running() == {}
+    store.start_run(4)
+    assert store.running() == {"run_id": 4, "started": "2026-12-14 15:00:00", "last_write": "2026-12-14 15:00:00"}
+    clock[0] = datetime(2026, 12, 14, 15, 20, tzinfo=UTC)
+    seed(store, run_id=4)  # a step stored: still running, its last write moved
+    assert store.running() == {"run_id": 4, "started": "2026-12-14 15:00:00", "last_write": "2026-12-14 15:20:00"}
+    store.finish_run(4, "partial")
+    assert store.running() == {}
+    run = store.runs(1).iloc[0]
+    assert (run.run_id, run.status, run.writes) == (4, "partial", 1)
+    store.close()
+
+
+def test_a_new_run_closes_the_mark_a_dead_run_left(store):
+    """A run killed before finish_run leaves its mark; the next run (it holds the writer lock now) closes it (Task 16 review C1)."""
+    store.start_run(4)
+    store.start_run(5)
+    assert store.running()["run_id"] == 5
+    store.finish_run(5, "ok")
+    assert store.running() == {}

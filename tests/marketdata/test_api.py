@@ -4,7 +4,7 @@
 import hashlib
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -351,3 +351,26 @@ def test_full_load_under_a_second(tmp_path):
     )
     assert p.shape == (n, stocks) and p.notna().all().all()
     assert took < 1.0
+
+
+def test_status_shows_a_run_still_writing_until_its_last_write_is_older_than_stale_after_hours(tmp_path):
+    """An update or backfill in progress (steps commit one by one) is told to readers without a PID check, so a container sees it too;
+    a mark left by a run that died stops counting after lock.staleAfterHours (Task 16 review C1)."""
+    build(tmp_path, LAST)
+    store = Store.open(tmp_path, read_only=False, now=lambda: ist(LAST, "20:35"))
+    store.start_run(7)
+    store.close()
+    cfg = config()
+    with MarketData.open(tmp_path, cfg) as md:
+        s = md.status(ist(LAST, "20:40"))
+        assert s.running == {"run_id": 7, "started": "2026-12-14 15:05:00", "last_write": "2026-12-14 15:05:00"}
+        assert s.ok  # a run in progress is not data behind
+        assert md.as_of(T).status(ist(LAST, "20:40")).running["run_id"] == 7  # read as it stands now, not cut at the view's day
+        hours = cfg["lock"]["staleAfterHours"]
+        assert md.status(ist(LAST, "20:35") + timedelta(hours=hours, minutes=1)).running == {}
+        assert md.status(ist(LAST, "20:35") + timedelta(hours=hours, minutes=-1)).running["run_id"] == 7
+    store = Store.open(tmp_path, read_only=False)
+    store.finish_run(7, "ok")
+    store.close()
+    with MarketData.open(tmp_path, cfg) as md:
+        assert md.status(ist(LAST, "20:40")).running == {}

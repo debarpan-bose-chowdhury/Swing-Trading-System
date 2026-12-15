@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
+import pandas as pd
+
 from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
 from app.shared import market
@@ -27,11 +29,26 @@ SERIES_SUFFIX = re.compile(r"-[A-Z]{2}$")  # Angel One trading symbols carry the
 
 
 def tracked_symbol(tradingsymbol: str, known) -> str | None:
-    """NSE symbol the Ticker Data registry knows for a broker trading symbol, None when it is not tracked."""
+    """The NSE symbol in known (known_symbols) for a broker trading symbol, None when it is not tracked."""
     if tradingsymbol in known:
         return tradingsymbol
     stripped = SERIES_SUFFIX.sub("", tradingsymbol)
     return stripped if stripped in known else None
+
+
+def known_symbols(cfg: dict, md: market.MarketData, today: str) -> set[str]:
+    """The NSE symbols the Stock Analyst tracks on today: every stock in today's live cap buckets (all the metadata config's
+    filter.capBuckets, from the newest market-cap snapshot on or before today) and every ticker in the Ledger's book and fills, so a
+    position the strategy took stays tracked after its stock leaves the buckets. The old Ticker Data registry held every symbol ever
+    in a bucket file; a stock that left the buckets with no position is now untracked, and so is a holding that was never in them (a
+    personal long-term one). capital.ignoreSymbols stays with the callers."""
+    rules = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))["filter"]
+    known = {s for symbols in market.bucket_symbols(md, rules, today).values() for s in symbols}
+    for name in ("book.csv", "fills.csv"):
+        path = Path(cfg["paths"]["analyst"]) / "ledger" / name
+        if path.exists():
+            known.update(pd.read_csv(path, usecols=["ticker"], dtype=str, keep_default_na=False).ticker)
+    return known
 
 
 class Gate(Exception):
@@ -213,7 +230,8 @@ def check_stage(stage: str) -> int:
 
 
 def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met, 1 failure.
+    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met (a store the market data update holds
+    too), 1 failure (no market data store: one line, no traceback).
 
     run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
     """
@@ -238,6 +256,12 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
             except Gate as g:
                 log.warning("gate not met: %s", g)
                 sys.exit(3)
+            except market.Busy:  # a read the market data update held past its wait: retried, like a gate
+                log.warning("gate not met: %s", market.BUSY)
+                sys.exit(3)
+            except market.NoStore as e:  # no retry makes the store: one plain line, no traceback
+                log.error("%s failed: %s", stage, e)
+                report.error = str(e)
             except Exception as e:
                 log.exception("%s failed", stage)
                 report.error = repr(e)

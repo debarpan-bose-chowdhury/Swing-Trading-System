@@ -7,7 +7,7 @@ import logging
 import os
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -60,6 +60,7 @@ class Env(unittest.TestCase):
         self.frames: dict[str, pd.DataFrame] = {}
         self.caps: dict[str, str] = {}  # symbol -> bucket
         self.gaps: list[str] = []
+        self.running: datetime | None = None  # an update still writing, its last write then (make_store's running)
         self.days = [d.date().isoformat() for d in pd.bdate_range(end=FRIDAY, periods=400)]
         self.index(self.days)
 
@@ -83,7 +84,7 @@ class Env(unittest.TestCase):
 
     def store(self):
         caps = pd.DataFrame({"symbol": list(self.caps), "date": FRIDAY, "market_cap": [CAPS[b] for b in self.caps.values()]})
-        md = make_store(self.root, list(self.frames.values()), holidays=self.holidays, caps=caps, gaps=self.gaps)
+        md = make_store(self.root, list(self.frames.values()), holidays=self.holidays, caps=caps, gaps=self.gaps, running=self.running)
         self.addCleanup(md.close)
         return md
 
@@ -240,6 +241,29 @@ class GateTests(Env):
             self.run_signals()
         with self.assertRaisesRegex(Gate, f"stock bars through 2026-09-24, not {FRIDAY} yet"):
             self.run_signals(now=datetime(2026, 9, 25, 19, 30, tzinfo=IST))  # before 20:00 Friday is not final, so nothing is missing
+
+    def test_a_store_mid_update_is_a_gate(self):
+        """The rebalance day's bars and index are in while the update still runs (actions, caps not yet): wait (review C1, I6)."""
+        self.running = NOW - timedelta(minutes=10)
+        with self.assertRaisesRegex(Gate, "a market data update or backfill is still running \\(run 2"):
+            self.run_signals()
+        self.assertFalse((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+        self.running = SUNDAY - timedelta(minutes=10)
+        report = self.run_signals(now=SUNDAY)  # the week's last attempt: the "no targets" failure
+        self.assertIn(f"no targets for week of {FRIDAY}: a market data update or backfill is still running", report.error)
+
+    def test_a_store_held_by_the_update_on_any_read_is_a_gate(self):
+        """Busy on the calendar, the regime index or the price panel is a gate (exit 3), never a failure; on the last attempt it is the
+        "no targets" failure (review I5)."""
+        md = self.store()
+        for method in ("calendar", "index", "panel"):
+            with self.subTest(method), mock.patch.object(type(md), method, side_effect=Busy("held")):
+                with self.assertRaisesRegex(Gate, "the market data update is still writing the store"):
+                    signals.run(self.cfg, NOW, LOG, Report("signals"), args(), md)
+                report = Report("signals")
+                signals.run(self.cfg, SUNDAY, LOG, report, args(), md)
+                self.assertIn("no targets for week of", report.error)
+                self.assertIn("the market data update is still writing the store", report.error)
 
     def test_a_stock_without_the_days_row_and_a_surveillance_gap_do_not_hold_the_gate(self):
         self.frames["MID"] = self.frames["MID"][self.frames["MID"].Date < FRIDAY]

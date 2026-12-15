@@ -22,7 +22,10 @@ def rows_needed(cfg: dict) -> int:
 
 def bucket_universe(md: MarketData, cfg: dict, rules: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
     """(the caps' day, symbols) of the bucket in the live cap buckets on the rebalance date (rules: the metadata config's filter block),
-    from the newest market-cap snapshot on or before it; fails when there is none or it is too old."""
+    from the newest market-cap snapshot on or before it; fails when the rules have no such bucket, or the snapshot is missing or too
+    old."""
+    if bucket not in {b["name"] for b in rules["capBuckets"]}:
+        raise ValueError(f"no {bucket} bucket in the metadata config's filter.capBuckets")
     day = market.caps_date(md, rebalance)
     if day is None:
         raise ValueError(f"no market caps on or before {rebalance}")

@@ -58,6 +58,20 @@ class GateTests(RunEnv):
         with patch.object(type(self.md), "reading", side_effect=Busy("held")):
             self.assertIn("still writing", self.gate())
 
+    def test_a_store_mid_update_is_a_gate(self):
+        """Bars and the benchmark for asof are in, the day's lists not yet, and the update still runs (its steps commit one by one):
+        wait, write nothing (review C1, I6)."""
+        self.no_surveillance()
+        self.running = NOW - timedelta(minutes=10)
+        self.changed()
+        self.assertIn("a market data update or backfill is still running (run 2", self.gate())
+        for sub in ("signals", "state", "nav", "risk_status.json"):
+            self.assertFalse((self.risk / sub).exists(), sub)
+        self.surveillance()
+        self.running = None
+        self.changed()
+        self.ok()
+
     def test_a_surveillance_gap_on_an_earlier_day_does_not_hold_the_gate(self):
         self.surv_gaps = [THURSDAY]
         self.changed()
@@ -251,6 +265,23 @@ class FinalAttemptTests(RunEnv):
         report = self.run_risk(now)
         self.assertEqual(report.status(), "failed")
         self.assertIn("no signals for 2026-09-25", report.error)
+
+    def test_a_store_held_by_the_update_on_the_final_attempt_is_a_failed_run(self):
+        """Busy goes through the final-attempt rule: the "no signals" failure mail, not a silent exit 3 (review I4)."""
+        now = datetime(2026, 9, 28, 7, 45, tzinfo=IST)
+        with patch.object(type(self.md), "reading", side_effect=Busy("held")):
+            report = self.run_risk(now)
+        self.assertEqual(report.status(), "failed")
+        self.assertEqual(report.error, "no signals for 2026-09-25: the market data update is still writing the store")
+        with patch.object(type(self.md), "reading", side_effect=Busy("held")), self.assertRaisesRegex(Gate, "still writing"):
+            self.run_risk(datetime(2026, 9, 28, 6, 45, tzinfo=IST))  # an earlier attempt waits
+
+    def test_an_update_still_running_on_the_final_attempt_is_a_failed_run(self):
+        now = datetime(2026, 9, 28, 7, 45, tzinfo=IST)
+        self.running = now - timedelta(minutes=10)
+        self.changed()
+        report = self.run_risk(now)
+        self.assertTrue(report.error.startswith("no signals for 2026-09-25: a market data update or backfill is still running"), report.error)
 
     def test_earlier_attempts_just_wait(self):
         self.ledger_status(status="failed")

@@ -1,9 +1,10 @@
 """app.shared.market on a temp market data store (make_store): today's COLS for a ticker and an index, the live cap buckets, the
 calendar, and whether the store holds a session yet."""
 
+import os
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -119,11 +120,48 @@ class MissingTests(Env):
             self.assertEqual(market.missing(md, FRIDAY, NOW), ["the market data update is still writing the store"])
 
 
+    def test_an_update_still_running_holds_the_day_its_steps_are_not_all_stored(self):
+        """Bars and the benchmark for the day are in while the update still runs: actions, caps or lists may not be (review C1)."""
+        md = self.store(running=NOW - timedelta(minutes=5))
+        lines = market.missing(md, FRIDAY, NOW)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("a market data update or backfill is still running (run 2, started 2026-09-25 16:10:00 UTC)"), lines)
+
+    def test_a_running_mark_older_than_stale_after_hours_was_left_by_a_run_that_died(self):
+        md = self.store(running=NOW - timedelta(hours=6, minutes=1))  # marketdata config lock.staleAfterHours 6
+        self.assertEqual(market.missing(md, FRIDAY, NOW), [])
+
+
+class RunningTests(Env):
+    """market.running: the gate of the stages that need no new session, only a store no run is writing (review C1)."""
+
+    def test_no_run_in_progress(self):
+        self.assertEqual(market.running(self.store(), NOW), [])
+
+    def test_a_run_in_progress_or_a_store_held_past_the_wait(self):
+        md = self.store(running=NOW - timedelta(minutes=5))
+        self.assertTrue(market.running(md, NOW)[0].startswith("a market data update or backfill is still running (run 2"))
+        with patch.object(type(md), "status", side_effect=Busy("writer")):
+            self.assertEqual(market.running(md, NOW), [market.BUSY])
+
+    def test_busy_is_marketdatas(self):
+        self.assertIs(market.Busy, Busy)
+
+
 class OpenTests(unittest.TestCase):
+    def test_no_store_is_one_line_naming_the_path_and_the_backfill(self):
+        """A missing store is NoStore with one plain line, not a FileNotFoundError traceback (review I3)."""
+        market.open_market.cache_clear()
+        self.addCleanup(market.open_market.cache_clear)
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"MARKETDATA_HOME": home}):
+            with self.assertRaises(market.NoStore) as cm:
+                market.open_market()
+        self.assertEqual(str(cm.exception), f"no market data store at {Path(home) / 'marketdata.duckdb'}: run python -m marketdata backfill first")
+
     def test_one_marketdata_a_process(self):
         market.open_market.cache_clear()
         self.addCleanup(market.open_market.cache_clear)
-        with patch.object(market.MarketData, "open", side_effect=object) as opened:
+        with patch.object(market.MarketData, "open", side_effect=lambda **kw: object()) as opened:
             self.assertIs(market.open_market(), market.open_market())
         self.assertEqual(opened.call_count, 1)
 

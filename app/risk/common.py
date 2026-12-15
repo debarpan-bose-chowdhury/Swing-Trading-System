@@ -226,7 +226,8 @@ def check_stage(stage: str) -> int:
 
 
 def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met, 1 failure.
+    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met (a store the market data update holds
+    too), 1 failure (no market data store: one line, no traceback).
 
     run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
     """
@@ -259,6 +260,12 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
             except Gate as g:
                 log.warning("gate not met: %s", g)
                 sys.exit(3)
+            except market.Busy:  # a read the market data update held past its wait: retried, like a gate
+                log.warning("gate not met: %s", market.BUSY)
+                sys.exit(3)
+            except market.NoStore as e:  # no retry makes the store: one plain line, no traceback
+                log.error("%s failed: %s", stage, e)
+                report.error = str(e)
             except Exception as e:
                 log.exception("%s failed", stage)
                 report.error = str(e) or repr(e)

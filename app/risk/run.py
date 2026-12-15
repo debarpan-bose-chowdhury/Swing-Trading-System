@@ -33,7 +33,6 @@ from app.risk.common import (
 from app.shared import market
 from app.shared.clock import IST, iso
 from app.shared.market import Calendar, MarketData, scheduled
-from marketdata.errors import Busy
 
 SCHEMA_VERSION = 1
 DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -240,24 +239,30 @@ def read_book(cfg: dict) -> pd.DataFrame:
 
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:
     md = md or market.open_market()
-    try:
-        with md.reading():  # one connection and one snapshot for the whole run; the daily update waits the few seconds it takes
-            run_on(cfg, md, now, log, report, args)
-    except Busy:
-        raise Gate("the market data update is still writing the store") from None
-
-
-def run_on(cfg: dict, md: MarketData, now: datetime, log: logging.Logger, report: Report, args) -> None:
-    cal = market.calendar(md)
+    with market.busy_as(Gate):  # before the calendar the day isn't known: a store the update holds is a plain retry
+        cal = market.calendar(md)
     asof_d = cal.last_final_session(now, SESSION_FINAL)
-    asof, risk = iso(asof_d), risk_dir(cfg)
-    old = read_json(risk / "signals" / f"signals_{asof}.json")
+    asof = iso(asof_d)
+    old = read_json(risk_dir(cfg) / "signals" / f"signals_{asof}.json")
     if old and old.get("status") == "ok" and not args.force:
         log.info("signals_%s.json already exists; no new bar", asof)
         report.quiet = True
         return
     report.keep = ("lastGoodAsOf",)
     report.block["asOf"] = asof
+    try:
+        with market.busy_as(Gate), md.reading():  # one connection and one snapshot for the whole run; the update waits the seconds it takes
+            run_on(cfg, md, cal, asof_d, now, log, report)
+    except Gate as g:  # the store held at the snapshot's start (run_on settles its own gates): the final attempt's rule all the same
+        if not final_attempt(cfg, now, asof_d):
+            raise
+        report.error = f"no signals for {asof}: {g}"
+
+
+def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report) -> None:
+    """The run for asof_d inside one snapshot of the store: the gate (on the final attempt an unmet one fails the run), NAV, the
+    Risk Monitor, the Sizer, the signal file, the shadow portfolio and housekeeping."""
+    asof, risk = iso(asof_d), risk_dir(cfg)
     status = read_json(risk / "risk_status.json") or {}
     ctx = Context(cfg, asof, cal, md, log, {}, last_good=(status.get("run") or {}).get("lastGoodAsOf"),
                   rebalance=cal.live_rebalance_date(asof_d) == asof_d and scheduled(asof_d, cfg["rebalanceSchedule"]), reader=market.history)
