@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from app import cli
 from app.analyst import regime
 from app.risk import evaluator
 from backtest import config, pit, prep, run
@@ -156,7 +157,7 @@ SPECS = [
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="backtest.xcheck")
+    p = cli.parser("backtest.xcheck")
     p.add_argument("--start", help="first day (default: the first known regime)")
     p.add_argument("--end", help="last day (default: the day before the holdout start; a later end is refused)")
     p.add_argument("--universe", choices=["today", "pit"])

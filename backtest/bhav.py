@@ -13,7 +13,6 @@ Reads app/data read-only; every output is under backtest/data/. Exit codes: 0 ok
 or --strict found price mismatches).
 """
 
-import argparse
 import io
 import json
 import logging
@@ -27,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app import cli
 from app.market.common import atomic, write_csv
 from app.market.tradingcal import Calendar
 from app.metadata.data_source import NseClient
@@ -451,7 +451,7 @@ def client_for(cfg: dict) -> BhavClient:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.bhav")
+    parser = cli.parser("backtest.bhav")
     g = parser.add_mutually_exclusive_group(required=True)
     for flag in ("check", "probe", "download", "build", "crosscheck", "summary", "universe-stats"):
         g.add_argument(f"--{flag}", action="store_true")

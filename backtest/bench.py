@@ -15,7 +15,6 @@ Writes nothing outside a temporary directory. The digest is a hash of the NAV, f
 write-offs: a speed change with identical output leaves it unchanged.
 """
 
-import argparse
 import bisect
 import cProfile
 import hashlib
@@ -30,6 +29,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app import cli
 from app.market.common import COLS
 from app.market.tradingcal import Calendar
 from backtest import config, pit, surv_proxy
@@ -158,7 +158,7 @@ def holding(r: loop.Result, sessions: list[str]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="python -m backtest.bench")
+    p = cli.parser("python -m backtest.bench")
     p.add_argument("--tickers", type=int, default=800)
     p.add_argument("--seed", type=int, default=11)
     p.add_argument("--overlay", action="append", default=[], help="a backtest config overlay, as run --overlay (repeatable)")

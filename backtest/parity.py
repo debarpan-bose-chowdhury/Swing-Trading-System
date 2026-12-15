@@ -24,7 +24,6 @@
 Exit codes: 0 ok, 1 a parity mismatch or failure, 3 inputs missing.
 """
 
-import argparse
 import json
 import logging
 import sys
@@ -36,6 +35,7 @@ from unittest.mock import patch
 
 import pandas as pd
 
+from app import cli
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector, signals
 from app.analyst.common import Gate
@@ -292,7 +292,7 @@ def inputs(cfg: dict, acfg: dict, rcfg: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.parity")
+    parser = cli.parser("backtest.parity")
     parser.add_argument("--check", action="store_true", help="list which inputs exist; no comparison")
     parser.add_argument("--targets", action="store_true", help="backtest targets vs the app's replay and vs stored live target files")
     parser.add_argument("--signals", action="store_true", help="stored live signals vs the backtest's regime, rebalance rule and exposure caps")

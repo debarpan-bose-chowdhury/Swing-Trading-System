@@ -8,7 +8,6 @@
 Reads app/data and app/config only; every output goes to backtest/data/. Exit codes: 0 ok, 1 failed, 3 input missing (run the upstream stage).
 """
 
-import argparse
 import json
 import logging
 import sys
@@ -17,6 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from app import cli
 from app.market import common as market_common
 from app.market.fetcher import Fetcher
 from app.market.tradingcal import Calendar
@@ -195,7 +195,7 @@ def check() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.prep")
+    parser = cli.parser("backtest.prep")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true")
     group.add_argument("--dividends", action="store_true")

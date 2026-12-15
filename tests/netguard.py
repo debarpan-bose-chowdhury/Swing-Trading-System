@@ -1,0 +1,52 @@
+"""No test reaches the network: block_network, an autouse fixture that each suite's conftest.py imports, refuses any name
+lookup or socket connect that leaves the machine (loopback, such as the /health tests' own server, is allowed) and clears the
+proxy variables, since a proxy on loopback would carry a request out. A refused call raises NetworkBlocked, which is not an
+OSError, so no retry loop can swallow it."""
+
+import ipaddress
+import socket
+
+import pytest
+
+PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+
+class NetworkBlocked(RuntimeError):
+    """A test tried to reach another machine."""
+
+
+def _local(host) -> bool:
+    if host in (None, "", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:  # a host name other than localhost
+        return False
+
+
+def _guarded_connect(connect):
+    def guarded(sock: socket.socket, address):
+        if isinstance(address, tuple) and not _local(address[0]):  # not a tuple: an AF_UNIX path
+            raise NetworkBlocked(f"a test tried to connect to {address!r}; tests run offline (tests/netguard.py)")
+        return connect(sock, address)
+
+    return guarded
+
+
+def _guarded_lookup(getaddrinfo):
+    def guarded(host, *args, **kwargs):
+        if not _local(host.decode() if isinstance(host, bytes) else host):
+            raise NetworkBlocked(f"a test tried to look up {host!r}; tests run offline (tests/netguard.py)")
+        return getaddrinfo(host, *args, **kwargs)
+
+    return guarded
+
+
+@pytest.fixture(autouse=True)
+def block_network(monkeypatch):
+    """Refuse every name lookup and socket connect that leaves the machine for the test, and use no proxy."""
+    for name in PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(socket, "getaddrinfo", _guarded_lookup(socket.getaddrinfo))
+    monkeypatch.setattr(socket.socket, "connect", _guarded_connect(socket.socket.connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect(socket.socket.connect_ex))

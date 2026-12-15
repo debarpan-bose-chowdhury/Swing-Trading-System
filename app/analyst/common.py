@@ -1,6 +1,5 @@
 """Shared helpers for the Stock Analyst stages (signals, and later ledger/probe)."""
 
-import argparse
 import json
 import logging
 import os
@@ -14,7 +13,8 @@ from pathlib import Path
 
 from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
-from app.market.common import IST, Busy, atomic, iso, require_parquet_engine, safe_path
+from app.cli import FAILED, Busy, Gate, exit_code, parser
+from app.market.common import IST, atomic, iso, require_parquet_engine, safe_path
 from app.market.tradingcal import Calendar
 
 CONFIG_PATH = "app/config/analyst.json"
@@ -30,10 +30,6 @@ def tracked_symbol(tradingsymbol: str, known) -> str | None:
         return tradingsymbol
     stripped = SERIES_SUFFIX.sub("", tradingsymbol)
     return stripped if stripped in known else None
-
-
-class Gate(Exception):
-    """A run precondition is not met yet; the scheduler's hourly retry tries again (exit 3)."""
 
 
 def load_config() -> dict:
@@ -211,16 +207,16 @@ def check_stage(stage: str) -> int:
 
 
 def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met, 1 failure.
+    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met, 1 failure or a usage error.
 
     run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
     """
-    parser = argparse.ArgumentParser(prog=f"app.analyst.{stage}")
-    parser.add_argument("--check", action="store_true")
-    parser.add_argument("--force", action="store_true")
+    p = parser(f"app.analyst.{stage}")
+    p.add_argument("--check", action="store_true")
+    p.add_argument("--force", action="store_true")
     if extra_args:
-        extra_args(parser)
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+        extra_args(p)
+    args = p.parse_args(sys.argv[1:] if argv is None else argv)
     if args.check:
         sys.exit(check_stage(stage))
 
@@ -236,7 +232,7 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
                 run(cfg, now, log, report, args)
             except Gate as g:
                 log.warning("gate not met: %s", g)
-                sys.exit(3)
+                sys.exit(exit_code(g))
             except Exception as e:
                 log.exception("%s failed", stage)
                 report.error = repr(e)
@@ -244,8 +240,8 @@ def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -
                 now = datetime.now(IST)
                 write_status(cfg, report, now)
                 mailer.send(cfg, *report.digest(now), log)
-    except Busy:
+    except Busy as busy:
         log.error("busy: another stage holds the run lock")
-        sys.exit(2)
+        sys.exit(exit_code(busy))
     if report.error:
-        sys.exit(1)
+        sys.exit(FAILED)

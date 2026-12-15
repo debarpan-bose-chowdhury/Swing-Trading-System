@@ -41,6 +41,7 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import regime
+from app.cli import Refused
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import evaluator
@@ -60,10 +61,6 @@ MANIFEST_KEYS = ("gitCommit", "configHash", "dataHash", "strategy", "strategyCla
 PACKAGES = ("numpy", "pandas", "pyarrow")
 COMPAT_OVERLAY = "backtest/config/compat.json"
 DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "pit_50", "pit_100", "today"))
-
-
-class Refused(Exception):
-    """A run the CLI refuses as asked (exit 1, the message alone)."""
 
 
 # --- config -------------------------------------------------------------------------------------------------------------
@@ -627,13 +624,10 @@ REMOVED_FLAGS = {
 }
 
 
-class _UsageError(Exception):
-    """A command line argparse rejects: main prints it with the usage and exits 1, not argparse's 2 (2 means busy)."""
-
-
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str):
-        raise _UsageError(message)
+        """A command line argparse rejects: main prints it with the usage and exits 1, not argparse's 2 (2 means busy)."""
+        raise Refused(message)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -657,9 +651,9 @@ def main(argv: list[str] | None = None) -> int:
     removed = [hint for flag, hint in REMOVED_FLAGS.items() if any(a == flag or a.startswith(flag + "=") for a in given)]
     try:
         if removed:
-            raise _UsageError("; ".join(removed))
+            raise Refused("; ".join(removed))
         args = p.parse_args(argv)
-    except _UsageError as e:
+    except Refused as e:
         p.print_usage(sys.stderr)
         print(f"run: {e}", file=sys.stderr)
         return 1

@@ -238,10 +238,10 @@ class CommonTests(Env):
         cfg_file.write_text(json.dumps(self.cfg))
         with patch("app.market.common.CONFIG_PATH", str(cfg_file)), patch("app.market.mailer.send") as send:
             if expect_exit is None:
-                common.run_stage("updator", run)
+                common.run_stage("updator", run, [])
             else:
                 with self.assertRaises(SystemExit) as cm:
-                    common.run_stage("updator", run)
+                    common.run_stage("updator", run, [])
                 self.assertEqual(cm.exception.code, expect_exit)
         return send
 

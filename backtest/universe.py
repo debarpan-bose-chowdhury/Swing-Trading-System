@@ -10,13 +10,13 @@ Needs the bhavcopy Parquet files (backtest.bhav --download --build). Outputs go 
 3 an input is missing.
 """
 
-import argparse
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from app import cli
 from app.market.common import atomic, write_csv
 from backtest import adjust, bhav, config, links, prep
 
@@ -197,7 +197,7 @@ def run_build_pit(cfg: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.universe")
+    parser = cli.parser("backtest.universe")
     g = parser.add_mutually_exclusive_group(required=True)
     for flag in ("links", "probe-symbolchange", "validate-adjust", "tune-adjust", "build-pit"):
         g.add_argument(f"--{flag}", action="store_true")

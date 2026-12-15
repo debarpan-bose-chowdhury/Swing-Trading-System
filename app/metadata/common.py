@@ -8,6 +8,8 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
+from app.cli import FAILED, parser
+
 CONFIG_PATH = "app/config/config.json"
 ROW_FIELDS = ["Symbol", "MarketCap", "InceptionDate"]
 DATE_FORMATS = ("%d-%b-%Y", "%Y-%m-%d")
@@ -81,11 +83,13 @@ def check_stage(stage: str) -> int:
 
 
 def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
-    """Common entry point: load config, log to file+stdout, exit non-zero on failure.
+    """Common entry point: load config, log to file+stdout, exit 1 on failure or a usage error.
 
     With `--check` on the command line the stage only validates its environment (see check_stage).
     """
-    if "--check" in (sys.argv[1:] if argv is None else argv):
+    p = parser(f"app.metadata.{stage}")
+    p.add_argument("--check", action="store_true", help="validate the config only (no network, no writes)")
+    if p.parse_args(sys.argv[1:] if argv is None else argv).check:
         sys.exit(check_stage(stage))
 
     cfg, today = load_config(), date.today()
@@ -94,4 +98,4 @@ def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
         run(cfg, today, log)
     except Exception:
         log.exception("%s failed", stage)
-        sys.exit(1)
+        sys.exit(FAILED)

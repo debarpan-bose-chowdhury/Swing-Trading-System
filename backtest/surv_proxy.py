@@ -12,7 +12,6 @@ Every threshold ships unset (null). The proxy runs only once they are filled, an
   python -m backtest.surv_proxy --calibrate    score a grid of thresholds against the snapshots (precision / recall); prints, writes nothing to config
 """
 
-import argparse
 import itertools
 import json
 import shutil
@@ -22,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app import cli
 from backtest import config, pit
 
 KEYS = ("circuit", "thin")
@@ -133,7 +133,7 @@ GRID = {"movePct": [0.02, 0.03, 0.04, 0.05], "rangePct": [0.005, 0.01, 0.02], "c
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.surv_proxy")
+    parser = cli.parser("backtest.surv_proxy")
     g = parser.add_mutually_exclusive_group(required=True)
     g.add_argument("--snapshot", action="store_true")
     g.add_argument("--calibrate", action="store_true")

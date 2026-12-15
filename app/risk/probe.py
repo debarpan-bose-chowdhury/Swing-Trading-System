@@ -4,13 +4,13 @@ Run `python -m app.risk.probe --check-nse` before go-live and after any NSE site
 `surveillance.sources` in risk.json (url, format, symbolColumn, valueColumn, and filterColumn / filterValues where needed).
 """
 
-import argparse
 import csv
 import io
 import json
 import re
 import sys
 
+from app import cli
 from app.metadata.data_source import NseClient
 from app.risk.common import load_config
 from app.risk.surveillance import NSE_HOME
@@ -45,7 +45,7 @@ def describe(name: str, url: str, payload: bytes) -> list[str]:
 
 
 def run(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="app.risk.probe")
+    parser = cli.parser("app.risk.probe")
     parser.add_argument("--check-nse", action="store_true", required=True)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--url", action="append", default=[], help="an extra page or file to describe (repeatable)")

@@ -12,14 +12,12 @@ from pathlib import Path
 
 import pandas as pd
 
+from app.cli import FAILED, Busy, exit_code, parser
+
 CONFIG_PATH = "app/config/market.json"
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
 REPLACE_ATTEMPTS = 6
 COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]
-
-
-class Busy(Exception):
-    """Another stage holds the run lock."""
 
 
 def safe_path(path: str | Path) -> Path:
@@ -202,11 +200,13 @@ def require_parquet_engine() -> None:
 
 
 def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
-    """Common entry point: lock, run, then reject file + status.json + digest. Exit 2 if busy, 1 on failure.
+    """Common entry point: lock, run, then reject file + status.json + digest. Exit 2 if busy, 1 on failure or a usage error.
 
     With `--check` on the command line the stage only validates its environment (see check_stage).
     """
-    if "--check" in (sys.argv[1:] if argv is None else argv):
+    p = parser(f"app.market.{stage}")
+    p.add_argument("--check", action="store_true", help="validate the config and calendar only (no network, no writes)")
+    if p.parse_args(sys.argv[1:] if argv is None else argv).check:
         sys.exit(check_stage(stage))
 
     from app.market import mailer  # local import keeps smtplib out of the other modules
@@ -232,8 +232,8 @@ def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
                     lambda tmp: tmp.write_text(json.dumps(report.summary(now), indent=2), encoding="utf-8"),
                 )
                 mailer.send(cfg, *report.digest(now), log)
-    except Busy:
+    except Busy as busy:
         log.error("busy: another stage holds the run lock")
-        sys.exit(2)
+        sys.exit(exit_code(busy))
     if report.error:
-        sys.exit(1)
+        sys.exit(FAILED)

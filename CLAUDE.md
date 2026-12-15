@@ -42,7 +42,16 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Never edit `hpo/tries.json` by hand: it is the lifetime try ledger, it only grows, and it is committed. Writes go only to `hpo/data/` (git-ignored) and `hpo/tries.json`.
 
 ## Exit codes
-0 ok, 1 failed, 2 busy (run lock), 3 gate not met (run the upstream stage first).
+Every command (the app stages and probes, backtest, hpo) exits with one of these; the constants are in `app/cli.py`.
+
+| Code | Meaning | Operator action |
+|---|---|---|
+| 0 | done, or nothing to do | — |
+| 1 | failed, refused, invalid config, or a usage error | do not retry |
+| 2 | busy: a live process holds the lock | another run holds the lock; the next repeat retries |
+| 3 | gate not met: an upstream output or input is missing or not ready, or a statistical gate said no | not ready: the next repeat retries, and the last attempt fails with 1; for hpo gate, final, do not re-run |
+
+Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors.
 
 ## Outputs
 `app/data/health.json`, `app/data/market/status.json`, `app/data/analyst/targets/targets_<date>.json`,

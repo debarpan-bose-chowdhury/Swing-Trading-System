@@ -28,6 +28,7 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from app import cli
 from hpo.core import report
 from hpo.core.files import write_text_atomic
 from hpo.core.runner import Outcome, StudyNotStarted, StudyStarted, gate_study, in_sample_end, run_study
@@ -43,13 +44,9 @@ COMMANDS = ("run", "resume", "gate", "report", "seed-ledger")
 ME = "uv run --project hpo python -m hpo.run"
 
 
-class _Refused(Exception):
-    """A command refused as asked (exit 1, the message alone)."""
-
-
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise _Refused(f"{message} (see --help)")
+        raise cli.Refused(f"{message} (see --help)")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -111,7 +108,7 @@ def _study(args: argparse.Namespace) -> tuple[StudySpec, Engine]:
     paths = [("study file", args.study), ("ledger", args.ledger), ("data dir", args.data_dir), *(("overlay", o) for o in spec.overlays)]
     for what, path in paths:
         if '"' in path or "%" in path:
-            raise _Refused(f"the {what} {path} holds a double quote or %, which the printed commands can't quote in cmd; rename it")
+            raise cli.Refused(f"the {what} {path} holds a double quote or %, which the printed commands can't quote in cmd; rename it")
     return spec, load_engine(spec.engine)
 
 
@@ -123,7 +120,7 @@ def _refusing(errors: tuple[type[Exception], ...]) -> Iterator[None]:
     except Busy:
         raise
     except errors as error:
-        raise _Refused(_line(error)) from None
+        raise cli.Refused(_line(error)) from None
 
 
 def _check(ctx: _Context) -> int:
@@ -179,9 +176,9 @@ def _wrong_store(ctx: _Context) -> Iterator[None]:
     try:
         yield
     except StudyStarted as error:
-        raise _Refused(f"{error}; resume with: {ctx.again('resume')}") from None
+        raise cli.Refused(f"{error}; resume with: {ctx.again('resume')}") from None
     except StudyNotStarted as error:
-        raise _Refused(f"{error}; start it with: {ctx.again('run')}") from None
+        raise cli.Refused(f"{error}; start it with: {ctx.again('run')}") from None
 
 
 def _search(ctx: _Context, first: bool) -> int:
@@ -301,16 +298,16 @@ def _seed_ledger(args: argparse.Namespace) -> int:
 def _dispatch(args: argparse.Namespace) -> int:
     if args.check is not None:
         if args.command is not None:
-            raise _Refused("--check takes a study and no command")
+            raise cli.Refused("--check takes a study and no command")
         args.study = args.check
     elif args.command is None:
-        raise _Refused(f"name a command ({', '.join(COMMANDS)}) or --check STUDY (see --help)")
+        raise cli.Refused(f"name a command ({', '.join(COMMANDS)}) or --check STUDY (see --help)")
     elif args.command == "seed-ledger":
         if args.study is not None:
-            raise _Refused("seed-ledger takes no study")
+            raise cli.Refused("seed-ledger takes no study")
         return _seed_ledger(args)
     elif args.study is None:
-        raise _Refused(f"{args.command} needs a study")
+        raise cli.Refused(f"{args.command} needs a study")
     spec, engine = _study(args)
     with _refusing(engine.errors):
         ctx = _Context(args, spec, engine, engine.build_setup(spec), Path(args.data_dir) / spec.name)
@@ -339,13 +336,13 @@ def main(argv: list[str] | None = None) -> int:
         return _dispatch(args)
     except SystemExit as done:  # --help; any other exit from inside a command counts as a failure
         return done.code if isinstance(done.code, int) else 1
-    except Busy as error:
+    except Busy as error:  # the core's own Busy (hpo/core imports no repo code): the CLI's busy all the same
         print(_line(error), file=sys.stderr)
-        return 2
+        return cli.BUSY
     except KeyboardInterrupt:  # a second Ctrl-C during a search, or one outside it (setup, writing the report)
         print(_interrupted(args), file=sys.stderr)
         return 1
-    except (_Refused, StudyError, ValueError, OSError, RuntimeError, BrokenProcessPool) as error:
+    except (cli.Refused, StudyError, ValueError, OSError, RuntimeError, BrokenProcessPool) as error:
         print(f"error: {_line(error)}", file=sys.stderr)
         return 1
 

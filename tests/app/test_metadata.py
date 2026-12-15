@@ -390,14 +390,14 @@ class CommonTests(TmpCase):
         def boom(cfg, today, log):
             raise RuntimeError("boom")
         with patch.object(common, "load_config", return_value=self.cfg), self.assertRaises(SystemExit) as cm, self.assertLogs("s", "ERROR"):
-            common.run_stage("s", boom)
+            common.run_stage("s", boom, [])
         self.assertEqual(cm.exception.code, 1)
         self.assertTrue(any((self.root / "logs").glob("s_*.log")))
 
     def test_run_stage_success_does_not_exit(self):
         called = []
         with patch.object(common, "load_config", return_value=self.cfg):
-            common.run_stage("s", lambda cfg, today, log: called.append(today))
+            common.run_stage("s", lambda cfg, today, log: called.append(today), [])
         self.assertEqual(called, [date.today()])
 
 
