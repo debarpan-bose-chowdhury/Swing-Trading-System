@@ -1,7 +1,6 @@
 """Validation: row rules that drop bad bars, the jump rule that only warns, the whole-day row count, and the rollback share."""
 
 import json
-import tempfile
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -9,12 +8,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market import validator as old_validator
-from app.market.tradingcal import Calendar as OldCalendar
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import BAR_COLS, Action
 from marketdata.core.validate import Rejection, check_bars, check_day, too_many_rejects
 
+FROZEN = Path(__file__).parent / "fixtures" / "frozen"
 RULES = {"minStocksPerDay": 1000, "maxJumpWithoutAction": 0.35, "rejectShareRollback": 0.20}
 NO_PREVIOUS = pd.DataFrame(columns=list(BAR_COLS))
 HOLIDAY = "2024-01-26"  # a Friday, Republic Day
@@ -293,7 +291,9 @@ class ArgumentTests(unittest.TestCase):
 
 class OldValidatorParity(unittest.TestCase):
     def test_matches_old_validator(self):
-        """On rows the old app validator sees (Ticker..Volume), the same rows are rejected with the same codes.
+        """On rows the old app validator saw (Ticker..Volume, AdjClose = Close), the same rows are rejected with the same codes. The
+        old side (app/market/validator.py, deleted at cleanup) was run once on these rows; fixtures/frozen/old_validator.json holds
+        what it kept and rejected.
 
         Known, deliberate differences, kept out of these rows: a null Volume is SCHEMA there and NULL_VALUE here; AdjClose has no
         counterpart here; prices <= 0 pass there and are NON_POSITIVE here; a non-finite value (inf) is SCHEMA here, while the old
@@ -316,19 +316,14 @@ class OldValidatorParity(unittest.TestCase):
             ("MMM", "2024-01-03", None, 50, 99, 100, 1000),  # NULL_VALUE wins over OHLC
             ("NNN", "2024-01-03", 100, 101, 99, 100, 0),  # zero volume on a trading day: kept
         ]
-        old_cols = ["Ticker", "Date", "Open", "High", "Low", "Close", "Volume"]
-        old = pd.DataFrame(rows, columns=old_cols, dtype=object)
-        old.insert(6, "AdjClose", old.Close)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cal.json"
-            path.write_text(json.dumps({"holidays": [HOLIDAY], "specialSessions": []}), encoding="utf-8")
-            old_kept, old_rej = old_validator.validate(old, OldCalendar(path))
-        new = old.drop(columns="AdjClose").rename(columns=str.lower).rename(columns={"ticker": "symbol"})
-        new = new.assign(prev_close=np.nan, value=np.nan, open_interest=np.nan)[list(BAR_COLS)]
+        frozen = json.loads((FROZEN / "old_validator.json").read_text(encoding="utf-8"))
+        self.assertEqual(frozen["rows"], [list(r) for r in rows])  # the frozen output is of exactly these rows
+        given = pd.DataFrame(rows, columns=["symbol", "date", "open", "high", "low", "close", "volume"], dtype=object)
+        new = given.assign(prev_close=np.nan, value=np.nan, open_interest=np.nan)[list(BAR_COLS)]
         kept, rej = check_bars(new, NO_PREVIOUS, [], RULES, CAL)
-        self.assertEqual(list(kept.symbol), list(old_kept.Ticker))
-        self.assertEqual([(r.symbol, r.rule) for r in rej], list(zip(old_rej.Ticker, old_rej.Reason, strict=True)))
-        self.assertEqual(len(old_rej), 13)
+        self.assertEqual(list(kept.symbol), frozen["kept"])
+        self.assertEqual([[r.symbol, r.rule] for r in rej], frozen["rejected"])
+        self.assertEqual(len(frozen["rejected"]), 13)
 
 
 if __name__ == "__main__":

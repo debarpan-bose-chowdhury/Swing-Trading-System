@@ -1,19 +1,16 @@
 """Universe: live market-cap buckets (port of app/metadata/filter.py) and the point-in-time liquidity membership (port of
-backtest/pituniverse.py's ranking). Parity cases call the old functions on the same data, built inside each test, and compare."""
+backtest/pituniverse.py's ranking). Parity cases compare with the old functions' output on the same data, built inside each test: the
+old code (deleted at cleanup) was run once on it and its output frozen under fixtures/frozen/."""
 
-import logging
-import tempfile
+import json
 import tracemalloc
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from app.metadata import common as old_common
-from app.metadata import filter as old_filter
-from backtest import pituniverse as old_pu
 from marketdata.core.calendar import rebalance_dates
 from marketdata.core.universe import (
     USABLE_GAP_DAYS,
@@ -26,6 +23,7 @@ from marketdata.core.universe import (
     value_panel,
 )
 
+FROZEN = Path(__file__).parent / "fixtures" / "frozen"
 AS_OF = "2026-09-28"
 RULES = {
     "minInceptionDays": 365,
@@ -37,6 +35,15 @@ RULES = {
 }
 SIZES = {"LargeCap": 2, "MidCap": 2, "SmallCap": 2}
 OLD_MEMBER_COLS = {"date": "Date", "bucket": "Bucket", "symbol": "Symbol", "rank": "Rank"}
+
+
+def frozen(name: str) -> dict:
+    return json.loads((FROZEN / name).read_text(encoding="utf-8"))
+
+
+def frozen_frame(f: dict) -> pd.DataFrame:
+    """A frame frozen as {columns, rows}, built as the old code built it (a frame of Python rows)."""
+    return pd.DataFrame([tuple(r) for r in f["rows"]], columns=f["columns"])
 
 
 def weekdays(start: str, n: int) -> list[str]:
@@ -147,25 +154,19 @@ class LiveBucketTests(unittest.TestCase):
 
 
 class LiveBucketParityTests(unittest.TestCase):
-    """test_live_buckets_matches_filter: the tests/app/test_metadata.py filter fixtures through app/metadata/filter.py (raw CSV in,
-    bucket CSVs out) and through live_buckets give the same symbols in the same order."""
-
-    def old(self, rows, rules) -> dict[str, list[str]]:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cfg = {"filter": rules, "paths": {"rawData": str(root / "raw"), "storage": str(root / "storage"), "health": str(root / "health.json")}}
-            old_common.write_rows(root / "raw" / f"{AS_OF}.csv", [{"Symbol": s, "MarketCap": c, "InceptionDate": d} for s, c, d in rows])
-            logging.disable(logging.WARNING)
-            try:
-                files = old_filter.run(cfg, date.fromisoformat(AS_OF), logging.getLogger("parity"))
-            finally:
-                logging.disable(logging.NOTSET)
-            return {f.name.rsplit("_", 1)[0]: [r["Symbol"] for r in old_common.read_rows(f)] for f in files}
+    """test_live_buckets_matches_filter: the old filter tests' fixtures (tests/app/test_metadata.py) through app/metadata/filter.py (raw CSV in,
+    bucket CSVs out; run once, frozen in fixtures/frozen/old_live_buckets.json) and through live_buckets give the same symbols in the
+    same order."""
 
     @staticmethod
     def iso(text: str) -> str | None:
-        d = old_common.parse_date(text)
-        return d.isoformat() if d else None
+        """The old filter's date reading (app.metadata.common.parse_date): DD-MON-YYYY or ISO, else unreadable."""
+        for fmt in ("%d-%b-%Y", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(text.strip(), fmt).date().isoformat()
+            except ValueError:
+                continue
+        return None
 
     def new(self, rows, rules) -> dict[str, list[str]]:
         caps = pd.DataFrame([(s, AS_OF, pd.to_numeric(c, errors="coerce")) for s, c, _ in rows], columns=["symbol", "date", "market_cap"])
@@ -195,15 +196,19 @@ class LiveBucketParityTests(unittest.TestCase):
                 {"name": "SmallCap", "minMarketCap": 500, "topN": 50},
             ],
         }
-        for name, rows in cases.items():
-            for rules in (
-                RULES,
-                {**RULES, "capBuckets": list(reversed(RULES["capBuckets"]))},
-                big,
-                {"minInceptionDays": 365, "capBuckets": [{"name": "Only", "minMarketCap": 100, "topN": 1}]},
-            ):
-                with self.subTest(name, rules=[b["name"] for b in rules["capBuckets"]]):
-                    self.assertEqual(self.new(rows, rules), self.old(rows, rules))
+        rule_list = [
+            RULES,
+            {**RULES, "capBuckets": list(reversed(RULES["capBuckets"]))},
+            big,
+            {"minInceptionDays": 365, "capBuckets": [{"name": "Only", "minMarketCap": 100, "topN": 1}]},
+        ]
+        old = frozen("old_live_buckets.json")
+        self.assertEqual((old["asOf"], old["rules"]), (AS_OF, rule_list))
+        self.assertEqual(len(old["results"]), len(cases) * len(rule_list))
+        for r in old["results"]:
+            rules = rule_list[r["rules"]]
+            with self.subTest(r["case"], rules=[b["name"] for b in rules["capBuckets"]]):
+                self.assertEqual(self.new(cases[r["case"]], rules), r["buckets"])
         self.assertEqual([len(v) for v in self.new(cases["realistic"], big).values()], [50, 50, 50])
 
 
@@ -372,66 +377,60 @@ def synthetic_market(n_symbols: int, n_days: int, seed: int):
 
 class PitParityTests(unittest.TestCase):
     """pit_membership against backtest.pituniverse's value_panel, scope_symbols, trailing_median, memberships and Membership on the
-    same rows (old columns Ticker, Date, Value): the same membership table, ranks, ties, holes, lookups and hash_bytes."""
+    same rows (old columns Ticker, Date, Value): the same membership table, ranks, ties, holes, lookups and hash_bytes. The old side
+    was run once on these rows and frozen in fixtures/frozen/old_pit_membership.json (its rebalance dates were
+    app.analyst.regime.rebalance_dates, the same as marketdata's)."""
 
-    @staticmethod
-    def old_membership(values, final, sizes, window, min_obs, exclude, dates, has_series, scope_top):
-        rows = values.rename(columns={"symbol": "Ticker", "date": "Date", "value": "Value"})
-        p = old_pu.value_panel(rows, final)
-        cols = list(p.columns)
-        if scope_top is not None:
-            scope = old_pu.scope_symbols(p, scope_top, window, min_obs, exclude)
-            cols = [c for c in scope if c in p.columns]
-        med = old_pu.trailing_median(p[cols], dates, window, min_obs)
-        mem, holes = old_pu.memberships(med, has_series, sizes, exclude)
-        return old_pu.Membership(mem, list(sizes)), holes
-
-    def check(self, new: Membership, old: old_pu.Membership, old_holes: dict, probe: list[str]):
-        self.assertGreater(len(old.table), 0)
-        pd.testing.assert_frame_equal(new.table.rename(columns=OLD_MEMBER_COLS), old.table)
-        self.assertEqual(new.holes, old_holes)
-        self.assertEqual(new.hash_bytes(), old.hash_bytes())
+    def check(self, new: Membership, old: dict, probe: list[str]):
+        table = frozen_frame(old["table"])
+        self.assertGreater(len(table), 0)
+        pd.testing.assert_frame_equal(new.table.rename(columns=OLD_MEMBER_COLS), table)
+        self.assertEqual(new.holes, old["holes"])
+        self.assertEqual(new.hash_bytes().hex(), old["hash"])
+        self.assertEqual(sorted(old["at"]), sorted(probe))
         for d in probe:
-            self.assertEqual(new.at(d), old.at(d), d)
+            self.assertEqual(new.at(d), {b: set(s) for b, s in old["at"][d].items()}, d)
 
     def test_pit_membership_matches_old_with_the_callers_usable_and_scope(self):
         values, final, days = synthetic_market(60, 400, seed=1)
-        dates = [str(d.date()) for d in old_pu.rebalance_dates(pd.DatetimeIndex(days))]
+        dates = [str(d.date()) for d in rebalance_dates(pd.DatetimeIndex(days))]
         sizes = {"LargeCap": 5, "MidCap": 5, "SmallCap": 5}
         dead = {"S0003", "S0020"}
 
         def has(s, d):
             return s not in dead or d < days[150]
 
+        frozen_pit = frozen("old_pit_membership.json")
         for scope_top in (None, 25):
             with self.subTest(scope_top=scope_top):
-                old, holes = self.old_membership(values, final, sizes, 60, 30, r"-RE\d*$", dates, has, scope_top)
+                old = frozen_pit[f"callers usable, scopeTop {scope_top}"]
+                self.assertEqual(dates, old["dates"])
                 new = pit_membership(values, sizes, 60, 30, r"-RE\d*$", dates=dates, final=final, usable=has, scope_top=scope_top)
-                self.check(new, old, holes, [days[0], days[100], days[250], days[-1], "2099-01-01"])
-                self.assertGreater(sum(holes.values()), 0)
+                self.check(new, old, [days[0], days[100], days[250], days[-1], "2099-01-01"])
+                self.assertGreater(sum(old["holes"].values()), 0)
 
     def test_pit_membership_matches_old_with_the_default_usable_and_dates(self):
         """Defaults: weekly rebalance dates of the values (pituniverse.build's rebalance_dates of the trading days) and the old usable()
-        on each final name's own rows."""
+        on each final name's own rows (a row on the day or within 5 calendar days before it)."""
         values, final, days = synthetic_market(60, 400, seed=2)
-        rows = values.assign(symbol=values.symbol.map(lambda t: final.get(t, t)))
-        series = {s: g.rename(columns={"date": "Date"}).drop_duplicates("Date").sort_values("Date").reset_index(drop=True) for s, g in rows.groupby("symbol")}
-        dates = [str(d.date()) for d in old_pu.rebalance_dates(pd.DatetimeIndex(sorted(set(values.date))))]  # the values' trading days
-        self.assertNotEqual(dates[0], str(old_pu.rebalance_dates(pd.DatetimeIndex(days))[0].date()))  # no row in the first weeks
-        sizes = {"LargeCap": 4, "MidCap": 6, "SmallCap": 8}
-        old, holes = self.old_membership(values, final, sizes, 40, 20, None, dates, lambda s, d: s in series and old_pu.usable(series[s], d), None)
-        new = pit_membership(values, sizes, 40, 20, None, final=final)
-        self.check(new, old, holes, days[::17])
+        dates = [str(d.date()) for d in rebalance_dates(pd.DatetimeIndex(sorted(set(values.date))))]  # the values' trading days
+        self.assertNotEqual(dates[0], str(rebalance_dates(pd.DatetimeIndex(days))[0].date()))  # no row in the first weeks
+        old = frozen("old_pit_membership.json")["default usable and dates"]
+        self.assertEqual(dates, old["dates"])
+        new = pit_membership(values, {"LargeCap": 4, "MidCap": 6, "SmallCap": 8}, 40, 20, None, final=final)
+        self.check(new, old, days[::17])
         self.assertLessEqual({"S0001", "S0002"}, set(new.table.symbol))  # the exact tie is ranked in the same order
-        self.assertGreater(sum(holes.values()), 0)
+        self.assertGreater(sum(old["holes"].values()), 0)
 
     def test_ported_ranking_cases_match_old(self):
         days = weekdays("2020-01-01", 300)
         vals = {f"S{i}": np.full(300, 1000.0 - 10 * i) for i in range(8)}
-        old_med = old_pu.trailing_median(panel(days, vals), [days[250]], 40, 20)
-        mem, holes = old_pu.memberships(old_med, lambda s, d: s != "S1", SIZES, None)
+        old = frozen("old_pit_membership.json")
         new = pit_membership(long(days, vals), SIZES, 40, 20, None, dates=[days[250]], usable=lambda s, d: s != "S1")
-        self.check(new, old_pu.Membership(mem, list(SIZES)), holes, [days[250]])
+        self.check(new, old["ported ranking case"], [days[250]])
         p = panel(days, {"A": np.r_[np.arange(200.0), np.full(100, np.nan)], "B": np.where(np.arange(300) < 150, np.nan, 5.0)})
-        pd.testing.assert_frame_equal(trailing_median(p, days[::13], 50, 30), old_pu.trailing_median(p, days[::13], 50, 30))
-        self.assertEqual(scope_symbols(p, 1, 40, 20, None), old_pu.scope_symbols(p, 1, 40, 20, None))
+        med = old["ported trailing median"]
+        want = pd.DataFrame(np.array([[np.nan if v is None else v for v in r] for r in med["rows"]], dtype="float32"), index=med["index"],
+                            columns=med["columns"])
+        pd.testing.assert_frame_equal(trailing_median(p, days[::13], 50, 30), want)
+        self.assertEqual(scope_symbols(p, 1, 40, 20, None), old["ported scope"])

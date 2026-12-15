@@ -1,18 +1,21 @@
 """Symbol links: ISIN chains, combining sources with precedence and cycle removal, and resolving a chain to its newest symbol.
 
-Ports the link cases of tests/backtest/test_universe.py; the parity cases call backtest.links on the same rows (old column names
-Ticker, Date, Isin and Old, New, Date, Source, GapDays) and compare.
+Ports the link cases of tests/backtest/test_universe.py; the parity cases compare with backtest.links on the same rows (old column
+names Ticker, Date, Isin and Old, New, Date, Source, GapDays): the old code (deleted at cleanup) was run once on them and its output
+frozen in fixtures/frozen/old_links.json.
 """
 
+import json
 import unittest
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from backtest import links as old_links
 from marketdata.core.links import LINK_COLS, combine, isin_links, resolve
 
+FROZEN = Path(__file__).parent / "fixtures" / "frozen"
 OLD_COLS = {"old": "Old", "new": "New", "date": "Date", "source": "Source", "gap_days": "GapDays"}
 
 
@@ -41,8 +44,13 @@ def to_old(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.rename(columns=OLD_COLS)
 
 
-def old_rows(rows: pd.DataFrame) -> pd.DataFrame:
-    return rows.rename(columns={"symbol": "Ticker", "date": "Date", "isin": "Isin"})
+def frozen() -> dict:
+    return json.loads((FROZEN / "old_links.json").read_text(encoding="utf-8"))
+
+
+def old_frame(f: dict) -> pd.DataFrame:
+    """A frozen old links table ({columns, rows}); no columns when the old code left none."""
+    return pd.DataFrame([tuple(r) for r in f["rows"]], columns=f["columns"]) if f["columns"] else pd.DataFrame()
 
 
 class IsinTests(unittest.TestCase):
@@ -108,7 +116,7 @@ class CombineTests(unittest.TestCase):
 
 
 class ParityTests(unittest.TestCase):
-    """The same rows through backtest.links and marketdata.core.links give the same tables and maps."""
+    """The same rows through backtest.links (frozen) and marketdata.core.links give the same tables and maps."""
 
     def test_isin_links_matches_old(self):
         rng = np.random.default_rng(7)
@@ -119,30 +127,31 @@ class ParityTests(unittest.TestCase):
             start = int(rng.integers(0, 350))
             rows += [(f"S{i}", d, isin) for d in days[start : start + int(rng.integers(1, 60))]]
         rows = pd.DataFrame(rows, columns=["symbol", "date", "isin"])
-        new, old = isin_links(rows), old_links.isin_links(old_rows(rows))
+        old = old_frame(frozen()["isin random"])
         self.assertGreater(len(old), 20)
-        pd.testing.assert_frame_equal(to_old(new), old, check_dtype=False)
-        pd.testing.assert_frame_equal(to_old(isin_links(isin_rows())), old_links.isin_links(old_rows(isin_rows())), check_dtype=False)
+        pd.testing.assert_frame_equal(to_old(isin_links(rows)), old, check_dtype=False)
+        pd.testing.assert_frame_equal(to_old(isin_links(isin_rows())), old_frame(frozen()["isin rows"]), check_dtype=False)
 
     def test_combine_and_resolve_match_old(self):
         rng = np.random.default_rng(11)
-        for _ in range(200):  # random graphs: chains, forks, cycles, self-links, conflicting sources
+        graphs = frozen()["random graphs"]
+        self.assertEqual(len(graphs), 200)
+        for old in graphs:  # random graphs: chains, forks, cycles, self-links, conflicting sources
             tables = []
             for source in ("MANUAL", "NSE", "ISIN"):
                 pairs = [(f"S{rng.integers(0, 15)}", f"S{rng.integers(0, 15)}") for _ in range(int(rng.integers(0, 12)))]
                 tables.append(table(pairs, source))
             new = combine(*tables)
-            old = old_links.combine(*[to_old(t) for t in tables])
-            if old.columns.empty:  # backtest.links lost the columns when no link was left; the port keeps them
+            if not old["combined"]["columns"]:  # backtest.links lost the columns when no link was left; the port keeps them
                 self.assertTrue(new.empty)
                 continue
-            pd.testing.assert_frame_equal(to_old(new), old, check_dtype=False)
-            self.assertEqual(resolve(new), old_links.resolve(old))
+            pd.testing.assert_frame_equal(to_old(new), old_frame(old["combined"]), check_dtype=False)
+            self.assertEqual(resolve(new), old["resolved"])
         for tables in ([], [table([])], [table([("A", "A")])]):  # nothing left: the old table had no columns, the port keeps them
-            self.assertTrue(old_links.combine(*[to_old(t) for t in tables]).columns.empty)
             self.assertEqual(list(combine(*tables).columns), list(LINK_COLS))
 
     def test_ported_cases_match_old(self):
         t = table([("A", "B"), ("B", "C"), ("X", "Y"), ("Y", "X")])
-        pd.testing.assert_frame_equal(to_old(combine(t)), old_links.combine(to_old(t)), check_dtype=False)
-        self.assertEqual(resolve(combine(t)), old_links.resolve(old_links.combine(to_old(t))))
+        old = frozen()["ported case"]
+        pd.testing.assert_frame_equal(to_old(combine(t)), old_frame(old["combined"]), check_dtype=False)
+        self.assertEqual(resolve(combine(t)), old["resolved"])

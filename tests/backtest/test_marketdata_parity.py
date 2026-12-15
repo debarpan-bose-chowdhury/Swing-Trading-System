@@ -1,35 +1,39 @@
 """Parity of the market data store's loader with the old one, on the same input (plan decision 7, acceptance 3): a fake raw market
-with a split and a dividend in every stock is written through marketdata, and the hand-computed adjusted frames (what Yahoo's files
-held) through the old app/data stores; the old loader and backtest.data.load_pit give the same data hash, and the compat engine on
-each gives the same run. Also: a locked run's cut, made by load_pit, load_dividends and load_tri, holds nothing on or after the
-holdout start, and a split or dividend dated on or after it changes nothing in it, on fake data (the real holdout is never read)."""
+with a split and a dividend in every stock is written through marketdata; the same market adjusted by hand (as Yahoo's files held
+it: prices split-adjusted, AdjClose split- and dividend-adjusted) went through the old app/data stores and the old loader
+(tests/backtest/old_loader.py, deleted with app/market at cleanup), whose PitData was frozen in fixtures/frozen/old_loader_pit.json
+(buckets, data hash, and each frame's columns, dtypes, length, first and last row and content hash). backtest.data.load_pit gives the
+same. The compat engine reads nothing else, so its run on load_pit's data is the run it made on the old loader's (the dividends, built
+here by hand, are compared too). Also: a locked run's cut, made by load_pit, load_dividends and load_tri, holds nothing on or after
+the holdout start, and a split or dividend dated on or after it changes nothing in it, on fake data (the real holdout is never read)."""
 
-import numpy as np
+import hashlib
+import json
+from pathlib import Path
+
 import pandas as pd
 
 from backtest import data as bt_data
 from backtest import run as runner
 from backtest.dividends import Dividends
 from marketdata.core.models import Action
-from tests.backtest import old_loader
-from tests.backtest.helpers import BUCKETS, Engine, Market, bt_config, bucket_caps, digest
+from tests.backtest.helpers import BUCKETS, Engine, Market, bt_config, bucket_caps
 
 SPLIT, DIVIDEND = 300, 480  # the days[] index of every stock's 1:2 split and of its dividend (inside the run's window 400..560)
 DIVIDEND_SHARE = 1 / 32  # each dividend is this share of the close before its ex-date: every factor is exact in binary
 PRICES = ["Open", "High", "Low", "Close"]
+FROZEN = Path(__file__).parent / "fixtures" / "frozen" / "old_loader_pit.json"
 
 
-def run_digest(result) -> str:
-    """The compat engine's run: NAV rows, fills, reasons, warnings and dividend credits."""
-    return digest({"nav": result.nav.to_dict("list"), "fills": result.fills.to_dict("list"), "reasons": result.reasons,
-                   "warnings": dict(result.warnings), "dividends": result.dividends})
+def frame_hash(df: pd.DataFrame) -> str:
+    return hashlib.sha256(pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes()).hexdigest()
 
 
 class SameInput(Engine):
     def setUp(self):
         super().setUp()
         split_day, div_day = self.days[SPLIT], self.days[DIVIDEND]
-        raw, adjusted, actions, divs = {"^NSEI": self.frames["^NSEI"]}, {"^NSEI": self.frames["^NSEI"]}, [], []
+        raw, actions, divs = {"^NSEI": self.frames["^NSEI"]}, [], []
         for t, df in self.frames.items():
             if t.startswith("^"):
                 continue
@@ -38,37 +42,32 @@ class SameInput(Engine):
             r.loc[pre, PRICES + ["AdjClose"]] *= 2.0  # a 1:2 split: before it the raw prices are twice the split-adjusted ones
             r.loc[pre, "Volume"] = (df.Volume[pre] // 2).astype("int64")  # and half the shares
             amount = float(r.Close[r.Date < div_day].iloc[-1]) * DIVIDEND_SHARE
-            split = np.where(pre, 0.5, 1.0)
-            total = split * np.where((df.Date < div_day).to_numpy(), 1 - DIVIDEND_SHARE, 1.0)
-            a = r.copy()  # by hand, as the old Yahoo files held it: prices split-adjusted, AdjClose split- and dividend-adjusted
-            a[PRICES] = r[PRICES].to_numpy(float) * split[:, None]
-            a["AdjClose"] = r.Close.to_numpy(float) * total
-            a["Volume"] = np.rint(r.Volume.to_numpy(float) / split).astype("int64")
-            raw[t], adjusted[t] = r, a
+            raw[t] = r
             actions += [Action(t, split_day, "split", 2.0, None, "test"), Action(t, div_day, "dividend", None, amount, "test")]
             divs.append((t, div_day, amount))
         self.md_raw = Market(self.root / "raw").write(list(raw.values()), caps=bucket_caps(BUCKETS, self.days[0]), actions=actions).open()
-        old_loader.write("old", adjusted, BUCKETS, self.days[0])
-        self.old = old_loader.load("old", list(BUCKETS))
+        self.old = json.loads(FROZEN.read_text(encoding="utf-8"))
         self.old_divs = Dividends(pd.DataFrame(divs, columns=["Ticker", "ExDate", "Amount"]))
         self.loaded = bt_data.load_pit(self.md_raw, bt_config("config"), None)
         self.loaded_divs = bt_data.load_dividends(self.md_raw, sorted(self.loaded.series), None)
 
     def test_marketdata_parity(self):
-        new = self.loaded
-        self.assertEqual(sorted(new.series), sorted(self.old.series))
-        self.assertEqual(new.buckets, self.old.buckets)
-        for t, df in self.old.series.items():
-            pd.testing.assert_frame_equal(new.series[t], df, check_exact=True)
-        pd.testing.assert_frame_equal(new.index, self.old.index, check_exact=True)
-        self.assertNotEqual(self.old.series["L1"].Close.iloc[0], self.old.series["L1"].AdjClose.iloc[0])  # not vacuous: both adjustments act
-        self.assertEqual(new.data_hash(), self.old.data_hash())
+        new, old = self.loaded, self.old
+        self.assertEqual(new.buckets, old["buckets"])
+        keyed = {**new.series, "^NSEI": new.index}
+        self.assertEqual(sorted(keyed), sorted(old["frames"]))
+        for t, df in keyed.items():
+            want = old["frames"][t]
+            with self.subTest(t):
+                self.assertEqual((list(df.columns), [str(d) for d in df.dtypes], len(df)), (want["columns"], want["dtypes"], want["rows"]))
+                self.assertEqual((df.iloc[0].tolist(), df.iloc[-1].tolist()), (want["first"], want["last"]))
+                self.assertEqual(frame_hash(df), want["hash"])
+        self.assertNotEqual(new.series["L1"].Close.iloc[0], new.series["L1"].AdjClose.iloc[0])  # not vacuous: both adjustments act
+        self.assertEqual(new.data_hash(), old["dataHash"])
         self.assertEqual(dict(self.loaded_divs.by_date), dict(self.old_divs.by_date))
-        old_run, _ = self.new(self.old, divs=self.old_divs)
-        new_run, _ = self.new(new, divs=self.loaded_divs)
-        self.assertGreater(len(old_run.fills), 5)
-        self.assertTrue(old_run.dividends)  # a dividend was credited on a held name
-        self.assertEqual(run_digest(new_run), run_digest(old_run))
+        run, _ = self.new(new, divs=self.loaded_divs)
+        self.assertGreater(len(run.fills), 5)
+        self.assertTrue(run.dividends)  # a dividend was credited on a held name
 
 
 class HoldoutCut(Engine):

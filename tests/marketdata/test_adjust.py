@@ -8,11 +8,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from backtest import adjust as old_adjust
 from marketdata.core.adjust import NICE_RATIOS, TAPE_RULES, adjust_frame, confirm, factors, implied_actions, tape_actions
 from marketdata.core.models import Action
 
-REPO = Path(__file__).resolve().parents[2]
+FROZEN = Path(__file__).parent / "fixtures" / "frozen"
 D = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
 
 
@@ -293,7 +292,7 @@ class TapeTests(unittest.TestCase):
             tape_actions(bars, {"minmove": 0.3})
 
 
-# The inline scenarios tests/backtest/test_universe.py feeds backtest/adjust.py (AdjustTests, ValidateTests and TuneTests), with the
+# The inline scenarios the old tests fed backtest/adjust.py (AdjustTests, ValidateTests and TuneTests, both deleted at cleanup), with the
 # true share-count factor of each (old close / new close for a split or bonus; None for a real price move), plus two longer series
 # that put several events in one name. prev_close is used only by the implied_actions test.
 def _scenarios():
@@ -336,38 +335,39 @@ def _long_series():
 
 
 class OldAdjusterTests(unittest.TestCase):
+    """Parity with the old tape adjuster (backtest/adjust.py, deleted at cleanup): its events on these scenarios under three rule sets
+    (its defaults, the repo config's universe.adjust block as it was, the tune grid's price-only-off point) were run once and frozen in
+    fixtures/frozen/old_adjuster.json, with its NICE ratios and DEFAULTS."""
+
     @staticmethod
-    def rule_sets():
-        """Read here, not at class definition, so a missing config fails this test and not the collection of the module."""
-        return {
-            "defaults": None,
-            "repo config": json.loads((REPO / "backtest/config/backtest.json").read_text())["universe"]["adjust"],
-            "tune: price-only rule off": {"tightTolerance": 0.0, "volumeTolerance": 0.4},
-        }
+    def frozen() -> dict:
+        """Read here, not at class definition, so a missing fixture fails this test and not the collection of the module."""
+        return json.loads((FROZEN / "old_adjuster.json").read_text(encoding="utf-8"))
 
     def test_nice_ratios_are_the_old_adjusters(self):
-        self.assertEqual(NICE_RATIOS, old_adjust.NICE)
+        self.assertEqual(NICE_RATIOS, tuple(self.frozen()["nice"]))
 
     def test_tape_rules_are_the_old_defaults(self):
-        self.assertEqual(TAPE_RULES, old_adjust.DEFAULTS)
+        self.assertEqual(TAPE_RULES, self.frozen()["defaults"])
 
     def test_matches_old_adjuster(self):
+        frozen = self.frozen()
         cases = [(name, close, volume) for name, close, volume, _ in _scenarios()] + _long_series()
         found = set()
-        for rules_name, rules in self.rule_sets().items():
+        for rules_name, rules in frozen["ruleSets"].items():
             for name, close, volume in cases:
                 with self.subTest(rules=rules_name, scenario=name):
+                    old = frozen["events"][rules_name][name]
                     days = weekdays("2012-01-02", len(close))
-                    ev = old_adjust.events(pd.DataFrame({"Date": days, "Close": close, "Volume": volume}), {**old_adjust.DEFAULTS, **(rules or {})})
-                    old = [(e.Date, "split" if e.kind == "split" else "reverse", float(e.k)) for e in ev.itertuples() if e.kind in ("split", "reverse")]
                     acts, notes = tape_actions(frame(days, close, volume), rules)
                     new = [(a.ex_date, "split" if a.ratio > 1 else "reverse", a.ratio if a.ratio > 1 else 1 / a.ratio) for a in acts]
-                    self.assertEqual([(d, kind) for d, kind, _ in new], [(d, kind) for d, kind, _ in old])
-                    np.testing.assert_allclose([k for *_, k in new], [k for *_, k in old], rtol=1e-12)
+                    self.assertEqual([(d, kind) for d, kind, _ in new], [(d, kind) for d, kind, _ in old["splits"]])
+                    np.testing.assert_allclose([k for *_, k in new], [k for *_, k in old["splits"]], rtol=1e-12)
                     self.assertTrue(all(a.kind == "split" and a.source == "tape" and a.symbol == "AAA" for a in acts))
-                    self.assertEqual([n.split()[1].rstrip(":") for n in notes], list(ev[ev.kind == "unresolved"].Date))
-                    found |= set(ev.kind)
+                    self.assertEqual([n.split()[1].rstrip(":") for n in notes], old["unresolved"])
+                    found |= set(old["kinds"])
         self.assertEqual(found, {"split", "reverse", "move", "unresolved", "pending"})  # every kind of event is exercised
+        self.assertEqual(sum(len(c) for c in frozen["events"].values()), len(frozen["ruleSets"]) * len(cases))  # no scenario left out
 
     def test_implied_actions_reads_splits_from_prev_close(self):
         # On the same scenarios, with the prev_close an exchange that adjusts it on an ex-date would publish (the previous close over

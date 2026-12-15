@@ -1,4 +1,5 @@
-"""niftyindices.com: Nifty 50 TRI through the HttpClient, and the hand-downloaded CSV import (same reading as backtest.prep)."""
+"""niftyindices.com: Nifty 50 TRI through the HttpClient, and the hand-downloaded CSV import (same reading as backtest.prep's
+read_benchmark, deleted at cleanup: its output on these files was frozen in fixtures/frozen/old_tri_csv.json)."""
 
 import json
 from pathlib import Path
@@ -6,7 +7,6 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from backtest.prep import read_benchmark as old_read_benchmark
 from marketdata.core.models import TRI_COLS
 from marketdata.errors import SourceError
 from marketdata.providers.http import HttpClient
@@ -17,6 +17,7 @@ from tests.marketdata.nse_fakes import NoBucket, Response
 
 FIXTURES = Path(__file__).parent / "fixtures" / "niftyindices"
 CSV = FIXTURES / "NIFTY50_TRI_2023-12-20_2024-01-12.csv"
+OLD = json.loads((Path(__file__).parent / "fixtures" / "frozen" / "old_tri_csv.json").read_text(encoding="utf-8"))
 
 
 class JsonSession:
@@ -38,8 +39,8 @@ def test_contract_and_values():
     src, session = source()
     df = contract.check_tri(src, "NIFTY 50", "2023-12-20", "2024-01-12")
     assert len(df) == 17 and df.date.is_monotonic_increasing and set(df["index"]) == {"NIFTY 50"}
-    old, _ = old_read_benchmark(CSV)  # the CSV and the API answer hold the same values
-    assert list(df.date) == list(old.Date) and list(df.value) == list(old.Close)
+    old = OLD["fixture.csv"]  # the CSV and the API answer hold the same values
+    assert list(df.date) == old["date"] and list(df.value) == old["close"]
     method, url, body = session.calls[0]
     assert (method, url) == ("POST", TRI_URL)
     assert json.loads(body["cinfo"].replace("'", '"')) == {"name": "NIFTY 50", "startDate": "20-Dec-2023", "endDate": "12-Jan-2024", "indexName": "NIFTY 50"}
@@ -75,12 +76,12 @@ def test_tri_csv_import_matches_old(tmp_path):
     for name, text in variants.items():
         path = tmp_path / name
         path.write_text(text, encoding="utf-8")
-        old, _ = old_read_benchmark(path)
         new = import_tri_csv(path)
         assert tuple(new.columns) == TRI_COLS, name
-        assert list(new.date) == list(old.Date), name
-        assert new.value.tolist() == old.Close.tolist(), name
-        assert new.value.dtype == "float64" and set(new["index"]) == {"NIFTY 50"}, name  # always float (the old frame is int64 for whole numbers)
+        assert list(new.date) == OLD[name]["date"], name
+        assert new.value.tolist() == OLD[name]["close"], name
+        assert new.value.dtype == "float64" and set(new["index"]) == {"NIFTY 50"}, name  # always float (the old frame was int64 for whole numbers)
+    assert sorted(OLD) == sorted(variants)
     assert set(import_tri_csv(CSV, name="NIFTY BANK")["index"]) == {"NIFTY BANK"}
 
 
@@ -95,9 +96,8 @@ def test_tri_csv_import_matches_old(tmp_path):
     ],
 )
 def test_tri_csv_refusals_match_old(tmp_path, text, message):
+    """The old reader refused each of these with the same message (checked before it was deleted)."""
     path = tmp_path / "bad.csv"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(Exception, match=message):
-        old_read_benchmark(path)
     with pytest.raises(ValueError, match=message):
         import_tri_csv(path)
