@@ -9,7 +9,7 @@ import pandas as pd
 
 from app.market.common import iso
 from app.risk import nav as navmod
-from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json, read_table
+from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json_or_none, read_table
 from app.risk.tax import TRUSTED, fy
 
 DAYS = TRADING_DAYS_PER_YEAR  # also the length of the trailing252 window (a label, not a scaling)
@@ -157,7 +157,7 @@ def stop_signals(risk: Path) -> dict[str, list[dict]]:
     """ticker -> STOP signals (oldest first) from the signal files."""
     out = {}
     for f in sorted((risk / "signals").glob("signals_????-??-??.json")):
-        for a in (read_json(f) or {}).get("actions", []):
+        for a in (read_json_or_none(f) or {}).get("actions", []):
             if a["reason"] == "STOP":
                 out.setdefault(a["ticker"], []).append({"asOf": f.stem[8:], "stopPrice": a["detail"]["stopPrice"], "bucket": a["bucket"]})
     return out
@@ -192,7 +192,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
     for t, sigs in stops.items():
         d0 = date.fromisoformat(sigs[0]["asOf"])
         for f in (analyst / "targets").glob("targets_????-??-??.json"):
-            when, tf = f.stem[8:], read_json(f) or {}
+            when, tf = f.stem[8:], read_json_or_none(f) or {}
             if d0 < date.fromisoformat(when) <= d0 + timedelta(weeks=4) and any(
                 x["ticker"] == t for b in tf.get("buckets", {}).values() for x in b["selected"]
             ):
@@ -201,7 +201,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
     near = date.fromisoformat(asof) - timedelta(days=7)
     sent = matched = 0
     for f in sorted((risk / "shadow" / "signals").glob("signals_????-??-??.json")):
-        sig = read_json(f) or {}
+        sig = read_json_or_none(f) or {}
         if date.fromisoformat(sig["asOf"]) <= near:
             continue
         end = iso(add_trading_days(cal, date.fromisoformat(sig["executionDate"]), 3))

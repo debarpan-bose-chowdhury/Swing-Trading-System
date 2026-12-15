@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from app.risk.common import read_json, trading_days_between
+from app.risk.common import read_json_or_none, trading_days_between
 
 SOURCES = ("asm", "gsm", "t2t", "bands")
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
@@ -75,7 +75,7 @@ def load(cfg: dict, cal, asof: str) -> dict:
     folder = Path(cfg["paths"]["risk"]) / "surveillance"
     days = sorted((f.stem.removeprefix("surveillance_"), f) for f in folder.glob("surveillance_*.json"))
     days = [(d, f) for d, f in days if d <= asof]
-    data = read_json(days[-1][1]) if days else None
+    data = read_json_or_none(days[-1][1]) if days else None
     if not data:
         return {"data": None, "status": "missing", "asOf": None, "entries": False, "exits": None}
     fresh = trading_days_between(cal, data["asOf"], asof) <= cfg["surveillance"]["staleExitDays"]

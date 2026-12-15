@@ -14,7 +14,7 @@ from app.market.common import iso, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import evaluator, nav, tax
-from app.risk.common import SESSION_FINAL, WEEKDAYS, Report, history, read_json, risk_dir, run_stage, write_json
+from app.risk.common import SESSION_FINAL, WEEKDAYS, Report, history, read_json_or_none, risk_dir, run_stage, write_json
 from app.risk.run import final_attempt
 
 
@@ -22,14 +22,14 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     cal = Calendar(cfg["paths"]["calendar"])
     asof_d = cal.last_final_session(now, SESSION_FINAL)
     asof, risk = iso(asof_d), risk_dir(cfg)
-    status = read_json(risk / "risk_status.json") or {}
+    status = read_json_or_none(risk / "risk_status.json") or {}
     done = status.get("evaluate") or {}
     if done.get("status") == "ok" and done.get("asOf") == asof and not args.force:
         log.info("evaluation for %s already done", asof)
         report.quiet = True
         return
     report.block["asOf"] = asof
-    sig = read_json(risk / "signals" / f"signals_{asof}.json")
+    sig = read_json_or_none(risk / "signals" / f"signals_{asof}.json")
     try:
         if not sig or sig.get("status") != "ok":
             raise Gate(f"Run has not written signals for {asof}")

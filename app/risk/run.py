@@ -27,7 +27,7 @@ from app.risk.common import (
     add_trading_days,
     history,
     load_state,
-    read_json,
+    read_json_or_none,
     risk_dir,
     run_stage,
     save_state,
@@ -52,7 +52,7 @@ def targets_deadline(cfg: dict, asof: date) -> datetime:
 
 
 def read_targets(cfg: dict, name: str) -> dict | None:
-    t = read_json(Path(cfg["paths"]["analyst"]) / "targets" / name)
+    t = read_json_or_none(Path(cfg["paths"]["analyst"]) / "targets" / name)
     return t if t and t.get("status") == "ok" and t.get("schemaVersion") == 1 else None
 
 
@@ -73,7 +73,7 @@ def check_gate(cfg: dict, cal: Calendar, asof: str, now: datetime, ctx: Context)
     if not any(h.startswith(f"{asof[:4]}-") for h in cal.holidays):
         raise ValueError(f"nse_calendar.json has no holidays for {asof[:4]}; a holiday would look like a trading day")
     market, notes = Path(cfg["paths"]["market"]), []
-    status = read_json(market / "status.json")
+    status = read_json_or_none(market / "status.json")
     last = (status or {}).get("lastTradingDay")
     if fileio.lock_held(market / ".lock"):
         raise Gate("a Ticker Data run is in progress")
@@ -81,7 +81,7 @@ def check_gate(cfg: dict, cal: Calendar, asof: str, now: datetime, ctx: Context)
         raise Gate(f"Ticker Data has not finished {asof}")
     if index_close(cfg, asof) is None:
         raise Gate(f"the {cfg['evaluator']['benchmark']} series has no row for {asof}")
-    led = (read_json(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}
+    led = (read_json_or_none(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}
     good = led.get("lastGoodRunDate")
     if led.get("status") not in ("ok", "partial") or not good or trading_days_between(cal, good, asof) > cfg["gate"]["maxLedgerLagTradingDays"]:
         raise Gate(f"the Ledger has not succeeded for {asof} (last good run {good})")
@@ -117,7 +117,7 @@ def adv_cap_qty(ctx: Context, p: dict) -> float:
 
 def untracked(cfg: dict) -> list[str]:
     """Broker holdings the Ledger does not track, as its last run recorded them in analyst_status.json."""
-    return ((read_json(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}).get("untracked", [])
+    return ((read_json_or_none(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}).get("untracked", [])
 
 
 def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.DataFrame | None, bench: float, regimes: tuple, now: datetime,
@@ -249,14 +249,14 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     cal = Calendar(cfg["paths"]["calendar"])
     asof_d = cal.last_final_session(now, SESSION_FINAL)
     asof, risk = iso(asof_d), risk_dir(cfg)
-    old = read_json(risk / "signals" / f"signals_{asof}.json")
+    old = read_json_or_none(risk / "signals" / f"signals_{asof}.json")
     if old and old.get("status") == "ok" and not args.force:
         log.info("signals_%s.json already exists; no new bar", asof)
         report.quiet = True
         return
     report.keep = ("lastGoodAsOf",)
     report.block["asOf"] = asof
-    status = read_json(risk / "risk_status.json") or {}
+    status = read_json_or_none(risk / "risk_status.json") or {}
     ctx = Context(cfg, asof, cal, Store(cfg["paths"]["market"], cutoff=""), log, bucket_symbols(cfg, asof),
                   last_good=(status.get("run") or {}).get("lastGoodAsOf"), surv=surveil.load(cfg, cal, asof),
                   rebalance=cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, cfg["rebalanceSchedule"]))

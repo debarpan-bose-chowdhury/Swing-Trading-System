@@ -39,7 +39,7 @@ def write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
     fileio.write_text_atomic(safe_path(path), df.to_csv(index=False, **kw))
 
 
-def read_json(path: Path) -> Any:
+def read_json_or_none(path: Path) -> Any:
     """The parsed file, None when it is missing or unreadable."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))

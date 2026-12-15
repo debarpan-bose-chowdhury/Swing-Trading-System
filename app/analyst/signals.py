@@ -14,7 +14,7 @@ from app.analyst import costs, regime, selector
 from app.analyst.common import Report, run_stage, tracked_symbol
 from app.cli import Gate
 from app.market import registry
-from app.market.common import iso, read_json, write_csv
+from app.market.common import iso, read_json_or_none, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -47,7 +47,7 @@ def check_gate(cfg: dict, cal: Calendar, rebalance: str) -> None:
     market = Path(cfg["paths"]["market"])
     if fileio.lock_held(market / ".lock"):
         raise Gate("a Ticker Data run is in progress")
-    status = read_json(market / "status.json")
+    status = read_json_or_none(market / "status.json")
     last = (status or {}).get("lastTradingDay")
     # The Archiver also writes this file (without a lastTradingDay); the index-row and missing-share checks then decide.
     if not status or status.get("status") not in ("ok", "partial") or (last is not None and last != rebalance):
@@ -57,7 +57,7 @@ def check_gate(cfg: dict, cal: Calendar, rebalance: str) -> None:
 def load_holdings(cfg: dict, now: datetime, known) -> dict:
     """Open tracked positions from the Ledger's book and their prices; {} parts when the Ledger has not run yet."""
     analyst = Path(cfg["paths"]["analyst"])
-    status = read_json(analyst / "analyst_status.json") or {}
+    status = read_json_or_none(analyst / "analyst_status.json") or {}
     good = (status.get("ledger") or {}).get("lastGoodRunDate")
     book_path = analyst / "ledger" / "book.csv"
     book = pd.read_csv(book_path, dtype={"ticker": str}) if book_path.exists() else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
@@ -65,7 +65,7 @@ def load_holdings(cfg: dict, now: datetime, known) -> dict:
     snaps = sorted((analyst / "snapshots").glob("holdings_*.json"))  # ISO dates in the names sort chronologically
     if snaps:
         snap_day = snaps[-1].stem.removeprefix("holdings_")
-        for row in (read_json(snaps[-1]) or {}).get("rows", []):
+        for row in (read_json_or_none(snaps[-1]) or {}).get("rows", []):
             sym = tracked_symbol(str(row.get(HOLDING_SYMBOL, "")), known)
             if sym and row.get(HOLDING_LTP):
                 ltp[sym] = float(row[HOLDING_LTP])

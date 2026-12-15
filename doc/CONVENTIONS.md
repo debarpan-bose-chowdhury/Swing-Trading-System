@@ -30,6 +30,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
 - **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age; one with a dead PID, or written before the last boot, is stale. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test.
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
+- **`read_json_or_none`** (`app/market/common.py`): only for state files that may be missing or unreadable, which give `None`; configs and every other input use `read_json`.
 - **Storage swaps:** build aside, rename through `.old`, and recover leftovers on start.
 
 *Check:*

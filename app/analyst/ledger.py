@@ -20,7 +20,7 @@ from app.analyst.broker import BROKER_SECRETS, EXPECTED, Broker, BrokerError, Lo
 from app.analyst.common import Report, run_stage, tracked_symbol
 from app.fileio import write_text_atomic
 from app.market import registry
-from app.market.common import iso, read_json, write_csv
+from app.market.common import iso, read_json_or_none, write_csv
 from app.market.tradingcal import Calendar
 
 FILL_COLS = ["fill_key", "trade_date", "ticker", "broker_symbol", "side", "qty", "price", "fill_time", "order_id", "run_id", "kind"]
@@ -246,7 +246,7 @@ def last_known_ltp(analyst: Path, today: str, known) -> Callable[[str], float | 
 
     def find(ticker: str) -> float | None:
         for f in files:
-            for row in (read_json(f) or {}).get("rows", []):
+            for row in (read_json_or_none(f) or {}).get("rows", []):
                 if tracked_symbol(str(row.get("tradingsymbol", "")), known) == ticker and row.get("ltp"):
                     return float(row["ltp"])
         return None
@@ -258,7 +258,7 @@ def last_known_ltp(analyst: Path, today: str, known) -> Callable[[str], float | 
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, broker: Broker | None = None) -> None:
     today, analyst = iso(now.date()), Path(cfg["paths"]["analyst"])
     cal = Calendar(cfg["paths"]["calendar"])
-    status = (read_json(analyst / "analyst_status.json") or {}).get("ledger", {})
+    status = (read_json_or_none(analyst / "analyst_status.json") or {}).get("ledger", {})
     if not args.force and (not cal.is_trading_day(today) or (status.get("runDate") == today and status.get("status") == "ok")):
         log.info("%s: not a trading day or already done; nothing to do", today)
         report.quiet = True

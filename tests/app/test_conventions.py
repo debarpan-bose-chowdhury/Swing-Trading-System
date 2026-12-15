@@ -170,6 +170,12 @@ def test_fileio_imports_only_the_standard_library_and_the_cli():
     assert {n for n in names if n.split(".")[0] not in sys.stdlib_module_names} == {"app.cli"}
 
 
+def test_read_json_is_defined_once():
+    """One name, one contract (CONVENTIONS §3): read_json is app/fileio.py's strict reader; the tolerant one for state files is
+    read_json_or_none, so a new config read can't pick up the tolerant one by its name."""
+    defined = [path for path, source in _sources("app", "backtest", "hpo") if re.search(r"^def read_json\(", source, re.M)]
+    assert defined == ["app/fileio.py"]
+
 def _sources(*tops: str) -> list[tuple[str, str]]:
     """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
     return [(f.relative_to(REPO).as_posix(), f.read_text(encoding="utf-8")) for top in tops for f in sorted((REPO / top).rglob("*.py"))

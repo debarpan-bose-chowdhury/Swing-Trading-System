@@ -12,7 +12,7 @@ import pandas as pd
 import pyarrow.compute as pc
 
 from app import fileio, stage
-from app.market.common import iso, read_json, require_parquet_engine, run_lock, safe_path, write_csv
+from app.market.common import iso, read_json_or_none, require_parquet_engine, run_lock, safe_path, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -178,7 +178,7 @@ class Report:
 
 def write_status(cfg: dict, report: Report, now: datetime) -> None:
     path = risk_dir(cfg) / "risk_status.json"
-    data = read_json(path) or {}
+    data = read_json_or_none(path) or {}
     block = {"status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"), **report.block}
     for k in report.keep:
         block.setdefault(k, data.get(report.stage, {}).get(k))
@@ -317,7 +317,7 @@ def load_state(folder: Path) -> dict:
     st = {name: read_table(folder / file, cols) for name, (file, cols) in TABLES.items()}
     raw = folder / "ladder_state.json"
     if raw.exists():
-        ladder = read_json(raw)
+        ladder = read_json_or_none(raw)
         if ladder is None:
             raise ValueError(f"{raw} is corrupt; restore it from backup/ or delete it and use ladder.restartFrom")
         st["ladder"] = ladder

@@ -17,7 +17,7 @@ from app.market.common import COLS, IST
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 from app.risk import run as risk_run
-from app.risk.common import Context, Portfolio, Report, load_config, read_json
+from app.risk.common import Context, Portfolio, Report, load_config, read_json_or_none
 
 LOG = logging.getLogger("test.risk")
 CFG = load_config("run")  # read before the tests change the working directory
@@ -173,7 +173,7 @@ class Env(unittest.TestCase):
         return report
 
     def signals(self, day=None):
-        return read_json(self.risk / "signals" / f"signals_{day or self.asof}.json")
+        return read_json_or_none(self.risk / "signals" / f"signals_{day or self.asof}.json")
 
     def actions(self, day=None):
         return {a["ticker"]: a for a in self.signals(day)["actions"]}
