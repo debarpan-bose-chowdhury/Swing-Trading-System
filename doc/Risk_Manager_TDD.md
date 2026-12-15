@@ -187,7 +187,6 @@ Dates are IST dates, ISO YYYY-MM-DD. All files are written to a temp file and at
 |---|---|---|
 | ticker | string | Unique |
 | trigger_date | date | asOf of the STOP signal |
-| trigger_adj_close | float | AdjClose on trigger_date |
 | release_after | date | trigger_date plus `cooldown.stopTradingDays` trading days |
 
 Rows are removed once the ticker has been re-selected and passed, or after 52 weeks.
@@ -295,7 +294,7 @@ The first stop on `track_start` has no previous value. A STOP trigger on date t 
 
 **track_start.** `entry_date` from the book when it is a date; otherwise the first asOf the Risk Manager saw the position (track_source FIRST_RUN), with the initial stop set from that day's high-water mark. A SEED position with a known `entry_date` older than the available history starts at the first available row.
 
-**Cooldown record.** When a STOP signal is written, a row goes into `state/cooldown.csv` with the trigger date and the trigger-day AdjClose, whether or not you sell. Because the signal repeats until you do, the cooldown does too: a name you did not sell is not an ADD candidate anyway.
+**Cooldown record.** When a STOP signal is written, a row goes into `state/cooldown.csv` with the trigger date, whether or not you sell (the trigger-day AdjClose is read from the history when re-entry is tested). Because the signal repeats until you do, the cooldown does too: a name you did not sell is not an ADD candidate anyway.
 
 ## Ladder and exposure
 
@@ -427,7 +426,7 @@ NO_ALLOCATION and UNKNOWN_REGIME drops are never deferred. The deferral uses the
 
 ### Cooldown (D8)
 
-An ADD for a ticker is blocked with reason COOLDOWN until both hold: asOf is later than `release_after` in `state/cooldown.csv`, and the ticker's AdjClose on asOf is above `trigger_adj_close`. A DROP-based exit has no cooldown. After the first successful ADD signal following the release, the row is deleted.
+An ADD for a ticker is blocked with reason COOLDOWN until both hold: asOf is later than `release_after` in `state/cooldown.csv`, and the ticker's AdjClose on asOf is above its AdjClose on `trigger_date`, both read from the current history (so a split or bonus during the cooldown is in the same units on both days). A DROP-based exit has no cooldown. After the first successful ADD signal following the release, the row is deleted.
 
 ### After a stop-out (D15)
 

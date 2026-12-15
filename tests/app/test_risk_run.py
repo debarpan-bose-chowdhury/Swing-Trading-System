@@ -364,17 +364,19 @@ class StatusAndOutputTests(RunEnv):
         self.assertIn("Surveillance list missing", text)
 
     def test_cooldown_row_is_removed_after_the_reentry_signal(self):
+        self.price("ABC", closes=[200.0 if d == "2026-08-03" else 250.0 for d in self.days])  # the stop day's close is below today's
         (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-01", "trigger_adj_close": 200.0, "release_after": "2026-09-15"}]).to_csv(
+        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-08-03", "trigger_adj_close": 999.0, "release_after": "2026-08-17"}]).to_csv(
             self.risk / "state/cooldown.csv", index=False
-        )
+        )  # a file written before B-8: its stored price is not read, and the rewrite drops the column
         self.ok()
+        self.assertEqual(list(pd.read_csv(self.risk / "state/cooldown.csv").columns), ["ticker", "trigger_date", "release_after"])
         self.assertEqual(len(pd.read_csv(self.risk / "state/cooldown.csv")), 0)
         self.assertIn("ABC", self.actions())
 
     def test_cooldown_blocks_a_reselected_name_until_released(self):
         (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-20", "trigger_adj_close": 200.0, "release_after": "2026-10-04"}]).to_csv(
+        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-20", "release_after": "2026-10-04"}]).to_csv(
             self.risk / "state/cooldown.csv", index=False
         )
         self.ok()
@@ -383,7 +385,7 @@ class StatusAndOutputTests(RunEnv):
 
     def test_cooldown_rows_expire_after_52_weeks(self):
         (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "OLD", "trigger_date": "2025-08-01", "trigger_adj_close": 200.0, "release_after": "2025-08-15"}]).to_csv(
+        pd.DataFrame([{"ticker": "OLD", "trigger_date": "2025-08-01", "release_after": "2025-08-15"}]).to_csv(
             self.risk / "state/cooldown.csv", index=False
         )
         self.ok()

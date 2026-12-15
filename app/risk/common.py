@@ -31,7 +31,7 @@ WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 FLOW_TYPES = ("OPENING", "DEPOSIT", "WITHDRAWAL", "DIVIDEND", "OTHER")
 TABLES = {  # state/*.csv layouts (all strings on disk): name -> (file, columns)
     "positions": ("positions.csv", ["ticker", "bucket", "track_start", "track_source", "last_seen"]),
-    "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "trigger_adj_close", "release_after"]),
+    "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "release_after"]),
     "deferred": ("deferred_drops.csv", ["ticker", "drop_date", "anniversary", "entry_date"]),
 }
 

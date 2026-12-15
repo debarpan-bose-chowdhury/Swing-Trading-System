@@ -168,7 +168,7 @@ def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.
 
     cool = st["cooldown"][~st["cooldown"].ticker.isin([a["ticker"] for a in buys if a["kind"] == "ENTRY"])]
     cool = cool[cool.trigger_date >= iso(date.fromisoformat(asof) - timedelta(weeks=52))]
-    new = [{"ticker": a["ticker"], "trigger_date": asof, "trigger_adj_close": by[a["ticker"]]["adj"],
+    new = [{"ticker": a["ticker"], "trigger_date": asof,
             "release_after": iso(add_trading_days(ctx.cal, date.fromisoformat(asof), cfg["cooldown"]["stopTradingDays"]))}
            for a in actions if a["reason"] == "STOP" and a["ticker"] not in set(cool.ticker)]
     cool = pd.concat([cool, pd.DataFrame(new, columns=cool.columns).astype(str)], ignore_index=True) if new else cool

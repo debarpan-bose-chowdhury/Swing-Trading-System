@@ -71,12 +71,12 @@ class StopTests(MonitorEnv):
         self.assertEqual(sig["actions"], [])
         self.assertEqual(sig["positions"][0]["stopDistancePct"], round((250 - 246) / 250, 4))
 
-    def test_stop_writes_a_cooldown_row_with_the_trigger_close(self):
+    def test_stop_writes_a_cooldown_row(self):
         self.flat("XYZ", 300.0, last=245.0)
         self.book([("XYZ", 40, 280.0, "2026-01-05")])
         self.go()
         row = self.table("cooldown").iloc[0]
-        self.assertEqual((row.ticker, row.trigger_date, float(row.trigger_adj_close), row.release_after), ("XYZ", THURSDAY, 245.0, "2026-10-09"))
+        self.assertEqual(row.to_dict(), {"ticker": "XYZ", "trigger_date": THURSDAY, "release_after": "2026-10-09"})  # no price: re-entry reads it from history
 
     def test_stop_repeats_every_run_until_the_book_no_longer_holds_the_ticker(self):
         self.flat("XYZ", 300.0, last=245.0)

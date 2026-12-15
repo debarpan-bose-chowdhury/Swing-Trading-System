@@ -6,7 +6,7 @@ import pandas as pd
 
 from app.analyst import costs
 from app.risk import monitor, stops, surveil
-from app.risk.common import NO_TRADE_FLOOR_PCT, Context, min_order
+from app.risk.common import NO_TRADE_FLOOR_PCT, Context, history, min_order
 
 
 def drop_reason(T: dict, bucket: str) -> str:
@@ -98,6 +98,14 @@ def plan_sells(ctx: Context, held: list[dict], st: dict, cands: dict, tgts: list
     return holds, deferred, topups
 
 
+def stop_close(ctx: Context, ticker: str, day: str) -> float:
+    """AdjClose of the stop day, read from today's history, so a split or bonus since then is in the same units as today's
+    AdjClose (the last row on or before the day, as the stop read it); inf without one, which keeps the cooldown."""
+    df = history(ctx.store, ticker, day, ctx.asof)
+    df = df[df.Date <= day]
+    return float(df.AdjClose.iloc[-1]) if len(df) else math.inf
+
+
 def buys(
     ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tgts: list[dict], topups: dict, nav: float, cash: float, caps: dict
 ) -> tuple[list, list, dict]:
@@ -122,7 +130,7 @@ def buys(
         block = None
         if kind == "ENTRY" and t in cool.index:
             r = cool.loc[t]
-            if not (ctx.asof > r.release_after and (not cfg["cooldown"]["reentryAboveStopClose"] or x["adj"] > float(r.trigger_adj_close))):
+            if not (ctx.asof > r.release_after and (not cfg["cooldown"]["reentryAboveStopClose"] or x["adj"] > stop_close(ctx, t, r.trigger_date))):
                 block = "COOLDOWN"
         if block is None and not surv.get("entries"):
             block = "NO_SURVEILLANCE_DATA"
