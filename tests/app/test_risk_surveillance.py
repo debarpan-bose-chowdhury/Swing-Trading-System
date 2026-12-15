@@ -14,8 +14,8 @@ import pandas as pd
 from app.risk import common, probe, surveil, surveillance
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
-from tests.app.market_helpers import status_sessions
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
+from tests.app.store_helpers import status_sessions
 
 ROWS = pd.DataFrame([("ASM", "XYZ", "2"), ("ASM", "ABC", "1"), ("GSM", "QRS", "3"), ("T2T", "LMN", "BE"), ("T2T", "ZZZ", "BZ"), ("BAND", "BND", "5"),
                      ("BAND", "WIDE", "20")], columns=["list", "symbol", "stage"])  # fmt: skip

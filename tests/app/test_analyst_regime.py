@@ -11,7 +11,7 @@ import pandas as pd
 from app.analyst import regime
 from app.shared import market
 from app.shared.market import Calendar
-from tests.app.market_helpers import make_store
+from tests.app.store_helpers import make_store
 
 
 def series(values, start="2020-01-01"):

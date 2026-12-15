@@ -18,7 +18,7 @@ from app.analyst.common import Gate, Report
 from app.shared.clock import IST
 from app.shared.market import COLS, Calendar
 from marketdata.errors import Busy
-from tests.app.market_helpers import make_store, status_sessions
+from tests.app.store_helpers import make_store, status_sessions
 
 LOG = logging.getLogger("test.signals")
 CFG = common.load_config()  # read before the tests change the working directory

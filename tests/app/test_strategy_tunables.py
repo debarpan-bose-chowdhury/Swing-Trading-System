@@ -251,7 +251,8 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(bad, [], path.name)
 
     def test_app_config_untouched(self):
-        """app/config as at the commit this work branched from (its fork point from BASE_REF); skipped when the ref is absent.
+        """app/config as at the commit this work branched from (its fork point from BASE_REF), less what the market data cleanup
+        deleted: nse_calendar.json and market.json, and every block of config.json but filter; skipped when the ref is absent.
         That commit's app/config already differs from origin/main (tax.deferral.trendDays, which the app code there needs)."""
         try:
             base = subprocess.run(["git", "merge-base", "HEAD", BASE_REF], cwd=ROOT, capture_output=True, text=True, check=False)
@@ -259,8 +260,13 @@ class BoundaryTests(unittest.TestCase):
             self.skipTest("git is not available")
         if base.returncode != 0:
             self.skipTest(f"no {BASE_REF} ref to compare app/config with")
-        diff = subprocess.run(["git", "diff", "--quiet", base.stdout.strip(), "--", "app/config"], cwd=ROOT, capture_output=True, check=False)
-        self.assertEqual(diff.returncode, 0, f"app/config differs from {base.stdout.strip()} (where this branch left {BASE_REF})")
+        ref = base.stdout.strip()
+        gone = [f":(exclude)app/config/{f}" for f in ("nse_calendar.json", "market.json", "config.json")]
+        diff = subprocess.run(["git", "diff", "--quiet", ref, "--", "app/config", *gone], cwd=ROOT, capture_output=True, check=False)
+        self.assertEqual(diff.returncode, 0, f"app/config differs from {ref} (where this branch left {BASE_REF})")
+        old = subprocess.run(["git", "show", f"{ref}:app/config/config.json"], cwd=ROOT, capture_output=True, text=True, check=True)
+        now = json.loads((ROOT / "app/config/config.json").read_text(encoding="utf-8"))
+        self.assertEqual(now, {"filter": json.loads(old.stdout)["filter"]}, "config.json keeps its filter block unchanged and nothing else")
 
 
 def leaves(d: dict, prefix: tuple = ()):

@@ -14,7 +14,7 @@ from app.shared import market
 from app.shared.clock import IST
 from marketdata.core.models import Action
 from marketdata.errors import Busy
-from tests.app.market_helpers import make_store
+from tests.app.store_helpers import make_store
 
 DAYS = [d.date().isoformat() for d in pd.bdate_range("2026-08-03", "2026-09-25")]
 FRIDAY, THURSDAY = "2026-09-25", "2026-09-24"

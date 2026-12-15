@@ -17,7 +17,7 @@ from app.analyst import common, journal, ledger
 from app.analyst.broker import BrokerError, LoginFailed
 from app.analyst.common import Report
 from app.shared.clock import IST
-from tests.app.market_helpers import bars, make_store, weekdays
+from tests.app.store_helpers import bars, make_store, weekdays
 
 LOG = logging.getLogger("test.ledger")
 CFG = common.load_config()

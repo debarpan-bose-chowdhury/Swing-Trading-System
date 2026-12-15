@@ -11,7 +11,7 @@ import pandas as pd
 
 from app.analyst import common, rankers, selector
 from marketdata.core.models import Action
-from tests.app.market_helpers import bars, make_store, weekdays
+from tests.app.store_helpers import bars, make_store, weekdays
 
 CFG = common.load_config()
 CFG_META = json.loads(Path(CFG["paths"]["metadataConfig"]).read_text(encoding="utf-8"))

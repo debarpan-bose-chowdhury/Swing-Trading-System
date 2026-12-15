@@ -15,8 +15,8 @@ from app.risk import common, evaluate, evaluator, tax
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
 from marketdata.errors import Busy
-from tests.app.market_helpers import status_sessions
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
+from tests.app.store_helpers import status_sessions
 
 
 def series(values, start="2026-01-05"):

@@ -21,7 +21,7 @@ from app.shared import market
 from app.shared.clock import IST
 from app.shared.market import COLS
 from marketdata.api import MarketData
-from tests.app.market_helpers import make_store
+from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
 CFG = load_config("run")  # read before the tests change the working directory

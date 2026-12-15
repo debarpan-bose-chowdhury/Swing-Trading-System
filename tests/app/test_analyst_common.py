@@ -18,7 +18,7 @@ from app.analyst import common, costs, ledger, signals
 from app.shared import market
 from app.shared.clock import IST
 from marketdata.errors import Busy
-from tests.app.market_helpers import bars, make_store, weekdays
+from tests.app.store_helpers import bars, make_store, weekdays
 
 LOG = logging.getLogger("test.analyst")
 NOW = datetime(2026, 10, 2, 21, 30, tzinfo=IST)
@@ -100,7 +100,7 @@ class RunStageTests(unittest.TestCase):
         self.addCleanup(os.chdir, self._cwd)
         root = Path(self.tmp.name)
         (root / "app/config").mkdir(parents=True)
-        for f in ("analyst.json", "config.json", "nse_calendar.json"):
+        for f in ("analyst.json", "config.json"):
             (root / "app/config" / f).write_text((Path(self._cwd) / "app/config" / f).read_text(encoding="utf-8"), encoding="utf-8")
         os.chdir(root)
         self.root = root
