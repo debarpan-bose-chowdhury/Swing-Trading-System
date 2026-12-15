@@ -120,7 +120,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 
 - Today: three uv projects, each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
 - **Lock conflicts.** Never hand-merge a lock: take either side, then `uv lock`.
-- **Installs.** CI and Docker use `uv sync --frozen`. Docker installs only the app (`--no-dev --no-install-project`).
+- **Installs.** Nothing is built from source, so no setup script runs. CI installs with `uv sync --frozen --no-build --no-install-project --no-install-local` and runs with `uv run --frozen --no-sync`; Docker uses `uv sync --frozen` with `UV_NO_BUILD=1` and installs only the app (`--no-dev --no-install-project`).
 - **uv version.** 0.11.32, the version that wrote the three locks; `build.yml` pins it in both `setup-uv` steps (`version`). Lock with the same version; a change of version moves the pin and relocks in one commit.
 
 *Check:* `uv lock --check` in CI; the image smoke job.

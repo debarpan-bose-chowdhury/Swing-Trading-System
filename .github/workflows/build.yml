@@ -30,8 +30,8 @@ jobs:
           uv lock --check --project hpo
       - name: Ruff
         run: |
-          uv sync --frozen
-          uv run --frozen ruff check
+          uv sync --frozen --no-build --no-install-project --no-install-local
+          uv run --frozen --no-sync ruff check
 
   test:
     name: Test (${{ matrix.suite }})
@@ -41,14 +41,14 @@ jobs:
       matrix:
         include:
           - suite: app
-            sync: uv sync --frozen
-            pytest: uv run --frozen pytest tests/app
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local
+            pytest: uv run --frozen --no-sync pytest tests/app
           - suite: backtest
-            sync: uv sync --frozen --project backtest
-            pytest: uv run --frozen --project backtest pytest -c backtest/pyproject.toml tests/backtest
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
+            pytest: uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/backtest
           - suite: hpo
-            sync: uv sync --frozen --project hpo
-            pytest: uv run --frozen --project hpo pytest -c hpo/pyproject.toml tests/hpo
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project hpo
+            pytest: uv run --frozen --no-sync --project hpo pytest -c hpo/pyproject.toml tests/hpo
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Setup Python
