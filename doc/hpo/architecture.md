@@ -1,11 +1,10 @@
 # HPO engine: architecture (as built)
 
-13 Dec 2026 · Status: built on branch `claude/hpo-engine`; the first real study on Beast is still to run.
+13 Dec 2026 · Status: built and merged with the backtest engine; the first real study on Beast is still to run.
 
 This document describes the hyperparameter optimisation (HPO) engine as it is built. It follows the arc42 template
-(sections 1 to 12). The decisions behind it are in `doc/hpo/adr/`. How to use it is in `doc/hpo/guide.md`. The approved
-design is `docs/superpowers/specs/2026-12-13-hpo-engine-design.md`; where the code and that design differ, this document
-follows the code.
+(sections 1 to 12). The decisions behind it are in `doc/hpo/adr/`. How to use it is in `doc/hpo/guide.md`. Where an
+earlier design note and the code differ, this document follows the code.
 
 Words used throughout:
 

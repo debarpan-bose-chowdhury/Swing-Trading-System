@@ -6,6 +6,9 @@ Date: 13 Dec 2026
 
 Accepted (build decision, Tasks 9 and 10). Refines spec call 11.
 
+Note (D-3, Dec 2026): `prepare` is now split into `backtest.run.validate`, which writes nothing, and `pin`. The evaluator
+still builds its own plan and never calls `pin`; calling `validate` instead is planned work (PR-H).
+
 ## Context
 
 The spec planned to call `backtest.run.prepare` and `simulate` for each try. But `prepare` pins the holdout's start the

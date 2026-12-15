@@ -61,7 +61,9 @@ class Store:
     def rebuild(self, key: str, rows: pd.DataFrame) -> None:
         """Replace a ticker's whole history: rows before the cutoff -> one Parquet partition, the rest -> CSV.
 
-        Both are built in a temp folder first, then swapped in (archive first, so a crash can only duplicate).
+        Both are built in a temp folder first, then swapped in, archive first. The swap is not crash-safe: a failure after the old
+        archive is moved aside and before the new one is in place loses the archive (B-4, to be fixed by building aside and
+        swapping through renames).
         """
         df = clean(rows)
         old, new = df[df.Date < self.cutoff], df[df.Date >= self.cutoff]

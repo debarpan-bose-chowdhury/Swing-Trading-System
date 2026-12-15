@@ -53,10 +53,11 @@ Health gating decisions (deviations from / clarifications of the TDD):
 
 Configuration lives in `app/config/config.json` (bucket thresholds/`topN`, paths, NSE URLs, retry policy,
 schedule). Buckets are evaluated highest threshold first regardless of list order, and any number of buckets is
-allowed. Set `CONFIG_PATH` to use a different file. The thresholds shipped are the TDD placeholders
-(2T / 500B / 100B INR, N = 50) and still need to be tuned.
+allowed. Set `CONFIG_PATH` to use a different file. The thresholds started as the TDD's placeholders; check the
+values in that file before relying on the buckets.
 
-Run the tests (unit tests cover every stage; the NSE and Yahoo endpoints are never contacted; `uv sync` installs pytest):
+Run the tests (unit tests cover every stage; the NSE and Yahoo endpoints are never contacted; `uv sync` installs pytest).
+The commands for all three suites (app, backtest, HPO) are in CLAUDE.md, "Commands"; they are the same in cmd and bash:
 
 ```bash
 uv run pytest tests/app
@@ -121,8 +122,8 @@ Interpretations of points the TDD leaves open (agreed during implementation):
   whole run if no ticker at all returned new rows (an outage, not dead tickers). A failed or deferred fetch never counts.
 - **Migrator** treats a ticker for which Yahoo returns nothing as settled, so it cannot block completion; the Updator then
   keeps trying it and applies the 5-day rule.
-- **Calendar**: `app/config/nse_calendar.json` ships with empty `holidays` / `specialSessions`; weekends are always
-  handled. Fill it from NSE's yearly holiday circular, otherwise a holiday looks like a missing trading day (it is
+- **Calendar**: `app/config/nse_calendar.json` lists the NSE holidays and special sessions by date; weekends are always
+  handled. Add each new year from NSE's yearly holiday circular, otherwise a holiday looks like a missing trading day (it is
   re-checked daily for 30 days and is never stored).
 
 Configuration: `app/config/market.json` (paths, throttle, retries, thresholds, SMTP host/sender/recipients). SMTP credentials come only from the `SMTP_USER` / `SMTP_PASSWORD`
@@ -165,8 +166,9 @@ Every stage accepts `--check` (config and imports only). Exit codes: 0 ok, 1 fai
 same date is a no-op unless `--force`, which renames the old file `targets_{date}.superseded_{time}.json`.
 
 Configuration: `app/config/analyst.json`. The `limits` block in the target file is informational: the Risk Manager ignores it and takes
-its limits from `risk.json`. It ships with the strategy repository's numbers and `"placeholders": true`, which
-makes Signals refuse to run: confirm the strategy values, composition and floating capital, then set it to `false`.
+its limits from `risk.json`. While `"placeholders"` is `true` Signals refuses to run. The committed file holds the
+owner's values, so before the first live run confirm the strategy values, composition and floating capital
+(`capital.floatingCapitalInr`) against your own.
 `app/config/seed_positions.csv` (header only) is for the Ledger.
 
 **Secrets** (Angel One and SMTP) are environment variables, never files in the repo, data or config folders. Copy
@@ -257,7 +259,7 @@ distribution per bucket, heat cap, name caps and minimum order against your capi
 fill `surveillance.sources` (`url`, `format`, `symbolColumn`, `valueColumn`, optional `termColumn`, `filterColumn` / `filterValues`,
 `rowsKey`) until Surveillance accepts it; set `evaluator.riskFreeRatePct`, the tax rates (confirm with your CA), the SMTP values and
 the holidays in `nse_calendar.json`; finish the Ledger go-live checklist; back up the host folder (the 30-day backups share its disk).
-Until the sources are filled Surveillance exits 1 and Run blocks every buy as `NO_SURVEILLANCE_DATA`; exits keep working.
+While a source cannot be read Surveillance exits 1 and Run blocks every buy as `NO_SURVEILLANCE_DATA`; exits keep working.
 
 ### Backtest (personal use, sibling `backtest/`)
 
@@ -279,6 +281,11 @@ uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest   # o
 Point-in-time universe (needs a machine that can reach NSE): `backtest.bhav --probe`, `--download`, `--build`, then
 `backtest.universe --links`, `--validate-adjust`, `--tune-adjust`, `--build-pit`; set `universe.mode` to `pit` once
 `universe.adjustValidated` is true. Before relying on a result, confirm the tax table (`tax.confirmed`). Results are labelled in every report (surveillance not modelled, current-rate charges, universe bias).
+
+### HPO (sibling `hpo/`)
+
+Tunes a strategy's settings on the backtest engine, keeping every try in `hpo/tries.json`. Commands and rules: CLAUDE.md,
+"HPO"; guide: `doc/hpo/guide.md`; design: `doc/hpo/architecture.md` and `doc/hpo/adr/`.
 
 ## Container
 
@@ -318,9 +325,12 @@ retries.
 - `app/risk/`: Risk Manager (`surveillance`, `run`, `evaluate`, `probe`; `sizer`, `monitor`, `stops`, `ladder`, `nav`, `shadow`, `evaluator`, `tax`, `surveil`, shared `common`).
 - `app/config/`: `config.json` (metadata pipeline), `market.json`, `indices.json`, `nse_calendar.json` (market stages), `analyst.json`, `seed_positions.csv` (analyst), `risk.json`, `cash_flows.csv` (risk).
 - `app/data/`: pipeline output (`raw/`, `storage/`, `market/`, `logs/`, `health.json`); git-ignored.
+- `app/strategy/`: the strategy protocol and registry the backtest and HPO run (`live_rules`, `simple`); the live stages do not use it yet.
 - `backtest/`: backtest engine (sibling project with its own `pyproject.toml`; config in `backtest/config/`, output in `backtest/data/`, git-ignored).
+- `hpo/`: hyperparameter optimisation on the backtest engine (sibling project; studies in `hpo/studies/`, the try ledger `hpo/tries.json`, output in `hpo/data/`, git-ignored).
+- `doc/`: one folder per component (`doc/backtest/`, `doc/hpo/`), the setup guide and `doc/CONVENTIONS.md`.
 - `tests/app/`: unit tests for the HTTP service, the metadata pipeline, the market stages, the Analyst and the Risk Manager (Yahoo, NSE and the broker are always faked).
-- `tests/backtest/`: offline tests for the sibling `backtest/` package (run with its own project, see CLAUDE.md).
+- `tests/backtest/`, `tests/hpo/`: offline tests for the sibling `backtest/` and `hpo/` packages (each run with its own project, see CLAUDE.md).
 
 ## CI/CD
 

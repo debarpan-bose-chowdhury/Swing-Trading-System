@@ -1,6 +1,6 @@
 # Swing-Trading-System
 
-Batch-job pipeline for NSE data, signals and risk checks. Python 3.12, managed with `uv`. No database,
+Batch-job pipeline for NSE data, signals and risk checks. Python 3.12 or later, managed with `uv`. No database,
 no server (except an optional stdlib HTTPS `/health`). Data is flat files under `app/data/` (git-ignored).
 Full setup: `doc/LOCAL_SETUP.md`.
 
@@ -9,16 +9,17 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Stages are run as `python -m app.<package>.<stage>`. Use `--check` first (no network, no writes).
 - Never read, print or commit `.env`. Never place orders: the broker client is read-only.
 - Do not use `--force` without the user asking.
-- Lint: `ruff check` (config in `pyproject.toml`) must pass.
+- Lint: `uv run ruff check` (config in `pyproject.toml`) must pass.
+- Conventions for code, tests and docs: `doc/CONVENTIONS.md`.
 
-## Layers (a strategy change stays in the first one)
-- Strategy: `app/analyst/rankers.py` (one function per ranking, picked per regime by `selector.rankers` in `analyst.json`) and the strategy table in `analyst.json`.
+## Layers (a change to the live selection stays in the first one)
+- Ranking: `app/analyst/rankers.py` (one function per ranking, picked per regime by `selector.rankers` in `analyst.json`) and the strategy table in `analyst.json`.
 - Selection: `app/analyst/selector.py` (universe, data gate, `pick` = ranked names and reserve). Regime: `app/analyst/regime.py` (classification only).
 - Calendar: `app/market/tradingcal.py` (trading days, weekly rebalance date, monthly schedule, execution day), shared by analyst, risk and backtest.
 - Risk: `app/risk/` reads only the targets file and its own `risk.json` (its trend test for tax deferral is `tax.deferral.trendDays`).
 
 ## Commands
-- Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop)
+- Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop). Every `uv run` command here is the same in cmd and bash; run it from the repo root.
 - Daily order: `app.metadata.data_source` -> `app.metadata.filter` -> `app.metadata.notifier` -> `app.market.updator` -> `app.risk.surveillance`
 - Fridays: `app.analyst.signals` -> `app.risk.run` -> `app.risk.evaluate`
 - One-time: `app.market.migrator` (slow, resumable). Quarterly: `app.market.archiver`, `app.metadata.cleaner`
@@ -47,17 +48,17 @@ Every command (the app stages and probes, backtest, hpo) exits with one of these
 | Code | Meaning | Operator action |
 |---|---|---|
 | 0 | done, or nothing to do | — |
-| 1 | failed, refused, invalid config, or a usage error | do not retry |
+| 1 | failed, refused, invalid config, or a usage error | fix what the error names; repeats fail the same way |
 | 2 | busy: a live process holds the lock | another run holds the lock; the next repeat retries |
-| 3 | gate not met: an upstream output or input is missing or not ready, or a statistical gate said no | not ready: the next repeat retries, and the last attempt fails with 1; for hpo gate, final, do not re-run |
+| 3 | gate not met: an upstream output or input is missing or not ready, or a statistical gate said no | not ready: the next repeat retries; if the last still exits 3, fix the named upstream step (signals' last attempt exits 1). `hpo gate`: final, do not re-run |
 
-Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors.
+Task Scheduler can't act on a code: stages retry through their repeat triggers. Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors.
 
 ## Outputs
 `app/data/health.json`, `app/data/market/status.json`, `app/data/analyst/targets/targets_<date>.json`,
 `app/data/risk/signals/signals_<asOf>.json`.
 
 ## Gotchas
-- `analyst.json` ships with `"placeholders": true`; signals refuses to run until set false and capital is set.
-- `risk.json` surveillance sources are placeholders until filled via `app.risk.probe --check-nse`; buys are blocked as `NO_SURVEILLANCE_DATA`.
+- `analyst.json` and `risk.json` hold the owner's live values (capital, limits, surveillance sources); check them before a first live run. While either file has `"placeholders": true`, signals (and risk run) refuse to start.
+- A surveillance list that cannot be fetched (sources in `risk.json`, checked with `app.risk.probe --check-nse`) blocks new buys as `NO_SURVEILLANCE_DATA`; exits still work.
 - `cash_flows.csv` needs an `OPENING` row. Unset SMTP just skips email.

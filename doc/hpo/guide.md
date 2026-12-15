@@ -155,7 +155,7 @@ You can give the study's name (a file in `hpo/studies/`) or its path. `--check` 
 nothing. On the synthetic test world it prints:
 
 ```
-study tiny: strategy live_rules, 1 settings (sizing.minNewOrderInr), goal postTax.cagr, sampler grid, seed 1, 1 workers
+study tiny: engine swing, strategy live_rules, 1 settings (sizing.minNewOrderInr), goal postTax.cagr, sampler grid, seed 1, 1 workers
 overlays: none
 caps: {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 252}}
 in-sample: 2021-11-12 to 2023-02-23 (holdout starts 2023-02-24; opened 0 times for live_rules)
@@ -327,8 +327,9 @@ Sharpe check uses its count. It only grows.
 - Never edit `hpo/tries.json` by hand. Commit it after a study, like `backtest/holdout.json`.
 - It was started with the designs already run by hand: `live_rules` with no overlay and with each overlay in
   `backtest/config/ablate/` (8 distinct; `shipped.json` is the same as no overlay), and `simple`, `simple_keep30` and
-  `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys, and both sets are
-  kept (16 for `live_rules`). To add them again on a fresh ledger (safe to repeat; adds nothing already there):
+  `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys; the committed ledger
+  keeps both sets (16 for `live_rules`). On a fresh ledger this adds the current designs only (8 for `live_rules`): the
+  keys from before the change cannot be made again. It is safe to repeat and adds nothing already there:
 
   ```
   uv run --project hpo python -m hpo.run seed-ledger
@@ -429,8 +430,7 @@ uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo
 uv run ruff check hpo tests/hpo
 ```
 
-Tests are offline and need no market data. The first is the HPO suite; the second checks the strategy side and that live
-behaviour is unchanged.
+Tests are offline and need no market data. The first is the HPO suite (the same command in cmd); the second is the linter.
 
 ## 16. Known limits
 

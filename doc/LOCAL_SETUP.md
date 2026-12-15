@@ -30,14 +30,14 @@ cd Swing-Trading-System
 ## 3. Install dependencies
 
 ```bash
-uv sync --python 3.12              # creates .venv from uv.lock, test tools included
-source .venv/bin/activate          # or prefix every command below with `uv run`
+uv sync --python 3.12              # creates .venv from uv.lock, test tools included (3.12 or later)
+source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix every command below with `uv run`
 ```
 
 ## 4. Verify the install
 
 ```bash
-pytest tests/app                    # offline: Yahoo, NSE and the broker are faked
+uv run pytest tests/app             # offline: Yahoo, NSE and the broker are faked (the same in cmd)
 for m in app.metadata.data_source app.metadata.filter app.metadata.notifier app.metadata.cleaner \
          app.market.migrator app.market.updator app.market.archiver \
          app.analyst.signals app.analyst.ledger \
@@ -46,7 +46,13 @@ for m in app.metadata.data_source app.metadata.filter app.metadata.notifier app.
 done
 ```
 
-`--check` validates config and imports only: no network, no writes. On a fresh clone `app.risk.surveillance --check` exits 1 until step 6.2 is done; every other stage exits 0 (verified; 635 tests pass).
+The same check loop in cmd (in a `.bat` file, write `%%m` for `%m`):
+
+```bat
+for %m in (app.metadata.data_source app.metadata.filter app.metadata.notifier app.metadata.cleaner app.market.migrator app.market.updator app.market.archiver app.analyst.signals app.analyst.ledger app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
+```
+
+`--check` validates config and imports only: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
@@ -62,8 +68,8 @@ A value that is blank or still looks like `<set at deployment>` counts as unset.
 
 ## 6. Configure (`app/config/`)
 
-1. `analyst.json`: set `"placeholders": false` and `capital.floatingCapitalInr` (ships as 0). Signals refuses to run while placeholders is `true`.
-2. `risk.json`: surveillance sources are `<set after probe>`. Run `python -m app.risk.probe --check-nse` and fill them in. Until then Surveillance exits 1 and every buy is blocked as `NO_SURVEILLANCE_DATA` (exits still work).
+1. `analyst.json`: the committed file holds the owner's values. Set `capital.floatingCapitalInr` to your own capital and check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
+2. `risk.json`: check the limits against your capital (minimum order, name caps, heat cap). The surveillance sources are NSE URLs; confirm them with `python -m app.risk.probe --check-nse`. While a source cannot be read Surveillance exits 1 and every buy is blocked as `NO_SURVEILLANCE_DATA` (exits still work).
 3. `cash_flows.csv`: header-only; add an `OPENING` row. Header: `date,type,amount_inr,note`.
 4. `seed_positions.csv`: add existing holdings if any.
 5. `mail.*` in `market.json`, `analyst.json`, `risk.json`: optional.

@@ -1,6 +1,6 @@
 # Backtest Engine: implementation plan (v1)
 
-> **Current design: `Backtest_Engine_TDD.md`.** This file is the decision history, the real-data findings and the runtime measurements; where they differ, the TDD is right (for example the tests now live in `tests/backtest`, and `universe.mode: "pit"` is built).
+> **Current design: `doc/backtest/architecture.md` (how it is built) and `doc/backtest/guide.md` (how to use it).** This file is the decision history, the real-data findings and the runtime measurements as they were written; where they differ, those two documents and the code are right (for example the tests now live in `tests/backtest`, and `universe.mode: "pit"` is built).
 
 Companion to `Backtest Engine.docx` (the TDD). The TDD stays the requirements source; where this plan differs, the difference is listed in section 1 and was decided with you. Written 2026-10-03 from a read of `app/risk/*`, `app/analyst/*`, `app/market/*` and `app/config/*`.
 

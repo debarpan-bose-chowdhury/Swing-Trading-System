@@ -18,7 +18,8 @@ The HPO engine never opens or pins the holdout. `backtest/holdout.json` is the o
 
 ## Consequences
 
-- The evaluator doesn't call `backtest.run.prepare`, because prepare pins an unpinned holdout (ADR 0018).
+- The evaluator doesn't call `backtest.run.prepare`, because prepare pins an unpinned holdout (ADR 0018). `prepare` is now
+  `validate` (no writes) plus `pin`; the evaluator never calls `pin`.
 - The holdout's start comes from the base config only; an overlay can't move it (ADR 0014).
 - The first backtest run (any `backtest.run` that isn't refused, not only an opening) pins the holdout start. Until then
   its start moves as the data grows, so a study's span can move after a data update (ADR 0016).

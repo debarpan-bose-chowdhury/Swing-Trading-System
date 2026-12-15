@@ -3,14 +3,14 @@
 How to prepare data, run a strategy, compare cases, open the holdout and read the report. The design is in
 [architecture.md](architecture.md) and the decisions in [adr/](adr/).
 
-Every command runs from the repo root with the backtest's own uv project:
+Every command runs from the repo root with the backtest's own uv project, and is the same in `cmd` and in bash:
 
 ```
 uv run --project backtest python -m backtest.<module> <flags>
 ```
 
-Exit codes: 0 ok, 1 failed or refused (the message says why; a bad command line too), 3 an input is missing (run the upstream
-stage it names).
+Exit codes (the table is in CLAUDE.md): 0 ok, 1 failed or refused (the message says why; a bad command line too), 3 an input
+is missing (run the upstream stage it names).
 
 ## 1. Install
 
