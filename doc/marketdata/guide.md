@@ -57,7 +57,8 @@ A variable set in the environment wins over the file. A value still in `<angle b
 four `ANGEL_*` values not set, SmartAPI is left out of the run and the other sources still run.
 
 The module reads no `.env` file: only the environment and this credentials file. `md status` says whether the SmartAPI
-values are set, never what they are. Secrets never reach the log, the store or `verify`'s output.
+values are set, never what they are. Secrets are never logged or stored, and `verify` scrubs any secret of 8 or more
+characters from what it writes; a shorter value (the 4-digit MPIN) is left as it is.
 
 For the scheduled task, check once on Beast that the run log (section 9) has no line "smartapi left out of this run". If it
 has, the task doesn't see your user variables: use the credentials file.
@@ -83,8 +84,8 @@ md import-tri <path to the CSV>
 ```
 
 The CSV needs a `Date` column and a `Total Returns Index` or `Close` column. A file with an unreadable date, a missing or
-non-positive close, or two closes on one date is refused and nothing is stored. A backtest run refuses a TRI with a gap of
-more than 5 sessions inside its span.
+non-positive close, or two different closes on one date (an exact repeated row is dropped) is refused and nothing is stored.
+A backtest run refuses a TRI with a gap of more than 5 sessions inside its span.
 
 Check the result:
 
@@ -148,7 +149,8 @@ It asks every source, through the same code the update uses, for the same stocks
   N stocks; `--stress` also steps each source's call rate up to its declared limit, never above it.
 - **verify holds the writer lock** for its whole run. Started while an update or backfill runs, it exits 2 (busy). An update
   that starts while verify runs exits busy too; the scheduled one reports that as 0 and a later trigger catches up. The
-  evening's retries stop at 23:30, so run verify outside 20:30 to 23:30, or the next update is the next morning's.
+  evening's retries stop at 23:30, so run verify outside 20:30 to 23:30, or the next update waits for the next start-up,
+  log-on or the next day's 20:30 run.
 
 ## 9. Where to look when something is wrong
 
@@ -199,9 +201,9 @@ After `verify`, put the order you choose in the overlay and mark it chosen:
 ```
 
 The first source is asked first; the next ones are asked for what is still missing. `summary.md` ends with a block to paste.
-`md status` shows the configured order and marks a source skipped after a refused login. The run also drops, without a
-message, a name that is not a known source (`nse_files`, `nse_site`, `smartapi`, `yahoo`, `niftyindices`) and a source whose
-credentials are not set, so spell the names exactly.
+`md status` shows the configured order and marks a source skipped after a refused login. The run drops, without a
+message, a name that is not a known source (`nse_files`, `nse_site`, `smartapi`, `yahoo`, `niftyindices`), so spell the names
+exactly. A source whose credentials are not set is left out with one run-log line.
 
 ### Add a source in 5 steps
 
@@ -211,8 +213,8 @@ credentials are not set, so spell the names exactly.
 2. **Register it**: add the name to `SOURCE_NAMES` in `marketdata\config.py`, and a `limits.<name>` block (calls a second,
    minimum gap, rows and symbols a call, history start, hourly budget) to `marketdata\config.json`.
 3. **Build it** in `config.build_sources`, next to the others. Leave it out when its credentials are not set.
-4. **Test it offline**: run `tests\marketdata\contract.py`'s check for each port it claims, on recorded answers under
-   `tests\marketdata\fixtures\<name>\`. No test opens a socket.
+4. **Test it offline**: write `tests\marketdata\test_<name>.py` that calls `tests\marketdata\contract.py`'s `check_<port>` for
+   each port it claims, on recorded answers under `tests\marketdata\fixtures\`. No test opens a socket.
 5. **Use it**: add its name to the data sets' orders (section above), run `md verify --sources <name>,...` to measure it, and
    `md status` to see the order.
 

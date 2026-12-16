@@ -21,7 +21,7 @@ list with symbol history, market caps, the trading calendar, NSE's surveillance 
 |---|---|---|
 | `marketdata/core/` | Pure logic: models, ports, adjustment, validation, calendar, symbol links, universe ranking. | The standard library, pandas, numpy and `marketdata.core` only. |
 | `marketdata/providers/` | One module per source. Each implements only the ports it can serve. `http.py` is the shared HTTP client. | `marketdata` |
-| `marketdata/storage/` | `duckdb_store.py` (the only code that knows DuckDB), `schema.sql` and its migrations, the writer lock. | `marketdata` |
+| `marketdata/storage/` | `duckdb_store.py` and `migrations.py` (the only code that knows DuckDB), `schema.sql` and its migration files, the writer lock. | `marketdata` |
 | `marketdata/services/` | The update, the backfill, routing and failover, rate limits, the source test (`compare.py`), the schedule helper, the mailer. | `marketdata` |
 | `marketdata/read/` | The read side behind the API: sessions, factor caches, views, status. It loads no provider. | `marketdata` |
 | `marketdata/api.py` | `MarketData`, the read API. | `marketdata` |
@@ -71,8 +71,8 @@ to the next one, for what is still missing, when:
 
 Rules that keep this safe:
 
-- **Retries.** Every call is retried 3 times with 2, 4 and 8 seconds of backoff and some jitter. "Not published yet", "no
-  data" and "paused" are not retried.
+- **Retries.** A call is tried up to 3 times; after a failure it waits about 2 seconds, then about 4 (each ±25% jitter). "Not
+  published yet", "no data" and "paused" are not retried.
 - **Rate limits.** Each source has one token bucket. It spaces calls by `max(1 / callsPerSecond, minGapSeconds)` and keeps an
   hour's calls within `hourlyBudget`. Calls are asked one after another; there is no worker pool, because the bucket spaces
   calls from the end of each call.
@@ -245,7 +245,8 @@ The store and the read API are ready for futures and options; no source fetches 
 ### How to add an F&O source
 
 1. Write the provider in `marketdata/providers/`. It implements `ContractMaster` (`contracts(as_of)`, returning `Instrument`s
-   of kind `future` or `option`) and `DailyBars` (`bars(day, symbols)` with `open_interest`).
+   of kind `future` or `option`) and `DailyBars` (`whole_market`, `bars(day, symbols)` with `open_interest`, and
+   `history`): the router checks every member of a port.
 2. Add its name to `SOURCE_NAMES` in `marketdata/config.py`.
 3. Add a `limits.<name>` block to the packaged `marketdata/config.json`. `build_sources` builds a token bucket and a breaker for
    every name in `SOURCE_NAMES` from that block.
@@ -284,4 +285,5 @@ SOLID:
 - **Open/closed.** A new source is a provider, a name and a limits block; the router doesn't change.
 - **Liskov.** Every provider passes the shared contract checks (`tests/marketdata/contract.py`) for each port it claims.
 - **Interface segregation.** One small port per data set.
-- **Dependency inversion.** Services depend on ports, never on a concrete source; only `storage/duckdb_store.py` knows DuckDB.
+- **Dependency inversion.** Services depend on ports, never on a concrete source; only `marketdata/storage/` knows DuckDB
+  (`duckdb_store.py` and `migrations.py`).

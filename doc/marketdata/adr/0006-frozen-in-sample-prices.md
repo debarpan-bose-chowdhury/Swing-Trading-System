@@ -4,7 +4,7 @@ Date: 2026-12-15
 
 ## Status
 
-Accepted (15 Dec 2026, in the build's review of the backtest move). Not yet put to Deba.
+Proposed (15 Dec 2026, in the build's review of the backtest move; built and in use). Not yet put to Deba.
 
 ## Context
 

@@ -16,8 +16,8 @@ and the backtest wants all of it in memory in under a second.
 ## Decision
 
 One DuckDB database file, `<home>/marketdata.duckdb`, holds every data set: instruments, bars, actions, symbol links,
-market caps, calendar, surveillance lists, TRI, and the `runs`, `calls` and `issues` logs. Only
-`marketdata/storage/duckdb_store.py` knows DuckDB. The home is outside the repository and outside OneDrive
+market caps, calendar, surveillance lists, TRI, and the `runs`, `calls` and `issues` logs. Only `marketdata/storage/`
+knows DuckDB (`duckdb_store.py` and `migrations.py`). The home is outside the repository and outside OneDrive
 (`MARKETDATA_HOME`, else config `paths.home`, else `C:\MarketData` on Windows).
 
 ## Consequences

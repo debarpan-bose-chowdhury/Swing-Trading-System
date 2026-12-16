@@ -84,7 +84,7 @@ uv run --project marketdata python -m marketdata import-tri <path to the CSV>
 
 The CSV needs a `Date` column and a `Total Returns Index` or `Close` column (header case and spaces are ignored; when both
 exist the total-return column is used). The import refuses (nothing stored) a file with an unreadable date, a missing or
-non-positive close, two closes on one date, or no rows.
+non-positive close, two different closes on one date (an exact repeated row is dropped), or no rows.
 
 A run refuses a TRI that is too short, stale or has a hole: the TRI must cover the run's first and last session, at most 5
 sessions short at either end, with no more than 5 sessions in a row missing inside it; otherwise the run stops before anything

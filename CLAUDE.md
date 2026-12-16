@@ -21,7 +21,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Commands
 - Tests: `uv run --with pytest --with pytest-cov pytest -q` (root: `tests/app`; offline, network is faked)
-- Daily order: `app.analyst.ledger` 16:30 -> `app.risk.surveillance` 20:15 (waits for the update's lists) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on)
+- Daily order: `app.analyst.ledger` 16:30 -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.risk.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
 - Fridays: `app.analyst.signals` 21:30 -> `app.risk.run` 21:45 (daily) -> `app.risk.evaluate` 22:30 (daily)
 - Optional: `app.analyst.ledger` needs `ANGEL_*`; probes `app.analyst.probe --check-broker`, `app.risk.probe --check-nse` (diagnostic only: the lists come from the store)
 - Replay: `app.analyst.signals --as-of YYYY-MM-DD` (read-only)
@@ -29,11 +29,11 @@ Full setup: `doc/LOCAL_SETUP.md`.
 ## Market data (sibling `marketdata/`, owns every price, action, list and calendar)
 - Docs: `doc/marketdata/guide.md`, `doc/marketdata/architecture.md`, `doc/marketdata/adr/`. Install: `uv sync --project marketdata`.
 - Commands: `uv run --project marketdata python -m marketdata update [--scheduled] | backfill [--from D] [--to D] | check | status [--json] | verify | import-tri FILE | schedule --install|--show|--remove | clear-refusal smartapi`. Tests: `uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q`.
-- `marketdata/` imports nothing from `app/`, `backtest/` or `hpo/`; `marketdata/core/` imports only the standard library, pandas, numpy and `marketdata.core` (`tests/marketdata/test_boundary.py`). DuckDB code stays in `marketdata/storage/duckdb_store.py`.
+- `marketdata/` imports nothing from `app/`, `backtest/` or `hpo/`; `marketdata/core/` imports only the standard library, pandas, numpy and `marketdata.core` (`tests/marketdata/test_boundary.py`). DuckDB code stays in `marketdata/storage/` (`duckdb_store.py`, `migrations.py`).
 - Secrets (`ANGEL_*`, `SMTP_USER`, `SMTP_PASSWORD`) come from the environment or the git-ignored `marketdata/credentials.env`. Never read, print or commit that file; never log or store a secret.
 - SmartAPI is read only: never call an order, GTT or portfolio endpoint.
 - `MARKETDATA_HOME` must be outside OneDrive and outside the repo (the store refuses a home inside the repo).
-- Never run `verify` or `backfill` while the scheduled update may run (20:30-23:30): both hold the writer lock.
+- Never run `verify` or `backfill` while the scheduled update may run (20:30-23:30, and for a few minutes after start-up or log-on): both hold the writer lock.
 
 ## Backtest (sibling `backtest/`, personal use, in progress)
 - Docs: `doc/backtest/guide.md` (how to run), `doc/backtest/architecture.md` (arc42), `doc/backtest/adr/`; history: `doc/backtest/history.md`. Check: `uv run --project backtest python -m backtest.run --check`. Tests: `uv run --project backtest pytest -c backtest/pyproject.toml`.

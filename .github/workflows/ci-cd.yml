@@ -21,7 +21,8 @@ permissions:
 #   swing-trading-market  role=batch    market data module (python -m marketdata); built, smoke-run and scanned only
 #   swing-trading-analyst role=batch    Stock Analyst stages; same handling as the market image
 #   swing-trading-risk    role=batch    Risk Manager stages; same handling as the market image
-#                                       (all three run from Windows Task Scheduler, so nothing is deployed)
+#                                       (the analyst and risk images run from Windows Task Scheduler; the market data update
+#                                       runs natively, so nothing is deployed)
 # `images` cannot be shared through `env` at job level, so each job below lists what it needs.
 jobs:
   ci:

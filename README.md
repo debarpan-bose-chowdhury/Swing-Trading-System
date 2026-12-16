@@ -87,9 +87,10 @@ its limits from `risk.json`. It ships with the strategy repository's numbers and
 makes Signals refuse to run: confirm the strategy values, composition and floating capital, then set it to `false`.
 `app/config/seed_positions.csv` (header only) is for the Ledger.
 
-**Secrets** (Angel One and SMTP) are environment variables, never files in the repo, data or config folders. Copy
-`.env.example` to `C:\ProgramData\ticker-pipeline\secrets\analyst.env` (outside the mounted folders), fill it in and
-restrict it to your Windows user. `.env` and `*.env` are git- and docker-ignored. Task Scheduler passes the file:
+**Secrets** (Angel One and SMTP) are environment variables, never files in the repo, data or config folders. (The market data
+module can also read the git-ignored `marketdata/credentials.env`; see `doc/marketdata/guide.md` section 4.) Copy `.env.example` to
+`C:\ProgramData\ticker-pipeline\secrets\analyst.env` (outside the mounted folders), fill it in and restrict it to your Windows
+user. `.env` and `*.env` are git- and docker-ignored. Task Scheduler passes the file:
 
 ```powershell
 docker run --rm `
@@ -123,7 +124,7 @@ Risk Monitor (daily trailing stops, drawdown ladder, exposure caps, surveillance
 
 | Stage | Command | When | What it does |
 |---|---|---|---|
-| Surveillance | `python -m app.risk.surveillance` | Mon-Fri 20:15 IST, hourly retry until 22:15 | Reports the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds the day's lists (the 20:30 market data update fetches them). A gate (exit 3) until then, so the first try usually waits for the next |
+| Surveillance | `python -m app.risk.surveillance` | Mon-Fri 20:15 IST, hourly retry until 22:15 | Reports the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds the day's lists (the 20:30 market data update fetches them). A gate (exit 3) until then: the 20:15 try runs before the 20:30 update and waits, and the 21:15 or 22:15 retry reports. Lists the update stores after 22:15 are not reported that day (Run reads them from the store itself, so its checks still use them) |
 | Run | `python -m app.risk.run` | Mon-Thu 21:45 IST, hourly retry until 08:00 next day; Fri 21:45 until Mon 08:00 | Gate (the market data store holds asOf's final session and no update is writing it, `^NSEI` row, Ledger succeeded, at most 10% rows missing, targets on rebalance days), cash and NAV, trailing stops and ladder, Sizer on rebalance days, the signal file, the shadow portfolio, backups |
 | Evaluate | `python -m app.risk.evaluate` | Mon-Fri 22:30 IST, hourly retry until 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
 | Probe | `python -m app.risk.probe --check-nse` | Manual, when the stored lists look wrong | Diagnostic only: fetches NSE's list pages and prints file locations and column names (never cookies), to show what NSE serves today |
@@ -170,10 +171,11 @@ docker run --rm `
 ```
 
 Task Scheduler triggers: Surveillance Mon-Fri 20:15 repeated every 60 minutes for 2 hours; Run Mon-Thu 21:45 repeated every 60
-minutes for 10.25 hours and Friday 21:45 for 58.25 hours; Evaluate Mon-Fri 22:30 repeated every 60 minutes until 08:00; none starts a
-new instance while one runs. Daily order: Ledger 16:30, Surveillance 20:15 (waits for the update's lists), market data update 20:30
-(then every 30 minutes until 23:30, at start-up and at log-on, to catch up), (Fridays) Analyst Signals 21:30, Run 21:45, Evaluate
-22:30. Every gate reads the store, so an update that runs late only delays them.
+minutes for 10.25 hours and Friday 21:45 for 58.25 hours; Evaluate Mon-Fri 22:30 repeated every 60 minutes until 08:00; none starts
+a new instance while one runs. Daily order: Ledger 16:30, market data update 20:30 (then every 30 minutes until 23:30, at start-up
+and at log-on, to catch up), Surveillance once the update has stored the day's lists (its 20:15 try waits; the 21:15 or 22:15 retry
+reports), (Fridays) Analyst Signals 21:30, Run 21:45, Evaluate 22:30. Every gate reads the store, so an update that runs late only
+delays them.
 
 **Risk Manager go-live checklist:** fill `cash_flows.csv` with the OPENING row (and any later flows); calibrate `risk.json` (ATR%
 distribution per bucket, heat cap, name caps and minimum order against your capital); set `evaluator.riskFreeRatePct`, the tax rates
@@ -263,7 +265,7 @@ The images are built in one `build-docker` job (an `images` list passed to the s
 | Image | Dockerfile | Role | Pipeline |
 |---|---|---|---|
 | `swing-trading-system` | `Dockerfile` | `service` | build, staging deploy, DAST, production deploy |
-| `swing-trading-market` | `Dockerfile.market` | `batch` | build, smoke-run, weekly scan (runs from Windows Task Scheduler, never deployed) |
+| `swing-trading-market` | `Dockerfile.market` | `batch` | build, smoke-run, weekly scan (never deployed; the scheduled update runs natively, not this image) |
 | `swing-trading-analyst` | `Dockerfile.analyst` | `batch` | same as the market image (smoke-run `python -m app.analyst.signals --check`) |
 | `swing-trading-risk` | `Dockerfile.risk` | `batch` | same as the market image (smoke-run `python -m app.risk.run --check`) |
 
