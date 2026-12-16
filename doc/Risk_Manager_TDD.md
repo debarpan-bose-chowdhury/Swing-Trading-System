@@ -129,7 +129,7 @@ The Risk Manager runs on the same Windows host as the other pipelines, as separa
 | Own data | app/data/risk/ (section "Data layout") |
 | Run lock | app/data/risk/.lock, shared by all three stages |
 
-**Daily order.** Ledger 16:30, market data update 20:30 (then every 30 minutes until 23:30, at start-up and at log-on, to catch up), Surveillance once the update has stored the day's lists (its 20:15 try waits; the 21:15 or 22:15 retry reports), (Fridays) Analyst Signals 21:30, Risk Manager Run 21:45, Evaluate 22:30. Run's gate checks the store rather than the clock, so a late update only delays Run by an hourly retry. Run reads the surveillance lists from the store itself, not from the Surveillance stage, so lists the update stores after Surveillance's last try (22:15) still reach Run's checks.
+**Daily order.** Ledger 16:30, market data update 20:30 (then every 30 minutes until 23:30, at start-up and at log-on, to catch up), Surveillance once the update has stored the day's lists (its 20:15 try waits; the 21:15 or 22:15 retry reports), (Fridays) Analyst Signals 21:30, Risk Manager Run 21:45, Evaluate 22:30. Run's gate checks the store rather than the clock, so a late update only delays Run by an hourly retry. Run reads the surveillance lists from the store itself, not from the Surveillance stage, but its gate does not wait for them. A Run that goes ahead before the day's lists are stored uses the newest stored lists, blocks new buys (`NO_SURVEILLANCE_DATA`) and does not run again for that day, so lists stored later reach Run only if it has not yet written the day's signals.
 
 **Task Scheduler entries**
 
