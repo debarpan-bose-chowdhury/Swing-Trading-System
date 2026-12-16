@@ -6,8 +6,11 @@
 Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a flag of the old CLI says what replaced it),
 2 busy, 3 gate not met (run the upstream stage first).
 
-- --check validates every config section, the compat and compare overlays and the app configs, and says where the holdout
-  starts (read-only: it never pins the start). No network, no writes.
+- --check validates every config section, the compat and compare overlays and everything a run checks before it starts
+  (validate: the app configs, the strategy, the market data store and its index, the sessions), and says where the holdout starts
+  (read-only: it never pins the start). No network, no writes; exit 3 when an upstream input is missing, as the run would.
+- Every refusal comes before anything is written: validate() checks a run (for --compare every case) and only then pin() pins
+  the holdout start.
 - A run simulates one config (backtest.json, then each --overlay in order, then each --set) with the strategy named by
   strategy.name (or --strategy) and writes backtest/data/runs/run_<label>_<start>_<end>_<confighash>.json and the same name .html
   (backtest/engine/report.py: the JSON report and one self-contained HTML page). The label is strategy.label, else strategy.name:
@@ -21,7 +24,8 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a f
   --reopen-holdout "<reason>".
   With no TRI imported --open-holdout is refused (before anything is pinned or recorded): the opening is never spent against
   the price index.
-- --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool.
+- --compare runs one case per overlay (default: backtest/config/compare/pit_0, pit_50, pit_100 and today) in a process pool. A
+  folder means its *.json files, sorted; a wildcard is refused (cmd does not expand it), and so is a path that does not exist.
 - The write-off share of a held name whose series ended is ledger.writeOffShare (the compare overlays set 0, 0.5 and 1).
 - A stored Nifty 50 TRI must cover the run's first and last session (up to bt_data.BENCHMARK_MAX_GAP sessions short at either end,
   and no more than that many missing in a row inside the span);
@@ -44,9 +48,12 @@ from pathlib import Path
 
 import pandas as pd
 
+from app import fileio
 from app.analyst import regime
+from app.cli import Refused
 from app.risk import evaluator
 from app.strategy import registry
+from app.strategy.base import Strategy
 from backtest import checks, config, diagnose, pit, surv_proxy, tax, workers, xcheck
 from backtest import data as bt_data
 from backtest.dividends import Dividends
@@ -56,17 +63,12 @@ from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeC
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
 from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
+from marketdata.core.calendar import Calendar
 
 ENGINE_VERSION = "1"
-MANIFEST_KEYS = ("gitCommit", "configHash", "dataHash", "strategy", "strategyClass", "strategyVersion", "engineVersion", "python", "packages",
-                 "start", "end", "wallSeconds")
 PACKAGES = ("numpy", "pandas", "pyarrow")
 COMPAT_OVERLAY = "backtest/config/compat.json"
 DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "pit_50", "pit_100", "today"))
-
-
-class Refused(Exception):
-    """A run the CLI refuses as asked (exit 1, the message alone)."""
 
 
 # --- config -------------------------------------------------------------------------------------------------------------
@@ -91,7 +93,7 @@ def single_path(cfg: dict) -> bool:
     return False if cfg["engine"]["compat"] and cfg["universe"]["mode"] == "today" else cfg["strategy"]["singlePath"]
 
 
-def build_strategy(cfg: dict, risk: dict, analyst: dict):
+def build_strategy(cfg: dict, risk: dict, analyst: dict) -> Strategy:
     s = {**cfg["strategy"], "singlePath": single_path(cfg), "restartAfter": config.restart_after(cfg)}
     return registry.strategy_for({"strategy": s, "risk": risk, "analyst": analyst})
 
@@ -185,21 +187,27 @@ class Plan:
     reason: str | None = None
     label: str = "run"
     prior_openings: int = 0  # holdout openings already recorded for the strategy (shown on a locked run's label)
+    data_end: str | None = None  # the index's last date, which the holdout start is computed from until it is pinned
 
 
-def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
-            label: str = "run", md=None) -> Plan:
-    """Validate what a run uses, apply the lock, check the TRI covers the span, then pin the holdout start. Raises Refused (or
-    HoldoutError) before any simulation; a refused run writes nothing. An opening needs a stored TRI: the pass rule is "beats
-    the Nifty 50 TRI", so the one-time opening is never spent against the price index. md: the market data store (None: open it)."""
+def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
+             label: str = "run", md=None) -> Plan:
+    """Everything that can refuse the run, before anything is written: the run sections, the app configs, the execution models,
+    the strategy, the market data store and its index, the holdout lock (and an opening), the TRI covering the span, --start/--end,
+    the sessions and regime.minRows. Raises Refused, HoldoutError, backtest.data.MissingInput or ValueError; writes nothing (pin()
+    pins the holdout start). An opening needs a stored TRI: the pass rule is "beats the Nifty 50 TRI", so the one-time opening is
+    never spent against the price index. md: the market data store (None: open it)."""
     config.validate(cfg, config.RUN_SECTIONS)
+    risk, analyst = config.app_configs(cfg)
+    execution_models(cfg, risk)
+    build_strategy(cfg, risk, analyst)
     md = md or bt_data.open_market()
     idx = index_frame(md)
     dates = list(idx.Date)
     if not dates:
         raise bt_data.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
     holdout = holdout_of(cfg)
-    hstart, _ = holdout.peek_start(dates[-1])  # pinned below, once nothing refuses the run
+    hstart, _ = holdout.peek_start(dates[-1])
     end = end or cfg["window"]["end"]
     if open_holdout and end is not None and end < hstart:
         raise Refused(f"--open-holdout with the end {end} before the holdout start {hstart} opens nothing")
@@ -214,11 +222,21 @@ def prepare(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
                       "and the one-time opening spent on the weaker benchmark; import the TRI first with "
                       "`python -m marketdata import-tri FILE`")
     _check_tri(cfg, tri, idx, start, end or (dates[-1] if open_holdout else _day_before(hstart)), None if open_holdout else hstart)
-    holdout.start(dates[-1])
     if open_holdout:
-        opening = holdout.check_open(config.strategy_label(cfg), reopen_reason)  # HoldoutError: before any simulation
-        return Plan(cfg, start, end, hstart, True, opening, reopen_reason, label)
-    return Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(config.strategy_label(cfg)))
+        opening = holdout.check_open(config.strategy_label(cfg), reopen_reason)  # HoldoutError
+        plan = Plan(cfg, start, end, hstart, True, opening, reopen_reason, label, data_end=dates[-1])
+    else:
+        plan = Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(config.strategy_label(cfg)),
+                    data_end=dates[-1])
+        idx = idx[idx.Date < hstart].reset_index(drop=True)  # the index the run gets
+    _sessions(plan, Feed(pit.PitData({}, idx, {})), md.calendar(), analyst)
+    return plan
+
+
+def pin(plan: Plan) -> None:
+    """Pin the plan's holdout start in its holdout file (a start already pinned is kept). Only the parent pins, once every plan has
+    validated; a worker never does."""
+    holdout_of(plan.cfg).start(plan.data_end)
 
 
 def _check_tri(cfg: dict, tri: list[str] | None, index: pd.DataFrame, start: str | None, end: str, before: str | None) -> None:
@@ -260,6 +278,21 @@ def _check_min_rows(data: pit.PitData, analyst: dict, first: str) -> None:
         ok = f"start on or after {data.index.Date.iloc[need - 1]}" if len(data.index) >= need else f"the index has only {len(data.index)} rows"
         raise Refused(f"regime.minRows: the index has {have} rows up to the first session {first} (index closes the clock carried over "
                       f"a gap included), need {need}; {ok}")
+
+
+def _sessions(plan: Plan, feed: Feed, cal: Calendar, analyst: dict) -> list[str]:
+    """The run's sessions on the feed's (cut) index, from its first day to plan.end. Refuses an empty index, a span with no sessions
+    and too few index rows for regime.minRows. May carry index closes over short gaps into feed.data.index (clock.sessions)."""
+    index = feed.data.index
+    if index.empty:
+        raise Refused(f"no index rows before the holdout start {plan.holdout_start}")
+    start = run_start(plan.cfg, plan.start, index, analyst)
+    sessions = clock.sessions(cal, feed, start, plan.end, compat=plan.cfg["engine"]["compat"])
+    if not sessions:
+        raise Refused(f"no sessions between {start} and {plan.end or 'the end of the data'} (the index runs "
+                      f"{index.Date.iloc[0]} to {index.Date.iloc[-1]})")
+    _check_min_rows(feed.data, analyst, sessions[0])
+    return sessions
 
 
 def _dividends(md, symbols, before: str | None) -> Dividends:
@@ -320,16 +353,9 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     data = full if before is None else cut_data(full, before)  # nothing on or after the holdout start
     if list(risk["buckets"]) != list(data.buckets):
         raise ValueError(f"risk buckets {risk['buckets']} differ from the universe buckets {list(data.buckets)}")
-    if data.index.empty:
-        raise Refused(f"no index rows before the holdout start {plan.holdout_start}")
     data_hash = data.data_hash()  # the stored data, before the clock carries index closes over its gaps
     feed, cal = Feed(data), md.calendar()
-    start = run_start(cfg, plan.start, data.index, analyst)
-    sessions = clock.sessions(cal, feed, start, plan.end, compat=cfg["engine"]["compat"])  # may add carried rows to data.index
-    if not sessions:
-        raise Refused(f"no sessions between {start} and {plan.end or 'the end of the data'} (the index runs "
-                      f"{data.index.Date.iloc[0]} to {data.index.Date.iloc[-1]})")
-    _check_min_rows(data, analyst, sessions[0])
+    sessions = _sessions(plan, feed, cal, analyst)  # may add carried rows to data.index
     closed = [d for d in checks.calendar_check(cal, list(data.index.Date))["notTrading"] if sessions[0] <= d <= sessions[-1]]
     divs = _dividends(md, sorted(full.series), before)
     print(f"[{plan.label}] {config.strategy_label(cfg)} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
@@ -498,7 +524,8 @@ def run_one(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
             losses: bool = False) -> Path:
     """One run, written to backtest/data/runs/. losses: also <run>_trades.csv and <run>_losses.txt (the loss report)."""
     md = bt_data.open_market()
-    plan = prepare(cfg, start, end, open_holdout, reopen_reason, md=md)
+    plan = validate(cfg, start, end, open_holdout, reopen_reason, md=md)
+    pin(plan)
     kept: list = []
     result = simulate(plan, kept, md=md)
     if plan.opened:
@@ -510,8 +537,8 @@ def run_one(cfg: dict, start: str | None, end: str | None, open_holdout: bool = 
         df, text = diagnose.report(r, data, risk["costs"], cfg["capital"]["inr"])
         text = f"independent accounting check: {xcheck.account(r, data, risk['costs'], cfg['capital']['inr'])}\n{text}"
         stem = path.with_suffix("")
-        df.to_csv(f"{stem}_trades.csv", index=False)
-        Path(f"{stem}_losses.txt").write_text(text, encoding="utf-8")
+        fileio.write_text_atomic(Path(f"{stem}_trades.csv"), df.to_csv(index=False))
+        fileio.write_text_atomic(Path(f"{stem}_losses.txt"), text)
         print(text)
     print(f"run: wrote {path}\nrun: wrote {path.with_suffix('.html')}")
     return path
@@ -558,17 +585,39 @@ def _run_cases(what: str, plans: list[Plan], workers_n: int | None) -> dict[str,
     return got
 
 
+def compare_cases(args: list[str]) -> list[str]:
+    """--compare's arguments as overlay files, in order: a folder means its *.json files, sorted. A path that does not exist, a
+    folder with no *.json file and an argument with a wildcard (cmd passes it on unexpanded) are refused, naming it."""
+    cases = []
+    for arg in args:
+        if "*" in arg or "?" in arg:
+            raise Refused(f"--compare {arg}: cmd does not expand wildcards; pass the folder or list the files")
+        path = Path(arg)
+        if path.is_dir():
+            files = sorted(path.glob("*.json"))
+            if not files:
+                raise Refused(f"--compare {arg}: the folder has no .json file")
+            cases += [str(f) for f in files]
+        elif path.is_file():
+            cases.append(arg)
+        else:
+            raise Refused(f"--compare {arg}: no such file or folder")
+    return cases
+
+
 def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: list[str] | None, start: str | None, end: str | None,
             workers_n: int | None = None) -> tuple[str, list[Path]]:
-    """One case per overlay in `cases` (default DEFAULT_COMPARE), each over backtest.json + `overlays` + the case + `sets`. The
-    cases run in a process pool (one native thread each) when workers_n > 1; the parent writes every result and returns the table."""
-    plans, md = [], bt_data.open_market()
-    for ov in cases or DEFAULT_COMPARE:
-        cfg = load_config([*overlays, ov], sets, strategy)
-        plans.append(prepare(cfg, start, end, label=Path(ov).stem, md=md))
-    labels = [p.label for p in plans]
+    """One case per overlay in `cases` (files or folders, compare_cases; default DEFAULT_COMPARE), each over backtest.json +
+    `overlays` + the case + `sets`. The cases run in a process pool (one native thread each) when workers_n > 1; the parent
+    writes every result and returns the table."""
+    cases = compare_cases(cases) if cases else list(DEFAULT_COMPARE)
+    labels = [Path(ov).stem for ov in cases]
     if len(set(labels)) != len(labels):
         raise Refused(f"--compare: two overlays share a file name ({labels}); the results would overwrite each other")
+    md = bt_data.open_market()
+    plans = [validate(load_config([*overlays, ov], sets, strategy), start, end, label=label, md=md) for ov, label in zip(cases, labels, strict=True)]
+    for p in plans:  # once every case has validated
+        pin(p)
     got = _run_cases("compare", plans, workers_n)
     paths = [write(p.cfg, got[p.label], f"_{p.label}") for p in plans]
     lines = [f"{'case':<16}{'postTaxCagr':>12}{'maxDD':>9}{'sharpe':>8}{'excess':>9}{'windows':>9}{'exits':>7}{'writtenOffInr':>15}"
@@ -596,7 +645,8 @@ def _fmt(x) -> str:
 
 # --- check and main -----------------------------------------------------------------------------------------------------
 def check(overlays=(), sets=(), strategy: str | None = None) -> int:
-    """Validate everything a run and a compare would use; report where the holdout starts. No network, no writes."""
+    """Validate everything a run and a compare would use (a run's validate() included); report where the holdout starts. No network,
+    no writes. Exit 3 when an upstream input is missing (as the run would), else 1 on a failed check."""
     notes = []
     try:
         cfg = load_config(overlays, sets, strategy)
@@ -606,32 +656,24 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
                 config.validate(config.apply_overlay(cfg, ov))
             except ValueError as e:
                 raise ValueError(f"{ov}: {e}") from e
-        risk, analyst = config.app_configs(cfg)
-        regime.windows_of(analyst)
-        execution_models(cfg, risk)
-        build_strategy(cfg, risk, analyst)
+        regime.windows_of(config.app_configs(cfg)[1])
+        md = bt_data.open_market()
+        plan = validate(cfg, None, None, md=md)
         if not cfg["tax"]["confirmed"]:
             notes.append("tax schedule is a draft: set tax.confirmed once you have verified it")
-        try:
-            md = bt_data.open_market()
-        except bt_data.MissingInput as e:
-            notes.append(f"no market data store: {e}; the holdout start and the TRI are not checked here")
-            md = None
-        idx = index_frame(md) if md else pd.DataFrame(columns=["Date"])
-        dates = list(idx.Date)
-        tri = tri_dates(md) if md else None
-        if dates:
-            hs, pinned = holdout_of(cfg).peek_start(dates[-1])
-            notes.append(f"holdout from {hs} ({'pinned in' if pinned else 'not pinned yet; the first run pins it in'} "
-                         f"{cfg['evaluation']['holdoutFile']}); runs without --open-holdout end on {_day_before(hs)}")
-        elif md:
-            notes.append(f"no {bt_data.INDEX_NAME} index in the market data store: the holdout start is not computed here")
-        if md and tri is None:
+        hs, pinned = holdout_of(cfg).peek_start(plan.data_end)
+        notes.append(f"holdout from {hs} ({'pinned in' if pinned else 'not pinned yet; the first run pins it in'} "
+                     f"{cfg['evaluation']['holdoutFile']}); runs without --open-holdout end on {_day_before(hs)}")
+        tri = tri_dates(md)
+        if tri is None:
             notes.append("no Nifty 50 TRI stored: runs compare with the price index and --open-holdout is refused "
                          "(python -m marketdata import-tri FILE)")
-        elif dates:  # the widest span a run uses: an opened run's, from the default start to the end of the data (or window.end)
-            _check_tri(cfg, tri, idx, None, cfg["window"]["end"] or dates[-1], None)
+        else:  # the widest span a run uses: an opened run's, from the default start to the end of the data (or window.end)
+            _check_tri(cfg, tri, index_frame(md), None, cfg["window"]["end"] or plan.data_end, None)
             notes.append(f"Nifty 50 TRI covers the runs' span (up to {bt_data.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
+    except bt_data.MissingInput as e:
+        print(f"run: check: {e}", file=sys.stderr)
+        return 3
     except Exception as e:
         print(f"run: check FAILED: {e!r}", file=sys.stderr)
         return 1
@@ -651,13 +693,17 @@ REMOVED_FLAGS = {
 }
 
 
-class _UsageError(Exception):
-    """A command line argparse rejects: main prints it with the usage and exits 1, not argparse's 2 (2 means busy)."""
+def _workers(text: str) -> int:
+    """--workers: a whole number from 1 to config.MAX_WORKERS, the bound of compute.workers."""
+    if not (text.isdigit() and 1 <= int(text) <= config.MAX_WORKERS):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number from 1 to {config.MAX_WORKERS}")
+    return int(text)
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str):
-        raise _UsageError(message)
+        """A command line argparse rejects: main prints it with the usage and exits 1, not argparse's 2 (2 means busy)."""
+        raise Refused(message)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -675,15 +721,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reopen-holdout", metavar="REASON", help="with --open-holdout: the reason for opening it again for this strategy")
     p.add_argument("--losses", action="store_true", help="also write the trade-by-trade loss report next to the run file")
     p.add_argument("--compare", nargs="*", metavar="OVERLAY",
-                   help="one case per overlay in parallel processes (default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
-    p.add_argument("--workers", type=int, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
+                   help="one case per overlay file in parallel processes; a folder means its *.json files, sorted "
+                        "(default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
+    p.add_argument("--workers", type=_workers, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
     given = sys.argv[1:] if argv is None else argv
     removed = [hint for flag, hint in REMOVED_FLAGS.items() if any(a == flag or a.startswith(flag + "=") for a in given)]
     try:
         if removed:
-            raise _UsageError("; ".join(removed))
+            raise Refused("; ".join(removed))
         args = p.parse_args(argv)
-    except _UsageError as e:
+    except Refused as e:
         p.print_usage(sys.stderr)
         print(f"run: {e}", file=sys.stderr)
         return 1

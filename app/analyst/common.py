@@ -1,25 +1,21 @@
 """Shared helpers for the Stock Analyst stages (signals, and later ledger/probe)."""
 
-import argparse
 import json
-import logging
-import os
 import re
-import sys
-import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
 
+from app import fileio, stage
 from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
+from app.cli import Gate
 from app.shared import market
-from app.shared.clock import IST, iso
-from app.shared.files import atomic, read_json, safe_path
-from app.shared.runs import Busy
+from app.shared.clock import iso
+from app.shared.files import read_json_or_none, run_lock, safe_path
 
 CONFIG_PATH = "app/config/analyst.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR")
@@ -61,7 +57,7 @@ def known_symbols(cfg: dict, md: market.MarketData, today: str, notes: list[str]
     row is now untracked, and so is a holding that was never in them (a personal long-term one). capital.ignoreSymbols stays with the
     callers. A seed file that can't be read raises a ValueError naming it; given notes (signals), it adds no rows and one warning line
     to notes instead (the ledger's first run still refuses it)."""
-    rules = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))["filter"]
+    rules = fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]
     known = {s for symbols in market.bucket_symbols(md, rules, today).values() for s in symbols}
     analyst = Path(cfg["paths"]["analyst"])
     for name in ("book.csv", "fills.csv"):
@@ -69,7 +65,7 @@ def known_symbols(cfg: dict, md: market.MarketData, today: str, notes: list[str]
         if path.exists():
             known.update(pd.read_csv(path, usecols=["ticker"], dtype=str, keep_default_na=False).ticker)
     for path in (analyst / "targets").glob("targets_*.json"):
-        targets = read_json(path) or {}
+        targets = read_json_or_none(path) or {}
         if targets.get("status") == "ok":
             known.update(p["ticker"] for b in targets["buckets"].values() for p in b["selected"])
     seed = Path(cfg["paths"]["seed"])
@@ -86,12 +82,8 @@ def known_symbols(cfg: dict, md: market.MarketData, today: str, notes: list[str]
     return known
 
 
-class Gate(Exception):
-    """A run precondition is not met yet; the scheduler's hourly retry tries again (exit 3)."""
-
-
 def load_config() -> dict:
-    cfg = json.loads(safe_path(CONFIG_PATH).read_text(encoding="utf-8"))
+    cfg = fileio.read_json(safe_path(CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     validate(cfg)
     return cfg
@@ -107,7 +99,7 @@ def _num(v, minimum: float = 0) -> bool:
 
 def validate(cfg: dict) -> None:
     """Config rules from the TDD ("Validation at load"). Raises ValueError naming the first violation."""
-    buckets = {b["name"] for b in json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))["filter"]["capBuckets"]}
+    buckets = {b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]}
     comp = cfg["composition"]
     if not set(comp) <= buckets:
         raise ValueError(f"composition buckets not in the Metadata config: {sorted(set(comp) - buckets)}")
@@ -184,38 +176,6 @@ def _leaves(d: dict, prefix: str = ""):
             yield f"{prefix}{k}", v
 
 
-@contextmanager
-def run_lock(cfg: dict, log: logging.Logger):
-    path = safe_path(Path(cfg["paths"]["analyst"]) / ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and time.time() - path.stat().st_mtime > cfg["lock"]["staleAfterHours"] * 3600:
-        log.warning("Taking over a stale run lock")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Busy from None
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{os.getpid()} {datetime.now(IST).isoformat(timespec='seconds')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
-
-
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["logs"]) / f"analyst_{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"analyst.{stage}")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
-
-
 @dataclass
 class Report:
     """What one run did; its `block` becomes this stage's entry in analyst_status.json and the digest email."""
@@ -249,63 +209,19 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
         "status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"),
         **report.block, "lastGoodRunDate": good,
     }
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(data, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(path, json.dumps(data, indent=2))
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm the stage's and the market data config load; no network, store, lock, log file or data writes."""
-    try:
-        load_config()
-        market.check_config()
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
+def _call(run, cfg: dict, now: datetime, log, report: Report, args) -> None:
+    """Run an analyst stage; a read the market data update held past lock.readerWaitSeconds is a gate (exit 3), retried like data
+    not ready yet. No market data store (market.NoStore) is a failure whose console line is its message."""
+    with market.busy_as(Gate):
+        run(cfg, now, log, report, args)
 
 
-def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met (a store the market data update holds
-    too), 1 failure (no market data store: one line, no traceback).
-
-    run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
-    """
-    parser = argparse.ArgumentParser(prog=f"app.analyst.{stage}")
-    parser.add_argument("--check", action="store_true")
-    parser.add_argument("--force", action="store_true")
-    if extra_args:
-        extra_args(parser)
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    if args.check:
-        sys.exit(check_stage(stage))
-
-    from app.shared import mailer  # local import keeps smtplib out of the other modules
-
-    cfg, now = load_config(), datetime.now(IST)
-    log = setup_logging(stage, cfg, now.date())
-    report = Report(stage)
-    try:
-        with run_lock(cfg, log):
-            try:
-                run(cfg, now, log, report, args)
-            except Gate as g:
-                log.warning("gate not met: %s", g)
-                sys.exit(3)
-            except market.Busy:  # a read the market data update held past its wait: retried, like a gate
-                log.warning("gate not met: %s", market.BUSY)
-                sys.exit(3)
-            except market.NoStore as e:  # no retry makes the store: one plain line, no traceback
-                log.error("%s failed: %s", stage, e)
-                report.error = str(e)
-            except Exception as e:
-                log.exception("%s failed", stage)
-                report.error = repr(e)
-            if not report.quiet:
-                now = datetime.now(IST)
-                write_status(cfg, report, now)
-                mailer.send(cfg, *report.digest(now), log)
-    except Busy:
-        log.error("busy: another stage holds the run lock")
-        sys.exit(2)
-    if report.error:
-        sys.exit(1)
+COMPONENT = stage.Component(
+    "analyst", load_config=lambda name: load_config(), config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    call=_call, check=lambda cfg: market.check_config(), lock=lambda cfg: run_lock(cfg, "analyst"), report=Report,
+    finish=write_status, force=True)
+run_stage = partial(stage.run_stage, COMPONENT)
+check_stage = partial(stage.check_stage, COMPONENT)

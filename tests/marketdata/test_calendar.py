@@ -5,7 +5,6 @@ from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 
-from marketdata.core import calendar
 from marketdata.core.calendar import IST, Calendar, rebalance_dates
 
 NOW = datetime(2026, 9, 29, 21, 14, tzinfo=IST)  # Tuesday, after the 20:00 session cut-off
@@ -121,16 +120,27 @@ class RebalanceDateTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
+    c = cal(holidays=["2026-05-01", "2026-12-25"])
+
     def test_weekly_is_every_week_and_monthly_the_last_week_of_the_month(self):
-        self.assertTrue(calendar.scheduled("2026-10-23", "weekly"))
-        self.assertFalse(calendar.scheduled("2026-10-23", "monthly"))
-        self.assertTrue(calendar.scheduled("2026-10-30", "monthly"))
-        self.assertTrue(calendar.scheduled(date(2026, 12, 31), "monthly"))  # a Thursday week end before a holiday
-        per_month = {}
-        for o in (date(2026, 1, 2).toordinal() + 7 * i for i in range(52)):
-            d = date.fromordinal(o)
-            per_month[d.month] = per_month.get(d.month, 0) + calendar.scheduled(d, "monthly")
-        self.assertEqual(set(per_month.values()), {1})
+        self.assertTrue(self.c.scheduled("2026-10-23", "weekly"))
+        self.assertFalse(self.c.scheduled("2026-10-23", "monthly"))
+        self.assertTrue(self.c.scheduled("2026-10-30", "monthly"))
+        self.assertFalse(self.c.scheduled("2026-12-18", "monthly"))
+        self.assertTrue(self.c.scheduled(date(2026, 12, 24), "monthly"))  # a Thursday before the 25 Dec holiday; the next is 1 Jan 2027
+        self.assertFalse(self.c.scheduled("2026-04-24", "monthly"))  # 1 May is a holiday, so Thursday 30 Apr is April's last
+        self.assertTrue(self.c.scheduled("2026-04-30", "monthly"))
+
+    def test_monthly_is_once_a_month_the_months_last_rebalance_date(self):
+        """B-2 (refactor-layers e994b36): a holiday moves a week's rebalance date off Friday, and the old rule (the date a week later
+        falls in the next month) gave some months none and some two."""
+        mondays = [date(2026, 1, 5).toordinal() + 7 * i for i in range(52)]
+        months: dict[int, list[date]] = {}
+        for d in (self.c.live_rebalance_date(date.fromordinal(o)) for o in mondays):
+            if d and d.year == 2026:
+                months.setdefault(d.month, []).append(d)
+        self.assertEqual(len(months), 12)
+        self.assertEqual({m: [d for d in ds if self.c.scheduled(d, "monthly")] for m, ds in months.items()}, {m: [ds[-1]] for m, ds in months.items()})
 
 
 if __name__ == "__main__":

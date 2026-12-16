@@ -16,11 +16,13 @@ import pandas as pd
 
 from app.risk import run as risk_run
 from app.risk import surveillance as risk_surveillance
-from app.risk.common import Context, Portfolio, Report, load_config, read_json
+from app.risk.common import Context, Portfolio, Report, load_config
 from app.shared import market
 from app.shared.clock import IST
+from app.shared.files import read_json_or_none
 from app.shared.market import COLS
 from marketdata.api import MarketData
+from marketdata.core.models import Action
 from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
@@ -64,6 +66,7 @@ class Env(unittest.TestCase):
         self.cap_days: dict[str, dict[str, str]] = {}  # caps day -> symbol -> bucket
         self.surv_rows: list[tuple] = []  # surveillance rows: date, list, symbol, stage
         self.surv_gaps: list[str] = []
+        self.store_actions: list[Action] = []  # corporate actions, first seen on their ex-date (the store adjusts on read)
         self.running: datetime | None = None  # an update still writing, its last write then (make_store's running)
         self._md: MarketData | None = None
         self.set_calendar(["2026-10-02"])
@@ -87,7 +90,7 @@ class Env(unittest.TestCase):
             caps = pd.DataFrame([(s, day, CAPS[b]) for day, by in self.cap_days.items() for s, b in by.items()], columns=["symbol", "date", "market_cap"])
             lists = pd.DataFrame(self.surv_rows, columns=["date", "list", "symbol", "stage"])
             self._md = make_store(self.root, list(frames.values()), holidays=self.holidays, special=self.special, caps=caps, lists=lists,
-                                  gaps=self.surv_gaps, running=self.running)  # fmt: skip
+                                  actions=self.store_actions, gaps=self.surv_gaps, running=self.running)  # fmt: skip
             self.addCleanup(self._md.close)
         return self._md
 
@@ -200,7 +203,7 @@ class Env(unittest.TestCase):
         return report
 
     def signals(self, day=None):
-        return read_json(self.risk / "signals" / f"signals_{day or self.asof}.json")
+        return read_json_or_none(self.risk / "signals" / f"signals_{day or self.asof}.json")
 
     def actions(self, day=None):
         return {a["ticker"]: a for a in self.signals(day)["actions"]}

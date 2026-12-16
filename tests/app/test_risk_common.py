@@ -11,13 +11,16 @@ from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from app import stage as stage_module
+from app.cli import Gate
 from app.risk import common, evaluate, surveillance
 from app.risk import run as risk_run
-from app.risk.common import Gate, Report
+from app.risk.common import Report
 from app.shared import market
 from app.shared.clock import IST
 from marketdata.errors import Busy
 from tests.app.risk_helpers import Env
+from tests.pids import dead_pid
 
 
 class ShippedConfigTests(unittest.TestCase):
@@ -34,7 +37,7 @@ class ShippedConfigTests(unittest.TestCase):
         for stage, expected in (("run", 0), ("evaluate", 0), ("surveillance", 0)):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = common.check_stage(stage)
+                code = stage_module.check_stage(common.COMPONENT, stage)
             self.assertEqual(code, expected, stage)
             self.assertIn("check ok" if expected == 0 else "check FAILED", out.getvalue() + err.getvalue())
 
@@ -43,7 +46,7 @@ class ShippedConfigTests(unittest.TestCase):
         with (
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
-            patch.object(common, "setup_logging", side_effect=AssertionError("no log")),
+            patch("app.stage._logger", side_effect=AssertionError("no log")),
             patch.object(common, "run_lock", side_effect=AssertionError("no lock")),
             self.assertRaises(SystemExit) as cm,
         ):
@@ -52,11 +55,11 @@ class ShippedConfigTests(unittest.TestCase):
 
     def test_check_fails_on_a_missing_config(self):
         with patch.object(common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(common.check_stage("run"), 1)
+            self.assertEqual(stage_module.check_stage(common.COMPONENT, "run"), 1)
 
     def test_check_fails_on_a_market_data_config_that_does_not_load(self):
         with patch.dict(os.environ, {"MARKETDATA_CONFIG": "app/config/missing.json"}), contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(common.check_stage("run"), 1)
+            self.assertEqual(stage_module.check_stage(common.COMPONENT, "run"), 1)
         self.assertIn("check FAILED", err.getvalue())
 
     def test_the_shipped_cash_flow_template_is_header_only(self):
@@ -241,8 +244,9 @@ class RunStageTests(Env):
                 self.assertEqual(self.stage(lambda cfg, now, log, report, args, fn=fn: fn(cfg, now, log, report, args, md=md)), 3)
         self.assertEqual((self.mails, (self.risk / "risk_status.json").exists()), ([], False))
 
-    def test_no_store_exits_1_with_one_line_naming_the_path_and_the_backfill_and_no_traceback(self):
-        """A missing store is one plain line in the digest and the log, still exit 1: no scheduler retry fixes it (review I3)."""
+    def test_no_store_exits_1_with_one_line_naming_the_path_and_the_backfill(self):
+        """A missing store is one plain line in the digest and on the console, still exit 1: no scheduler retry fixes it (review
+        I3); the traceback goes to the log file alone (CONVENTIONS §4)."""
         home = self.root / "no-store-yet"
         home.mkdir()
         market.open_market.cache_clear()
@@ -255,20 +259,23 @@ class RunStageTests(Env):
         self.assertIn(line, out.getvalue())
         logs = "".join(f.read_text(encoding="utf-8") for f in Path(self.cfg["paths"]["logs"]).glob("*.log"))
         self.assertIn(line, logs)
-        self.assertNotIn("Traceback", out.getvalue() + logs)
+        self.assertNotIn("Traceback", out.getvalue())
 
     def test_busy_exits_2_and_leaves_the_other_lock_alone(self):
-        self.risk.mkdir(parents=True, exist_ok=True)
-        (self.risk / ".lock").write_text("123 now")
-        self.assertEqual(self.stage(lambda *a: None), 2)
-        self.assertTrue((self.risk / ".lock").exists())
-
-    def test_a_stale_lock_is_taken_over(self):
+        """A live lock is never taken over, even 7 hours old (P1-1: the age alone used to decide)."""
         self.risk.mkdir(parents=True, exist_ok=True)
         lock = self.risk / ".lock"
-        lock.write_text("123 old")
+        lock.write_text(str(os.getppid()))
         old = time.time() - 7 * 3600
         os.utime(lock, (old, old))
+        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400):
+            self.assertEqual(self.stage(lambda *a: None), 2)
+        self.assertEqual(lock.read_text(), str(os.getppid()))
+
+    def test_a_dead_lock_is_taken_over(self):
+        self.risk.mkdir(parents=True, exist_ok=True)
+        lock = self.risk / ".lock"
+        lock.write_text(str(dead_pid()))
         ran = []
         common.run_stage("run", lambda *a: ran.append(1), argv=[])
         self.assertEqual(ran, [1])

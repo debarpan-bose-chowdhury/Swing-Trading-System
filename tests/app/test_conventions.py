@@ -1,0 +1,297 @@
+"""Conventions checked from the source text alone (doc/CONVENTIONS.md): the docs' claims about the shipped files and commands,
+one doc root, every write going through app/fileio.py, the import layers, no literal exit codes, a reason on every suppression
+and the network guard in every suite. Reads files and parses Python with ast; imports nothing from the packages, so it runs in
+the root suite and covers app, backtest and hpo."""
+
+import ast
+import io
+import json
+import re
+import sys
+import tokenize
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+# The docs that describe the repo as it is, with the analyst and risk TDDs, whose claims about the shipped files must hold too.
+# ADRs and doc/backtest/history.md are records as written.
+DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
+        "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/Stock_Analyst_TDD.md",
+        "doc/Risk_Manager_TDD.md"]
+# Files allowed to write directly (CONVENTIONS §3), each with its reason.
+RAW_WRITERS = {"app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file"}
+# Folders left out of a check until the conventions pass after the market data merge (CONVENTIONS §16, "Pending" rows).
+PENDING = {
+    "marketdata": "standalone: its own writes and lock until it joins app/fileio's rules (§3, §7)",
+    "tests/marketdata": "no block_network conftest yet, and its noqa comments give no reason yet (§10, §16)",
+    "docs/superpowers": "the plan and spec of the unfinished market data work (§11)",
+}
+WRITE_MODES = re.compile(r"[wax+]")
+FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml"}
+
+
+def _module(name: str) -> Path | None:
+    path = REPO.joinpath(*name.split("."))
+    for f in (path.with_suffix(".py"), path / "__init__.py"):
+        if f.is_file():
+            return f
+    return None
+
+
+def _defines(source: Path, names: list[str]) -> bool:
+    """Does the module define names[0] at top level (and, for a class, the method names[1])?"""
+    body = ast.parse(source.read_text(encoding="utf-8")).body
+    top = {n.name: n for n in body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)}
+    for n in body:
+        for target in n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AnnAssign) else []:
+            if isinstance(target, ast.Name):
+                top[target.id] = n
+    node = top.get(names[0])
+    if node is None or len(names) == 1:
+        return node is not None
+    return isinstance(node, ast.ClassDef) and len(names) == 2 and any(getattr(m, "name", None) == names[1] for m in node.body)
+
+
+def _resolves(dotted: str) -> bool:
+    """A dotted name in the docs is a module of the repo, or a name one defines."""
+    parts = dotted.split(".")
+    for i in range(len(parts), 0, -1):
+        source = _module(".".join(parts[:i]))
+        if source is not None:
+            return i == len(parts) or _defines(source, parts[i:])
+    return False
+
+
+def _claims(doc: str, n: int, line: str) -> list[str]:
+    where = f"{doc}:{n}"
+    found = []
+    if re.search(r'(?<!")\bships (with|as)\b', line):
+        found.append(f'{where}: a "ships with" value; link the file instead')
+    if re.search(r"\b\d+ (\w+ )?tests? pass|\b\d+ passed\b", line):
+        found.append(f"{where}: a test count")
+    if '"placeholders": true' in line and "refuse" not in line:
+        found.append(f"{where}: placeholders named other than as the refusal it causes")
+    if "nse_calendar.json" in line and re.search(r"\bempty\b", line):
+        found.append(f"{where}: calls the calendar empty")
+    if "unittest discover" in line:
+        found.append(f"{where}: unittest discover (collects every suite into one environment)")
+    for m in re.finditer(r"python -m ([A-Za-z_][\w.]*\w)", line):
+        if _module(m.group(1)) is None and _module(m.group(1) + ".__main__") is None:
+            found.append(f"{where}: python -m {m.group(1)}: no such module")
+    for m in re.finditer(r"--project (\w+)", line):
+        if not (REPO / m.group(1) / "pyproject.toml").is_file():
+            found.append(f"{where}: --project {m.group(1)}: no such project")
+    for m in re.finditer(r"uv run (?:--project \S+ )?pytest([^`|#\n]*)", line):
+        args = m.group(1).split()
+        if not any(a.startswith("tests/") for a in args):
+            found.append(f"{where}: a pytest command that names no test path")
+        found += [f"{where}: {a}: no such path" for i, a in enumerate(args)  # tests/<component> is a placeholder
+                  if (a.startswith("tests/") or (i and args[i - 1] == "-c")) and "<" not in a and not (REPO / a.split("::")[0]).exists()]
+    for m in re.finditer(r"`((?:app|backtest|hpo)(?:\.[A-Za-z_]\w*)+)", line):
+        name = m.group(1)
+        if name.rsplit(".", 1)[1] not in FILE_SUFFIXES and not _resolves(name):
+            found.append(f"{where}: `{name}` is not a module or a name defined in one")
+    return found
+
+
+def test_doc_claims():
+    """The docs say nothing false about the shipped files (no "ships with" values, no test counts, the placeholders flag only
+    as a refusal, the calendar not empty) and every command and code name they give exists (D-15, SE-3). The calendar is the
+    market data store's now, not a shipped file."""
+    for name in ("analyst.json", "risk.json"):
+        assert isinstance(json.loads((REPO / "app/config" / name).read_text(encoding="utf-8"))["placeholders"], bool), name
+    problems = []
+    for doc in DOCS:
+        for n, line in enumerate((REPO / doc).read_text(encoding="utf-8").splitlines(), 1):
+            problems += _claims(doc, n, line)
+    assert problems == []
+
+
+def test_doc_claims_catch_what_they_check():
+    """Each rule of test_doc_claims fires on a line that breaks it."""
+    bad = ['`analyst.json` ships with `"placeholders": true`', "verified; 635 tests pass", "`nse_calendar.json` ships empty",
+           "python -m unittest discover -s tests", "python -m app.nosuch", "uv run --project nosuch python -m backtest.run",
+           "`uv run pytest -m slow`", "`uv run --project backtest pytest -c backtest/nosuch.toml tests/backtest`",
+           "`backtest.run.prepare`", "`app.stage.Component.nosuch`"]
+    assert [len(_claims("x", 1, line)) > 0 for line in bad] == [True] * len(bad)
+    good = ["`backtest.run.validate`", "`app.fileio.read_json`", "`backtest.json`", "`app.cli`",
+            '"ships with" values', "uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo"]
+    assert [_claims("x", 1, line) for line in good] == [[]] * len(good)
+
+
+def test_one_doc_root():
+    """Docs live under doc/; the only Markdown outside it is README.md and CLAUDE.md (SE-22, A-12)."""
+    assert {p.relative_to(REPO).as_posix() for p in (REPO / "docs").glob("*/")} <= {"docs/superpowers"}  # PENDING
+    outside = sorted(str(p.relative_to(REPO)) for p in REPO.rglob("*.md")
+                     if not any(part.startswith(".") or part == "data" for part in p.relative_to(REPO).parts)
+                     and p.relative_to(REPO).parts[0] != "doc" and not p.relative_to(REPO).as_posix().startswith("docs/superpowers/"))
+    assert outside == ["CLAUDE.md", "README.md"]
+
+
+def _raw_writes(path: str, source: str) -> list[str]:
+    """The direct writes in source: os.replace/os.rename/shutil.move, .write_text/.write_bytes, .to_csv/.to_parquet given a
+    path, and open/.open in a write mode."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute | ast.Name)):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else func.id
+        owner = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else None
+        at = 0 if isinstance(func, ast.Attribute) else 1  # Path.open(mode), open(file, mode)
+        mode = node.args[at] if name == "open" and len(node.args) > at else next((k.value for k in node.keywords if k.arg == "mode"), None)
+        if ((owner, name) in {("os", "replace"), ("os", "rename"), ("shutil", "move")} or name in {"write_text", "write_bytes"}
+                or (name in {"to_csv", "to_parquet"} and (node.args or any(k.arg in {"path", "path_or_buf"} for k in node.keywords)))
+                or (name == "open" and isinstance(mode, ast.Constant) and isinstance(mode.value, str) and WRITE_MODES.search(mode.value))):
+            found.append(f"{path}:{node.lineno}: {name}")
+    return found
+
+
+def test_raw_writes():
+    """app/, backtest/ and marketdata/ write only through app/fileio.py (atomic, retried, named in errors), apart from
+    RAW_WRITERS (CONVENTIONS §3); marketdata/ is PENDING."""
+    found = []
+    for top in ("app", "backtest"):
+        for f in sorted((REPO / top).rglob("*.py")):
+            path = f.relative_to(REPO).as_posix()
+            if path not in RAW_WRITERS and ".venv" not in f.parts:
+                found += _raw_writes(path, f.read_text(encoding="utf-8"))
+    assert found == []
+
+
+def test_raw_writes_catch_what_they_check():
+    """Each pattern of test_raw_writes fires, and reads and in-memory serialisation do not."""
+    bad = ["os.replace(a, b)", "os.rename(a, b)", "shutil.move(a, b)", "p.write_text('x')", "p.write_bytes(b'')", "df.to_csv(p)",
+           "df.to_parquet(path=p)", "open(p, 'w')", "open(p, mode='ab')", "p.open('r+')", "df.to_csv(path_or_buf=p)"]
+    assert [len(_raw_writes("x", line)) for line in bad] == [1] * len(bad)
+    good = ["open(p)", "open(p, 'rb')", "p.open(newline='')", "df.to_csv(index=False)", "df.to_parquet(index=False)", "replace(a, b)",
+            "opener.open(url, timeout=30)", "fileio.write_text_atomic(p, 'x')"]
+    assert [_raw_writes("x", line) for line in good] == [[]] * len(good)
+
+
+def test_fileio_imports_only_the_standard_library_and_the_cli():
+    """app/fileio.py needs no installed package (CONVENTIONS §7): the stdlib, and app.cli for Busy (itself stdlib only)."""
+    tree = ast.parse((REPO / "app/fileio.py").read_text(encoding="utf-8"))
+    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    names |= {"." * n.level + (n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert {n for n in names if n.split(".")[0] not in sys.stdlib_module_names} == {"app.cli"}
+
+
+def test_read_json_is_defined_once():
+    """One name, one contract (CONVENTIONS §3): read_json is app/fileio.py's strict reader; the tolerant one for state files is
+    read_json_or_none, so a new config read can't pick up the tolerant one by its name."""
+    defined = [path for path, source in _sources("app", "backtest", "hpo") if re.search(r"^def read_json\(", source, re.M)]
+    assert defined == ["app/fileio.py"]
+
+def _sources(*tops: str) -> list[tuple[str, str]]:
+    """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
+    return [(f.relative_to(REPO).as_posix(), f.read_text(encoding="utf-8")) for top in tops for f in sorted((REPO / top).rglob("*.py"))
+            if not any(part.startswith(".") for part in f.relative_to(REPO).parts)]
+
+
+def _imports(source: str) -> set[str]:
+    """The absolute names a module imports: `import a.b` gives a.b; `from a import b` gives a and a.b. Relative imports stay
+    inside their package and are left out."""
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            names |= {node.module} | {f"{node.module}.{a.name}" for a in node.names}
+    return names
+
+
+def _layer_breaks(path: str, source: str) -> list[str]:
+    """The imports of path that break CONVENTIONS §7 (hpo/core has its own test, tests/hpo/test_boundary.py)."""
+    copied = {m.group(1) for f in REPO.glob("Dockerfile*") for m in re.finditer(r"^COPY (\w+) ", f.read_text(encoding="utf-8"), re.M)}
+    top = path.split("/")[0]
+    names = _imports(source)
+    if path == "app/cli.py":
+        bad = {n for n in names if n.split(".")[0] not in sys.stdlib_module_names}
+    elif top == "app":  # app imports none of the others, unless the Dockerfiles copy that package
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata"} - copied}
+    elif top == "backtest":
+        bad = {n for n in names if n.split(".")[0] == "hpo"}
+    elif top == "marketdata":  # at most app.cli and app.fileio
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"}
+               or (n.split(".")[0] == "app" and n != "app" and n not in {"app.cli", "app.fileio"})}
+    else:
+        bad = set()
+    return [f"{path}: imports {n}" for n in sorted(bad)]
+
+
+def test_layers():
+    """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ uses at most app.cli and app.fileio."""
+    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata") for b in _layer_breaks(path, source)] == []
+
+
+def test_layers_catch_what_they_check():
+    """Each layer rule fires on an import that breaks it, and a permitted import passes."""
+    bad = [("app/x.py", "from backtest import run"), ("app/x.py", "import hpo.core"), ("backtest/x.py", "from hpo.core import files"),
+           ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.shared import market"), ("marketdata/x.py", "import backtest")]
+    assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
+    good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
+            ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common")]
+    assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
+
+
+def _literal_exits(path: str, source: str) -> list[str]:
+    """sys.exit(<int>) and SystemExit(<int>): a code written as a number instead of an app.cli constant or main()'s result."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) and type(node.args[0].value) is int):
+            continue
+        func = node.func
+        if ((isinstance(func, ast.Attribute) and func.attr == "exit" and isinstance(func.value, ast.Name) and func.value.id == "sys")
+                or (isinstance(func, ast.Name) and func.id == "SystemExit")):
+            found.append(f"{path}:{node.lineno}")
+    return found
+
+
+def test_no_literal_exit():
+    """Exit codes come from app/cli.py (CONVENTIONS §1): no sys.exit(<int>) or SystemExit(<int>) anywhere else."""
+    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata") if path != "app/cli.py"
+            for e in _literal_exits(path, source)] == []
+
+
+def test_no_literal_exit_catches_what_it_checks():
+    bad = ["sys.exit(3)", "raise SystemExit(1)", "sys.exit(0)"]
+    assert [len(_literal_exits("x", line)) for line in bad] == [1] * len(bad)
+    good = ["sys.exit(main())", "raise SystemExit(main())", "sys.exit(cli.GATE)", "exit_code(e)", "sys.exit('a message')"]
+    assert [_literal_exits("x", line) for line in good] == [[]] * len(good)
+
+
+NOQA = re.compile(r"#\s*noqa\b(?P<codes>:\s*[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)?(?P<rest>.*)")
+
+
+def _suppressions_without_reason(path: str, source: str) -> list[str]:
+    """`# noqa` comments that name no code, or no reason after the codes (CONVENTIONS §16)."""
+    found = []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        m = NOQA.search(token.string) if token.type == tokenize.COMMENT else None
+        if m and not (m.group("codes") and m.group("rest").strip(" -:()")):
+            found.append(f"{path}:{token.start[0]}: {token.string.strip()}")
+    return found
+
+
+def test_exceptions_have_reasons():
+    """Every suppression gives its reason at the site: a `# noqa: <CODE> <reason>` comment, or a reason in an allowlist here."""
+    assert [s for path, source in _sources("app", "backtest", "hpo", "tests") if not path.startswith("tests/marketdata/")  # PENDING
+            for s in _suppressions_without_reason(path, source)] == []
+    assert all(isinstance(reason, str) and reason.strip() for reason in [*RAW_WRITERS.values(), *PENDING.values()])
+
+
+def test_exceptions_have_reasons_catch_what_they_check():
+    bad = ["import x  # noqa", "import x  # noqa: F401", "import x  # noqa: F401, E402 -", "x = 1  # noqa:E501 ()"]
+    assert [len(_suppressions_without_reason("x", line + "\n")) for line in bad] == [1] * len(bad)
+    good = ["import x  # noqa: F401 - imported to see that it is installed", "f = 1  # noqa: E731 (a named lambda)", "s = '# noqa'"]
+    assert [_suppressions_without_reason("x", line + "\n") for line in good] == [[]] * len(good)
+
+
+def test_suites_use_netguard():
+    """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
+    suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")) and p.name != "marketdata")  # PENDING
+    assert [s.name for s in suites] == ["app", "backtest", "hpo"]
+    for suite in suites:
+        conftest = suite / "conftest.py"
+        assert conftest.is_file(), suite
+        assert "tests.netguard.block_network" in _imports(conftest.read_text(encoding="utf-8")), conftest

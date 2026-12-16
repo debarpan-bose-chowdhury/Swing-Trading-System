@@ -67,6 +67,23 @@ def repo_config() -> dict:
     return cfg
 
 
+class PitStore:
+    """The engine's store before backtest.engine.feed.AsOfStore, kept as the oracle it is checked against: a drop-in for the Store
+    that app.risk.common.history reads, whose fresh tier is the whole history up to `asof` and whose archive is always empty."""
+
+    def __init__(self, data: pit.PitData):
+        self.data, self.asof = data, None
+
+    def read_fresh(self, key: str) -> pd.DataFrame:
+        if self.asof is None:
+            raise RuntimeError("PitStore.asof is not set")
+        df = self.data.series.get(key)
+        return pd.DataFrame(columns=COLS) if df is None else df.iloc[:self.data.cut(key, self.asof)]
+
+    def read_archive(self, key: str) -> pd.DataFrame:
+        return pd.DataFrame(columns=COLS)
+
+
 def digest(x) -> str:
     """SHA-256 of x's canonical JSON (sorted keys, numpy scalars as Python), as golden.json and old_core.json store signals and
     targets."""

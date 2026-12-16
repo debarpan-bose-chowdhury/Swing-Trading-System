@@ -24,8 +24,8 @@ bucket's default.
 The band source is the config: `execution.circuitBandPct` is `null` (off, the default) or `{bucket: band in percent}`. When it
 is set, the runner's `execution_models` builds `CircuitLock(circuitBandPct, a per-name lookup that answers None)`, so every name
 uses its bucket's default band (no dated per-name bands are stored); a bucket left out has no locks. The report's realism
-label names the bands. The first switch, `execution.circuitLocks`, is gone: `true` is refused with a hint to the new key,
-`false` is ignored.
+label names the bands. The first switch, `execution.circuitLocks`, is gone: an overlay that still sets it is refused as an
+unknown key.
 
 ## Consequences
 

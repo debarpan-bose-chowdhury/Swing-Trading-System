@@ -1,11 +1,10 @@
 # HPO engine: architecture (as built)
 
-13 Dec 2026 · Status: built on branch `claude/hpo-engine`; the first real study on Beast is still to run.
+13 Dec 2026 · Status: built and merged with the backtest engine; the first real study on Beast is still to run.
 
 This document describes the hyperparameter optimisation (HPO) engine as it is built. It follows the arc42 template
-(sections 1 to 12). The decisions behind it are in `doc/hpo/adr/`. How to use it is in `doc/hpo/guide.md`. The approved
-design is `docs/superpowers/specs/2026-12-13-hpo-engine-design.md`; where the code and that design differ, this document
-follows the code.
+(sections 1 to 12). The decisions behind it are in `doc/hpo/adr/`. How to use it is in `doc/hpo/guide.md`. Where an
+earlier design note and the code differ, this document follows the code.
 
 Words used throughout:
 
@@ -160,7 +159,7 @@ depend on `hpo`.
 | `SwingEvaluator` / `SwingFactory` | Runs one try on the backtest engine with the settings written into the run's overrides; loads the point-in-time data once per worker; returns post-tax daily returns indexed by ISO session date, the metrics, and the exposure metrics. The factory pickles, for the `spawn` pool. |
 | `try_key`, `overlay_try_key` | The lifetime try key (ADR 0017). |
 | `config_fingerprint` | sha256 of what a study runs on: backtest.json with the overlays, and the overlaid risk and analyst configs, without paths and notes, plus `in_sample_inputs` (ADR 0016). |
-| `in_sample_inputs` | The data hash of the point-in-time data and its membership cut before the holdout, hashes of the dividends, TRI rows and trading calendar days before it, `ENGINE_VERSION` and the strategy's `version`. |
+| `in_sample_inputs` | The data hash of the point-in-time data and its membership cut before the holdout, hashes of the dividends, TRI rows and trading calendar days before it, `ENGINE_VERSION` and the strategy's `version` (labels), and `codeHash`: sha256 of the repo's Python files the adapter's imports reach (`code_files`: an `ast` walk from `hpo/adapters/swing.py`; repo-relative paths, CRLF read as LF). |
 | `check_overlays`, `check_span`, `in_sample_start` | The checks before a study starts (ADR 0014) and its first day. |
 | `candidate_overrides` | What the best try's settings change, written as the candidate overlay. |
 | `SwingEngine` (`ENGINE`) | The adapter as an engine for the command line: the study's setup, the `backtest.run` holdout command, the designs already run by hand, and the backtest's refusals (ADR 0020). |
@@ -293,8 +292,8 @@ hpo/tries.json.lock        while a run reads or adds keys
   `evaluation.holdoutFile` or `evaluation.holdoutDays` is refused, and so is one that sets `strategy.label` (the backtest
   records holdout openings under the label; the study counts them under the strategy's name).
 - The core refuses a span that reaches the holdout, and refuses a try whose returns reach it (logged as failed).
-- The evaluator never calls `backtest.run.prepare`, which would pin an unpinned holdout. It repeats prepare's checks for a
-  locked run and the engine cuts the data at the holdout start.
+- The evaluator never calls `backtest.run.pin`, which pins an unpinned holdout. It repeats `backtest.run.validate`'s checks
+  for a locked run and the engine cuts the data at the holdout start.
 - The engine never opens the holdout. It prints the command, and Deba runs it.
 
 ### Security and privacy (WAF: security)
@@ -312,15 +311,16 @@ or scripts.
 
 ### Locks (WAF: reliability)
 
-A lock is a file created exclusively that holds the owner's process id. A lock whose process is gone is taken over. No
-`fcntl`, so it works on Windows. The study lock is taken once per command and fails at once (exit 2). The ledger lock is
+A lock is a file created exclusively that holds the owner's process id. A lock whose process is gone is taken over, under a
+guard file created exclusively (`<lock>.takeover`, holding the taker's process id) and only if it still holds the id judged
+stale, with a warning naming that id. A guard whose process is gone is removed the same way, with a warning. No `fcntl`, so it works on Windows. The study lock is taken once per command and fails at once (exit 2). The ledger lock is
 taken for every read and add and waits up to 10 seconds.
 
 ### Recorded conditions (WAF: reliability)
 
 The first run records the in-sample span, the caps, the study (strategy, overlays, settings with their narrowing, goal,
 sampler, seed), the ledger's path relative to the repo root and a fingerprint of the configs and the in-sample inputs (data
-with its point-in-time membership, dividends, TRI and trading calendar before the holdout, engine and strategy versions). `run`, `resume`, `gate` and `report` refuse a store whose
+with its point-in-time membership, dividends, TRI and trading calendar before the holdout, engine and strategy versions, and the code the adapter's imports reach). `run`, `resume`, `gate` and `report` refuse a store whose
 conditions changed, naming the change. Only `tries` and `workers` may change (ADR 0016).
 
 ### Determinism (WAF: reliability)
@@ -331,8 +331,8 @@ already tried, since a repeat would only waste a try.
 
 ### Error handling (WAF: operational excellence)
 
-A refusal is one line on stderr and exit 1. A busy study or ledger is exit 2. A gate not met, or no setting qualified, is
-exit 3. A try's own error is logged with the try and doesn't stop the study.
+A refusal is one line on stderr and exit 1. A busy study or ledger is exit 2. A gate not met, a missing upstream input (an
+engine error that is an `app.cli.Gate`), or no setting qualified, is exit 3. A try's own error is logged with the try and doesn't stop the study.
 
 ### Cost control (WAF: cost optimisation)
 
@@ -387,7 +387,7 @@ Grouped by the pillars of the Well-Architected Framework (WAF).
 | Reliability | A try's backtest raises. | Logged as `failed` with the error, scored worst, not a lifetime try; the study goes on. | `tests/hpo/test_runner.py` |
 | Reliability | The study file, an overlay or the data changed since the tries were scored. | Every command refuses the store, naming the change. | `tests/hpo/test_runner.py`, `tests/hpo/test_cli.py` |
 | Security | Any route by which a try could read a holdout day. | Refused by the guard, the core, the evaluator and the engine's own cut; an overlay can't move the holdout. | `tests/hpo/test_swing_adapter.py`, `tests/hpo/test_runner.py` |
-| Security | The HPO engine opens or pins the holdout. | It never calls prepare or the opening code; the synthetic-world tests assert `backtest/holdout.json` is unchanged. | `tests/hpo/test_cli.py` |
+| Security | The HPO engine opens or pins the holdout. | It never calls `pin` or the opening code; the synthetic-world tests assert `backtest/holdout.json` is unchanged. | `tests/hpo/test_cli.py` |
 | Operational excellence | Deba wants to know a study will run before a long run. | `--check` builds everything and writes nothing. | `tests/hpo/test_cli.py` |
 | Operational excellence | Two runs of the same study at once. | The second exits 2 with one busy line and writes nothing; the lock has no `fcntl`. | `tests/hpo/test_store.py`, `tests/hpo/test_cli.py` |
 | Operational excellence | Fewer than two feasible tries, or every try breaks a cap. | "no setting qualified" with the reason, exit 3, no `candidate.json`. | `tests/hpo/test_runner.py` |
@@ -407,7 +407,8 @@ plateau share at least 0.8. All four must pass.
 | The first `spawn` run with several workers, and Ctrl-C with several workers on Windows, are untested until the Beast smoke test. | A Windows-only surprise could stop the first real study. | Run a small study with 2 workers on Beast first; press Ctrl-C once in it. |
 | A second Ctrl-C drops the results of tries still running in the pool. | Those tries run again on resume (no loss of finished tries, only time). | Press Ctrl-C once and wait. |
 | The holdout is unpinned until the first backtest run (any `backtest.run`, not only an opening) pins it, so until then its start moves as the data grows. | After a data update an old study can't be resumed or re-reported; its last `report.json` stays. | Start a new study under a new name after a data update. |
-| Two runs of one study started in the same few milliseconds after a crash can both take over the stale lock. | Both append to one store; a try may be asked twice under one number. | Don't start two runs of one study at once; if it happens, stop one and start the study again under a new name. |
+| A crash inside a lock take-over, between creating the guard file `<lock>.takeover` and writing its process id, leaves a guard holding no id. | That lock gives exit 2 until the guard is removed. | Delete the file the message names when no run is going. |
+| A guard left by a crash is cleared by reading it and then deleting it (app and hpo alike). | If two runs find the same dead guard at the same moment, both can take the lock over. It needs a crash inside a take-over, then two runs starting together. | Accepted: rare, and the next run sees one holder again. |
 | PBO uses the feasible search tries only; a study with few feasible tries has a weak PBO. | PBO may fail or be noisy for small studies. | Use enough tries (the examples use 120). |
 | The deflated Sharpe's N counts every distinct try for life, cost ablations included. | N only grows, so later studies face a harder bar. | Intended: counting more is the conservative side. |
 | A temp parquet file from a crash is not cleaned up. | A stray file in `returns/`. | Harmless; delete it by hand if it bothers you. |

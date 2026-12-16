@@ -197,7 +197,6 @@ Dates are IST dates, ISO YYYY-MM-DD. All files are written to a temp file and at
 |---|---|---|
 | ticker | string | Unique |
 | trigger_date | date | asOf of the STOP signal |
-| trigger_adj_close | float | AdjClose on trigger_date |
 | release_after | date | trigger_date plus `cooldown.stopTradingDays` trading days |
 
 Rows are removed once the ticker has been re-selected and passed, or after 52 weeks.
@@ -305,7 +304,7 @@ The first stop on `track_start` has no previous value. A STOP trigger on date t 
 
 **track_start.** `entry_date` from the book when it is a date; otherwise the first asOf the Risk Manager saw the position (track_source FIRST_RUN), with the initial stop set from that day's high-water mark. A SEED position with a known `entry_date` older than the available history starts at the first available row.
 
-**Cooldown record.** When a STOP signal is written, a row goes into `state/cooldown.csv` with the trigger date and the trigger-day AdjClose, whether or not you sell. Because the signal repeats until you do, the cooldown does too: a name you did not sell is not an ADD candidate anyway.
+**Cooldown record.** When a STOP signal is written, a row goes into `state/cooldown.csv` with the trigger date, whether or not you sell (the trigger-day AdjClose is read from the history when re-entry is tested). Because the signal repeats until you do, the cooldown does too: a name you did not sell is not an ADD candidate anyway.
 
 ## Ladder and exposure
 
@@ -351,7 +350,7 @@ Python -m app.risk.surveillance downloads the daily lists from NSE and normalise
   "t2t": ["LMN"], "bandPct": { "XYZ": 5, "ABC": 2 } }
 ```
 
-**Sources are UNVERIFIED.** NSE's pages for the ASM list, GSM list, price bands and the daily price-band report exist, but no fetchable file location or column layout was confirmed in the research pass, and NSE blocks scripted requests that lack a browser-like session. `risk.json` ships with `surveillance.sources` set to `<set after probe>` and the stage refuses to run until the probe has filled them. The session handling (homepage first, cookies, realistic headers, 3 retries at 2, 4 and 8 seconds) reused a session helper from the metadata pipeline. (Superseded: the market data module fetches the lists; see the note at the top.)
+**Sources are UNVERIFIED.** NSE's pages for the ASM list, GSM list, price bands and the daily price-band report exist, but no fetchable file location or column layout was confirmed in the research pass, and NSE blocks scripted requests that lack a browser-like session. While a source in `risk.json`'s `surveillance.sources` was not filled in (`<set after probe>`), the Surveillance stage refused to run; each was filled from the probe's findings. The session handling (homepage first, cookies, realistic headers, 3 retries at 2, 4 and 8 seconds) reused a session helper from the metadata pipeline. (Superseded: the market data module fetches the lists; see the note at the top.)
 
 **Rules the Monitor and Sizer apply** (D21):
 
@@ -395,7 +394,7 @@ For bucket b with composition weight w_b, and NAV from the cash ledger:
 
 **Worked example.** NAV Rs 7,00,000; SmallCap; price Rs 250; ATR20 Rs 9 (3.6% of price). 3.5 x 3.6% = 12.6%, below the 18% lower clamp, so s = 18%. R = 1.25% x 7,00,000 = Rs 8,750. N = 8,750 / 0.18 = Rs 48,611, above the 6% name cap of Rs 42,000, so N = Rs 42,000. Quantity = floor(42,000 / 250) = **168 shares**, notional Rs 42,000, heat contribution 42,000 x 18% = Rs 7,560 (1.08% of NAV).
 
-With the Analyst's current placeholders (SmallCap weight 1, BULL top_n 2), two such names use 12% of NAV and 88% stays in cash. That is the intended behaviour of a risk-based sizer, not an error.
+With the Analyst's original placeholder values (SmallCap weight 1, BULL top_n 2), two such names use 12% of NAV and 88% stays in cash. That is the intended behaviour of a risk-based sizer, not an error.
 
 ### Quantity and funding order
 
@@ -437,7 +436,7 @@ NO_ALLOCATION and UNKNOWN_REGIME drops are never deferred. The deferral uses the
 
 ### Cooldown (D8)
 
-An ADD for a ticker is blocked with reason COOLDOWN until both hold: asOf is later than `release_after` in `state/cooldown.csv`, and the ticker's AdjClose on asOf is above `trigger_adj_close`. A DROP-based exit has no cooldown. After the first successful ADD signal following the release, the row is deleted.
+An ADD for a ticker is blocked with reason COOLDOWN until both hold: asOf is later than `release_after` in `state/cooldown.csv`, and the ticker's AdjClose on asOf is above its AdjClose on `trigger_date`, both read from the current history (so a split or bonus during the cooldown is in the same units on both days). A DROP-based exit has no cooldown. After the first successful ADD signal following the release, the row is deleted.
 
 ### After a stop-out (D15)
 
@@ -549,7 +548,7 @@ Windows: since inception, trailing 252 trading days, and each financial year (Ap
 | Group | Metrics |
 |---|---|
 | Returns | Total return, CAGR (XIRR when flows exist, otherwise on twr_index), yearly returns by calendar year and by financial year |
-| Risk | Annualised volatility (daily sigma x sqrt 252), maximum drawdown depth, drawdown duration (peak to recovery in days), ulcer index, 95% CVaR of daily returns |
+| Risk | Annualised volatility (daily sigma x sqrt 252), maximum drawdown depth, drawdown duration (the longest spell under a previous peak, in calendar days, from the last day at the peak to the first day back at or above it; the rule of the backtest timeUnderWaterDays), ulcer index, 95% CVaR of daily returns |
 | Risk-adjusted | Sharpe and Sortino using `evaluator.riskFreeRatePct`, Calmar |
 | Versus benchmark | Beta, Jensen's alpha (annualised) from daily excess returns against ^NSEI, up and down capture. Notes that ^NSEI is a price index, so alpha is flattered by the dividends it omits (D12) |
 | Bear statistics | Number of negative days for the strategy and for ^NSEI; **bear period** = days whose Analyst active regime was BEAR; compound return of the strategy and of ^NSEI over the bear period |
@@ -578,7 +577,7 @@ One email per run through the same SMTP settings and credentials as the other sy
 
 ## Cross-cutting behaviour
 
-**Concurrency.** All three stages take `app/data/risk/.lock` at start with an atomic create holding the PID and a timestamp. A stage that cannot get it exits 2 ("busy"). A lock older than 6 hours is stale and may be taken over. Run never takes the Analyst's or Ticker Data's lock; it only checks that `market/.lock` is absent. Every file write goes to a temp file and is atomically renamed.
+**Concurrency.** All three stages take `app/data/risk/.lock` at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Run never takes the Analyst's or Ticker Data's lock; it only checks that `market/.lock` is not held by a running process. Every file write goes to a temp file and is atomically renamed.
 
 **Idempotency.** Run is idempotent per asOf (see "Run gate"). Evaluate appends NAV rows keyed by date, so a rerun replaces the row for the same date rather than duplicating it. Surveillance is idempotent per date.
 
@@ -688,7 +687,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 | No cash_flows.csv OPENING row | Run fails fast naming the file |
 | ATR cannot be computed (fewer than 21 rows) | Upper clamp used, warning |
 | Held ticker in no bucket file and never seen in one | bucketFallback used, warning |
-| Stale lock | A lock older than 6 hours is taken over; a fresh lock gives exit 2 "busy" |
+| Stale lock | A lock whose process has ended, or written before the last boot, is taken over and logged with its PID; a live lock gives exit 2 "busy" |
 | Evaluate fails | Logged and digested; signals and state are unaffected |
 | Email send fails | Logged; run result unaffected |
 | Ladder file corrupt or missing | Run fails, no signals; restore from `backup/` or delete to restart from the current NAV (deletion resets the peak, so use `restartFrom`) |

@@ -9,6 +9,7 @@ import os
 import time
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 _REPLACE_TRIES = 10
 _REPLACE_FIRST_PAUSE = 0.05
@@ -51,7 +52,7 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return data
 
 
-def loads_unique(text: str | bytes):
+def loads_unique(text: str | bytes) -> Any:
     """json.loads, raising DuplicateName for an object that names a key twice (at any depth)."""
     return json.loads(text, object_pairs_hook=_unique)
 

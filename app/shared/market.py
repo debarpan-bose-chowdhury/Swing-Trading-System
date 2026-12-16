@@ -16,7 +16,6 @@ from marketdata import config
 from marketdata.api import COMPAT_COLS, MarketData
 from marketdata.core.calendar import Calendar as Calendar
 from marketdata.core.calendar import rebalance_dates as rebalance_dates
-from marketdata.core.calendar import scheduled as scheduled
 from marketdata.errors import Busy as Busy
 
 COLS = list(COMPAT_COLS)  # today's price row columns: Ticker, Date, Open, High, Low, Close, AdjClose, Volume

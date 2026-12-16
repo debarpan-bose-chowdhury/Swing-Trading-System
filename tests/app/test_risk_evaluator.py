@@ -11,8 +11,9 @@ import numpy as np
 import pandas as pd
 
 from app.analyst.journal import COLS as JOURNAL_COLS
+from app.cli import Gate
 from app.risk import common, evaluate, evaluator, tax
-from app.risk.common import Gate, Report
+from app.risk.common import Report
 from app.shared.clock import IST
 from marketdata.errors import Busy
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
@@ -37,12 +38,25 @@ class PerfTests(unittest.TestCase):
         self.assertEqual(evaluator.drawdown_days(curve), 3)  # 5 Jan peak, recovered on the 8th
         unrecovered = curve.iloc[:3]
         self.assertEqual(evaluator.drawdown_days(unrecovered), 2)  # still under water on the 7th
-        self.assertEqual(evaluator.drawdown_days(curve.iloc[:1]), 0)
+        self.assertIsNone(evaluator.drawdown_days(curve.iloc[:1]))
 
     def test_drawdown_duration_uses_the_longest_spell(self):
         idx = [f"2026-01-{d:02d}" for d in (5, 6, 7, 8, 9, 12, 13, 14)]
         curve = pd.Series([100, 99, 101, 100, 99, 98, 99, 102], index=idx, dtype=float)
         self.assertEqual(evaluator.drawdown_days(curve), 7)  # peak 7 Jan, recovered 14 Jan; the 8-9 Jan dip was shorter
+
+    def test_drawdown_duration_known_values(self):
+        rising = pd.Series([1.0, 1.1, 1.2], index=["2024-01-01", "2024-02-01", "2024-03-01"])
+        self.assertEqual(evaluator.drawdown_days(rising), 0)  # never under a peak
+        a = pd.Series([1, 0.9, 1.0, 0.95, 1.05], index=["2024-01-01", "2024-03-01", "2024-04-01", "2024-05-01", "2024-06-10"], dtype=float)
+        self.assertEqual(evaluator.drawdown_days(a), 91)  # 1 Jan to 1 Apr; the 1 Apr to 10 Jun spell is 70
+        back = pd.Series([1.0, 0.9, 1.0], index=["2024-01-01", "2024-01-02", "2024-01-05"])
+        self.assertEqual(evaluator.drawdown_days(back), 4)  # exactly back at the peak ends the spell
+
+    def test_perf_reports_the_drawdown_rule(self):
+        self.assertEqual(evaluator.perf(series([0.10, 0.05, 0.02]), 0.0)["drawdownDurationDays"], 0)  # a rising curve
+        r = series([0.10, -0.10, 0.05, 0.10])
+        self.assertEqual(evaluator.perf(r, 0.0)["drawdownDurationDays"], evaluator.drawdown_days((1 + r).cumprod()))
 
     def test_sharpe_sortino_cvar_and_ulcer(self):
         rng = np.random.default_rng(1)

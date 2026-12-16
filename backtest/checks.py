@@ -9,7 +9,6 @@ backfill and update fetch them, python -m marketdata import-tri FILE stores the 
 goes to backtest/data/. Exit codes: 0 ok, 1 failed, 3 input missing (run the upstream stage).
 """
 
-import argparse
 import json
 import logging
 import sys
@@ -19,7 +18,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.shared.files import atomic, write_csv
+from app import cli
+from app.fileio import write_text_atomic
+from app.shared.files import write_csv
 from backtest import config
 from backtest import data as bt_data
 from backtest.data import MissingInput
@@ -107,7 +108,7 @@ def run_scan(cfg: dict, md=None) -> dict:
         "universe": {b: len(s) for b, s in data.buckets.items()}, "withHistory": len(data.series), "noHistory": data.missing(),
         "firstDate": {t: df.Date.iloc[0] for t, df in data.series.items()}, "dividendsLoaded": divs.found,
         "calendar": cal, "anomalies": anomalies.Kind.value_counts().to_dict(), "dataHash": data.data_hash()}
-    atomic(out_dir(cfg) / "data_report.json", lambda tmp: tmp.write_text(json.dumps(report, indent=2), encoding="utf-8"))
+    write_text_atomic(out_dir(cfg) / "data_report.json", json.dumps(report, indent=2))
     log.info("scan: %d tickers, %d anomalies %s; calendar: %d index days the calendar calls closed, %d trading days without an index row",
              len(data.series), len(anomalies), report["anomalies"], len(cal["notTrading"]), len(cal["noIndexRow"]))
     if not divs.found:
@@ -123,20 +124,20 @@ def check() -> int:
             md = bt_data.open_market()
         except MissingInput as e:
             print(f"checks: check ok (no market data store yet: {e}; run python -m marketdata backfill before --scan)")
-            return 0
+            return cli.OK
         live = md.universe("live", bt_data.live_rules(cfg["paths"]["appConfig"]))
         print(f"checks: check ok (universe {({b: len(live.get(b, [])) for b in names})})")
-        return 0
+        return cli.OK
     except Exception as e:
         print(f"checks: check FAILED: {e!r}", file=sys.stderr)
-        return 1
+        return cli.FAILED
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.checks")
+    parser = cli.parser("backtest.checks")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--check", action="store_true")
-    group.add_argument("--scan", action="store_true")
+    group.add_argument("--check", action="store_true", help="the market data store is there and today's buckets: no network, no writes")
+    group.add_argument("--scan", action="store_true", help="calendar check and anomaly scan over the store's data -> backtest/data/")
     args = parser.parse_args(argv)
     if args.check:
         return check()
@@ -145,11 +146,11 @@ def main(argv: list[str] | None = None) -> int:
         run_scan(config.load())
     except MissingInput as e:
         log.error("%s", e)
-        return 3
+        return cli.exit_code(e)
     except Exception:
         log.exception("scan failed")
-        return 1
-    return 0
+        return cli.FAILED
+    return cli.OK
 
 
 if __name__ == "__main__":

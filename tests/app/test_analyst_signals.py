@@ -14,7 +14,8 @@ from unittest import mock
 import pandas as pd
 
 from app.analyst import common, signals
-from app.analyst.common import Gate, Report
+from app.analyst.common import Report
+from app.cli import Gate
 from app.shared.clock import IST
 from app.shared.market import COLS, Calendar
 from marketdata.errors import Busy
@@ -220,7 +221,7 @@ class TargetsTests(Env):
         self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
         (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
         (self.analyst / "regime" / "regime_history.csv").unlink()
-        with mock.patch.object(signals, "scheduled", return_value=False):
+        with mock.patch.object(signals.Calendar, "scheduled", return_value=False):
             report = self.run_signals()
         self.assertFalse((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
         self.assertTrue((self.analyst / "regime" / "regime_history.csv").exists())  # the Risk Manager still reads the weekly regime
@@ -297,7 +298,7 @@ class GateTests(Env):
             self.run_signals()
 
     def test_stale_caps_fail_a_bucket_selected_from_and_only_warn_for_one_that_is_not(self):
-        with mock.patch.object(signals.selector, "bucket_universe", side_effect=lambda md, cfg, rules, b, day: (FRIDAY, [])
+        with mock.patch.object(signals.selector, "bucket_universe", side_effect=lambda md, cfg, rules, b, day: (FRIDAY, ["FAST", "MID"])
                                if b == "SmallCap" else (_ for _ in ()).throw(ValueError("the market caps of 2026-01-02 are older than 7 days"))):
             report = self.run_signals()
         self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
@@ -319,6 +320,12 @@ class GateTests(Env):
     def test_missing_benchmark_row_for_the_rebalance_date_is_a_gate(self):
         self.index(self.days[:-1])
         with self.assertRaisesRegex(Gate, f"missing 1 final session\\(s\\): {FRIDAY}"):
+            self.run_signals()
+
+    def test_a_selected_bucket_with_no_symbols_is_a_gate(self):
+        """B-5: an empty bucket file used to select nothing with status ok, and Risk then sold every holding in the bucket."""
+        self.caps = {"LAX": "LargeCap", "MIX": "MidCap"}  # the day's caps put no name in SmallCap, the bucket selected from
+        with self.assertRaisesRegex(Gate, f"SmallCap: the live cap bucket holds no symbols on {FRIDAY}"):
             self.run_signals()
 
     def test_too_many_tickers_missing_on_the_date_is_a_gate(self):

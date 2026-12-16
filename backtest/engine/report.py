@@ -17,11 +17,12 @@ import math
 import re
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from app.shared.files import atomic
+from app.fileio import write_text_atomic
 from backtest import tax
 from backtest.engine import analyzer
 
@@ -89,7 +90,7 @@ def definitions(rf: float, days: int) -> dict[str, str]:
 
 
 # --- JSON-safe values --------------------------------------------------------------------------------------------------
-def clean(x):
+def clean(x) -> Any:
     """x with JSON types only: dict keys as text, tuples and arrays as lists, numpy scalars as Python ones, NaN/inf/NA as None, dates
     as ISO text (a datetime at midnight as its date), a Path as text."""
     if isinstance(x, dict):
@@ -243,14 +244,14 @@ def verdict_line(rep: dict) -> str:
 
 def write_json(rep: dict, path: Path) -> Path:
     path = Path(path)
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(rep, indent=1, ensure_ascii=False, allow_nan=False), encoding="utf-8"))
+    write_text_atomic(path, json.dumps(rep, indent=1, ensure_ascii=False, allow_nan=False))
     return path
 
 
 def write_html(rep: dict, path: Path) -> Path:
     path = Path(path)
     page = html_page(rep)
-    atomic(path, lambda tmp: tmp.write_text(page, encoding="utf-8"))
+    write_text_atomic(path, page)
     return path
 
 
@@ -288,8 +289,16 @@ def e(x) -> str:
 
 
 # A word that is, or looks like, a web address: anything with "://" (any scheme), any word holding "http", and a bare www. name.
-URL_WORD = re.compile(r"\S*(?:://|http)\S*|\bwww\.\S+", re.IGNORECASE)
+WORD, WWW = re.compile(r"\S+"), re.compile(r"\bwww\.\S+", re.IGNORECASE)
 URL_GAP = "(address left out)"
+
+
+def _scrub(text: str) -> str:
+    """text with each web-address word replaced by URL_GAP; checks word by word so no pattern backtracks over long text."""
+    def word(m: re.Match) -> str:
+        w = m.group()
+        return URL_GAP if "://" in w or "http" in w.lower() else WWW.sub(URL_GAP, w)
+    return WORD.sub(word, text)
 
 
 def _no_urls(x):
@@ -300,7 +309,7 @@ def _no_urls(x):
     if isinstance(x, list):
         return [_no_urls(v) for v in x]
     if isinstance(x, str):
-        return URL_WORD.sub(URL_GAP, x)
+        return _scrub(x)
     return x
 
 

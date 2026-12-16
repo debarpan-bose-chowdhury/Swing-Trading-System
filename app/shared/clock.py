@@ -1,8 +1,8 @@
 """India Standard Time and ISO day arithmetic."""
 
-from datetime import date, timedelta, timezone
+from datetime import date, timedelta
 
-IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
+from app.stage import IST as IST  # defined once in app.stage; app/ imports it from here
 
 
 def iso(d: date) -> str:

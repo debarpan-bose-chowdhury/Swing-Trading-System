@@ -9,8 +9,9 @@ import pandas as pd
 
 from app.analyst.journal import read as read_journal
 from app.analyst.ledger import read_fills
+from app.cli import Gate
 from app.risk import evaluator, nav, tax
-from app.risk.common import SESSION_FINAL, WEEKDAYS, Gate, Report, read_json, risk_dir, run_stage, write_json
+from app.risk.common import SESSION_FINAL, WEEKDAYS, Report, read_json_or_none, risk_dir, run_stage, write_json
 from app.risk.run import final_attempt
 from app.shared import market
 from app.shared.clock import iso
@@ -24,14 +25,14 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         cal = market.calendar(md)
     asof_d = cal.last_final_session(now, SESSION_FINAL)
     asof, risk = iso(asof_d), risk_dir(cfg)
-    status = read_json(risk / "risk_status.json") or {}
+    status = read_json_or_none(risk / "risk_status.json") or {}
     done = status.get("evaluate") or {}
     if done.get("status") == "ok" and done.get("asOf") == asof and not args.force:
         log.info("evaluation for %s already done", asof)
         report.quiet = True
         return
     report.block["asOf"] = asof
-    sig = read_json(risk / "signals" / f"signals_{asof}.json")
+    sig = read_json_or_none(risk / "signals" / f"signals_{asof}.json")
     try:
         if not sig or sig.get("status") != "ok":
             raise Gate(f"Run has not written signals for {asof}")

@@ -10,7 +10,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from app.analyst.common import Gate
+from app.cli import Gate
 from app.risk.common import iso
 from backtest import data as bt_data
 from backtest import parity
@@ -56,20 +56,20 @@ class OnTheSyntheticWorld(World):
         self.replay = lambda acfg, d: self.live(d)
 
     def test_the_backtest_matches_the_apps_replay_on_recent_and_older_dates(self):
-        part = parity.check_targets({}, self.cfg, self.tg, 4, 4, self.replay)
+        part = parity.check_targets(self.cfg, self.tg, 4, 4, self.replay)
         self.assertEqual(len(part["rows"]), 8)
         self.assertEqual({r["status"] for r in part["rows"]}, {"MATCH"}, part["rows"])
 
     def test_a_different_config_is_caught(self):
         other = copy.deepcopy(self.cfg)
         other["strategies"]["BULL"]["LargeCap"]["top_n"] = 1
-        part = parity.check_targets({}, self.cfg, parity.Backtest(self.data, other, self.md.calendar()), 6, 0, self.replay)
+        part = parity.check_targets(self.cfg, parity.Backtest(self.data, other, self.md.calendar()), 6, 0, self.replay)
         self.assertIn("DIFF", {r["status"] for r in part["rows"]})
 
     def test_a_refused_replay_is_reported_not_counted_as_a_mismatch(self):
         def refuse(acfg, d):
             raise Gate("Ticker Data has not finished")
-        part = parity.check_targets({}, self.cfg, self.tg, 2, 0, refuse)
+        part = parity.check_targets(self.cfg, self.tg, 2, 0, refuse)
         self.assertEqual({r["status"] for r in part["rows"]}, {"LIVE_REFUSED"})
         self.assertIn("Ticker Data has not finished", part["rows"][0]["detail"])
 
@@ -78,7 +78,7 @@ class OnTheSyntheticWorld(World):
         def crash(acfg, d):
             raise KeyError("strategies")
         with self.assertRaises(KeyError):
-            parity.check_targets({}, self.cfg, self.tg, 2, 0, crash)
+            parity.check_targets(self.cfg, self.tg, 2, 0, crash)
         err = io.StringIO()
         out = self.root / "out"  # the temp directory, never the checkout
         with (patch.object(parity.config, "load", return_value={"paths": {"data": str(out)}, "universe": {}}),
@@ -99,11 +99,11 @@ class OnTheSyntheticWorld(World):
         pick = next(e["selected"][0] for e in live["buckets"].values() if e["selected"])
         pick["momentum"] = pick["momentum"] * 1.001  # a revised adjusted close: within the stored tolerance
         (folder / f"targets_{d}.json").write_text(json.dumps(live), encoding="utf-8")
-        rows = [r for r in parity.check_targets({}, self.cfg, self.tg, 0, 0, self.replay)["rows"] if r["source"] == "stored"]
+        rows = [r for r in parity.check_targets(self.cfg, self.tg, 0, 0, self.replay)["rows"] if r["source"] == "stored"]
         self.assertEqual([r["status"] for r in rows], ["MATCH"])
         pick["ticker"] = "ZZZ"  # a different pick is never tolerated
         (folder / f"targets_{d}.json").write_text(json.dumps(live), encoding="utf-8")
-        rows = [r for r in parity.check_targets({}, self.cfg, self.tg, 0, 0, self.replay)["rows"] if r["source"] == "stored"]
+        rows = [r for r in parity.check_targets(self.cfg, self.tg, 0, 0, self.replay)["rows"] if r["source"] == "stored"]
         self.assertEqual([r["status"] for r in rows], ["DIFF"])
 
     def test_stored_signals_are_checked_for_regime_rebalance_rule_execution_date_and_caps(self):
@@ -116,13 +116,13 @@ class OnTheSyntheticWorld(World):
         folder = self.root / "data/risk/signals"
         folder.mkdir(parents=True)
         (folder / f"signals_{d}.json").write_text(json.dumps(sig), encoding="utf-8")
-        rows = parity.check_signals({}, rcfg, self.tg, cal)["rows"]
+        rows = parity.check_signals(rcfg, self.tg, cal)["rows"]
         self.assertEqual([r["status"] for r in rows], ["MATCH"], rows)
         sig["regime"]["active"] = "BEAR" if mine["active"] != "BEAR" else "BULL"
         sig["executionDate"] = "1999-01-01"
         sig["exposure"]["finalCap"] = 0.9
         (folder / f"signals_{d}.json").write_text(json.dumps(sig), encoding="utf-8")
-        row = parity.check_signals({}, rcfg, self.tg, cal)["rows"][0]
+        row = parity.check_signals(rcfg, self.tg, cal)["rows"][0]
         self.assertEqual(row["status"], "DIFF")
         self.assertGreaterEqual(len(row["detail"]), 3)
 

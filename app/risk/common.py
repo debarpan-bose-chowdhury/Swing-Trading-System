@@ -1,26 +1,23 @@
 """Shared helpers for the Risk Manager stages: config, lock, status file, logging, run_stage, price history, state files."""
 
-import argparse
 import json
 import logging
-import os
 import re
-import sys
-import time
 from collections.abc import Callable
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
 import pandas as pd
 import pyarrow.compute as pc
 
+from app import fileio, stage
+from app.cli import Gate
 from app.shared import market
-from app.shared.clock import IST, iso
-from app.shared.files import atomic, read_json, safe_path, write_csv
-from app.shared.runs import Busy
+from app.shared.clock import iso
+from app.shared.files import read_json_or_none, run_lock, safe_path, write_csv
 
 CONFIG_PATH = "app/config/risk.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR", "Unknown")
@@ -36,17 +33,13 @@ WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 FLOW_TYPES = ("OPENING", "DEPOSIT", "WITHDRAWAL", "DIVIDEND", "OTHER")
 TABLES = {  # state/*.csv layouts (all strings on disk): name -> (file, columns)
     "positions": ("positions.csv", ["ticker", "bucket", "track_start", "track_source", "last_seen"]),
-    "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "trigger_adj_close", "release_after"]),
+    "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "release_after"]),
     "deferred": ("deferred_drops.csv", ["ticker", "drop_date", "anniversary", "entry_date"]),
 }
 
 
-class Gate(Exception):
-    """A run precondition is not met yet; the scheduler's hourly retry tries again (exit 3)."""
-
-
 def write_json(path: Path, obj) -> None:
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(obj, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(safe_path(path), json.dumps(obj, indent=2))
 
 
 def is_date(v) -> bool:
@@ -68,7 +61,7 @@ def _int(v, minimum: int) -> bool:
 
 
 def load_config(stage: str = "run") -> dict:
-    cfg = json.loads(safe_path(CONFIG_PATH).read_text(encoding="utf-8"))
+    cfg = fileio.read_json(safe_path(CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     validate(cfg, stage)
     return cfg
@@ -79,8 +72,8 @@ def validate(cfg: dict, stage: str) -> None:
 
     Adds cfg["buckets"] (cap buckets, highest first) and cfg["costs"] (the Analyst's cost model, read-only).
     """
-    meta = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
-    analyst = json.loads(Path(cfg["paths"]["analystConfig"]).read_text(encoding="utf-8"))
+    meta = fileio.read_json(cfg["paths"]["metadataConfig"])
+    analyst = fileio.read_json(cfg["paths"]["analystConfig"])
     cfg["buckets"], cfg["costs"] = [b["name"] for b in meta["filter"]["capBuckets"]], analyst["costs"]
     cfg["rebalanceSchedule"] = analyst["rebalance"]["schedule"]
     buckets = cfg["buckets"]
@@ -149,38 +142,6 @@ def risk_dir(cfg: dict) -> Path:
     return Path(cfg["paths"]["risk"])
 
 
-@contextmanager
-def run_lock(cfg: dict, log: logging.Logger):
-    path = safe_path(risk_dir(cfg) / ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and time.time() - path.stat().st_mtime > cfg["lock"]["staleAfterHours"] * 3600:
-        log.warning("Taking over a stale run lock")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Busy from None
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{os.getpid()} {datetime.now(IST).isoformat(timespec='seconds')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
-
-
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["logs"]) / f"risk_{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"risk.{stage}")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
-
-
 @dataclass
 class Report:
     """What one run did; its `block` becomes this stage's entry in risk_status.json and the digest email."""
@@ -205,7 +166,7 @@ class Report:
 
 def write_status(cfg: dict, report: Report, now: datetime) -> None:
     path = risk_dir(cfg) / "risk_status.json"
-    data = read_json(path) or {}
+    data = read_json_or_none(path) or {}
     block = {"status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"), **report.block}
     for k in report.keep:
         block.setdefault(k, data.get(report.stage, {}).get(k))
@@ -213,71 +174,18 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
     write_json(path, data)
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm the stage's and the market data config load; no network, store, lock, log file or data writes."""
-    try:
-        load_config(stage)
-        market.check_config()
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
+def _call(run, cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> None:
+    """Run a risk stage; a read the market data update held past lock.readerWaitSeconds is a gate (exit 3), retried like data not
+    ready yet. No market data store (market.NoStore) is a failure whose console line is its message."""
+    with market.busy_as(Gate):
+        run(cfg, now, log, report, args)
 
 
-def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met (a store the market data update holds
-    too), 1 failure (no market data store: one line, no traceback).
-
-    run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
-    """
-    parser = argparse.ArgumentParser(prog=f"app.risk.{stage}")
-    parser.add_argument("--check", action="store_true")
-    parser.add_argument("--force", action="store_true")
-    if extra_args:
-        extra_args(parser)
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    if args.check:
-        sys.exit(check_stage(stage))
-
-    from app.shared import mailer  # local import keeps smtplib out of the other modules
-
-    now = datetime.now(IST)
-    try:
-        cfg = load_config(stage)
-    except Exception as e:  # invalid config: fail with a digest if the mail block is readable
-        print(f"{stage}: config invalid: {e}", file=sys.stderr)
-        raw = read_json(safe_path(CONFIG_PATH)) or {}
-        if "mail" in raw:
-            mailer.send(raw, f"[Risk] {stage} FAILED {now.date()}", f"Config invalid: {e}", logging.getLogger("risk"))
-        sys.exit(1)
-    log = setup_logging(stage, cfg, now.date())
-    report = Report(stage)
-    try:
-        with run_lock(cfg, log):
-            try:
-                run(cfg, now, log, report, args)
-            except Gate as g:
-                log.warning("gate not met: %s", g)
-                sys.exit(3)
-            except market.Busy:  # a read the market data update held past its wait: retried, like a gate
-                log.warning("gate not met: %s", market.BUSY)
-                sys.exit(3)
-            except market.NoStore as e:  # no retry makes the store: one plain line, no traceback
-                log.error("%s failed: %s", stage, e)
-                report.error = str(e)
-            except Exception as e:
-                log.exception("%s failed", stage)
-                report.error = str(e) or repr(e)
-            if not report.quiet:
-                now = datetime.now(IST)
-                write_status(cfg, report, now)
-                mailer.send(cfg, *report.digest(now), log)
-    except Busy:
-        log.error("busy: another stage holds the run lock")
-        sys.exit(2)
-    if report.error:
-        sys.exit(1)
+COMPONENT = stage.Component(
+    "risk", load_config=load_config, config_file=lambda: str(safe_path(CONFIG_PATH)), logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    call=_call, check=lambda cfg: market.check_config(), lock=lambda cfg: run_lock(cfg, "risk"), report=Report,
+    finish=write_status, force=True)
+run_stage = partial(stage.run_stage, COMPONENT)
 
 
 # --- dates and trading days --------------------------------------------------------------------------------------
@@ -411,7 +319,7 @@ def load_state(folder: Path) -> dict:
     st = {name: read_table(folder / file, cols) for name, (file, cols) in TABLES.items()}
     raw = folder / "ladder_state.json"
     if raw.exists():
-        ladder = read_json(raw)
+        ladder = read_json_or_none(raw)
         if ladder is None:
             raise ValueError(f"{raw} is corrupt; restore it from backup/ or delete it and use ladder.restartFrom")
         st["ladder"] = ladder

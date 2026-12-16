@@ -110,7 +110,7 @@ forked); with one worker the cases run one after another in the run's own proces
 ```mermaid
 flowchart TB
   subgraph cli["backtest/run.py (runner and CLI)"]
-    plan[prepare: validate, lock, TRI check, pin holdout]
+    plan[validate: configs, strategy, lock, TRI, PIT, price files, sessions; then pin the holdout]
     sim[simulate: build engine, run loop]
     res[build_result: tax, windows, holdout, verdict]
     cmp[compare: process pool]
@@ -151,7 +151,7 @@ flowchart TB
 | `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `data.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored; compat returns the index's own dates and carries nothing. |
 | `feed.py` | Point-in-time market data. | Built once from `PitData`; `at(asof)` gives an `AsOf` view whose `store` has the two tiers the live code reads (`read_fresh`: the last 400 calendar days, `read_archive`: older), both `iloc` slices cut at the session; `open`, `bar`, `prev_close`, `adv_value` (strictly before the session), `has_row`, `last_date`, `last_close`, `bench_close`. |
 | `broker.py` | The order queue and the fill at each session's open. | Order lifetime `fill.carryOverDays`; oldest submission first; a ticker and side fills at most once per session; remainders from the cap or a lock, replaced by a new order of the same ticker and side (ADR 8). |
-| `execution.py` | Fill models. | `execute()` wraps `app.risk.shadow.fill_action`; `FixedSlippage`, `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
+| `execution.py` | Fill models. | `execute()` wraps `app.risk.shadow.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
 | `ledger.py` | Cash, positions, fills, dividends, write-offs. | Paise rounding per fill or once a session (ADR 11); positions settle at `close_session()`, buys first; `delist()` with a grace and a write-off share (ADR 15); no I/O. |
 | `loop.py` | The day loop. | Wires feed, ledger and broker to a strategy; builds the strategy's `View`; returns a `Result` (NAV, fills, reasons, warnings, dividends, write-offs, restarts). |
 | `analyzer.py` | Metrics. | Return and risk metrics from `app.risk.evaluator.perf`, drawdown spells, TradingView-style extras, trade figures from FIFO round trips, benchmark comparison, per-year returns, stress windows. |
@@ -163,7 +163,7 @@ flowchart TB
 | Part | Job |
 |---|---|
 | `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--check`. |
-| `backtest/config.py` | Validation per section; a run validates only what it uses; removed keys are refused with a hint. |
+| `backtest/config.py` | Validation per section; a run validates only what it uses; an unknown overlay key or `--set` path is refused, naming the file and the key. |
 | `backtest/tax.py` | FIFO lots, tax by sale date from the dated schedule, post-tax curve, taxed buy-and-hold of the benchmark. |
 | `backtest/data.py`, `pit.py` | Read the market data store (prices, index, point-in-time membership, dividends, TRI; cut before the holdout for a locked run) into `PitData`. |
 | `backtest/dividends.py`, `surv_proxy.py`, `checks.py` | Dividends loader, the surveillance proxy (off by default), calendar check and anomaly scan. |
@@ -184,8 +184,8 @@ sequenceDiagram
   U->>R: python -m backtest.run [--overlay ...] [--open-holdout]
   R->>R: load + validate config, read index
   R->>H: peek start (no write)
-  R->>R: refuse a locked end, check TRI covers the span
-  R->>H: pin start (first time only)
+  R->>R: refuse a locked end, check TRI, PIT universe, price files, sessions, minRows
+  R->>H: pin start (first time only, after every check)
   R->>R: load PitData, cut before holdout start (locked run)
   R->>L: run(feed, strategy, broker, ledger, sessions, ...)
   loop every session
@@ -212,7 +212,7 @@ sequenceDiagram
 
 ### Compare
 
-`--compare` prepares every case in the parent (validation, lock, TRI check), runs the cases
+`--compare` validates every case in the parent (the same checks as a run), pins the holdout once all have passed, runs the cases
 in a spawned process pool (one native thread each, min(`compute.workers` or `--workers`, number of cases) processes; one means
 one after another in the parent), and the parent writes every report and prints one table.
 

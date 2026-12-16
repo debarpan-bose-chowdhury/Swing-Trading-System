@@ -2,11 +2,13 @@ __pycache__/
 *.py[cod]
 .venv/
 .coverage
-coverage.xml
+coverage*.xml
 build/
 dist/
 *.egg-info/
 app/data/
+# a write a crash cut short (app/fileio.py writes <file>.<pid>.tmp)
+*.tmp
 
 .env
 *.env

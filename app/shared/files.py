@@ -1,13 +1,15 @@
-"""Safe paths, atomic writes and a JSON reader."""
+"""Safe paths, the app's CSV writer, the tolerant state-file reader and the stages' run lock, over app.fileio (the one atomic
+writer, read_json and exclusive_lock)."""
 
 import json
 import os
-import time
+from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
-REPLACE_ATTEMPTS = 6
+from app import fileio
 
 
 def safe_path(path: str | Path) -> Path:
@@ -19,30 +21,20 @@ def safe_path(path: str | Path) -> Path:
     return Path(full)
 
 
-def atomic(path: Path, write) -> None:
-    """Write via write(tmp_path), then atomically rename over path."""
-    path = safe_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    write(tmp)
-    for attempt in range(REPLACE_ATTEMPTS):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            # Windows: a sync client (OneDrive), indexer or antivirus can briefly hold the destination open.
-            if attempt == REPLACE_ATTEMPTS - 1:
-                raise
-            time.sleep(0.1 * 2**attempt)
-
-
 def write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
-    atomic(path, lambda tmp: df.to_csv(tmp, index=False, **kw))
+    """Write df as CSV, without the index, atomically (app.fileio), to a path inside the working directory."""
+    fileio.write_text_atomic(safe_path(path), df.to_csv(index=False, **kw))
 
 
-def read_json(path: Path):
-    """The parsed file, None when it is missing or unreadable."""
+def read_json_or_none(path: Path) -> Any:
+    """The parsed file, None when it is missing or unreadable. Only for state files that may be either; configs and every other
+    input use app.fileio.read_json."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def run_lock(cfg: dict, folder: str) -> AbstractContextManager[None]:
+    """The run lock of the stages that write cfg["paths"][folder] (app.fileio.exclusive_lock): `<folder>/.lock`."""
+    return fileio.exclusive_lock(safe_path(Path(cfg["paths"][folder]) / ".lock"), stale_after_hours=cfg["lock"]["staleAfterHours"])

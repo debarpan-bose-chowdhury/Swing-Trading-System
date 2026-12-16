@@ -678,3 +678,36 @@ def test_the_pool_runs_at_most_one_process_per_cpu(monkeypatch):
         assert pool._max_workers == 1
     finally:
         pool.shutdown()
+
+
+def test_the_main_process_wakes_while_the_pool_works(threads, monkeypatch):
+    """The wait for the pool is timed, so the main process wakes while a try still runs. On Windows a Ctrl-C handler only
+    runs when the main thread's wait returns; an untimed wait held the "stopping" message until a try finished (seen on
+    Beast, 14 Dec 2026)."""
+    release = threading.Event()
+
+    class Slow:
+        def evaluate(self, params, start, end):
+            release.wait(10)
+            return params["x"]
+
+    waits = []
+    real_wait = runner.wait
+
+    def watched(pending, timeout=None, return_when=None):
+        done, rest = real_wait(pending, timeout=timeout, return_when=return_when)
+        waits.append((timeout, len(done)))
+        if not done:  # the main process woke with the try still running: let the try finish
+            release.set()
+        return done, rest
+
+    monkeypatch.setattr(runner, "wait", watched)
+    monkeypatch.setattr(runner, "_POLL_SECONDS", 0.05)
+    evaluations = runner._Evaluations(2, Slow, START, LOCKED)
+    try:
+        results = sorted(evaluations.run([(0, {"x": 1}), (1, {"x": 2})]))
+    finally:
+        evaluations.close()
+    assert results == [(0, 1, None), (1, 2, None)]
+    assert all(timeout == 0.05 for timeout, _ in waits)
+    assert waits[0][1] == 0

@@ -84,7 +84,7 @@ def table(df: pd.DataFrame, by: str) -> pd.DataFrame:
     return t.round(4)
 
 
-def by_state(result, data) -> pd.DataFrame:
+def by_state(result) -> pd.DataFrame:
     """Days, average invested share, and the strategy's and the index's compounded return, per active regime and per ladder rung."""
     nav = result.nav.copy()
     nav["ret"] = nav.nav.pct_change().fillna(0.0)  # flows are none in a backtest, so the NAV change is the return
@@ -119,5 +119,5 @@ def report(result, data, c: dict, capital: float) -> tuple[pd.DataFrame, str]:
              f"avg win {closed[closed.net > 0].ret.mean():.2%}  avg loss {closed[closed.net <= 0].ret.mean():.2%}"]
     for by in ("exitReason", "buyReason", "bucket", "entryRegime", "holdBand", "sellYear"):
         parts.append(f"\nby {by}\n{table(df, by).to_string()}")
-    parts.append(f"\nby regime and ladder rung\n{by_state(result, data).to_string(index=False)}")
+    parts.append(f"\nby regime and ladder rung\n{by_state(result).to_string(index=False)}")
     return df, "\n".join(parts)

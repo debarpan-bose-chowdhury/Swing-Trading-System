@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from app import cli
 from app.shared.market import index_history
 from backtest import config
 from backtest.dividends import Dividends
@@ -42,8 +43,8 @@ DIVIDEND_COLS = ["Ticker", "ExDate", "Amount"]
 log = logging.getLogger(__name__)
 
 
-class MissingInput(Exception):
-    """Upstream data the stage needs is not there yet (exit 3)."""
+class MissingInput(cli.Gate):
+    """Upstream data the stage needs is not there yet (exit 3; a cli.Gate, so hpo/run.py and the stage runner treat it as one)."""
 
 
 def open_market(home: Path | None = None) -> MarketData:

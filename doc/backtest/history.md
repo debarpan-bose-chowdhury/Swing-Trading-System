@@ -4,7 +4,7 @@
 > the metadata pipeline and the backtest's own data stages (`bhav`, `universe`, `prep`, `pituniverse`). The names below are
 > history; the current commands are in `doc/backtest/guide.md`.
 
-> **Current design: `Backtest_Engine_TDD.md`.** This file is the decision history, the real-data findings and the runtime measurements; where they differ, the TDD is right (for example the tests now live in `tests/backtest`, and `universe.mode: "pit"` is built).
+> **Current design: `doc/backtest/architecture.md` (how it is built) and `doc/backtest/guide.md` (how to use it).** This file is the decision history, the real-data findings and the runtime measurements as they were written; where they differ, those two documents and the code are right (for example the tests now live in `tests/backtest`, and `universe.mode: "pit"` is built).
 
 Companion to `Backtest Engine.docx` (the TDD). The TDD stays the requirements source; where this plan differs, the difference is listed in section 1 and was decided with you. Written 2026-10-03 from a read of `app/risk/*`, `app/analyst/*`, `app/market/*` and `app/config/*`.
 
@@ -30,7 +30,7 @@ Defaults I took from the code (reverse any of them):
 - **DP charge:** per sell fill (per scrip per day), as `costs.sell_charges` and `shadow.apply` do. The TDD's "once per sell day" is read as loose wording. A single round trip is still Rs 293.28.
 - **Entry date:** decisions (deferral rule) keep the live book's first-buy entry date; tax uses true FIFO lots. The report states how often the two views disagree.
 - **Trial registry:** append-only JSON lines (stdlib, atomic append), not Parquet, which cannot be appended cheaply.
-- **Tests:** `tests/backtest`, run with `uv run --project backtest pytest -c backtest/pyproject.toml`. The root `pytest` (coverage of `app`) is untouched.
+- **Tests:** `tests/backtest`, run with `uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest`. The root `pytest` (coverage of `app`) is untouched.
 - **Stress windows (config, editable):** 2008 crisis 2008-09-01..2009-03-31, 2013 taper 2013-05-22..2013-09-30 plus 2015-08-01..2016-02-29, COVID 2020-02-01..2020-12-31, 2022 calendar year plus 2024-06-03..2024-06-10.
 - **Objectives:** post-tax CAGR (max), max drawdown (min) and ulcer index (min), all on the post-tax curve.
 
@@ -119,7 +119,7 @@ After the loop, `tax.py` turns the fill stream into FIFO lots, charges tax at ea
 
 ## 8. Progress and deviations (updated after Phase 5)
 
-Done and pushed: phases 0 to 5 (see `git log`). Offline tests: `uv run --project backtest pytest -c backtest/pyproject.toml`.
+Done and pushed: phases 0 to 5 (see `git log`). Offline tests: `uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest`.
 
 Deviations from sections 1 to 7, all decided with you or forced by the code:
 - **Account size:** a Rs 1 lakh account never trades under the live `risk.json` (smallest position the sizer can open is below `minNewOrderInr` 25,000). You chose to keep Rs 1 lakh and tune the sizing minimums, name caps and risk per position (`params.json`, group "sizing"). Until a value is confirmed a plain `--single` run at the live config makes no trades.
@@ -241,4 +241,4 @@ Sweep on 150 Yahoo splits: volume-only detector at 0.4 tolerance 52% recall; at 
 - A held name whose series has ended is closed on the first session after its last row, at that row's Close times (1 - write-off), with no charges (`fills.vanish`, called by `replay.simulate(vanish_haircut=...)`). The exit is a SELL fill, so tax, the book and the reports treat it like a sale; `Result.vanished` and the report's `vanished` block list the exits and the rupees written off. Series cut by an unresolved break lose their early history, they do not end, so they are not vanishers.
 - Caveats: the derived (bhavcopy) names carry no dividends, which understates their total return; the knowledge that a series ended is used only to force the exit, never in a decision (decide() sees nothing past asof); a stale Yahoo series in "today" mode would also be exited.
 - `python -m backtest.run --compare` runs today's names, then the point-in-time universe at write-offs 0%, 50% and 100% (`universe.vanishHaircuts`), prints post-tax CAGR, max drawdown, Sharpe, exits and rupees written off, and writes one report per case (`run_*_today.json`, `run_*_pit_h0.json`, ...). It is refused until `universe.adjustValidated` is true.
-- Tests moved: `tests/app` (the app, run with `uv run pytest`) and `tests/backtest` (`uv run --project backtest pytest -c backtest/pyproject.toml`). Backtest file loaders (config, params schema, dividends, link files) go through the app's `safe_path`, which closes the SonarCloud path-traversal findings; tests that change the working directory read the shipped config straight from the checkout (`tests/backtest/helpers.repo_config`).
+- Tests moved: `tests/app` (the app, run with `uv run pytest tests/app`) and `tests/backtest` (`uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest`). Backtest file loaders (config, params schema, dividends, link files) go through the app's `safe_path`, which closes the SonarCloud path-traversal findings; tests that change the working directory read the shipped config straight from the checkout (`tests/backtest/helpers.repo_config`).

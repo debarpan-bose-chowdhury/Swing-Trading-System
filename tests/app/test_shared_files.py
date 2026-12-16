@@ -1,16 +1,20 @@
-"""app.shared.files (paths kept inside the working directory, atomic writes) and app.shared.mailer (the digest email)."""
+"""app.shared.files (paths kept inside the working directory, the CSV writer, the state-file reader, the run lock) and app.shared.mailer
+(the digest email)."""
 
 import logging
 import os
 import smtplib
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
 
+from app.cli import Busy
 from app.shared import files, mailer
+from tests.pids import dead_pid
 
 LOG = logging.getLogger("test")
 MAIL = {"smtpHost": "smtp.test", "smtpPort": 587, "sender": "a@test", "recipients": ["b@test"]}
@@ -44,25 +48,47 @@ class FilesTests(InTempDir):
         files.write_csv(pd.DataFrame({"a": [1]}), target)
         self.assertEqual([p.name for p in target.parent.iterdir()], ["f.csv"])
 
-    def test_atomic_retries_a_transiently_locked_destination(self):
-        target, real = self.root / "f.txt", files.os.replace
-        calls = []
+    def test_read_json_or_none_gives_none_for_a_missing_or_unreadable_state_file(self):
+        (self.root / "bad.json").write_text("{", encoding="utf-8")
+        (self.root / "ok.json").write_text('{"a": 1}', encoding="utf-8")
+        self.assertEqual([files.read_json_or_none(self.root / n) for n in ("none.json", "bad.json", "ok.json")], [None, None, {"a": 1}])
 
-        def flaky(src, dst):
-            calls.append(src)
-            if len(calls) < 3:
-                raise PermissionError(13, "Access is denied")
-            real(src, dst)
 
-        with patch("app.shared.files.os.replace", side_effect=flaky), patch("app.shared.files.time.sleep"):
-            files.atomic(target, lambda tmp: tmp.write_text("ok"))
-        self.assertEqual((len(calls), target.read_text()), (3, "ok"))
+class RunLockTests(InTempDir):
+    """files.run_lock is app.fileio.exclusive_lock on `<paths[folder]>/.lock` (the run lock cases the deleted market stages' tests held, P1-1)."""
 
-    def test_atomic_gives_up_when_the_destination_stays_locked(self):
-        with patch("app.shared.files.os.replace", side_effect=PermissionError(13, "denied")) as rep, patch("app.shared.files.time.sleep"):
-            with self.assertRaises(PermissionError):
-                files.atomic(self.root / "f.txt", lambda tmp: tmp.write_text("x"))
-        self.assertEqual(rep.call_count, files.REPLACE_ATTEMPTS)
+    def setUp(self) -> None:
+        super().setUp()
+        self.cfg.update(paths={"analyst": "data/analyst"}, lock={"staleAfterHours": 6})
+        self.lock = self.root / "data/analyst/.lock"
+
+    def test_lock_is_exclusive_and_released_after_an_error(self):
+        with files.run_lock(self.cfg, "analyst"):
+            self.assertEqual(self.lock.read_text(), str(os.getpid()))
+            with self.assertRaises(Busy), files.run_lock(self.cfg, "analyst"):
+                pass
+        self.assertFalse(self.lock.exists())
+        with self.assertRaises(ValueError), files.run_lock(self.cfg, "analyst"):
+            raise ValueError
+        self.assertFalse(self.lock.exists())
+
+    def test_a_live_lock_is_never_taken_over_and_a_dead_one_is(self):
+        self.lock.parent.mkdir(parents=True)
+        self.lock.write_text(str(os.getppid()))
+        old = time.time() - 7 * 3600
+        os.utime(self.lock, (old, old))
+        started = patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400)  # the machine has run for longer
+        with started, self.assertRaisesRegex(Busy, rf"held by process {os.getppid()}, for 7.0 hours \(more than staleAfterHours 6\)"):
+            with files.run_lock(self.cfg, "analyst"):
+                pass
+        self.lock.write_text(str(dead_pid()))
+        with files.run_lock(self.cfg, "analyst"):
+            self.assertEqual(self.lock.read_text(), str(os.getpid()))
+
+    def test_a_lock_outside_the_working_directory_is_refused(self):
+        self.cfg["paths"]["analyst"] = "../escape"
+        with self.assertRaises(ValueError), files.run_lock(self.cfg, "analyst"):
+            pass
 
 
 class MailerTests(InTempDir):

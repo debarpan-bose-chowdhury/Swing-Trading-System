@@ -12,18 +12,18 @@ import pandas as pd
 
 from app.analyst import costs
 from app.analyst.ledger import read_fills
+from app.cli import Gate
 from app.risk import ladder, monitor, nav, shadow, sizer, surveillance
 from app.risk.common import (
     RETRY_MINUTES,
     SESSION_FINAL,
     WEEKDAYS,
     Context,
-    Gate,
     Portfolio,
     Report,
     add_trading_days,
     load_state,
-    read_json,
+    read_json_or_none,
     risk_dir,
     run_stage,
     save_state,
@@ -32,7 +32,7 @@ from app.risk.common import (
 )
 from app.shared import market
 from app.shared.clock import IST, iso
-from app.shared.market import Calendar, MarketData, scheduled
+from app.shared.market import Calendar, MarketData
 
 SCHEMA_VERSION = 1
 DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -51,7 +51,7 @@ def targets_deadline(cfg: dict, asof: date) -> datetime:
 
 
 def read_targets(cfg: dict, name: str) -> dict | None:
-    t = read_json(Path(cfg["paths"]["analyst"]) / "targets" / name)
+    t = read_json_or_none(Path(cfg["paths"]["analyst"]) / "targets" / name)
     return t if t and t.get("status") == "ok" and t.get("schemaVersion") == 1 else None
 
 
@@ -78,7 +78,7 @@ def check_gate(cfg: dict, md: MarketData, cal: Calendar, asof: str, now: datetim
         raise Gate("; ".join(problems))  # the freshness guard: never a silent run on a store that is behind
     if index_close(md, cfg, asof) is None:
         raise Gate(f"the {cfg['evaluator']['benchmark']} series has no row for {asof}")
-    led = (read_json(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}
+    led = (read_json_or_none(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}
     good = led.get("lastGoodRunDate")
     if led.get("status") not in ("ok", "partial") or not good or trading_days_between(cal, good, asof) > cfg["gate"]["maxLedgerLagTradingDays"]:
         raise Gate(f"the Ledger has not succeeded for {asof} (last good run {good})")
@@ -114,11 +114,11 @@ def adv_cap_qty(ctx: Context, p: dict) -> float:
 
 def untracked(cfg: dict) -> list[str]:
     """Broker holdings the Ledger does not track, as its last run recorded them in analyst_status.json."""
-    return ((read_json(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}).get("untracked", [])
+    return ((read_json_or_none(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}).get("untracked", [])
 
 
-def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.DataFrame | None, bench: float, regimes: tuple, now: datetime,
-           run_id: str, untracked: list[str]) -> dict:
+def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.DataFrame | None, bench: float, regimes: tuple, run_id: str,
+           untracked: list[str]) -> dict:
     """Everything one portfolio produces for asOf, without reading or writing its files: {signal, nav_row, state, ...}.
 
     st is the portfolio's state (load_state), navs its NAV history (nav.read_nav), untracked the Ledger's untracked symbols.
@@ -165,7 +165,7 @@ def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.
 
     cool = st["cooldown"][~st["cooldown"].ticker.isin([a["ticker"] for a in buys if a["kind"] == "ENTRY"])]
     cool = cool[cool.trigger_date >= iso(date.fromisoformat(asof) - timedelta(weeks=52))]
-    new = [{"ticker": a["ticker"], "trigger_date": asof, "trigger_adj_close": by[a["ticker"]]["adj"],
+    new = [{"ticker": a["ticker"], "trigger_date": asof,
             "release_after": iso(add_trading_days(ctx.cal, date.fromisoformat(asof), cfg["cooldown"]["stopTradingDays"]))}
            for a in actions if a["reason"] == "STOP" and a["ticker"] not in set(cool.ticker)]
     cool = pd.concat([cool, pd.DataFrame(new, columns=cool.columns).astype(str)], ignore_index=True) if new else cool
@@ -206,7 +206,7 @@ def commit(pf: Portfolio, out: dict, now: datetime) -> Path:
     return path
 
 
-def housekeeping(cfg: dict, asof: str, today: date, log: logging.Logger) -> None:
+def housekeeping(cfg: dict, asof: str, today: date) -> None:
     """Backup state/, nav/, shadow/; purge old backups, surveillance files and signal files."""
     risk = risk_dir(cfg)
     for name in ("state", "nav", "shadow"):
@@ -237,13 +237,18 @@ def read_book(cfg: dict) -> pd.DataFrame:
     return df.astype({"qty": "int64", "avg_price": "float64"})
 
 
+def check_config(cfg: dict, now: datetime) -> None:
+    """`--check`: cash_flows.csv reads as the run reads it (nav.read_flows)."""
+    nav.read_flows(cfg, iso(now.date()))
+
+
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:
     md = md or market.open_market()
     with market.busy_as(Gate):  # before the calendar the day isn't known: a store the update holds is a plain retry
         cal = market.calendar(md)
     asof_d = cal.last_final_session(now, SESSION_FINAL)
     asof = iso(asof_d)
-    old = read_json(risk_dir(cfg) / "signals" / f"signals_{asof}.json")
+    old = read_json_or_none(risk_dir(cfg) / "signals" / f"signals_{asof}.json")
     if old and old.get("status") == "ok" and not args.force:
         log.info("signals_%s.json already exists; no new bar", asof)
         report.quiet = True
@@ -263,9 +268,9 @@ def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime
     """The run for asof_d inside one snapshot of the store: the gate (on the final attempt an unmet one fails the run), NAV, the
     Risk Monitor, the Sizer, the signal file, the shadow portfolio and housekeeping."""
     asof, risk = iso(asof_d), risk_dir(cfg)
-    status = read_json(risk / "risk_status.json") or {}
+    status = read_json_or_none(risk / "risk_status.json") or {}
     ctx = Context(cfg, asof, cal, md, log, {}, last_good=(status.get("run") or {}).get("lastGoodAsOf"),
-                  rebalance=cal.live_rebalance_date(asof_d) == asof_d and scheduled(asof_d, cfg["rebalanceSchedule"]), reader=market.history)
+                  rebalance=cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, cfg["rebalanceSchedule"]), reader=market.history)
     try:
         T, notes = check_gate(cfg, md, cal, asof, now, ctx)
         ctx.targets, ctx.buckets_of, ctx.surv = T, bucket_symbols(md, cfg, asof), surveillance.load(md, cfg, cal, asof)
@@ -287,7 +292,7 @@ def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime
     run_id = f"risk-{now.isoformat(timespec='seconds')}"
 
     outside = untracked(cfg)
-    out = decide(ctx, actual, load_state(actual.state), nav.read_nav(actual.nav_file), flows, bench, (cur, regimes), now, run_id, outside)
+    out = decide(ctx, actual, load_state(actual.state), nav.read_nav(actual.nav_file), flows, bench, (cur, regimes), run_id, outside)
     lines = list(notes)
     if ctx.surv["status"] != "ok" and ctx.surv["gaps"]:
         lines.append(f"Surveillance gaps: NSE no longer serves the lists of {', '.join(ctx.surv['gaps'])}; the last known lists stay in use")
@@ -298,7 +303,7 @@ def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime
             shadow.seed(cfg, actual, asof)
             out["state"]["ladder"]["shadowStartDate"] = asof
         spf = shadow.apply(ctx)
-        shadow_out = decide(ctx, spf, load_state(spf.state), nav.read_nav(spf.nav_file), None, bench, (cur, regimes), now, run_id, outside)
+        shadow_out = decide(ctx, spf, load_state(spf.state), nav.read_nav(spf.nav_file), None, bench, (cur, regimes), run_id, outside)
         lines += [f"Shadow warning: {w}" for w in ctx.warnings] + [
             f"Shadow: {len(shadow_out['signal']['actions'])} signals, rung {shadow_out['signal']['ladder']['rung']}"
         ]
@@ -309,7 +314,7 @@ def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime
     sig = out["signal"]
     report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), weekly=bool(T), rung=sig["ladder"]["rung"], signalsFile=f"signals/{path.name}")
     try:
-        housekeeping(cfg, asof, now.date(), log)
+        housekeeping(cfg, asof, now.date())
     except OSError as e:
         log.warning("housekeeping failed: %r", e)
         lines.append("Backup/purge failed; see the log")
@@ -339,4 +344,4 @@ def digest(sig: dict, notes: list[str]) -> list[str]:
 
 
 if __name__ == "__main__":
-    run_stage("run", run)
+    run_stage("run", run, check_config=check_config)

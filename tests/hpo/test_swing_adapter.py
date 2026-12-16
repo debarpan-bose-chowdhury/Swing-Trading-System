@@ -1,11 +1,13 @@
 """The swing adapter on the backtest's synthetic world: the strategies' spaces, one evaluation of live_rules (returns before
 the holdout, every goal key, the exposure metrics), the lifetime try key, the holdout guard (read-only), the overlay checks,
-the in-sample start and the picklable factory."""
+the in-sample start, the picklable factory and the hash of the code a study runs on."""
 
 import contextlib
 import copy
+import io
 import json
 import pickle
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +17,7 @@ import pytest
 from backtest import config as backtest_config
 from backtest import data as bt_data
 from backtest import run as backtest_run
+from hpo import run as hpo_run
 from hpo.adapters import swing
 from hpo.adapters.swing import (
     ENGINE,
@@ -25,6 +28,8 @@ from hpo.adapters.swing import (
     candidate_overrides,
     changed_overrides,
     check_overlays,
+    code_files,
+    code_hash,
     config_fingerprint,
     in_sample_start,
     try_key,
@@ -32,6 +37,7 @@ from hpo.adapters.swing import (
 from hpo.core.objectives import DEFAULT_CAPS, GOALS, score
 from hpo.core.ports import TrialResult
 from hpo.core.space import space_from_plain
+from hpo.core.store import TrialStore
 from hpo.core.study import load_study
 from marketdata.core.models import Action
 from marketdata.core.universe import Membership
@@ -126,6 +132,39 @@ def test_candidate_overrides_stack_on_the_study_overlays(tmp_path, strategy, ove
     base = cls.read_params(*backtest_config.app_configs(backtest_run.load_config(overlays, strategy=strategy)))
     assert {key: value for key, value in read.items() if key not in params} == {key: value for key, value in base.items() if key not in params}
     assert candidate_overrides(strategy, overlays, {}) == {"risk": {}, "analyst": {}}
+
+
+def copy_code(to: Path, crlf: bool = False) -> Path:
+    """The files code_hash reads in this checkout, copied under to (with CRLF line ends when crlf): another checkout."""
+    for name in code_files(swing.REPO):
+        target = to / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        data = (swing.REPO / name).read_bytes()
+        target.write_bytes(data.replace(b"\n", b"\r\n") if crlf else data)
+    return to
+
+
+def test_code_hash_covers_what_scores_a_try_and_not_the_report():
+    files = code_files(swing.REPO)
+    assert {"hpo/adapters/swing.py", "backtest/run.py", "backtest/tax.py", "backtest/dividends.py", "backtest/data.py", "marketdata/api.py",
+            "app/strategy/live_rules.py", "app/risk/sizer.py"} <= set(files)
+    assert "hpo/core/report.py" not in files and "hpo/run.py" not in files
+    assert files == sorted(files) and all(name.endswith(".py") and "\\" not in name for name in files)
+
+
+def test_code_hash_is_the_same_in_another_checkout_and_with_crlf(tmp_path):
+    """Two checkouts at different roots, one with CRLF line ends (git on Windows), hash alike."""
+    first = code_hash(swing.REPO)
+    assert len(first) == 64
+    assert code_hash(copy_code(tmp_path / "a" / "deeper")) == first
+    assert code_hash(copy_code(tmp_path / "b", crlf=True)) == first
+
+
+def test_code_hash_sees_a_comment_edit(tmp_path):
+    root = copy_code(tmp_path)
+    with (root / "backtest/tax.py").open("a", encoding="utf-8") as f:
+        f.write("# a comment\n")
+    assert code_hash(root) != code_hash(swing.REPO)
 
 
 def load_study_text(data: dict):
@@ -265,9 +304,9 @@ class TestSwingAdapter(SwingWorld):
             check_overlays("live_rules", [over])
 
     def test_an_invalid_config_is_named_as_such(self):
-        costs = self.overlay("costs", {"overrides": {"risk": {"costs": {"brokerage": 0}}}})
-        with pytest.raises(ValueError, match="can't be read or the config is invalid: overrides.risk.costs has no effect"):
-            check_overlays("live_rules", [costs])
+        buffer = self.overlay("buffer", {"overrides": {"risk": {"sizing": {"cashBufferPct": 5}}}})
+        with pytest.raises(ValueError, match="can't be read or the config is invalid: sizing: percentages must be in"):
+            check_overlays("live_rules", [buffer])
 
     def test_an_overlay_cannot_move_the_holdout(self):
         """The guard reads the holdout from the base config, and check_overlays refuses an overlay that moves it."""
@@ -343,6 +382,33 @@ class TestSwingAdapter(SwingWorld):
         pd.testing.assert_series_equal(again.returns, tried.returns, check_exact=True)
         moved = bt_data.load_pit(self.market.open(), cfg, None).series["L1"]
         self.assertFalse((moved.Close.iloc[:300].to_numpy() == uncut.Close.iloc[:300].to_numpy()).any())  # not vacuous
+
+    @pytest.mark.slow
+    def test_code_hash_change_refuses_a_resume(self):
+        """A study run on this checkout won't resume on one whose backtest/tax.py differs by a comment."""
+        study = Path("hpo/studies/tiny.json")
+        study.parent.mkdir(parents=True)
+        study.write_text(json.dumps({"name": "tiny", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 4000}},
+                                     "goal": "postTax.cagr", "sampler": "grid", "tries": 1, "seed": 1, "workers": 1}), encoding="utf-8")
+
+        def call(command: str) -> tuple[int, str]:
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                return hpo_run.main([command, str(study)]), err.getvalue()
+
+        self.assertIn(call("run")[0], (0, 3))
+        records = TrialStore(Path("hpo/data/tiny")).records()
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        root = copy_code(Path(other.name))
+        with patch.object(swing, "REPO", root):
+            self.assertEqual(call("report")[0], 0)  # the same code elsewhere
+            with (root / "backtest/tax.py").open("a", encoding="utf-8") as f:
+                f.write("# a comment\n")
+            code, err = call("resume")
+        self.assertEqual(code, 1)
+        self.assertIn("the configs, data or code it runs on changed (fingerprint", err)
+        self.assertEqual(TrialStore(Path("hpo/data/tiny")).records(), records)
 
     def test_the_data_hash_cuts_the_point_in_time_membership_at_the_holdout(self):
         """Membership rows on or after the holdout start (a store that grows past it) change nothing; an earlier row does."""

@@ -39,12 +39,12 @@ class AsOfStore:
         """Rows dated on or before asof - 400d, as a typed `iloc` slice of the stored frame.
 
         Only when there is no such row (unknown key, a listing inside the last 400 days, or an asof before the first row)
-        is the result the untyped empty `DataFrame(columns=COLS)`, as the live Store and PitStore return for a missing
-        archive; history() concatenating it then gives object columns, exactly as PitStore does. Whenever the archive has
-        rows the result is typed, so history() stays typed where PitStore's (whose fresh tier is the whole history and
-        whose archive is always the untyped empty frame) turns object: a ticker whose first row is after `since` and more
-        than 400 days before asof (history() then reads the archive tier of both). The values are the same; the dtypes
-        match the live parquet archive, which is typed too.
+        is the result the untyped empty `DataFrame(columns=COLS)`, as the live Store and the old PitStore (now the test oracle in
+        tests/backtest/helpers.py) return for a missing archive; history() concatenating it then gives object columns, exactly
+        as PitStore does. Whenever the archive has rows the result is typed, so history() stays typed where PitStore's (whose
+        fresh tier is the whole history and whose archive is always the untyped empty frame) turns object: a ticker whose
+        first row is after `since` and more than 400 days before asof (history() then reads the archive tier of both). The
+        values are the same; the dtypes match the live parquet archive, which is typed too.
         """
         b = self._bounds(key)
         return _empty() if b is None or min(b) == 0 else self._data.series[key].iloc[:min(b)]

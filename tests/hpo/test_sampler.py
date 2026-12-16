@@ -76,7 +76,8 @@ def test_points_on_grid():
 def test_deterministic():
     _, history = _run(THREE, "tpe", 3, 2, 6)
     for kind in SAMPLERS:
-        assert make_sampler(THREE, kind, 7, history, 2).ask(4) == make_sampler(THREE, kind, 7, history, 2).ask(4), kind
+        first, again = (make_sampler(THREE, kind, 7, history, 2).ask(4) for _ in range(2))
+        assert first == again, kind
 
 
 def test_seed_and_batch_change_the_asks():
@@ -197,7 +198,8 @@ def test_grid_covers_all():
 
 def test_grid_order_follows_seed():
     space = SearchSpace((IntParam("a", 1, 4), IntParam("b", 1, 4)), ())
-    assert make_sampler(space, "grid", 1, [], 0).ask(16) == make_sampler(space, "grid", 1, [], 0).ask(16)
+    first, again = (make_sampler(space, "grid", 1, [], 0).ask(16) for _ in range(2))
+    assert first == again
     assert make_sampler(space, "grid", 1, [], 0).ask(16) != make_sampler(space, "grid", 2, [], 0).ask(16)
 
 

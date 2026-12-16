@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from app.risk import nav as navmod
-from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json, read_table
+from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json_or_none, read_table
 from app.risk.tax import TRUSTED, fy
 from app.shared.clock import iso
 
@@ -28,7 +28,7 @@ def num(x) -> float | None:
 def xirr(flows: list[tuple[str, float]]) -> float | None:
     """Annual rate r with sum(amount / (1 + r) ** (days / 365)) = 0, by bisection; None without a sign change."""
     t0 = date.fromisoformat(flows[0][0])
-    f = lambda r: sum(a / (1 + r) ** ((date.fromisoformat(d) - t0).days / 365) for d, a in flows)  # noqa: E731
+    f = lambda r: sum(a / (1 + r) ** ((date.fromisoformat(d) - t0).days / 365) for d, a in flows)
     lo, hi = -0.99, 100.0
     if f(lo) * f(hi) > 0:
         return None
@@ -38,16 +38,23 @@ def xirr(flows: list[tuple[str, float]]) -> float | None:
     return (lo + hi) / 2
 
 
-def drawdown_days(curve: pd.Series) -> int:
-    """Longest peak-to-recovery spell in calendar days (an unrecovered drawdown runs to the last date)."""
-    peak, peak_day, best = -math.inf, None, 0
+def drawdown_days(curve: pd.Series) -> int | None:
+    """The longest spell under a previous peak, in calendar days: from the last date at the running peak to the first later date
+    back at or above it (the last date when not recovered). 0 for a curve that never falls; None for fewer than two points.
+    The one rule for the live drawdownDurationDays and the backtest timeUnderWaterDays."""
+    if len(curve) < 2:
+        return None
+    peak, peak_day, under, best = -math.inf, None, False, 0
     for day, v in curve.items():
         if v >= peak:
-            best = max(best, (date.fromisoformat(day) - date.fromisoformat(peak_day)).days if peak_day and v > peak else 0)
-            peak, peak_day = v, day
-    if peak_day and curve.iloc[-1] < peak:
+            if under:
+                best = max(best, (date.fromisoformat(day) - date.fromisoformat(peak_day)).days)
+            peak, peak_day, under = v, day, False
+        else:
+            under = True
+    if under:
         best = max(best, (date.fromisoformat(curve.index[-1]) - date.fromisoformat(peak_day)).days)
-    return best
+    return int(best)
 
 
 def perf(r: pd.Series, rf: float, flows: list | None = None, days: int = DAYS) -> dict:
@@ -150,7 +157,7 @@ def stop_signals(risk: Path) -> dict[str, list[dict]]:
     """ticker -> STOP signals (oldest first) from the signal files."""
     out = {}
     for f in sorted((risk / "signals").glob("signals_????-??-??.json")):
-        for a in (read_json(f) or {}).get("actions", []):
+        for a in (read_json_or_none(f) or {}).get("actions", []):
             if a["reason"] == "STOP":
                 out.setdefault(a["ticker"], []).append({"asOf": f.stem[8:], "stopPrice": a["detail"]["stopPrice"], "bucket": a["bucket"]})
     return out
@@ -180,12 +187,12 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
             s = prior[-1]
             slip.append({"bucket": s["bucket"], "pct": (s["stopPrice"] - float(r.exit_price)) / s["stopPrice"]})
     sl = pd.DataFrame(slip, columns=["bucket", "pct"])
-    stat = lambda x: {"count": len(x), "mean": num(x.mean()), "p95": num(x.quantile(0.95)), "p99": num(x.quantile(0.99))} if len(x) else {"count": 0}  # noqa: E731
+    stat = lambda x: {"count": len(x), "mean": num(x.mean()), "p95": num(x.quantile(0.95)), "p99": num(x.quantile(0.99))} if len(x) else {"count": 0}
     reselected = 0
     for t, sigs in stops.items():
         d0 = date.fromisoformat(sigs[0]["asOf"])
         for f in (analyst / "targets").glob("targets_????-??-??.json"):
-            when, tf = f.stem[8:], read_json(f) or {}
+            when, tf = f.stem[8:], read_json_or_none(f) or {}
             if d0 < date.fromisoformat(when) <= d0 + timedelta(weeks=4) and any(
                 x["ticker"] == t for b in tf.get("buckets", {}).values() for x in b["selected"]
             ):
@@ -194,7 +201,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
     near = date.fromisoformat(asof) - timedelta(days=7)
     sent = matched = 0
     for f in sorted((risk / "shadow" / "signals").glob("signals_????-??-??.json")):
-        sig = read_json(f) or {}
+        sig = read_json_or_none(f) or {}
         if date.fromisoformat(sig["asOf"]) <= near:
             continue
         end = iso(add_trading_days(cal, date.fromisoformat(sig["executionDate"]), 3))

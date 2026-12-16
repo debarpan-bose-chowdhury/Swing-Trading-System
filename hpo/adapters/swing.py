@@ -1,17 +1,18 @@
 """The core's three ports over this repo: SwingTunable reads a strategy's limits and defaults from app/strategy, SwingGuard
 reads where backtest/holdout.json puts the holdout (never pinning or opening it), and SwingEvaluator runs one try on the
 backtest engine (backtest/run.py) with the settings written into the run's overrides; SwingFactory builds an evaluator inside
-a spawn worker. Also the lifetime try key, the fingerprint of the configs and in-sample inputs a study runs on, the overrides a set of settings
+a spawn worker. Also the lifetime try key, the fingerprint of the configs, in-sample inputs and code a study runs on, the overrides a set of settings
 changes (and the candidate overlay's overrides), the study's in-sample start and the check that a study's overlays don't
 escape the strategy's limits. ENGINE puts it together for the CLI (hpo/engines.py registers it as "swing"): the study's setup,
 the backtest command that opens the holdout for a candidate, and the designs already run by hand.
 
-An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.prepare that apply
-to a locked run, without its pin) and the engine cuts the data before the holdout start. The data (prices, index, universe,
-dividends, TRI and calendar) comes from the market data store through backtest.data, read-only, loaded cut before the holdout start:
-its prices and dividends are adjusted with the actions known the day before it, so a later split or dividend changes no try and no
-fingerprint. md arguments name the store a caller already opened (None: open it)."""
+An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.validate that apply
+to a locked run; it never calls backtest.run.pin) and the engine cuts the data before the holdout start. The data (prices,
+index, universe, dividends, TRI and calendar) comes from the market data store through backtest.data, read-only, loaded cut
+before the holdout start: its prices and dividends are adjusted with the actions known the day before it, so a later split or
+dividend changes no try and no fingerprint. md arguments name the store a caller already opened (None: open it)."""
 
+import ast
 import contextlib
 import copy
 import hashlib
@@ -19,6 +20,7 @@ import io
 import json
 import math
 import numbers
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +40,7 @@ from hpo.core.runner import in_sample_end, study_spaces
 from hpo.core.study import StudySpec
 from hpo.engines import Setup, shell_arg
 
+REPO = Path(__file__).resolve().parents[2]  # the checkout this adapter runs from
 SIMPLE = "backtest/config/simple.json"
 CASH_SHARE = 0.05  # a session with less than this share of the NAV invested counts as in cash
 # Settings that need more history the higher they are: they push the first known regime (or the first pick) later.
@@ -99,13 +102,61 @@ def in_sample_data_hash(data, locked: str) -> str:
     return bt_data.cut(data, locked).data_hash()
 
 
+def _module_file(root: Path, name: str) -> Path | None:
+    """The file of the module called name under root (a module, or a package's __init__.py); None when root holds neither."""
+    base = root.joinpath(*name.split("."))
+    for path in (base.with_suffix(".py"), base / "__init__.py"):
+        if path.is_file():
+            return path
+    return None
+
+
+def _imported(tree: ast.AST) -> Iterator[str]:
+    """Every module name an import statement in tree may load, at any depth; `from a import b` gives a and a.b (b may be a
+    module). The repo has no relative imports."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            yield node.module
+            yield from (f"{node.module}.{alias.name}" for alias in node.names)
+
+
+def code_files(root: Path) -> list[str]:
+    """The repo-relative POSIX paths, sorted, of the Python files under root that this adapter's imports reach: from
+    hpo/adapters/swing.py, every module an import names, and each package on the way (its __init__.py), followed as far as it
+    is a file under root. The standard library and installed packages are not, so they are left out."""
+    seen: set[Path] = set()
+    todo = [__name__]
+    while todo:
+        parts = todo.pop().split(".")
+        for i in range(1, len(parts) + 1):
+            path = _module_file(root, ".".join(parts[:i]))
+            if path is not None and path not in seen:
+                seen.add(path)
+                todo.extend(_imported(ast.parse(path.read_bytes(), filename=str(path))))
+    return sorted(path.relative_to(root).as_posix() for path in seen)
+
+
+def code_hash(root: Path) -> str:
+    """sha256 over code_files(root): each path, its length and its bytes with CRLF read as LF. Any edit to a file the adapter
+    reaches, a comment included, changes it; where the checkout is and its line endings don't."""
+    digest = hashlib.sha256()
+    for name in code_files(root):
+        data = (root / name).read_bytes().replace(b"\r\n", b"\n")
+        digest.update(f"{name}\n{len(data)}\n".encode())
+        digest.update(data)
+    return digest.hexdigest()
+
+
 def in_sample_inputs(strategy: str, cfg: dict, locked: str, md=None) -> dict:
     """What a study's tries read besides the configs, as the backtest's manifest names it where it does: dataHash (the
     point-in-time data cut before the holdout start, membership included, in_sample_data_hash), engineVersion and
-    strategyVersion; and hashes of the dividends (the store's, as the engine reads them, cut before the holdout), of the
-    store's TRI rows before the holdout (None when it holds none) and of the trading calendar's days before the holdout (the
-    store's calendar, which the config fingerprint doesn't hold). A row, day or corporate action on or after the holdout start
-    changes nothing; the commit doesn't either. cfg is the study's backtest config."""
+    strategyVersion (labels: codeHash is what tells the code apart); and hashes of the dividends (the store's, as the engine
+    reads them, cut before the holdout), of the store's TRI rows before the holdout (None when it holds none), of the trading
+    calendar's days before the holdout (the store's calendar, which the config fingerprint doesn't hold) and of the code
+    (codeHash, code_hash of this checkout). A row, day or corporate action on or after the holdout start changes nothing;
+    neither does a commit that leaves the reached files alone. cfg is the study's backtest config."""
     md = md or bt_data.open_market()
     data = bt_data.load_pit(md, cfg, locked)
     divs = bt_data.load_dividends(md, sorted(data.series), locked)
@@ -119,7 +170,7 @@ def in_sample_inputs(strategy: str, cfg: dict, locked: str, md=None) -> dict:
     return {"dataHash": in_sample_data_hash(data, locked),
             "engineVersion": backtest_run.ENGINE_VERSION, "strategyVersion": str(strategy_class(strategy).version),
             "dividends": hashlib.sha256(dividends.encode()).hexdigest(), "tri": tri,
-            "calendar": hashlib.sha256(calendar.encode()).hexdigest()}
+            "calendar": hashlib.sha256(calendar.encode()).hexdigest(), "codeHash": code_hash(REPO)}
 
 
 def _diff(base: dict, new: dict, where: str) -> dict:
@@ -156,7 +207,7 @@ def _index_before(md, locked: str) -> pd.DataFrame:
 
 
 def _check_run(cfg: dict, tri: list[str] | None, index_dates: list[str], start: str, end: str) -> None:
-    """backtest.run.prepare's checks for a locked run: the run sections are valid and the stored TRI (its dates, if any) covers the
+    """backtest.run.validate's checks for a locked run: the run sections are valid and the stored TRI (its dates, if any) covers the
     index's sessions from start to end; raises Refused (or ValueError for the config)."""
     config.validate(cfg, config.RUN_SECTIONS)
     why = backtest_run.tri_gap(tri, index_dates, start, end) if tri is not None else None
@@ -275,7 +326,7 @@ class SwingEvaluator:
         self.tri = backtest_run.tri_dates(self.md)
 
     def _plan(self, cfg: dict, start: str, end: str) -> backtest_run.Plan:
-        """backtest.run.prepare's checks for a locked run (the run sections, the stored TRI covering the span), without pinning."""
+        """backtest.run.validate's checks for a locked run (the run sections, the stored TRI covering the span), without pinning."""
         _check_run(cfg, self.tri, self.index_dates, start, end)
         return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.strategy}", prior_openings=self.openings)
 
@@ -358,7 +409,7 @@ def check_overlays(strategy: str, overlays: list[str]) -> None:
 class SwingEngine:
     """The backtest engine of backtest/run.py over app/strategy, as the CLI uses it."""
 
-    errors = (bt_data.MissingInput, backtest_run.Refused, HoldoutError)
+    errors = (backtest_run.Refused, HoldoutError)
 
     def build_setup(self, spec: StudySpec) -> Setup:
         """Refuses overlays that escape the strategy's limits, a space they don't allow, and a stored TRI that doesn't cover

@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import shutil
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -17,9 +18,10 @@ import pandas as pd
 from app.analyst import journal, secrets
 from app.analyst.broker import BROKER_SECRETS, EXPECTED, Broker, BrokerError, LoginFailed
 from app.analyst.common import Report, known_symbols, run_stage, tracked_symbol
+from app.fileio import write_text_atomic
 from app.shared import market
 from app.shared.clock import iso
-from app.shared.files import atomic, read_json, write_csv
+from app.shared.files import read_json_or_none, write_csv
 from app.shared.market import Calendar, MarketData
 
 FILL_COLS = ["fill_key", "trade_date", "ticker", "broker_symbol", "side", "qty", "price", "fill_time", "order_id", "run_id", "kind"]
@@ -171,21 +173,43 @@ def reconcile(book: pd.DataFrame, observed: dict, tol: float, run_date: str, run
     return rows, lines, done
 
 
-def seed_fills(path: Path, known, ignore: set, run_id: str) -> tuple[list[dict], list[str]]:
-    """One SEED buy per tracked row of seed_positions.csv (ticker, qty, entry_date, entry_price)."""
+SEED_COLS = ["ticker", "qty", "entry_date", "entry_price"]
+
+
+def read_seed(path: Path) -> list[dict]:
+    """The rows of seed_positions.csv that name a ticker, qty and entry_price as numbers; none when the file is missing.
+    Raises ValueError naming the file for a missing column or a value that is not a number."""
     if not path.exists():
-        return [], []
+        return []
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    if missing := [c for c in SEED_COLS if c not in df.columns]:
+        raise ValueError(f"{path}: missing columns {missing}; the header is {','.join(SEED_COLS)}")
+    rows = []
+    for r in df.itertuples():
+        if t := r.ticker.strip():
+            try:
+                rows.append({"ticker": t, "qty": int(float(r.qty)), "entry_date": r.entry_date, "entry_price": float(r.entry_price)})
+            except ValueError:
+                raise ValueError(f"{path}: {t}: qty and entry_price must be numbers") from None
+    return rows
+
+
+def seed_fills(path: Path, known, ignore: set, run_id: str) -> tuple[list[dict], list[str]]:
+    """One SEED buy per tracked row of seed_positions.csv (read_seed)."""
     fills, skipped = [], []
-    for r in pd.read_csv(path, dtype=str, keep_default_na=False).itertuples():
-        t = r.ticker.strip()
-        if not t:
-            continue
+    for r in read_seed(path):
+        t = r["ticker"]
         if t not in known or t in ignore:
             skipped.append(t)
             continue
-        fills.append({"fill_key": f"SEED-{t}", "trade_date": r.entry_date, "ticker": t, "broker_symbol": "", "side": "BUY", "qty": int(float(r.qty)),
-                      "price": float(r.entry_price), "fill_time": "", "order_id": "", "run_id": run_id, "kind": "SEED"})
+        fills.append({"fill_key": f"SEED-{t}", "trade_date": r["entry_date"], "ticker": t, "broker_symbol": "", "side": "BUY", "qty": r["qty"],
+                      "price": r["entry_price"], "fill_time": "", "order_id": "", "run_id": run_id, "kind": "SEED"})
     return fills, skipped
+
+
+def check_config(cfg: dict, now: datetime) -> None:
+    """`--check`: the seed file reads as the first run will read it (read_seed)."""
+    read_seed(Path(cfg["paths"]["seed"]))
 
 
 # --- housekeeping ------------------------------------------------------------------------------------------------
@@ -217,13 +241,13 @@ def missed_days(cal: Calendar, analyst: Path, last_good: str | None, today: date
     return [iso(d) for d in cal.days(start, today - timedelta(days=1)) if not any((analyst / "snapshots").glob(f"*_{d}.json"))]
 
 
-def last_known_ltp(analyst: Path, today: str, known):
+def last_known_ltp(analyst: Path, today: str, known) -> Callable[[str], float | None]:
     """ltp from the newest holdings snapshot before today that shows the ticker."""
     files = sorted((f for f in (analyst / "snapshots").glob("holdings_*.json") if not f.stem.endswith(today)), reverse=True)
 
     def find(ticker: str) -> float | None:
         for f in files:
-            for row in (read_json(f) or {}).get("rows", []):
+            for row in (read_json_or_none(f) or {}).get("rows", []):
                 if tracked_symbol(str(row.get("tradingsymbol", "")), known) == ticker and row.get("ltp"):
                     return float(row["ltp"])
         return None
@@ -236,7 +260,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
     today, analyst = iso(now.date()), Path(cfg["paths"]["analyst"])
     md = md or market.open_market()
     cal = market.calendar(md)
-    status = (read_json(analyst / "analyst_status.json") or {}).get("ledger", {})
+    status = (read_json_or_none(analyst / "analyst_status.json") or {}).get("ledger", {})
     if not args.force and (not cal.is_trading_day(today) or (status.get("runDate") == today and status.get("status") == "ok")):
         log.info("%s: not a trading day or already done; nothing to do", today)
         report.quiet = True
@@ -256,7 +280,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
                 log.warning("%s fetch failed: %r", name, e.code)
                 continue
             snap = {"fetchedAt": now.isoformat(timespec="seconds"), "endpoint": name, "rows": fetched[name]}
-            atomic(analyst / "snapshots" / f"{name}_{today}.json", lambda tmp, s=snap: tmp.write_text(json.dumps(s), encoding="utf-8"))
+            write_text_atomic(analyst / "snapshots" / f"{name}_{today}.json", json.dumps(snap))
     except LoginFailed as e:
         report.error = str(e)
         return
@@ -295,7 +319,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
         if extra:
             book, sells, anomalies = replay(fills)
         if first_run:
-            atomic(analyst / "seed.done", lambda tmp: tmp.write_text(today, encoding="utf-8"))
+            write_text_atomic(analyst / "seed.done", today)
     else:
         lines.append("Holdings not fetched: reconciliation skipped; the next run reconciles by diff")
 
@@ -333,4 +357,4 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
 
 
 if __name__ == "__main__":
-    run_stage("ledger", run)
+    run_stage("ledger", run, check_config=check_config)

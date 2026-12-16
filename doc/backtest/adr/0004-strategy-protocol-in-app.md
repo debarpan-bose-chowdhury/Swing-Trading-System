@@ -30,8 +30,10 @@ picks the strategy by `strategy.name` in `backtest.json` or `--strategy`. `app/s
 
 - The engine owns no trading rule. A new strategy is a class and one registry line (guide, "Adding a strategy").
 - The live pipeline does not run `app/strategy/` yet; switching the live run to the registry is out of scope.
-- Only `live_rules` is registered. The simple design and its variants (`backtest/config/simple*.json`) are overlays on
-  `live_rules`; each sets `strategy.label` (`simple`, `simple_keep30`, `simple_no_small`), which names the run, its files and its
-  holdout entry (ADR 13), while `strategy.name` stays the class.
+- Two strategies are registered (`app/strategy/registry.py`): `live_rules` and `simple`. `simple` is `live_rules` on the
+  simple design's config, with its own tunable settings and a build-time check of the design's fixed settings; the HPO study
+  `simple_core_v1` uses it. The overlays `backtest/config/simple*.json` instead run `live_rules` on that config; each sets
+  `strategy.label` (`simple`, `simple_keep30`, `simple_no_small`), which names the run, its files and its holdout entry
+  (ADR 13), while `strategy.name` stays `live_rules`.
 - Warm-up is the strategy's business (a `warmup_sessions` attribute was planned but is not part of the protocol): `live_rules` sits in cash
   while the regime is Unknown, and the runner starts at the first known regime and checks `regime.minRows` before a run.

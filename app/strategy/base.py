@@ -60,8 +60,8 @@ class View(Protocol):
         """Price panels sliced to the session."""
         ...
 
-    def bench_close(self) -> float:
-        """The benchmark's close on the session."""
+    def bench_close(self) -> float | None:
+        """The benchmark's close on the session, None when the index has no row for it."""
         ...
 
     def index_closes(self) -> pd.Series:

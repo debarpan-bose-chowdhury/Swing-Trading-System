@@ -19,11 +19,11 @@ from app.shared.market import COLS
 from app.strategy.base import Order
 from backtest import pit
 from backtest.engine.broker import Broker
-from backtest.engine.execution import CircuitLock, FixedSlippage, Models, SqrtSlippage, VolumeCap
+from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
 from backtest.engine.ledger import Ledger
 from backtest.pit import PitData
-from tests.backtest.helpers import bars, weekdays
+from tests.backtest.helpers import PitStore, bars, weekdays
 
 COSTS = common.load_config()["costs"]  # read before any test changes the working directory
 DAYS = weekdays("2024-01-01", 40)  # DAYS[0] is a Monday
@@ -164,7 +164,7 @@ class ShadowParity(unittest.TestCase):
                     df = df.drop(df.index[range(60, 75)]).reset_index(drop=True)  # gone for more than 7 days: the order lapses
                 series[s] = df.round(2)
         self.data = pit.PitData(series, series["L1"].assign(Ticker="^NSEI"), self.BUCKETS)
-        self.store = pit.PitStore(self.data)
+        self.store = PitStore(self.data)
         self.cfg = {"paths": {"risk": "data/risk"}, "costs": COSTS}
         self.bucket_of = {s: b for b, ss in self.BUCKETS.items() for s in ss}
 
@@ -369,34 +369,6 @@ class Slippage(unittest.TestCase):
         adv = float(np.mean([100.0 * v for v in volume[5:25]]))
         self.assertEqual(fs[0]["price"], round(100.0 * (1 + slip.bps("LargeCap", 100.0 * 100, adv)), 4))
         self.assertNotEqual(fs[0]["price"], round(100.0 * (1 + slip.bps("LargeCap", 100.0 * 100, feed.adv_value("T", DAYS[26]))), 4))
-
-    def test_fixed_slippage_reads_only_the_open(self):
-        """FixedSlippage ignores ADV, so the broker does not compute it (speed): the fill is the models-off fill."""
-        feed = make_feed({"T": DAYS})
-        fixed, off = Broker(7, Models(COSTS, slippage=FixedSlippage(COSTS))), Broker(7, OFF)
-        for broker in (fixed, off):
-            broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 100, "B")])
-        got = session(fixed, Ledger(CAPITAL, paise=False), DAYS[1], OpenOnly(feed))
-        self.assertEqual(got, session(off, Ledger(CAPITAL, paise=False), DAYS[1], feed))
-        self.assertEqual(len(got[0]), 1)
-
-
-    def test_a_slippage_model_that_does_not_say_gets_the_adv(self):
-        """A model without needs_adv is treated as needing ADV: it is given the feed's ADV, not NaN."""
-        class Undeclared:
-            def __init__(self):
-                self.seen = []
-
-            def bps(self, bucket, order_value, adv_value):
-                self.seen.append(adv_value)
-                return 0.0
-
-        feed, slip = make_feed({"T": DAYS}), Undeclared()
-        broker = Broker(7, Models(COSTS, slippage=slip))
-        broker.submit(DAYS[24], DAYS[25], [Order("T", "LargeCap", "BUY", 10, "B")])
-        session(broker, Ledger(CAPITAL, paise=False), DAYS[25], feed)
-        self.assertEqual(slip.seen, [feed.adv_value("T", DAYS[25])])
-        self.assertFalse(np.isnan(slip.seen[0]))
 
 
 if __name__ == "__main__":

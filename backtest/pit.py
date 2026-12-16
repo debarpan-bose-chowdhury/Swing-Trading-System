@@ -1,13 +1,11 @@
-"""Point-in-time data: the price history loaded once (read-only; backtest.data fills it from the market data store), an as-of view
-that quacks like the app's two-tier price store, and the wide panels the target builder slices. Nothing here touches the network or
+"""Point-in-time data: the price history loaded once (read-only; backtest.data fills it from the market data store) and the wide
+panels the target builder slices (the engine's as-of view of it is backtest/engine/feed.py). Nothing here touches the network or
 writes under app/."""
 
 import hashlib
 
 import numpy as np
 import pandas as pd
-
-from app.shared.market import COLS
 
 INDEX_KEY = "NSEI"  # the benchmark's key in the data hash ("^NSEI") and the index frame's Ticker
 
@@ -65,7 +63,7 @@ class PitData:
     def panels(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Date-by-ticker AdjClose and traded value (raw Close x Volume) over the whole history, built once."""
         if self._panels is None:
-            idx = lambda df: pd.DatetimeIndex(df.Date)  # noqa: E731
+            idx = lambda df: pd.DatetimeIndex(df.Date)
             adj = pd.DataFrame({k: pd.Series(df.AdjClose.to_numpy(float), index=idx(df)) for k, df in self.series.items()}).sort_index()
             value = pd.DataFrame({k: pd.Series((df.Close * df.Volume).to_numpy(float), index=idx(df)) for k, df in self.series.items()}).sort_index()
             self._panels = (adj, value)
@@ -80,19 +78,3 @@ class PitData:
             h.update(key.encode())
             h.update(pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes())
         return h.hexdigest()
-
-
-class PitStore:
-    """Drop-in for the Store that app.risk.common.history reads: rows after `asof` do not exist for the caller."""
-
-    def __init__(self, data: PitData):
-        self.data, self.asof = data, None
-
-    def read_fresh(self, key: str) -> pd.DataFrame:
-        if self.asof is None:
-            raise RuntimeError("PitStore.asof is not set")
-        df = self.data.series.get(key)
-        return pd.DataFrame(columns=COLS) if df is None else df.iloc[:self.data.cut(key, self.asof)]
-
-    def read_archive(self, key: str) -> pd.DataFrame:
-        return pd.DataFrame(columns=COLS)

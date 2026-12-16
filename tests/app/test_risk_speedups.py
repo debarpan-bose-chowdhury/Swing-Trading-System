@@ -5,10 +5,13 @@ import unittest
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from app.risk import common, stops
 from app.shared.market import COLS
 from tests.app.test_risk_stops_numpy import as_production, series
+
+pytestmark = pytest.mark.slow  # an equivalence oracle (A-4): CI runs it, -m "not slow" leaves it out
 
 
 # --- the code before the speed-ups, copied unchanged --------------------------------------------------------------

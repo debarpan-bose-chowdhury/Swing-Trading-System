@@ -26,7 +26,6 @@ Both sides read the same market data store (backtest.data.open_market: MARKETDAT
 Exit codes: 0 ok, 1 a parity mismatch or failure, 3 inputs missing.
 """
 
-import argparse
 import json
 import logging
 import sys
@@ -39,14 +38,15 @@ from unittest.mock import patch
 
 import pandas as pd
 
+from app import cli
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector, signals
-from app.analyst.common import Gate
+from app.cli import Gate
+from app.fileio import write_text_atomic
 from app.risk import common as risk_common
 from app.risk.common import iso
 from app.shared import market
 from app.shared.clock import IST
-from app.shared.files import atomic
 from app.strategy.live_rules import LiveRules
 from backtest import config
 from backtest import data as bt_data
@@ -208,11 +208,12 @@ def _status(known: pd.DataFrame, t: str) -> str:
     return f"{'active' if bool(row.active) else 'dormant'} (last bar {row.last_bar})"
 
 
-def check_targets(cfg: dict, acfg: dict, tg: Backtest, recent: int, spread: int, replay=live_replay, md: MarketData | None = None) -> dict:
+def check_targets(acfg: dict, tg: Backtest, recent: int, spread: int, replay=live_replay, md: MarketData | None = None,
+                  rules: dict | None = None) -> dict:
     """replay(acfg, date) -> the app's targets for the date; see live_replay. The app's Gate is a refusal (LIVE_REFUSED, not
     counted); any other error from the replay propagates, so the check fails (exit 1) instead of calling a crash a refusal.
-    md: the store the explanation of a pick gap reads (None: no explanation)."""
-    rules = bt_data.live_rules(cfg["paths"]["appConfig"]) if md is not None else None
+    md, rules: the store and the live cap-bucket rules (backtest.data.live_rules) the explanation of a pick gap reads (no md: no
+    explanation)."""
     known = [d for d, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"]
     rows = []
     for d, kind in sample_dates(known, recent, spread):
@@ -247,7 +248,7 @@ def check_targets(cfg: dict, acfg: dict, tg: Backtest, recent: int, spread: int,
     return {"rows": rows}
 
 
-def check_signals(cfg: dict, rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
+def check_signals(rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
     folder = Path(rcfg["paths"]["risk"]) / "signals"
     rows = []
     for f in sorted(folder.glob("signals_*.json")) if folder.exists() else []:
@@ -288,7 +289,7 @@ def summarize(name: str, part: dict) -> list[str]:
     return lines
 
 
-def inputs(cfg: dict, acfg: dict, rcfg: dict) -> dict:
+def inputs(acfg: dict, rcfg: dict) -> dict:
     t, s = Path(acfg["paths"]["analyst"]) / "targets", Path(rcfg["paths"]["risk"]) / "signals"
     return {
         "storedTargets": len(list(t.glob("targets_*.json"))) if t.exists() else 0,
@@ -298,7 +299,7 @@ def inputs(cfg: dict, acfg: dict, rcfg: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.parity")
+    parser = cli.parser("backtest.parity")
     parser.add_argument("--check", action="store_true", help="list which inputs exist; no comparison")
     parser.add_argument("--targets", action="store_true", help="backtest targets vs the app's replay and vs stored live target files")
     parser.add_argument("--signals", action="store_true", help="stored live signals vs the backtest's regime, rebalance rule and exposure caps")
@@ -314,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = config.load()
         acfg, rcfg = analyst_common.load_config(), risk_common.load_config("run")
-        found = inputs(cfg, acfg, rcfg)
+        found = inputs(acfg, rcfg)
         print(
             f"parity: stored live targets {found['storedTargets']}, stored live signals {found['storedSignals']}, regime history file "
             f"{'yes' if found['regimeHistory'] else 'no'}"
@@ -329,13 +330,13 @@ def main(argv: list[str] | None = None) -> int:
         lines: list[str] = []
         if args.targets:
             replay = partial(live_replay, md, app_universe=args.app_universe)
-            report["targets"] = check_targets(cfg, acfg, tg, args.recent, args.spread, replay, md)
+            report["targets"] = check_targets(acfg, tg, args.recent, args.spread, replay, md, bt_data.live_rules(cfg["paths"]["appConfig"]))
             lines += summarize("targets", report["targets"])
         if args.signals:
-            report["signals"] = check_signals(cfg, rcfg, tg, md.calendar())
+            report["signals"] = check_signals(rcfg, tg, md.calendar())
             lines += summarize("signals", report["signals"])
         out = Path(cfg["paths"]["data"]) / "parity" / "report.json"
-        atomic(out, lambda tmp: tmp.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8"))
+        write_text_atomic(out, json.dumps(report, indent=2, default=str))
         print("\n".join(lines))
         bad = sum(1 for part in ("targets", "signals") for r in report.get(part, {}).get("rows", []) if r["status"] in ("DIFF", "NO_BACKTEST_ROW"))
         print(f"parity: wrote {out}; " + ("MISMATCHES FOUND" if bad else "no mismatches (refused replays are listed above, not counted)"))

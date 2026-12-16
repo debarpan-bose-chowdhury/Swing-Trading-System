@@ -7,8 +7,9 @@ from datetime import datetime
 
 import pandas as pd
 
+from app.cli import Gate
 from app.risk import surveil
-from app.risk.common import Gate, Report, read_json, risk_dir, run_stage, trading_days_between
+from app.risk.common import Report, read_json_or_none, risk_dir, run_stage, trading_days_between
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.market import Calendar, MarketData
@@ -47,7 +48,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         log.info("%s is not a trading day; nothing to do", asof)
         report.quiet = True
         return
-    done = (read_json(risk_dir(cfg) / "risk_status.json") or {}).get("surveillance") or {}
+    done = (read_json_or_none(risk_dir(cfg) / "risk_status.json") or {}).get("surveillance") or {}
     if done.get("asOf") == asof and done.get("status") == "ok" and not args.force:
         log.info("the %s lists are already reported; nothing to do", asof)
         report.quiet = True

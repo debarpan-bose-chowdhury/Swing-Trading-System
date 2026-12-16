@@ -155,7 +155,7 @@ You can give the study's name (a file in `hpo/studies/`) or its path. `--check` 
 nothing. On the synthetic test world it prints:
 
 ```
-study tiny: strategy live_rules, 1 settings (sizing.minNewOrderInr), goal postTax.cagr, sampler grid, seed 1, 1 workers
+study tiny: engine swing, strategy live_rules, 1 settings (sizing.minNewOrderInr), goal postTax.cagr, sampler grid, seed 1, 1 workers
 overlays: none
 caps: {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 252}}
 in-sample: 2021-11-12 to 2023-02-23 (holdout starts 2023-02-24; opened 0 times for live_rules)
@@ -164,7 +164,8 @@ tries: 3 (0 finished in hpo/data/tiny)
 check ok: nothing written
 ```
 
-On a PC with no market data it stops with `error: no market data store at ...: run python -m marketdata backfill first`.
+On a PC with no market data it stops with `gate not met: no market data store at ...: run python -m marketdata backfill first`
+(exit 3, as for any missing upstream input).
 
 ## 5. Run a study on Beast
 
@@ -175,14 +176,9 @@ uv run --project hpo python -m hpo.run run simple_core_v1
 It searches, then gates the best try, then writes the report. At the end it prints a few lines: the result, the report's
 path, and on a pass the candidate's path and the holdout command.
 
-Exit codes:
-
-| Code | Meaning |
-|---|---|
-| 0 | Done, and the best try passed all four checks. |
-| 1 | Refused (the message says why), failed, or stopped. |
-| 2 | Busy: another run holds this study (or the tries ledger). |
-| 3 | Gate not met, or no setting qualified. |
+Exit codes and their operator actions: CLAUDE.md, [Exit codes](../../CLAUDE.md#exit-codes). For `run`, 0 means the best try passed all four
+checks, 1 that it was refused, failed or stopped, 2 that another run holds this study (or the tries ledger), and 3 that no setting qualified, the
+gate said no or an upstream input is missing.
 
 `run` refuses a study that already has tries; use `resume` for that.
 
@@ -200,7 +196,8 @@ Press Ctrl-C once while it runs, then resume it with the same two options (secti
 test's tries out of the real lifetime ledger, so they don't count against the real studies. Because of that, a smoke study
 never yields a candidate: with any ledger other than `hpo/tries.json` the study writes no `candidate.json`, prints no
 holdout command, and its report and output warn that its tries aren't in the lifetime ledger. This is the first real test
-of several worker processes on Windows. Delete `hpo\studies\smoke.json` afterwards.
+of several worker processes on Windows. Its files land in `hpo\data\smoke\smoke`, because the study's name is added
+to `--data-dir`. Delete `hpo\studies\smoke.json` afterwards.
 
 ## 6. Stop a study
 
@@ -326,8 +323,9 @@ Sharpe check uses its count. It only grows.
 - Never edit `hpo/tries.json` by hand. Commit it after a study, like `backtest/holdout.json`.
 - It was started with the designs already run by hand: `live_rules` with no overlay and with each overlay in
   `backtest/config/ablate/` (8 distinct; `shipped.json` is the same as no overlay), and `simple`, `simple_keep30` and
-  `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys, and both sets are
-  kept (16 for `live_rules`). To add them again on a fresh ledger (safe to repeat; adds nothing already there):
+  `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys; the committed ledger
+  keeps both sets (16 for `live_rules`). On a fresh ledger this adds the current designs only (8 for `live_rules`): the
+  keys from before the change cannot be made again. It is safe to repeat and adds nothing already there:
 
   ```
   uv run --project hpo python -m hpo.run seed-ledger
@@ -351,9 +349,9 @@ hpo/data/<study>/          not in git
 hpo/tries.json             in git: the lifetime ledger
 ```
 
-`--data-dir FOLDER` and `--ledger FILE` move these, for tests. A study counted in any ledger other than `hpo/tries.json`
-never yields a candidate, and the store records which ledger it used, so it can't be resumed, gated or reported under
-another one. Paths with `"` or `%` in them are refused, because the printed commands couldn't be pasted into `cmd`.
+`--data-dir FOLDER` and `--ledger FILE` move these, for tests. The study's own folder is then `FOLDER/<study>`. A study
+counted in any ledger other than `hpo/tries.json` never yields a candidate, and the store records which ledger it used, so
+it can't be resumed, gated or reported under another one. Paths with `"` or `%` in them are refused, because the printed commands couldn't be pasted into `cmd`.
 
 ## 13. Add a strategy's tunables
 
@@ -405,7 +403,7 @@ let a study run on another backtest engine:
    | `build_setup(spec)` | A `Setup`: the three ports, the factory, the study's first day, a function from a try's settings to the candidate overlay's overrides, and a fingerprint of the configs the study runs on (so an edited config file stops a resume). Refuse a study the engine can't run with `ValueError`. |
    | `holdout_command(spec, candidate, openings)` | The command you run to open the holdout with the candidate overlay, quoting paths with `shell_arg`; or None when the engine has no holdout, and then nothing is printed. |
    | `seeds()` | The designs already run by hand, as `(strategy, label, try key)`, for `seed-ledger`; `[]` when there are none. |
-   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. |
+   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. An upstream input not there yet is an `app.cli.Gate` instead (such as `backtest.data.MissingInput`); it prints as `gate not met: …` with exit 3 and needs no entry here. |
 
    `SwingEngine` at the end of `hpo/adapters/swing.py` is the full example; `FakeEngine` in `tests/hpo/fakes.py` is the
    smallest one.
@@ -425,29 +423,27 @@ with `monkeypatch.setitem(engines.ENGINES, ...)` and run a small study through `
 
 ```
 uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo
-uv run --project hpo pytest tests/app -o addopts=""
+uv run ruff check hpo tests/hpo
 ```
 
-(The lint check `ruff check hpo tests/hpo` needs ruff installed; it isn't part of the HPO project.)
-
-Tests are offline and need no market data. The first is the HPO suite; the second checks the strategy side and that live
-behaviour is unchanged.
+Tests are offline and need no market data. The first is the HPO suite (the same command in cmd); the second is the linter.
 
 ## 16. Known limits
 
-- The first run with several workers (each worker is a separate Python process started fresh, which Windows requires) and Ctrl-C with several workers on Windows are untested until the
-  Beast smoke test (section 5).
+- Several workers (each a separate Python process started fresh, which Windows requires), Ctrl-C with several workers,
+  resume and the study lock were tested on Beast on 14 Dec 2026 (section 5). Each worker used about 0.9 GB there, so on a
+  16 GB laptop keep `workers` to what free memory allows rather than one per CPU.
 - A second Ctrl-C drops the results of tries still running in the worker pool. They run again on resume.
 - With `"workers": 1` the backtests run in the command's own process, and that process caps pyarrow at one thread as
   every worker does (`init_worker` in `backtest/workers.py`), so a try runs as it would in a worker.
 - The holdout start is pinned by the first backtest run (any `backtest.run` that isn't refused, not only an opening); the
   HPO engine never pins it. Until it is pinned its start moves as new data arrives, and after a data update that moves it
   an old study can't be resumed, gated or re-reported. Its last `report.json` and `report.html` stay as they were.
-- Two runs of the same study started within the same few milliseconds after a crash can both take over the old lock. Don't
-  start a study twice at once; if it happens, stop one and start the study again under a new name. Both runs append to the
-  same `trials.jsonl`, so a try can be asked twice under one number (the later record wins); the ledger counts distinct
-  settings, so it still counts once. If the same race hits the ledger's lock, a setting one run added can be lost from
-  `hpo/tries.json`, and that run stops at its next ledger read with `tries ledger shrank`.
+- A lock left by a crash is taken over under a guard file (`<lock>.takeover`), and only if it is unchanged, so two runs
+  started together after a crash can't both hold it: one exits 2. The take-over prints a warning naming the old process id.
+  The guard holds its run's process id, and a guard left by a run that has ended is removed the same way, with a warning.
+  Only a guard holding no process id (a crash in the instant between creating it and writing the id) gives exit 2 with a
+  message naming that file: delete it when no run is going.
 
 ## 17. When something goes wrong
 

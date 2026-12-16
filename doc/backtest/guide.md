@@ -3,14 +3,14 @@
 How to prepare data, run a strategy, compare cases, open the holdout and read the report. The design is in
 [architecture.md](architecture.md) and the decisions in [adr/](adr/).
 
-Every command runs from the repo root with the backtest's own uv project:
+Every command runs from the repo root with the backtest's own uv project, and is the same in `cmd` and in bash:
 
 ```
 uv run --project backtest python -m backtest.<module> <flags>
 ```
 
-Exit codes: 0 ok, 1 failed or refused (the message says why; a bad command line too), 3 an input is missing (run the upstream
-stage it names).
+Exit codes (the table is in CLAUDE.md): 0 ok, 1 failed or refused (the message says why; a bad command line too), 3 an input
+is missing (run the upstream stage it names).
 
 ## 1. Install
 
@@ -21,13 +21,14 @@ uv run --project backtest python -m backtest.run --check
 ```
 
 `backtest/pyproject.toml` depends on the root project (editable; it brings duckdb for the market data store) plus numpy, pandas and pyarrow. `run --check` validates
-`backtest/config/backtest.json`, the compat and compare overlays and the app configs, says where the holdout starts and whether
-a Nifty 50 TRI is stored. It needs no network and writes nothing.
+`backtest/config/backtest.json`, the compat and compare overlays and everything a run checks before it starts (the app configs,
+the strategy, the market data store and its index, and the sessions), says where the holdout starts and whether a Nifty 50 TRI
+is stored. It needs no network and writes nothing; like a run, it exits 3 when the market data store or its index is missing.
 
 Tests (offline, synthetic data):
 
 ```
-uv run --project backtest pytest -c backtest/pyproject.toml
+uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest
 ```
 
 ## 2. Prepare data on Beast
@@ -118,7 +119,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 
 | Flag | What it does |
 |---|---|
-| `--check` | Validate everything a run and a compare would use; say where the holdout starts. No network, no writes. |
+| `--check` | Validate everything a run and a compare would use, the data a run needs included; say where the holdout starts. No network, no writes. |
 | `--overlay FILE` | Deep-merge a partial `backtest.json` over the config; repeatable, merged in order (a later file wins). |
 | `--set KEY=VALUE` | Edit one key of the live risk or analyst config in memory, after the overlays; repeatable. |
 | `--strategy NAME` | The strategy to run (default `strategy.name`). When it changes the class away from the config's `strategy.name`, the run's label is NAME, not an overlay's `strategy.label`. |
@@ -126,8 +127,8 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--open-holdout` | Run through the end of the data and score the holdout (recorded, see section 6). |
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
 | `--losses` | Also write `<run>_trades.csv` (every lot with its reasons and costs) and `<run>_losses.txt` (summary tables and an independent accounting check). Single runs only. |
-| `--compare [OVERLAY ...]` | One case per overlay, in parallel processes (section 5). |
-| `--workers N` | `--compare`: parallel processes (default `compute.workers`; 1 = one after another). |
+| `--compare [OVERLAY ...]` | One case per overlay file, in parallel processes; a folder means its `*.json` files, sorted (section 5). |
+| `--workers N` | `--compare`: parallel processes (1 to 8; default `compute.workers`; 1 = one after another). |
 
 A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy). Flags of the old CLI are refused
 with what replaced them:
@@ -157,7 +158,7 @@ Shipped overlays:
 | `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. |
 | `backtest/config/simple.json` | The simple design (monthly 12-1 momentum over volatility, 10 names a bucket, no ATR stops, heat cap, ladder or BEAR cap). |
 | `backtest/config/simple_keep30.json`, `simple_no_small.json` | Stacked on `simple.json`: hold while in the top 30; no small caps. |
-| `backtest/config/ablate/*.json` | One layer of the default strategy switched off each (`shipped`, `no_ladder`, `no_stops`, `no_ladder_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`). |
+| `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_ladder`, `no_stops`, `no_ladder_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`). |
 
 The simple design and its variants are settings of the `live_rules` strategy, but each sets its own `strategy.label`
 (`simple`, `simple_keep30`, `simple_no_small`; a stacked file's label wins), so their runs, files and holdout entries carry that
@@ -186,21 +187,23 @@ With no overlay names, `--compare` runs the standard set: `pit_0`, `pit_50`, `pi
 per case (`run_..._<case>.json` and `.html`) and prints a table: post-tax CAGR, max drawdown, Sharpe, excess over the
 benchmark, windows won, write-off exits, rupees written off, owner restarts, fills.
 
-Pass your own cases as overlay files, for example the ablations:
+Pass your own cases as overlay files or folders; a folder means its `*.json` files, sorted. For example the ablations:
 
 ```
-uv run --project backtest python -m backtest.run --compare backtest/config/ablate/*.json
-uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --compare backtest/config/ablate/*.json
+uv run --project backtest python -m backtest.run --compare backtest/config/ablate
+uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --compare backtest/config/ablate
 ```
 
-Two cases may not share a file name. `--compare` never opens the holdout and does not take `--losses`. If a case makes no
+An argument with a wildcard (`*` or `?`) is refused (cmd passes it on unexpanded): give the folder or list the files. A path that
+does not exist is refused by name. `--overlay` takes files only. Two cases may not share a file name. `--compare` never opens the holdout and does not take `--losses`. If a case makes no
 fills, the table says so: the live sizing minimums may stop every order at the backtest's capital; re-run with lower
 minimums (`--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500`).
 
 ## 6. The holdout
 
 The holdout is the last `evaluation.holdoutDays` (730) calendar days of data. Its start is pinned in `backtest/holdout.json`
-the first time a run needs it and does not move as data grows. `run --check` shows the start without pinning it.
+the first time a run needs it, once every check of the run (for `--compare`, of every case) has passed, and does not move as
+data grows. A refused run pins nothing. `run --check` shows the start without pinning it.
 
 - **Locked by default.** A run without `--open-holdout` ends the day before the start, and the data, dividends and TRI it gets
   are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.
@@ -349,17 +352,17 @@ and run it with an overlay such as `{"strategy": {"name": "hold_one", "ticker": 
 
 ## 9. Config reference
 
-`backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. Keys that were
-removed are refused with a hint (`broker`, `fill.mode`, `fill.realism`, `capital.composition`). The old bhavcopy tooling's keys
-(the `bhav` block, `prep.dividendsFrom`, `universe.adjustValidated`, `symbolMap`, `symbolChange`, `adjust`) were removed without a
-refusal: an old overlay that still sets them is ignored.
+`backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. An overlay key that
+`backtest.json` does not have, at any depth, is refused as `<file>: <key>: unknown key`; so is an `overrides` key (or a `--set`
+path) that the live `risk.json` or `analyst.json` does not have, apart from the selector keys with a default (`volAdjustDays`,
+`keepRank`, `rankers`). An overlay may add `strategy.label`, new `stress` periods and a `_note` at any depth.
 
 | Block | Key | Default | Meaning |
 |---|---|---|---|
 | `window` | `start`, `end` | `null` | First and last day; `null`: the first known regime, and the day before the holdout start. |
 | `capital` | `inr` | `300000` | Starting cash. |
 | `fill` | `carryOverDays` | `null` | Calendar days an unfilled order is retried; `null` uses the live `shadow.carryOverDays` (7). |
-| `strategy` | `name` | `"live_rules"` | A name in `app.strategy.registry`. Other keys in the block are passed to the strategy's factory. |
+| `strategy` | `name` | `"live_rules"` | A name in `app.strategy.registry`. |
 | | `label` | `name` | The strategy's label: the holdout key, the manifest's `strategy` (the manifest's `strategyClass` keeps `name`), the strategy named on the report's second line and part of the run file name. Letters, digits, `.`, `_` and `-`. The simple designs set `simple`, `simple_keep30`, `simple_no_small`. `--strategy NAME` that changes the class drops it (the label becomes NAME); to run a class under its own label, set both `name` and `label` in an overlay. |
 | | `singlePath` | `true` | `live_rules`: one selection window for both universe modes; compat on today's names forces `false`. |
 | `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a day without an index row uses the previous close (`BENCH_GAP`; warm-up gaps are carried too), more than 5 in a row that reach the run stop it. |
@@ -369,7 +372,7 @@ refusal: an old overlay that still sets them is ignored.
 | `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the analyst's costs; `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
 | | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
 | | `volumeCapPct` | `null` | `null` (off) or `{bucket: percent of the session's volume}`, e.g. `{"SmallCap": 1}`. |
-| | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. The old `circuitLocks` switch is gone: `true` is refused with a hint to this key, `false` is ignored. |
+| | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. |
 | `evaluation` | `windowPassShare` | `0.6` | Share of rolling windows the strategy must win. |
 | | `windowYears`, `stepYears` | `3`, `1` | Rolling window length and step. |
 | | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
@@ -383,7 +386,6 @@ refusal: an old overlay that still sets them is ignored.
 | `universe` | `mode` | `"pit"` | `"pit"` (point-in-time) or `"today"` (today's names). |
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope (section 2.1). |
 | | `excludePattern` | `-RE\d*$` | A regular expression: names that match are left out of the universe. |
-| | `vanishHaircuts` | removed | The old engine's compare levels; an old overlay that still sets it is ignored. The write-off share is `ledger.writeOffShare`. |
 | `compute` | `workers` | `8` | Processes for `--compare` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Anomaly-scan thresholds (`backtest.checks --scan`). |
 | `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go and inputs come from. Market data comes from the store in `MARKETDATA_HOME`. |
@@ -399,8 +401,7 @@ refusal: an old overlay that still sets them is ignored.
 | `the stored Nifty 50 TRI (...) does not cover the run's span` | Import a TRI CSV that covers the data (`python -m marketdata import-tri FILE`), or choose `--start`/`--end` inside it. |
 | `no market data store at ...` or `no stored prices or no NIFTY 50 index in the market data store` (exit 3) | Fill the store: `python -m marketdata backfill` (section 2). |
 | `the store at ... is at schema ...` | A pull brought a store migration: run `python -m marketdata update` once. |
-| `broker was removed: ...` | Charges and slippage come from the analyst's costs: edit them through `overrides.analyst.costs` in an overlay. The other removed keys (`fill.mode`, `fill.realism`, `capital.composition`) print their replacement the same way. |
-| `execution.circuitLocks: true was replaced by execution.circuitBandPct ...` | Set `execution.circuitBandPct` to a band per bucket (section 9) and drop `circuitLocks` (ADR 9). |
+| `<file>: <key>: unknown key` (or `--set: <key>: unknown key`) | A misspelt or removed key: fix it, or drop it (section 9). Charges and slippage are the analyst's costs (`overrides.analyst.costs`); circuit locks are `execution.circuitBandPct` (ADR 9). |
 | `execution.slippage: model sqrt needs k ...` | Give `k` in bps for every bucket. |
 | `unknown strategy '<name>'; known: ...` | Register the strategy (section 8) or fix `strategy.name`. |
 | `--set expects risk.<path>=value or analyst.<path>=value` | `--set` edits the live configs only; change backtest keys in an overlay. |

@@ -10,21 +10,76 @@ permissions:
   contents: read
 
 jobs:
-  sonarqube:
-    name: SonarQube
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-      - name: Install tox and any other packages
-        run: pip install "tox==4.14.2" --only-binary ":all:"
-      - name: Run tox
-        run: tox -e py
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.32" # the uv that wrote the locks (doc/CONVENTIONS.md §12)
+      - name: Lock files match their pyproject.toml
+        run: |
+          uv lock --check
+          uv lock --check --project backtest
+          uv lock --check --project hpo
+      - name: Ruff
+        run: |
+          uv sync --frozen --no-build --no-install-project --no-install-local
+          uv run --frozen --no-sync ruff check
+
+  test:
+    name: Test (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: app
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local
+            pytest: uv run --frozen --no-sync pytest tests/app
+          - suite: backtest
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
+            pytest: uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/backtest
+          - suite: hpo
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project hpo
+            pytest: uv run --frozen --no-sync --project hpo pytest -c hpo/pyproject.toml tests/hpo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.32" # the uv that wrote the locks (doc/CONVENTIONS.md §12)
+      - name: Install
+        run: ${{ matrix.sync }}
+      - name: Tests with coverage
+        run: ${{ matrix.pytest }} --cov=${{ matrix.suite }} --cov-branch --cov-report=xml:coverage-${{ matrix.suite }}.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.suite }}
+          path: coverage-${{ matrix.suite }}.xml
+
+  sonar:
+    name: SonarQube
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          merge-multiple: true
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@7006c4492b2e0ee0f816d36501671557c97f5995 # v8.1.0
         env:

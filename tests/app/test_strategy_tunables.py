@@ -1,10 +1,9 @@
-"""Strategy-side tunables: live_rules' 43 settings (the old params.json limits), the simple strategy's 8, path writing and reading,
+"""Strategy-side tunables: live_rules' 43 settings, the simple strategy's 8, path writing and reading,
 applying a parameter set through the app's validators, and the simple design's fixed settings."""
 
 import ast
 import copy
 import json
-import subprocess
 import unittest
 from pathlib import Path
 
@@ -14,10 +13,7 @@ from app.strategy.tunable import LinearConstraint, TunableParam, as_plain, read_
 from tests.app.strategy_helpers import OVERLAYS, live_configs, overlaid
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = Path(__file__).parent / "fixtures" / "params_main.json"  # an exact copy of origin/main:backtest/config/params.json
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR")
-BASE_REF = "origin/refactor-layers"  # the branch the HPO work builds on (the backtest rewrite merged into it)
-WIDENED = {"sizing.minNewOrderInr": (10000, 30000), "sizing.minAdjustmentInr": (5000, 15000)}  # spec call 7: old high, new high
 
 
 SIMPLE_DESIGNS = (("simple.json",), ("simple.json", "simple_keep30.json"), ("simple.json", "simple_no_small.json"))
@@ -78,22 +74,6 @@ class PlainShapeTests(unittest.TestCase):
 
 
 class LiveRulesTests(unittest.TestCase):
-    def test_live_rules_43_params(self):
-        doc = json.loads(FIXTURE.read_text(encoding="utf-8"))
-        params, constraints = LiveRules.tunables()
-        self.assertEqual([p.key for p in params], [e["key"] for e in doc["params"]])
-        self.assertEqual(len(params), 43)
-        for p, e in zip(params, doc["params"], strict=True):
-            with self.subTest(key=p.key):
-                high = e["high"]
-                if p.key in WIDENED:
-                    old, new = WIDENED[p.key]
-                    self.assertEqual(high, old)
-                    high = new
-                self.assertEqual((p.target, p.paths, p.kind, p.low, p.high, p.step), (e["target"], tuple(e["paths"]), e["kind"], e["low"], high, e["step"]))
-        self.assertEqual(doc["constraints"], [{"le": ["sizing.minAdjustmentInr", "sizing.minNewOrderInr"]}])
-        self.assertEqual(constraints, (LinearConstraint({"sizing.minAdjustmentInr": 1.0, "sizing.minNewOrderInr": -1.0}, None, 0.0),))
-
     def test_live_defaults_inside(self):
         risk, analyst = live_configs()
         values = LiveRules.read_params(risk, analyst)
@@ -249,24 +229,6 @@ class BoundaryTests(unittest.TestCase):
             names += [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
             bad = [m for m in names if m.split(".")[0] in ("hpo", "backtest")]
             self.assertEqual(bad, [], path.name)
-
-    def test_app_config_untouched(self):
-        """app/config as at the commit this work branched from (its fork point from BASE_REF), less what the market data cleanup
-        deleted: nse_calendar.json and market.json, and every block of config.json but filter; skipped when the ref is absent.
-        That commit's app/config already differs from origin/main (tax.deferral.trendDays, which the app code there needs)."""
-        try:
-            base = subprocess.run(["git", "merge-base", "HEAD", BASE_REF], cwd=ROOT, capture_output=True, text=True, check=False)
-        except OSError:
-            self.skipTest("git is not available")
-        if base.returncode != 0:
-            self.skipTest(f"no {BASE_REF} ref to compare app/config with")
-        ref = base.stdout.strip()
-        gone = [f":(exclude)app/config/{f}" for f in ("nse_calendar.json", "market.json", "config.json")]
-        diff = subprocess.run(["git", "diff", "--quiet", ref, "--", "app/config", *gone], cwd=ROOT, capture_output=True, check=False)
-        self.assertEqual(diff.returncode, 0, f"app/config differs from {ref} (where this branch left {BASE_REF})")
-        old = subprocess.run(["git", "show", f"{ref}:app/config/config.json"], cwd=ROOT, capture_output=True, text=True, check=True)
-        now = json.loads((ROOT / "app/config/config.json").read_text(encoding="utf-8"))
-        self.assertEqual(now, {"filter": json.loads(old.stdout)["filter"]}, "config.json keeps its filter block unchanged and nothing else")
 
 
 def leaves(d: dict, prefix: tuple = ()):

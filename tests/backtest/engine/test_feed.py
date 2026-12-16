@@ -9,8 +9,8 @@ import pandas as pd
 from app.risk import stops
 from app.risk.common import history
 from backtest.engine.feed import Feed
-from backtest.pit import PitData, PitStore
-from tests.backtest.helpers import bars, weekdays
+from backtest.pit import PitData
+from tests.backtest.helpers import PitStore, bars, weekdays
 
 NUMERIC = ["Open", "High", "Low", "Close", "AdjClose", "Volume"]
 K, LO, HI, PERIOD = 3.5, 0.18, 0.28, 20  # the stop parameters tests/app/test_risk_stops.py uses

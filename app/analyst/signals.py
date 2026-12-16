@@ -10,12 +10,14 @@ from pathlib import Path
 
 import pandas as pd
 
+from app import fileio
 from app.analyst import costs, regime, selector
-from app.analyst.common import Gate, Report, known_symbols, run_stage, tracked_symbol
+from app.analyst.common import Report, known_symbols, run_stage, tracked_symbol
+from app.cli import Gate
 from app.shared import market
 from app.shared.clock import iso
-from app.shared.files import atomic, read_json
-from app.shared.market import Calendar, MarketData, scheduled
+from app.shared.files import read_json_or_none, write_csv
+from app.shared.market import Calendar, MarketData
 
 SCHEMA_VERSION = 1
 EXCLUDED = ("inactive", "noRowOnRebalanceDate", "insufficientHistory", "noPriceData", "illiquid")
@@ -31,10 +33,15 @@ def is_last_attempt(now: datetime, cfg: dict) -> bool:
     return now.weekday() == 6 and now.time() >= last
 
 
-def check_gate(cfg: dict, md: MarketData, cal: Calendar, rebalance: str, now: datetime) -> None:
-    """Config problems raise ValueError (a failed run); data that is not ready yet raises Gate (retry later)."""
+def check_config(cfg: dict, now: datetime | None = None) -> None:
+    """Refuses the example values (ValueError); `--check` and every run that reaches the gate call it."""
     if cfg["placeholders"]:
         raise ValueError("analyst.json still has placeholders: true; replace the example values and set it to false")
+
+
+def check_gate(cfg: dict, md: MarketData, cal: Calendar, rebalance: str, now: datetime) -> None:
+    """Config problems raise ValueError (a failed run); data that is not ready yet raises Gate (retry later)."""
+    check_config(cfg)
     year = f"{rebalance[:4]}-"
     if not any(h.startswith(year) for h in cal.holidays):
         raise ValueError(f"the market calendar has no holidays for {rebalance[:4]}; a holiday would look like a trading day")
@@ -45,7 +52,7 @@ def check_gate(cfg: dict, md: MarketData, cal: Calendar, rebalance: str, now: da
 def load_holdings(cfg: dict, now: datetime, known) -> dict:
     """Open tracked positions from the Ledger's book and their prices; {} parts when the Ledger has not run yet."""
     analyst = Path(cfg["paths"]["analyst"])
-    status = read_json(analyst / "analyst_status.json") or {}
+    status = read_json_or_none(analyst / "analyst_status.json") or {}
     good = (status.get("ledger") or {}).get("lastGoodRunDate")
     book_path = analyst / "ledger" / "book.csv"
     book = pd.read_csv(book_path, dtype={"ticker": str}) if book_path.exists() else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
@@ -53,19 +60,19 @@ def load_holdings(cfg: dict, now: datetime, known) -> dict:
     snaps = sorted((analyst / "snapshots").glob("holdings_*.json"))  # ISO dates in the names sort chronologically
     if snaps:
         snap_day = snaps[-1].stem.removeprefix("holdings_")
-        for row in (read_json(snaps[-1]) or {}).get("rows", []):
+        for row in (read_json_or_none(snaps[-1]) or {}).get("rows", []):
             sym = tracked_symbol(str(row.get(HOLDING_SYMBOL, "")), known)
             if sym and row.get(HOLDING_LTP):
                 ltp[sym] = float(row[HOLDING_LTP])
     limit = cfg["signals"]["maxHoldingsSnapshotAgeDays"]
-    fresh = lambda day: day is not None and (now.date() - date.fromisoformat(day)).days <= limit  # noqa: E731
+    fresh = lambda day: day is not None and (now.date() - date.fromisoformat(day)).days <= limit
     return {"book": book, "ltp": ltp, "asOf": good, "available": book_path.exists() and fresh(good) and fresh(snap_day),
             "untracked": (status.get("ledger") or {}).get("untracked", [])}
 
 
 def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history_row: pd.Series, now: datetime, holdings: dict | None) -> dict:
     active = history_row.active_regime
-    meta = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
+    meta = fileio.read_json(cfg["paths"]["metadataConfig"])
     rows = selector.rows_needed(cfg)
     stocks = md.as_of(rebalance).instruments().set_index("symbol")
     c = cfg["costs"]
@@ -86,18 +93,20 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
         excluded = dict.fromkeys(EXCLUDED, 0)
         picks, reserve = [], []
         if selecting:
+            if not symbols:
+                raise Gate(f"{b}: the live cap bucket holds no symbols on {rebalance}")
             known = [s for s in symbols if s in stocks.index]
             live = [s for s in known if stocks.at[s, "active"]]
             adj, value, no_data = selector.load_panel(md, live, rebalance, rows)
             picks, reserve, counts = selector.pick(adj, value, rebalance, strategy, active, cfg["selector"])
             excluded.update(counts, inactive=len(known) - len(live), noPriceData=len(symbols) - len(known) + no_data)
-            if symbols and counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
+            if counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
                 raise Gate(f"{b}: {counts['noRowOnRebalanceDate']}/{len(symbols)} tickers have no row on {rebalance}")
         buckets[b] = {"strategy": strategy, "universe": len(symbols), "excluded": excluded, "selected": picks, **({"reserve": reserve} if reserve else {})}
 
     book = holdings["book"] if holdings else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
     held = {r.ticker: r for r in book.itertuples()}
-    ltp = lambda t: (holdings["ltp"].get(t) or held[t].avg_price) if holdings else None  # noqa: E731
+    ltp = lambda t: (holdings["ltp"].get(t) or held[t].avg_price) if holdings else None
     available = bool(holdings and holdings["available"])
     selected = set()
     for b, entry in buckets.items():
@@ -144,11 +153,11 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
         "costModel": {"asOf": c["asOf"], "minTradeNotionalInr": c["minTradeNotionalInr"]},
     }
     report.block.update(rebalanceDate=rebalance, activeRegime=active, selectedCount=len(selected))
-    report.lines += digest_lines(targets, holdings, cfg)
+    report.lines += digest_lines(targets, cfg)
     return targets
 
 
-def digest_lines(t: dict, holdings: dict | None, cfg: dict) -> list[str]:
+def digest_lines(t: dict, cfg: dict) -> list[str]:
     r = t["regime"]
     lines = [f"Gate: passed. Rebalance date {t['rebalanceDate']}, execution {t['executionDate']} at the open",
              f"Regime: raw {r['raw']}, active {r['active']}, pending {r['pending']} ({r['pendingRemainingDays']} days left)"]
@@ -175,7 +184,7 @@ def write_targets(cfg: dict, targets: dict, now: datetime, force: bool) -> Path:
         while old.exists():
             old, n = path.with_name(f"{path.stem}.superseded_{now.strftime('%H%M%S')}_{n}.json"), n + 1
         shutil.copy2(path, old)  # keep the original in place until the new file has replaced it
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(targets, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(path, json.dumps(targets, indent=2))
     cutoff = iso(date.fromisoformat(targets["rebalanceDate"]) - timedelta(weeks=cfg["signals"]["targetsRetentionWeeks"]))
     for old in folder.glob("targets_*.json"):
         m = TARGETS.match(old.name)
@@ -188,7 +197,10 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     md = md or market.open_market()
     replay = args.as_of is not None
     if replay:
-        date.fromisoformat(args.as_of)  # a malformed value fails here, not as a silent string comparison
+        try:
+            date.fromisoformat(args.as_of)  # a malformed value fails here, not as a silent string comparison
+        except ValueError as e:
+            raise ValueError(f"--as-of {args.as_of}: {e}") from None
     rebalance = None
     try:
         with market.busy_as(Gate):  # a store the market data update holds is a gate on every read, the last attempt's rule included
@@ -220,7 +232,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
                     raise Gate(f"the {cfg['regime']['index']} series has no row for {rebalance}")
                 row = history[history.date == rebalance].iloc[0]
                 targets = None
-                if replay or scheduled(rebalance, cfg["rebalance"]["schedule"]):
+                if replay or cal.scheduled(rebalance, cfg["rebalance"]["schedule"]):
                     notes = []  # a seed file signals can't read is a warning here; the ledger's first run refuses it
                     holdings = None if replay else load_holdings(cfg, now, known_symbols(cfg, md, iso(now.date()), notes))
                     for line in notes:
@@ -237,7 +249,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         print(json.dumps(targets, indent=2))
         return
     regime_file = Path(cfg["paths"]["analyst"]) / "regime" / "regime_history.csv"
-    atomic(regime_file, lambda tmp: history.to_csv(tmp, index=False))
+    write_csv(history, regime_file)
     if targets is None:
         log.info("%s is not a %s rebalance date; regime history updated, no targets", rebalance, cfg["rebalance"]["schedule"])
         report.quiet = True
@@ -248,8 +260,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
 
 
 def add_args(parser) -> None:
-    parser.add_argument("--as-of", help="read-only replay of the rebalance date on or before YYYY-MM-DD; writes nothing")
+    parser.add_argument("--as-of", help="read-only replay of the rebalance date on or before YYYY-MM-DD: no lock, log file, status or mail")
 
 
 if __name__ == "__main__":
-    run_stage("signals", run, extra_args=add_args)
+    run_stage("signals", run, extra_args=add_args, check_config=check_config, read_only=lambda args: args.as_of is not None)

@@ -50,7 +50,7 @@ class TrendAndBearTests(unittest.TestCase):
 class RankerTests(unittest.TestCase):
     def test_a_new_ranker_changes_the_order_and_nothing_else(self):
         prices = {"A": rising(step=1), "B": rising(step=3), "C": rising(step=2)}
-        by_name = lambda frame, hist, s: (frame.sort_index(), 0)  # noqa: E731
+        by_name = lambda frame, hist, s: (frame.sort_index(), 0)
         with mock.patch.dict(rankers.RANKERS, {"byName": by_name}):
             self.assertEqual(names(pick(prices, s=sel(rankers={"BULL": "byName"}))[0]), ["A", "B", "C"])
         self.assertEqual(names(pick(prices)[0]), ["B", "C", "A"])
@@ -92,17 +92,20 @@ class KeepRankTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
+    """The rule lives in marketdata (Calendar.scheduled; tests/marketdata/test_calendar.py holds B-2's once-a-month test): the app
+    reads it through app.shared.market. The 2026 holidays that move a week's rebalance date, not the whole NSE calendar."""
+
+    cal = market.Calendar({"2026-05-01": "holiday", "2026-12-25": "holiday"})
+
     def test_weekly_is_every_week_and_monthly_the_last_week_of_the_month(self):
-        self.assertTrue(market.scheduled("2026-10-23", "weekly"))
-        self.assertFalse(market.scheduled("2026-10-23", "monthly"))
-        self.assertTrue(market.scheduled("2026-10-30", "monthly"))
-        self.assertTrue(market.scheduled(date(2026, 12, 31), "monthly"))  # a Thursday week end before a holiday
-        fridays = [date(2026, 1, 2).toordinal() + 7 * i for i in range(52)]
-        per_month = {}
-        for o in fridays:
-            d = date.fromordinal(o)
-            per_month[d.month] = per_month.get(d.month, 0) + market.scheduled(d, "monthly")
-        self.assertEqual(set(per_month.values()), {1})
+        self.assertTrue(self.cal.scheduled("2026-10-23", "weekly"))
+        self.assertFalse(self.cal.scheduled("2026-10-23", "monthly"))
+        self.assertTrue(self.cal.scheduled("2026-10-30", "monthly"))
+        self.assertFalse(self.cal.scheduled("2026-12-18", "monthly"))
+        self.assertTrue(self.cal.scheduled(date(2026, 12, 24), "monthly"))  # a Thursday before the 25 Dec holiday; the next is 1 Jan 2027
+        self.assertFalse(self.cal.scheduled("2026-04-24", "monthly"))  # 1 May is a holiday, so Thursday 30 Apr is April's last
+        self.assertTrue(self.cal.scheduled("2026-04-30", "monthly"))
+
 
 
 class ValidationTests(unittest.TestCase):

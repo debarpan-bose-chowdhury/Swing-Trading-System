@@ -1,10 +1,8 @@
 """Backtest config: load backtest.json and check it. Live app/config/*.json is read as the base and never written.
 
 validate() works per section: `python -m backtest.run --check` validates every section, a run only the sections it uses
-(RUN_SECTIONS), and keys that were removed from the config are refused with a hint at their replacement (REMOVED).
-universe.vanishHaircuts (the old engine's compare levels), the bhav block, prep.dividendsFrom and universe.adjustValidated,
-symbolMap, symbolChange and adjust (the old bhavcopy tooling's) were removed without a refusal: an old overlay that still sets
-them is ignored, as nothing reads them.
+(RUN_SECTIONS). An overlay or --set key that backtest.json (or, under overrides, the live config) does not have is refused as
+`<file>: <key>: unknown key` (unknown_key).
 
 Also here: apply_overlay (--overlay files, deep-merged in order), apply_set (--set edits of the live configs), deep_merge,
 app_configs (the live risk and analyst configs with the overrides applied), config_hash (the hash in a run's manifest and file
@@ -16,9 +14,9 @@ import hashlib
 import json
 import re
 from datetime import date
-from pathlib import Path
 
 from app.analyst import common as analyst_common
+from app.fileio import read_json
 from app.risk import common as risk_common
 from app.risk import shadow
 from app.shared.files import safe_path
@@ -27,19 +25,14 @@ LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the 
 
 CONFIG_PATH = "backtest/config/backtest.json"
 
-REMOVED = {
-    ("broker",): "charges come from the risk config's costs (read from the Analyst's costs; edit them through overrides.analyst.costs)",
-    ("fill", "mode"): "fills are always at the next session's open",
-    ("fill", "realism"): "the realism models are the execution block (slippage, volumeCapPct, circuitBandPct)",
-    ("capital", "composition"): "the analyst composition is used (set overrides.analyst.composition to change it)",
-}
+# Keys an overlay or --set may add that backtest.json (under overrides: the live file) does not set: the strategy's label and
+# the selector keys app/analyst/common.py reads with a default. A "_note" is accepted at any depth (nothing reads it).
+OPTIONAL = {("strategy", "label"), *(("overrides", "analyst", "selector", k) for k in ("volAdjustDays", "keepRank", "rankers"))}
+OPEN = {("stress",)}  # blocks of named entries: an overlay may add a name
 # Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
-SECTIONS = ("removed", "window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "universe", "compute",
+SECTIONS = ("window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "universe", "compute",
             "strategy", "engine", "ledger", "execution", "evaluation")
 RUN_SECTIONS = tuple(s for s in SECTIONS if s != "prep")
-CIRCUIT_LOCKS_MOVED = ("execution.circuitLocks: true was replaced by execution.circuitBandPct, a band in percent per bucket "
-                       "(e.g. {\"LargeCap\": 20, \"MidCap\": 20, \"SmallCap\": 10}); null keeps circuit locks off. "
-                       "Remove circuitLocks or set it false")
 
 
 def _is_date(v) -> bool:
@@ -63,16 +56,6 @@ def _block(cfg: dict, name: str) -> dict:
     if not isinstance(b, dict):
         raise ValueError(f"{name}: the block is missing (see backtest/config/backtest.json)")
     return b
-
-
-def refuse_removed(cfg: dict) -> None:
-    """Raises ValueError naming a key this config no longer has (an old overlay or file still setting it)."""
-    for path, instead in REMOVED.items():
-        node = cfg
-        for k in path:
-            node = node.get(k) if isinstance(node, dict) else None
-        if node is not None:
-            raise ValueError(f"{'.'.join(path)} was removed: {instead}")
 
 
 def _per_bucket(v, name: str, hi: float | None, buckets: list[str] | None, every: bool) -> None:
@@ -100,8 +83,6 @@ def _execution(cfg: dict, buckets: list[str] | None) -> None:
     _per_bucket(ex.get("volumeCapPct"), "execution.volumeCapPct (percent of the session's volume)", 100, buckets, every=False)
     # circuitBandPct: null (off) or {bucket: band %}; a bucket left out has no band, so no lock for its names (CircuitLock).
     _per_bucket(ex.get("circuitBandPct"), "execution.circuitBandPct (the price band in percent, e.g. 20)", 100, buckets, every=False)
-    if ex.get("circuitLocks") not in (None, False):  # the old switch: absent or false is accepted (it changes nothing)
-        raise ValueError(CIRCUIT_LOCKS_MOVED)
 
 
 def _strategy(cfg: dict) -> None:
@@ -212,13 +193,16 @@ def _universe(cfg: dict) -> None:
         raise ValueError("universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, excludePattern a regex")
 
 
+MAX_WORKERS = 8  # the largest compute.workers and --workers
+
+
 def _compute(cfg: dict) -> None:
     c = cfg["compute"]
-    if not (isinstance(c["workers"], int) and 1 <= c["workers"] <= 8):
-        raise ValueError("compute: workers an integer from 1 to 8")
+    if not (isinstance(c["workers"], int) and 1 <= c["workers"] <= MAX_WORKERS):
+        raise ValueError(f"compute: workers an integer from 1 to {MAX_WORKERS}")
 
 
-_CHECKS = {"removed": refuse_removed, "window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "ladder": _ladder, "stress": _stress,
+_CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "ladder": _ladder, "stress": _stress,
            "surv": _surv, "overrides": _overrides, "prep": _prep, "universe": _universe, "compute": _compute,
            "strategy": _strategy, "engine": _engine, "ledger": _ledger, "evaluation": _evaluation}
 
@@ -242,8 +226,15 @@ def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> 
 
 def load(path: str = CONFIG_PATH, sections=SECTIONS) -> dict:
     """backtest.json, validated in `sections` (default all; () to validate later, once overlays are merged)."""
-    cfg = json.loads(safe_path(path).read_text(encoding="utf-8"))
+    cfg = contain_paths(read_json(safe_path(path)))
     validate(cfg, sections)
+    return cfg
+
+
+def contain_paths(cfg: dict) -> dict:
+    """cfg with each paths.* entry resolved and required to stay inside the working directory (the app's loaders do the same)."""
+    if "paths" in cfg:
+        cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     return cfg
 
 
@@ -251,7 +242,7 @@ def bucket_names(cfg: dict) -> list[str]:
     """The universe's buckets: the keys of the analyst composition (app/config/analyst.json with overrides.analyst applied).
 
     Reads the file alone: its validation (and the files it reads) is app_configs' job."""
-    live = json.loads(safe_path(analyst_common.CONFIG_PATH).read_text(encoding="utf-8"))["composition"]
+    live = read_json(safe_path(analyst_common.CONFIG_PATH))["composition"]
     return list({**live, **cfg.get("overrides", {}).get("analyst", {}).get("composition", {})})
 
 
@@ -279,7 +270,6 @@ def app_configs(cfg: dict) -> tuple[dict, dict]:
 
     The risk config's costs are the Analyst's cost model (risk validate reads them from analyst.json on disk), so they are set
     from the analyst config with overrides.analyst applied; overrides.risk.costs would be overwritten and is refused."""
-    refuse_removed(cfg)  # e.g. a stale capital.composition: the analyst composition is the only one now
     if "costs" in cfg["overrides"]["risk"]:
         raise ValueError("overrides.risk.costs has no effect (the risk config reads the Analyst's costs): set overrides.analyst.costs")
     analyst = deep_merge(analyst_common.load_config(), cfg["overrides"]["analyst"])
@@ -301,10 +291,31 @@ def config_hash(cfg: dict, risk: dict, analyst: dict) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
+def unknown_key(schema: dict, over: dict, path: tuple = ()) -> str | None:
+    """The first key path in `over` (dotted, from `path`) that `schema` does not have, None when every key is known. Below a key
+    whose schema value is not an object (null, a number, a list) nothing is checked: the section's validator checks the value."""
+    for k, v in over.items():
+        p = (*path, k)
+        if p in OPTIONAL or k == "_note":
+            continue
+        if k not in schema:
+            return ".".join(p)
+        if p not in OPEN and isinstance(v, dict) and isinstance(schema[k], dict) and (bad := unknown_key(schema[k], v, p)):
+            return bad
+    return None
+
+
+def _schema(cfg: dict) -> dict:
+    """The keys an overlay or --set may set over cfg: cfg's own, and under overrides the live risk and analyst files as stored."""
+    live = {t: read_json(safe_path(p)) for t, p in (("risk", risk_common.CONFIG_PATH), ("analyst", analyst_common.CONFIG_PATH))}
+    return {**cfg, "overrides": live}
+
+
 def apply_set(cfg: dict, items: list[str]) -> dict:
     """--set risk.<path>=value / analyst.<path>=value: an in-memory edit of the live app configs, added to cfg["overrides"].
 
-    The value is read as JSON (numbers, true/false, null, lists, objects), otherwise kept as text. Returns a new backtest config.
+    The value is read as JSON (numbers, true/false, null, lists, objects), otherwise kept as text. A path the live config does not
+    have is refused. Returns a new backtest config.
     """
     out = copy.deepcopy(cfg)
     for item in items:
@@ -316,8 +327,13 @@ def apply_set(cfg: dict, items: list[str]) -> dict:
             value = json.loads(raw)
         except json.JSONDecodeError:
             value = raw
-        node = out["overrides"][target]
         *parents, leaf = path.split(".")
+        edit = {leaf: value}
+        for k in reversed(parents):
+            edit = {k: edit}
+        if bad := unknown_key(_schema(cfg), {"overrides": {target: edit}}):
+            raise ValueError(f"--set: {bad.removeprefix('overrides.')}: unknown key")
+        node = out["overrides"][target]
         for k in parents:
             node = node.setdefault(k, {})
         node[leaf] = value
@@ -327,7 +343,11 @@ def apply_set(cfg: dict, items: list[str]) -> dict:
 def apply_overlay(cfg: dict, path: str | list[str] | None) -> dict:
     """--overlay FILE: deep-merge a partial backtest.json (usually just {"overrides": {...}}) over cfg. Returns a new config.
 
-    A list of files is merged in order, so a later file wins a key both set."""
+    A list of files is merged in order, so a later file wins a key both set. A key that cfg (under overrides: the live config)
+    does not have is refused naming the file."""
     for p in [path] if isinstance(path, str) else path or []:
-        cfg = deep_merge(cfg, json.loads(Path(p).read_text(encoding="utf-8")))
+        over = read_json(p)
+        if bad := unknown_key(_schema(cfg), over):
+            raise ValueError(f"{p}: {bad}: unknown key")
+        cfg = deep_merge(cfg, over)
     return cfg

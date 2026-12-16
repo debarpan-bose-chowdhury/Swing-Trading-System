@@ -6,10 +6,11 @@ from unittest.mock import ANY
 import pandas as pd
 
 from app.risk import ladder, monitor, sizer
+from marketdata.core.models import Action
 from tests.app.risk_helpers import FRIDAY, Env
 
 NAV = 700000.0
-COOL = pd.DataFrame(columns=["ticker", "trigger_date", "trigger_adj_close", "release_after"])
+COOL = pd.DataFrame(columns=["ticker", "trigger_date", "release_after"])
 
 
 def tgt(ticker="ABC", n=42000.0, close=250.0, s=0.18, adv_cap=1e12, bucket="SmallCap", rank=1, limited="NAME_CAP"):
@@ -140,6 +141,8 @@ class FundingTests(Env):
         self.caps = ladder.caps(self.cfg, "BULL", 0)
 
     def buys(self, tgts, held=(), sells=None, topups=None, cash=NAV, nav=NAV, caps=None, cool=COOL):
+        if self.ctx.store is not self.md:  # a test priced a ticker after setUp: the store was rebuilt
+            self.ctx = self.context()
         return sizer.buys(self.ctx, list(held), sells or {}, cool, tgts, topups or {}, nav, cash, caps or self.caps)
 
     def blocked(self, tgts, **kw):
@@ -210,17 +213,30 @@ class FundingTests(Env):
         self.assertEqual(self.blocked([tgt()], held=held), [("ABC", "ENTRY", "HEAT_CAP")])
 
     def test_cooldown_blocks_until_released_and_above_the_stop_close(self):
-        cool = pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-10", "trigger_adj_close": "240", "release_after": "2026-09-25"}])
+        self.price("ABC", closes=[240.0 if d == "2026-09-10" else 250.0 for d in self.days])
+        cool = pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-10", "release_after": "2026-09-25"}])
         self.assertEqual(self.blocked([tgt()], cool=cool), [("ABC", "ENTRY", "COOLDOWN")])  # not later than release_after
         cool["release_after"] = "2026-09-24"
         self.assertEqual(self.blocked([tgt(close=250.0)], cool=cool), [])  # released, 250 > 240
-        cool["trigger_adj_close"] = "250"
+        self.price("ABC")  # 250 on the stop day too
         self.assertEqual(self.blocked([tgt(close=250.0)], cool=cool), [("ABC", "ENTRY", "COOLDOWN")])  # not above the stop-day close
         self.cfg["cooldown"]["reentryAboveStopClose"] = False
         self.assertEqual(self.blocked([tgt(close=250.0)], cool=cool), [])
 
+    def test_cooldown_compares_the_stop_day_in_todays_units_after_a_split(self):
+        split = "2026-09-17"  # 1:5: the stop day's 250 is 50 in the store's adjusted history, and today's 55 is above it
+        self.store_actions.append(Action("ABC", split, "split", 5.0, None, "test"))
+        self.price("ABC", closes=[250.0 if d < split else 55.0 for d in self.days])
+        cool = pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-10", "release_after": "2026-09-24"}])
+        self.assertEqual(self.blocked([tgt(close=55.0)], cool=cool), [])
+        self.assertEqual(self.blocked([tgt(close=49.0)], cool=cool), [("ABC", "ENTRY", "COOLDOWN")])
+
+    def test_cooldown_holds_without_a_stop_day_row(self):
+        cool = pd.DataFrame([{"ticker": "NEW", "trigger_date": "2026-09-10", "release_after": "2026-09-24"}])
+        self.assertEqual(self.blocked([tgt("NEW", close=250.0)], cool=cool), [("NEW", "ENTRY", "COOLDOWN")])
+
     def test_cooldown_does_not_apply_to_a_topup(self):
-        cool = pd.DataFrame([{"ticker": "XYZ", "trigger_date": "2026-09-10", "trigger_adj_close": "999", "release_after": "2026-12-31"}])
+        cool = pd.DataFrame([{"ticker": "XYZ", "trigger_date": "2026-09-10", "release_after": "2026-12-31"}])
         (a,), _, _ = self.buys([tgt("XYZ", n=60000.0)], held=[pos("XYZ", qty=40, close=250.0)], topups={"XYZ": 50000.0}, cool=cool)
         self.assertEqual(a["kind"], "TOPUP")
 

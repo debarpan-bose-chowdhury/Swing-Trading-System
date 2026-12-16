@@ -76,15 +76,16 @@ Risk Manager. It places no orders. Stages: Ledger (broker -> fills, book, journa
 | Signals | `python -m app.analyst.signals` | Friday 21:30 IST, repeated hourly until Sunday 22:00 | Gate (the market data store holds the rebalance date's final session and no update is writing it, holidays stored for the year, `placeholders` false), regime from the `^NSEI` close (SMA50/SMA200/ROC63, weekly persistence, BEAR immediate), per-bucket selection (liquidity, full-window trend MA, momentum, BEAR composite ranking), delta against `ledger/book.csv` (KEEP/ADD/DROP, omitted when the book is missing or older than 3 days), cost estimates, target file |
 | Ledger | `python -m app.analyst.ledger` | Mon-Fri 16:30 IST, hourly retry until 20:30 | Logs in to Angel One (client code, MPIN, TOTP from the env-file), snapshots tradebook / positions / holdings / funds, appends today's NSE DELIVERY fills of tracked tickers to `ledger/fills.csv`, replays the open-position book `ledger/book.csv` (average cost) and appends closed sales to `trading_journal.csv` (P&L, estimated charges). Reconciles against holdings: corporate action (within 1% of cost), missed buy, missed sell (ESTIMATED journal row you correct later). Seeds from `seed_positions.csv` on the first run, then keeps 30-day backups and purges snapshots after 90 days. Skips non-trading days and a day that already succeeded |
 | Probe | `python -m app.analyst.probe --check-broker` | Manual, before go-live and after any Angel One change | Logs in and prints the field names and value types (never values) each read endpoint returns, and flags missing expected fields |
-| Replay | `python -m app.analyst.signals --as-of 2026-09-25` | Manual | Read-only: prints the target JSON for that rebalance date and writes nothing |
+| Replay | `python -m app.analyst.signals --as-of 2026-09-25` | Manual | Read-only: prints the target JSON for that rebalance date and writes nothing (no log file, status, mail or lock; the log goes to stderr) |
 
-Every stage accepts `--check` (config and imports only). Exit codes: 0 ok, 1 failed, 2 busy (run lock), 3 gate not met
-(the hourly retry tries again; no email until the final Sunday attempt). A target file is never edited; a rerun for the
+Every stage accepts `--check` (config and imports; Signals also refuses placeholders, Ledger reads `seed_positions.csv`). Exit codes and their operator actions: CLAUDE.md,
+[Exit codes](CLAUDE.md#exit-codes). A gate not met sends no email until the final Sunday attempt. A target file is never edited; a rerun for the
 same date is a no-op unless `--force`, which renames the old file `targets_{date}.superseded_{time}.json`.
 
 Configuration: `app/config/analyst.json`. The `limits` block in the target file is informational: the Risk Manager ignores it and takes
-its limits from `risk.json`. It ships with the strategy repository's numbers and `"placeholders": true`, which
-makes Signals refuse to run: confirm the strategy values, composition and floating capital, then set it to `false`.
+its limits from `risk.json`. While `"placeholders"` is `true` Signals refuses to run. The committed file holds the
+owner's values, so before the first live run confirm the strategy values, composition and floating capital
+(`capital.floatingCapitalInr`) against your own.
 `app/config/seed_positions.csv` (header only) is for the Ledger.
 
 **Secrets** (Angel One and SMTP) are environment variables, never files in the repo, data or config folders. (The market data
@@ -129,8 +130,8 @@ Risk Monitor (daily trailing stops, drawdown ladder, exposure caps, surveillance
 | Evaluate | `python -m app.risk.evaluate` | Mon-Fri 22:30 IST, hourly retry until 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
 | Probe | `python -m app.risk.probe --check-nse` | Manual, when the stored lists look wrong | Diagnostic only: fetches NSE's list pages and prints file locations and column names (never cookies), to show what NSE serves today |
 
-Every stage accepts `--check` (config and imports only, no network, no writes). Exit codes: 0 ok, 1 failed, 2 busy (run lock),
-3 gate not met (the hourly retry tries again; no email until the final attempt, which becomes a failed run "no signals for {asOf}").
+Every stage accepts `--check` (config and imports, no network, no writes; Run also reads `cash_flows.csv`). Exit codes and their operator actions: CLAUDE.md,
+[Exit codes](CLAUDE.md#exit-codes). A gate not met sends no email until the final attempt, which becomes a failed run "no signals for {asOf}".
 A signal file is written once; a rerun for the same asOf is a no-op unless `--force`, which renames the old file
 `signals_{asOf}.superseded_{time}.json`. Nothing is ever liquidated because of a technical fault.
 
@@ -198,14 +199,19 @@ uv run --project backtest python -m backtest.checks --scan        # calendar che
 uv run --project backtest python -m backtest.run --losses     # one run of app/config -> backtest/data/runs/run_*.json and .html (+ loss report)
 uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --losses   # the simple design, app/config unchanged
 uv run --project backtest python -m backtest.run --compare --set risk.sizing.minNewOrderInr=3000   # today's names vs point-in-time, 0/50/100% write-off of vanished names
-uv run --project backtest python -m backtest.run --compare backtest/config/ablate/*.json   # switch one layer off at a time (ladder, stops, BEAR cap, heat cap, ...)
-uv run --project backtest pytest -c backtest/pyproject.toml       # offline tests
+uv run --project backtest python -m backtest.run --compare backtest/config/ablate   # a folder: its *.json files; switch one layer off at a time (ladder, stops, BEAR cap, heat cap, ...)
+uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest   # offline tests
 ```
 
 Prices, dividends, the point-in-time universe and the Nifty 50 TRI all come from the market data store (`universe.mode` is `pit`
 by default). A locked run's in-sample prices are adjusted as of the day before the holdout, so results move once on purpose after
 the move to the store, and HPO studies made before it get new fingerprints once
 (`doc/marketdata/adr/0006-frozen-in-sample-prices.md`). Before relying on a result, confirm the tax table (`tax.confirmed`). Results are labelled in every report (surveillance not modelled, current-rate charges, universe bias).
+
+### HPO (sibling `hpo/`)
+
+Tunes a strategy's settings on the backtest engine, keeping every try in `hpo/tries.json`. Commands and rules: CLAUDE.md,
+"HPO"; guide: `doc/hpo/guide.md`; design: `doc/hpo/architecture.md` and `doc/hpo/adr/`.
 
 ## Container
 
@@ -245,10 +251,13 @@ retries.
 - `app/risk/`: Risk Manager (`surveillance`, `run`, `evaluate`, `probe`; `sizer`, `monitor`, `stops`, `ladder`, `nav`, `shadow`, `evaluator`, `tax`, `surveil`, shared `common`).
 - `app/config/`: `config.json` (the cap bucket rules), `analyst.json`, `seed_positions.csv` (analyst), `risk.json`, `cash_flows.csv` (risk).
 - `app/data/`: Analyst and Risk Manager output (`analyst/`, `risk/`, `logs/`); git-ignored. Market data lives in `MARKETDATA_HOME`, outside the repo.
+- `app/strategy/`: the strategy protocol and registry the backtest and HPO run (`live_rules`, `simple`); the live stages do not use it yet.
 - `backtest/`: backtest engine (sibling project with its own `pyproject.toml`; config in `backtest/config/`, output in `backtest/data/`, git-ignored).
+- `hpo/`: hyperparameter optimisation on the backtest engine (sibling project; studies in `hpo/studies/`, the try ledger `hpo/tries.json`, output in `hpo/data/`, git-ignored).
+- `doc/`: one folder per component (`doc/marketdata/`, `doc/backtest/`, `doc/hpo/`), the setup guide and `doc/CONVENTIONS.md`.
 - `tests/app/`: unit tests for the HTTP service, `app/shared`, the Analyst and the Risk Manager (NSE and the broker are always faked).
 - `tests/marketdata/`: offline tests for `marketdata/` (every source is faked). How to run each suite: `CLAUDE.md`.
-- `tests/backtest/`: offline tests for the sibling `backtest/` package (run with its own project, see CLAUDE.md).
+- `tests/backtest/`, `tests/hpo/`: offline tests for the sibling `backtest/` and `hpo/` packages (each run with its own project, see CLAUDE.md).
 
 ## CI/CD
 

@@ -362,6 +362,19 @@ def test_an_engine_refusal_is_one_line(fake, monkeypatch):
     assert fake.call("run")[0] == 1
 
 
+def test_a_missing_upstream_input_exits_3_in_one_line(fake, monkeypatch):
+    """B (review round 5): hpo.run turned the swing engine's MissingInput (a cli.Gate: here no market data store) into a refusal,
+    exit 1, where backtest.run exits 3 for the same missing input (CLAUDE.md row 3)."""
+    def missing(spec):
+        raise bt_data.MissingInput("no market data store at x/marketdata.duckdb: run python -m marketdata backfill first")
+
+    monkeypatch.setattr(fake.engine, "errors", SWING.errors)
+    monkeypatch.setattr(fake.engine, "build_setup", missing)
+    for command in ("--check", "run"):
+        assert fake.call(command) == (3, "", "gate not met: no market data store at x/marketdata.duckdb: run python -m marketdata backfill first\n"), command
+    assert not fake.folder.exists()
+
+
 def test_holdout_command():
     spec = load_study(STUDIES / "live_rules_sizing_v1.json")
     candidate = Path("hpo/data/live_rules_sizing_v1/candidate.json")

@@ -6,7 +6,7 @@ state files and commit()."""
 import copy
 import json
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -19,6 +19,7 @@ from app.risk import common as risk_common
 from app.risk import nav
 from app.risk import run as risk_run
 from app.risk.common import TABLES, Portfolio
+from app.shared.clock import IST
 from app.strategy.live_rules import LiveRules
 from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
@@ -297,12 +298,12 @@ class ThroughFiles(Engine):
         refuses paths outside it) and records, per session, LiveRules' in-memory state and NAV history beside what the files gave."""
         real = risk_run.decide
 
-        def decide(ctx, pf, st, navs, flows, bench, regimes, now, run_id, untracked):
+        def decide(ctx, pf, st, navs, flows, bench, regimes, run_id, untracked):
             ref = Portfolio(pf.name, folder / "state", folder / "nav.csv", folder / "signals", pf.book, pf.cash)
             on_disk, navs_on_disk = risk_run.load_state(ref.state), nav.read_nav(ref.nav_file)
             sessions.append((ctx.asof, st, navs, on_disk, navs_on_disk))
-            out = real(ctx, ref, on_disk, navs_on_disk, flows, bench, regimes, now, run_id, untracked)
-            risk_run.commit(ref, out, now)
+            out = real(ctx, ref, on_disk, navs_on_disk, flows, bench, regimes, run_id, untracked)
+            risk_run.commit(ref, out, datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
             return out
 
         return patch.object(risk_run, "decide", decide)
@@ -324,7 +325,7 @@ class ThroughFiles(Engine):
         self.assertEqual(r_fast.reasons, r_slow.reasons)
         self.assertEqual(r_fast.warnings, r_slow.warnings)
         self.assertEqual(r_fast.restarts, r_slow.restarts)
-        strip = lambda sigs: [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]  # noqa: E731
+        strip = lambda sigs: [{k: v for k, v in s.items() if k != "generatedAt"} for s in sigs]
         self.assertEqual(strip(r_fast.signals), strip(r_slow.signals))
         # LiveRules' in-memory copy equals what the files give back, before every session and after the last
         for asof, st, navs, on_disk, navs_on_disk in sessions:
