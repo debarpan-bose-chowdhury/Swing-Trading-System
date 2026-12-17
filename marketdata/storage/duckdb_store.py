@@ -982,6 +982,12 @@ class Writer:
         idx = self._index((_kind(kind),))
         return sorted({str(s) for s in symbols if not idx.spans(kind, s)})
 
+    def ids(self, symbols: Iterable[str], days: Iterable[str], kind: str = "equity") -> list[int]:
+        """The instrument_id each (symbol, day) row of kind would be stored under, as the upserts map it (an older symbol finds its
+        instrument); ValueError names an unknown symbol (see unknown). Sees this write's own changes."""
+        self._open()
+        return self._ids(pd.Series(list(symbols), dtype=object), pd.Series(list(days), dtype=object), _kind(kind)).tolist()
+
     def upsert_bars(self, df: pd.DataFrame, source: str | None = None, *, kind: str = "equity") -> None:
         """BAR_COLS (+ source) of instruments of one kind. A stored (instrument, date) is replaced, values and source; its first_seen
         keeps the earliest."""

@@ -25,17 +25,14 @@ def split_sources(run: Run) -> tuple[list[str], list[str]]:
 
 
 def fetch_actions(
-    run: Run, start: str, end: str, symbols: list[str], *, names: list[str] | None = None, pad_from: str | None = None, replace: bool = True
-) -> tuple[list[Action], list[Rejection], int]:
+    run: Run, start: str, end: str, symbols: list[str], *, names: list[str] | None = None, pad_from: str | None = None
+) -> tuple[list[list[Action]], list[Rejection]]:
     """The corporateActions sources in order (names: a subset of them), start to end (a whole-market file source from TAPE_PAD + the
-    tape's window sessions before pad_from, so a split only the tape shows is found); per-stock sources are given symbols. The first
-    source that answers keeps all its actions (it may correct a stored one) when replace; any other adds only actions no earlier
-    source gave and the store doesn't hold (keyed symbol, ex_date, kind). Returns (actions, rejections, sources that answered)."""
+    tape's window sessions before pad_from, so a split only the tape shows is found); per-stock sources are given symbols. Returns
+    (each source that answered: its actions, in order; rejections). store_actions merges them."""
     window = int((run.cfg["nseFiles"].get("tapeRules") or {}).get("volumeWindow", TAPE_WINDOW))
-    stored = {(a.symbol, a.ex_date, a.kind) for a in run.store.actions(None, start, end)}
-    taken: dict[tuple, Action] = {}
+    batches: list[list[Action]] = []
     rejections: list[Rejection] = []
-    answered = 0
     for name in run.order.get("corporateActions", []):
         if names is not None and name not in names:
             continue
@@ -49,28 +46,41 @@ def fetch_actions(
         except NotPublished:
             continue
         rejections += got.rejections
-        if got.data is None:
-            continue
-        for a in got.data:
-            key = (a.symbol, a.ex_date, a.kind)
-            if key not in taken and ((replace and answered == 0) or key not in stored):
-                taken[key] = a
-        answered += 1
-    return list(taken.values()), rejections, answered
+        if got.data is not None:
+            batches.append(list(got.data))
+    return batches, rejections
 
 
-def store_actions(run: Run, w: Writer, actions: list[Action], first_seen: str | None) -> None:
-    """Upsert actions of stored stocks (first_seen given, else each action's ex_date); others get one issue."""
-    known = set(run.store.instruments("equity").symbol)
-    unknown = sorted({a.symbol for a in actions if a.symbol not in known})
+def store_actions(run: Run, w: Writer, batches: list[list[Action]], first_seen: str | None, *, replace: bool = True) -> int:
+    """Merge fetch_actions' batches and upsert them (first_seen given, else each action's ex_date); returns how many were stored. An
+    action is keyed (instrument, ex_date, kind), its symbol mapped as the writer maps it (an older symbol of a renamed stock finds its
+    instrument). The first batch keeps all its actions (it may correct a stored one) when replace; any other adds only actions no
+    earlier batch gave and the store doesn't hold, so a backup source never overwrites what the primary stored (Writer.upsert_actions).
+    Actions of symbols no instrument answers to get one issue."""
+    unknown = w.unknown({a.symbol for batch in batches for a in batch})
     if unknown:
         run.issue(w, "unknown_symbol", f"actions of {len(unknown)} symbol(s) the store doesn't hold left out: {', '.join(unknown[:10])}")
-    actions = [a for a in actions if a.symbol in known]
+    skip = set(unknown)
+    batches = [[a for a in batch if a.symbol not in skip] for batch in batches]
+    every = [a for batch in batches for a in batch]
+    if not every:
+        return 0
+    ids = iter(w.ids([a.symbol for a in every], [a.ex_date for a in every]))
+    held = run.store.action_frame(None, min(a.ex_date for a in every), max(a.ex_date for a in every))
+    stored = set(zip(held.instrument_id.astype(int), held.ex_date, held.kind, strict=True))
+    taken: dict[tuple, Action] = {}
+    for n, batch in enumerate(batches):
+        for a in batch:
+            key = (next(ids), a.ex_date, a.kind)
+            if key not in taken and ((replace and n == 0) or key not in stored):
+                taken[key] = a
+    actions = list(taken.values())
     if first_seen is not None:
         w.upsert_actions(actions, first_seen)
-        return
+        return len(actions)
     for ex in sorted({a.ex_date for a in actions}):
         w.upsert_actions([a for a in actions if a.ex_date == ex], ex)
+    return len(actions)
 
 
 def actions_step(run: Run, prev: str | None) -> None:
@@ -85,17 +95,18 @@ def actions_step(run: Run, prev: str | None) -> None:
     if not days:
         return
     bulk, per = split_sources(run)
-    actions, rejections, answered = fetch_actions(run, days[0], days[-1], [], names=bulk, pad_from=since)
-    if not answered and per:
+    batches, rejections = fetch_actions(run, days[0], days[-1], [], names=bulk, pad_from=since)
+    if not batches and per:
         alive = sorted(alive_symbols(run, run.store.instruments("equity"), through, through))
-        more, also, answered = fetch_actions(run, days[0], days[-1], alive, names=per)
-        actions, rejections = actions + more, rejections + also
+        batches, also = fetch_actions(run, days[0], days[-1], alive, names=per)
+        rejections += also
         run.notes.append(f"corporateActions: no whole-market or site source answered; asked {', '.join(per)} for {len(alive)} alive stock(s)")
-    with run.write(through, data=answered > 0) as w:
+    stored = 0
+    with run.write(through, data=bool(batches)) as w:
         run.log_rejections(w, rejections)
-        if answered:
-            store_actions(run, w, actions, through)
+        if batches:
+            stored = store_actions(run, w, batches, through)
             w.set_mark("corporateActions", through)
-    if not answered:
+    if not batches:
         raise StepFailed(f"no source gave corporate actions for {days[0]} .. {days[-1]}")
-    run.caught.setdefault("corporateActions", []).append(f"{days[0]} .. {days[-1]}: {len(actions)} action(s)")
+    run.caught.setdefault("corporateActions", []).append(f"{days[0]} .. {days[-1]}: {stored} action(s)")

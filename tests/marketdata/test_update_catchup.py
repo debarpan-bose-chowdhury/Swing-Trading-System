@@ -140,6 +140,23 @@ def test_per_stock_actions_only_as_a_fallback_and_for_alive_stocks(tmp_path, cfg
     assert r.status == "ok" and store.mark("corporateActions") == "2026-12-14"
 
 
+def test_backup_source_never_overwrites_a_stored_action(tmp_path, cfg):
+    """A later source added any action whose key the store held only for start .. end and under the current symbol, so one in the
+    first source's padded window, or given under an older symbol, overwrote the action the first source had stored."""
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    padded, renamed = ("S05", "2026-11-20", "dividend"), (NEW, "2026-12-09", "dividend")
+    with store.hold(), write(store, "2026-12-07") as w:
+        w.upsert_actions([Action(*padded, None, 2.0, "nse_files"), Action(*renamed, None, 1.0, "nse_files")], "2026-12-07")
+    src["nse_site"].whole_market = True  # a second whole-market source: asked over the same padded window
+    src["nse_site"].actions = lambda start, end, symbols: [
+        Action(*padded, None, 9.0, "nse_site"),
+        Action(OLD, "2026-12-09", "dividend", None, 7.0, "nse_site"),  # the renamed stock under its older symbol
+    ]
+    run_update(cfg, ist("2026-12-14"), src, store, env={})
+    got = {(a.symbol, a.ex_date, a.kind): (a.amount, a.source) for a in store.actions(None, "2026-11-01", None)}
+    assert got[padded] == (2.0, "nse_files") and got[renamed] == (1.0, "nse_files")
+
+
 def test_bad_index_bar_rejected_and_missing_index_day_logged(tmp_path, cfg):
     store, market, src = setup(tmp_path, ist("2026-12-14"))
     files = src["nse_files"]

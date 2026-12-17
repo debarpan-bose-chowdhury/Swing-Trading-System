@@ -4,6 +4,7 @@ resumable after a stop, renames linked by ISIN, actions dated as of their ex-dat
 import pytest
 
 from marketdata.config import load_config
+from marketdata.core.models import Action
 from marketdata.services.backfill import chunks, run_backfill
 from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import Store
@@ -91,6 +92,18 @@ def test_backfill_actions_seen_from_their_ex_date(tmp_path, cfg):
     assert dividend not in {(a.symbol, a.ex_date, a.kind) for a in store.actions(None, None, None, as_of="2026-06-30")}
     assert dividend in {(a.symbol, a.ex_date, a.kind) for a in store.actions(None, None, None, as_of=DIVIDEND[1])}
     assert store.mark("corporateActions") == "2026-08-04"
+
+
+def test_backfill_keeps_an_action_given_under_an_older_symbol(tmp_path, cfg):
+    """store_actions kept only actions of current symbols, so an action a source gave under a renamed stock's older symbol (a split
+    before the rename) was dropped as unknown_symbol, though the writer maps the older symbol to the stock."""
+    store, _, src = setup(tmp_path)
+    old = Action(OLD, "2026-08-26", "split", 2.0, None, "nse_site")
+    src["nse_site"].actions = lambda start, end, symbols: [old] if start <= old.ex_date <= end else []
+    r = run_backfill(cfg, "2026-08-24", "2026-09-11", src, store, now=ist(LAST), env={})
+    assert r.status == "ok"
+    assert (NEW, old.ex_date, "split") in {(a.symbol, a.ex_date, a.kind) for a in store.actions(None, None, None)}
+    assert store.issues().query("kind == 'unknown_symbol'").empty
 
 
 def test_backfill_then_update_goes_on(tmp_path, cfg):

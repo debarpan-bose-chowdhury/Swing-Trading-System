@@ -264,17 +264,16 @@ def actions_pass(run: Run, start: str) -> None:
     for spans in passes if bulk else []:
         checked, found = [], 0
         for s, e in spans:
-            actions, rejections, answered = fetch_actions(run, s, e, symbols, names=bulk, pad_from=s)
-            with run.write(None, data=answered > 0) as w:
+            batches, rejections = fetch_actions(run, s, e, symbols, names=bulk, pad_from=s)
+            with run.write(None, data=bool(batches)) as w:
                 run.log_rejections(w, rejections)
-                if answered:
-                    store_actions(run, w, actions, None)
+                if batches:
+                    found += store_actions(run, w, batches, None)
                     lo, hi = min(s, lo or s), max(e, hi or e)
                     w.set_mark("backfillActions", f"{lo} {hi}")
-            if not answered:
+            if not batches:
                 failed.append(f"{s} .. {e}")
                 break  # the checked span stays one span; the next backfill goes on from here
-            found += len(actions)
             checked.append((s, e))
         if checked:
             first, last = min(c[0] for c in checked), max(c[1] for c in checked)
@@ -283,14 +282,15 @@ def actions_pass(run: Run, start: str) -> None:
     checked = (span[0], span[1]) if len(span) == 2 else None
     upto = min(day_before(checked[0]), through) if checked else through  # never keyed on the newest session, which moves daily
     if per and start <= upto:
-        actions, rejections, answered = fetch_actions(run, start, upto, symbols, names=per, replace=False)
-        with run.write(None, data=answered > 0) as w:
+        batches, rejections = fetch_actions(run, start, upto, symbols, names=per)
+        stored = 0
+        with run.write(None, data=bool(batches)) as w:
             run.log_rejections(w, rejections)
-            if answered:
-                store_actions(run, w, actions, None)
+            if batches:
+                stored = store_actions(run, w, batches, None, replace=False)
                 w.set_mark("backfillPerStock", f"{start} {checked[1] if checked else through}")
-        if answered:
-            run.caught.setdefault("corporateActions", []).append(f"{', '.join(per)} {start} .. {upto}: {len(actions)} action(s)")
+        if batches:
+            run.caught.setdefault("corporateActions", []).append(f"{', '.join(per)} {start} .. {upto}: {stored} action(s)")
         else:
             failed.append(f"{', '.join(per)} {start} .. {upto}")
     if failed:
