@@ -1,7 +1,8 @@
 """NSE archive files: the daily bhavcopy (every stock, one file a day) and the daily index file.
 
 Serves DailyBars (whole market), IndexBars, Instruments (symbol, series, ISIN from the day's file) and CorporateActions (splits
-implied by prev_close, then confirmed and supplemented by the tape rules, per the plan's Task 4 amendment). A port of the old bhavcopy downloader
+implied by prev_close, then confirmed and supplemented by the tape rules, because a real-data check found the bhavcopy's PREVCLOSE
+not adjusted on split ex-dates, so the source must work either way until verify measures it). A port of the old bhavcopy downloader
 (URLs, column maps, the 404 = no file rule) with the HttpClient doing every request; the router does the retries.
 
 A day's file is read from local_dirs first (backtest/data/bhav/raw keeps `<ISO day>.csv`, and `<ISO day>.missing` for a day it got
@@ -34,8 +35,8 @@ log = logging.getLogger(__name__)
 IMPLIED_TOL = 0.005  # adjust.implied_actions' default, also confirm's ratio tolerance
 MEMO_DAYS = 64  # parsed days kept in memory, so actions() over overlapping windows doesn't parse a file twice
 MIN_CACHE_ROWS = 100  # a whole-market bhavcopy with fewer kept rows is a partial file: returned, never cached (real days have 1,500+)
-# index name -> its older names in the daily index file, matched without regard to case or spacing. To be confirmed on Beast
-# (Task 20); Task 12's config can pass its own map, which replaces this one.
+# index name -> its older names in the daily index file, matched without regard to case or spacing. To be confirmed on Beast;
+# config indexAliases can pass its own map, which replaces this one.
 INDEX_ALIASES: dict[str, list[str]] = {
     "NIFTY 50": ["CNX NIFTY", "S&P CNX NIFTY", "NIFTY"],
     "NIFTY BANK": ["CNX BANK", "BANK NIFTY"],

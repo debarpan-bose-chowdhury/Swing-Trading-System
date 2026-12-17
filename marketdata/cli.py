@@ -1,4 +1,4 @@
-"""python -m marketdata: the commands (spec 6.8-6.10).
+"""python -m marketdata: the commands (doc/marketdata/guide.md says how to run them).
 
   update [--scheduled]          bring the store up to the newest final session (the scheduled task adds --scheduled)
   backfill [--from D] [--to D]  fill history (default from config historyStart); resumable

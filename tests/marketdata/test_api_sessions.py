@@ -1,4 +1,4 @@
-"""The read API's sessions (spec 6.5: one writer; a reader that meets a write waits, bounded, then reads the committed state). A
+"""The read API's sessions (one writer; a reader that meets a write waits, bounded, then reads the committed state). A
 MarketData holds no connection between calls, so the daily writer, in another process, commits while it is open; the store's
 generation, moved in the transaction of every committed write, drops the caches the write made stale."""
 

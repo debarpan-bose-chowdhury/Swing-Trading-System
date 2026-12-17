@@ -405,7 +405,7 @@ def test_full_load_under_a_second(tmp_path):
 
 def test_status_shows_a_run_still_writing_until_its_last_write_is_older_than_stale_after_hours(tmp_path):
     """An update or backfill in progress (steps commit one by one) is told to readers without a PID check, so a container sees it too;
-    a mark left by a run that died stops counting after lock.staleAfterHours (Task 16 review C1)."""
+    a mark left by a run that died stops counting after lock.staleAfterHours."""
     build(tmp_path, LAST)
     store = Store.open(tmp_path, read_only=False, now=lambda: ist(LAST, "20:35"))
     store.start_run(7)

@@ -5,7 +5,7 @@ yfinance's log), with raw (traded) prices in place of today's split-adjusted one
 and ^BSESN. yfinance is imported when a download runs, so marketdata imports without it.
 
 yfinance opens its own connections, so this source paces itself: bucket.take(cost=batch size) before each download and bucket.done()
-after it, so the 15 s gap counts from the end of each batch (the Task 8 ruling) and the hourly budget counts requests. A breaker, if
+after it, so the 15 s gap counts from the end of each batch, as for every source, and the hourly budget counts requests. A breaker, if
 given, hears every batch as HttpClient's would. A download that raises is a SourceError naming only the exception's type; a symbol
 missing from the answer is simply absent (the router treats it as missing).
 

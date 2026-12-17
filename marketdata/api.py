@@ -1,6 +1,7 @@
-"""The read API (spec 6.7): what every consumer calls. MarketData.open() opens the store read-only and never writes; as_of(t) is a view
-whose every method is cut at t, so nothing stored after t (a bar, an action first seen later, a cap or list snapshot, a rename, an
-instrument's later attributes, a run, a source refusal) reaches it. Each instrument is named by the symbol it held on the view's day.
+"""The read API (doc/marketdata/architecture.md section 7): what every consumer calls. MarketData.open() opens the store read-only and
+never writes; as_of(t) is a view whose every method is cut at t, so nothing stored after t (a bar, an action first seen later, a
+cap or list snapshot, a rename, an instrument's later attributes, a run, a source refusal) reaches it. Each instrument is named by
+the symbol it held on the view's day.
 
 Prices are adjusted on read from the stored actions known on the view's day: "raw", "splits" (the default; volume in split-adjusted
 shares) or "total" (splits and dividends). adjusted_as_of=d (bars, frame_compat, panel, actions basis "splits") adjusts with the
@@ -9,17 +10,18 @@ and the names stay the MarketData's, so a stock renamed after d is still found b
 d), and a row after d is on d's basis. A backtest cut before a day freezes its in-sample prices this way. Factor schedules are
 cached per (instrument, factor day, mode) in one functools.lru_cache of 4,096 entries that every view of a MarketData shares.
 
-Concurrency (spec 6.5): a MarketData holds no connection between calls. Each call opens one read-only connection (one snapshot),
-waiting up to lock.readerWaitSeconds while the update writes, and closes it when it returns (tens of milliseconds), so the daily update
-can write while a MarketData stays open for hours. reading() holds one connection across a block of calls (seconds, not hours: the
-update waits for it). Every cache is dropped when a write has committed since it was filled (the store's generation), so an open
-MarketData sees each new day. After close() every call raises. A MarketData and its views are for one thread.
+Concurrency (architecture section 6, "One writer, many readers"): a MarketData holds no connection between calls. Each call opens
+one read-only connection (one snapshot), waiting up to lock.readerWaitSeconds while the update writes, and closes it when it
+returns (tens of milliseconds), so the daily update can write while a MarketData stays open for hours. reading() holds one
+connection across a block of calls (seconds, not hours: the update waits for it). Every cache is dropped when a write has committed
+since it was filled (the store's generation), so an open MarketData sees each new day. After close() every call raises. A
+MarketData and its views are for one thread.
 
-bars and panel read the stock market unless kind= names another kind ("index", "future", "option"; spec 6.11); a future's or an
+bars and panel read the stock market unless kind= names another kind ("index", "future", "option"; architecture section 9); a future's or an
 option's rows carry open_interest too. frame_compat and actions are for stocks only.
 
 Unknown symbols are left out of bars, panel and frame_compat without a warning, and an older symbol comes back under the name it held
-on the view's day (panel(["S03"]) has a column NEWCO): index by the returned names (Task 17's adapter decides on a mapping).
+on the view's day (panel(["S03"]) has a column NEWCO): index by the returned names (the caller decides on a mapping).
 """
 
 from collections.abc import Callable, Iterator, Mapping

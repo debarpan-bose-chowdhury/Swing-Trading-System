@@ -1,4 +1,4 @@
-"""Parity of the market data store's loader with the old one, on the same input (plan decision 7, acceptance 3): a fake raw market
+"""Parity of the market data store's loader with the old one, on the same input: a fake raw market
 with a split and a dividend in every stock is written through marketdata; the same market adjusted by hand (as Yahoo's files held
 it: prices split-adjusted, AdjClose split- and dividend-adjusted) went through the old app/data stores and the old loader
 (tests/backtest/old_loader.py, deleted with the old ticker pipeline at cleanup), whose PitData was frozen in fixtures/frozen/old_loader_pit.json

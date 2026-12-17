@@ -2,7 +2,7 @@
 
 No code in the repo calls the website: TRI_URL, the request (a "cinfo" string with name, startDate and endDate as dd-Mon-yyyy) and the
 answer ({"d": "<JSON text of rows with Date and TotalReturnsIndex>"}) follow the site's known historical-data endpoint and are
-unconfirmed until Beast (Task 20). The range is asked a year at a time. import_tri_csv is the fallback, a port of
+unconfirmed until the first live run on Beast. The range is asked a year at a time. import_tri_csv is the fallback, a port of
 the old prep stage's read_benchmark: the same columns, date formats, preference and refusals, with ValueError for its BadInput.
 
 The name asked is the index's own (e.g. NIFTY 50); the TRI_COLS frame carries it in the index column.

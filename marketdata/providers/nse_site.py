@@ -3,7 +3,7 @@
 A port of the old metadata pipeline's data_source (EQUITY_L, the daily-reports lookup of "Bhavcopy (PR)(zip)", the mcap parser),
 the old ticker pipeline's calendar_sync.parse_year (holiday master, CM only, a trailing * marks a special session) and app.risk.surveil (the four
 lists and their columns as risk.json surveillance.sources gives them). The corporate-actions API has no code in the repo to port:
-its parser follows the API's known answer and is unconfirmed until Beast (Task 20). Every request goes through the HttpClient.
+its parser follows the API's known answer and is unconfirmed until the first live run on Beast. Every request goes through the HttpClient.
 
 Ask actions() for a year at a time at most: the API answers a date range in one call. The surveillance lists are today's only, so
 lists() answers for the newest final session alone, and only when all four lists read (the old risk loader's all-sources-ok gate).
