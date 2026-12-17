@@ -39,13 +39,16 @@ def scan(series: dict[str, pd.DataFrame], dividends: pd.DataFrame | None, prep: 
     Yahoo dividend table: DIV_UNLISTED (step, no dividend that day), DIV_NO_STEP (dividend, no step),
     DIV_AMOUNT (both, amounts differ by more than prep.dividendTolerance).
     """
-    divs = {} if dividends is None else {t: dict(zip(g.ExDate, g.Amount.astype(float))) for t, g in dividends.groupby("Ticker")}
+    divs = {} if dividends is None else {t: dict(zip(g.ExDate, g.Amount.astype(float), strict=True)) for t, g in dividends.groupby("Ticker")}
     out = []
     for t, df in series.items():
         d, close = df.Date.to_numpy(), df.Close.to_numpy(float)
         ret = np.r_[np.nan, close[1:] / close[:-1] - 1]
-        for kind, mask in (("BIG_MOVE", np.abs(ret) > prep["bigMovePct"]), ("ZERO_VOLUME", df.Volume.to_numpy() == 0),
-                           ("BAD_BAR", ((df.High < df.Low) | (df.Open > df.High) | (df.Open < df.Low) | (df.Close > df.High) | (df.Close < df.Low)).to_numpy())):
+        for kind, mask in (
+            ("BIG_MOVE", np.abs(ret) > prep["bigMovePct"]),
+            ("ZERO_VOLUME", df.Volume.to_numpy() == 0),
+            ("BAD_BAR", ((df.High < df.Low) | (df.Open > df.High) | (df.Open < df.Low) | (df.Close > df.High) | (df.Close < df.Low)).to_numpy()),
+        ):
             out += _rows(t, d[mask], kind, ret[mask] if kind == "BIG_MOVE" else np.zeros(mask.sum()), "")
         f = df.AdjClose.to_numpy(float) / close
         rise = np.r_[np.nan, f[1:] / f[:-1] - 1]

@@ -31,7 +31,7 @@ Every point where the original notes were unclear, conflicting or unsafe was put
 | D3 | Missed day | Not handled | Diff against the last good snapshot, write ESTIMATED journal rows, list them in the digest for you to correct (Proposed) |
 | D4 | Storage growth | "Delete the Old Position" | Daily raw snapshot files purged after 90 days; fills, book and journal are never purged; 30-day rotating backup of those three files (your choice) |
 | D5 | Run gate | Runs only when Metadata health.json is healthy | Signals gated on Ticker Data status.json plus the index row for the rebalance date; Ledger gated only on broker login (Proposed) |
-| D6 | Rebalance day | "Last working day in the week", no calendar source | History from index data; live run from nse_calendar.json; refuses to run if the year's holidays list is empty (Proposed) |
+| D6 | Rebalance day | "Last working day in the week", no calendar source | History from index data; live run from nse_calendar.json; refuses to run if the year has no holidays listed (Proposed) |
 | D7 | Price basis | close_df and market, price type not stated | AdjClose for stocks, Close for the index (Proposed) |
 | D8 | Buckets | One strategies[regime] dict; Portfolio Composition % not connected to selection | strategies[regime][bucket], selector runs per bucket, composition % passed through (Proposed) |
 | D9 | Regime index | "The chosen index" | regime.index in config, ^NSEI now (Kept, made explicit) |
@@ -61,11 +61,11 @@ Raised while implementing against the built Ticker Data and Metadata systems and
 
 | # | Topic | Decision |
 |---|---|---|
-| D25 | Signals gate | Checks `market/status.json` `status` (ok or partial), that `lastTradingDay` equals the rebalance date **when it is set**, and the absence of `market/.lock`. The Archiver also writes that file, with no `lastTradingDay`; after it runs the index-row and missing-share checks decide readiness. `stage` is not checked |
+| D25 | Signals gate | Checks `market/status.json` `status` (ok or partial), that `lastTradingDay` equals the rebalance date **when it is set**, and that `market/.lock` is not held by a running process. The Archiver also writes that file, with no `lastTradingDay`; after it runs the index-row and missing-share checks decide readiness. `stage` is not checked |
 | D26 | Rebalance date | Last **Monday to Friday** trading day of the ISO week, in history and live. Weekend special sessions (Muhurat) are ignored. A week with no such day is skipped |
 | D27 | `--as-of` | Read-only replay: recomputes regime and selection for the rebalance date on or before the given date, prints the target JSON, writes nothing, skips the freshness gates and the delta. It uses the bucket file on disk (the Cleaner keeps one per quarter), so it reproduces a run but is not a backtest |
 | D28 | Ledger state *(phase 2)* | `ledger/fills.csv` is the single source of truth; `book.csv` is replayed from the seed plus fills (and synthetic adjustment rows for CORP_ACTION, MISSED_BUY and ESTIMATED sells). Journal rows are appended idempotently by deterministic `trade_id`, so the pending-file merge is dropped; a journal that Excel holds open catches up on the next run. The Ledger block of `analyst_status.json` keeps a persisted `lastGoodRunDate` (used for the stale-holdings check and the "already succeeded today" exit). The Ledger skips the broker login on non-trading days |
-| D29 | Parameter values | Strategy numbers are the strategy repository's `REGIME_STRATEGIES` (BULL top_n 2 / lookback 126, TREND 4 / 168, WEAK 6 / 84, BEAR 8 / 63, trend MA 150, same for every bucket), persistence 4 weeks, composition LargeCap 0 / MidCap 0 / SmallCap 1, limits 17% / 50%. That repository's own guide lists different top_n values, so `placeholders` stays `true` until the numbers are confirmed |
+| D29 | Parameter values | Strategy numbers are the strategy repository's `REGIME_STRATEGIES` (BULL top_n 2 / lookback 126, TREND 4 / 168, WEAK 6 / 84, BEAR 8 / 63, trend MA 150, same for every bucket), persistence 4 weeks, composition LargeCap 0 / MidCap 0 / SmallCap 1, limits 17% / 50%. That repository's own guide lists different top_n values, so `placeholders` was `true` until the owner confirmed the numbers; app/config/analyst.json now holds the owner's values |
 | D30 | Selector | Trend MA needs the **full** N-row window (replaces the `min_periods=1` limitation; otherwise `insufficientHistory`). Optional `selector.momentumSkipDays` (default 0 = original formula). Liquidity filter inside the selector, all regimes: median of the last 20 days of raw `Close x Volume` must be at least `minAdvCr` (10 crore), full window required, else `illiquid`. A bucket whose composition weight is 0 gets no selection and its held tickers are DROP `NO_ALLOCATION` |
 | D31 | BEAR ranking | In the BEAR regime only, stage 1 keeps every stock with momentum > 0 and price above its trend MA (no cut to top_n); stage 2 ranks them by the repository's composite score (0.40 mom20 + 0.35 mom63 + 0.20 hit20 - 0.35 vol20 + 0.10 dd63, weights in `selector.bearScore`), momentum-confirmed names (mom20 > 0 and mom63 > 0) first and the rest as backup fill, and keeps top_n. A candidate needs 70 full rows to be scored. Stage 2 never picks a stock below its trend MA |
 | D32 | Regime details | Fewer than 210 index rows gives `Unknown` (the repository returned BEAR). `pending_regime` always equals the raw regime; `pending_remaining_days` is 0 while it equals the active regime. Persistence 1 activates on the first occurrence (the repository's loop needs two). Indicators are vectorised over the whole index; only the weekly persistence state is a loop |
@@ -344,7 +344,7 @@ The Risk Manager reads one file per rebalance: app/data/analyst/targets/targets_
 Signals writes targets only when every condition holds; otherwise it exits 3 ("gate not met") and the hourly retry tries again.
 
 - market/status.json has stage = updator, status ok or partial, and lastTradingDay equal to the rebalance date.
-- market/.lock does not exist (no Ticker Data run in progress).
+- market/.lock is not held by a running process (no Ticker Data run in progress; a lock left by a process that has ended does not block).
 - The index series contains a row for the rebalance date.
 - The calendar guard from "Regime classifiers" passes and placeholders in analyst.json is false.
 
@@ -464,7 +464,7 @@ Double them on gap days. A minTradeNotionalInr of ₹20,000 is a starting value:
 
 ## Cross-cutting behaviour
 
-**Concurrency.** Ledger and Signals take app/data/analyst/.lock at start with an atomic create holding the PID and a timestamp. A stage that cannot get it exits 2 ("busy"). A lock older than 6 hours is stale and may be taken over. Signals only checks whether market/.lock exists; it never takes or writes the Ticker Data lock. Every file write goes to a temp file and is atomically renamed.
+**Concurrency.** Ledger and Signals take app/data/analyst/.lock at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or holding no PID and written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Signals only checks whether market/.lock is held by a running process; it never takes or writes the Ticker Data lock. Every file write goes to a temp file and is atomically renamed.
 
 **Idempotency.** Rerunning Ledger on the same day is safe: fills are de-duplicated by fill_key and journal rows by the book state. Signals is idempotent per rebalance date (see "Target list").
 
@@ -496,11 +496,11 @@ Double them on gap days. A minTradeNotionalInr of ₹20,000 is a starting value:
 
 ## Configuration
 
-app/config/analyst.json holds every tunable. The strategy and composition numbers below are **illustrative placeholders, not recommendations**, and placeholders: true stops Signals from running until you replace them and set it to false.
+app/config/analyst.json holds every tunable, with the owner's values. The strategy and composition numbers below are **illustrative, not recommendations**; while `placeholders` is true, Signals refuses to run.
 
 ```
 {
-  "placeholders": true,
+  "placeholders": false,
   "broker": {
     "name": "AngelOne", "timeoutSeconds": 15, "minCallGapSeconds": 1.0,
     "maxRetries": 3, "backoffSeconds": [2, 4, 8],
@@ -592,7 +592,7 @@ app/config/analyst.json holds every tunable. The strategy and composition number
 | Bucket file older than 7 days | Signals fails, no targets |
 | More than 10% of a bucket has no row on the rebalance date | Signals fails and retries hourly |
 | Holdings snapshot older than 3 days | Targets written with delta.available false |
-| Lock held by another stage | Exit 2 "busy"; a lock older than 6 h is taken over |
+| Lock held by another stage | Exit 2 "busy"; a lock whose process has ended, or holding no PID and written before the last boot, is taken over and logged with its PID |
 | Email send fails | Logged; run result unaffected |
 | Disk loss | The 30-day backup lives on the same disk, so fills, book and journal are lost. ⚠ Back up the host folder separately |
 
@@ -617,7 +617,7 @@ app/config/analyst.json holds every tunable. The strategy and composition number
 - Set ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_MPIN, ANGEL_TOTP_SECRET, SMTP_USER and SMTP_PASSWORD on the host and confirm the 4-digit MPIN works for API login.
 - Run python -m app.analyst.probe --check-broker and check the tradebook fill fields, what quantity and t1quantity mean in holdings, and that holdings carry no buy date. Fix the parser mapping and the reconciliation rule from its output.
 - Replace every placeholder in analyst.json with real values (persistence weeks, strategies per regime and bucket, composition), put the real floating capital in, and set placeholders to false.
-- Fill holidays and specialSessions for the current year in nse_calendar.json. The Ticker Data README says it ships empty.
+- Keep holidays and specialSessions for the current year in nse_calendar.json; Signals refuses a year with no holidays listed.
 - Fill seed_positions.csv from your contract notes for every position you already hold.
 - Set the SMTP host, sender and recipients in analyst.json.
 - Confirm the bind-mount path C:\ProgramData\ticker-pipeline, still flagged "confirm" in the other TDDs.

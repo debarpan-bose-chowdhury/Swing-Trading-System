@@ -4,16 +4,17 @@ import json
 import logging
 import re
 import shutil
-import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import pandas as pd
 
+from app import fileio
 from app.analyst import costs, regime, selector
-from app.analyst.common import Gate, Report, run_stage, tracked_symbol
+from app.analyst.common import Report, run_stage, tracked_symbol
+from app.cli import Gate
 from app.market import registry
-from app.market.common import atomic, iso
+from app.market.common import iso, read_json_or_none, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -24,21 +25,6 @@ TARGETS = re.compile(r"targets_(\d{4}-\d{2}-\d{2})\b")
 HOLDING_SYMBOL, HOLDING_LTP = "tradingsymbol", "ltp"
 
 
-def read_json(path: Path) -> dict | None:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def execution_date(cal: Calendar, rebalance: date) -> date:
-    """First Monday-Friday NSE trading day after the rebalance date (the order is placed at its open)."""
-    day = rebalance + timedelta(days=1)
-    while day.weekday() >= 5 or not cal.is_trading_day(day):
-        day += timedelta(days=1)
-    return day
-
-
 def is_last_attempt(now: datetime, cfg: dict) -> bool:
     """True for the final scheduled retry of the week (the one before `retryUntil`, e.g. Sun 22:00)."""
     until = time.fromisoformat(cfg["signals"]["retryUntil"].split()[-1])
@@ -46,17 +32,22 @@ def is_last_attempt(now: datetime, cfg: dict) -> bool:
     return now.weekday() == 6 and now.time() >= last
 
 
-def check_gate(cfg: dict, cal: Calendar, rebalance: str) -> None:
-    """Config problems raise ValueError (a failed run); data that is not ready yet raises Gate (retry later)."""
+def check_config(cfg: dict, now: datetime | None = None) -> None:
+    """Refuses the example values (ValueError); `--check` and every run that reaches the gate call it."""
     if cfg["placeholders"]:
         raise ValueError("analyst.json still has placeholders: true; replace the example values and set it to false")
+
+
+def check_gate(cfg: dict, cal: Calendar, rebalance: str) -> None:
+    """Config problems raise ValueError (a failed run); data that is not ready yet raises Gate (retry later)."""
+    check_config(cfg)
     year = f"{rebalance[:4]}-"
     if not any(h.startswith(year) for h in cal.holidays):
         raise ValueError(f"nse_calendar.json has no holidays for {rebalance[:4]}; a holiday would look like a trading day")
     market = Path(cfg["paths"]["market"])
-    if (market / ".lock").exists():
+    if fileio.lock_held(market / ".lock"):
         raise Gate("a Ticker Data run is in progress")
-    status = read_json(market / "status.json")
+    status = read_json_or_none(market / "status.json")
     last = (status or {}).get("lastTradingDay")
     # The Archiver also writes this file (without a lastTradingDay); the index-row and missing-share checks then decide.
     if not status or status.get("status") not in ("ok", "partial") or (last is not None and last != rebalance):
@@ -66,7 +57,7 @@ def check_gate(cfg: dict, cal: Calendar, rebalance: str) -> None:
 def load_holdings(cfg: dict, now: datetime, known) -> dict:
     """Open tracked positions from the Ledger's book and their prices; {} parts when the Ledger has not run yet."""
     analyst = Path(cfg["paths"]["analyst"])
-    status = read_json(analyst / "analyst_status.json") or {}
+    status = read_json_or_none(analyst / "analyst_status.json") or {}
     good = (status.get("ledger") or {}).get("lastGoodRunDate")
     book_path = analyst / "ledger" / "book.csv"
     book = pd.read_csv(book_path, dtype={"ticker": str}) if book_path.exists() else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
@@ -74,12 +65,12 @@ def load_holdings(cfg: dict, now: datetime, known) -> dict:
     snaps = sorted((analyst / "snapshots").glob("holdings_*.json"))  # ISO dates in the names sort chronologically
     if snaps:
         snap_day = snaps[-1].stem.removeprefix("holdings_")
-        for row in (read_json(snaps[-1]) or {}).get("rows", []):
+        for row in (read_json_or_none(snaps[-1]) or {}).get("rows", []):
             sym = tracked_symbol(str(row.get(HOLDING_SYMBOL, "")), known)
             if sym and row.get(HOLDING_LTP):
                 ltp[sym] = float(row[HOLDING_LTP])
     limit = cfg["signals"]["maxHoldingsSnapshotAgeDays"]
-    fresh = lambda day: day is not None and (now.date() - date.fromisoformat(day)).days <= limit  # noqa: E731
+    fresh = lambda day: day is not None and (now.date() - date.fromisoformat(day)).days <= limit
     return {"book": book, "ltp": ltp, "asOf": good, "available": book_path.exists() and fresh(good) and fresh(snap_day),
             "untracked": (status.get("ledger") or {}).get("untracked", [])}
 
@@ -87,7 +78,7 @@ def load_holdings(cfg: dict, now: datetime, known) -> dict:
 def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series, now: datetime, holdings: dict | None, reg: pd.DataFrame) -> dict:
     market = Path(cfg["paths"]["market"])
     active = history_row.active_regime
-    meta = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
+    meta = fileio.read_json(cfg["paths"]["metadataConfig"])
     store, rows = Store(market, cutoff=""), selector.rows_needed(cfg)
     c = cfg["costs"]
 
@@ -103,22 +94,24 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
             log.warning("A bucket that is not selected from has no usable universe file; its held tickers will show bucket null")
             report.lines.append(f"WARNING {b}: {e}; held tickers in it show bucket null")
             symbols = []
-        bucket_of.update({s: b for s in symbols})
+        bucket_of.update(dict.fromkeys(symbols, b))
         excluded = dict.fromkeys(EXCLUDED, 0)
-        picks = []
+        picks, reserve = [], []
         if selecting:
+            if not symbols:
+                raise Gate(f"{b}: its universe file lists no symbols")
             known = [s for s in symbols if s in reg.index]
             live = [s for s in known if reg.at[s, "status"] == "active"]
             adj, value, no_data = selector.load_panel(store, live, rebalance, rows)
-            picks, counts = selector.select_bucket(adj, value, rebalance, strategy, active, cfg["selector"])
+            picks, reserve, counts = selector.pick(adj, value, rebalance, strategy, active, cfg["selector"])
             excluded.update(counts, inactive=len(known) - len(live), noPriceData=len(symbols) - len(known) + no_data)
-            if symbols and counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
+            if counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
                 raise Gate(f"{b}: {counts['noRowOnRebalanceDate']}/{len(symbols)} tickers have no row on {rebalance}")
-        buckets[b] = {"strategy": strategy, "universe": len(symbols), "excluded": excluded, "selected": picks}
+        buckets[b] = {"strategy": strategy, "universe": len(symbols), "excluded": excluded, "selected": picks, **({"reserve": reserve} if reserve else {})}
 
     book = holdings["book"] if holdings else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
     held = {r.ticker: r for r in book.itertuples()}
-    ltp = lambda t: (holdings["ltp"].get(t) or held[t].avg_price) if holdings else None  # noqa: E731
+    ltp = lambda t: (holdings["ltp"].get(t) or held[t].avg_price) if holdings else None
     available = bool(holdings and holdings["available"])
     selected = set()
     for b, entry in buckets.items():
@@ -150,7 +143,7 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
         "generatedAt": datetime.now(now.tzinfo).isoformat(timespec="seconds"),
         "status": "ok",
         "rebalanceDate": rebalance,
-        "executionDate": iso(execution_date(cal, date.fromisoformat(rebalance))),
+        "executionDate": iso(cal.execution_date(date.fromisoformat(rebalance))),
         "executionAt": "open",
         "regime": {"index": cfg["regime"]["index"], "raw": history_row.raw_regime, "active": active,
                    "pending": history_row.pending_regime, "pendingRemainingDays": int(history_row.pending_remaining_days),
@@ -165,11 +158,11 @@ def build_targets(cfg, cal, log, report, rebalance: str, history_row: pd.Series,
         "costModel": {"asOf": c["asOf"], "minTradeNotionalInr": c["minTradeNotionalInr"]},
     }
     report.block.update(rebalanceDate=rebalance, activeRegime=active, selectedCount=len(selected))
-    report.lines += digest_lines(targets, holdings, cfg)
+    report.lines += digest_lines(targets, cfg)
     return targets
 
 
-def digest_lines(t: dict, holdings: dict | None, cfg: dict) -> list[str]:
+def digest_lines(t: dict, cfg: dict) -> list[str]:
     r = t["regime"]
     lines = [f"Gate: passed. Rebalance date {t['rebalanceDate']}, execution {t['executionDate']} at the open",
              f"Regime: raw {r['raw']}, active {r['active']}, pending {r['pending']} ({r['pendingRemainingDays']} days left)"]
@@ -196,7 +189,7 @@ def write_targets(cfg: dict, targets: dict, now: datetime, force: bool) -> Path:
         while old.exists():
             old, n = path.with_name(f"{path.stem}.superseded_{now.strftime('%H%M%S')}_{n}.json"), n + 1
         shutil.copy2(path, old)  # keep the original in place until the new file has replaced it
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(targets, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(path, json.dumps(targets, indent=2))
     cutoff = iso(date.fromisoformat(targets["rebalanceDate"]) - timedelta(weeks=cfg["signals"]["targetsRetentionWeeks"]))
     for old in folder.glob("targets_*.json"):
         m = TARGETS.match(old.name)
@@ -209,8 +202,11 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     cal = Calendar(cfg["paths"]["calendar"])
     replay = args.as_of is not None
     if replay:
-        date.fromisoformat(args.as_of)  # a malformed value fails here, not as a silent string comparison
-    rebalance = None if replay else regime.live_rebalance_date(cal, now.date())
+        try:
+            date.fromisoformat(args.as_of)  # a malformed value fails here, not as a silent string comparison
+        except ValueError as e:
+            raise ValueError(f"--as-of {args.as_of}: {e}") from None
+    rebalance = None if replay else cal.live_rebalance_date(now.date())
     if not replay and rebalance is None:
         log.info("No trading day this week; nothing to do")
         report.quiet = True
@@ -233,9 +229,11 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
         elif rebalance not in set(history.date):
             raise Gate(f"the {cfg['regime']['index']} series has no row for {rebalance}")
         row = history[history.date == rebalance].iloc[0]
-        reg = registry.load(Path(cfg["paths"]["market"]) / "registry.csv")
-        holdings = None if replay else load_holdings(cfg, now, reg.index)
-        targets = build_targets(cfg, cal, log, report, rebalance, row, now, holdings, reg)
+        targets = None
+        if replay or cal.scheduled(rebalance, cfg["rebalance"]["schedule"]):
+            reg = registry.load(Path(cfg["paths"]["market"]) / "registry.csv")
+            holdings = None if replay else load_holdings(cfg, now, reg.index)
+            targets = build_targets(cfg, cal, log, report, rebalance, row, now, holdings, reg)
     except Gate as g:
         if replay or not is_last_attempt(now, cfg):
             raise
@@ -246,15 +244,19 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
         print(json.dumps(targets, indent=2))
         return
     regime_file = Path(cfg["paths"]["analyst"]) / "regime" / "regime_history.csv"
-    atomic(regime_file, lambda tmp: history.to_csv(tmp, index=False))
+    write_csv(history, regime_file)
+    if targets is None:
+        log.info("%s is not a %s rebalance date; regime history updated, no targets", rebalance, cfg["rebalance"]["schedule"])
+        report.quiet = True
+        return
     path = write_targets(cfg, targets, now, args.force)
     report.block["targetsFile"] = f"targets/{path.name}"
     log.info("wrote %s", path)
 
 
 def add_args(parser) -> None:
-    parser.add_argument("--as-of", help="read-only replay of the rebalance date on or before YYYY-MM-DD; writes nothing")
+    parser.add_argument("--as-of", help="read-only replay of the rebalance date on or before YYYY-MM-DD: no lock, log file, status or mail")
 
 
 if __name__ == "__main__":
-    run_stage("signals", run, extra_args=add_args)
+    run_stage("signals", run, extra_args=add_args, check_config=check_config, read_only=lambda args: args.as_of is not None)

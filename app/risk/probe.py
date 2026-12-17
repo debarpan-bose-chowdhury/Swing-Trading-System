@@ -4,13 +4,13 @@ Run `python -m app.risk.probe --check-nse` before go-live and after any NSE site
 `surveillance.sources` in risk.json (url, format, symbolColumn, valueColumn, and filterColumn / filterValues where needed).
 """
 
-import argparse
 import csv
 import io
 import json
 import re
 import sys
 
+from app import cli
 from app.metadata.data_source import NseClient
 from app.risk.common import load_config
 from app.risk.surveillance import NSE_HOME
@@ -25,7 +25,7 @@ CANDIDATES = {
 LINK = re.compile(r"""["'(]([^"'()\s]+\.(?:csv|json|xlsx?|zip))""", re.I)
 
 
-def describe(name: str, url: str, payload: bytes) -> list[str]:
+def describe(name: str, payload: bytes) -> list[str]:
     """What a fetched page or file shows: JSON keys, CSV header, or the data links an HTML page mentions."""
     text = payload.decode("utf-8-sig", errors="replace")
     head = text.lstrip()[:1]
@@ -45,7 +45,7 @@ def describe(name: str, url: str, payload: bytes) -> list[str]:
 
 
 def run(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="app.risk.probe")
+    parser = cli.parser("app.risk.probe")
     parser.add_argument("--check-nse", action="store_true", required=True)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--url", action="append", default=[], help="an extra page or file to describe (repeatable)")
@@ -68,7 +68,7 @@ def run(argv: list[str]) -> int:
     targets = dict(CANDIDATES) | {f"url{i}": u for i, u in enumerate(args.url, 1)}
     for name, url in targets.items():
         try:
-            print(*describe(name, url, client.get(url)), sep="\n")
+            print(*describe(name, client.get(url)), sep="\n")
         except Exception as e:
             print(f"{name}: failed {url}: {type(e).__name__}")
     return 0

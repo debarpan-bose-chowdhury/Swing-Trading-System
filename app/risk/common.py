@@ -1,20 +1,18 @@
 """Shared helpers for the Risk Manager stages: config, lock, status file, logging, run_stage, price history, state files."""
 
-import argparse
 import json
 import logging
-import os
 import re
-import sys
-import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.compute as pc
 
-from app.market.common import IST, Busy, atomic, iso, require_parquet_engine, safe_path, write_csv
+from app import fileio, stage
+from app.market.common import iso, read_json_or_none, require_parquet_engine, run_lock, safe_path, write_csv
 from app.market.store import Store
 from app.market.tradingcal import Calendar
 
@@ -33,24 +31,13 @@ WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 FLOW_TYPES = ("OPENING", "DEPOSIT", "WITHDRAWAL", "DIVIDEND", "OTHER")
 TABLES = {  # state/*.csv layouts (all strings on disk): name -> (file, columns)
     "positions": ("positions.csv", ["ticker", "bucket", "track_start", "track_source", "last_seen"]),
-    "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "trigger_adj_close", "release_after"]),
+    "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "release_after"]),
     "deferred": ("deferred_drops.csv", ["ticker", "drop_date", "anniversary", "entry_date"]),
 }
 
 
-class Gate(Exception):
-    """A run precondition is not met yet; the scheduler's hourly retry tries again (exit 3)."""
-
-
-def read_json(path: Path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 def write_json(path: Path, obj) -> None:
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(obj, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(safe_path(path), json.dumps(obj, indent=2))
 
 
 def is_date(v) -> bool:
@@ -72,7 +59,7 @@ def _int(v, minimum: int) -> bool:
 
 
 def load_config(stage: str = "run") -> dict:
-    cfg = json.loads(safe_path(CONFIG_PATH).read_text(encoding="utf-8"))
+    cfg = fileio.read_json(safe_path(CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     validate(cfg, stage)
     return cfg
@@ -83,16 +70,21 @@ def validate(cfg: dict, stage: str) -> None:
 
     Adds cfg["buckets"] (cap buckets, highest first) and cfg["costs"] (the Analyst's cost model, read-only).
     """
-    meta = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
-    analyst = json.loads(Path(cfg["paths"]["analystConfig"]).read_text(encoding="utf-8"))
+    meta = fileio.read_json(cfg["paths"]["metadataConfig"])
+    analyst = fileio.read_json(cfg["paths"]["analystConfig"])
     cfg["buckets"], cfg["costs"] = [b["name"] for b in meta["filter"]["capBuckets"]], analyst["costs"]
+    cfg["rebalanceSchedule"] = analyst["rebalance"]["schedule"]
     buckets = cfg["buckets"]
     if stage == "run" and cfg["placeholders"]:
         raise ValueError("risk.json still has placeholders: true; replace the example values and set it to false")
     sz = cfg["sizing"]
     pcts = [sz["riskPerPositionPct"], sz["cashBufferPct"], sz["noTradeBand"]["relative"], sz["noTradeBand"]["absolutePct"], *sz["nameCapPct"].values()]
-    if not all(_num(p, 0, 1, open_lo=True) for p in pcts) or not (_num(sz["minNewOrderInr"], 0, open_lo=True) and _num(sz["minAdjustmentInr"], 0, open_lo=True)):
+    if not all(_num(p, 0, 1, open_lo=True) for p in pcts) or not (
+        _num(sz["minNewOrderInr"], 0, open_lo=True) and _num(sz["minAdjustmentInr"], 0, open_lo=True)
+    ):
         raise ValueError("sizing: percentages must be in (0, 1] and minNewOrderInr / minAdjustmentInr greater than 0")
+    if not all(sz.get(k) is None or _num(sz[k], 0, 1, open_lo=True) for k in ("minNewOrderPct", "minAdjustmentPct")):
+        raise ValueError("sizing.minNewOrderPct / minAdjustmentPct must be in (0, 1] when set")
     if not _num(sz["noTradeBand"].get("floorPct", NO_TRADE_FLOOR_PCT), 0, 1):
         raise ValueError("sizing.noTradeBand.floorPct must be in [0, 1]")
     if not set(analyst["composition"]) <= set(sz["nameCapPct"]):
@@ -112,7 +104,9 @@ def validate(cfg: dict, stage: str) -> None:
     rr, restart = cfg["ladder"]["reRisk"], cfg["ladder"]["restartFrom"]
     if not (set(rr["regimes"]) <= set(REGIMES) and _int(rr["consecutiveWeeks"], 1) and _int(rr["navAboveMinOfPreviousDays"], 1)):
         raise ValueError("ladder.reRisk: known regimes, consecutiveWeeks and navAboveMinOfPreviousDays integers of 1 or more")
-    if not (_int(rr.get("rungsPerWeek", RUNGS_PER_WEEK), 1) and _int(offset := cfg["ladder"].get("restartRungOffset", RESTART_RUNG_OFFSET), 1) and offset <= len(lv)):
+    if not (
+        _int(rr.get("rungsPerWeek", RUNGS_PER_WEEK), 1) and _int(offset := cfg["ladder"].get("restartRungOffset", RESTART_RUNG_OFFSET), 1) and offset <= len(lv)
+    ):
         raise ValueError("ladder: reRisk.rungsPerWeek an integer of 1 or more, restartRungOffset an integer from 1 to the number of levels")
     if restart is not None and not is_date(restart):
         raise ValueError("ladder.restartFrom must be null or an ISO date")
@@ -129,11 +123,19 @@ def validate(cfg: dict, stage: str) -> None:
     if stage == "surveillance":
         for name in ("asm", "gsm", "t2t", "bands"):
             src = sv["sources"].get(name)
-            if not isinstance(src, dict) or not str(src.get("url", "")).startswith("https://") or src.get("format") not in ("csv", "json") or not src.get("symbolColumn"):
-                raise ValueError(f"surveillance.sources.{name} is not configured ({PLACEHOLDER}): run `python -m app.risk.probe --check-nse` and fill url, format, symbolColumn")
+            if (
+                not isinstance(src, dict)
+                or not str(src.get("url", "")).startswith("https://")
+                or src.get("format") not in ("csv", "json")
+                or not src.get("symbolColumn")
+            ):
+                raise ValueError(
+                    f"surveillance.sources.{name} is not configured ({PLACEHOLDER}): run `python -m app.risk.probe --check-nse` and fill url, format, "
+                    "symbolColumn"
+                )
     tax = cfg["tax"]
-    if not (all(_num(v) for k, v in tax["rates"].items() if k != "asOf") and _int(tax["deferral"]["windowDays"], 1)):
-        raise ValueError("tax: rates must be numbers of 0 or more and deferral.windowDays an integer of 1 or more")
+    if not (all(_num(v) for k, v in tax["rates"].items() if k != "asOf") and _int(tax["deferral"]["windowDays"], 1) and _int(tax["deferral"]["trendDays"], 1)):
+        raise ValueError("tax: rates must be numbers of 0 or more and deferral.windowDays and trendDays integers of 1 or more")
     g = cfg["gate"]
     m = re.fullmatch(r"(\w{3}) \d{2}:\d{2}", g["targetsWaitUntil"])
     if not (_num(g["maxMissingShare"], 0, 1) and _int(g["maxLedgerLagTradingDays"], 0) and m and m.group(1) in WEEKDAYS
@@ -142,7 +144,7 @@ def validate(cfg: dict, stage: str) -> None:
     ev = cfg["evaluator"]
     if not (_int(ev.get("tradingDaysPerYear", TRADING_DAYS_PER_YEAR), 1) and _int(cfg["shadow"].get("carryOverDays", CARRY_OVER_DAYS), 0)):
         raise ValueError("evaluator.tradingDaysPerYear >= 1 and shadow.carryOverDays >= 0 must be integers")
-    indices = json.loads(Path(cfg["paths"]["indices"]).read_text(encoding="utf-8"))["indices"]
+    indices = fileio.read_json(cfg["paths"]["indices"])["indices"]
     if ev["benchmark"] not in indices or not _num(ev["riskFreeRatePct"]):
         raise ValueError("evaluator.benchmark must be an index in indices.json and riskFreeRatePct a number of 0 or more")
 
@@ -150,38 +152,6 @@ def validate(cfg: dict, stage: str) -> None:
 # --- run lock, status, logging -----------------------------------------------------------------------------------
 def risk_dir(cfg: dict) -> Path:
     return Path(cfg["paths"]["risk"])
-
-
-@contextmanager
-def run_lock(cfg: dict, log: logging.Logger):
-    path = safe_path(risk_dir(cfg) / ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and time.time() - path.stat().st_mtime > cfg["lock"]["staleAfterHours"] * 3600:
-        log.warning("Taking over a stale run lock")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Busy from None
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{os.getpid()} {datetime.now(IST).isoformat(timespec='seconds')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
-
-
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["logs"]) / f"risk_{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"risk.{stage}")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
 
 
 @dataclass
@@ -208,7 +178,7 @@ class Report:
 
 def write_status(cfg: dict, report: Report, now: datetime) -> None:
     path = risk_dir(cfg) / "risk_status.json"
-    data = read_json(path) or {}
+    data = read_json_or_none(path) or {}
     block = {"status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"), **report.block}
     for k in report.keep:
         block.setdefault(k, data.get(report.stage, {}).get(k))
@@ -216,65 +186,12 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
     write_json(path, data)
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm config and calendar load; no network, lock, log file or data writes."""
-    try:
-        cfg = load_config(stage)
-        Calendar(cfg["paths"]["calendar"])
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
-
-
-def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met, 1 failure.
-
-    run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
-    """
-    parser = argparse.ArgumentParser(prog=f"app.risk.{stage}")
-    parser.add_argument("--check", action="store_true")
-    parser.add_argument("--force", action="store_true")
-    if extra_args:
-        extra_args(parser)
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    if args.check:
-        sys.exit(check_stage(stage))
-
-    from app.market import mailer  # local import keeps smtplib out of the other modules
-
-    now = datetime.now(IST)
-    try:
-        cfg = load_config(stage)
-    except Exception as e:  # invalid config: fail with a digest if the mail block is readable
-        print(f"{stage}: config invalid: {e}", file=sys.stderr)
-        raw = read_json(safe_path(CONFIG_PATH)) or {}
-        if "mail" in raw:
-            mailer.send(raw, f"[Risk] {stage} FAILED {now.date()}", f"Config invalid: {e}", logging.getLogger("risk"))
-        sys.exit(1)
-    log = setup_logging(stage, cfg, now.date())
-    report = Report(stage)
-    try:
-        with run_lock(cfg, log):
-            try:
-                require_parquet_engine()
-                run(cfg, now, log, report, args)
-            except Gate as g:
-                log.warning("gate not met: %s", g)
-                sys.exit(3)
-            except Exception as e:
-                log.exception("%s failed", stage)
-                report.error = str(e) or repr(e)
-            if not report.quiet:
-                now = datetime.now(IST)
-                write_status(cfg, report, now)
-                mailer.send(cfg, *report.digest(now), log)
-    except Busy:
-        log.error("busy: another stage holds the run lock")
-        sys.exit(2)
-    if report.error:
-        sys.exit(1)
+COMPONENT = stage.Component(
+    "risk", load_config=load_config, config_file=lambda: str(safe_path(CONFIG_PATH)), logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report, args),
+    check=lambda cfg: Calendar(cfg["paths"]["calendar"]), lock=lambda cfg: run_lock(cfg, "risk"), report=Report,
+    finish=write_status, prepare=lambda cfg, log: require_parquet_engine(), force=True)
+run_stage = partial(stage.run_stage, COMPONENT)
 
 
 # --- dates and trading days --------------------------------------------------------------------------------------
@@ -322,8 +239,25 @@ def history(store: Store, ticker: str, since: str, asof: str) -> pd.DataFrame:
     df = store.read_fresh(ticker)
     if df.empty or df.Date.min() > since:
         df = pd.concat([store.read_archive(ticker), df], ignore_index=True)
-    df = df[df.Date <= asof].drop_duplicates("Date", keep="last").sort_values("Date")
+    if not _ascending_through(df.Date, asof):  # else the filter, drop_duplicates and sort_values keep every row in place
+        df = df[df.Date <= asof].drop_duplicates("Date", keep="last").sort_values("Date")
     return df.reset_index(drop=True)
+
+
+def _ascending_through(dates: pd.Series, asof: str) -> bool:
+    """Whether the dates are text without a missing one, strictly ascending, and none is after asof (text too)."""
+    if not isinstance(asof, str) or not (dates.dtype == object or isinstance(dates.dtype, pd.StringDtype)):
+        return False  # e.g. a numeric or categorical column, which the general path may refuse
+    if len(dates) < 2:
+        return not len(dates) or (isinstance(dates.iloc[0], str) and dates.iloc[0] <= asof)
+    if isinstance(dates.dtype, pd.StringDtype) and dates.dtype.storage == "pyarrow":  # compared in Arrow, without a Python object per row
+        a = dates.array.__arrow_array__()
+        return a.null_count == 0 and bool(pc.all(pc.greater(a[1:], a[:-1])).as_py()) and bool(pc.less_equal(a[-1], asof).as_py())
+    v = dates.to_numpy()
+    try:
+        return isinstance(v[0], str) and bool((v[1:] > v[:-1]).all()) and v[-1] <= asof
+    except TypeError:  # a missing date (NaN, None) or one that is not text: the general path decides
+        return False
 
 
 @dataclass
@@ -339,7 +273,6 @@ class Context:
     last_good: str | None = None
     rebalance: bool = False  # asOf is the last Monday-Friday trading day of its ISO week
     targets: dict | None = None  # the rebalance-day target file, when it applies
-    windows: dict = field(default_factory=dict)  # bucket -> stock_trend_ma from the newest target file
     regime: dict = field(default_factory=lambda: {"raw": "Unknown", "active": "Unknown"})
     surv: dict | None = None
     warnings: list = field(default_factory=list)
@@ -383,7 +316,7 @@ def load_state(folder: Path) -> dict:
     st = {name: read_table(folder / file, cols) for name, (file, cols) in TABLES.items()}
     raw = folder / "ladder_state.json"
     if raw.exists():
-        ladder = read_json(raw)
+        ladder = read_json_or_none(raw)
         if ladder is None:
             raise ValueError(f"{raw} is corrupt; restore it from backup/ or delete it and use ladder.restartFrom")
         st["ladder"] = ladder
@@ -396,3 +329,9 @@ def save_state(folder: Path, st: dict) -> None:
     for name, (file, _) in TABLES.items():
         write_csv(st[name], folder / file)
     write_json(folder / "ladder_state.json", st["ladder"])
+
+
+def min_order(sz: dict, nav: float, kind: str) -> float:
+    """Smallest order worth placing: min{kind}Inr, capped at min{kind}Pct of NAV when that key is set (kind: NewOrder or Adjustment)."""
+    inr, pct = sz[f"min{kind}Inr"], sz.get(f"min{kind}Pct")
+    return inr if pct is None else min(inr, pct * nav)

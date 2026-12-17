@@ -4,6 +4,7 @@ import logging
 import random
 import re
 import time
+from collections.abc import Iterator
 
 import pandas as pd
 import yfinance as yf
@@ -111,7 +112,7 @@ class Fetcher:
             finally:
                 self.last_end = time.monotonic()
 
-    def batches(self, symbols: list[str], size: int, **kw):
+    def batches(self, symbols: list[str], size: int, **kw) -> Iterator[tuple[list[str], pd.DataFrame | None]]:
         """Yield (chunk, frame); frame is None for a chunk that failed or was deferred."""
         for i in range(0, len(symbols), size):
             chunk = symbols[i : i + size]

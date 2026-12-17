@@ -6,6 +6,8 @@
     "nameCapPct": { "LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06 },
     "minNewOrderInr": 25000,
     "minAdjustmentInr": 10000,
+    "minNewOrderPct": 0.03,
+    "minAdjustmentPct": 0.015,
     "cashBufferPct": 0.02,
     "noTradeBand": { "relative": 0.25, "absolutePct": 0.025, "floorPct": 0.025 },
     "countSaleProceeds": true
@@ -49,7 +51,7 @@
     "retryUntil": "22:15"
   },
   "tax": {
-    "deferral": { "enabled": true, "windowDays": 28, "minGainPct": 0.10, "requireAboveTrend": true },
+    "deferral": { "enabled": true, "windowDays": 28, "minGainPct": 0.10, "requireAboveTrend": true, "trendDays": 150 },
     "rates": { "asOf": "2026-10-02", "stcgPct": 0.20, "ltcgPct": 0.125, "ltcgExemptionInr": 125000, "cessPct": 0.04 }
   },
   "gate": { "maxMissingShare": 0.10, "maxLedgerLagTradingDays": 0, "targetsWaitUntil": "Sun 22:00", "retryUntil": "08:00" },

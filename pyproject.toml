@@ -14,15 +14,34 @@ dependencies = [
     "requests>=2.31",
 ]
 
+[dependency-groups]
+dev = ["pytest", "pytest-cov", "ruff==0.16.9"]
+
 [tool.pytest.ini_options]
-addopts = "--cov=app --cov-branch --cov-report=term-missing"
+addopts = "--strict-markers -p pytester"
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
 testpaths = ["tests/app"]
 pythonpath = ["."]
 
 [tool.coverage.run]
 source = ["app"]
-omit = ["tests/*"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
-exclude = ["build*", "*.egg-info*"]
+
+[tool.ruff]
+line-length = 160
+target-version = "py312"
+extend-exclude = ["app/data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "C4", "SIM", "UP", "PLW", "D100", "D104", "T20", "ANN201", "ANN001"]
+ignore = ["E731", "SIM108", "SIM117", "C408"]  # house style: named lambdas, multi-line ternaries, nested assertRaises, dict(...) test rows
+
+[tool.ruff.lint.per-file-ignores]  # CONVENTIONS §8, §9: tests need no docstrings or return types; §4: print only in a CLI's own result
+"tests/**" = ["D100", "D104", "ANN201"]
+"!app/{cli,fileio,stage}.py" = ["ANN001"]  # §9: argument types are required only in these files (marketdata/ joins them)
+"{app/stage,app/analyst/probe,app/analyst/signals,app/risk/probe,backtest/bench,backtest/bhav,backtest/parity,backtest/prep,backtest/run,backtest/surv_proxy,backtest/universe,backtest/xcheck,hpo/run}.py" = ["T20"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "backtest", "hpo", "marketdata", "tests"]

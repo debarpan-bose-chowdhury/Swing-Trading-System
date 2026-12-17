@@ -100,7 +100,17 @@ class NavRowTests(Env):
 
     def test_nav_rows_are_replaced_by_date(self):
         path = self.risk / "nav" / "nav_actual.csv"
-        row = {"date": "2026-09-24", "positions_value": 1.0, "cash": 2.0, "nav": 3.0, "flow": 0.0, "twr_index": 1.0, "bench_close": 1.0, "active_regime": "BULL", "rung": 0}
+        row = {
+            "date": "2026-09-24",
+            "positions_value": 1.0,
+            "cash": 2.0,
+            "nav": 3.0,
+            "flow": 0.0,
+            "twr_index": 1.0,
+            "bench_close": 1.0,
+            "active_regime": "BULL",
+            "rung": 0,
+        }
         nav.upsert_nav(path, row)
         nav.upsert_nav(path, {**row, "date": "2026-09-25"})
         nav.upsert_nav(path, {**row, "nav": 9.0})

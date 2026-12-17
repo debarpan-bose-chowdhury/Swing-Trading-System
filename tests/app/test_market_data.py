@@ -1,19 +1,21 @@
 """Store, fetcher and ingest."""
 
 import logging
+import os
+import shutil
 from unittest.mock import patch
 
 import pandas as pd
 import pyarrow.parquet as pq
 import yfinance as yf
 
-from app.market import ingest
+from app.market import common, ingest
 from app.market.common import COLS
 from app.market.fetcher import Blocked, Fetcher, _Capture, tidy
 from app.market.ingest import Series, backfill, build_series, fetch_valid
 from app.market.store import Store
 from app.market.tradingcal import Calendar
-from tests.app.market_helpers import CUTOFF, Env, bars, weekdays
+from tests.app.market_helpers import CUTOFF, LOG, Env, bars, weekdays
 
 _REAL_YF = Fetcher._yf  # captured before Env patches it
 OLD = ["2025-01-02", "2025-01-03"]
@@ -46,7 +48,7 @@ class StoreTests(Env):
         self.assertEqual(list(self.store.read_fresh("A").Date), NEW)
         self.assertEqual(list(self.store.read_archive("A").Date), OLD)
         self.assertTrue((self.market / "archive" / "A" / "Compressed_2025-01-02_2025-01-03.parquet").exists())
-        self.assertFalse((self.market / ".tmp" / "A").exists())
+        self.assertEqual([p.name for p in (self.market / "archive").iterdir()], ["A"])  # no A.new or A.old left
 
     def test_rebuild_row_exactly_on_cutoff_stays_fresh(self):
         self.store.rebuild("A", bars("A", ["2025-09-26", CUTOFF]))
@@ -62,6 +64,66 @@ class StoreTests(Env):
         self.store.rebuild("A", bars("A", OLD + NEW))
         self.store.rebuild("A", bars("A", NEW))
         self.assertFalse((self.market / "archive" / "A").exists())
+
+    def test_each_failed_rename_of_a_rebuild_loses_no_archive_row(self):
+        """B-4: a failure after the old archive was moved aside lost it. Fail each rename of a rebuild in turn (the Parquet
+        temp, old archive aside, new archive in, the CSV temp): the archive holds the old rows or the new ones, never none."""
+        first, second = bars("A", OLD + NEW, close=100), bars("A", ["2025-02-03"] + NEW, close=50)
+        real, calls = os.replace, []
+
+        def counting(source, target):
+            calls.append(target)
+            real(source, target)
+
+        self.store.rebuild("A", first)
+        with patch("app.fileio.os.replace", counting):
+            self.store.rebuild("A", second)
+        renames = len(calls)
+        self.assertEqual(renames, 4)
+        for failing in range(1, renames + 1):
+            with self.subTest(rename=failing):
+                shutil.rmtree(self.market)
+                self.store.rebuild("A", first)
+                calls.clear()
+
+                def flaky(source, target, failing=failing):
+                    calls.append(target)
+                    if len(calls) == failing:
+                        raise OSError("disk went away")
+                    real(source, target)
+
+                with patch("app.fileio.os.replace", flaky), self.assertRaises(OSError):
+                    self.store.rebuild("A", second)
+                self.store.recover()
+                self.assertIn(list(self.store.read_archive("A").Date), (OLD, ["2025-02-03"]))
+                self.assertEqual([p.name for p in (self.market / "archive").iterdir()], ["A"])
+                self.store.rebuild("A", second)  # the next rebuild succeeds
+                self.assertEqual(list(self.store.read_archive("A").Date), ["2025-02-03"])
+
+    def test_a_crash_mid_swap_is_put_right_when_a_market_stage_starts(self):
+        """A crash (no chance to put the old archive back) leaves A.old and no A; the next market stage restores it."""
+        self.store.rebuild("A", bars("A", OLD + NEW))
+        archive = self.market / "archive"
+        (archive / "A").rename(archive / "A.old")
+        (archive / "B.new").mkdir()  # a build the crash cut short
+        (archive / "C").mkdir()
+        (archive / "C.old").mkdir()  # the swap was done, the delete was not
+        with self.assertLogs(LOG, "WARNING") as logged:
+            common.prepare(self.cfg, LOG)
+        self.assertEqual(sorted(p.name for p in archive.iterdir()), ["A", "C"])
+        self.assertEqual(list(self.store.read_archive("A").Date), OLD)
+        self.assertEqual(len(logged.output), 3)
+
+    def test_an_archive_swap_cut_short_before_the_upgrade_is_named_once_at_stage_start(self):
+        """B-4's recovery covers the new .new/.old names only; the old layout's `.tmp/<key>/old_archive` was left without a word."""
+        for key in ("M2", "M1"):
+            (self.market / ".tmp" / key / "old_archive").mkdir(parents=True)
+        with self.assertLogs(LOG, "WARNING") as logged:
+            common.prepare(self.cfg, LOG)
+        self.assertEqual([r.getMessage() for r in logged.records],
+                         [f"{self.market}: an archive swap from before the upgrade was cut short for M1, M2: move "
+                          ".tmp/<key>/old_archive back to archive/<key> where that is missing, then delete .tmp"])
+        self.assertTrue((self.market / ".tmp/M1/old_archive").is_dir())  # named, not touched
 
     def test_parquet_is_zstd_with_date_type(self):
         self.store.rebuild("A", bars("A", OLD + NEW))
@@ -410,7 +472,7 @@ class IngestTests(Env):
 
     def test_backfill_keeps_existing_history_when_rolled_back(self):
         self.stored("A", NEW, close=55)
-        df = self.yahoo_has("A.NS", NEW, close=100, High=1.0)
+        self.yahoo_has("A.NS", NEW, close=100, High=1.0)
         self.backfill([self.s])
         self.assertEqual(set(self.store.read_fresh("A").Close), {55.0})
 

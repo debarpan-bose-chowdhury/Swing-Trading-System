@@ -1,162 +1,219 @@
-"""Runtime spike: how long does the judge take on the real data, where does the time go, and does it scale across processes?
+"""Offline speed benchmark: the default strategy through the new engine on a synthetic world of Beast's size.
 
-  python -m backtest.bench                      time one run over the whole tuning region
-  python -m backtest.bench --years 3 --profile  a shorter window with the top functions by time
-  python -m backtest.bench --workers 8          also run 8 simulations in parallel processes (spawn) and report the speed-up
+The world: the NSE calendar's trading days from 2007-09-17, a regime-switching index, ~800 tickers listed and delisted at
+staggered dates, a point-in-time membership reconstituted every quarter (top 100 LargeCap, next 150 MidCap, next 250 SmallCap
+by a size score), halted days, back-adjusted dividends with cash credits. The engine is wired as backtest/run.py simulate wires
+it for backtest.json (point-in-time, compat off, paise ledger, 5-session delisting grace, the live configs unchanged).
 
-Read-only: nothing under app/ is written, and no result is stored in the trial registry. The projection at the end counts the
-simulations a full strict-gate run needs (section "Session.gate_report") and multiplies by the measured seconds per session.
+  python -m backtest.bench                       the full run; prints ms/session and a digest of the result
+  python -m backtest.bench --sessions 600        only the first 600 sessions
+  python -m backtest.bench --profile 20          cProfile top 20 by cumulative and by own time
+  python -m backtest.bench --start-at 2016-01-01 --sessions 300   a slice later in the run (warm-up sessions still run first)
+  python -m backtest.bench --overlay backtest/config/simple.json  the simple design (about 30 names held for months)
+
+Writes nothing outside a temporary directory. The digest is a hash of the NAV, fills, reasons, warnings, dividends and
+write-offs: a speed change with identical output leaves it unchanged.
 """
 
-import argparse
+import bisect
 import cProfile
+import hashlib
 import io
-import os
+import json
 import pstats
-import sys
+import tempfile
 import time
-from concurrent.futures import ProcessPoolExecutor
+from datetime import date
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from backtest import api, config, params, prep, replay, walkforward, workers, world
-from backtest.targets import Targets
+from app import cli
+from app.market.common import COLS
+from app.market.tradingcal import Calendar
+from backtest import config, pit, surv_proxy
+from backtest.dividends import Dividends
+from backtest.engine import clock, loop
+from backtest.engine.broker import Broker
+from backtest.engine.feed import Feed
+from backtest.engine.ledger import Ledger
 
-_WORLD: world.World | None = None
-
-
-def _simulate(w: world.World, start: str, end: str) -> replay.Result:
-    return replay.simulate(w.data, w.targets, w.risk, start, end, w.cfg["capital"]["inr"], w.surveillance,
-                           carry_over_days=config.carry_over_days(w.cfg, w.risk), dividends=w.dividends, restart_after=config.restart_after(w.cfg))
-
-
-def _with_point(w: world.World, schema: params.Schema, point: dict) -> world.World:
-    """The world with a parameter point applied (identity when the point is empty)."""
-    if not point:
-        return w
-    risk, analyst = schema.apply(point)
-    return world.World(w.cfg, risk, analyst, w.data, Targets(w.data, analyst), w.dividends, w.surveillance)
+FIRST = "2007-09-17"
+LAST = "2026-12-11"
+SIZES = {"LargeCap": 100, "MidCap": 150, "SmallCap": 250}
 
 
-def _init_worker(point: dict, single_thread: bool = True) -> None:
-    global _WORLD
-    if single_thread:
-        workers.init_worker()
-    w = world.World.build(config.load())
-    _WORLD = _with_point(w, params.Schema.load(w.cfg["paths"]["params"], w.risk, w.analyst), point)
+class Quarterly:
+    """Point-in-time membership (PitData.add_pit's interface): the newest reconstitution on or before the date."""
+
+    def __init__(self, names: list[str], dates: list[str], sets: list[dict[str, set]]):
+        self.names, self._dates, self._sets = names, dates, sets
+
+    def at(self, asof: str) -> dict[str, set]:
+        i = bisect.bisect_right(self._dates, asof)
+        return self._sets[max(i - 1, 0)]
+
+    def hash_bytes(self) -> bytes:
+        return json.dumps([self._dates, [{b: sorted(s) for b, s in m.items()} for m in self._sets]]).encode()
 
 
-parse_set = world.parse_set
+def _frame(t: str, days: list[str], close: np.ndarray, adj: np.ndarray, vol: np.ndarray, rng) -> pd.DataFrame:
+    c = np.round(close, 2)
+    o = np.round(c * np.exp(rng.normal(0, 0.004, len(c))), 2)
+    hi = np.round(np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.005, len(c)))), 2)
+    lo = np.round(np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.005, len(c)))), 2)
+    return pd.DataFrame({"Ticker": t, "Date": days, "Open": o, "High": hi, "Low": lo, "Close": c, "AdjClose": np.round(adj, 4),
+                         "Volume": vol.astype("int64")})[COLS]
 
 
-def _task(span: tuple[str, str]) -> tuple[int, float]:
-    t = time.perf_counter()
-    r = _simulate(_WORLD, *span)
-    return len(r.nav), time.perf_counter() - t
+def build(n_tickers: int, seed: int, cal: Calendar) -> tuple[pit.PitData, Dividends, list[str]]:
+    rng = np.random.default_rng(seed)
+    days = [d.isoformat() for d in cal.days(date.fromisoformat(FIRST), date.fromisoformat(LAST))]
+    n = len(days)
+    # index: bull, sideways and bear legs, bull-biased (about 5,000 to 26,000 over the span, with crashes)
+    legs, drift = [], []
+    while sum(legs) < n:
+        legs.append(int(rng.integers(120, 500)))
+        drift.append(rng.choice([0.0010, 0.0005, -0.0012], p=[0.45, 0.3, 0.25]))
+    mu = np.concatenate([np.full(k, m) for k, m in zip(legs, drift, strict=True)])[:n]
+    market = np.cumsum(mu + rng.normal(0, 0.009, n))
+    index = _frame("^NSEI", days, 5000 * np.exp(market), 5000 * np.exp(market), np.full(n, 1e8), rng)
+    series, divs = {}, []
+    sizes = {}
+    for k in range(n_tickers):
+        t = f"T{k:04d}"
+        first = 0 if k < n_tickers // 2 else int(rng.integers(0, n - 300))
+        last = n if rng.random() > 0.18 else int(rng.integers(first + 250, n))
+        m = last - first
+        beta, vol = rng.uniform(0.6, 1.3), rng.uniform(0.006, 0.014)
+        # the stock's own trend: phases of 150 to 900 sessions, each with its own drift (winners trend for years)
+        own, at = np.empty(m), 0
+        while at < m:
+            k_len = int(rng.integers(150, 900))
+            own[at:at + k_len] = rng.normal(0.0003, 0.0009)
+            at += k_len
+        r = beta * np.diff(market[first:last], prepend=market[first]) + own + rng.normal(0, vol, m)
+        close = rng.uniform(30, 3000) * np.exp(np.cumsum(r))
+        factor = np.ones(m)
+        if rng.random() < 0.4:  # a dividend payer: yearly ex-dates, the history before each scaled back
+            for ex in range(int(rng.integers(30, 250)), m, 250):
+                amount = round(float(close[ex - 1]) * rng.uniform(0.005, 0.02), 2)
+                factor[:ex] *= 1 - amount / close[ex - 1]
+                divs.append((t, days[first + ex], amount))
+        sizes[t] = rng.lognormal(0, 1.0)
+        value = sizes[t] * 2e8 * rng.lognormal(0, 0.4, m)  # traded value: median about 20 crore a day, more for the bigger names
+        df = _frame(t, days[first:last], close, close * factor, np.maximum(1, value / close), rng)
+        if rng.random() < 0.1 and m > 50:  # halted days
+            df = df.drop(df.index[rng.choice(m, 3, replace=False)]).reset_index(drop=True)
+        series[t] = df
+    # quarterly reconstitution by size score = shares x the last close on the date
+    closes = {t: (df.Date.to_numpy(), df.Close.to_numpy(float)) for t, df in series.items()}
+    q_dates = [d for i, d in enumerate(days) if i == 0 or days[i - 1][:7] != d[:7] and int(d[5:7]) in (1, 4, 7, 10)]
+    sets = []
+    for d in q_dates:
+        score = []
+        for t, (ds, cs) in closes.items():
+            i = int(np.searchsorted(ds, d, side="right"))
+            if i and ds[-1] > d:  # listed on the date and not already gone
+                score.append((cs[i - 1] * sizes[t], t))
+        ranked = [t for _, t in sorted(score, reverse=True)]
+        out, at = {}, 0
+        for b, size in SIZES.items():
+            out[b] = set(ranked[at:at + size])
+            at += size
+        sets.append(out)
+    data = pit.PitData({}, index, {b: [] for b in SIZES})
+    data.add_pit(series, Quarterly(list(SIZES), q_dates, sets))
+    table = pd.DataFrame(divs, columns=["Ticker", "ExDate", "Amount"])
+    return data, Dividends(table), days
 
 
-def parallel(k: int, span: tuple[str, str], point: dict, single_thread: bool) -> tuple[float, float]:
-    """Run k identical simulations in k processes. Returns (wall seconds including startup, slowest simulation seconds)."""
-    t = time.perf_counter()
-    with ProcessPoolExecutor(k, initializer=_init_worker, initargs=(point, single_thread)) as pool:
-        got = list(pool.map(_task, [span] * k))
-    return time.perf_counter() - t, max(s for _, s in got)
+def setup(tmp: Path, cal_path: str, overlays: list[str] = ()) -> tuple[dict, dict, dict]:
+    from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
+
+    cfg = runner.load_config(overlays)
+    risk, analyst = config.app_configs(cfg)
+    risk["paths"] = {**risk["paths"], "calendar": cal_path, "risk": str(tmp / "risk"), "analyst": str(tmp / "analyst")}
+    return cfg, risk, analyst
 
 
-def windows_for(w: world.World, schema: params.Schema) -> walkforward.Windows:
-    return api.windows(w, schema)
+def digest(r: loop.Result) -> str:
+    h = hashlib.sha256()
+    h.update(pd.util.hash_pandas_object(r.nav, index=False).to_numpy().tobytes())
+    h.update(pd.util.hash_pandas_object(r.fills, index=False).to_numpy().tobytes())
+    h.update(json.dumps([r.reasons, sorted(r.warnings.items()), r.dividends, r.delisted, r.restarts], default=str).encode())
+    return h.hexdigest()[:16]
 
 
-def gate_simulations(schema: params.Schema, windows: walkforward.Windows, tried: int) -> dict:
-    """Simulations (and years simulated) one Session.gate_report needs: every tried point over the tuning region, two runs per fold, one per neighbour."""
-    folds = windows.rolling()
-    neighbours = len(schema.neighbours(schema.defaults()))
-    span_years = (pd.Timestamp(windows.tuning_end) - pd.Timestamp(windows.start)).days / 365.25
-    fold_years = sum((pd.Timestamp(f.train[1]) - pd.Timestamp(f.train[0])).days + (pd.Timestamp(f.test[1]) - pd.Timestamp(f.test[0])).days for f in folds) / 365.25
-    return {"runs": tried + 2 * len(folds) + neighbours, "years": round(tried * span_years + fold_years + neighbours * span_years, 1), "folds": len(folds),
-            "neighbours": neighbours, "spanYears": round(span_years, 1)}
+def holding(r: loop.Result, sessions: list[str]) -> str:
+    """Holding statistics from the fills: sessions per closed position (median, p90, max) and names held per session (mean)."""
+    f = r.fills
+    sells = f[(f.side == "SELL") & (f.book_entry_date != "")].groupby(["ticker", "book_entry_date"]).trade_date.max().reset_index()
+    if sells.empty:
+        return "no closed positions"
+    pos = np.searchsorted(sessions, sells.trade_date.to_numpy()) - np.searchsorted(sessions, sells.book_entry_date.to_numpy())
+    return (f"positions closed {len(pos)}, held sessions median {int(np.median(pos))} p90 {int(np.percentile(pos, 90))} max {int(pos.max())}, "
+            f"names held per session ~{pos.sum() / len(sessions):.1f}")
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.bench")
-    parser.add_argument("--years", type=float, help="simulate only this many years from the common start (default: the whole tuning region)")
-    parser.add_argument("--profile", action="store_true", help="print the top functions by own time")
-    parser.add_argument("--workers", type=int, default=0, help="also time this many simulations in parallel processes")
-    parser.add_argument("--scaling", help="comma list of worker counts, e.g. 1,2,4,6,8: time that many parallel runs of a short window (default 2 years) for each")
-    parser.add_argument("--no-limit-threads", action="store_true", help="leave pandas/Arrow/BLAS thread pools at their defaults in the workers (to compare)")
-    parser.add_argument("--tried", type=int, default=30, help="parameter sets in the gate projection")
-    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                        help="parameter overrides from params.json, e.g. --set sizing.minNewOrderInr=3000 (repeatable); the live config at Rs 1 lakh cannot trade")
-    args = parser.parse_args(argv)
-    try:
-        cfg = config.load()
-        single_thread = not args.no_limit_threads
-        if single_thread:
-            workers.limit_threads()
-        if args.scaling and args.years is None:
-            args.years = 2.0
+    p = cli.parser("python -m backtest.bench")
+    p.add_argument("--tickers", type=int, default=800)
+    p.add_argument("--seed", type=int, default=11)
+    p.add_argument("--overlay", action="append", default=[], help="a backtest config overlay, as run --overlay (repeatable)")
+    p.add_argument("--sessions", type=int, default=None, help="simulate only this many sessions (from --start-at, or the first)")
+    p.add_argument("--start-at", default=None, help="time and profile from this date; the sessions before it run first, untimed")
+    p.add_argument("--profile", type=int, default=0, help="print the cProfile top N")
+    p.add_argument("--dump", default=None, help="also write the cProfile stats to this file (pstats format)")
+    a = p.parse_args(argv)
+    from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cal_path = "app/config/nse_calendar.json"
+        cfg, risk, analyst = setup(Path(tmp), cal_path, a.overlay)
+        cal = Calendar(cal_path)
         t0 = time.perf_counter()
-        w = world.World.build(cfg)
-        t_build = time.perf_counter() - t0
-        schema = params.Schema.load(cfg["paths"]["params"], w.risk, w.analyst)
-        point = parse_set(args.set)
-        wf = windows_for(w, schema)
-        w = _with_point(w, schema, point)
-        start = wf.start
-        end = wf.tuning_end if args.years is None else str(pd.Timestamp(start) + pd.Timedelta(days=int(args.years * 365.25)))[:10]
-        end = min(end, wf.tuning_end)
-        prof = cProfile.Profile() if args.profile else None
-        t1 = time.perf_counter()
+        data, divs, _ = build(a.tickers, a.seed, cal)
+        feed = Feed(data)
+        start = runner.run_start(cfg, None, data.index, analyst)
+        sessions = clock.sessions(cal, feed, start, None, compat=cfg["engine"]["compat"])
+        print(f"world: {len(data.series)} tickers, {len(data.index)} index rows, {sum(map(len, divs.by_date.values()))} dividends, "
+              f"built in {time.perf_counter() - t0:.1f}s; run {sessions[0]} .. {sessions[-1]} = {len(sessions)} sessions", flush=True)
+        strategy = runner.build_strategy(cfg, risk, analyst)
+        broker = Broker(config.carry_over_days(cfg, risk), runner.execution_models(cfg, risk), risk["liquidity"]["advDays"])
+        ledger = Ledger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"])
+        kw = {"delist_grace": cfg["ledger"]["delistGraceSessions"], "haircut": cfg["ledger"]["writeOffShare"]}
+        warm, timed = [], sessions
+        if a.start_at:
+            k = bisect.bisect_left(sessions, a.start_at)
+            warm, timed = sessions[:k], sessions[k:]
+        if a.sessions:
+            timed = timed[:a.sessions]
+        if warm:
+            t0 = time.perf_counter()
+            loop.run(feed, strategy, broker, ledger, warm, divs, surv_proxy.no_surveillance, cal, **kw)
+            print(f"warm-up: {len(warm)} sessions in {time.perf_counter() - t0:.1f}s", flush=True)
+        prof = cProfile.Profile() if a.profile or a.dump else None
+        t0 = time.perf_counter()
         if prof:
             prof.enable()
-        result = _simulate(w, start, end)
+        r = loop.run(feed, strategy, broker, ledger, timed, divs, surv_proxy.no_surveillance, cal, **kw)
         if prof:
             prof.disable()
-        t_run = time.perf_counter() - t1
-        sessions = len(result.nav)
-        per_session = t_run / sessions
-        print(f"cpu threads {os.cpu_count()}; point overrides {point or 'none (live config)'}")
-        print(f"universe {sum(map(len, w.data.buckets.values()))} names, {len(w.data.series)} with history; index {len(w.data.index)} rows")
-        print(f"build (load prices, regime, panels): {t_build:.1f}s")
-        print(f"one run {start}..{end}: {sessions} sessions, {len(result.fills)} fills, {t_run:.1f}s = {1000 * per_session:.1f} ms/session, {t_run / (sessions / 252):.1f}s per simulated year")
-        if not len(result.fills):
-            print("WARNING: 0 fills. This configuration cannot trade at this capital (the smallest position the sizer can open is below "
-                  "sizing.minNewOrderInr), so the timing leaves out position handling and understates a real run. "
-                  "Re-run with e.g. --set sizing.minNewOrderInr=3000 --set sizing.minAdjustmentInr=1500")
-        if prof:
-            out = io.StringIO()
-            pstats.Stats(prof, stream=out).sort_stats("tottime").print_stats(15)
-            print(out.getvalue())
-        g = gate_simulations(schema, wf, args.tried)
-        full_s = per_session * 252 * g["years"]
-        print(f"strict gate with {args.tried} tried points: {g['runs']} simulations, {g['years']} simulated years "
-              f"({g['folds']} folds, {g['neighbours']} neighbours, tuning region {g['spanYears']}y)")
-        print(f"  one worker: {full_s / 3600:.1f} h; with 8 workers at ideal scaling: {full_s / 8 / 3600:.1f} h")
-        measured: list[tuple[float, int]] = []  # (throughput, workers)
-        mode = "single native thread per worker" if single_thread else "default native thread pools"
-        if args.workers > 1:
-            wall, slowest = parallel(args.workers, (start, end), point, single_thread)
-            print(f"{args.workers} parallel runs ({mode}): {wall:.1f}s wall in total, of which {max(wall - slowest, 0):.1f}s was starting workers and loading data")
-            print(f"  slowest worker simulated in {slowest:.1f}s vs {t_run:.1f}s alone: {slowest / t_run:.2f}x (1.0 = perfect scaling); "
-                  f"throughput {args.workers * t_run / slowest:.1f} runs per single-run time")
-            measured.append((args.workers * t_run / slowest, args.workers))
-        if args.scaling:
-            print(f"scaling sweep on {start}..{end} ({mode}); single run alone {t_run:.1f}s")
-            for k in sorted({int(x) for x in args.scaling.split(",")}):
-                wall, slowest = parallel(k, (start, end), point, single_thread)
-                print(f"  {k:>2} workers: slowest {slowest:6.1f}s = {slowest / t_run:.2f}x, throughput {k * t_run / slowest:.1f}x, wall {wall:.1f}s")
-                measured.append((k * t_run / slowest, k))
-        if measured:
-            best, k = max(measured)
-            print(f"strict gate at the best measured throughput ({best:.1f}x with {k} workers): {full_s / best / 3600:.1f} h")
-        return 0
-    except prep.MissingInput as e:
-        print(f"bench: {e}", file=sys.stderr)
-        return 3
-    except Exception as e:
-        print(f"bench: FAILED: {e!r}", file=sys.stderr)
-        return 1
+        wall = time.perf_counter() - t0
+        print(f"timed: {len(timed)} sessions {timed[0]} .. {timed[-1]} in {wall:.1f}s = {1000 * wall / len(timed):.1f} ms/session; "
+              f"{len(r.fills)} fills, final NAV {r.nav.nav.iloc[-1]:.2f}; digest {digest(r)}", flush=True)
+        print(holding(r, sessions), flush=True)
+        if prof and a.dump:
+            prof.dump_stats(a.dump)
+        if prof and a.profile:
+            for key in ("cumulative", "tottime"):
+                out = io.StringIO()
+                pstats.Stats(prof, stream=out).sort_stats(key).print_stats(a.profile)
+                print(out.getvalue())
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

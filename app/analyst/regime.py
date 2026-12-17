@@ -1,13 +1,13 @@
-"""Market regime from the index close: daily raw regime, weekly rebalance dates, persistence (active/pending)."""
+"""Market regime from the index close: daily raw regime and its weekly persistence (active/pending). The rebalance
+calendar itself is in app.market.tradingcal."""
 
-from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from app.market.store import Store
-from app.market.tradingcal import Calendar
+from app.market.tradingcal import rebalance_dates
 
 UNKNOWN_EXTRA = 9  # with the default 200-day average the first 209 observations are Unknown (slowest window + 9)
 DEFAULT_WINDOWS = (50, 200, 63)  # fast SMA, slow SMA, momentum days
@@ -50,18 +50,7 @@ def raw_regimes(close: pd.Series, windows: tuple[int, int, int] = DEFAULT_WINDOW
     return pd.Series(raw, index=close.index)
 
 
-def rebalance_dates(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
-    """Last Monday-Friday date present in each ISO week (weekend special sessions are ignored)."""
-    days = index[index.weekday < 5]
-    iso = days.isocalendar()
-    return pd.DatetimeIndex(pd.Series(days, index=days).groupby([iso.year.to_numpy(), iso.week.to_numpy()]).max().sort_values())
-
-
-def live_rebalance_date(cal: Calendar, today: date) -> date | None:
-    """Last Monday-Friday NSE trading day of today's ISO week, None when the week has none."""
-    monday = today - timedelta(days=today.weekday())
-    week = [monday + timedelta(days=n) for n in range(5)]
-    return next((d for d in reversed(week) if cal.is_trading_day(d)), None)
+START = ("Unknown", None, 0)  # weekly_rows' state before the first week: (active regime, previous raw regime, weeks it has run)
 
 
 def weekly_state(raw: pd.Series, persistence: int) -> pd.DataFrame:
@@ -70,7 +59,15 @@ def weekly_state(raw: pd.Series, persistence: int) -> pd.DataFrame:
     BEAR activates at once; any other regime activates on its `persistence`-th consecutive week. The raw regime
     is always the pending one; the countdown is zero while it equals the active regime.
     """
-    active, prev, run, rows = "Unknown", None, 0, []
+    return pd.DataFrame(weekly_rows(raw, persistence, START)[0], columns=HISTORY_COLS)
+
+
+def weekly_rows(raw: pd.Series, persistence: int, state: tuple = START) -> tuple[list[tuple], tuple]:
+    """weekly_state's rows (HISTORY_COLS order) for `raw`, carrying on from `state`, and the state after the last row.
+
+    Splitting `raw` and feeding each part the state the previous part returned gives the rows of the whole."""
+    active, prev, run = state
+    rows = []
     for day, r in raw.items():
         run = run + 1 if r == prev else 1
         prev = r
@@ -78,7 +75,7 @@ def weekly_state(raw: pd.Series, persistence: int) -> pd.DataFrame:
             active = r
         left = 0 if r == active else max(0, persistence - run) * 7
         rows.append((day.date().isoformat(), r, active, r, left))
-    return pd.DataFrame(rows, columns=HISTORY_COLS)
+    return rows, (active, prev, run)
 
 
 def regime_history(close: pd.Series, persistence: int, windows: tuple[int, int, int] = DEFAULT_WINDOWS, **shape) -> pd.DataFrame:

@@ -53,8 +53,12 @@ class StopTests(MonitorEnv):
         self.book([("XYZ", 40, 280.0, "2026-01-05")])
         sig = self.go()
         a, = sig["actions"]
-        self.assertEqual((a["side"], a["kind"], a["qty"], a["refPriceInr"], a["notionalInr"], a["reason"], a["priority"]), ("SELL", "EXIT", 40, 245.0, 9800.0, "STOP", 1))
-        self.assertEqual((a["detail"]["stopPrice"], a["detail"]["breachDate"], a["detail"]["lateBreach"], a["detail"]["alsoTriggered"]), (246.0, THURSDAY, False, []))
+        self.assertEqual(
+            (a["side"], a["kind"], a["qty"], a["refPriceInr"], a["notionalInr"], a["reason"], a["priority"]), ("SELL", "EXIT", 40, 245.0, 9800.0, "STOP", 1)
+        )
+        self.assertEqual(
+            (a["detail"]["stopPrice"], a["detail"]["breachDate"], a["detail"]["lateBreach"], a["detail"]["alsoTriggered"]), (246.0, THURSDAY, False, [])
+        )
         self.assertGreater(a["estChargesInr"], 0)
         p, = sig["positions"]
         self.assertEqual((p["stopPrice"], p["highWaterMark"], p["trackStart"]), (246.0, 300.0, "2026-01-05"))
@@ -67,12 +71,12 @@ class StopTests(MonitorEnv):
         self.assertEqual(sig["actions"], [])
         self.assertEqual(sig["positions"][0]["stopDistancePct"], round((250 - 246) / 250, 4))
 
-    def test_stop_writes_a_cooldown_row_with_the_trigger_close(self):
+    def test_stop_writes_a_cooldown_row(self):
         self.flat("XYZ", 300.0, last=245.0)
         self.book([("XYZ", 40, 280.0, "2026-01-05")])
         self.go()
         row = self.table("cooldown").iloc[0]
-        self.assertEqual((row.ticker, row.trigger_date, float(row.trigger_adj_close), row.release_after), ("XYZ", THURSDAY, 245.0, "2026-10-09"))
+        self.assertEqual(row.to_dict(), {"ticker": "XYZ", "trigger_date": THURSDAY, "release_after": "2026-10-09"})  # no price: re-entry reads it from history
 
     def test_stop_repeats_every_run_until_the_book_no_longer_holds_the_ticker(self):
         self.flat("XYZ", 300.0, last=245.0)
@@ -261,7 +265,7 @@ class CapReductionTests(MonitorEnv):
         self.assertEqual(acts, {"XYZ": "STOP"})
 
     def test_largest_risk_contribution_goes_first_ties_small_cap_first(self):
-        mk = lambda t, b, value=100000.0: {"ticker": t, "bucket": b, "qty": 400, "value": value, "close": 250.0, "adj": 250.0, "stop": 200.0, "has_row": True}  # noqa: E731
+        mk = lambda t, b, value=100000.0: {"ticker": t, "bucket": b, "qty": 400, "value": value, "close": 250.0, "adj": 250.0, "stop": 200.0, "has_row": True}
         ctx = self.context()
         held = [mk("ZZZ", "LargeCap"), mk("BBB", "SmallCap"), mk("AAA", "SmallCap"), mk("MMM", "MidCap"), mk("BIG", "LargeCap", 200000.0)]
         cands = monitor.new_cands()
@@ -291,8 +295,21 @@ class LadderRunTests(MonitorEnv):
         self.ladder_state()
         nav_dir = self.risk / "nav"
         nav_dir.mkdir(parents=True)
-        pd.DataFrame([{"date": "2026-09-23", "positions_value": 700000, "cash": 100000, "nav": 800000, "flow": 0, "twr_index": 1.0, "bench_close": 20000, "active_regime": "BULL", "rung": 0}]
-                     ).to_csv(nav_dir / "nav_actual.csv", index=False)  # NAV fell 12.5%: rung 1 = 75%
+        pd.DataFrame(
+            [
+                {
+                    "date": "2026-09-23",
+                    "positions_value": 700000,
+                    "cash": 100000,
+                    "nav": 800000,
+                    "flow": 0,
+                    "twr_index": 1.0,
+                    "bench_close": 20000,
+                    "active_regime": "BULL",
+                    "rung": 0,
+                }
+            ]
+        ).to_csv(nav_dir / "nav_actual.csv", index=False)  # NAV fell 12.5%: rung 1 = 75%
         sig = self.go()
         self.assertEqual((sig["nav"]["drawdownPct"], sig["ladder"]["rung"], sig["exposure"]["ladderCap"]), (0.125, 1, 0.75))
         a, = sig["actions"]
@@ -306,8 +323,21 @@ class LadderRunTests(MonitorEnv):
         self.ladder_state()
         nav_dir = self.risk / "nav"
         nav_dir.mkdir(parents=True)
-        pd.DataFrame([{"date": "2026-09-23", "positions_value": 100000, "cash": 0, "nav": 100000, "flow": 0, "twr_index": 1.0, "bench_close": 20000, "active_regime": "BULL", "rung": 0}]
-                     ).to_csv(nav_dir / "nav_actual.csv", index=False)
+        pd.DataFrame(
+            [
+                {
+                    "date": "2026-09-23",
+                    "positions_value": 100000,
+                    "cash": 0,
+                    "nav": 100000,
+                    "flow": 0,
+                    "twr_index": 1.0,
+                    "bench_close": 20000,
+                    "active_regime": "BULL",
+                    "rung": 0,
+                }
+            ]
+        ).to_csv(nav_dir / "nav_actual.csv", index=False)
         sig = self.go()
         self.assertEqual((sig["nav"]["twrIndex"], sig["nav"]["drawdownPct"]), (1.0, 0.0))
         self.assertNotIn("NAV_JUMP", sig["warnings"])
@@ -362,12 +392,13 @@ class DeferralTests(MonitorEnv):
         self.assertEqual(a["reason"], "DROP_NOT_SELECTED")
         self.assertEqual(self.signals()["holds"], [])
 
-    def test_trend_window_comes_from_the_target_file(self):
-        a, = self.friday(closes=[255.0] * (self.n - 5) + [250.0] * 5, ma=3)["actions"]  # MA3 = 250 -> not above
+    def test_trend_window_comes_from_the_risk_config_not_the_strategy(self):
+        self.cfg["tax"]["deferral"]["trendDays"] = 3
+        a, = self.friday(closes=[255.0] * (self.n - 5) + [250.0] * 5, ma=150)["actions"]  # MA3 = 250 -> not above
         self.assertEqual(a["reason"], "DROP_NOT_SELECTED")
-        self.assertEqual(len(self.friday(closes=[240.0] * (self.n - 1) + [250.0], ma=3)["holds"]), 1)  # price above MA3
+        self.assertEqual(len(self.friday(closes=[240.0] * (self.n - 1) + [250.0], ma=150)["holds"]), 1)  # price above MA3
 
-    def test_no_deferral_when_the_bucket_window_is_unknown(self):
+    def test_no_deferral_without_an_allocation(self):
         a, = self.friday(strategy=False)["actions"]  # no strategy -> NO_ALLOCATION anyway
         self.assertEqual(a["reason"], "DROP_NO_ALLOCATION")
 
@@ -419,7 +450,9 @@ class DeferredDailyTests(MonitorEnv):
         self.row("2026-10-10")
 
     def row(self, anniversary, ticker="XYZ", entry="2025-10-10"):
-        pd.DataFrame([{"ticker": ticker, "drop_date": "2026-09-18", "anniversary": anniversary, "entry_date": entry}]).to_csv(self.risk / "state/deferred_drops.csv", index=False)
+        pd.DataFrame([{"ticker": ticker, "drop_date": "2026-09-18", "anniversary": anniversary, "entry_date": entry}]).to_csv(
+            self.risk / "state/deferred_drops.csv", index=False
+        )
 
     def test_still_deferred_before_the_anniversary(self):
         sig = self.go()

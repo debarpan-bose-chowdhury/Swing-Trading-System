@@ -13,7 +13,7 @@ import pandas as pd
 
 from app.market.common import iso
 from app.risk import stops, surveil
-from app.risk.common import Context, Portfolio, anniversary, is_date
+from app.risk.common import Context, Portfolio, anniversary, is_date, min_order
 
 PRIORITY = {"STOP": 1, "SURVEILLANCE": 2, "LADDER": 3, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4,
             "DROP_UNKNOWN_REGIME": 4, "DROP_DEFERRED_RELEASED": 4, "REBALANCE_TRIM": 5}
@@ -45,16 +45,16 @@ def holdings(ctx: Context, pf: Portfolio, st: dict) -> tuple[list[dict], pd.Data
         else:
             lo, hi = sc["clampPct"][bucket]
             path = stops.stop_path(df, start, sc["atrMultiplier"], lo, hi, sc["atrPeriod"])
-            p["stop"], p["hwm"] = float(path.stop.iloc[-1]), float(path.hwm.iloc[-1])
-            if not np.isfinite(path.atr.iloc[-1]):
+            p["stop"], p["hwm"] = float(path.stop[-1]), float(path.hwm[-1])
+            if not np.isfinite(path.atr[-1]):
                 ctx.warn(f"ATR_UNAVAILABLE:{t}")
             b = stops.first_breach(path, scan_after, asof)
             if b:
                 p["breach"] = {**b, "lateBreach": b["breachDate"] < asof}
             elif t in cooldown.index and cooldown.trigger_date[t] >= start:  # a STOP repeats until the book no longer holds the ticker
                 day = cooldown.trigger_date[t]
-                at = path[path.Date == day].stop
-                p["breach"] = {"breachDate": day, "stopPrice": float(at.iloc[0]) if len(at) else p["stop"], "lateBreach": False}
+                at = stops.stop_at(path, day)
+                p["breach"] = {"breachDate": day, "stopPrice": at if at is not None else p["stop"], "lateBreach": False}
         held.append(p)
         rows.append({"ticker": t, "bucket": bucket, "track_start": start, "track_source": source, "last_seen": asof})
     return held, pd.DataFrame(rows, columns=["ticker", "bucket", "track_start", "track_source", "last_seen"])
@@ -100,7 +100,7 @@ def reduce_to_cap(ctx: Context, held: list[dict], caps: dict, nav: float, cands:
             excess -= p["value"]
             continue
         trim = math.ceil(excess / p["close"])
-        if trim * p["close"] >= ctx.cfg["sizing"]["minAdjustmentInr"]:
+        if trim * p["close"] >= min_order(ctx.cfg["sizing"], nav, "Adjustment"):
             add(cands, p["ticker"], reason, min(trim, p["qty"]), info)
         else:
             ctx.warn(f"CAP_NOT_REACHED:{excess:.0f}")
@@ -118,7 +118,8 @@ def deferral(ctx: Context, p: dict, row) -> tuple[str, dict]:
     """('HOLD' | 'RELEASE' | 'SELL', info) for a NOT_SELECTED name. row: its deferred_drops row, None for a new DROP.
 
     New deferral needs a known entry date, asOf within windowDays before the 12-month anniversary, an unrealised gain of
-    at least minGainPct and AdjClose above the trend MA. An existing deferral lasts until the anniversary or a trend break.
+    at least minGainPct and AdjClose above its trendDays average (the Risk Manager's own trend test).
+    An existing deferral lasts until the anniversary or a trend break.
     """
     d = ctx.cfg["tax"]["deferral"]
     if not d["enabled"] or not is_date(p["entry_date"]):
@@ -127,8 +128,7 @@ def deferral(ctx: Context, p: dict, row) -> tuple[str, dict]:
     anniv = date.fromisoformat(row["anniversary"]) if row is not None else anniversary(date.fromisoformat(p["entry_date"]))
     gain = p["adj"] / p["avg"] - 1
     info = {"release": iso(anniv), "unrealisedGainPct": round(gain, 4)}
-    window = ctx.windows.get(p["bucket"])
-    ma = trend_ma(ctx, p["ticker"], window) if window else None
+    ma = trend_ma(ctx, p["ticker"], d["trendDays"]) if d["requireAboveTrend"] else None
     trend_ok = not d["requireAboveTrend"] or (ma is not None and p["adj"] > ma)
     if row is not None:
         if asof >= anniv:
@@ -176,8 +176,8 @@ def deferrals(ctx: Context, held: list[dict], st: dict, cands: dict, drops: dict
 def resolve(cands: dict, held: dict) -> dict:
     """One SELL per ticker: {ticker: {reason, qty, kind, priority, detail}}; the largest quantity wins."""
     out = {}
-    for t, cs in cands.items():
-        cs = sorted(cs, key=lambda c: PRIORITY[c["reason"]])
+    for t, found in cands.items():
+        cs = sorted(found, key=lambda c: PRIORITY[c["reason"]])
         qty = min(max(c["qty"] for c in cs), held[t]["qty"])
         primary = cs[0]
         also = list(dict.fromkeys(c["reason"] for c in cs[1:] if c["reason"] != primary["reason"]))

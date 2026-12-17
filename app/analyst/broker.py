@@ -52,7 +52,9 @@ class LoginFailed(Exception):
 def totp(secret: str, now: float | None = None, digits: int = 6, step: int = 30) -> str:
     """RFC 6238 time-based one-time password (HMAC-SHA1), from a base32 secret."""
     key = base64.b32decode(secret.replace(" ", "").upper() + "=" * (-len(secret.replace(" ", "")) % 8))
-    digest = hmac.new(key, struct.pack(">Q", int((time.time() if now is None else now) // step)), "sha1").digest()  # NOSONAR: HMAC-SHA1 is what RFC 6238 and authenticator apps require
+    digest = hmac.new(
+        key, struct.pack(">Q", int((time.time() if now is None else now) // step)), "sha1"
+    ).digest()  # NOSONAR: HMAC-SHA1 is what RFC 6238 and authenticator apps require
     offset = digest[-1] & 0x0F
     return str((struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF) % 10**digits).zfill(digits)
 

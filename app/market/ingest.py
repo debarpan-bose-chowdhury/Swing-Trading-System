@@ -1,12 +1,13 @@
 """Fetch -> validate -> commit steps shared by Migrator and Updator."""
 
-import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
 import pandas as pd
 
-from app.market.common import Report, iso, shift
+from app.fileio import read_json
+from app.market.common import Report, shift
 from app.market.fetcher import Fetcher
 from app.market.store import Store
 from app.market.tradingcal import Calendar
@@ -29,7 +30,7 @@ def build_series(cfg: dict, symbols: list[str], cutoff: str) -> list[Series]:
     market = Path(cfg["paths"]["market"])
     comp = cfg["archiver"]["parquet"]["compression"]
     eq, idx = Store(market, cutoff, comp), Store(market / "indices", cutoff, comp)
-    indices = json.loads(Path(cfg["paths"]["indices"]).read_text(encoding="utf-8"))["indices"]
+    indices = read_json(cfg["paths"]["indices"])["indices"]
     return [Series(s, f"{s}.NS", s, eq) for s in symbols] + [Series(i, i, i.lstrip("^"), idx) for i in indices]
 
 
@@ -59,7 +60,8 @@ def _validated(fx: Fetcher, cal: Calendar, cfg: dict, s: Series, raw: pd.DataFra
     return valid, rej
 
 
-def fetch_valid(fx: Fetcher, cal: Calendar, cfg: dict, report: Report, series: list[Series], last: str, **kw):
+def fetch_valid(fx: Fetcher, cal: Calendar, cfg: dict, report: Report, series: list[Series], last: str,
+                **kw) -> Iterator[tuple[Series, pd.DataFrame, pd.DataFrame, pd.DataFrame]]:
     """Yield (series, valid, rejects, raw) per fetched series; equities batched, indices one at a time.
 
     last is the last final session (ISO); later rows are dropped so no partial bar is ever stored.

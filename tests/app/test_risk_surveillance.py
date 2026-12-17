@@ -182,10 +182,10 @@ class StageTests(Env):
 
 class ProbeTests(unittest.TestCase):
     def test_describe_json_csv_and_html(self):
-        self.assertIn("columns: symbol, stage", "\n".join(probe.describe("gsm", "u", json.dumps({"data": [{"symbol": "A", "stage": 1}]}).encode())))
-        self.assertIn("CSV columns: Symbol, Stage", "\n".join(probe.describe("asm", "u", b"Symbol, Stage\nA,1\n")))
+        self.assertIn("columns: symbol, stage", "\n".join(probe.describe("gsm", json.dumps({"data": [{"symbol": "A", "stage": 1}]}).encode())))
+        self.assertIn("CSV columns: Symbol, Stage", "\n".join(probe.describe("asm", b"Symbol, Stage\nA,1\n")))
         html = b'<a href="/files/asm_list.csv">x</a><script>load("/api/gsm.json")</script>'
-        out = "\n".join(probe.describe("gsm", "u", html))
+        out = "\n".join(probe.describe("gsm", html))
         self.assertIn("/files/asm_list.csv", out)
         self.assertIn("/api/gsm.json", out)
 
@@ -225,7 +225,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("not reachable", out.getvalue())
 
     def test_describe_unparseable_json_falls_back_to_a_csv_header(self):
-        self.assertIn("CSV columns", "\n".join(probe.describe("x", "u", b"{not json")))
+        self.assertIn("CSV columns", "\n".join(probe.describe("x", b"{not json")))
 
     def test_probe_check_flag(self):
         out = io.StringIO()

@@ -45,9 +45,16 @@ def estimate(journal: pd.DataFrame, rates: dict, navs: pd.DataFrame, open_positi
     known["pnl"] = known.net_pl.astype(float)
     known["fy"] = [fy(d) for d in known.exit_date]
     known["long"] = np.array([holding_is_long(e, x) for e, x in zip(known.entry_date, known.exit_date, strict=True)], dtype=bool)
-    near = [{"ticker": p["ticker"], "entryDate": p["entry_date"], "daysToTwelveMonths": (anniversary(date.fromisoformat(p["entry_date"])) - date.fromisoformat(asof)).days,
-             "unrealisedGainPct": round(p["close"] / p["avg"] - 1, 4)}
-            for p in open_positions if is_date(p["entry_date"]) and 0 <= (anniversary(date.fromisoformat(p["entry_date"])) - date.fromisoformat(asof)).days <= NEAR_DAYS]
+    near = [
+        {
+            "ticker": p["ticker"],
+            "entryDate": p["entry_date"],
+            "daysToTwelveMonths": (anniversary(date.fromisoformat(p["entry_date"])) - date.fromisoformat(asof)).days,
+            "unrealisedGainPct": round(p["close"] / p["avg"] - 1, 4),
+        }
+        for p in open_positions
+        if is_date(p["entry_date"]) and 0 <= (anniversary(date.fromisoformat(p["entry_date"])) - date.fromisoformat(asof)).days <= NEAR_DAYS
+    ]
     out = {}
     for year in sorted(set(known.fy) | {fy(asof)}):
         g = known[known.fy == year]

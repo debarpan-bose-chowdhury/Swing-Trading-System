@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.analyst import common, selector
+from app.analyst import common, rankers, selector
 from app.market.store import Store
 from tests.app.market_helpers import bars, weekdays
 
@@ -33,7 +33,7 @@ def panel(prices: dict, volume=1e7):
     n = max(len(v) for v in prices.values())
     idx = pd.bdate_range(end=RD, periods=n)
     adj = pd.DataFrame({k: pd.Series(v, index=idx[-len(v):], dtype=float) for k, v in prices.items()}).reindex(idx)
-    vol = volume if isinstance(volume, dict) else {k: volume for k in prices}
+    vol = volume if isinstance(volume, dict) else dict.fromkeys(prices, volume)
     value = pd.DataFrame({k: adj[k] * vol[k] for k in prices})
     return adj, value
 
@@ -239,8 +239,13 @@ class ExposedSelectorNumbers(unittest.TestCase):
     def test_h1_default_windows_equal_the_hardcoded_ones(self):
         explicit = self.bear(windows={"shortDays": 20, "longDays": 63, "hitDays": 20, "volDays": 20, "ddDays": 63}, confirmThreshold=0.0)
         self.assertEqual(explicit, self.bear())
-        self.assertEqual(selector.bear_rows(CFG["selector"]["bearScore"]), 70)
-        self.assertEqual(selector.rows_needed(CFG), selector.rows_needed({**CFG, "selector": {**CFG["selector"], "bearScore": {k: v for k, v in CFG["selector"]["bearScore"].items() if k != "windows"}}}))
+        self.assertEqual(rankers.bear_rows(CFG["selector"]["bearScore"]), 70)
+        self.assertEqual(
+            selector.rows_needed(CFG),
+            selector.rows_needed(
+                {**CFG, "selector": {**CFG["selector"], "bearScore": {k: v for k, v in CFG["selector"]["bearScore"].items() if k != "windows"}}}
+            ),
+        )
 
     def test_h1_each_window_changes_the_score(self):
         base = {p["ticker"]: p["score"] for p in self.bear()}
@@ -260,8 +265,10 @@ class ExposedSelectorNumbers(unittest.TestCase):
             self.assertAlmostEqual(score, round(want, 6), places=6)
 
     def test_h1_minimum_rows_follow_the_longest_window(self):
-        self.assertEqual(selector.bear_rows({"windows": {"longDays": 100}}), 107)
-        need = lambda longest: selector.rows_needed({**CFG, "selector": {**CFG["selector"], "bearScore": {**CFG["selector"]["bearScore"], "windows": {"longDays": longest}}}})  # noqa: E731
+        self.assertEqual(rankers.bear_rows({"windows": {"longDays": 100}}), 107)
+        need = lambda longest: selector.rows_needed(
+            {**CFG, "selector": {**CFG["selector"], "bearScore": {**CFG["selector"]["bearScore"], "windows": {"longDays": longest}}}}
+        )
         self.assertGreater(need(300), need(63))
 
     def test_h2_min_momentum_filters_candidates_in_every_regime(self):
@@ -284,7 +291,7 @@ class ExposedSelectorNumbers(unittest.TestCase):
         steady = list(np.linspace(150, 180, 120))
         strategy = {**STRATEGY, "stock_trend_ma": 20}
         invert = {"mom20": -1.0, "mom63": -1.0, "hit20": 0.0, "vol20": 0.0, "dd63": 0.0}  # B scores higher than A, but only A has positive momentum
-        tiered = lambda **o: names(pick({"B": pullback, "A": steady}, strategy, regime="BEAR", s=sel(bearScore={**invert, **o}))[0])  # noqa: E731
+        tiered = lambda **o: names(pick({"B": pullback, "A": steady}, strategy, regime="BEAR", s=sel(bearScore={**invert, **o}))[0])
         self.assertEqual(tiered(), ["A", "B"])
         self.assertEqual(tiered(confirmThreshold=0.0), ["A", "B"])
         self.assertEqual(tiered(confirmThreshold=-0.9), ["B", "A"])  # both confirm now: the score alone orders them

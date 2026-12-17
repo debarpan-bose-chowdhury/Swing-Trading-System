@@ -7,7 +7,6 @@ Values are never logged or included in error messages; only the variable names a
 import os
 
 BROKER = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_MPIN", "ANGEL_TOTP_SECRET")
-SMTP = ("SMTP_USER", "SMTP_PASSWORD")
 
 
 def _unset(value: str | None) -> bool:

@@ -22,8 +22,8 @@ class StopTests(unittest.TestCase):
         # highest AdjClose 300, ATR20 = 9 -> 3.5 x 9 = 31.5 < 18% x 300 = 54 -> stop = 300 - 54
         closes = [300.0] * 30
         path = stops.stop_path(frame(closes), "2025-01-01", K, LO, HI, PERIOD)
-        self.assertAlmostEqual(path.atr.iloc[-1], 9.0)
-        self.assertAlmostEqual(path.stop.iloc[-1], 246.0)
+        self.assertAlmostEqual(path.atr[-1], 9.0)
+        self.assertAlmostEqual(path.stop[-1], 246.0)
 
     def test_a_close_at_or_below_the_stop_is_a_breach(self):
         df = frame([300.0] * 30 + [245.0])
@@ -32,22 +32,22 @@ class StopTests(unittest.TestCase):
         self.assertEqual(b["breachDate"], df.Date.iloc[-1])
         self.assertAlmostEqual(b["stopPrice"], 246.0)
         at = stops.stop_path(frame([300.0] * 30 + [246.0]), "2025-01-01", K, LO, HI, PERIOD)
-        self.assertIsNotNone(stops.first_breach(at, None, at.Date.iloc[-1]))  # at the stop counts
+        self.assertIsNotNone(stops.first_breach(at, None, at.dates[-1]))  # at the stop counts
 
     def test_wide_atr_is_clamped_to_the_upper_limit(self):
         path = stops.stop_path(frame([100.0] * 30, rng=40.0), "2025-01-01", K, LO, HI, PERIOD)  # 3.5 x 40 = 140 > 28%
-        self.assertAlmostEqual(path.stop.iloc[-1], 100 * (1 - HI))
+        self.assertAlmostEqual(path.stop[-1], 100 * (1 - HI))
 
     def test_ratchet_never_lowers_the_stop(self):
         closes = [100.0] * 25 + list(np.linspace(100, 200, 10)) + [190.0, 180.0, 175.0]
         path = stops.stop_path(frame(closes), "2025-01-01", K, LO, HI, PERIOD)
-        self.assertTrue(path.stop.is_monotonic_increasing)
-        self.assertAlmostEqual(path.stop.iloc[-1], path.stop.iloc[-4])  # the high-water mark did not move on the way down
+        self.assertTrue((np.diff(path.stop) >= 0).all())
+        self.assertAlmostEqual(path.stop[-1], path.stop[-4])  # the high-water mark did not move on the way down
 
     def test_first_bar_of_the_track_can_never_trigger(self):
         df = frame([300.0] * 30 + [100.0])
         path = stops.stop_path(df, df.Date.iloc[-1], K, LO, HI, PERIOD)
-        self.assertEqual(len(path), 1)
+        self.assertEqual(len(path.dates), 1)
         self.assertIsNone(stops.first_breach(path, None, df.Date.iloc[-1]))
 
     def test_scan_covers_every_bar_after_the_last_good_day(self):
@@ -63,18 +63,18 @@ class StopTests(unittest.TestCase):
         raw = [300.0] * 30 + [150.0] * 5  # 2:1 split: raw Close halves, AdjClose is restated flat
         adj = [150.0] * 35
         path = stops.stop_path(frame(raw, rng=9.0, adj=adj), "2025-01-01", K, LO, HI, PERIOD)
-        self.assertIsNone(stops.first_breach(path, "2025-02-01", path.Date.iloc[-1]))
+        self.assertIsNone(stops.first_breach(path, "2025-02-01", path.dates[-1]))
 
     def test_fewer_than_21_rows_uses_the_widest_clamp(self):
         path = stops.stop_path(frame([100.0] * 20), "2025-01-01", K, LO, HI, PERIOD)
-        self.assertTrue(path.atr.isna().all())
-        self.assertAlmostEqual(path.stop.iloc[-1], 100 * (1 - HI))
-        self.assertFalse(path.atr.iloc[:20].notna().any())
-        self.assertTrue(np.isfinite(stops.stop_path(frame([100.0] * 21), "2025-01-01", K, LO, HI, PERIOD).atr.iloc[-1]))
+        self.assertTrue(np.isnan(path.atr).all())
+        self.assertAlmostEqual(path.stop[-1], 100 * (1 - HI))
+        self.assertFalse((~np.isnan(path.atr[:20])).any())
+        self.assertTrue(np.isfinite(stops.stop_path(frame([100.0] * 21), "2025-01-01", K, LO, HI, PERIOD).atr[-1]))
 
     def test_track_start_before_the_first_row_starts_at_the_first_row(self):
         path = stops.stop_path(frame([100.0] * 30), "1990-01-01", K, LO, HI, PERIOD)
-        self.assertEqual(len(path), 30)
+        self.assertEqual(len(path.dates), 30)
 
     def test_width_pct_nominal_width(self):
         self.assertAlmostEqual(stops.width_pct(9, 250, K, LO, HI), 0.18)  # 3.5 x 3.6% = 12.6% -> lower clamp

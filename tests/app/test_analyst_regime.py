@@ -7,6 +7,7 @@ from datetime import date
 import pandas as pd
 
 from app.analyst import regime
+from app.market import tradingcal
 from app.market.tradingcal import Calendar
 
 
@@ -73,24 +74,24 @@ class RawRegimeTests(unittest.TestCase):
 class RebalanceDateTests(unittest.TestCase):
     def test_last_weekday_row_of_each_iso_week(self):
         idx = pd.DatetimeIndex(["2026-09-28", "2026-09-29", "2026-10-01", "2026-10-05", "2026-10-06"])  # Fri 10-02 holiday
-        got = [d.date().isoformat() for d in regime.rebalance_dates(idx)]
+        got = [d.date().isoformat() for d in tradingcal.rebalance_dates(idx)]
         self.assertEqual(got, ["2026-10-01", "2026-10-06"])
 
     def test_weekend_sessions_are_ignored(self):
         idx = pd.DatetimeIndex(["2026-11-02", "2026-11-06", "2026-11-08"])  # Sunday Muhurat session
-        self.assertEqual([d.date().isoformat() for d in regime.rebalance_dates(idx)], ["2026-11-06"])
+        self.assertEqual([d.date().isoformat() for d in tradingcal.rebalance_dates(idx)], ["2026-11-06"])
 
     def test_year_boundary_week_is_one_week(self):
         idx = pd.DatetimeIndex(["2025-12-29", "2025-12-31", "2026-01-01", "2026-01-02"])  # ISO week 1 of 2026
-        self.assertEqual([d.date().isoformat() for d in regime.rebalance_dates(idx)], ["2026-01-02"])
+        self.assertEqual([d.date().isoformat() for d in tradingcal.rebalance_dates(idx)], ["2026-01-02"])
 
     def test_live_date_uses_the_calendar_and_the_whole_week_on_a_weekend(self):
         cal = Calendar.__new__(Calendar)
         cal.holidays, cal.special = {"2026-10-02"}, {"2026-10-03"}  # holiday Friday, special Saturday session
         for today in (date(2026, 10, 1), date(2026, 10, 2), date(2026, 10, 4)):
-            self.assertEqual(regime.live_rebalance_date(cal, today), date(2026, 10, 1))
+            self.assertEqual(cal.live_rebalance_date(today), date(2026, 10, 1))
         cal.holidays = {f"2026-10-0{d}" for d in range(5, 10)}
-        self.assertIsNone(regime.live_rebalance_date(cal, date(2026, 10, 7)))
+        self.assertIsNone(cal.live_rebalance_date(date(2026, 10, 7)))
 
 
 class PersistenceTests(unittest.TestCase):
@@ -124,7 +125,7 @@ class PersistenceTests(unittest.TestCase):
                 raw = [rng.choice(["Unknown", "BULL", "TREND", "WEAK", "BEAR"]) for _ in range(rng.randint(1, 40))]
                 got = self.state(raw, persistence)
                 want = reference_state(raw, persistence)
-                self.assertEqual(list(zip(got.raw_regime, got.active_regime, got.pending_regime)), want, (persistence, raw))
+                self.assertEqual(list(zip(got.raw_regime, got.active_regime, got.pending_regime, strict=True)), want, (persistence, raw))
 
 
 class HistoryTests(unittest.TestCase):

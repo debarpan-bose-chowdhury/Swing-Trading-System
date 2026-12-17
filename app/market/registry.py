@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.market.common import IST, atomic, write_csv
+from app.market.common import IST, write_csv
 
 COLS = ["nse_symbol", "yahoo_symbol", "status", "first_seen", "last_seen_upstream", "no_data_days", "inactive_since", "absent_since_inactive"]
 

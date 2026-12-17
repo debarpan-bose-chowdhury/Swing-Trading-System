@@ -6,17 +6,21 @@ import json
 import logging
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import pandas as pd
 
 from app.analyst import common, signals
-from app.analyst.common import Gate, Report
+from app.analyst.common import Report
+from app.cli import Gate
 from app.market import registry
 from app.market.common import COLS, IST
 from app.market.store import Store
+from tests.pids import dead_pid
 
 LOG = logging.getLogger("test.signals")
 CFG = common.load_config()  # read before the tests change the working directory
@@ -80,7 +84,7 @@ class Env(unittest.TestCase):
             pd.DataFrame({"Symbol": [f"{b[:2].upper()}X"]}).to_csv(storage / f"{b}_{FRIDAY}.csv", index=False)
         pd.DataFrame({"Symbol": list(specs)}).to_csv(storage / f"SmallCap_{FRIDAY}.csv", index=False)
         reg = registry.load(self.market / "registry.csv")
-        registry.refresh(reg, {s: FRIDAY for s in [*specs, "LAX", "MIX"]})
+        registry.refresh(reg, dict.fromkeys([*specs, "LAX", "MIX"], FRIDAY))
         for t in inactive:
             reg.loc[t, "status"] = "inactive"
         registry.save(reg, self.market / "registry.csv")
@@ -112,6 +116,8 @@ class TargetsTests(Env):
     def setUp(self):
         super().setUp()
         self.cfg["selector"]["maxMissingShare"] = 0.2  # OLD has no row on the date: 1 of 6
+        for b in self.cfg["strategies"]["BULL"].values():
+            b["top_n"] = 2  # these tests are about the file, not the shipped top_n
         self.small_cap(self.SPECS, inactive=["GONE"])
 
     def test_writes_the_target_file_with_the_agreed_schema(self):
@@ -205,6 +211,26 @@ class TargetsTests(Env):
         self.assertTrue(all("score" in p for p in picks))
 
 
+    def test_keep_rank_writes_the_reserve_after_the_selected_names(self):
+        self.cfg["selector"]["keepRank"] = 3
+        self.run_signals()
+        small = self.targets()["buckets"]["SmallCap"]
+        self.assertEqual(([p["ticker"] for p in small["selected"]], [p["ticker"] for p in small["reserve"]]), (["FAST", "MID"], ["SLOW"]))
+        self.assertEqual(small["reserve"][0]["rank"], 3)
+
+    def test_monthly_schedule_writes_targets_only_on_the_last_week_of_the_month(self):
+        self.cfg["rebalance"]["schedule"] = "monthly"  # FRIDAY 2026-09-25 is the last Friday of September
+        self.run_signals()
+        self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
+        (self.analyst / "regime" / "regime_history.csv").unlink()
+        with mock.patch.object(signals.Calendar, "scheduled", return_value=False):
+            report = self.run_signals()
+        self.assertFalse((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+        self.assertTrue((self.analyst / "regime" / "regime_history.csv").exists())  # the Risk Manager still reads the weekly regime
+        self.assertTrue(report.quiet)
+
+
 class GateTests(Env):
     def setUp(self):
         super().setUp()
@@ -218,6 +244,15 @@ class GateTests(Env):
         self.set_calendar([])
         with self.assertRaisesRegex(ValueError, "no holidays"):
             self.run_signals()
+
+    def test_a_dead_ticker_data_lock_is_not_a_run_in_progress(self):
+        """A lock whose process is gone used to read as a Ticker Data run in progress, exit 3 every repeat until someone
+        removed it; the gate now uses the lock's own liveness test (P1-1)."""
+        lock = self.market / ".lock"
+        lock.write_text(str(dead_pid()))
+        old = time.time() - 4 * 86400
+        os.utime(lock, (old, old))
+        self.run_signals()
 
     def test_ticker_data_not_ready_is_a_gate_not_a_failure(self):
         (self.market / ".lock").write_text("1 x")
@@ -273,6 +308,12 @@ class GateTests(Env):
             f.unlink()
         self.index(self.days[:-1])
         with self.assertRaisesRegex(Gate, "no row"):
+            self.run_signals()
+
+    def test_a_selected_bucket_with_no_symbols_is_a_gate(self):
+        """B-5: an empty bucket file used to select nothing with status ok, and Risk then sold every holding in the bucket."""
+        pd.DataFrame({"Symbol": []}).to_csv(self.root / f"data/storage/SmallCap_{FRIDAY}.csv", index=False)
+        with self.assertRaisesRegex(Gate, "SmallCap: its universe file lists no symbols"):
             self.run_signals()
 
     def test_too_many_tickers_missing_on_the_date_is_a_gate(self):
@@ -357,7 +398,7 @@ class HelperTests(unittest.TestCase):
 
         cal = Calendar.__new__(Calendar)
         cal.holidays, cal.special = {"2026-09-28"}, {"2026-09-26"}  # Monday holiday, Saturday special session
-        self.assertEqual(signals.execution_date(cal, date(2026, 9, 25)), date(2026, 9, 29))
+        self.assertEqual(cal.execution_date(date(2026, 9, 25)), date(2026, 9, 29))
 
     def test_last_attempt_is_the_one_before_the_retry_window_closes(self):
         self.assertTrue(signals.is_last_attempt(SUNDAY, CFG))

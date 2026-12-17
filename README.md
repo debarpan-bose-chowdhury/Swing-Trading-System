@@ -39,10 +39,10 @@ rolling top-N ticker lists per market-cap bucket. Four stages, each a separate c
 | Data Source | `python -m app.metadata.data_source` | Fetches NSE `EQUITY_L.csv` (listing dates) and the Bhavcopy (PR) `mcap` file (market caps) using a cookie session and 3 retries (2s/4s/8s), inner-joins on symbol (unmatched symbols are logged and dropped) and writes `app/data/raw/<date>.csv` (`Symbol,MarketCap,InceptionDate`). Exits non-zero if the fetch never succeeds. |
 | Filter | `python -m app.metadata.filter` | Drops tickers listed less than `minInceptionDays` (365) ago, assigns each ticker to the highest bucket whose `minMarketCap` it meets, keeps the top `topN` per bucket (ties: symbol ascending) and writes `app/data/storage/<Bucket>_<date>.csv`. |
 | Cleaner | `python -m app.metadata.cleaner` | Quarterly: keeps only the newest dated file per bucket in `storage/` and in `raw/` (by filename date). Skipped unless `health.json` is healthy. |
-| Notifier | `python -m app.metadata.notifier` | Checks that today's raw file and one file per bucket exist and writes `app/data/health.json` (`status`, `checkedAt`, `missing`). Notifying the downstream Ticker Data System / Artifact Handler is out of scope and is logged only. |
+| Notifier | `python -m app.metadata.notifier` | Checks that today's raw file and one file per bucket exist and have rows, and writes `app/data/health.json` (`status`, `checkedAt`, `missing`, `empty`); unhealthy exits 3. Notifying the downstream Ticker Data System / Artifact Handler is out of scope and is logged only. |
 
 Order: daily `Data Source -> Filter -> Notifier`; quarterly (1st of Jan/Apr/Jul/Oct) `Cleaner -> Notifier`.
-Every stage logs to stdout and `app/data/logs/<stage>_<date>.log`. The date is the host's local date.
+Every stage logs to stdout and `app/data/logs/metadata_<stage>_<date>.log` (IST date).
 
 Health gating decisions (deviations from / clarifications of the TDD):
 
@@ -53,14 +53,14 @@ Health gating decisions (deviations from / clarifications of the TDD):
 
 Configuration lives in `app/config/config.json` (bucket thresholds/`topN`, paths, NSE URLs, retry policy,
 schedule). Buckets are evaluated highest threshold first regardless of list order, and any number of buckets is
-allowed. Set `CONFIG_PATH` to use a different file. The thresholds shipped are the TDD placeholders
-(2T / 500B / 100B INR, N = 50) and still need to be tuned.
+allowed. Set `CONFIG_PATH` to use a different file. The thresholds started as the TDD's placeholders; check the
+values in that file before relying on the buckets.
 
-Run the tests (unit tests cover every stage; the NSE and Yahoo endpoints are never contacted; needs the dependencies from
-`pyproject.toml`, e.g. `pip install -e . pytest pytest-cov`):
+Run the tests (unit tests cover every stage; the NSE and Yahoo endpoints are never contacted; `uv sync` installs pytest).
+The commands for all three suites (app, backtest, HPO) are in CLAUDE.md, "Commands"; they are the same in cmd and bash:
 
 ```bash
-python -m unittest discover -s tests -v   # or: pytest
+uv run pytest tests/app
 ```
 
 #### Windows Task Scheduler (one task per stage)
@@ -89,7 +89,7 @@ recent rows as CSV, rows older than 365 days as Parquet + zstd.
 | Stage | Command | When | What it does |
 |---|---|---|---|
 | Migrator | `python -m app.market.migrator` | Manual, once | Needs today's healthy `health.json`. Seeds `registry.csv` from the upstream bucket files, downloads max history (50 tickers per batch, indices one at a time), splits at the cutoff. Resumable through `migration_checkpoint.json`; writes `migration.done` when every ticker and index is settled. |
-| Updator | `python -m app.market.updator` | Daily 21:00 IST | Refreshes the registry (only if upstream is healthy *today*), backfills new tickers, gap-fills new trading days plus a 30-day lookback, rebuilds a ticker's full history on a split/dividend or when Yahoo restates stored prices, sets a ticker inactive after 5 consecutive no-data trading days. |
+| Updator | `python -m app.market.updator` | Daily 21:00 IST | Refreshes the registry (only if upstream is healthy *today*), backfills new tickers, gap-fills new trading days plus a 30-day lookback, rebuilds a ticker's full history on a split/dividend or when Yahoo restates stored prices, sets a ticker inactive after 5 consecutive no-data trading days. An empty registry (the Migrator has not run) exits 3. |
 | Archiver | `python -m app.market.archiver` | 22:00 IST on the 2nd of Jan/Apr/Jul/Oct | Moves rows older than 365 days from the fresh CSV to a Parquet partition (write temp, verify row count and keys, rename, then trim the CSV). |
 
 Storage (`app/data/market/`): `registry.csv`, `fresh/{Ticker}.csv`, `archive/{Ticker}/Compressed_{First}_{Last}.parquet`,
@@ -105,7 +105,8 @@ Behaviour worth knowing:
   sleeps 60 min and resumes, at most 3 times; the rest is left for the next day. yfinance hides per-ticker rate-limit
   errors in its log, so blocks are detected from that log as well as from raised exceptions.
 - **Only final bars are stored**: a session counts as final after 20:00 IST (`sessionFinalAfterIST`).
-- **Run lock** (`.lock`, stale after 6 h): only one stage touches the data at a time; a second stage exits with code 2.
+- **Run lock** (`.lock`, holding the process id): only one stage touches the data at a time; a second stage exits with code 2.
+  A lock whose process has ended, or holding no process id and written before the machine last started, is taken over; a live one never is.
   All writes are temp file + atomic rename.
 - **Every run** writes `status.json` (read it first if you consume the data; a `.lock` file means a run is in progress)
   and sends one digest email. A failed or unconfigured email never fails the run.
@@ -122,8 +123,8 @@ Interpretations of points the TDD leaves open (agreed during implementation):
   whole run if no ticker at all returned new rows (an outage, not dead tickers). A failed or deferred fetch never counts.
 - **Migrator** treats a ticker for which Yahoo returns nothing as settled, so it cannot block completion; the Updator then
   keeps trying it and applies the 5-day rule.
-- **Calendar**: `app/config/nse_calendar.json` ships with empty `holidays` / `specialSessions`; weekends are always
-  handled. Fill it from NSE's yearly holiday circular, otherwise a holiday looks like a missing trading day (it is
+- **Calendar**: `app/config/nse_calendar.json` lists the NSE holidays and special sessions by date; weekends are always
+  handled. Add each new year from NSE's yearly holiday circular, otherwise a holiday looks like a missing trading day (it is
   re-checked daily for 30 days and is never stored).
 
 Configuration: `app/config/market.json` (paths, throttle, retries, thresholds, SMTP host/sender/recipients). SMTP credentials come only from the `SMTP_USER` / `SMTP_PASSWORD`
@@ -159,15 +160,16 @@ Risk Manager. It places no orders. Stages: Ledger (broker -> fills, book, journa
 | Signals | `python -m app.analyst.signals` | Friday 21:30 IST, repeated hourly until Sunday 22:00 | Gate (Ticker Data `status.json` ok/partial for the rebalance date, no `market/.lock`, index row present, holidays loaded, `placeholders` false), regime from the `^NSEI` close (SMA50/SMA200/ROC63, weekly persistence, BEAR immediate), per-bucket selection (liquidity, full-window trend MA, momentum, BEAR composite ranking), delta against `ledger/book.csv` (KEEP/ADD/DROP, omitted when the book is missing or older than 3 days), cost estimates, target file |
 | Ledger | `python -m app.analyst.ledger` | Mon-Fri 16:30 IST, hourly retry until 20:30 | Logs in to Angel One (client code, MPIN, TOTP from the env-file), snapshots tradebook / positions / holdings / funds, appends today's NSE DELIVERY fills of tracked tickers to `ledger/fills.csv`, replays the open-position book `ledger/book.csv` (average cost) and appends closed sales to `trading_journal.csv` (P&L, estimated charges). Reconciles against holdings: corporate action (within 1% of cost), missed buy, missed sell (ESTIMATED journal row you correct later). Seeds from `seed_positions.csv` on the first run, then keeps 30-day backups and purges snapshots after 90 days. Skips non-trading days and a day that already succeeded |
 | Probe | `python -m app.analyst.probe --check-broker` | Manual, before go-live and after any Angel One change | Logs in and prints the field names and value types (never values) each read endpoint returns, and flags missing expected fields |
-| Replay | `python -m app.analyst.signals --as-of 2026-09-25` | Manual | Read-only: prints the target JSON for that rebalance date and writes nothing |
+| Replay | `python -m app.analyst.signals --as-of 2026-09-25` | Manual | Read-only: prints the target JSON for that rebalance date and writes nothing (no log file, status, mail or lock; the log goes to stderr) |
 
-Every stage accepts `--check` (config and imports only). Exit codes: 0 ok, 1 failed, 2 busy (run lock), 3 gate not met
-(the hourly retry tries again; no email until the final Sunday attempt). A target file is never edited; a rerun for the
+Every stage accepts `--check` (config and imports; Signals also refuses placeholders, Ledger reads `seed_positions.csv`). Exit codes and their operator actions: CLAUDE.md,
+[Exit codes](CLAUDE.md#exit-codes). A gate not met sends no email until the final Sunday attempt. A target file is never edited; a rerun for the
 same date is a no-op unless `--force`, which renames the old file `targets_{date}.superseded_{time}.json`.
 
 Configuration: `app/config/analyst.json`. The `limits` block in the target file is informational: the Risk Manager ignores it and takes
-its limits from `risk.json`. It ships with the strategy repository's numbers and `"placeholders": true`, which
-makes Signals refuse to run: confirm the strategy values, composition and floating capital, then set it to `false`.
+its limits from `risk.json`. While `"placeholders"` is `true` Signals refuses to run. The committed file holds the
+owner's values, so before the first live run confirm the strategy values, composition and floating capital
+(`capital.floatingCapitalInr`) against your own.
 `app/config/seed_positions.csv` (header only) is for the Ledger.
 
 **Secrets** (Angel One and SMTP) are environment variables, never files in the repo, data or config folders. Copy
@@ -209,8 +211,8 @@ Risk Monitor (daily trailing stops, drawdown ladder, exposure caps, surveillance
 | Evaluate | `python -m app.risk.evaluate` | Mon-Fri 22:30 IST, hourly retry until 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
 | Probe | `python -m app.risk.probe --check-nse` | Manual, before go-live and after any NSE site change | Fetches the candidate NSE list pages and prints file locations and column names (never cookies) |
 
-Every stage accepts `--check` (config and imports only, no network, no writes). Exit codes: 0 ok, 1 failed, 2 busy (run lock),
-3 gate not met (the hourly retry tries again; no email until the final attempt, which becomes a failed run "no signals for {asOf}").
+Every stage accepts `--check` (config and imports, no network, no writes; Run also reads `cash_flows.csv`). Exit codes and their operator actions: CLAUDE.md,
+[Exit codes](CLAUDE.md#exit-codes). A gate not met sends no email until the final attempt, which becomes a failed run "no signals for {asOf}".
 A signal file is written once; a rerun for the same asOf is a no-op unless `--force`, which renames the old file
 `signals_{asOf}.superseded_{time}.json`. Nothing is ever liquidated because of a technical fault.
 
@@ -258,28 +260,33 @@ distribution per bucket, heat cap, name caps and minimum order against your capi
 fill `surveillance.sources` (`url`, `format`, `symbolColumn`, `valueColumn`, optional `termColumn`, `filterColumn` / `filterValues`,
 `rowsKey`) until Surveillance accepts it; set `evaluator.riskFreeRatePct`, the tax rates (confirm with your CA), the SMTP values and
 the holidays in `nse_calendar.json`; finish the Ledger go-live checklist; back up the host folder (the 30-day backups share its disk).
-Until the sources are filled Surveillance exits 1 and Run blocks every buy as `NO_SURVEILLANCE_DATA`; exits keep working.
+While a source cannot be read Surveillance exits 1 and Run blocks every buy as `NO_SURVEILLANCE_DATA`; exits keep working.
 
 ### Backtest (personal use, sibling `backtest/`)
 
-Replays the Risk Manager's own `decide()` over NSE history with next-open fills, dividends, a FIFO tax overlay, walk-forward
-windows with a locked holdout, and an overfitting gate. It reads `app/` and `app/data/` and writes only `backtest/data/`
-(git-ignored); it never places orders and is not copied into any image. Design: `doc/Backtest_Engine_TDD.md`; decision
-history and measured results: `doc/Backtest_Implementation_Plan.md`.
+Replays the Risk Manager's own `decide()` over NSE history with next-open fills, dividends and a FIFO tax overlay. It reads `app/` and `app/data/` and writes only `backtest/data/`
+(git-ignored); it never places orders and is not copied into any image. Guide: `doc/backtest/guide.md`; design:
+`doc/backtest/architecture.md` and `doc/backtest/adr/`; history of the earlier engine: `doc/backtest/history.md`.
 
 ```
 uv run --project backtest python -m backtest.run --check          # config + app side, no network, no writes
 uv run --project backtest python -m backtest.prep --check         # is the data ready
 uv run --project backtest python -m backtest.prep --dividends     # Yahoo dividends and splits (network)
-uv run --project backtest python -m backtest.run --single --set sizing.minNewOrderInr=3000 --set sizing.minAdjustmentInr=1500   # one judge run (Rs 1 lakh needs lower sizing minimums to trade) -> backtest/data/runs/run_*.json
-uv run --project backtest python -m backtest.run --compare --set sizing.minNewOrderInr=3000 --set sizing.minAdjustmentInr=1500   # today's names vs point-in-time, 0/50/100% write-off of vanished names
-uv run --project backtest pytest -c backtest/pyproject.toml       # offline tests
+uv run --project backtest python -m backtest.run --losses     # one run of app/config -> backtest/data/runs/run_*.json and .html (+ loss report)
+uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --losses   # the simple design, app/config unchanged
+uv run --project backtest python -m backtest.run --compare --set risk.sizing.minNewOrderInr=3000   # today's names vs point-in-time, 0/50/100% write-off of vanished names
+uv run --project backtest python -m backtest.run --compare backtest/config/ablate   # a folder: its *.json files; switch one layer off at a time (ladder, stops, BEAR cap, heat cap, ...)
+uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest   # offline tests
 ```
 
 Point-in-time universe (needs a machine that can reach NSE): `backtest.bhav --probe`, `--download`, `--build`, then
 `backtest.universe --links`, `--validate-adjust`, `--tune-adjust`, `--build-pit`; set `universe.mode` to `pit` once
-`universe.adjustValidated` is true. Before relying on a result, confirm `backtest/config/params.json` (`confirmed`) and the tax
-table (`tax.confirmed`). Results are labelled in every report (surveillance not modelled, current-rate charges, universe bias).
+`universe.adjustValidated` is true. Before relying on a result, confirm the tax table (`tax.confirmed`). Results are labelled in every report (surveillance not modelled, current-rate charges, universe bias).
+
+### HPO (sibling `hpo/`)
+
+Tunes a strategy's settings on the backtest engine, keeping every try in `hpo/tries.json`. Commands and rules: CLAUDE.md,
+"HPO"; guide: `doc/hpo/guide.md`; design: `doc/hpo/architecture.md` and `doc/hpo/adr/`.
 
 ## Container
 
@@ -319,9 +326,12 @@ retries.
 - `app/risk/`: Risk Manager (`surveillance`, `run`, `evaluate`, `probe`; `sizer`, `monitor`, `stops`, `ladder`, `nav`, `shadow`, `evaluator`, `tax`, `surveil`, shared `common`).
 - `app/config/`: `config.json` (metadata pipeline), `market.json`, `indices.json`, `nse_calendar.json` (market stages), `analyst.json`, `seed_positions.csv` (analyst), `risk.json`, `cash_flows.csv` (risk).
 - `app/data/`: pipeline output (`raw/`, `storage/`, `market/`, `logs/`, `health.json`); git-ignored.
+- `app/strategy/`: the strategy protocol and registry the backtest and HPO run (`live_rules`, `simple`); the live stages do not use it yet.
 - `backtest/`: backtest engine (sibling project with its own `pyproject.toml`; config in `backtest/config/`, output in `backtest/data/`, git-ignored).
+- `hpo/`: hyperparameter optimisation on the backtest engine (sibling project; studies in `hpo/studies/`, the try ledger `hpo/tries.json`, output in `hpo/data/`, git-ignored).
+- `doc/`: one folder per component (`doc/backtest/`, `doc/hpo/`), the setup guide and `doc/CONVENTIONS.md`.
 - `tests/app/`: unit tests for the HTTP service, the metadata pipeline, the market stages, the Analyst and the Risk Manager (Yahoo, NSE and the broker are always faked).
-- `tests/backtest/`: offline tests for the sibling `backtest/` package (run with its own project, see CLAUDE.md).
+- `tests/backtest/`, `tests/hpo/`: offline tests for the sibling `backtest/` and `hpo/` packages (each run with its own project, see CLAUDE.md).
 
 ## CI/CD
 

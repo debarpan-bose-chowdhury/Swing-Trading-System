@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.market.common import COLS, write_csv, atomic
+from app import fileio
+from app.fileio import write_bytes_atomic
+from app.market.common import COLS, write_csv
 
 KEYS = ["Ticker", "Date"]
 
@@ -16,7 +18,7 @@ def clean(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def write_parquet(df: pd.DataFrame, path: Path, compression: str) -> None:
-    atomic(path, lambda tmp: df.assign(Date=pd.to_datetime(df.Date).dt.date).to_parquet(tmp, compression=compression, index=False))
+    write_bytes_atomic(path, df.assign(Date=pd.to_datetime(df.Date).dt.date).to_parquet(compression=compression, index=False))
 
 
 def partition_name(df: pd.DataFrame) -> str:
@@ -61,24 +63,56 @@ class Store:
     def rebuild(self, key: str, rows: pd.DataFrame) -> None:
         """Replace a ticker's whole history: rows before the cutoff -> one Parquet partition, the rest -> CSV.
 
-        Both are built in a temp folder first, then swapped in (archive first, so a crash can only duplicate).
+        Crash-safe (B-4): the new archive is built beside the old one as `<key>.new`; the old one is renamed to `<key>.old`, the
+        new one into place, and only then is `<key>.old` deleted. A failed rename puts `<key>.old` back; what a crash leaves
+        is put right by recover. The CSV is replaced last, atomically.
         """
+        self.recover(key)
         df = clean(rows)
         old, new = df[df.Date < self.cutoff], df[df.Date >= self.cutoff]
-        tmp = self.root / ".tmp" / key
-        shutil.rmtree(tmp, ignore_errors=True)
+        arch, built, aside = self.archive(key), self._built(key), self._aside(key)
         if not old.empty:
-            write_parquet(old, tmp / "archive" / partition_name(old), self.compression)
-        write_csv(new, tmp / "fresh.csv")
-        arch = self.archive(key)
+            write_parquet(old, built / partition_name(old), self.compression)
         if arch.exists():
-            arch.replace(tmp / "old_archive")
-        if (tmp / "archive").exists():
-            arch.parent.mkdir(parents=True, exist_ok=True)
-            (tmp / "archive").replace(arch)
-        self.fresh(key).parent.mkdir(parents=True, exist_ok=True)
-        (tmp / "fresh.csv").replace(self.fresh(key))
-        shutil.rmtree(tmp, ignore_errors=True)
+            fileio.replace(arch, aside)
+        try:
+            if built.exists():
+                fileio.replace(built, arch)
+        except BaseException:
+            if aside.exists() and not arch.exists():
+                fileio.replace(aside, arch)
+            raise
+        write_csv(new, self.fresh(key))
+        shutil.rmtree(aside, ignore_errors=True)
+
+    def _built(self, key: str) -> Path:
+        return self.root / "archive" / f"{key}.new"
+
+    def _aside(self, key: str) -> Path:
+        return self.root / "archive" / f"{key}.old"
+
+    def recover(self, key: str | None = None) -> list[str]:
+        """Put right a rebuild that a crash interrupted, for key or for every key; returns the keys it touched.
+
+        A leftover `<key>.old` goes back in place when the archive is missing (the swap had not happened) and is deleted when
+        it is not (it had); a leftover `<key>.new` is deleted. Only a run holding the market lock may call it: the market
+        stages do at start (app.market.common.prepare), and rebuild does for its key.
+        """
+        top = self.root / "archive"
+        keys = [key] if key else sorted({p.name.rsplit(".", 1)[0] for p in (*top.glob("*.old"), *top.glob("*.new"))})
+        touched = []
+        for k in keys:
+            arch, built, aside = self.archive(k), self._built(k), self._aside(k)
+            if not (aside.exists() or built.exists()):
+                continue
+            if aside.exists():
+                if arch.exists():
+                    shutil.rmtree(aside)
+                else:
+                    fileio.replace(aside, arch)
+            shutil.rmtree(built, ignore_errors=True)
+            touched.append(k)
+        return touched
 
     def archive_aged(self, key: str) -> int:
         """Move fresh rows older than the cutoff to Parquet: write temp, verify, rename, then trim the CSV."""
@@ -94,7 +128,7 @@ class Store:
             write_parquet(new, final.with_name(final.name + ".pending"), self.compression)
             pending = final.with_name(final.name + ".pending")
             back = pd.read_parquet(pending).assign(Date=lambda d: d.Date.astype(str))
-            if len(back) != len(new) or set(zip(back.Ticker, back.Date)) != set(zip(new.Ticker, new.Date)):
+            if len(back) != len(new) or set(zip(back.Ticker, back.Date, strict=True)) != set(zip(new.Ticker, new.Date, strict=True)):
                 pending.unlink()
                 raise ValueError(f"archive verification failed for {key}")
             pending.replace(final)

@@ -22,7 +22,15 @@ def step(state: dict, twr: float, asof: str, cfg: dict, rebalance: bool, regimes
     levels, rr, top = lad["levels"], lad["reRisk"], len(lad["levels"])
     restart = lad["restartFrom"]
     if s["flatLocked"] and restart and restart <= asof and restart != s["lastRestartFrom"] and restart > (s["flatLockedSince"] or ""):
-        s.update(flatLocked=False, flatLockedSince=None, baselineIndex=twr, peakIndex=twr, peakDate=asof, rung=top - lad.get("restartRungOffset", RESTART_RUNG_OFFSET), lastRestartFrom=restart)
+        s.update(
+            flatLocked=False,
+            flatLockedSince=None,
+            baselineIndex=twr,
+            peakIndex=twr,
+            peakDate=asof,
+            rung=top - lad.get("restartRungOffset", RESTART_RUNG_OFFSET),
+            lastRestartFrom=restart,
+        )
     if twr > s["peakIndex"]:
         s["peakIndex"], s["peakDate"] = twr, asof
     drawdown = round((s["peakIndex"] - twr) / s["peakIndex"], 6)  # a 14.999999999999997% value must not fall on the wrong side of 15%
