@@ -326,7 +326,7 @@ def test_app_lock_held_follows_the_lock(tmp_path):
     assert fileio.lock_held(path)
 
 
-def test_app_read_json_names_the_file_in_every_error(tmp_path):
+def test_app_read_json_names_the_file_in_every_error_and_read_json_inside_refuses_a_file_outside(tmp_path):
     good, twice, broken, folder = tmp_path / "good.json", tmp_path / "twice.json", tmp_path / "broken.json", tmp_path / "folder"
     good.write_text('{"a": [1]}', encoding="utf-8")
     twice.write_text('{"a": {"b": 1, "b": 2}}', encoding="utf-8")
@@ -337,9 +337,14 @@ def test_app_read_json_names_the_file_in_every_error(tmp_path):
                               (twice, ValueError, "twice.json: b: named twice in one object"),
                               (broken, ValueError, "broken.json: invalid JSON: Expecting value (line 1 column 7)"),
                               (folder, OSError, "folder: can't be read")):
-        with pytest.raises(error) as raised:
-            fileio.read_json(path)
-        assert str(path) in str(raised.value) and text in str(raised.value)
+        for read in (fileio.read_json, lambda p: fileio.read_json_inside(p, tmp_path, tmp_path)):
+            with pytest.raises(error) as raised:
+                read(path)
+            assert str(path) in str(raised.value) and text in str(raised.value)
+    assert fileio.read_json_inside(good, tmp_path / "folder", tmp_path) == {"a": [1]}  # inside either folder is enough
+    for outside in (good, tmp_path / "folder" / ".." / "good.json"):
+        with pytest.raises(ValueError, match="outside the working directory and the repository"):
+            fileio.read_json_inside(outside, tmp_path / "folder", tmp_path / "folder")
 
 
 def test_app_a_write_refused_for_good_says_the_file_is_open_in_another_program(tmp_path, monkeypatch):

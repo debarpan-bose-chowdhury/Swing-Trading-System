@@ -126,7 +126,7 @@ def holdout_of(cfg: dict) -> evaluation.Holdout:
     ev = cfg["evaluation"]
     here = os.path.realpath(os.getcwd())
     full = os.path.realpath(os.path.join(here, ev["holdoutFile"]))
-    if os.path.splitdrive(full)[0] != os.path.splitdrive(here)[0] or os.path.commonpath([full, here]) != here:
+    if not full.startswith(here + os.sep):
         raise ValueError(f"evaluation.holdoutFile: {ev['holdoutFile']!r} is outside the repository")
     return evaluation.Holdout(Path(os.path.relpath(full, here)), ev["holdoutDays"])
 
