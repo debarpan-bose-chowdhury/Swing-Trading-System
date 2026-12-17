@@ -159,10 +159,13 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(str(cm.exception), f"no market data store at {Path(home) / 'marketdata.duckdb'}: run python -m marketdata backfill first")
 
     def test_one_marketdata_a_process(self):
+        """Every call returns the one MarketData the first call opened: open runs once, and a second open's object never shows."""
         market.open_market.cache_clear()
         self.addCleanup(market.open_market.cache_clear)
-        with patch.object(market.MarketData, "open", side_effect=lambda **kw: object()) as opened:
-            self.assertIs(market.open_market(), market.open_market())
+        first, second = object(), object()
+        with patch.object(market.MarketData, "open", side_effect=[first, second]) as opened:
+            self.assertIs(market.open_market(), first)
+            self.assertIs(market.open_market(), first)
         self.assertEqual(opened.call_count, 1)
 
 
