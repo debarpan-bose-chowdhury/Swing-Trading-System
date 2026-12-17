@@ -153,11 +153,16 @@ class Run:
 
     @contextmanager
     def write(self, day: str | None, *, data: bool = True) -> Iterator[Writer]:
-        """One write of this run, with the calls made since the last one; data=False for a write of issues only."""
-        with self.store.write(day, self.run_id) as w:
-            self.calls.flush(w)
-            yield w
-        self.stored = self.stored or data
+        """One write of this run, with the calls made since the last one; data=False for a write of issues only. The store's write
+        rolls back and lets go of the file however the block ends; only a write that commits counts as stored."""
+        committed = False
+        try:
+            with self.store.write(day, self.run_id) as w:
+                self.calls.flush(w)
+                yield w
+            committed = True
+        finally:
+            self.stored = self.stored or (committed and data)
 
     def issue(self, w: Writer, kind: str, detail: str, *, symbol: str | None = None, day: str | None = None, source: str | None = None) -> None:
         w.log_issue(kind, detail, symbol=symbol, date=iso(day), source=source)

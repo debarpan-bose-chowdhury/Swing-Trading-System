@@ -438,3 +438,24 @@ def test_busy_from_a_reader_holding_the_file_ends_this_runs_own_mark(tmp_path, c
     assert store.running() == {}
     run = store.runs(1).iloc[0]
     assert (run.run_id, run.status) == (2, "failed") and "Busy" in run.error and "stayed locked" in run.error
+
+
+def test_run_write_lets_go_and_counts_nothing_when_its_block_raises(tmp_path):
+    from marketdata.core.models import Instrument
+    from marketdata.services.run import Run
+
+    store = Store.open(tmp_path, read_only=False)
+    run = Run.__new__(Run)  # only what write() uses: no sources, no calendar
+    run.store, run.run_id, run.calls, run.stored = store, 1, CallLog(), False
+    run.calls(CallRecord("nse_files", "https://example.invalid/x", 200, 10, 0.1, "ok"))
+    with pytest.raises(RuntimeError, match="boom"):
+        with run.write(None) as w:
+            w.upsert_instruments([Instrument("AAA", "equity")])
+            raise RuntimeError("boom")
+    assert run.stored is False and not run.calls.records
+    assert not (tmp_path / LOCK_NAME).exists()  # the store's write let go of the lock
+    with run.write(None) as w:  # and of the file: the next write works
+        w.upsert_instruments([Instrument("BBB", "equity")])
+    assert run.stored is True
+    assert sorted(store.instruments().symbol) == ["BBB"]  # the raised write's rows rolled back
+    store.close()
