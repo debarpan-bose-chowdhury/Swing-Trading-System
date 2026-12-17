@@ -93,6 +93,27 @@ def read_json(path: Path) -> object:
         raise FileNotFoundError(f"{path}: no such file") from None
     except OSError as error:
         raise OSError(f"{path}: can't be read ({error.strerror or error})") from None
+    return _parsed(path, text)
+
+
+def read_json_inside(path: str | Path, here: str | Path, repo: str | Path) -> object:
+    """read_json for a file named on the command line: refused (a ValueError naming it) unless it resolves inside here (the
+    working directory) or repo (the repository)."""
+    full = os.path.realpath(path)
+    here, repo = os.path.realpath(here), os.path.realpath(repo)
+    if not (full.startswith(here + os.sep) or full.startswith(repo + os.sep)):
+        raise ValueError(f"{path}: outside the working directory and the repository")
+    try:
+        with open(full, "rb") as f:
+            text = f.read()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"{path}: no such file") from None
+    except OSError as error:
+        raise OSError(f"{path}: can't be read ({error.strerror or error})") from None
+    return _parsed(Path(path), text)
+
+
+def _parsed(path: Path, text: bytes) -> object:
     try:
         return loads_unique(text)
     except DuplicateName as error:

@@ -18,7 +18,7 @@ from datetime import date
 from pathlib import Path
 
 from app.analyst import common as analyst_common
-from app.fileio import read_json
+from app.fileio import read_json, read_json_inside
 from app.market.common import safe_path
 from app.risk import common as risk_common
 from app.risk import shadow
@@ -373,25 +373,13 @@ def apply_set(cfg: dict, items: list[str]) -> dict:
     return out
 
 
-def contained(path: str | Path) -> str:
-    """path resolved, refused unless it is inside the working directory or the repository (a file named on the command line)."""
-    full = os.path.realpath(path)
-    for base in (os.path.realpath(os.getcwd()), REPO_ROOT):
-        try:
-            if os.path.commonpath([full, base]) == base:
-                return full
-        except ValueError:  # another drive on Windows
-            continue
-    raise ValueError(f"{path}: outside the working directory and the repository")
-
-
 def apply_overlay(cfg: dict, path: str | list[str] | None) -> dict:
     """--overlay FILE: deep-merge a partial backtest.json (usually just {"overrides": {...}}) over cfg. Returns a new config.
 
     A list of files is merged in order, so a later file wins a key both set. A key that cfg (under overrides: the live config)
     does not have is refused naming the file, and so is a file outside the working directory and the repository."""
     for p in [path] if isinstance(path, str) else path or []:
-        over = read_json(contained(p))
+        over = read_json_inside(p, os.getcwd(), REPO_ROOT)
         if bad := unknown_key(_schema(cfg), over):
             raise ValueError(f"{p}: {bad}: unknown key")
         cfg = deep_merge(cfg, over)
