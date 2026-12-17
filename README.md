@@ -106,7 +106,7 @@ Behaviour worth knowing:
   errors in its log, so blocks are detected from that log as well as from raised exceptions.
 - **Only final bars are stored**: a session counts as final after 20:00 IST (`sessionFinalAfterIST`).
 - **Run lock** (`.lock`, holding the process id): only one stage touches the data at a time; a second stage exits with code 2.
-  A lock whose process has ended, or written before the machine last started, is taken over; a live one never is.
+  A lock whose process has ended, or holding no process id and written before the machine last started, is taken over; a live one never is.
   All writes are temp file + atomic rename.
 - **Every run** writes `status.json` (read it first if you consume the data; a `.lock` file means a run is in progress)
   and sends one digest email. A failed or unconfigured email never fails the run.

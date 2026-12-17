@@ -8,8 +8,9 @@ moment, so a PermissionError is retried with a short, growing pause, then refuse
 temp file is removed on any failure. read_json names the file in every error and refuses a key named twice in one object.
 
 The run lock is a file created exclusively that holds its owner's process id. A lock whose process is alive is never taken
-over, whatever its age; one whose process is gone, that holds this process's id without this process holding it, or that was
-written before the machine last started (its process id may since belong to another program) is stale and is taken over.
+over, whatever its age or the clock says; one whose process is gone, that holds this process's id without this process
+holding it, or that holds no process id and was written before the machine last started (an old-format lock) is stale and is
+taken over. The before-boot test reads the wall clock, which a time sync can step forward, so it never overrules a live process.
 A take-over runs under a guard file created exclusively (`<lock>.takeover`) and removes the lock only if it still holds the text
 judged stale, so two runs meeting one stale lock can't both end up holding it; it logs a warning naming the old holder.
 Imports only the standard library and app.cli (for Busy, defined once there)."""
@@ -157,10 +158,10 @@ def lock_held(path: Path) -> bool:
         return False
     except OSError:
         return True
-    if _before_boot(path):
-        return False
     holder = _pid(text)
-    return holder is None or (path.resolve() in _HELD if holder == os.getpid() else _running(holder))
+    if holder is None:
+        return not _before_boot(path)
+    return path.resolve() in _HELD if holder == os.getpid() else _running(holder)
 
 
 def _acquire(path: Path, key: Path, stale_after_hours: float | None) -> None:
@@ -187,12 +188,12 @@ def _acquire(path: Path, key: Path, stale_after_hours: float | None) -> None:
             continue
         except PermissionError as error:
             raise Busy(f"busy: {path} can't be read ({error}); another run may be holding it") from None
-        if not _before_boot(path):
-            holder = _pid(text)
-            if holder is None:
+        holder = _pid(text)
+        if holder is None:
+            if not _before_boot(path):
                 raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
-            if (key in _HELD) if holder == os.getpid() else _running(holder):
-                raise Busy(f"busy: {path} is held by process {holder}{_age_note(path, stale_after_hours)}")
+        elif (key in _HELD) if holder == os.getpid() else _running(holder):
+            raise Busy(f"busy: {path} is held by process {holder}{_age_note(path, stale_after_hours)}")
         _take_over(path, text)
     raise Busy(f"busy: {path} was taken by another run")
 
@@ -224,8 +225,9 @@ def _take_over(path: Path, text: str) -> None:
 
 
 def _clear_guard(path: Path, guard: Path) -> None:
-    """Remove a take-over guard that a crash or a killed run left: one whose process has ended, or written before the last
-    boot. A live one is another run's take-over, and one holding no process id may be one being written, so both are busy."""
+    """Remove a take-over guard that a crash or a killed run left: one whose process has ended, or holding no process id and
+    written before the last boot. A live one is another run's take-over, and one holding no process id written since the boot
+    may be one being written, so both are busy."""
     # shortcut: read, then delete. Two runs that find the same dead guard at the same moment can both clear it and both
     # take the lock over; it needs a crash inside a take-over and then two runs starting together. Recorded in
     # doc/hpo/architecture.md section 11.
@@ -235,12 +237,12 @@ def _clear_guard(path: Path, guard: Path) -> None:
         return  # the other run's take-over has ended: try again
     except PermissionError as error:
         raise Busy(f"busy: {guard} can't be read ({error}); another run may be taking {path} over") from None
-    if not _before_boot(guard):
-        holder = _pid(text)
-        if holder is None:
+    holder = _pid(text)
+    if holder is None:
+        if not _before_boot(guard):
             raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going")
-        if holder != os.getpid() and _running(holder):  # this process takes over only under _GUARD: a guard with its id is not its own
-            raise Busy(f"busy: {path} is being taken over by process {holder}")
+    elif holder != os.getpid() and _running(holder):  # this process takes over only under _GUARD: a guard with its id is not its own
+        raise Busy(f"busy: {path} is being taken over by process {holder}")
     guard.unlink(missing_ok=True)
     _log.warning("removed take-over guard %s of process %s", guard, _holder_named(text))
 

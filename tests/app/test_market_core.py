@@ -151,15 +151,22 @@ class CommonTests(Env):
             raise ValueError
         self.assertFalse((self.market / ".lock").exists())
 
-    def test_a_lock_written_before_the_machine_started_is_taken_over(self):
-        """Its process id may belong to another program since the restart (P1-1)."""
+    def test_a_lock_written_before_the_machine_started_is_taken_over_unless_its_process_runs(self):
+        """A dead holder's or an old-format lock from before the restart is taken over (P1-1). One whose process id is running
+        is busy even so: a forward step of the wall clock makes a live run's lock read as written before the boot."""
         self.market.mkdir(parents=True)
         lock = self.market / ".lock"
-        lock.write_text("1")  # init: alive, but not the process that wrote the lock
         written = time.time() - 2 * 3600
+        for text in (str(dead_pid()), ""):
+            lock.write_text(text)
+            os.utime(lock, (written, written))
+            with patch("app.fileio._boot_time", return_value=time.time() - 3600), common.run_lock(self.cfg, "market"):
+                self.assertEqual(lock.read_text(), str(os.getpid()))
+        lock.write_text("1")  # init: running
         os.utime(lock, (written, written))
-        with patch("app.fileio._boot_time", return_value=time.time() - 3600), common.run_lock(self.cfg, "market"):
-            self.assertEqual(lock.read_text(), str(os.getpid()))
+        with patch("app.fileio._boot_time", return_value=time.time() - 3600), self.assertRaisesRegex(Busy, "held by process 1"):
+            with common.run_lock(self.cfg, "market"):
+                pass
 
     def test_a_live_lock_is_never_taken_over(self):
         """A live holder keeps its lock whatever its age; the refusal names the process and the age (P1-1; it used to be

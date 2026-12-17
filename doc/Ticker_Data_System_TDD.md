@@ -228,7 +228,7 @@ A crash between steps 4 and 5 leaves duplicates (rows in both tiers), never a lo
 
 ### 7.1 Concurrency
 
-Every stage takes `app/data/market/.lock` at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Every file write goes to a temp file and is then atomically renamed, so readers never see a half-written file.
+Every stage takes `app/data/market/.lock` at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or holding no PID and written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Every file write goes to a temp file and is then atomically renamed, so readers never see a half-written file.
 
 ### 7.2 Throttling (shared by Migrator and Updator)
 
@@ -345,7 +345,7 @@ Consumers read `fresh/` and `archive/` directly (for example pandas or DuckDB ov
 | Split or dividend detected | Full re-fetch and rebuild of that ticker; listed in digest |
 | Crash mid-Migrator | Resume from `migration_checkpoint.json`; unfinished ticker redone |
 | Crash between Parquet write and CSV rewrite (Archiver) | Duplicates across tiers, no loss; cleaned on next run |
-| Lock held by another stage | Exit "busy", non-zero code; a lock whose process has ended, or written before the last boot, is taken over and logged with its PID |
+| Lock held by another stage | Exit "busy", non-zero code; a lock whose process has ended, or holding no PID and written before the last boot, is taken over and logged with its PID |
 | Email send fails | Logged; run result unaffected |
 | Disk loss | No recovery. No backup by design (⚠ accepted risk) |
 

@@ -1,7 +1,8 @@
 """app/fileio.py and hpo/core (files.py, and the lock in store.py) are two copies of one behaviour (ADR hpo-0007 keeps hpo/core
 free of repo code): the same cases run against both. App-only, and tested on app.fileio alone: a lock or a take-over guard
-written before the machine last started is stale, a live lock older than staleAfterHours is named with its age, read_json names the file, and a
-write the destination still refuses reads "<path> is open in another program". This suite is the one environment that can
+holding no process id and written before the machine last started is stale (a live process id is busy even so), a live lock
+older than staleAfterHours is named with its age, read_json names the file, and a write the destination still refuses reads
+"<path> is open in another program". This suite is the one environment that can
 import both copies."""
 
 import os
@@ -243,16 +244,24 @@ def test_waiting_gives_up_with_the_last_busy(impl, tmp_path):
 
 
 # --- app only ---------------------------------------------------------------------------------------------------------
-def test_app_a_lock_written_before_the_machine_started_is_stale(tmp_path, monkeypatch):
-    """Its process id may belong to another program since the restart (a power cut); hpo/core's lock has no such rule."""
-    path = tmp_path / ".lock"
-    path.write_text(str(os.getppid()), encoding="utf-8")  # alive, but not the lock's writer
+def test_app_a_live_lock_or_guard_written_before_the_machine_started_is_busy(tmp_path, monkeypatch):
+    """The before-boot test ran before the live-process test, so after the wall clock stepped forward (a time sync) a running
+    holder's lock or take-over guard read as written before the boot and was taken over: two runs held it. A live process id
+    is now always busy; the before-boot rule applies only to a file holding no process id."""
+    path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
     written = time.time() - 2 * 3600
-    os.utime(path, (written, written))
     monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
-    assert not fileio.lock_held(path)
-    with fileio.exclusive_lock(path):
-        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    path.write_text(str(os.getppid()), encoding="utf-8")
+    os.utime(path, (written, written))
+    assert fileio.lock_held(path)
+    with pytest.raises(cli.Busy, match=f"held by process {os.getppid()}$"), fileio.exclusive_lock(path):
+        pass
+    path.write_text(str(dead_pid()), encoding="utf-8")
+    guard.write_text(str(os.getppid()), encoding="utf-8")
+    os.utime(guard, (written, written))
+    with pytest.raises(cli.Busy, match=f"is being taken over by process {os.getppid()}$"), fileio.exclusive_lock(path):
+        pass
+    assert guard.read_text(encoding="utf-8") == str(os.getppid())
 
 
 @pytest.mark.parametrize(("text", "named"), [("", "''"), ("123 2026-12-15T09:00:00", "'123 2026-12-15T09:00:00'")])
@@ -267,13 +276,12 @@ def test_app_an_old_format_lock_written_before_the_machine_started_is_taken_over
     assert [r.getMessage() for r in caplog.records] == [f"took over stale lock {path} of process {named}"]
 
 
-@pytest.mark.parametrize("holder", ["no process id", "a live process"])
-def test_app_a_take_over_guard_written_before_the_machine_started_is_cleared(tmp_path, monkeypatch, holder):
-    """A crash inside the guard can't leave exit 2 for good: after a restart the guard is removed and the stale lock taken over,
-    whatever it holds (its process id may belong to another program since the restart, as with a lock)."""
+def test_app_a_take_over_guard_holding_no_process_id_written_before_the_machine_started_is_cleared(tmp_path, monkeypatch):
+    """A crash between creating the guard and writing its process id can't leave exit 2 for good: after a restart the guard is
+    removed and the stale lock taken over."""
     path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
     path.write_text(str(dead_pid()), encoding="utf-8")
-    guard.write_text("" if holder == "no process id" else str(os.getppid()), encoding="utf-8")
+    guard.write_text("", encoding="utf-8")
     written = time.time() - 2 * 3600
     os.utime(guard, (written, written))
     monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
