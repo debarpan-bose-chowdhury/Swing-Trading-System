@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = ["duckdb>=2,<3", "pandas>=3.0", "numpy", "pyarrow>=20", "requests>=2.31", "yfinance>=1.7"]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest", "pytest-cov"]
 
 [tool.uv]
 # Same duckdb, numpy, pandas, pyarrow and yfinance as the root uv.lock, so the module runs here as it does in the app and backtest envs that import it.
