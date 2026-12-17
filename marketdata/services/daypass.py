@@ -45,7 +45,8 @@ def alive_symbols(run: Run, equity: pd.DataFrame, through: str, day: str) -> set
 
 
 def listed_on(equity: pd.DataFrame, day: str) -> list[str]:
-    """The stored stocks listed on day (an unknown listing: listed all along)."""
+    """The stored stocks listed on day (an unknown listing: listed all along). No source sets delisted yet (architecture.md, known
+    shortcuts), so a stock that has left stays on this list."""
     starts = equity.listed.astype(object).where(equity.listed.notna(), "").astype(str)
     ends = equity.delisted.astype(object).where(equity.delisted.notna(), "9999-12-31").astype(str)
     return sorted(equity.symbol[(starts <= day) & (ends > day)])

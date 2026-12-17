@@ -234,7 +234,7 @@ class _Ids:
 
     def _order(self, iid: int) -> tuple[str, int]:
         """Holders of one symbol, earliest first: by listing; a delisted one whose listing is unknown before all (an older company,
-        gone); else by first_seen."""
+        gone); else by first_seen. No source sets delisted yet (architecture.md, known shortcuts): only a hand-made row has it."""
         row = self.rows[iid]
         return (row["listed"] or ("" if row["delisted"] else row["first_seen"]), iid)
 
@@ -649,7 +649,8 @@ class Store:
 
     def instruments(self, kind: str | None = None, as_of: str | None = None) -> pd.DataFrame:
         """instrument_id, the Instrument fields (underlying as its current symbol) and underlying_id, by symbol. as_of keeps the
-        instruments listed on that day: listed on or before it (or unknown) and not delisted (delisted is the first day off the list)."""
+        instruments listed on that day: listed on or before it (or unknown) and not delisted (delisted is the first day off the list).
+        No source sets delisted yet, so as_of drops no instrument for having left (architecture.md, known shortcuts)."""
         _iso("as_of", as_of)
         where, params = _where(
             ("i.kind = ?", kind), ("(i.listed IS NULL OR i.listed <= ?::DATE)", as_of), ("(i.delisted IS NULL OR i.delisted > ?::DATE)", as_of)

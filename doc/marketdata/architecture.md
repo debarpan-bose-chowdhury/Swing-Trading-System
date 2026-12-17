@@ -288,3 +288,15 @@ SOLID:
 - **Interface segregation.** One small port per data set.
 - **Dependency inversion.** Services depend on ports, never on a concrete source; only `marketdata/storage/` knows DuckDB
   (`duckdb_store.py` and `migrations.py`).
+
+## 11. Known shortcuts and risks
+
+- **`delisted` is never set.** No source reports a delisting, so every stored instrument has `delisted` NULL unless a row
+  was written by hand. `instruments(as_of=...)` and the expected names of a day pass (`daypass.listed_on`) therefore keep a
+  stock that has left, and the read views take listed-as-of from the stored bars instead. Setting it needs a source of
+  delistings and a step that stores them.
+- **The containers read the store over a Docker Desktop bind mount.** On Beast the analyst and risk containers read
+  `MARKETDATA_HOME` through a bind mount (`-v C:\MarketData:/data/marketdata`) while the native Windows writer writes the same
+  file. Whether DuckDB's file lock crosses that share (Windows host, Linux VM) is untested; the README calls the mount a step
+  still to try. Until it is tried, treat a container read during a write as a known race: the running mark and the
+  generation counter still apply, but a reader may not be stopped by the writer's lock.
