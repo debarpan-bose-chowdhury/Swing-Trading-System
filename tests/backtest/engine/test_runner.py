@@ -260,6 +260,18 @@ class Cli(Runner):
         self.assertEqual(code, 1)
         self.assertIn("unknown strategy 'nope'", err)
 
+    def test_an_overlay_cannot_move_the_holdout(self):
+        """An overlay setting evaluation.holdoutDays (or holdoutFile) moved the holdout a run cuts at and pins; it is refused, naming
+        the file and the key. An overlay that repeats backtest.json's value moves nothing and is kept."""
+        Path("days.json").write_text(json.dumps({"evaluation": {"holdoutDays": 5}}))
+        with self.assertRaisesRegex(ValueError, r"^days.json: evaluation.holdoutDays: an overlay can't move the holdout \(backtest.json sets 730\)$"):
+            runner.load_config(["days.json"])
+        code, _, err = self.main("--overlay", "days.json", "--start", self.days[400])
+        self.assertEqual(code, 1)
+        self.assertIn("days.json: evaluation.holdoutDays", err)
+        Path("same.json").write_text(json.dumps({"evaluation": {"holdoutFile": "hold/holdout.json", "holdoutDays": 730}}))
+        self.assertEqual(runner.load_config(["same.json"])["evaluation"], self.cfg["evaluation"])
+
     def test_compare_runs_each_overlay(self):
         Path("cases").mkdir()
         Path("cases/plain.json").write_text(json.dumps({"ledger": {"writeOffShare": 0.0}}))

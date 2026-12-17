@@ -64,6 +64,7 @@ from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
 ENGINE_VERSION = "1"
 PACKAGES = ("numpy", "pandas", "pyarrow")
 COMPAT_OVERLAY = "backtest/config/compat.json"
+HOLDOUT_KEYS = ("holdoutFile", "holdoutDays")  # where the holdout is: backtest.json's alone, never an overlay's
 DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "pit_50", "pit_100", "today"))
 
 
@@ -74,8 +75,16 @@ def load_config(overlays=(), sets=(), strategy: str | None = None) -> dict:
     `strategy` (--strategy NAME) sets strategy.name last. When it changes the class away from the config's strategy.name, the
     config's strategy.label (an overlay's, e.g. simple.json's "simple") is dropped, so the run's label, holdout key and file name
     become NAME: a label names the class it was set with. To run a class under another label, put both strategy.name and
-    strategy.label in an overlay (--set edits only risk.* and analyst.* keys)."""
-    cfg = config.apply_set(config.apply_overlay(config.load(sections=()), list(overlays)), list(sets))
+    strategy.label in an overlay (--set edits only risk.* and analyst.* keys). An overlay that changes where the holdout is
+    (evaluation.holdoutFile or evaluation.holdoutDays) is refused naming the file and the key: only backtest.json sets them."""
+    shipped = config.load(sections=())
+    cfg = shipped
+    for ov in overlays:
+        cfg = config.apply_overlay(cfg, ov)
+        for key in HOLDOUT_KEYS:
+            if cfg["evaluation"].get(key) != shipped["evaluation"].get(key):
+                raise ValueError(f"{ov}: evaluation.{key}: an overlay can't move the holdout (backtest.json sets {shipped['evaluation'].get(key)!r})")
+    cfg = config.apply_set(cfg, list(sets))
     if strategy:
         s = cfg.get("strategy", {})
         if s.get("name") != strategy:

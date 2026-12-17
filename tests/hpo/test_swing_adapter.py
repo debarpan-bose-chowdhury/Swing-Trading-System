@@ -313,12 +313,11 @@ class TestSwingAdapter(SwingWorld):
             check_overlays("live_rules", [buffer])
 
     def test_an_overlay_cannot_move_the_holdout(self):
-        """The guard reads the holdout from the base config, and check_overlays refuses an overlay that moves it."""
-        locked = SwingGuard([]).first_locked_day()
+        """backtest.run.load_config refuses an overlay that moves the holdout, so neither the guard nor check_overlays sees one."""
         moved = self.overlay("moved", {"overrides": {}, "evaluation": {"holdoutFile": "elsewhere.json", "holdoutDays": 5}})
-        self.assertEqual(SwingGuard([moved]).first_locked_day(), locked)
-        with pytest.raises(ValueError, match="the overlays change evaluation.holdoutFile, evaluation.holdoutDays; a study can't move the holdout$"):
-            check_overlays("live_rules", [moved])
+        for refused in (lambda: SwingGuard([moved]), lambda: check_overlays("live_rules", [moved])):
+            with pytest.raises(ValueError, match="moved.json: evaluation.holdoutFile: an overlay can't move the holdout"):
+                refused()
 
     def test_an_overlay_cannot_relabel_the_strategy(self):
         """The backtest keys holdout openings by strategy.label; the HPO counts them by the strategy's name, so a label is refused."""

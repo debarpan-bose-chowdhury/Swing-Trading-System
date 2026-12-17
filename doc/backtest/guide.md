@@ -202,7 +202,8 @@ minimums (`--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustment
 
 The holdout is the last `evaluation.holdoutDays` (730) calendar days of data. Its start is pinned in `backtest/holdout.json`
 the first time a run needs it, once every check of the run (for `--compare`, of every case) has passed, and does not move as
-data grows. A refused run pins nothing. `run --check` shows the start without pinning it.
+data grows. A refused run pins nothing. `run --check` shows the start without pinning it. Only `backtest.json` sets where the
+holdout is: an `--overlay` that changes `evaluation.holdoutFile` or `evaluation.holdoutDays` is refused, naming the file and the key.
 
 - **Locked by default.** A run without `--open-holdout` ends the day before the start, and the data, dividends and TRI it gets
   are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.
