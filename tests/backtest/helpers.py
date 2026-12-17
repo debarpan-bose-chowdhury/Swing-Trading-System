@@ -138,13 +138,15 @@ class Market:
 
     def write(self, frames: Iterable[pd.DataFrame] | pd.DataFrame = (), *, holidays: Iterable[str] = (), special: Iterable[str] = (),
               caps: pd.DataFrame | None = None, actions: Iterable[Action] = (), tri: pd.DataFrame | None = None,
-              links: pd.DataFrame | None = None) -> "Market":  # fmt: skip
-        """Write one transaction. tri: Date, Close of the NIFTY 50 TRI. links: old, new, date (a rename)."""
+              links: pd.DataFrame | None = None, surveillance: pd.DataFrame | None = None) -> "Market":  # fmt: skip
+        """Write one transaction. tri: Date, Close of the NIFTY 50 TRI. links: old, new, date (a rename). surveillance: date, list,
+        symbol, stage (each date and list a snapshot, as the daily update stores them)."""
         frames = [frames] if isinstance(frames, pd.DataFrame) else list(frames)
         rows = pd.concat([f[COLS] for f in frames], ignore_index=True) if frames else pd.DataFrame(columns=COLS)
         rows = rows.astype({"Ticker": str, "Date": str})
         index, actions = rows.Ticker.isin(INDEX_NAMES), list(actions)
-        stocks = sorted({*rows.Ticker[~index], *(caps.symbol if caps is not None else ()), *(a.symbol for a in actions)})
+        stocks = sorted({*rows.Ticker[~index], *(caps.symbol if caps is not None else ()), *(a.symbol for a in actions),
+                         *(surveillance.symbol if surveillance is not None else ())})
         self.runs += 1
         store = MarketStore.open(self.home, read_only=False)
         try:
@@ -162,6 +164,8 @@ class Market:
                     w.upsert_actions([a], a.ex_date)
                 if caps is not None:
                     w.upsert_caps(caps[["symbol", "date", "market_cap"]], "test")
+                if surveillance is not None:
+                    w.upsert_surveillance(surveillance[["date", "list", "symbol", "stage"]], "test")
                 if tri is not None:
                     w.upsert_tri(pd.DataFrame({"index": bt_data.INDEX_NAME, "date": tri.Date.astype(str), "value": tri.Close.astype(float)}), "test")
         finally:

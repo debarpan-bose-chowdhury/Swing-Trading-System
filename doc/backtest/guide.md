@@ -95,10 +95,10 @@ one-time opening is never spent against the price index. Import the TRI first.
 
 ### 2.5 Optional: the surveillance proxy
 
-Off by default (`surv.proxy: false`; reports say "Surveillance NOT modelled"). `backtest.surv_proxy --snapshot` keeps the app's
-surveillance lists, `--calibrate` scores thresholds against them; fill `surv.circuit` and `surv.thin` from its output and set
-`surv.proxy: true`. Reports then say "PROVISIONAL". The Surveillance stage no longer writes `surveillance_*.json` files (the lists
-are in the store), so `--snapshot` finds only files written before the move to the store.
+Off by default (`surv.proxy: false`; reports say "Surveillance NOT modelled"). `backtest.surv_proxy --snapshot` writes each day's
+surveillance lists the market data store holds to `backtest/data/surveillance/`, `--calibrate` scores thresholds against them; fill
+`surv.circuit` and `surv.thin` from its output and set `surv.proxy: true`. Reports then say "PROVISIONAL". NSE serves today's lists
+only, so the store holds them from the day its daily update began keeping them, and each snapshot names a stock as it was that day.
 
 ## 3. Run
 

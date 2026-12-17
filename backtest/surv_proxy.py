@@ -1,4 +1,5 @@
-"""Surveillance proxy: ASM / T2T flags inferred from price behaviour, because no surveillance history is stored.
+"""Surveillance proxy: ASM / T2T flags inferred from price behaviour, because the market data store holds surveillance lists only from
+the day its daily update began keeping them (NSE serves today's lists only).
 
 Two flags per ticker and day, on the stored (split-adjusted) series:
   asm  - repeated circuit-like days: >= minHits days in the last `window` with |close-to-close move| >= movePct and a
@@ -8,13 +9,12 @@ Two flags per ticker and day, on the stored (split-adjusted) series:
 GSM is not proxied: it is a regulatory judgement with no price signature.
 Every threshold ships unset (null). The proxy runs only once they are filled, and every report labels it a PROVISIONAL proxy.
 
-  python -m backtest.surv_proxy --snapshot     copy the app's retained surveillance_*.json into backtest/data/surveillance/
+  python -m backtest.surv_proxy --snapshot     write each day's surveillance lists the market data store holds to backtest/data/surveillance/
   python -m backtest.surv_proxy --calibrate    score a grid of thresholds against the snapshots (precision / recall); prints, writes nothing to config
 """
 
 import itertools
 import json
-import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -23,7 +23,10 @@ import numpy as np
 import pandas as pd
 
 from app import cli
+from app.fileio import write_text_atomic
+from app.risk.surveillance import lists
 from backtest import config, pit
+from marketdata.api import MarketData
 
 
 def no_surveillance(asof: str) -> dict:
@@ -77,21 +80,35 @@ def surveillance_for(data: pit.PitData, cfg: dict) -> Callable[[str], dict]:
     return Proxy(data, p) if p["proxy"] else no_surveillance
 
 
-def snapshot(cfg: dict) -> int:
-    src = Path(cfg["paths"]["appData"]) / "risk" / "surveillance"
+def stored_lists(md: MarketData) -> dict[str, dict]:
+    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (app.risk.surveillance.lists), each
+    stock named as it was on that day. Walked back from the newest day, one stored day a view: a stored day holds all four lists, so
+    a list whose newest rows are older was empty that day."""
+    out, view = {}, md
+    with md.reading():
+        while not (rows := view.surveillance()).empty:
+            day = str(rows.date.max())
+            out[day] = lists(rows[rows.date == day], day)
+            view = md.as_of((pd.Timestamp(day) - pd.Timedelta(days=1)).date().isoformat())
+    return dict(sorted(out.items()))
+
+
+def snapshot(cfg: dict, md: MarketData) -> int:
+    """Write each stored day's lists to <paths.data>/surveillance/surveillance_<day>.json (a day already there is rewritten); returns
+    how many days were written."""
     dst = Path(cfg["paths"]["data"]) / "surveillance"
     dst.mkdir(parents=True, exist_ok=True)
-    files = sorted(src.glob("surveillance_????-??-??.json")) if src.exists() else []
-    for f in files:
-        shutil.copy2(f, dst / f.name)
-    return len(files)
+    days = stored_lists(md)
+    for day, data in days.items():
+        write_text_atomic(dst / f"surveillance_{day}.json", json.dumps(data, indent=2, sort_keys=True))
+    return len(days)
 
 
 def load_snapshots(folder: Path) -> dict[str, dict]:
     out = {}
     for f in sorted(folder.glob("surveillance_????-??-??.json")):
         s = json.loads(f.read_text(encoding="utf-8"))
-        if all(v == "ok" for v in s.get("sources", {}).values()):
+        if all(v == "ok" for v in s.get("sources", {}).values()):  # only files the app wrote before the move to the store carry sources
             out[s["asOf"]] = {"asm": set(s["asm"]["LT"]) | set(s["asm"]["ST"]), "t2t": set(s["t2t"])}
     return out
 
@@ -139,13 +156,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         cfg = config.load()
-        if args.snapshot:
-            print(f"surv_proxy: copied {snapshot(cfg)} surveillance files to {cfg['paths']['data']}/surveillance")
-            return 0
         from backtest import data as bt_data
+        if args.snapshot:
+            print(f"surv_proxy: wrote {snapshot(cfg, bt_data.open_market())} days of surveillance lists to {cfg['paths']['data']}/surveillance")
+            return 0
         snaps = load_snapshots(Path(cfg["paths"]["data"]) / "surveillance")
         if not snaps:
-            print("surv_proxy: no usable snapshots (run --snapshot after app.risk.surveillance has produced lists)", file=sys.stderr)
+            print("surv_proxy: no usable snapshots (run --snapshot once marketdata update has stored surveillance lists)", file=sys.stderr)
             return 3
         data = bt_data.load_pit(bt_data.open_market(), cfg, None)
         print(f"surv_proxy: calibrating on {len(snaps)} snapshot days ({min(snaps)} to {max(snaps)}); thresholds stay PROVISIONAL")
