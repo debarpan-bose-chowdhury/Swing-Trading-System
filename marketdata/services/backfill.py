@@ -1,4 +1,4 @@
-"""Backfill and first fill (spec 6.10): fill every session from start to the newest final session that the store lacks, resumable.
+"""Backfill and first fill (architecture.md §8, Backfill): fill every session from start to the newest final session that the store lacks, resumable.
 
 Order: calendar (each year not stored yet, and the newest year) -> stock bars by day from the whole-market sources over every session
 from start (or their history start) that has no stock bars (daypass.day_pass: one write a session holding the day's instrument list,

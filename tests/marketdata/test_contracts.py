@@ -1,4 +1,4 @@
-"""The derivatives seam (spec 6.11): the ContractMaster port and the contractBars data set in the router, the update's contracts step
+"""The derivatives seam (architecture.md §9): the ContractMaster port and the contractBars data set in the router, the update's contracts step
 (its empty default order, the underlying aliases, the index-style check, failover and failures), and kind= with open_interest in the
 read API. A fake F&O source over the fake market; no socket opens and nothing sleeps."""
 

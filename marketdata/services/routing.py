@@ -6,10 +6,10 @@ source and is returned as a "source_failed" warning; NoData (the source has noth
 empty answer rather than a failure. Every source call goes through retry (NotPublished, NoData and Paused are not retried).
 One Router serves one run.
 
-Sources are asked one after another, with no worker pool, on purpose (a deviation from spec 6.4's "bounded worker pool"): the rate
-limiter spaces a source's calls from the end of each call, so a pool would add nothing.
+Sources are asked one after another, with no worker pool, on purpose (architecture.md §4): the rate limiter spaces a source's calls
+from the end of each call, so a pool would add nothing.
 
-When a source's history_start falls inside [start, end], fetch returns only the part of the range that source has; backfill (Task 12)
+When a source's history_start falls inside [start, end], fetch returns only the part of the range that source has; backfill
 splits the range at history_start.
 """
 
@@ -28,7 +28,7 @@ from marketdata.services import ratelimit
 from marketdata.services.ratelimit import Breaker
 
 ROW_COLS = (*BAR_COLS, "source")
-MAX_FAILURES_IN_ROW = 5  # when quality has no maxFailuresInRow; Task 12's config sets it
+MAX_FAILURES_IN_ROW = 5  # when quality has no maxFailuresInRow (the packaged config sets it)
 # An empty answer fails over for these, not for actions or holidays.
 EMPTY_FAILS_OVER = {"dailyBars", "indexBars", "totalReturn", "marketCaps", "surveillance", "instruments", "contractMaster", "contractBars"}
 TAGGED = {"indexBars", "totalReturn", "contractBars"}  # frames fetch tags with source, besides dailyBars
@@ -268,7 +268,7 @@ class Router:
                     continue
                 data = kept.assign(source=name)[list(ROW_COLS)]
             elif dataset in TAGGED:
-                data = data.assign(source=name)  # not validated here (an index's volume can be null); Task 12 checks index bars
+                data = data.assign(source=name)  # not validated here (an index's volume can be null); the index step checks index bars
             return Fetched(data, name, failures)
         if errors and all(isinstance(e, NotPublished) for e in errors):
             raise NotPublished("router", f"{dataset}: not published by any source")

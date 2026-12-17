@@ -1,4 +1,4 @@
-"""Acceptance 6 (spec 6.11): a fake futures and options source is added without changing any existing port, table key or consumer.
+"""Adding derivatives (architecture.md §9): a fake futures and options source is added without changing any existing port, table key or consumer.
 The source and its config live only here: the test config names it in sources.contractMaster (the list, port ContractMaster) and
 sources.contractBars (the day bars, port DailyBars); the update stores both, the underlying "NIFTY" as the stored "NIFTY 50"
 (underlyingAliases), and md.instruments / md.bars(kind=...) read them back. No socket opens and nothing sleeps."""

@@ -141,7 +141,7 @@ def test_chunks_cut_at_new_year():
 
 def test_a_backfill_that_raises_outside_a_step_ends_its_running_mark(tmp_path, cfg, monkeypatch):
     """An error outside a step (here storing the login refusals in finish) ends the backfill failed and clears its mark, so readers
-    don't wait staleAfterHours on a run that is over (Task 16 review 2 m-a)."""
+    don't wait staleAfterHours on a run that is over."""
     store, market, src = setup(tmp_path)
 
     def broken(self):

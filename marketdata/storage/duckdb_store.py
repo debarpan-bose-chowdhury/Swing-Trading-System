@@ -1018,7 +1018,7 @@ class Writer:
         """Store actions keyed (instrument, ex_date, kind): the same action from two sources is stored once (the first given wins in
         one call; a later call replaces values and source). first_seen, the day the store learned of them, keeps the earliest, also
         when a later call corrects the ratio or amount: actions are not versioned, so an as-of read before the correction sees the
-        corrected values. The source router (Task 9) must therefore not store a backup source's action over the primary's."""
+        corrected values. The source router must therefore not store a backup source's action over the primary's."""
         self._open()
         _kind(kind)
         _iso("first_seen", first_seen)

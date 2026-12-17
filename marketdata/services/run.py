@@ -183,7 +183,7 @@ class Run:
             fn()
         except Busy:
             raise
-        except Exception as exc:  # one step's failure must not stop the others (spec 6.8)
+        except Exception as exc:  # one step's failure must not stop the others
             reason = f"{type(exc).__name__}: {exc}"[:300]
             log.warning("step %s failed: %s", name, reason)
             self.failed.append(f"{name}: {reason}")

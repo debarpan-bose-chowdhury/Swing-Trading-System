@@ -1,4 +1,4 @@
--- Migration 1: the market data store (spec section 6.5). Every table is keyed by instrument_id, which the store assigns; symbol and
+-- Migration 1: the market data store (architecture.md §6). Every table is keyed by instrument_id, which the store assigns; symbol and
 -- ISIN history live in instruments and symbol_links. Dates are DATE; reads return them as ISO text.
 -- TEXT is DuckDB's VARCHAR with no length limit (DuckDB ignores a VARCHAR(n) length): the same type, reported as VARCHAR.
 

@@ -1005,7 +1005,7 @@ def test_a_renamed_symbol_later_reused_keeps_its_history_with_the_renamed_compan
 
 
 def test_a_run_is_marked_running_from_its_start_until_finish_run(tmp_path):
-    """A reader must tell a run still writing (its steps commit one by one) from a finished one (Task 16 review C1)."""
+    """A reader must tell a run still writing (its steps commit one by one) from a finished one."""
     clock = [datetime(2026, 12, 14, 15, 0, tzinfo=UTC)]
     store = Store.open(tmp_path, read_only=False, now=lambda: clock[0])
     assert store.running() == {}
@@ -1022,7 +1022,7 @@ def test_a_run_is_marked_running_from_its_start_until_finish_run(tmp_path):
 
 
 def test_a_new_run_closes_the_mark_a_dead_run_left(store):
-    """A run killed before finish_run leaves its mark; the next run (it holds the writer lock now) closes it (Task 16 review C1)."""
+    """A run killed before finish_run leaves its mark; the next run (it holds the writer lock now) closes it."""
     store.start_run(4)
     store.start_run(5)
     assert store.running()["run_id"] == 5

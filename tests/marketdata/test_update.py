@@ -105,7 +105,7 @@ def test_killed_mid_run_then_rerun(tmp_path, cfg):
     src["nse_files"].fail = raiser(KeyboardInterrupt(), "bars", "2026-12-10")
     with pytest.raises(KeyboardInterrupt):
         run_update(cfg, ist("2026-12-14"), src, store, env={})
-    assert store.running() == {}  # Ctrl-C ends the run failed, so its mark goes (Task 16 review 3 m2)
+    assert store.running() == {}  # Ctrl-C ends the run failed, so its mark goes
     run = store.runs(1).iloc[0]
     assert (run.run_id, run.status) == (2, "failed") and "KeyboardInterrupt" in run.error
     assert store.last_session("bars") == "2026-12-09"
@@ -339,7 +339,7 @@ def test_a_reader_between_steps_sees_the_run_in_progress(tmp_path, cfg):
 
 def test_a_run_that_raises_outside_a_step_ends_its_running_mark(tmp_path, cfg, monkeypatch):
     """An error outside a step (here the history check) ends the run failed and clears its mark, so readers name no run still
-    writing for the next staleAfterHours (Task 16 review 2 m-a)."""
+    writing for the next staleAfterHours."""
     store, _, src = setup(tmp_path, ist("2026-12-14"))
 
     def broken(run):
@@ -417,7 +417,7 @@ def test_busy_while_starting_leaves_the_mark_to_the_run_that_took_over(tmp_path,
 
 def test_busy_from_a_reader_holding_the_file_ends_this_runs_own_mark(tmp_path, cfg):
     """Busy also comes from a reader holding the file past the wait while this run still holds the writer lock: nobody took over,
-    so the run ends its own mark as failed, best effort (Task 16 review 3 m1)."""
+    so the run ends its own mark as failed, best effort."""
     held = [False]
 
     def connect(path, read_only):

@@ -57,7 +57,7 @@ class TokenBucket:
     def done(self) -> None:
         """Mark the end of a call: the next call waits a full gap from now.
 
-        HttpClient calls it after every request. Providers that don't use HttpClient (Yahoo through yfinance, Task 11) must call it
+        HttpClient calls it after every request. Providers that don't use HttpClient (Yahoo through yfinance) must call it
         after each batch, as today's fetcher waits 15 s after a batch ends.
         """
         clock = self._clock or time.monotonic

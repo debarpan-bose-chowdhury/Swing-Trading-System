@@ -1,11 +1,11 @@
-"""The daily update (spec 6.8): bring the store up to the newest final session, as often as it is run.
+"""The daily update (architecture.md §8): bring the store up to the newest final session, as often as it is run.
 
 Order: calendar -> stock bars (every session since the newest stored, by the day pass: each day's instrument list with its bars, so
 a missed span has its listings, delistings and renames on their own days; then the sample check against the next source) ->
 instruments (today's list, when the day pass didn't store it) -> market caps -> index bars -> corporate actions -> surveillance lists ->
 TRI -> futures and options (services.contracts, last so a long catch-up delays no other data set; none fetched unless config
 sources.contractMaster and sources.contractBars both name a source, and by default neither does) -> health summary (and mail, if
-set, when the run has news: services.mailer). The spec lists instruments before bars; they come after so a rename inside a missed
+set, when the run has news: services.mailer). Instruments come after the bars so a rename inside a missed
 span is dated on its day, not on today. The run holds the writer lock throughout (another writer: busy, exit 2, nothing
 written). Each step commits on its own and works out what to fetch from the store, so running twice does nothing the second time and a
 missed or failed run is caught up by the next one.

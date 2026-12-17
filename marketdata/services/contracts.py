@@ -1,4 +1,4 @@
-"""The update's contracts step (spec 6.11): the futures and options listed each session and their day bars, from the sources in
+"""The update's contracts step (architecture.md §9): the futures and options listed each session and their day bars, from the sources in
 config sources.contractMaster.order (the list, port ContractMaster) and sources.contractBars.order (the bars, port DailyBars). The
 step runs only when both orders name a source of the run (by default neither has a block): with one alone it asks nothing, writes
 nothing and sets no mark, so a session is never stored with its list but without its bars. It runs last in the update.

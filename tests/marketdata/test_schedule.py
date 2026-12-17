@@ -1,4 +1,4 @@
-"""The Task Scheduler helper: the task's XML (three triggers, the settings of spec 6.9, the exact command) and the schtasks calls, made
+"""The Task Scheduler helper: the task's XML (three triggers, the settings of ADR 0004, the exact command) and the schtasks calls, made
 through a fake runner: no schtasks is ever run here."""
 
 import subprocess

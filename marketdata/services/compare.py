@@ -1,4 +1,4 @@
-"""verify: the source test inside the module (spec section 12, plan Task 15).
+"""verify: the source test inside the module (guide.md §8).
 
 run_compare asks the sources through the real providers (config.build_sources, so what is measured is what the module uses) for the
 same stocks and sessions, and writes under out (default <home>/verify/<YYYYMMDD-HHMMSS>):

@@ -13,7 +13,7 @@ from marketdata.services.run import Run, StepFailed
 from marketdata.storage.duckdb_store import Writer
 
 TAPE_WINDOW = 10  # adjust.tape_actions' default volumeWindow, when config nseFiles.tapeRules doesn't set one
-TAPE_PAD = 3  # sessions more than the tape's window, so a split only the tape shows is still found (Task 10 ruling)
+TAPE_PAD = 3  # sessions more than the tape's window, so a split only the tape shows is still found
 
 
 def split_sources(run: Run) -> tuple[list[str], list[str]]:

@@ -87,8 +87,8 @@ class TotalReturn(Source, Protocol):
 
 @runtime_checkable
 class ContractMaster(Source, Protocol):
-    """Spec 6.11: the futures and options listed on as_of with their terms (kind future or option, underlying named as the source
-    names it, expiry, strike, option type, lot and tick size). A contract's day bars come through DailyBars (data set contractBars)."""
+    """The futures and options listed on as_of with their terms (kind future or option, underlying named as the source
+    names it, expiry, strike, option type, lot and tick size). A contract's day bars come through DailyBars (data set contractBars). See architecture.md §9."""
 
     def contracts(self, as_of: str) -> list[Instrument]:
         """The contracts listed on as_of."""
