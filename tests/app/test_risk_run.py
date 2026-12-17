@@ -465,15 +465,11 @@ class HousekeepingTests(RunEnv):
         d = lambda n: str(today - timedelta(days=n))
         old = [
             self.touch(f"backup/{d(31)}/state/x.json", 0),
-            self.touch(f"surveillance/raw/asm_{d(31)}.csv", 0),
-            self.touch(f"surveillance/surveillance_{d(91)}.json", 0),
             self.touch("signals/signals_2024-01-05.json", 0),
             self.touch("shadow/signals/signals_2024-01-05.json", 0),
         ]
         new = [
             self.touch(f"backup/{d(29)}/state/x.json", 0),
-            self.touch(f"surveillance/raw/asm_{d(29)}.csv", 0),
-            self.touch(f"surveillance/surveillance_{d(89)}.json", 0),
             self.touch("signals/signals_2026-09-18.json", 0),
         ]
         self.ok()

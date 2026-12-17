@@ -207,7 +207,7 @@ def commit(pf: Portfolio, out: dict, now: datetime) -> Path:
 
 
 def housekeeping(cfg: dict, asof: str, today: date) -> None:
-    """Backup state/, nav/, shadow/; purge old backups, surveillance files and signal files."""
+    """Backup state/, nav/, shadow/; purge old backups and signal files."""
     risk = risk_dir(cfg)
     for name in ("state", "nav", "shadow"):
         if (risk / name).exists():
@@ -220,8 +220,6 @@ def housekeeping(cfg: dict, asof: str, today: date) -> None:
                 shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink(missing_ok=True)
 
     purge((risk / "backup").glob("*"), iso(today - timedelta(days=30)))
-    purge((risk / "surveillance" / "raw").glob("*"), iso(today - timedelta(days=30)))
-    purge((risk / "surveillance").glob("surveillance_*.json"), iso(today - timedelta(days=90)))
     cutoff = iso(date.fromisoformat(asof) - timedelta(weeks=cfg["signals"]["retentionWeeks"]))
     for folder in (risk / "signals", shadow.root(cfg) / "signals"):
         purge(folder.glob("signals_*.json"), cutoff)

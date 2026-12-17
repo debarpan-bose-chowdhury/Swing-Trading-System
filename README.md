@@ -158,7 +158,7 @@ Configuration: `app/config/risk.json` (every tunable, validated at load) and `ap
 (`date,type,amount_inr,note`; one `OPENING` row with the cash balance of the tracked universe, then deposits, withdrawals, dividends;
 you edit it, the Risk Manager never writes it). `analyst.json` (cost model, read-only) and `config.json` (the cap bucket rules)
 are shared. Reads the market data store and `app/data/analyst/` read-only and writes only
-`app/data/risk/` (`signals/`, `state/`, `nav/`, `shadow/`, `reports/`, `surveillance/`, `backup/`, `risk_status.json`, `.lock`).
+`app/data/risk/` (`signals/`, `state/`, `nav/`, `shadow/`, `reports/`, `backup/`, `risk_status.json`, `.lock`).
 Read `risk_status.json` first if you consume the signals; a `.lock` file means a run is in progress; a file whose `executionDate` has
 passed is history, not an instruction. Only the SMTP variables are needed (same env-file as the Analyst):
 
