@@ -328,6 +328,7 @@ and the risk and analyst configs as used.
 | Holdout lock depends on the committed file. | Editing or deleting `backtest/holdout.json` resets it. | The file is committed, so changes show in git history. |
 | Charges at today's rates for all years; tax simplified. | Older years' costs are approximate. | Labelled on every report. |
 | Prices are split-adjusted. | Quantities are in adjusted units; a circuit-lock tolerance would widen before a big split. | Labelled; locks are off by default. |
+| Stocks are named by the symbol they hold now (`backtest/data.py`; kept, owner's decision). | `universe.excludePattern` is matched against today's names, so a company whose name began or stopped matching it later is judged by its name now on every date; and an NSE rename after the holdout start changes a locked run's in-sample `dataHash`. | Rare (the pattern drops rights-entitlement tickers); an HPO study begun before a rename is started again under a new name. |
 | Surveillance is not modelled unless the proxy is calibrated. | Entries into flagged names are allowed. | Labelled; `backtest.surv_proxy --calibrate`. |
 | The simple design is an overlay on `live_rules`. | It runs the `live_rules` class. | Each simple overlay sets `strategy.label` (`simple`, `simple_keep30`, `simple_no_small`), the holdout key, so it has its own holdout record; an overlay without a label shares `live_rules`'s. |
 

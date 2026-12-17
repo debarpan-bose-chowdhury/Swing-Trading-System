@@ -21,6 +21,12 @@ Symbols: the store names each stock by the symbol it holds now, and a renamed co
 so the names the loader asks for (from the store itself) all resolve. A name the store does not know is never dropped silently: it
 gets no series, PitData.missing() lists it, and a warning counts and names it. load_dividends takes the names load_pit keyed the
 series by; a name that is not a stock the store holds now (an unknown or an older symbol) gets no dividends, and a warning counts it.
+
+Two known shortcuts follow from naming by today's symbol (kept: the owner's decision). PitData.data_hash hashes each series under
+its name now (key and Ticker column), so an NSE rename after a locked run's holdout start changes the in-sample dataHash, and HPO
+refuses to resume a study begun before the rename (start a new one). universe.excludePattern is matched against the names held now
+(marketdata's membership), so a company whose name began or stopped matching the pattern after a date is judged by its name now on
+that date too.
 """
 
 import json
