@@ -83,9 +83,6 @@ class Shared:
     def cut(self, cut: str | None) -> Cut:
         return self._cuts(cut)
 
-    def cut_info(self):
-        return self._cuts.cache_info()
-
     def membership(self, cut: str | None, rules: dict) -> Membership:
         return self._members(cut, json.dumps(rules, sort_keys=True))
 

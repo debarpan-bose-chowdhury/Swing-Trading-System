@@ -1,13 +1,9 @@
-"""India Standard Time and ISO day arithmetic."""
+"""India Standard Time and ISO dates."""
 
-from datetime import date, timedelta
+from datetime import date
 
 from app.stage import IST as IST  # defined once in app.stage; app/ imports it from here
 
 
 def iso(d: date) -> str:
     return d.isoformat()
-
-
-def shift(day: str, days: int) -> str:
-    return iso(date.fromisoformat(day) + timedelta(days=days))

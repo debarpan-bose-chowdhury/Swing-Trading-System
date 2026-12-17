@@ -38,7 +38,6 @@ from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import CONTRACT_KINDS  # their bars and panels carry open_interest
 from marketdata.core.universe import Membership, live_buckets
 from marketdata.errors import NotBackfilled, Stale
-from marketdata.read.checks import PIT_RULES  # noqa: F401 (the rule keys, for callers)
 from marketdata.read.checks import earlier as _earlier
 from marketdata.read.checks import iso as _iso
 from marketdata.read.checks import mode as _mode

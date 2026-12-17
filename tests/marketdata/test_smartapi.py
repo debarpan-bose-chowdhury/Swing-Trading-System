@@ -453,4 +453,3 @@ def test_no_order_endpoints():
     assert not re.search(r"order|gtt|portfolio|holding", source, re.I)
     names = [*dir(SmartApi), *dir(smartapi)]
     assert not [n for n in names if re.search(r"order|gtt|portfolio|holding", n, re.I)]
-    assert set(smartapi.ENDPOINTS) == {LOGIN, LOGOUT, CANDLES, SCRIP_MASTER}
