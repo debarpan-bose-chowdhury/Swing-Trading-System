@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.market.common import COLS
 from app.risk import stops
+from app.shared.market import COLS
 
 pytestmark = pytest.mark.slow  # an equivalence oracle (A-4): CI runs it, -m "not slow" leaves it out
 

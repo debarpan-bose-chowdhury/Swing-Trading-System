@@ -1,0 +1,372 @@
+"""NSE website: listings (EQUITY_L.csv), market caps (the PR zip's mcap file), holidays, surveillance lists and corporate actions.
+
+A port of the old metadata pipeline's data_source (EQUITY_L, the daily-reports lookup of "Bhavcopy (PR)(zip)", the mcap parser),
+the old ticker pipeline's calendar_sync.parse_year (holiday master, CM only, a trailing * marks a special session) and app.risk.surveil (the four
+lists and their columns as risk.json surveillance.sources gives them). The corporate-actions API has no code in the repo to port:
+its parser follows the API's known answer and is unconfirmed until the first live run on Beast. Every request goes through the HttpClient.
+
+Ask actions() for a year at a time at most: the API answers a date range in one call. The surveillance lists are today's only, so
+lists() answers for the newest final session alone, and only when all four lists read (the old risk loader's all-sources-ok gate).
+"""
+
+import bisect
+import io
+import json
+import logging
+import re
+import zipfile
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+from marketdata.core.calendar import Calendar
+from marketdata.core.models import CAP_COLS, SURV_COLS, Action, Instrument, SourceLimits
+from marketdata.errors import NotPublished, SourceError
+from marketdata.providers.nse_common import SERIES_KEEP, UNREADABLE, csv_rows, csv_table, not_published, number, unzip, utc_now
+
+log = logging.getLogger(__name__)
+
+SITE = "https://www.nseindia.com"
+ARCHIVE = "https://nsearchives.nseindia.com"
+EQUITY_L = ARCHIVE + "/content/equities/EQUITY_L.csv"
+DAILY_REPORTS = SITE + "/api/daily-reports?key=CM"
+HOLIDAYS = SITE + "/api/holiday-master?type=trading&year={year}"
+CORPORATE_ACTIONS = SITE + "/api/corporates-corporateActions?index=equities&from_date={start}&to_date={end}"
+# list -> (url, symbol column, value column, filter column, allowed values), as risk.json surveillance.sources has them
+LISTS = {
+    "ASM": (SITE + "/api/reportASM?csv=true", "SYMBOL", "ASM STAGE", None, ()),
+    "GSM": (SITE + "/api/reportGSM?csv=true", "SYMBOL", "GSM STAGE", None, ()),
+    "T2T": (ARCHIVE + "/content/equities/series_change.csv", "Symbol", "To Series", "To Series", ("BE", "BZ")),
+    "BAND": (ARCHIVE + "/content/equities/sec_list.csv", "Symbol", "Band", None, ()),
+}
+ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
+_AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*(\d+(?:\.\d+)?)", re.I)
+_BONUS = re.compile(r"bonus\D*?(\d+)\s*:\s*(\d+)", re.I)
+_CURRENCY = ("rs", "re", "inr")
+
+
+class NseSite:
+    """The NSE website source. calendar and now() serve the market-cap NotPublished rule (the reports API names one day's file) and
+    the newest-session rule of lists()."""
+
+    name = "nse_site"
+    credentials: tuple[str, ...] = ()
+
+    def __init__(self, http, *, calendar: Calendar, now: Callable[[], datetime] | None = None, limits: SourceLimits | None = None):
+        self.http = http
+        self.calendar = calendar
+        self.limits = limits or SourceLimits(calls_per_second=1.0)
+        self._now = now
+
+    # --- Instruments ---------------------------------------------------------------------------------------------
+    def instruments(self, as_of: str) -> list[Instrument]:
+        """Kept-series stocks from EQUITY_L.csv listed on or before as_of (the file lists today's securities only)."""
+        out, seen = [], set()
+        for row in self._csv(EQUITY_L):
+            symbol, series = row.get("SYMBOL", ""), row.get("SERIES", "")
+            listed = _date(row.get("DATE OF LISTING", ""), "%d-%b-%Y")
+            if not symbol or series not in SERIES_KEEP or symbol in seen or (listed is not None and listed > as_of):
+                continue
+            seen.add(symbol)
+            out.append(
+                Instrument(
+                    symbol=symbol,
+                    kind="equity",
+                    segment="CM",
+                    isin=row.get("ISIN NUMBER") or None,
+                    series=series,
+                    name=row.get("NAME OF COMPANY") or None,
+                    listed=listed,
+                )
+            )
+        return out
+
+    # --- MarketCaps ----------------------------------------------------------------------------------------------
+    def caps(self, day: str) -> pd.DataFrame:
+        """CAP_COLS from the mcap file in the "Bhavcopy (PR)(zip)" the daily-reports API names. A file for another day, or a 404 for
+        the zip, is NotPublished before 22:00 IST on a trading day, else a SourceError. An mcap file name without a date, or a zip
+        that can't be read, is a SourceError."""
+        url = self._pr_url(self._json(DAILY_REPORTS))
+        try:
+            payload = self.http.get(url)
+        except SourceError as e:
+            if e.status != 404 or isinstance(e, NotPublished):
+                raise
+            raise not_published(e, day, self.calendar, self._now) from None
+        try:
+            name, text = _mcap_member(payload)
+            rows = csv_rows(text)
+        except UNREADABLE as e:
+            raise SourceError(self.name, f"{day}: unreadable PR zip ({type(e).__name__}: {e})") from None
+        stamp = re.search(r"(\d{2})(\d{2})(\d{4})", Path(name).name)
+        if not stamp:
+            raise SourceError(self.name, f"{day}: the mcap file name {Path(name).name!r} has no date")
+        if (got := f"{stamp.group(3)}-{stamp.group(2)}-{stamp.group(1)}") != day:
+            raise not_published(SourceError(self.name, f"the reports' mcap file is for {got}, not {day}"), day, self.calendar, self._now)
+        caps: dict[str, float] = {}
+        for raw in rows:
+            row = {k.lower(): v for k, v in raw.items()}
+            cap_key = next((k for k in row if "market cap" in k), None)
+            symbol, series = row.get("symbol", ""), row.get("series")
+            if not symbol or cap_key is None or (series is not None and series not in SERIES_KEEP) or symbol in caps:
+                continue
+            value = number(row[cap_key])
+            if value is None or value <= 0:
+                log.warning("%s: bad market cap for %s: %r", self.name, symbol, row[cap_key])
+                continue
+            caps[symbol] = value
+        if not caps:
+            raise SourceError(self.name, f"{day}: mcap file has no usable symbol / market cap rows")
+        return pd.DataFrame({"symbol": list(caps), "date": [day] * len(caps), "market_cap": list(caps.values())})[list(CAP_COLS)]
+
+    def _pr_url(self, data) -> str:
+        items = data if isinstance(data, list) else [i for v in data.values() if isinstance(v, list) for i in v]
+        for item in items:
+            if isinstance(item, dict) and "bhavcopy (pr)(zip)" in str(item.get("displayName", "")).lower():
+                path, file = item.get("filePath"), item.get("fileActlName")
+                if not path or not file:
+                    raise SourceError(self.name, "Bhavcopy (PR)(zip) entry lacks filePath/fileActlName")
+                return f"{path.rstrip('/')}/{file}"
+        raise SourceError(self.name, "Bhavcopy (PR)(zip) entry not found in daily reports")
+
+    # --- Holidays ------------------------------------------------------------------------------------------------
+    def holidays(self, year: int) -> dict[str, str]:
+        """ISO date -> "holiday" or "special" (a description ending in *, e.g. Muhurat), CM segment, dates in `year` only."""
+        data = self._json(HOLIDAYS.format(year=year))
+        if not isinstance(data, dict) or not isinstance(data.get("CM"), list):
+            raise SourceError(self.name, f"holiday master {year}: no CM list in the answer")
+        out = {}
+        for item in data["CM"]:
+            day = _date(str(item.get("tradingDate", "")), "%d-%b-%Y")
+            if day is None:
+                raise SourceError(self.name, f"holiday master {year}: bad tradingDate {item.get('tradingDate')!r}")
+            if int(day[:4]) == year:
+                out[day] = "special" if str(item.get("description", "")).strip().endswith("*") else "holiday"
+        return out
+
+    # --- Surveillance --------------------------------------------------------------------------------------------
+    def lists(self, day: str) -> pd.DataFrame:
+        """SURV_COLS: ASM and GSM (stage number), T2T (the BE or BZ series moved to) and BAND (price band %), dated day.
+
+        NSE serves today's lists only, so day must be the newest final session as of now (calendar.last_final_session), else a
+        SourceError. Any list that fails (an HTTP error, or an answer without its symbol, value or filter column, such as a block page
+        served as 200) fails the call, naming the failed lists: the old loader used the lists only when all four were ok. An ASM or
+        GSM row with no readable stage is kept with stage "0" (any GSM row is membership); a symbol listed twice keeps its highest stage."""
+        newest = self.calendar.last_final_session((self._now or utc_now)()).isoformat()
+        if day != newest:
+            raise SourceError(self.name, f"surveillance lists are today's only: asked for {day}, the newest session is {newest}")
+        rows, failed, tables = {}, [], {}
+        for list_name, (url, sym_col, val_col, filter_col, _allowed) in LISTS.items():
+            try:
+                header, tables[list_name] = self._table(url)
+                lacking = [c for c in dict.fromkeys([sym_col, val_col, filter_col]) if c and c not in header]
+                if lacking:
+                    raise SourceError(self.name, f"{url}: no {', '.join(lacking)} column (header {header[:5]})")
+            except SourceError as e:
+                log.warning("%s: %s list failed: %s", self.name, list_name, e.reason)
+                failed.append(list_name)
+        if failed:
+            raise SourceError(self.name, f"{day}: surveillance lists failed: {', '.join(failed)}")
+        for list_name, (_url, sym_col, val_col, filter_col, allowed) in LISTS.items():
+            for row in tables[list_name]:
+                symbol, value = row.get(sym_col, ""), row.get(val_col, "")
+                if not symbol or (filter_col and row.get(filter_col, "").upper() not in allowed):
+                    continue
+                stage = _stage(list_name, value)
+                if stage is None:
+                    continue
+                key = (list_name, symbol)
+                if key not in rows or (list_name in ("ASM", "GSM") and int(stage) > int(rows[key])):
+                    rows[key] = stage
+        return pd.DataFrame([(day, lst, sym, stage) for (lst, sym), stage in sorted(rows.items())], columns=list(SURV_COLS))
+
+    # --- CorporateActions ----------------------------------------------------------------------------------------
+    def actions(self, start: str, end: str, symbols: list[str] | None) -> list[Action]:
+        """Dividends (Rs a share; several on one ex-date add up), face-value splits and consolidations (old / new face value) and
+        bonuses (a:b gives (a + b) / b) from the corporate-actions API, kept series only. Other subjects are left out. A row the API
+        lists twice (same symbol, ex-date and subject, ignoring case and spacing) counts once."""
+        url = CORPORATE_ACTIONS.format(start=_dmy(start), end=_dmy(end))
+        data = self._json(url)
+        items = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
+        found: dict[tuple[str, str, str], float] = {}
+        seen: set[tuple[str, str, str]] = set()
+        for item in items:
+            symbol, series = str(item.get("symbol", "")).strip(), str(item.get("series", "")).strip()
+            ex = _date(str(item.get("exDate", "")), "%d-%b-%Y")
+            if not symbol or ex is None or not start <= ex <= end or (series and series not in SERIES_KEEP):
+                continue
+            subject = str(item.get("subject", ""))
+            row = (symbol, ex, " ".join(subject.split()).lower())
+            if (symbols is not None and symbol not in symbols) or row in seen:
+                continue
+            seen.add(row)
+            for kind, size in parse_subject(subject, number(str(item.get("faceVal", "")))):
+                key = (symbol, ex, kind)
+                found[key] = found.get(key, 0.0) + size if kind == "dividend" else found.get(key, 1.0) * size
+        return [
+            Action(sym, ex, kind, None if kind == "dividend" else size, size if kind == "dividend" else None, self.name)
+            for (sym, ex, kind), size in sorted(found.items())
+        ]
+
+    # --- requests ------------------------------------------------------------------------------------------------
+    def _csv(self, url: str) -> list[dict[str, str]]:
+        return self._table(url)[1]
+
+    def _table(self, url: str) -> tuple[list[str], list[dict[str, str]]]:
+        payload = self.http.get(url)
+        try:
+            return csv_table(payload)
+        except UNREADABLE as e:
+            raise SourceError(self.name, f"{url}: not a readable CSV ({type(e).__name__})") from None
+
+    def _json(self, url: str):
+        payload = self.http.get(url)
+        try:
+            return json.loads(payload)
+        except ValueError:
+            raise SourceError(self.name, f"{url}: answer is not JSON") from None
+
+
+def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, float]]:
+    """(kind, size) pairs from one corporate-action subject: ("dividend", Rs a share), ("split", old / new face value) or
+    ("bonus", (a + b) / b). A subject can name several (parts split on "/"); a dividend given only in % of face value uses face_value."""
+    out = []
+    low = subject.lower()
+    if ("split" in low or "sub-division" in low or "consolidation" in low) and (face := _from_to(subject)):
+        old, new = face
+        if old > 0 and new > 0 and old != new:
+            out.append(("split", old / new))
+    if m := _BONUS.search(subject):
+        a, b = int(m.group(1)), int(m.group(2))
+        if a > 0 and b > 0:
+            out.append(("bonus", (a + b) / b))
+    for part in re.split(r"\s/\s|/(?=\s*[a-z])", subject, flags=re.I):
+        if "dividend" not in part.lower():
+            continue
+        if m := _AMOUNT.search(part):
+            amount = float(m.group(1))
+        elif face_value and (percent := _percent(part)) is not None:
+            amount = face_value * percent / 100
+        else:
+            continue
+        if amount > 0:
+            out.append(("dividend", amount))
+    return out
+
+
+# The two scans below replace regexes that backtracked super-linearly on long input; each reads the text once (plus a binary
+# search per "from"), and finds what the regexes found: the first "from" amount followed, on its line, by a word "to" amount, and
+# the first number followed by % (spaces allowed before the %).
+def _from_to(subject: str) -> tuple[float, float] | None:
+    """(old, new) from "... from Rs 10 ... to Rs 2 ...", any case, or None: the first "from" followed by an amount, with the first word
+    "to" after it on the same line that is followed by an amount."""
+    low = subject.lower()
+    tos, to_values = [], []
+    for p in _find_all(low, "to"):
+        if (p == 0 or not _word_char(low[p - 1])) and (got := _amount_at(low, p + 2)):
+            tos.append(p)
+            to_values.append(got[0])
+    newlines = list(_find_all(low, "\n"))
+    for f in _find_all(low, "from"):
+        if not (got := _amount_at(low, f + 4)):
+            continue
+        old, end = got
+        k = bisect.bisect_left(tos, end)
+        if k < len(tos) and ((n := bisect.bisect_left(newlines, end)) == len(newlines) or newlines[n] >= tos[k]):
+            return old, to_values[k]
+    return None
+
+
+def _percent(text: str) -> float | None:
+    """The first number (digits, optionally a dot and digits) followed by %, spaces allowed before the %, or None."""
+    i = 0
+    while i < len(text):
+        if (got := _number_at(text, i)) is None:
+            i += 1
+            continue
+        if text.startswith("%", _skip_space(text, got[1])):
+            return got[0]
+        i = _digits_end(text, i)  # on to the next run of digits (a fraction's digits are one)
+    return None
+
+
+def _amount_at(low: str, i: int) -> tuple[float, int] | None:
+    """The amount written at low[i:] after "from" or "to", and where it ends: spaces, an optional rs / re / inr, an optional dot,
+    spaces, then the number."""
+    i = _skip_space(low, i)
+    for currency in _CURRENCY:
+        if low.startswith(currency, i):
+            i += len(currency)
+            break
+    if low.startswith(".", i):
+        i += 1
+    return _number_at(low, _skip_space(low, i))
+
+
+def _number_at(text: str, i: int) -> tuple[float, int] | None:
+    """The number starting at text[i] (digits, then a dot and digits if a digit follows the dot) and where it ends, or None."""
+    end = _digits_end(text, i)
+    if end == i:
+        return None
+    if end + 1 < len(text) and text[end] == "." and text[end + 1].isdecimal():
+        end = _digits_end(text, end + 1)
+    return float(text[i:end]), end
+
+
+def _digits_end(text: str, i: int) -> int:
+    while i < len(text) and text[i].isdecimal():
+        i += 1
+    return i
+
+
+def _skip_space(text: str, i: int) -> int:
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def _word_char(c: str) -> bool:
+    return c.isalnum() or c == "_"
+
+
+def _find_all(text: str, word: str) -> Iterator[int]:
+    i = text.find(word)
+    while i >= 0:
+        yield i
+        i = text.find(word, i + len(word))
+
+
+def _mcap_member(payload: bytes) -> tuple[str, bytes]:
+    """(name, bytes) of the mcap file inside the PR zip (first member whose file name starts with mcap, any case)."""
+    if payload[:2] != b"PK":
+        raise ValueError("the PR answer is not a zip")
+    with zipfile.ZipFile(io.BytesIO(payload)) as z:
+        name = next((n for n in z.namelist() if Path(n).name.lower().startswith("mcap")), None)
+    if name is None:
+        raise ValueError("no mcap file in the PR zip")
+    return name, unzip(payload, lambda n: n == name)
+
+
+def _stage(list_name: str, value: str) -> str | None:
+    """The stage text stored for a list row: a stage number for ASM / GSM ("0" when unreadable), the series for T2T, the band % for
+    BAND (None: skip)."""
+    if list_name in ("ASM", "GSM"):
+        m = re.search(r"\d+", value)
+        return str(int(m.group()) if m else ROMAN.get(re.sub(r"[^IVX]", "", value.upper()), 0))
+    if list_name == "T2T":
+        return value.upper()
+    band = number(value)
+    return None if band is None else f"{band:g}"
+
+
+def _date(text: str, fmt: str) -> str | None:
+    try:
+        return datetime.strptime(text.strip(), fmt).date().isoformat()
+    except ValueError:
+        return None
+
+
+def _dmy(day: str) -> str:
+    return datetime.strptime(day, "%Y-%m-%d").strftime("%d-%m-%Y")

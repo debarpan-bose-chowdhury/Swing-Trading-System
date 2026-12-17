@@ -164,8 +164,8 @@ tries: 3 (0 finished in hpo/data/tiny)
 check ok: nothing written
 ```
 
-On a PC with no market data it stops with `gate not met: no index under app/data/market; run the Ticker Data stages first`
-(exit 3, as for a missing point-in-time universe).
+On a PC with no market data it stops with `gate not met: no market data store at ...: run python -m marketdata backfill first`
+(exit 3, as for any missing upstream input).
 
 ## 5. Run a study on Beast
 
@@ -403,7 +403,7 @@ let a study run on another backtest engine:
    | `build_setup(spec)` | A `Setup`: the three ports, the factory, the study's first day, a function from a try's settings to the candidate overlay's overrides, and a fingerprint of the configs the study runs on (so an edited config file stops a resume). Refuse a study the engine can't run with `ValueError`. |
    | `holdout_command(spec, candidate, openings)` | The command you run to open the holdout with the candidate overlay, quoting paths with `shell_arg`; or None when the engine has no holdout, and then nothing is printed. |
    | `seeds()` | The designs already run by hand, as `(strategy, label, try key)`, for `seed-ledger`; `[]` when there are none. |
-   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. An upstream input not there yet is an `app.cli.Gate` instead (such as `backtest.prep.MissingInput`); it prints as `gate not met: …` with exit 3 and needs no entry here. |
+   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. An upstream input not there yet is an `app.cli.Gate` instead (such as `backtest.data.MissingInput`); it prints as `gate not met: …` with exit 3 and needs no entry here. |
 
    `SwingEngine` at the end of `hpo/adapters/swing.py` is the full example; `FakeEngine` in `tests/hpo/fakes.py` is the
    smallest one.
@@ -453,11 +453,11 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
 | `busy: the tries ledger ... could not be locked` | Another study is writing the ledger. Try again. |
 | `already holds N tries; resume with: ...` | Use `resume`, not `run`. |
 | `holds no tries; start it with: ...` | Use `run` first. |
-| `the conditions changed since its tries were scored (...)` | Something in the study, its configs, its in-sample data or the engine or strategy version changed, the holdout moved, or another `--ledger` was given. Start a new study under a new name. |
+| `the conditions changed since its tries were scored (...)` | Something in the study, its configs, its in-sample data or the engine or strategy version changed, the holdout moved, or another `--ledger` was given. Start a new study under a new name. A study made before the move to the market data store hits this once: its in-sample data changed on purpose (`doc/marketdata/adr/0006-frozen-in-sample-prices.md`). |
 | `the name '...' appears twice in one object` | The study file gives one key twice; JSON would keep only the last. Remove one. |
 | `caps.<metric>: ... loosens the default ...` | A study can only tighten the two stuck-in-cash caps. Remove the cap or tighten it. |
-| `no index under app/data/market` | This PC has no market data. Run the Ticker Data stages, or use Beast. |
-| `... TRI ...` | The imported total return index doesn't cover the in-sample span. Update it with the backtest's prep stages. |
+| `no market data store at ...` or `no NIFTY 50 index in the market data store` | This PC has no market data. Run `python -m marketdata backfill`, or use Beast. |
+| `... TRI ...` | The stored total return index doesn't cover the in-sample span. Import a newer one with `python -m marketdata import-tri FILE`. |
 | `the overlays leave X=... outside its limits` | An overlay sets a tunable setting to a value the strategy doesn't allow. Fix the overlay or use another. |
 | `simple: ... must be ...` | A `simple` study is missing `backtest/config/simple.json` in its overlays, or another overlay undoes one of its fixed settings. |
 | `tries ledger shrank` | Someone removed keys from `hpo/tries.json`. Restore it from git. |

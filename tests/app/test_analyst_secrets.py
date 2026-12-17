@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from app.analyst import secrets
 
-SMTP = ("SMTP_USER", "SMTP_PASSWORD")  # the digest mailer's (app/market/mailer.py), also listed in .env.example
+SMTP = ("SMTP_USER", "SMTP_PASSWORD")  # the digest mailer's (app/shared/mailer.py), also listed in .env.example
 GOOD = {"ANGEL_API_KEY": "key123", "ANGEL_CLIENT_CODE": "A1", "ANGEL_MPIN": "9876", "ANGEL_TOTP_SECRET": "JBSWY3DPEHPK3PXP"}
 
 

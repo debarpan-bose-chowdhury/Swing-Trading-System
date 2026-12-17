@@ -1,14 +1,17 @@
 """Regime classification, weekly rebalance dates and persistence."""
 
 import random
+import tempfile
 import unittest
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 
 from app.analyst import regime
-from app.market import tradingcal
-from app.market.tradingcal import Calendar
+from app.shared import market
+from app.shared.market import Calendar
+from tests.app.store_helpers import make_store
 
 
 def series(values, start="2020-01-01"):
@@ -74,23 +77,22 @@ class RawRegimeTests(unittest.TestCase):
 class RebalanceDateTests(unittest.TestCase):
     def test_last_weekday_row_of_each_iso_week(self):
         idx = pd.DatetimeIndex(["2026-09-28", "2026-09-29", "2026-10-01", "2026-10-05", "2026-10-06"])  # Fri 10-02 holiday
-        got = [d.date().isoformat() for d in tradingcal.rebalance_dates(idx)]
+        got = [d.date().isoformat() for d in market.rebalance_dates(idx)]
         self.assertEqual(got, ["2026-10-01", "2026-10-06"])
 
     def test_weekend_sessions_are_ignored(self):
         idx = pd.DatetimeIndex(["2026-11-02", "2026-11-06", "2026-11-08"])  # Sunday Muhurat session
-        self.assertEqual([d.date().isoformat() for d in tradingcal.rebalance_dates(idx)], ["2026-11-06"])
+        self.assertEqual([d.date().isoformat() for d in market.rebalance_dates(idx)], ["2026-11-06"])
 
     def test_year_boundary_week_is_one_week(self):
         idx = pd.DatetimeIndex(["2025-12-29", "2025-12-31", "2026-01-01", "2026-01-02"])  # ISO week 1 of 2026
-        self.assertEqual([d.date().isoformat() for d in tradingcal.rebalance_dates(idx)], ["2026-01-02"])
+        self.assertEqual([d.date().isoformat() for d in market.rebalance_dates(idx)], ["2026-01-02"])
 
     def test_live_date_uses_the_calendar_and_the_whole_week_on_a_weekend(self):
-        cal = Calendar.__new__(Calendar)
-        cal.holidays, cal.special = {"2026-10-02"}, {"2026-10-03"}  # holiday Friday, special Saturday session
+        cal = Calendar({"2026-10-02": "holiday", "2026-10-03": "special"})  # holiday Friday, special Saturday session
         for today in (date(2026, 10, 1), date(2026, 10, 2), date(2026, 10, 4)):
             self.assertEqual(cal.live_rebalance_date(today), date(2026, 10, 1))
-        cal.holidays = {f"2026-10-0{d}" for d in range(5, 10)}
+        cal = Calendar(dict.fromkeys((f"2026-10-0{d}" for d in range(5, 10)), "holiday"))
         self.assertIsNone(cal.live_rebalance_date(date(2026, 10, 7)))
 
 
@@ -139,6 +141,27 @@ class HistoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IndexCloseTests(unittest.TestCase):
+    def store(self, closes):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        days = [d.date().isoformat() for d in pd.bdate_range("2026-01-05", periods=len(closes))]
+        frame = pd.DataFrame({"Ticker": "^NSEI", "Date": days, "Open": closes, "High": closes, "Low": closes, "Close": closes, "AdjClose": closes,
+                              "Volume": 0})  # fmt: skip
+        md = make_store(Path(tmp.name), [frame])
+        self.addCleanup(md.close)
+        return md
+
+    def test_the_regime_index_close_from_the_store_ascending(self):
+        close = regime.index_close(self.store([float(1000 + i) for i in range(5)]), {"regime": {"index": "^NSEI", "minRows": 5}})
+        self.assertEqual((list(close), close.index[0], close.index.is_monotonic_increasing), ([1000.0, 1001.0, 1002.0, 1003.0, 1004.0],
+                                                                                             pd.Timestamp("2026-01-05"), True))  # fmt: skip
+
+    def test_too_few_rows_fail(self):
+        with self.assertRaisesRegex(ValueError, "has 5 rows, need at least 6"):
+            regime.index_close(self.store([1000.0] * 5), {"regime": {"index": "^NSEI", "minRows": 6}})
 
 
 class ExposedRegimeNumbers(unittest.TestCase):

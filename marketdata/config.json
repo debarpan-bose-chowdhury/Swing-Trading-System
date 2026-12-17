@@ -1,0 +1,62 @@
+{
+  "_comment": "Defaults for python -m marketdata. A file named by MARKETDATA_CONFIG overrides any key here (unknown keys are refused). The source orders are PROVISIONAL placeholders (chosen: false) until Deba runs python -m marketdata verify on Beast and picks the main source and backups from its numbers (spec section 12); dailyBars starts with nse_files, today's app source. No futures or options are fetched (spec 6.11): an overlay may add sources.contractMaster and sources.contractBars blocks (an order and chosen, like the others) once a source for them exists, and both must name a source (one alone fetches nothing); underlyingAliases (null: NIFTY -> NIFTY 50, BANKNIFTY -> NIFTY BANK) maps a contract's underlying as the F&O source names it to the stored index or stock.",
+  "paths": {
+    "home": null
+  },
+  "historyStart": "2007-09-17",
+  "lock": {
+    "staleAfterHours": 6,
+    "readerWaitSeconds": 120
+  },
+  "session": {
+    "finalAfterIST": "20:00"
+  },
+  "sources": {
+    "dailyBars": { "order": ["nse_files", "smartapi", "yahoo"], "chosen": false },
+    "indexBars": { "order": ["nse_files", "smartapi", "yahoo"], "chosen": false },
+    "corporateActions": { "order": ["nse_files", "nse_site", "yahoo"], "chosen": false },
+    "instruments": { "order": ["nse_site", "nse_files", "smartapi"], "chosen": false },
+    "marketCaps": { "order": ["nse_site"], "chosen": false },
+    "holidays": { "order": ["nse_site"], "chosen": false },
+    "surveillance": { "order": ["nse_site"], "chosen": false },
+    "totalReturn": { "order": ["niftyindices"], "chosen": false }
+  },
+  "limits": {
+    "nse_files": { "callsPerSecond": 2, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
+    "nse_site": { "callsPerSecond": 1, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
+    "smartapi": { "callsPerSecond": 3, "minGapSeconds": 0.4, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
+    "yahoo": { "callsPerSecond": 1, "minGapSeconds": 15, "historyStart": "2007-09-17", "hourlyBudget": 2000, "symbolsPerCall": 50 },
+    "niftyindices": { "callsPerSecond": 1, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 }
+  },
+  "breaker": {
+    "tripAfter": 5
+  },
+  "quality": {
+    "minStocksPerDay": 1000,
+    "maxJumpWithoutAction": 0.35,
+    "rejectShareRollback": 0.20,
+    "maxFailuresInRow": 5,
+    "dormantAfterSessions": 5
+  },
+  "sampleCheck": {
+    "stocks": 25,
+    "priceTol": 0.005,
+    "volumeTol": 0.05
+  },
+  "indices": ["NIFTY 50", "NIFTY BANK", "SENSEX"],
+  "tri": ["NIFTY 50"],
+  "indexAliases": null,
+  "underlyingAliases": null,
+  "nseFiles": {
+    "_comment": "localDirs: folders read for a day's bhavcopy (<ISO day>.csv, or a <ISO day>.missing marker) before the network; a relative entry resolves against the repository root, so the default is the backtest's raw bhavcopy cache (spec 6.10). cacheDir: relative to the database folder.",
+    "cacheDir": "cache/nse_files",
+    "localDirs": ["backtest/data/bhav/raw"],
+    "tapeRules": null
+  },
+  "mail": {
+    "smtpHost": "<set at deployment>",
+    "smtpPort": 587,
+    "sender": "<set at deployment>",
+    "recipients": []
+  }
+}

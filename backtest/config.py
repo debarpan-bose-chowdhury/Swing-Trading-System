@@ -19,9 +19,9 @@ from pathlib import Path
 
 from app.analyst import common as analyst_common
 from app.fileio import read_json, read_json_inside
-from app.market.common import safe_path
 from app.risk import common as risk_common
 from app.risk import shadow
+from app.shared.files import safe_path
 
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
 
@@ -33,9 +33,9 @@ REPO_ROOT = os.path.realpath(Path(__file__).resolve().parents[1])
 OPTIONAL = {("strategy", "label"), *(("overrides", "analyst", "selector", k) for k in ("volAdjustDays", "keepRank", "rankers"))}
 OPEN = {("stress",)}  # blocks of named entries: an overlay may add a name
 # Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
-SECTIONS = ("window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "bhav", "universe", "compute",
+SECTIONS = ("window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "universe", "compute",
             "strategy", "engine", "ledger", "execution", "evaluation")
-RUN_SECTIONS = tuple(s for s in SECTIONS if s not in ("prep", "bhav"))
+RUN_SECTIONS = tuple(s for s in SECTIONS if s != "prep")
 
 
 def _is_date(v) -> bool:
@@ -177,28 +177,12 @@ def _overrides(cfg: dict) -> None:
 
 def _prep(cfg: dict) -> None:
     pr = cfg["prep"]
-    if not (_is_date(pr["dividendsFrom"]) and _num(pr["bigMovePct"], 0, 1) and _num(pr["dividendStepMin"], 0, 1) and _num(pr["dividendTolerance"], 0, 1)):
-        raise ValueError("prep: dividendsFrom an ISO date; bigMovePct, dividendStepMin, dividendTolerance in [0, 1]")
-
-
-def _bhav(cfg: dict) -> None:
-    bh = cfg["bhav"]
-    cols = {"symbol", "series", "open", "high", "low", "close", "prevClose", "volume", "value", "isin"}
-    if not (_is_date(bh["from"]) and bh["seriesKeep"] and all(isinstance(x, str) for x in bh["seriesKeep"])
-            and _is_date(bh["formats"]["legacy"]["until"]) and _is_date(bh["formats"]["udiff"]["from"])
-            and bh["formats"]["legacy"]["until"] < bh["formats"]["udiff"]["from"]
-            and all(set(f["columns"]) == cols and "{" in f["url"] for f in bh["formats"].values())
-            and all(_num(bh["crosscheck"][k], 0, 1) for k in ("closeTolerance", "volumeTolerance"))
-            and _num(bh["client"]["gapSeconds"]) and isinstance(bh["client"]["abortAfterFailures"], int) and bh["client"]["abortAfterFailures"] >= 1
-            and set(bh["probeDays"]) == set(bh["formats"]) and all(days and all(_is_date(d) for d in days) for days in bh["probeDays"].values())):
-        raise ValueError(
-            "bhav: from/probe dates ISO, seriesKeep non-empty, legacy.until before udiff.from, both formats map every column, tolerances in [0, 1]"
-        )
+    if not (_num(pr["bigMovePct"], 0, 1) and _num(pr["dividendStepMin"], 0, 1) and _num(pr["dividendTolerance"], 0, 1)):
+        raise ValueError("prep: bigMovePct, dividendStepMin, dividendTolerance in [0, 1]")
 
 
 def _universe(cfg: dict) -> None:
     un = cfg["universe"]
-    ly, ad = un["symbolChange"]["layout"], un["adjust"]
     if not (
         un["mode"] in ("today", "pit")
         and isinstance(un["rankWindow"], int)
@@ -207,23 +191,9 @@ def _universe(cfg: dict) -> None:
         and 1 <= un["rankMinObs"] <= un["rankWindow"]
         and isinstance(un["scopeTop"], int)
         and un["scopeTop"] >= 1
-        and _num(ad["minMove"], 0.05, 0.9)
-        and _num(ad["niceTolerance"], 0, 0.1)
-        and _num(ad["volumeTolerance"], 0, 0.9)
-        and _num(ad["tightTolerance"], 0, 0.1)
-        and _num(ad["crashSpike"], 1, 100)
-        and isinstance(ad["volumeWindow"], int)
-        and ad["volumeWindow"] >= 5
-        and isinstance(ad["minPost"], int)
-        and 1 <= ad["minPost"] <= ad["volumeWindow"]
         and isinstance(un["excludePattern"], str)
-        and isinstance(un["adjustValidated"], bool)
-        and (ly is None or (set(ly["fromEnd"]) == {"old", "new", "date"} and isinstance(ly["dateFormat"], str)))
     ):
-        raise ValueError(
-            "universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, adjust settings in range, "
-            "excludePattern a regex, symbolChange.layout null or {fromEnd: {old, new, date}, dateFormat}"
-        )
+        raise ValueError("universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, excludePattern a regex")
 
 
 MAX_WORKERS = 8  # the largest compute.workers and --workers
@@ -236,7 +206,7 @@ def _compute(cfg: dict) -> None:
 
 
 _CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "ladder": _ladder, "stress": _stress,
-           "surv": _surv, "overrides": _overrides, "prep": _prep, "bhav": _bhav, "universe": _universe, "compute": _compute,
+           "surv": _surv, "overrides": _overrides, "prep": _prep, "universe": _universe, "compute": _compute,
            "strategy": _strategy, "engine": _engine, "ledger": _ledger, "evaluation": _evaluation}
 
 

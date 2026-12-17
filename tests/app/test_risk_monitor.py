@@ -190,13 +190,13 @@ class SurveillanceExitTests(MonitorEnv):
         self.assertTrue({"ASM:XYZ", "TIGHT_BAND:ABC"} <= set(sig["warnings"]))
 
     def test_stale_list_up_to_3_trading_days_still_forces_exits(self):
-        (self.risk / "surveillance" / f"surveillance_{THURSDAY}.json").unlink()
+        self.no_surveillance(THURSDAY)
         self.surveillance(day="2026-09-21", gsm=["XYZ"])  # Mon, Thu is 3 trading days later
         a, = self.go()["actions"]
         self.assertEqual(a["ticker"], "XYZ")
 
     def test_a_list_older_than_3_trading_days_is_ignored(self):
-        (self.risk / "surveillance" / f"surveillance_{THURSDAY}.json").unlink()
+        self.no_surveillance(THURSDAY)
         self.surveillance(day="2026-09-18", gsm=["XYZ"])
         sig = self.go()
         self.assertEqual(sig["actions"], [])

@@ -1,0 +1,162 @@
+"""NSE archive file formats: the bhavcopy (legacy and UDiFF) and the daily index file, a port of the old bhavcopy downloader.
+
+URLs, column maps and quirks are those of the old downloader's config block and its parse(): the series kept, the earlier
+kept series winning when a symbol trades in two, a two-digit year read as such (seen in the 2020-07-13 file), and the 2007 layout
+without ISIN. A file's format is told from its header, so a cached or local file needs no date rule.
+"""
+
+import io
+from datetime import date
+
+import numpy as np
+import pandas as pd
+
+from marketdata.core.models import BAR_COLS
+from marketdata.providers.nse_common import SERIES_KEEP
+
+ARCHIVE = "https://nsearchives.nseindia.com"
+UDIFF_FROM = "2024-07-08"  # the first UDiFF day; the last legacy file is 2024-07-05
+MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+FORMATS = {
+    "legacy": {
+        "url": ARCHIVE + "/content/historical/EQUITIES/{yyyy}/{MON}/cm{dd}{MON}{yyyy}bhav.csv.zip",
+        "date": ("TIMESTAMP", "%d-%b-%Y"),
+        "columns": {
+            "symbol": "SYMBOL",
+            "series": "SERIES",
+            "open": "OPEN",
+            "high": "HIGH",
+            "low": "LOW",
+            "close": "CLOSE",
+            "prev_close": "PREVCLOSE",
+            "volume": "TOTTRDQTY",
+            "value": "TOTTRDVAL",
+            "isin": "ISIN",
+        },
+    },
+    "udiff": {
+        "url": ARCHIVE + "/content/cm/BhavCopy_NSE_CM_0_0_0_{yyyymmdd}_F_0000.csv.zip",
+        "date": ("TradDt", "%Y-%m-%d"),
+        "columns": {
+            "symbol": "TckrSymb",
+            "series": "SctySrs",
+            "open": "OpnPric",
+            "high": "HghPric",
+            "low": "LwPric",
+            "close": "ClsPric",
+            "prev_close": "PrvsClsgPric",
+            "volume": "TtlTradgVol",
+            "value": "TtlTrfVal",
+            "isin": "ISIN",
+        },
+    },
+}
+OPTIONAL = ("isin",)  # the 2007 legacy files have no ISIN column
+PRICES = ("open", "high", "low", "close", "prev_close", "volume", "value")
+INDEX_URL = ARCHIVE + "/content/indices/ind_close_all_{ddmmyyyy}.csv"
+INDEX_COLS = {
+    "name": "Index Name",
+    "date": "Index Date",
+    "open": "Open Index Value",
+    "high": "High Index Value",
+    "low": "Low Index Value",
+    "close": "Closing Index Value",
+    "change": "Points Change",
+    "volume": "Volume",
+    "turnover": "Turnover (Rs. Cr.)",
+}
+CRORE = 1e7  # the index file gives turnover in crores of rupees; bars hold rupees
+
+
+def bhav_url(day: str) -> str:
+    d = date.fromisoformat(day)
+    fmt = FORMATS["udiff" if day >= UDIFF_FROM else "legacy"]
+    return fmt["url"].format(yyyy=d.year, dd=f"{d.day:02d}", MON=MONTHS[d.month - 1], yyyymmdd=d.strftime("%Y%m%d"))
+
+
+def index_url(day: str) -> str:
+    return INDEX_URL.format(ddmmyyyy=date.fromisoformat(day).strftime("%d%m%Y"))
+
+
+def index_file_name(day: str) -> str:
+    return index_url(day).rsplit("/", 1)[1]
+
+
+def _to_iso(dates: pd.Series, fmt: str) -> pd.Series:
+    """ISO dates from text; a file that writes the year with two digits is read with %y instead of %Y."""
+    try:
+        return pd.to_datetime(dates, format=fmt).dt.strftime("%Y-%m-%d")
+    except ValueError:
+        if "%Y" not in fmt:
+            raise
+        return pd.to_datetime(dates, format=fmt.replace("%Y", "%y")).dt.strftime("%Y-%m-%d")
+
+
+def _numbers(col: pd.Series) -> np.ndarray:
+    return pd.to_numeric(col.str.replace(",", "", regex=False), errors="coerce").to_numpy(np.float64)
+
+
+def _read(text: bytes) -> pd.DataFrame:
+    df = pd.read_csv(io.BytesIO(text), dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    df.columns = [str(c).strip() for c in df.columns]
+    return df
+
+
+def parse_bhav(text: bytes, day: str) -> pd.DataFrame:
+    """BAR_COLS plus series and isin for the kept series of one day's bhavcopy, either format (told from the header).
+
+    Raises ValueError naming the columns the format expects but the file lacks, or the dates when the file is for another day."""
+    df = _read(text)
+    fmt = FORMATS["udiff" if "TckrSymb" in df.columns else "legacy"]
+    c, (date_col, date_fmt) = fmt["columns"], fmt["date"]
+    want = {**{k: v for k, v in c.items() if k not in OPTIONAL}, "date": date_col}
+    missing = [f"{k}={v}" for k, v in want.items() if v not in df.columns]
+    if missing:
+        raise ValueError(f"columns not found in the file: {', '.join(missing)} (file has {list(df.columns)[:12]})")
+    series = df[c["series"]].str.strip()
+    df = df.assign(kept_series=series, kept_rank=series.map({s: i for i, s in enumerate(SERIES_KEEP)}))
+    df = df[df["kept_rank"].notna()].sort_values("kept_rank", kind="stable")
+    df = df.drop_duplicates([c["symbol"], date_col], keep="first").sort_values(c["symbol"], kind="stable")
+    dates = _to_iso(df[date_col].str.strip(), date_fmt) if len(df) else pd.Series([], dtype=object)
+    if len(df) and set(dates) != {day}:
+        raise ValueError(f"file for {day} holds dates {sorted(set(dates))[:3]}")
+    out = pd.DataFrame({"symbol": df[c["symbol"]].str.strip().to_numpy(dtype=object), "date": np.full(len(df), day, dtype=object)})
+    for k in PRICES:
+        out[k] = _numbers(df[c[k]])
+    out["open_interest"] = np.nan
+    out["series"] = df["kept_series"].to_numpy(dtype=object)
+    isin = df[c["isin"]].str.strip().to_numpy(dtype=object) if c["isin"] in df.columns else np.full(len(df), "", dtype=object)
+    out["isin"] = np.where(isin == "", None, isin)
+    return out[[*BAR_COLS, "series", "isin"]].reset_index(drop=True)
+
+
+def parse_index(text: bytes, day: str) -> pd.DataFrame:
+    """BAR_COLS for every index in one day's ind_close_all file; symbol is the file's index name. prev_close is close - points change,
+    value the turnover in rupees; "-" cells are missing."""
+    df = _read(text)
+    missing = [v for k, v in INDEX_COLS.items() if k not in ("change", "volume", "turnover") and v not in df.columns]
+    if missing:
+        raise ValueError(f"columns not found in the index file: {', '.join(missing)} (file has {list(df.columns)[:12]})")
+    dates = _to_iso(df[INDEX_COLS["date"]].str.strip(), "%d-%m-%Y") if len(df) else pd.Series([], dtype=object)
+    if len(df) and set(dates) != {day}:
+        raise ValueError(f"index file for {day} holds dates {sorted(set(dates))[:3]}")
+
+    def col(key: str) -> np.ndarray:
+        name = INDEX_COLS[key]
+        return _numbers(df[name]) if name in df.columns else np.full(len(df), np.nan)
+
+    close = col("close")
+    return pd.DataFrame(
+        {
+            "symbol": df[INDEX_COLS["name"]].str.strip().to_numpy(dtype=object),
+            "date": np.full(len(df), day, dtype=object),
+            "open": col("open"),
+            "high": col("high"),
+            "low": col("low"),
+            "close": close,
+            "prev_close": close - col("change"),
+            "volume": col("volume"),
+            "value": col("turnover") * CRORE,
+            "open_interest": np.full(len(df), np.nan),
+        }
+    )[list(BAR_COLS)]

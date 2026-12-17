@@ -1,4 +1,5 @@
-"""Shared fixtures for the Risk Manager tests: a synthetic data tree (prices, buckets, ledger, targets, status files)."""
+"""Shared fixtures for the Risk Manager tests: a synthetic data tree (ledger, targets, status files) and a temp market data store (prices,
+market caps, surveillance lists, calendar) built from what the test sets, on first use after each change."""
 
 import argparse
 import copy
@@ -13,11 +14,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import COLS, IST
-from app.market.store import Store
-from app.market.tradingcal import Calendar
 from app.risk import run as risk_run
-from app.risk.common import Context, Portfolio, Report, load_config, read_json_or_none
+from app.risk import surveillance as risk_surveillance
+from app.risk.common import Context, Portfolio, Report, load_config
+from app.shared import market
+from app.shared.clock import IST
+from app.shared.files import read_json_or_none
+from app.shared.market import COLS
+from marketdata.api import MarketData
+from marketdata.core.models import Action
+from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
 CFG = load_config("run")  # read before the tests change the working directory
@@ -26,6 +32,8 @@ ANALYST = Path("app/config/analyst.json").read_text(encoding="utf-8")
 FRIDAY, THURSDAY = "2026-09-25", "2026-09-24"
 NOW = datetime(2026, 9, 25, 21, 45, tzinfo=IST)
 BOOK_COLS = ["ticker", "qty", "avg_price", "entry_date", "entry_source", "last_reconciled"]
+CAPS = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap in each of config.json's buckets
+FILLER = "ZZFILLER"  # a stock priced on the index's days when a test prices none: a store without stock bars is never fresh
 
 
 def bars(ticker: str, days, closes=None, rng: float = 9.0, base: float = 250.0, volume: float = 1e7, adj=None, opens=None) -> pd.DataFrame:
@@ -47,41 +55,56 @@ class Env(unittest.TestCase):
         self.addCleanup(os.chdir, previous)
         self.cfg = copy.deepcopy(CFG)
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
-            "risk": "data/risk", "market": "data/market", "analyst": "data/analyst", "upstreamStorage": "data/storage",
-            "metadataConfig": "config/config.json", "analystConfig": "config/analyst.json", "calendar": "config/cal.json",
-            "indices": "config/indices.json", "logs": "data/logs"}.items()}
+            "risk": "data/risk", "analyst": "data/analyst", "metadataConfig": "config/config.json", "analystConfig": "config/analyst.json",
+            "logs": "data/logs"}.items()}
         self.cfg["capital"]["cashFlowsFile"] = "config/cash_flows.csv"
         (self.root / "config").mkdir()
         (self.root / "config/config.json").write_text(META, encoding="utf-8")
         (self.root / "config/analyst.json").write_text(ANALYST, encoding="utf-8")
-        (self.root / "config/indices.json").write_text(json.dumps({"indices": ["^NSEI"]}))
+        self.analyst, self.risk = (self.root / "data" / n for n in ("analyst", "risk"))
+        self.prices: dict[str, pd.DataFrame] = {}  # ticker (^NSEI for the benchmark) -> its bars in COLS
+        self.cap_days: dict[str, dict[str, str]] = {}  # caps day -> symbol -> bucket
+        self.surv_rows: list[tuple] = []  # surveillance rows: date, list, symbol, stage
+        self.surv_gaps: list[str] = []
+        self.store_actions: list[Action] = []  # corporate actions, first seen on their ex-date (the store adjusts on read)
+        self.running: datetime | None = None  # an update still writing, its last write then (make_store's running)
+        self._md: MarketData | None = None
         self.set_calendar(["2026-10-02"])
-        self.market, self.analyst, self.risk = (self.root / "data" / n for n in ("market", "analyst", "risk"))
-        self.store, self.idx_store = Store(self.market, cutoff=""), Store(self.market / "indices", cutoff="")
         self.days = [d.date().isoformat() for d in pd.bdate_range(end=FRIDAY, periods=400)]
         self.cfg["mail"] = {"smtpHost": "<set at deployment>", "smtpPort": 587, "sender": "<set at deployment>", "recipients": ["<set at deployment>"]}
         self.index()
-        self.market_status()
         self.ledger_status()
         self.flows([("2026-01-01", "OPENING", 700000)])
         self.buckets(SmallCap=[], MidCap=[], LargeCap=[])
         self.regimes([(FRIDAY, "BULL", "BULL")])
         self.book([])
 
+    # --- the market data store ---
+    @property
+    def md(self) -> MarketData:
+        """The temp store holding what the test has set so far (rebuilt after a change)."""
+        if self._md is None:
+            frames = dict(self.prices)
+            if all(t.startswith("^") for t in frames):
+                frames[FILLER] = bars(FILLER, frames["^NSEI"].Date if "^NSEI" in frames else self.days)
+            caps = pd.DataFrame([(s, day, CAPS[b]) for day, by in self.cap_days.items() for s, b in by.items()], columns=["symbol", "date", "market_cap"])
+            lists = pd.DataFrame(self.surv_rows, columns=["date", "list", "symbol", "stage"])
+            self._md = make_store(self.root, list(frames.values()), holidays=self.holidays, special=self.special, caps=caps, lists=lists,
+                                  actions=self.store_actions, gaps=self.surv_gaps, running=self.running)  # fmt: skip
+            self.addCleanup(self._md.close)
+        return self._md
+
+    def changed(self) -> None:
+        self._md = None
+
     # --- inputs ---
     def set_calendar(self, holidays=(), special=()):
-        Path(self.cfg["paths"]["calendar"]).write_text(json.dumps({"holidays": list(holidays), "specialSessions": list(special)}))
+        self.holidays, self.special = list(holidays), list(special)
+        self.changed()
 
     def index(self, closes=None, days=None):
-        days = days or self.days
-        self.idx_store.upsert("NSEI", bars("^NSEI", days, closes, rng=0.0, base=20000.0))
-
-    def market_status(self, status="ok", last=FRIDAY, lock=False):
-        self.market.mkdir(parents=True, exist_ok=True)
-        (self.market / "status.json").write_text(json.dumps({"status": status, "stage": "updator", "lastTradingDay": last}))
-        (self.market / ".lock").unlink(missing_ok=True)
-        if lock:
-            (self.market / ".lock").write_text("1")
+        self.prices["^NSEI"] = bars("^NSEI", days or self.days, closes, rng=0.0, base=20000.0)
+        self.changed()
 
     def ledger_status(self, status="ok", good=FRIDAY, untracked=()):
         self.analyst.mkdir(parents=True, exist_ok=True)
@@ -91,10 +114,10 @@ class Env(unittest.TestCase):
         pd.DataFrame(rows, columns=["date", "type", "amount_inr"]).assign(note="").to_csv("config/cash_flows.csv", index=False)
 
     def buckets(self, day="2026-09-21", **symbols):
-        storage = Path(self.cfg["paths"]["upstreamStorage"])
-        storage.mkdir(parents=True, exist_ok=True)
-        for b, syms in symbols.items():
-            pd.DataFrame({"Symbol": syms, "MarketCap": 1, "InceptionDate": "2000-01-01"}).to_csv(storage / f"{b}_{day}.csv", index=False)
+        """The market caps of day put each symbol in its bucket (a bucket not named keeps its symbols of that day)."""
+        by = {s: b for s, b in self.cap_days.get(day, {}).items() if b not in symbols}
+        self.cap_days[day] = by | {s: b for b, syms in symbols.items() for s in syms}
+        self.changed()
 
     def regimes(self, rows):
         (self.analyst / "regime").mkdir(parents=True, exist_ok=True)
@@ -103,8 +126,8 @@ class Env(unittest.TestCase):
 
     def price(self, ticker, closes=None, **kw):
         days = kw.pop("days", self.days)
-        self.store.fresh(ticker).unlink(missing_ok=True)  # a price call always replaces the history
-        self.store.upsert(ticker, bars(ticker, days, closes, **kw))
+        self.prices[ticker] = bars(ticker, days, closes, **kw)  # a price call always replaces the history
+        self.changed()
 
     def book(self, rows):
         """rows: (ticker, qty, avg_price, entry_date[, entry_source])."""
@@ -136,18 +159,24 @@ class Env(unittest.TestCase):
         (folder / f"targets_{day}.json").write_text(json.dumps(t))
         return t
 
-    def surveillance(self, day=FRIDAY, gsm=(), t2t=(), asm=None, bands=None, sources=None):
-        folder = self.risk / "surveillance"
-        folder.mkdir(parents=True, exist_ok=True)
-        data = {"asOf": day, "fetchedAt": f"{day}T20:17:00+05:30", "sources": sources or dict.fromkeys(("asm", "gsm", "t2t", "bands"), "ok"),
-                "asm": {"LT": asm or {}, "ST": {}}, "gsm": dict.fromkeys(gsm, 1), "t2t": list(t2t), "bandPct": bands or {}}
-        (folder / f"surveillance_{day}.json").write_text(json.dumps(data))
+    def surveillance(self, day=FRIDAY, gsm=(), t2t=(), asm=None, bands=None):
+        """The day's lists in the store, as marketdata's update stores them (GSM stage 1, T2T series BE)."""
+        self.surv_rows = [r for r in self.surv_rows if r[0] != day] + [
+            *((day, "ASM", s, str(v)) for s, v in (asm or {}).items()), *((day, "GSM", s, "1") for s in gsm),
+            *((day, "T2T", s, "BE") for s in t2t), *((day, "BAND", s, f"{v:g}") for s, v in (bands or {}).items())]
+        if not any(r[0] == day for r in self.surv_rows):  # a stored day always holds the price-band list
+            self.surv_rows.append((day, "BAND", "ZZBAND", "20"))
+        self.changed()
+
+    def no_surveillance(self, day=FRIDAY):
+        """The store holds no lists for day."""
+        self.surv_rows = [r for r in self.surv_rows if r[0] != day]
+        self.changed()
 
     # --- helpers ---
     def set_day(self, asof, targets_expected=False):
-        """Make asof the run day: statuses, ledger and the run time (21:45 IST) all point at it."""
+        """Make asof the run day: the ledger status and the run time (21:45 IST) point at it."""
         self.asof = asof
-        self.market_status(last=asof)
         self.ledger_status(good=asof)
         return datetime.fromisoformat(f"{asof}T21:45:00+05:30")
 
@@ -156,10 +185,11 @@ class Env(unittest.TestCase):
 
     def context(self, asof=None, targets=None, last_good=None, rebalance=None) -> Context:
         asof = asof or self.asof
-        cal = Calendar(self.cfg["paths"]["calendar"])
-        ctx = Context(self.cfg, asof, cal, Store(self.market, cutoff=""), LOG, risk_run.bucket_symbols(self.cfg, asof), last_good=last_good,
-                      targets=targets, surv=__import__("app.risk.surveil", fromlist=["load"]).load(self.cfg, cal, asof),
-                      rebalance=targets is not None if rebalance is None else rebalance)
+        md = self.md
+        cal = market.calendar(md)
+        ctx = Context(self.cfg, asof, cal, md, LOG, risk_run.bucket_symbols(md, self.cfg, asof), last_good=last_good, targets=targets,
+                      surv=risk_surveillance.load(md, self.cfg, cal, asof), rebalance=targets is not None if rebalance is None else rebalance,
+                      reader=market.history)
         return ctx
 
     def portfolio(self, book=None, cash=700000.0) -> Portfolio:
@@ -169,7 +199,7 @@ class Env(unittest.TestCase):
 
     def run_risk(self, now=NOW, force=False):
         report = Report("run")
-        risk_run.run(self.cfg, now, LOG, report, argparse.Namespace(force=force, check=False))
+        risk_run.run(self.cfg, now, LOG, report, argparse.Namespace(force=force, check=False), self.md)
         return report
 
     def signals(self, day=None):

@@ -30,7 +30,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
 - **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age or the clock says; one with a dead PID, or holding no PID and written before the last boot, is stale and is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). The guard holds the taker's PID and a guard left behind is judged the same way: a stale one is removed with a warning, a live one or one holding no PID written since the boot gives exit 2. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test.
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
-- **`read_json_or_none`** (`app/market/common.py`): only for state files that may be missing or unreadable, which give `None`; configs and every other input use `read_json`.
+- **`read_json_or_none`** (`app/shared/files.py`): only for state files that may be missing or unreadable, which give `None`; configs and every other input use `read_json`.
 - **Storage swaps:** build aside, rename through `.old`, and recover leftovers on start.
 
 *Check:*
@@ -169,4 +169,6 @@ A suppression without a reason fails `test_conventions::test_exceptions_have_rea
 | §9 `ANN001` | `hpo/core` | 30 gaps, fixed in PR-H | Architects |
 | §13 format | whole repo | Adopted in PR-W, after `marketdata/` | Architects |
 | §14 SHA pin | `CI-CD@main` reusable workflows | The owner's pipeline and update model | Deba |
-| §7 one implementation | `app.market.common` names that `marketdata/` imports | Kept as delegations until PR-W | Architects |
+| §7 standalone; §1, §3, §4, §9 | `marketdata/`, `tests/marketdata/` | Fully standalone: `marketdata/` imports nothing from `app/` (`tests/marketdata/test_boundary.py`), so its writes, lock, logs and exit codes are its own; the conventions pass after the market data merge brings them under §1, §3, §4 and §9 and adds it to `tests/hpo/test_fileio_contract.py`. Until then `test_raw_writes` leaves it out (`PENDING` in `test_conventions.py`) and ruff's `per-file-ignores` lift `T20` and `ANN201` there | Pending: conventions pass |
+| §16 reasons | `marketdata/`, `tests/marketdata/` | Their `# noqa: E731` comments give no reason yet; `test_exceptions_have_reasons` leaves them out until the conventions pass | Pending: conventions pass |
+| §10 no network | `tests/marketdata/` | No `conftest.py` with `block_network` yet (each test fakes its sources); `test_suites_use_netguard` leaves it out until the conventions pass | Pending: conventions pass |

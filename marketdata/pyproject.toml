@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-marketdata"
+version = "0.1.0"
+description = "Market data module for the Swing-Trading-System: one store and one read API for every price, index and reference data set (personal use)"
+requires-python = ">=3.12"
+dependencies = ["duckdb>=2,<3", "pandas>=3.0", "numpy", "pyarrow>=20", "requests>=2.31", "yfinance>=1.7"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
+
+[tool.uv]
+# Same duckdb, numpy, pandas, pyarrow and yfinance as the root uv.lock, so the module runs here as it does in the app and backtest envs that import it.
+# duckdb above all: this env writes the store and those envs read it, so both sides must agree on the file format.
+constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1", "yfinance==1.7.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/marketdata"]
+pythonpath = [".."]
+markers = ["slow: a long test, skipped unless MARKETDATA_SLOW=1"]
+
+[tool.setuptools]
+packages = []

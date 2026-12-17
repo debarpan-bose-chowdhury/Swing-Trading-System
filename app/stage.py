@@ -1,4 +1,4 @@
-"""The one stage runner of app/'s four packages (market, analyst, risk, metadata).
+"""The one stage runner of app/'s two stage packages (analyst, risk).
 
 A stage's `__main__` calls its package's run_stage (this module's, with the package's Component bound). The runner parses the
 command line (app.cli.parser: a usage error exits 1) and answers `--check` with no log file, lock or write. Otherwise it logs to
@@ -150,7 +150,7 @@ def run_stage(component: Component, stage: str, run: Callable, argv: list[str] |
 
 
 def _finish(component: Component, cfg: dict, report: object, log: logging.Logger) -> None:
-    from app.market import mailer  # local import keeps smtplib out of the other modules
+    from app.shared import mailer  # local import keeps smtplib out of the other modules
 
     now = datetime.now(IST)
     component.finish(cfg, report, now)
@@ -161,7 +161,7 @@ def _mail_invalid_config(component: Component, stage: str, now: datetime, log: l
     """A failed digest for a config that does not load, when the file still has a mail block."""
     if component.report is None:
         return
-    from app.market import mailer
+    from app.shared import mailer
 
     try:
         raw = fileio.read_json(component.config_file())

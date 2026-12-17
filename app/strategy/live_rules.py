@@ -20,11 +20,11 @@ import pandas as pd
 
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector
-from app.market.tradingcal import rebalance_dates
 from app.risk import common as risk_common
 from app.risk import nav
 from app.risk import run as risk_run
 from app.risk.common import TABLES, Context, Portfolio
+from app.shared.market import rebalance_dates
 from app.strategy import live_rules_tunables
 from app.strategy.base import Decision, Order, View
 from app.strategy.tunable import LinearConstraint, TunableParam, read_value, write_paths

@@ -1,0 +1,103 @@
+"""niftyindices.com: Nifty 50 TRI through the HttpClient, and the hand-downloaded CSV import (same reading as the old prep stage's
+read_benchmark, deleted at cleanup: its output on these files was frozen in fixtures/frozen/old_tri_csv.json)."""
+
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from marketdata.core.models import TRI_COLS
+from marketdata.errors import SourceError
+from marketdata.providers.http import HttpClient
+from marketdata.providers.niftyindices import TRI_URL, NiftyIndices, import_tri_csv
+from marketdata.services.ratelimit import Breaker
+from tests.marketdata import contract
+from tests.marketdata.nse_fakes import NoBucket, Response
+
+FIXTURES = Path(__file__).parent / "fixtures" / "niftyindices"
+CSV = FIXTURES / "NIFTY50_TRI_2023-12-20_2024-01-12.csv"
+OLD = json.loads((Path(__file__).parent / "fixtures" / "frozen" / "old_tri_csv.json").read_text(encoding="utf-8"))
+
+
+class JsonSession:
+    def __init__(self, answer: bytes | int):
+        self.answer = answer
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    def request(self, method, url, params=None, json=None, headers=None, timeout=None):
+        self.calls.append((method, url, json))
+        return Response(self.answer, b"") if isinstance(self.answer, int) else Response(200, self.answer)
+
+
+def source(answer=None):
+    session = JsonSession((FIXTURES / "tri_answer.json").read_bytes() if answer is None else answer)
+    return NiftyIndices(HttpClient("niftyindices", NoBucket(), Breaker(), None, {}, session=session)), session
+
+
+def test_contract_and_values():
+    src, session = source()
+    df = contract.check_tri(src, "NIFTY 50", "2023-12-20", "2024-01-12")
+    assert len(df) == 17 and df.date.is_monotonic_increasing and set(df["index"]) == {"NIFTY 50"}
+    old = OLD["fixture.csv"]  # the CSV and the API answer hold the same values
+    assert list(df.date) == old["date"] and list(df.value) == old["close"]
+    method, url, body = session.calls[0]
+    assert (method, url) == ("POST", TRI_URL)
+    assert json.loads(body["cinfo"].replace("'", '"')) == {"name": "NIFTY 50", "startDate": "20-Dec-2023", "endDate": "12-Jan-2024", "indexName": "NIFTY 50"}
+    assert src.credentials == () and src.limits.calls_per_second == 1
+
+
+def test_range_is_asked_a_year_at_a_time_and_cut_to_the_range():
+    src, session = source()
+    df = src.tri("NIFTY 50", "2022-12-01", "2024-01-05")
+    spans = [json.loads(b["cinfo"].replace("'", '"')) for _, _, b in session.calls]
+    assert [(s["startDate"], s["endDate"]) for s in spans] == [("01-Dec-2022", "30-Nov-2023"), ("01-Dec-2023", "05-Jan-2024")]
+    assert df.date.max() == "2024-01-05" and df.date.is_unique
+
+
+def test_bad_answers():
+    src, _ = source(json.dumps({"d": "[]"}).encode())
+    assert src.tri("NIFTY 50", "2024-01-01", "2024-01-05").empty
+    src, _ = source(b'{"unexpected": 1}')
+    with pytest.raises(SourceError, match="no 'd'"):
+        src.tri("NIFTY 50", "2024-01-01", "2024-01-05")
+    src, _ = source(500)
+    with pytest.raises(SourceError):
+        src.tri("NIFTY 50", "2024-01-01", "2024-01-05")
+
+
+def test_tri_csv_import_matches_old(tmp_path):
+    variants = {"fixture.csv": CSV.read_text(encoding="utf-8")}
+    days = ["2020-01-01", "2020-01-02", "2020-01-03"]
+    variants["dashes.csv"] = " date ,TotalReturnsIndex\n" + "\n".join(f"{pd.Timestamp(d):%d-%b-%Y},{1000 + i}" for i, d in enumerate(days)) + "\n"
+    variants["close.csv"] = "Date,CLOSE\n" + "\n".join(f"{d},{2000 + i}.5" for i, d in enumerate(days)) + "\n"
+    variants["both.csv"] = "Date,Close,Total Returns Index\n" + "\n".join(f"{pd.Timestamp(d):%d %b %Y},{500 + i},{3000 + i}" for i, d in enumerate(days)) + "\n"
+    variants["dupes.csv"] = "Date,Close\n01 Jan 2020,1\n01 Jan 2020,1\n02 Jan 2020,2\n"
+    for name, text in variants.items():
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        new = import_tri_csv(path)
+        assert tuple(new.columns) == TRI_COLS, name
+        assert list(new.date) == OLD[name]["date"], name
+        assert new.value.tolist() == OLD[name]["close"], name
+        assert new.value.dtype == "float64" and set(new["index"]) == {"NIFTY 50"}, name  # always float (the old frame was int64 for whole numbers)
+    assert sorted(OLD) == sorted(variants)
+    assert set(import_tri_csv(CSV, name="NIFTY BANK")["index"]) == {"NIFTY BANK"}
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("When,Price\n01 Jan 2020,1\n", "needs a Date column"),
+        ("Date,Close\n01 Jan 2020,1\n01 Jan 2020,2\n", "two different closes on 2020-01-01"),
+        ("Date,Close\n01 Jan 2020,0\n", "no usable close on 2020-01-01"),
+        ("Date,Close\n2020/01/01,1\n", "unreadable date"),
+        ("Date,Close\n", "no rows"),
+    ],
+)
+def test_tri_csv_refusals_match_old(tmp_path, text, message):
+    """The old reader refused each of these with the same message (checked before it was deleted)."""
+    path = tmp_path / "bad.csv"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        import_tri_csv(path)

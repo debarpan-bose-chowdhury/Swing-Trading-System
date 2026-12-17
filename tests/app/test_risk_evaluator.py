@@ -4,17 +4,20 @@ import argparse
 import json
 import math
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
 from app.analyst.journal import COLS as JOURNAL_COLS
 from app.cli import Gate
-from app.market.common import IST
 from app.risk import common, evaluate, evaluator, tax
 from app.risk.common import Report
+from app.shared.clock import IST
+from marketdata.errors import Busy
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
+from tests.app.store_helpers import status_sessions
 
 
 def series(values, start="2026-01-05"):
@@ -322,11 +325,11 @@ class PositionRowTests(Env):
     def test_positions_rows_value_day_pl_and_drawdown_from_the_high(self):
         self.price("XYZ", closes=[100.0] * 397 + [120.0, 110.0, 108.0])
         held = [{"ticker": "XYZ", "qty": 10, "trackStart": self.days[-3], "avgCostInr": 100.0}]
-        from app.risk.common import history
-        row, = evaluator.positions_rows(FRIDAY, held, self.store, history)
+        from app.shared.market import history
+        row, = evaluator.positions_rows(FRIDAY, held, self.md, history)
         self.assertEqual((row["value"], row["day_pl"], row["close"]), (1080.0, -20.0, 108.0))
         self.assertAlmostEqual(row["drawdown"], 108 / 120 - 1, places=5)
-        self.assertEqual(evaluator.positions_rows(FRIDAY, [{**held[0], "ticker": "NONE"}], self.store, history), [])
+        self.assertEqual(evaluator.positions_rows(FRIDAY, [{**held[0], "ticker": "NONE"}], self.md, history), [])
 
 
 class EvaluateStageTests(JournalEnv):
@@ -366,7 +369,7 @@ class EvaluateStageTests(JournalEnv):
 
     def go(self, now=None, force=False):
         report = Report("evaluate")
-        evaluate.run(self.cfg, now or self.now, LOG, report, argparse.Namespace(force=force))
+        evaluate.run(self.cfg, now or self.now, LOG, report, argparse.Namespace(force=force), self.md)
         return report
 
     def test_writes_position_rows_and_friday_statistics_and_tax(self):
@@ -408,6 +411,34 @@ class EvaluateStageTests(JournalEnv):
         report = self.go(datetime(2026, 9, 28, 7, 45, tzinfo=IST))
         self.assertEqual(report.status(), "failed")
         self.assertIn("no NAV rows", report.error)
+
+    def test_an_update_still_running_is_a_gate_and_on_the_final_attempt_a_failed_evaluation(self):
+        """Position rows read the store's prices: never while a market data update or backfill is writing it (review C1)."""
+        self.running = self.now - timedelta(minutes=10)
+        self.changed()
+        with self.assertRaisesRegex(Gate, "a market data update or backfill is still running"):
+            self.go()
+        self.assertFalse((self.risk / "nav/positions_daily.csv").exists())
+        final = datetime(2026, 9, 28, 7, 45, tzinfo=IST)
+        self.running = final - timedelta(minutes=10)
+        self.changed()
+        self.assertIn("a market data update or backfill is still running", self.go(final).error)
+
+    def test_the_running_check_reads_the_status_in_the_snapshot_of_the_position_rows(self):
+        """No update can start between the "no run in progress" check and the position rows' reads: one reading() session (review 2
+        I-B)."""
+        with status_sessions(self.md) as seen:
+            self.assertEqual(self.go().status(), "ok")
+        self.assertTrue(seen and all(seen), seen)
+
+    def test_a_store_held_by_the_update_is_a_gate_and_on_the_final_attempt_a_failed_evaluation(self):
+        """Busy reading the positions' prices goes through the final-attempt rule (review I5)."""
+        with patch.object(type(self.md), "reading", side_effect=Busy("held")):
+            with self.assertRaisesRegex(Gate, "the market data update is still writing the store"):
+                self.go()
+            report = self.go(datetime(2026, 9, 28, 7, 45, tzinfo=IST))
+        self.assertEqual(report.status(), "failed")
+        self.assertIn("the market data update is still writing the store", report.error)
 
     def test_a_missing_nav_row_fails_the_evaluation(self):
         path = self.risk / "nav/nav_shadow.csv"
