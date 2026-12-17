@@ -7,6 +7,15 @@ tests
 build
 dist
 *.egg-info
+# local data, temp files of a write a crash cut short, and tool caches and coverage: never part of an image
+app/data/
+*.tmp
+**/*.tmp
+.ruff_cache
+**/.ruff_cache
+.pytest_cache
+.coverage
+coverage*.xml
 
 .env
 *.env
