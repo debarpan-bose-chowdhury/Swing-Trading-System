@@ -1,4 +1,5 @@
-"""Numbered schema migrations. Migration 1 is schema.sql; once shipped, a change adds the next number and never edits an applied one."""
+"""Numbered schema migrations. Migration 1 is schema.sql; once shipped, a change adds the next number and never edits an applied one
+(a new spelling of the same types, as VARCHAR to TEXT, changes nothing a store holds and is not a change)."""
 
 from contextlib import suppress
 from pathlib import Path
