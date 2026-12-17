@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from marketdata.core.models import BAR_COLS, Action, Instrument
+from marketdata.core.names import kept_links, older_names
 from marketdata.errors import Busy
 from marketdata.storage.duckdb_store import DB_NAME, Store
 from marketdata.storage.migrations import MIGRATIONS
@@ -573,6 +574,23 @@ def test_keep_one_link_prefers_an_exact_link_then_the_latest_and_ignores_refused
         w.add_links(links(("EEE", "FFF", "2020-04-01"), source="ISIN"), inferred=True)  # a later inferred one never replaces it
         w.keep_one_link([("EEE", "FFF")], "ISIN")
     assert store.links().query("old == 'EEE'")[["date", "inferred"]].values.tolist() == [["2020-03-02", False]]
+
+
+def test_an_old_symbol_follows_the_link_the_readers_keep(store):
+    """A reused old symbol: seen OLD -> AAA (2015), inferred OLD -> BBB later (2020, a company listed in 2018), the older rename learnt
+    last, so the two never merge. The store followed the latest link and filed a 2014 bar of OLD under BBB, listed four years later,
+    while the readers (core.names.kept_links) follow the seen link and name AAA."""
+    with store.write(None, 1) as w:
+        ids = w.upsert_instruments([equity("AAA"), equity("BBB", listed="2018-01-01")])
+    with store.write(None, 2) as w:
+        w.add_links(links(("OLD", "BBB", "2020-03-02")), inferred=True)
+        w.add_links(links(("OLD", "AAA", "2015-01-05")))
+    assert store.links()[["new", "refused"]].values.tolist() == [["AAA", False], ["BBB", False]]
+    with store.write(None, 3) as w:
+        w.upsert_bars(bars("OLD", ["2014-06-02"]))
+    assert store.bars(None, None, None).instrument_id.tolist() == [ids["AAA"]]
+    assert older_names(kept_links(store.links()), None)["OLD"] == "AAA"
+    assert sorted(store.instruments("equity").instrument_id) == sorted(ids.values())  # nothing merged
 
 
 def test_keep_one_link_ignores_refused_links(store):

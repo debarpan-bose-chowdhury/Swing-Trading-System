@@ -42,6 +42,7 @@ import pandas as pd
 from marketdata.core.calendar import IST, STATUSES
 from marketdata.core.links import ISIN_SOURCE, combine, resolve
 from marketdata.core.models import BAR_COLS, CAP_COLS, SURV_COLS, TRI_COLS, Action, Instrument, Kind
+from marketdata.core.names import kept_links
 from marketdata.errors import Busy
 from marketdata.storage import migrations
 from marketdata.storage.lock import WriterLock
@@ -199,10 +200,12 @@ class _Link(NamedTuple):
 
 class _Ids:
     """The stored instruments and the symbol links not refused, to map (kind, symbol, date) to an instrument_id and to judge links.
-    rows: id -> instrument fields (listed and delisted as ISO text or None, first_seen as ISO text); links: old, new, date (ISO text)."""
+    rows: id -> instrument fields (listed and delisted as ISO text or None, first_seen as ISO text); links: old, new, date (ISO text),
+    inferred, refused. An old symbol follows the link the readers follow (core.names.kept_links): a seen link before an inferred one,
+    then the latest."""
 
     def __init__(self, rows: dict[int, dict], links: pd.DataFrame):
-        chains = combine(links.sort_values(["date", "old", "new"], ascending=[False, True, True]))  # an old symbol follows its latest link
+        chains = combine(kept_links(links))
         self.newest = resolve(chains)
         self.next = dict(zip(chains.old, chains.new, strict=True))
         self.since = dict(zip(chains.old, chains.date, strict=True))  # old symbol -> the day it moved
@@ -865,7 +868,8 @@ class Writer:
                 [sorted(set(kinds))],
             ).fetchall()
         }
-        links = self._con.sql("SELECT old, new, CAST(date AS VARCHAR) AS date FROM symbol_links WHERE NOT refused").to_arrow_table().to_pandas()
+        links = self._con.sql("SELECT old, new, CAST(date AS VARCHAR) AS date, inferred, refused FROM symbol_links WHERE NOT refused")
+        links = links.to_arrow_table().to_pandas()
         gone = {(link.old, link.new, link.date) for link in skip}
         if gone:
             links = links[[key not in gone for key in zip(links.old, links.new, links.date, strict=True)]]
