@@ -236,7 +236,7 @@ def test_lock_file_content_is_logged_only_as_checked_fields(tmp_path, caplog):
         with WriterLock(tmp_path, stale_after_hours=6):
             pass
     assert "\n" not in caplog.text.strip() and "\r" not in caplog.text and "forged" not in caplog.text
-    assert "PID 424242, host ?, started ?" in caplog.text
+    assert "held by PID 424242)" in caplog.text  # only the int PID is logged, never the file's text
     assert lock_mod.describe({"pid": 7, "host": "BEAST", "started": "2026-12-14T20:30:00+05:30"}) == (
         "PID 7, host BEAST, started 2026-12-14T20:30:00+05:30"
     )

@@ -160,7 +160,10 @@ class WriterLock:
             why = self._stale(now)
             if now != held or why is None:  # a racing writer took it over first, or it came alive
                 raise Busy(f"another writer holds {self.path}: {describe(now)}")
-            log.warning("Reclaiming the writer lock %s (%s): %s", self.path, why, describe(held))
+            pid = held.get("pid") if held else None
+            holder = int(pid) if isinstance(pid, int) and not isinstance(pid, bool) else "unknown"
+            # Only the path, a fixed reason and an int go into the log: nothing read from the file as text (log injection)
+            log.warning("Reclaiming the writer lock %s (%s; held by PID %s)", self.path, why, holder)
             self.path.unlink(missing_ok=True)
             try:
                 self._create(mine)
@@ -229,5 +232,5 @@ class WriterLock:
         if held.get("host") != socket.gethostname() or not isinstance(held.get("pid"), int):
             return None  # another host's PID: only age reclaims
         if not (self._alive or pid_alive)(held["pid"]):
-            return f"PID {held['pid']} is not running"
+            return "its process is not running"
         return None
