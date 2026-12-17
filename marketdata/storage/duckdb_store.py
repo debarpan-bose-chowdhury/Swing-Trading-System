@@ -53,6 +53,7 @@ FIRST_WAIT, LONGEST_WAIT = 0.05, 2.0  # seconds between open attempts: doubling 
 KINDS = get_args(Kind)
 RUN_STATUSES = ("ok", "failed", "partial", "behind")
 RUN_KINDS = ("run", "maintenance")  # an update or backfill; a write by hand (import-tri, clear-refusal), never "the last run"
+ENDED_UNFINISHED = "ended without finishing (crash or power cut)"  # a run whose mark the next run closes (start_run)
 MARK = "mark."  # meta keys of the run marks (Store.mark, Writer.set_mark)
 UNDERLYING_KINDS = ("index", "equity", "future")
 
@@ -540,12 +541,13 @@ class Store:
     def start_run(self, run_id: int) -> None:
         """Mark an update or backfill run as running (its runs row, before its first write) until finish_run, so a reader can tell
         the store is still being written: each step commits on its own. A mark another run left (it died before finish_run; this run
-        holds the writer lock now) is closed. While the run runs, finished is the time of its newest write."""
+        holds the writer lock now) is closed and that run set failed, its error kept or else ENDED_UNFINISHED. While the run runs,
+        finished is the time of its newest write."""
         with self._writing() as con:
             now = self._utcnow()
             con.execute("BEGIN TRANSACTION")
             try:
-                con.execute("UPDATE runs SET running = false WHERE running")
+                con.execute("UPDATE runs SET running = false, status = 'failed', error = coalesce(error, ?) WHERE running", [ENDED_UNFINISHED])
                 con.execute(
                     """INSERT INTO runs (run_id, started, finished, status, day, writes, failed, error, kind, running)
                        VALUES (?, ?, ?, 'ok', NULL, 0, 0, NULL, 'run', true)""",

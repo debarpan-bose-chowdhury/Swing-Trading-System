@@ -253,7 +253,9 @@ def test_surveillance_list_empty_in_the_newest_snapshot_has_no_members(store):
     seed(store, ("AAA", "BBB"))
     with store.write("2020-01-03", 2) as w:
         w.upsert_surveillance(
-            pd.DataFrame({"date": ["2020-01-02", "2020-01-02", "2020-01-03"], "list": ["ASM", "GSM", "GSM"], "symbol": ["AAA", "BBB", "BBB"], "stage": ["1", "I", "I"]}),
+            pd.DataFrame(
+                {"date": ["2020-01-02", "2020-01-02", "2020-01-03"], "list": ["ASM", "GSM", "GSM"], "symbol": ["AAA", "BBB", "BBB"], "stage": ["1", "I", "I"]}
+            ),
             source="nse_site",
         )
     assert store.surveillance(None)[["date", "list", "symbol"]].values.tolist() == [["2020-01-03", "GSM", "BBB"]]
@@ -1008,3 +1010,21 @@ def test_a_new_run_closes_the_mark_a_dead_run_left(store):
     assert store.running()["run_id"] == 5
     store.finish_run(5, "ok")
     assert store.running() == {}
+
+
+def test_the_run_whose_mark_is_closed_is_set_failed(store):
+    """A run that never reached finish_run did not end ok, whatever its writes counted; an error it already had is kept."""
+    store.start_run(4)
+    seed(store, run_id=4)  # its one write counted it ok
+    store.start_run(5)
+    store.start_run(6)  # run 5 wrote nothing
+    store.finish_run(6, "ok")
+    runs = store.runs(3).set_index("run_id")
+    assert (runs.loc[4, "status"], runs.loc[4, "error"]) == ("failed", "ended without finishing (crash or power cut)")
+    assert runs.loc[5, "status"] == "failed" and runs.loc[6, "status"] == "ok"
+    store.start_run(7)
+    with pytest.raises(RuntimeError), store.write(None, 7):  # a failed write gives run 7 its error, then the run is cut short
+        raise RuntimeError("disk full")
+    store.start_run(8)
+    run7 = store.runs(2).set_index("run_id").loc[7]
+    assert run7.status == "failed" and "disk full" in run7.error

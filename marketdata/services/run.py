@@ -6,7 +6,7 @@ issues row of kind "step_failed") and the run goes on with the next step; Busy (
 the file past lock.readerWaitSeconds) and anything that isn't an Exception (Ctrl-C) end the run. A run that ends on an error outside
 finish (Ctrl-C, Busy, or an error outside a step) is set failed on its way out (with Run as a context manager), best effort, so its
 mark ends; but not on Busy once another writer has reclaimed the lock: that writer's start_run has closed the mark. After a crash or
-power cut the next run closes it (readers drop it after lock.staleAfterHours).
+power cut the next run closes it and sets the run failed (readers drop it after lock.staleAfterHours).
 """
 
 import logging

@@ -142,7 +142,8 @@ store behind the newest migration refuses with "run python -m marketdata update 
 - **Generation counter.** Every committed write adds one to `meta.generation` in the same transaction. A reader reads it when it
   opens a connection and drops its caches when it has moved, so an open `MarketData` sees each new day.
 - **Running mark.** An update or backfill marks its `runs` row running from start to finish. The live stages read it and wait
-  (exit 3, retried) instead of reading half a run. A mark left by a crash is ignored after `lock.staleAfterHours`.
+  (exit 3, retried) instead of reading half a run. A mark left by a crash is ignored after `lock.staleAfterHours`; the next
+  run closes it and sets that run failed ("ended without finishing").
 
 ## 7. Read API
 
