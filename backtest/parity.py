@@ -59,6 +59,12 @@ LOG = logging.getLogger("backtest.parity")
 REPLAY_TOL = 1e-9  # the same code on the same files: floating-point noise only
 STORED_TOL = 0.02  # a stored file was computed on the data of its day; adjusted closes have been revised since
 PICK_KEYS = ("ticker", "rank", "momentum", "price", "trendMa", "score")  # the parts of a pick that decide trades
+# price and trendMa are levels of AdjClose, whose scale depends on the actions the adjustment knew: the app's replay adjusts as known on
+# the rebalance date (md.as_of), the backtest's data as known on the store's newest day, so a dividend or split after the date moves
+# both levels by the same factor on one side only. diff compares them scale-free, as their ratio (the trend test itself), allowing for
+# the 6-decimal rounding of each (ROUNDED); momentum and score are ratios already. An action the store learnt after the date with its
+# ex-date inside the window still differs, and is a real point-in-time difference.
+ROUNDED = 5e-7  # the selector rounds a pick's numbers to 6 decimals, so each is off by at most this much
 
 
 class Backtest:
@@ -120,13 +126,26 @@ def diff(mine: dict, live: dict, tol: float, numbers_fail: bool = True) -> tuple
                        + ("" if set(tx) != set(ty) else f"; same names, different order {tx} vs {ty}"))
             continue
         for p, q in zip(x["selected"], y["selected"], strict=True):
-            for k in PICK_KEYS:
-                if k in p and k in q and not _close(p[k], q[k], tol):
-                    if isinstance(p[k], (int, float)) and isinstance(q[k], (int, float)):
-                        worst = max(worst, abs(p[k] - q[k]) / max(abs(p[k]), abs(q[k]), 1e-12))
-                    if numbers_fail or not (isinstance(p[k], (int, float)) and isinstance(q[k], (int, float))):
-                        out.append(f"{bucket} {p['ticker']} {k}: {p[k]} vs {q[k]}")
+            for k, u, v, t in _compared(p, q, tol):
+                if not _close(u, v, t):
+                    if isinstance(u, (int, float)) and isinstance(v, (int, float)):
+                        worst = max(worst, abs(u - v) / max(abs(u), abs(v), 1e-12))
+                    if numbers_fail or not (isinstance(u, (int, float)) and isinstance(v, (int, float))):
+                        out.append(f"{bucket} {p['ticker']} {k}: {u} vs {v}")
     return out, worst
+
+
+def _compared(p: dict, q: dict, tol: float) -> list[tuple]:
+    """(key, backtest value, live value, tolerance) for two picks of the same name: price and trendMa as their ratio (see ROUNDED),
+    with a trend MA of 0 (no trend test) compared as itself and the price left out."""
+    out = [(k, p[k], q[k], tol) for k in PICK_KEYS if k not in ("price", "trendMa") and k in p and k in q]
+    levels = [d[k] for d in (p, q) for k in ("price", "trendMa") if k in d]
+    if len(levels) == 4 and all(levels):
+        rounding = 4 * ROUNDED / min(abs(v) for v in levels)  # both sides' ratios, each off by up to 2 ROUNDED / the smaller level
+        out.append(("price/trendMa", p["price"] / p["trendMa"], q["price"] / q["trendMa"], max(tol, rounding)))
+    elif "trendMa" in p and "trendMa" in q:
+        out.append(("trendMa", p["trendMa"], q["trendMa"], tol))
+    return out
 
 
 def sample_dates(dates: list[str], recent: int, spread: int) -> list[tuple[str, str]]:

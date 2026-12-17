@@ -14,7 +14,8 @@ from app.cli import Gate
 from app.risk.common import iso
 from backtest import data as bt_data
 from backtest import parity
-from tests.backtest.helpers import BUCKETS, REPO, World, bucket_caps
+from marketdata.core.models import Action
+from tests.backtest.helpers import BUCKETS, REPO, World, bt_config, bucket_caps
 
 
 class Helpers(unittest.TestCase):
@@ -59,6 +60,39 @@ class OnTheSyntheticWorld(World):
         part = parity.check_targets(self.cfg, self.tg, 4, 4, self.replay)
         self.assertEqual(len(part["rows"]), 8)
         self.assertEqual({r["status"] for r in part["rows"]}, {"MATCH"}, part["rows"])
+
+    def test_a_dividend_or_split_after_the_replayed_dates_is_not_a_difference(self):
+        """Regression: the replay compared absolute price and trendMa, but the app adjusts as known on the rebalance date and the
+        backtest's data as known on the store's newest day, so any pick with a later dividend or split was a DIFF (exit 1)."""
+        late = self.days[-1]  # after every replayed rebalance date but the newest, which knows it too
+        acts = []
+        for i, s in enumerate(sorted(self.data.series)):
+            close = float(self.frames[s].Close.iloc[-2])
+            acts.append(Action(s, late, "split", 2.0, None, "test") if i % 2 else Action(s, late, "dividend", None, round(0.05 * close, 2), "test"))
+        self.market.write(actions=acts)
+        tg = parity.Backtest(bt_data.load_pit(self.md, bt_config("config"), None), self.cfg, self.md.calendar())
+        d = [x for x, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"][-2]
+        mine, live = tg.build(d), self.live(d)
+        picked = [(p, q) for b in mine["buckets"] for p, q in zip(mine["buckets"][b]["selected"], live["buckets"][b]["selected"], strict=True)]
+        self.assertTrue(picked and all(p["price"] != q["price"] for p, q in picked))  # the levels do differ: the test bites
+        part = parity.check_targets(self.cfg, tg, 4, 4, self.replay)
+        self.assertEqual({r["status"] for r in part["rows"]}, {"MATCH"}, part["rows"])
+
+    def test_the_price_to_trend_ratio_still_catches_a_real_difference(self):
+        a = {"regime": {"raw": "BULL", "active": "BULL"}, "composition": {"LargeCap": 1.0},
+             "buckets": {"LargeCap": {"strategy": {}, "selected": [{"ticker": "A", "rank": 1, "momentum": 0.2, "price": 110.0, "trendMa": 100.0}]}}}
+        b = copy.deepcopy(a)
+        b["buckets"]["LargeCap"]["selected"][0].update(price=55.0, trendMa=50.0)  # the same ratio on another scale
+        self.assertEqual(parity.diff(a, b, parity.REPLAY_TOL), ([], 0.0))
+        b["buckets"]["LargeCap"]["selected"][0]["trendMa"] = 50.01
+        out, _ = parity.diff(a, b, parity.REPLAY_TOL)
+        self.assertEqual(len(out), 1)
+        self.assertIn("A price/trendMa", out[0])
+        c = copy.deepcopy(a)
+        c["buckets"]["LargeCap"]["selected"][0].update(price=1.0, trendMa=0.0)  # no trend test: the price is not compared
+        d = copy.deepcopy(c)
+        d["buckets"]["LargeCap"]["selected"][0]["price"] = 2.0
+        self.assertEqual(parity.diff(c, d, parity.REPLAY_TOL)[0], [])
 
     def test_a_different_config_is_caught(self):
         other = copy.deepcopy(self.cfg)
