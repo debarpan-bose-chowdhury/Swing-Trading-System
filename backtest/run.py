@@ -695,7 +695,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="one case per overlay file in parallel processes; a folder means its *.json files, sorted "
                         "(default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
     p.add_argument("--workers", type=_workers, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
-    args = p.parse_args(argv)
+    try:
+        args = p.parse_args(argv)
+    except SystemExit as done:  # --help exits 0, a usage error 1 (app.cli.parser); main returns the code, as hpo.run's does
+        return done.code if isinstance(done.code, int) else cli.FAILED
     if args.check:
         return check(args.overlay, args.set, args.strategy)
     try:
