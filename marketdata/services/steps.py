@@ -10,7 +10,7 @@ from marketdata.core.links import ISIN_SOURCE
 from marketdata.core.models import BAR_COLS, Instrument
 from marketdata.core.validate import Rejection
 from marketdata.errors import NotPublished
-from marketdata.services.history import BENCHMARK, day_before, next_session, shift  # noqa: F401 (kept for importers)
+from marketdata.services.history import BENCHMARK, day_before, next_session
 from marketdata.services.run import Run, StepFailed
 from marketdata.storage.duckdb_store import Writer
 

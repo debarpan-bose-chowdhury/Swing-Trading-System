@@ -10,7 +10,8 @@ import pytest
 from marketdata.config import CalendarRef, build_sources, load_config
 from marketdata.errors import SourceError
 from marketdata.providers.smartapi import LOGIN
-from marketdata.services.update import clear_refusal, refusals, run_update
+from marketdata.services.history import standing_refusals
+from marketdata.services.update import clear_refusal, run_update
 from marketdata.storage.duckdb_store import Store
 from tests.marketdata.fakes import FIRST, INDICES, Market, ist, seed, sources
 from tests.marketdata.test_smartapi import ENV, FIXTURES, SECRETS, SmartSession, error
@@ -49,7 +50,7 @@ def test_refused_login_skipped_until_cleared(tmp_path, cfg):
     refused = store.issues().query("kind == 'source_refused'")
     assert list(refused.source) == ["smartapi"] and refused.detail.iloc[0].startswith("login refused: AB1050")
     assert "clear-refusal smartapi" in r.summary
-    assert refusals(store) == {"smartapi": "login refused: AB1050; skipped until cleared (on 2026-12-11)"}
+    assert standing_refusals(store) == {"smartapi": "login refused: AB1050; skipped until cleared (on 2026-12-11)"}
 
     later = sources(Market(ist("2026-12-14")))
     later["smartapi"].credentials = ("ANGEL_API_KEY",)
@@ -59,7 +60,7 @@ def test_refused_login_skipped_until_cleared(tmp_path, cfg):
     assert "smartapi is skipped: its login was refused" in r2.summary
     assert len(store.issues().query("kind == 'source_refused'")) == 1  # not stored again
 
-    assert clear_refusal(store, "smartapi") and refusals(store) == {}
+    assert clear_refusal(store, "smartapi") and standing_refusals(store) == {}
     assert not clear_refusal(store, "smartapi")
 
 
@@ -68,7 +69,7 @@ def test_session_refused_after_a_relogin_is_not_kept(tmp_path, cfg):
     src["smartapi"].credentials = ("ANGEL_API_KEY",)
     src["smartapi"].refused = "session refused after a re-login: AG8001"  # it logged in: trying again costs no refused login
     r = run_update(cfg, ist("2026-12-11"), src, store, env={})
-    assert refusals(store) == {} and "clear-refusal" not in r.summary
+    assert standing_refusals(store) == {} and "clear-refusal" not in r.summary
 
 
 def _scrips() -> bytes:

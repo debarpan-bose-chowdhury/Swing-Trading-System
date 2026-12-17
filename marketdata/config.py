@@ -91,7 +91,7 @@ def load_env(env: Mapping[str, str] | None = None, path: Path | None = None) -> 
             log.warning("credentials file %s line %d skipped: not a known NAME=value line", chosen.name, number)
             continue
         value = value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"" else value
-        if _unset(out.get(name)) and not _unset(value):
+        if unset(out.get(name)) and not unset(value):
             out[name] = value
     return out
 
@@ -111,7 +111,6 @@ def limits(cfg: dict, source: str) -> SourceLimits:
     return SourceLimits(
         calls_per_second=float(block["callsPerSecond"]),
         min_gap_seconds=float(block.get("minGapSeconds") or 0),
-        rows_per_call=block.get("rowsPerCall"),
         history_start=block.get("historyStart") or "2007-09-17",
         hourly_budget=block.get("hourlyBudget"),
         symbols_per_call=int(block.get("symbolsPerCall") or 1),
@@ -164,11 +163,6 @@ class SourceSet:
                 closer()
 
 
-def _unset(value: str | None) -> bool:
-    """None, blank, or still a <placeholder> (starts with < and ends with >; a real value may start with <)."""
-    return unset(value)
-
-
 def build_sources(
     cfg: dict,
     env: Mapping[str, str],
@@ -214,7 +208,7 @@ def build_sources(
         index_aliases=cfg.get("indexAliases"),
     )
     built.registry["nse_site"] = NseSite(client("nse_site"), calendar=calendar, now=now, limits=limits(cfg, "nse_site"))
-    missing = [n for n in CREDENTIALS if _unset(env.get(n))]
+    missing = [n for n in CREDENTIALS if unset(env.get(n))]
     if missing:
         log.info("smartapi left out of this run: its credentials are not all set")
     else:

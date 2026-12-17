@@ -8,8 +8,8 @@ from marketdata.core.ports import CorporateActions
 from marketdata.core.validate import Rejection
 from marketdata.errors import NotPublished
 from marketdata.services.daypass import alive_symbols
+from marketdata.services.history import shift
 from marketdata.services.run import Run, StepFailed
-from marketdata.services.steps import shift
 from marketdata.storage.duckdb_store import Writer
 
 TAPE_WINDOW = 10  # adjust.tape_actions' default volumeWindow, when config nseFiles.tapeRules doesn't set one

@@ -22,11 +22,11 @@
     "totalReturn": { "order": ["niftyindices"], "chosen": false }
   },
   "limits": {
-    "nse_files": { "callsPerSecond": 2, "minGapSeconds": 0, "rowsPerCall": null, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
-    "nse_site": { "callsPerSecond": 1, "minGapSeconds": 0, "rowsPerCall": null, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
-    "smartapi": { "callsPerSecond": 3, "minGapSeconds": 0.4, "rowsPerCall": null, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
-    "yahoo": { "callsPerSecond": 1, "minGapSeconds": 15, "rowsPerCall": null, "historyStart": "2007-09-17", "hourlyBudget": 2000, "symbolsPerCall": 50 },
-    "niftyindices": { "callsPerSecond": 1, "minGapSeconds": 0, "rowsPerCall": null, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 }
+    "nse_files": { "callsPerSecond": 2, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
+    "nse_site": { "callsPerSecond": 1, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
+    "smartapi": { "callsPerSecond": 3, "minGapSeconds": 0.4, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
+    "yahoo": { "callsPerSecond": 1, "minGapSeconds": 15, "historyStart": "2007-09-17", "hourlyBudget": 2000, "symbolsPerCall": 50 },
+    "niftyindices": { "callsPerSecond": 1, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 }
   },
   "breaker": {
     "tripAfter": 5

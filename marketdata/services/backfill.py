@@ -30,12 +30,11 @@ from marketdata.errors import Busy, NotPublished
 from marketdata.services import mailer, reference, steps
 from marketdata.services.actions import fetch_actions, store_actions
 from marketdata.services.daypass import day_pass
+from marketdata.services.history import FIRST_DAY, day_before, shift
 from marketdata.services.run import CallLog, Run, RunResult, StepFailed, busy
-from marketdata.services.steps import day_before, shift
 from marketdata.services.update import _aware, open_store, sources_for
 from marketdata.storage.duckdb_store import Store
 
-FIRST_DAY = "2007-09-17"
 log = logging.getLogger("marketdata.backfill")
 
 

@@ -22,7 +22,7 @@ from marketdata.core.validate import DAY_SYMBOL, Rejection
 from marketdata.errors import Busy
 from marketdata.providers.http import CallRecord
 from marketdata.services import ratelimit
-from marketdata.services.history import CLEARED, REFUSED, standing_refusals  # noqa: F401 (CLEARED: kept for importers)
+from marketdata.services.history import REFUSED, standing_refusals
 from marketdata.services.routing import Router
 from marketdata.storage.duckdb_store import Store, Writer
 

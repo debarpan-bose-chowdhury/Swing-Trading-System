@@ -4,8 +4,9 @@ import pandas as pd
 
 from marketdata.core.calendar import Calendar
 from marketdata.errors import NotPublished
+from marketdata.services.history import day_before, shift
 from marketdata.services.run import Run, StepFailed
-from marketdata.services.steps import BACKFILL_HINT, day_before, shift, store_instruments
+from marketdata.services.steps import BACKFILL_HINT, store_instruments
 
 
 def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = True) -> None:

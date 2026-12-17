@@ -26,8 +26,8 @@ from marketdata.config import CalendarRef, SourceSet, build_sources, home, load_
 from marketdata.core.calendar import Calendar
 from marketdata.errors import Busy
 from marketdata.services import actions, barstep, contracts, mailer, reference, steps
-from marketdata.services.history import history_problems
-from marketdata.services.run import CLEARED, CallLog, Run, RunResult, busy, next_run_id, standing_refusals
+from marketdata.services.history import CLEARED, history_problems, standing_refusals
+from marketdata.services.run import CallLog, Run, RunResult, busy, next_run_id
 from marketdata.storage.duckdb_store import Store
 
 log = logging.getLogger("marketdata.update")
@@ -113,11 +113,6 @@ def _update(cfg: dict, now: datetime, sources, store: Store, env: Mapping[str, s
 def history_check(run: Run) -> None:
     """Behind until a backfill has covered config historyStart (history_problems)."""
     run.behind.extend(history_problems(run.cfg, run.store, run.calendar))
-
-
-def refusals(store: Store) -> dict[str, str]:
-    """Source -> why it is skipped: a login refusal no clear_refusal has cleared yet."""
-    return standing_refusals(store)
 
 
 def clear_refusal(store: Store, source: str) -> bool:

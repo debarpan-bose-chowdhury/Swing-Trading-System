@@ -84,12 +84,11 @@ class Action:
 
 @dataclass(frozen=True)
 class SourceLimits:
-    """What a source allows: calls a second, the smallest gap between calls, rows a call, history start, calls an hour, and the
-    symbols a per-stock source takes in one call (the router asks in chunks of that size)."""
+    """What a source allows: calls a second, the smallest gap between calls, history start, calls an hour, and the symbols a
+    per-stock source takes in one call (the router asks in chunks of that size)."""
 
     calls_per_second: float
     min_gap_seconds: float = 0.0
-    rows_per_call: int | None = None
     history_start: str = "2007-09-17"
     hourly_budget: int | None = None
     symbols_per_call: int = 1
@@ -99,7 +98,7 @@ class SourceLimits:
             raise ValueError(f"calls_per_second must be > 0, got {self.calls_per_second}")
         if self.min_gap_seconds < 0:
             raise ValueError(f"min_gap_seconds must be >= 0, got {self.min_gap_seconds}")
-        for field in ("rows_per_call", "hourly_budget", "symbols_per_call"):
+        for field in ("hourly_budget", "symbols_per_call"):
             value = getattr(self, field)
             if value is not None and value <= 0:
                 raise ValueError(f"{field} must be > 0, got {value}")

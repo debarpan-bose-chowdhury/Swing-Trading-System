@@ -51,7 +51,7 @@ serve. The router checks a source instance against each port with `isinstance`.
 | `TotalReturn` | A total return index | `niftyindices` (`import-tri` reads the hand-downloaded CSV) |
 | `ContractMaster` | Futures and options listed on a day, with their terms | none yet (section 9) |
 
-Every source declares its name, its limits (`SourceLimits`: calls a second, minimum gap, rows and symbols a call, history
+Every source declares its name, its limits (`SourceLimits`: calls a second, minimum gap, symbols a call, history
 start, hourly budget) and the environment variables it needs (`credentials`). The limits come from config `limits.<source>`.
 
 `DailyBars.whole_market` is true for a source that gives the whole market in one call. On a source that also serves

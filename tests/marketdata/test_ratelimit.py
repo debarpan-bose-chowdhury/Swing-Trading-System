@@ -63,7 +63,7 @@ def test_hourly_budget_blocks():
 
     # Yahoo: one batch of 50 every 15 s and 2,000 requests an hour, so the 41st batch waits for the hour to roll.
     fake = FakeTime()
-    yahoo = TokenBucket(SourceLimits(calls_per_second=1 / 15, rows_per_call=50, hourly_budget=2000), clock=fake.clock, sleep=fake.sleep)
+    yahoo = TokenBucket(SourceLimits(calls_per_second=1 / 15, hourly_budget=2000), clock=fake.clock, sleep=fake.sleep)
     times = take_times(yahoo, fake, 41, cost=50)
     assert min(b - a for a, b in zip(times, times[1:], strict=False)) >= 15 - 1e-9
     assert times[39] - times[0] < 3600
@@ -84,7 +84,7 @@ def test_hourly_budget_blocks():
 
 def test_gap_measured_from_end_of_call():
     fake = FakeTime()
-    yahoo = TokenBucket(SourceLimits(calls_per_second=1 / 15, rows_per_call=50, hourly_budget=2000), clock=fake.clock, sleep=fake.sleep)
+    yahoo = TokenBucket(SourceLimits(calls_per_second=1 / 15, hourly_budget=2000), clock=fake.clock, sleep=fake.sleep)
     yahoo.take(50)
     fake.now += 10  # the batch takes 10 s
     yahoo.done()
