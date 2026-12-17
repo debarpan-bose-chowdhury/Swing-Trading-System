@@ -117,6 +117,16 @@ class HoldoutFile(unittest.TestCase):
         self.assertEqual(Holdout(self.path).start("2026-01-01"), "2024-01-02")  # 2024 is a leap year
         self.assertEqual(Holdout(self.path).openings("simple"), 1)  # existing openings kept
 
+    def test_a_key_named_twice_is_refused(self):
+        """The holdout file was read with json.loads, which keeps the last of two "start" keys without a word and names no file
+        on a parse error; it is read with app.fileio.read_json, which refuses both naming the file."""
+        self.path.write_text('{"start": "2024-12-11", "start": null, "strategies": {}}')
+        with self.assertRaisesRegex(ValueError, "holdout.json: start: named twice in one object"):
+            Holdout(self.path).peek_start("2026-12-11")
+        self.path.write_text('{"start": ')
+        with self.assertRaisesRegex(ValueError, "holdout.json: invalid JSON"):
+            Holdout(self.path).openings("simple")
+
     def test_second_opening_needs_a_reason(self):
         h = Holdout(self.path)
         self.assertEqual(h.check_open("momentum", None), 1)

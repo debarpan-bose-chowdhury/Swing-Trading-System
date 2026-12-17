@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.fileio import write_text_atomic
+from app.fileio import read_json, write_text_atomic
 from app.risk import evaluator
 from app.risk.evaluator import num
 from backtest.engine.analyzer import cagr, date_series
@@ -101,7 +101,7 @@ class Holdout:
     def _load(self) -> dict:
         if not self.path.exists():
             return {"start": None, "strategies": {}}
-        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data = read_json(self.path)  # names the file on a parse error; a key named twice is refused
         return {"start": data.get("start"), "strategies": data.get("strategies") or {}}
 
     def _save(self, data: dict) -> None:
