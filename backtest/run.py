@@ -3,8 +3,8 @@
   python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--start D] [--end D]
                          [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--workers N]
 
-Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a flag of the old CLI says what replaced it),
-2 busy, 3 gate not met (run the upstream stage first).
+Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too), 2 busy, 3 gate not met (run the upstream stage
+first).
 
 - --check validates every config section, the compat and compare overlays and everything a run checks before it starts
   (validate: the app configs, the strategy, the market data store and its index, the sessions), and says where the holdout starts
@@ -48,7 +48,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from app import fileio
+from app import cli, fileio
 from app.analyst import regime
 from app.cli import Refused
 from app.risk import evaluator
@@ -68,6 +68,7 @@ from marketdata.core.calendar import Calendar
 ENGINE_VERSION = "1"
 PACKAGES = ("numpy", "pandas", "pyarrow")
 COMPAT_OVERLAY = "backtest/config/compat.json"
+HOLDOUT_KEYS = ("holdoutFile", "holdoutDays")  # where the holdout is: backtest.json's alone, never an overlay's
 DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "pit_50", "pit_100", "today"))
 
 
@@ -78,8 +79,16 @@ def load_config(overlays=(), sets=(), strategy: str | None = None) -> dict:
     `strategy` (--strategy NAME) sets strategy.name last. When it changes the class away from the config's strategy.name, the
     config's strategy.label (an overlay's, e.g. simple.json's "simple") is dropped, so the run's label, holdout key and file name
     become NAME: a label names the class it was set with. To run a class under another label, put both strategy.name and
-    strategy.label in an overlay (--set edits only risk.* and analyst.* keys)."""
-    cfg = config.apply_set(config.apply_overlay(config.load(sections=()), list(overlays)), list(sets))
+    strategy.label in an overlay (--set edits only risk.* and analyst.* keys). An overlay that changes where the holdout is
+    (evaluation.holdoutFile or evaluation.holdoutDays) is refused naming the file and the key: only backtest.json sets them."""
+    shipped = config.load(sections=())
+    cfg = shipped
+    for ov in overlays:
+        cfg = config.apply_overlay(cfg, ov)
+        for key in HOLDOUT_KEYS:
+            if cfg["evaluation"].get(key) != shipped["evaluation"].get(key):
+                raise ValueError(f"{ov}: evaluation.{key}: an overlay can't move the holdout (backtest.json sets {shipped['evaluation'].get(key)!r})")
+    cfg = config.apply_set(cfg, list(sets))
     if strategy:
         s = cfg.get("strategy", {})
         if s.get("name") != strategy:
@@ -673,24 +682,12 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
             notes.append(f"Nifty 50 TRI covers the runs' span (up to {bt_data.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
     except bt_data.MissingInput as e:
         print(f"run: check: {e}", file=sys.stderr)
-        return 3
+        return cli.GATE
     except Exception as e:
         print(f"run: check FAILED: {e!r}", file=sys.stderr)
-        return 1
+        return cli.FAILED
     print("run: check ok" + "".join(f"\n  {n}" for n in notes))
     return 0
-
-
-# Flags of the old CLI, refused with what to use instead (argparse alone would exit 2, the code that means "busy").
-REMOVED_FLAGS = {
-    "--single": "--single was removed: one run is the only mode now; drop the flag",
-    "--universe": "--universe was removed: the point-in-time universe is the default; for today's names use "
-                  "--overlay backtest/config/compare/today.json",
-    "--no-auto-restart": "--no-auto-restart was removed: put {\"ladder\": {\"autoRestart\": {\"enabled\": false}}} in a file and "
-                         "pass it with --overlay FILE (--set edits only the live risk and analyst configs)",
-    "--fixes": "--fixes was removed: the per-fix table was a one-time check during the engine rewrite; to see what a switch "
-               "changes, use --compare with an overlay per case, or two runs with different --overlay files",
-}
 
 
 def _workers(text: str) -> int:
@@ -700,14 +697,8 @@ def _workers(text: str) -> int:
     return int(text)
 
 
-class _Parser(argparse.ArgumentParser):
-    def error(self, message: str):
-        """A command line argparse rejects: main prints it with the usage and exits 1, not argparse's 2 (2 means busy)."""
-        raise Refused(message)
-
-
 def main(argv: list[str] | None = None) -> int:
-    p = _Parser(prog="backtest.run", description="Backtest on the event-driven engine.")
+    p = cli.parser("backtest.run", description="Backtest on the event-driven engine.")
     p.add_argument("--check", action="store_true", help="validate the config, overlays and app configs only (no network, no writes)")
     p.add_argument("--overlay", action="append", default=[], metavar="FILE",
                    help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/compat.json")
@@ -724,16 +715,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="one case per overlay file in parallel processes; a folder means its *.json files, sorted "
                         "(default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
     p.add_argument("--workers", type=_workers, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
-    given = sys.argv[1:] if argv is None else argv
-    removed = [hint for flag, hint in REMOVED_FLAGS.items() if any(a == flag or a.startswith(flag + "=") for a in given)]
-    try:
-        if removed:
-            raise Refused("; ".join(removed))
-        args = p.parse_args(argv)
-    except Refused as e:
-        p.print_usage(sys.stderr)
-        print(f"run: {e}", file=sys.stderr)
-        return 1
+    args = p.parse_args(argv)
     if args.check:
         return check(args.overlay, args.set, args.strategy)
     try:
@@ -750,13 +732,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except bt_data.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)
-        return 3
+        return cli.GATE
     except (Refused, evaluation.HoldoutError) as e:
         print(f"run: {e}", file=sys.stderr)
-        return 1
+        return cli.FAILED
     except Exception as e:
         print(f"run: FAILED: {e!r}", file=sys.stderr)
-        return 1
+        return cli.FAILED
 
 
 if __name__ == "__main__":

@@ -286,6 +286,18 @@ class Cli(Runner):
         self.assertEqual(code, 1)
         self.assertIn("unknown strategy 'nope'", err)
 
+    def test_an_overlay_cannot_move_the_holdout(self):
+        """An overlay setting evaluation.holdoutDays (or holdoutFile) moved the holdout a run cuts at and pins; it is refused, naming
+        the file and the key. An overlay that repeats backtest.json's value moves nothing and is kept."""
+        Path("days.json").write_text(json.dumps({"evaluation": {"holdoutDays": 5}}))
+        with self.assertRaisesRegex(ValueError, r"^days.json: evaluation.holdoutDays: an overlay can't move the holdout \(backtest.json sets 730\)$"):
+            runner.load_config(["days.json"])
+        code, _, err = self.main("--overlay", "days.json", "--start", self.days[400])
+        self.assertEqual(code, 1)
+        self.assertIn("days.json: evaluation.holdoutDays", err)
+        Path("same.json").write_text(json.dumps({"evaluation": {"holdoutFile": "hold/holdout.json", "holdoutDays": 730}}))
+        self.assertEqual(runner.load_config(["same.json"])["evaluation"], self.cfg["evaluation"])
+
     def test_compare_runs_each_overlay(self):
         Path("cases").mkdir()
         Path("cases/plain.json").write_text(json.dumps({"ledger": {"writeOffShare": 0.0}}))
@@ -750,9 +762,13 @@ class Help(unittest.TestCase):
         self.assertIn("usage:", p.stdout)
 
     def run_main(self, *argv: str) -> tuple[int, str]:
+        """main's exit code and stderr; a usage error exits from inside argparse (app.cli.parser), as every stage's does."""
         err = io.StringIO()
         with contextlib.redirect_stderr(err), patch.object(runner, "run_one") as run_one, patch.object(runner, "check") as check:
-            code = runner.main(list(argv))
+            try:
+                code = runner.main(list(argv))
+            except SystemExit as done:
+                code = done.code
         run_one.assert_not_called()
         check.assert_not_called()
         return code, err.getvalue()
@@ -764,22 +780,7 @@ class Help(unittest.TestCase):
             self.assertEqual(code, 1, argv)
             self.assertIn("usage:", err)
 
-    def test_removed_flags_say_what_replaced_them(self):
-        for argv, hint in ((["--single"], "one run is the only mode now"),
-                           (["--universe", "today"], "--overlay backtest/config/compare/today.json"),
-                           (["--universe=today"], "--overlay backtest/config/compare/today.json"),
-                           (["--no-auto-restart", "--start", "2020-01-01"], '{"ladder": {"autoRestart": {"enabled": false}}}'),
-                           (["--fixes", "--end", "2020-01-01"], "use --compare with an overlay per case")):
-            code, err = self.run_main(*argv)
-            self.assertEqual(code, 1, argv)
-            self.assertIn(hint, err)
-            self.assertIn("was removed", err)
-        self.assertTrue(Path(REPO, "backtest/config/compare/today.json").exists())  # the path the hint names
-        p = subprocess.run([sys.executable, "-m", "backtest.run", "--single"], cwd=REPO, capture_output=True, text=True, timeout=120, check=False)
-        self.assertEqual(p.returncode, 1, p.stderr)  # the process's exit code too, not argparse's 2
-        self.assertIn("--single was removed", p.stderr)
-
-    def test_the_no_auto_restart_overlay_in_the_hint_turns_the_restart_off(self):
+    def test_an_overlay_turns_the_auto_restart_off(self):
         Path(self.tmp, "o.json").write_text(json.dumps({"ladder": {"autoRestart": {"enabled": False}}}))
         cfg = runner.load_config([str(Path(self.tmp, "o.json"))])
         self.assertIsNone(config.restart_after(cfg))

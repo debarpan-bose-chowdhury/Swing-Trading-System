@@ -130,15 +130,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--compare [OVERLAY ...]` | One case per overlay file, in parallel processes; a folder means its `*.json` files, sorted (section 5). |
 | `--workers N` | `--compare`: parallel processes (1 to 8; default `compute.workers`; 1 = one after another). |
 
-A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy). Flags of the old CLI are refused
-with what replaced them:
-
-| Old command | New command |
-|---|---|
-| `run --single` | `run` (one run is the only mode now). |
-| `run --universe today` | `run --overlay backtest/config/compare/today.json` (the point-in-time universe is the default). |
-| `run --no-auto-restart` | `run --overlay FILE`, where FILE holds `{"ladder": {"autoRestart": {"enabled": false}}}` (`--set` edits only the live risk and analyst configs). |
-| `run --fixes` | `run --compare` with one overlay per case, or two runs with different `--overlay` files (the per-fix table was a one-time check during the engine rewrite). |
+A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy).
 
 ## 4. Overlays and --set
 
@@ -203,7 +195,8 @@ minimums (`--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustment
 
 The holdout is the last `evaluation.holdoutDays` (730) calendar days of data. Its start is pinned in `backtest/holdout.json`
 the first time a run needs it, once every check of the run (for `--compare`, of every case) has passed, and does not move as
-data grows. A refused run pins nothing. `run --check` shows the start without pinning it.
+data grows. A refused run pins nothing. `run --check` shows the start without pinning it. Only `backtest.json` sets where the
+holdout is: an `--overlay` that changes `evaluation.holdoutFile` or `evaluation.holdoutDays` is refused, naming the file and the key.
 
 - **Locked by default.** A run without `--open-holdout` ends the day before the start, and the data, dividends and TRI it gets
   are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.

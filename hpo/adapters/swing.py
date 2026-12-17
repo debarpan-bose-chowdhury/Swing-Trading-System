@@ -240,12 +240,12 @@ class SwingTunable:
 
 class SwingGuard:
     """Where the holdout starts for the config with these overlays: the start pinned in its holdout file, else the start a run
-    would pin for the index's last date. Reads only; never pins or opens the holdout. The holdout file and length come from the
-    base config, so an overlay can't move the holdout (check_overlays refuses one that tries)."""
+    would pin for the index's last date. Reads only; never pins or opens the holdout. The holdout file and length are
+    backtest.json's: backtest.run.load_config refuses an overlay that moves them."""
 
     def __init__(self, overlays: list[str], md=None):
         self.cfg, self.md = backtest_run.load_config(overlays), md
-        self.holdout = backtest_run.holdout_of(backtest_run.load_config([]))
+        self.holdout = backtest_run.holdout_of(self.cfg)
 
     def first_locked_day(self) -> str:
         dates = backtest_run.index_frame(self.md or bt_data.open_market()).Date
@@ -379,16 +379,12 @@ def check_overlays(strategy: str, overlays: list[str]) -> None:
     """Spec call 8: ValueError when with the overlays applied the configs are invalid, a tunable setting can't be read, is
     outside its limits or off its step grid, a constraint between them doesn't hold, the strategy's fixed settings (its
     class's check_fixed, when it has one) don't hold, or the overlays change where the holdout is (evaluation.holdoutFile or
-    evaluation.holdoutDays) or what its holdout entry is called (strategy.label). An overlay may set a tuned setting: that
+    evaluation.holdoutDays, refused by backtest.run.load_config) or what its holdout entry is called (strategy.label). An overlay may set a tuned setting: that
     value is the study's starting point, and each try writes its own value over it. An unknown tuned setting is refused by
     the study's space (study_spaces)."""
     cls = strategy_class(strategy)
     params, constraints = cls.tunables()
-    cfg = backtest_run.load_config(overlays, strategy=strategy)
-    base, overlaid = backtest_run.load_config([])["evaluation"], cfg["evaluation"]
-    moved = [key for key in ("holdoutFile", "holdoutDays") if overlaid.get(key) != base.get(key)]
-    if moved:
-        raise ValueError(f"{strategy}: the overlays change evaluation.{', evaluation.'.join(moved)}; a study can't move the holdout")
+    cfg = backtest_run.load_config(overlays, strategy=strategy)  # refuses an overlay that moves the holdout
     if config.strategy_label(cfg) != strategy:  # the backtest keys holdout openings by the label, the HPO by the name
         raise ValueError(f"{strategy}: the overlays set strategy.label {config.strategy_label(cfg)!r}; a study's holdout entry is its strategy name")
     check_fixed = getattr(cls, "check_fixed", None)  # a design's settings it doesn't tune (simple's monthly rebalance)

@@ -167,10 +167,10 @@ def main(argv: list[str] | None = None) -> int:
         return _check(a)
     except bt_data.MissingInput as e:  # exit codes as backtest.run's
         print(f"xcheck: {e}", file=sys.stderr)
-        return 3
+        return cli.GATE
     except run.Refused as e:
         print(f"xcheck: {e}", file=sys.stderr)
-        return 1
+        return cli.FAILED
 
 
 def _check(a: argparse.Namespace) -> int:
@@ -188,7 +188,7 @@ def _check(a: argparse.Namespace) -> int:
         if day is not None and day >= hstart:
             print(f"xcheck: {flag} {day} is on or after the holdout start {hstart}: the holdout is locked (only backtest.run "
                   "--open-holdout opens it)", file=sys.stderr)
-            return 1
+            return cli.FAILED
     risk, analyst = config.app_configs(cfg)
     data = bt_data.load_pit(md, cfg, hstart)  # adjusted as of the day before the holdout start, as a locked run's
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
