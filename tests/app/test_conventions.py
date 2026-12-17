@@ -23,7 +23,6 @@ RAW_WRITERS = {"app/fileio.py": "the one writer: temp file, fsync, os.replace, a
 PENDING = {
     "marketdata": "standalone: its own writes and lock until it joins app/fileio's rules (§3, §7)",
     "tests/marketdata": "no block_network conftest yet, and its noqa comments give no reason yet (§10, §16)",
-    "docs/superpowers": "the plan and spec of the unfinished market data work (§11)",
 }
 WRITE_MODES = re.compile(r"[wax+]")
 FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml"}
@@ -119,11 +118,12 @@ def test_doc_claims_catch_what_they_check():
 
 
 def test_one_doc_root():
-    """Docs live under doc/; the only Markdown outside it is README.md and CLAUDE.md (SE-22, A-12)."""
-    assert {p.relative_to(REPO).as_posix() for p in (REPO / "docs").glob("*/")} <= {"docs/superpowers"}  # PENDING
+    """Docs live under doc/; there is no second root such as docs/, and the only Markdown outside doc/ is README.md and CLAUDE.md
+    (SE-22, A-12)."""
+    assert not [p for p in (REPO / "docs").rglob("*") if p.is_file()]
     outside = sorted(str(p.relative_to(REPO)) for p in REPO.rglob("*.md")
                      if not any(part.startswith(".") or part == "data" for part in p.relative_to(REPO).parts)
-                     and p.relative_to(REPO).parts[0] != "doc" and not p.relative_to(REPO).as_posix().startswith("docs/superpowers/"))
+                     and p.relative_to(REPO).parts[0] != "doc")
     assert outside == ["CLAUDE.md", "README.md"]
 
 
