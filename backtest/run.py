@@ -121,8 +121,13 @@ def execution_models(cfg: dict, risk: dict) -> Models:
 
 
 def holdout_of(cfg: dict) -> evaluation.Holdout:
+    """The holdout at evaluation.holdoutFile, a path inside the working directory (the repository); one outside it is refused."""
     ev = cfg["evaluation"]
-    return evaluation.Holdout(Path(ev["holdoutFile"]), ev["holdoutDays"])
+    here = Path.cwd().resolve()
+    path = (here / ev["holdoutFile"]).resolve()
+    if not path.is_relative_to(here):
+        raise ValueError(f"evaluation.holdoutFile: {ev['holdoutFile']!r} is outside the repository")
+    return evaluation.Holdout(path.relative_to(here), ev["holdoutDays"])
 
 
 def index_frame(md) -> pd.DataFrame:

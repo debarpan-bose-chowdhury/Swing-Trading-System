@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 
 from app.strategy import registry
 from app.strategy.base import Decision
@@ -833,6 +834,16 @@ class ConfigBlocks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "prep"):
             config.validate(c)
 
+
+
+def test_holdout_file_outside_the_repository_is_refused(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg = {"evaluation": {"holdoutFile": "hold/holdout.json", "holdoutDays": 730}}
+    assert runner.holdout_of(cfg).path == Path("hold/holdout.json")  # kept relative to the working directory
+    for outside in ("../holdout.json", str(tmp_path.parent / "holdout.json")):
+        cfg["evaluation"]["holdoutFile"] = outside
+        with pytest.raises(ValueError, match="evaluation.holdoutFile: .* is outside the repository"):
+            runner.holdout_of(cfg)
 
 if __name__ == "__main__":
     unittest.main()
