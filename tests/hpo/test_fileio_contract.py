@@ -61,14 +61,26 @@ def test_a_replace_refused_while_the_file_is_in_use_is_retried(impl, tmp_path, m
 
 
 def test_a_replace_refused_for_good_names_the_path_and_leaves_no_temp(impl, tmp_path, monkeypatch):
+    sleeps = []
+
     def denied(source, target):
         raise PermissionError("in use")
 
     monkeypatch.setattr(impl.files.os, "replace", denied)
-    monkeypatch.setattr(impl.files.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(impl.files.time, "sleep", sleeps.append)
     with pytest.raises(PermissionError, match="a.json"):
         impl.files.write_text_atomic(tmp_path / "a.json", "x")
+    assert sleeps == [0.05, 0.1, 0.2, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4]
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_encoding_is_honoured(impl, tmp_path):
+    path = tmp_path / "a.txt"
+    impl.files.write_text_atomic(path, "new · ü")
+    assert path.read_text(encoding="utf-8") == "new · ü"  # UTF-8 unless told otherwise
+    with pytest.raises(UnicodeEncodeError):
+        impl.files.write_text_atomic(path, "ü", encoding="ascii")
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_other_errors_are_not_retried(impl, tmp_path, monkeypatch):
@@ -225,7 +237,7 @@ def test_a_take_over_guard_of_a_live_process_is_busy_naming_it_and_kept(impl, tm
         child.wait()
 
 
-@pytest.mark.parametrize("text", ["", "²", "123 2026-12-15T09:00:00", "99999999999999999999"])
+@pytest.mark.parametrize("text", ["", "²", "123 2026-12-15T09:00:00", "99999999999999999999", "9" * 5000, "4294967296"])
 def test_a_lock_holding_no_process_id_is_busy_and_kept(impl, tmp_path, text):
     path = tmp_path / ".lock"
     path.write_text(text, encoding="utf-8")

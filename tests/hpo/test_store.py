@@ -1,10 +1,9 @@
-"""The trial store: asked/finished events round-trip through trials.jsonl, a torn last line is dropped, returns live in
-parquet, and the run lock refuses a second holder but takes over one whose process is gone."""
+"""The trial store: asked/finished events round-trip through trials.jsonl, a torn last line is dropped and returns live in
+parquet. The run lock's cases shared with app.fileio are in test_fileio_contract.py; its hpo-only ones (threads, a failed
+process id write, permission errors, waiting) are here."""
 
 import json
 import os
-import subprocess
-import sys
 import threading
 import time
 
@@ -264,51 +263,6 @@ def test_returns_matrix_inner_join(tmp_path):
     assert matrix[1].tolist() == [1.0, 2.0]
 
 
-def test_lock_busy(tmp_path):
-    first, second = TrialStore(tmp_path), TrialStore(tmp_path)
-    with first.lock():
-        assert (tmp_path / ".lock").read_text(encoding="utf-8") == str(os.getpid())
-        with pytest.raises(Busy, match=str(os.getpid())):
-            with second.lock():
-                pass
-        assert (tmp_path / ".lock").exists()
-    assert not (tmp_path / ".lock").exists()
-    with second.lock():
-        pass
-
-
-def test_stale_lock_taken_over(tmp_path):
-    pid = int(subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True, check=True).stdout)
-    (tmp_path / ".lock").write_text(str(pid), encoding="utf-8")
-    with TrialStore(tmp_path).lock():
-        assert (tmp_path / ".lock").read_text(encoding="utf-8") == str(os.getpid())
-    assert not (tmp_path / ".lock").exists()
-
-
-def test_unreadable_lock_is_busy(tmp_path):
-    (tmp_path / ".lock").write_text("", encoding="utf-8")
-    with pytest.raises(Busy, match="holds no process id; remove it if no run is going"):
-        with TrialStore(tmp_path).lock():
-            pass
-    assert (tmp_path / ".lock").exists()
-
-
-def test_garbage_lock_is_busy_not_value_error(tmp_path):
-    (tmp_path / ".lock").write_text("\u00b2", encoding="utf-8")
-    with pytest.raises(Busy, match="holds no process id; remove it if no run is going"):
-        with TrialStore(tmp_path).lock():
-            pass
-    assert (tmp_path / ".lock").read_text(encoding="utf-8") == "\u00b2"
-
-
-@pytest.mark.parametrize("text", ["99999999999999999999", "9" * 5000, "4294967296"])
-def test_oversized_pid_is_busy_not_an_error(tmp_path, text):
-    (tmp_path / ".lock").write_text(text, encoding="utf-8")
-    with pytest.raises(Busy, match="holds no process id; remove it if no run is going"):
-        with TrialStore(tmp_path).lock():
-            pass
-
-
 def test_failed_pid_write_leaves_no_lock(tmp_path, monkeypatch):
     lock = tmp_path / ".lock"
 
@@ -350,30 +304,6 @@ def test_lock_is_exclusive_across_threads(tmp_path):
     assert not lock.exists()
 
 
-def test_lock_held_by_live_process_is_busy(tmp_path):
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-    try:
-        (tmp_path / ".lock").write_text(str(child.pid), encoding="utf-8")
-        with pytest.raises(Busy, match=str(child.pid)):
-            with TrialStore(tmp_path).lock():
-                pass
-        assert (tmp_path / ".lock").read_text(encoding="utf-8") == str(child.pid)
-    finally:
-        child.kill()
-        child.wait()
-
-
-def test_lock_with_our_pid_not_held_is_taken_over(tmp_path):
-    (tmp_path / ".lock").write_text(str(os.getpid()), encoding="utf-8")
-    with TrialStore(tmp_path).lock():
-        assert (tmp_path / ".lock").read_text(encoding="utf-8") == str(os.getpid())
-        with pytest.raises(Busy, match=str(os.getpid())):
-            with TrialStore(tmp_path).lock():
-                pass
-        assert (tmp_path / ".lock").exists()
-    assert not (tmp_path / ".lock").exists()
-
-
 def test_lock_permission_error_is_busy(tmp_path, monkeypatch):
     def denied(*args, **kwargs):
         raise PermissionError("access denied")
@@ -397,15 +327,6 @@ def test_lock_release_tolerates_permission_error(tmp_path, monkeypatch):
     assert path.exists()
     with exclusive_lock(path):
         pass
-    assert not path.exists()
-
-
-def test_exclusive_lock_helper(tmp_path):
-    path = tmp_path / "sub" / "ledger.lock"
-    with exclusive_lock(path):
-        with pytest.raises(Busy):
-            with exclusive_lock(path):
-                pass
     assert not path.exists()
 
 
