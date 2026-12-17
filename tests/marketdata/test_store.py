@@ -236,15 +236,28 @@ def test_reference_sets_round_trip(store):
     assert store.caps("2020-01-02")[["symbol", "date", "market_cap"]].values.tolist() == [["AAA", "2020-01-02", 1e9], ["BBB", "2020-01-02", 2e9]]
     assert store.caps(None).symbol.tolist() == ["AAA"]
     assert store.calendar() == {"2020-01-02": "trading", "2020-01-04": "special", "2020-01-06": "holiday"}
-    assert store.surveillance("2020-01-03")[["date", "list", "symbol", "stage"]].values.tolist() == [
+    assert store.surveillance("2020-01-02")[["date", "list", "symbol", "stage"]].values.tolist() == [
         ["2020-01-02", "ASM", "AAA", "1"],
         ["2020-01-02", "ASM", "BBB", "2"],
-        ["2020-01-03", "GSM", "AAA", "I"],
-    ]  # each list as last known on or before as_of
+    ]
+    assert store.surveillance("2020-01-03")[["date", "list", "symbol", "stage"]].values.tolist() == [["2020-01-03", "GSM", "AAA", "I"]]
     assert store.tri("NIFTY 50 TRI", "2020-01-03", None).value.tolist() == [17100.0]
     with store.write("2020-01-02", 3) as w:  # a day's list is a snapshot: writing it again replaces that list on that day
         w.upsert_surveillance(pd.DataFrame({"date": ["2020-01-02"], "list": ["ASM"], "symbol": ["BBB"], "stage": ["3"]}), source="nse_site")
     assert store.surveillance("2020-01-02")[["symbol", "stage"]].values.tolist() == [["BBB", "3"]]
+
+
+def test_surveillance_list_empty_in_the_newest_snapshot_has_no_members(store):
+    """surveillance() took each list's newest date on its own, so a list empty in today's snapshot (no rows) kept yesterday's members
+    for ever; the lists arrive as one snapshot a session, so only the newest snapshot's rows count."""
+    seed(store, ("AAA", "BBB"))
+    with store.write("2020-01-03", 2) as w:
+        w.upsert_surveillance(
+            pd.DataFrame({"date": ["2020-01-02", "2020-01-02", "2020-01-03"], "list": ["ASM", "GSM", "GSM"], "symbol": ["AAA", "BBB", "BBB"], "stage": ["1", "I", "I"]}),
+            source="nse_site",
+        )
+    assert store.surveillance(None)[["date", "list", "symbol"]].values.tolist() == [["2020-01-03", "GSM", "BBB"]]
+    assert store.surveillance("2020-01-02")[["list", "symbol"]].values.tolist() == [["ASM", "AAA"], ["GSM", "BBB"]]
 
 
 def test_source_is_required(store):

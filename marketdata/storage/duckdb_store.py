@@ -674,13 +674,14 @@ class Store:
         return dict(zip(days.date, days.status, strict=True))
 
     def surveillance(self, as_of: str | None = None) -> pd.DataFrame:
-        """instrument_id, SURV_COLS, source: each list as last known on or before as_of (None = the newest of each)."""
+        """instrument_id, SURV_COLS, source: the snapshot on the newest date on or before as_of (None = the newest stored). The lists
+        arrive together, one snapshot a session, so a list with no rows on that date was empty then, not unknown."""
         _iso("as_of", as_of)
         where, params = _where(("date <= ?::DATE", as_of))
         return self._frame(
-            f"WITH d AS (SELECT list, max(date) AS date FROM surveillance{where} GROUP BY list)"
+            f"WITH d AS (SELECT max(date) AS date FROM surveillance{where})"
             " SELECT s.instrument_id, CAST(s.date AS VARCHAR) AS date, s.list, i.symbol, s.stage, s.source"
-            " FROM surveillance s JOIN d USING (list, date) JOIN instruments i USING (instrument_id) ORDER BY s.list, i.symbol",
+            " FROM surveillance s JOIN d USING (date) JOIN instruments i USING (instrument_id) ORDER BY s.list, i.symbol",
             params,
         )
 
