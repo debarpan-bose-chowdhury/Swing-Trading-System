@@ -9,12 +9,13 @@ Ask actions() for a year at a time at most: the API answers a date range in one 
 lists() answers for the newest final session alone, and only when all four lists read (the old risk loader's all-sources-ok gate).
 """
 
+import bisect
 import io
 import json
 import logging
 import re
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -42,9 +43,8 @@ LISTS = {
 }
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
 _AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*(\d+(?:\.\d+)?)", re.I)
-_FROM_TO = re.compile(r"from\s*(?:rs|re|inr)?\.?\s*(\d+(?:\.\d+)?).*?\bto\s*(?:rs|re|inr)?\.?\s*(\d+(?:\.\d+)?)", re.I)
 _BONUS = re.compile(r"bonus\D*?(\d+)\s*:\s*(\d+)", re.I)
-_PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_CURRENCY = ("rs", "re", "inr")
 
 
 class NseSite:
@@ -234,8 +234,8 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
     ("bonus", (a + b) / b). A subject can name several (parts split on "/"); a dividend given only in % of face value uses face_value."""
     out = []
     low = subject.lower()
-    if ("split" in low or "sub-division" in low or "consolidation" in low) and (m := _FROM_TO.search(subject)):
-        old, new = float(m.group(1)), float(m.group(2))
+    if ("split" in low or "sub-division" in low or "consolidation" in low) and (face := _from_to(subject)):
+        old, new = face
         if old > 0 and new > 0 and old != new:
             out.append(("split", old / new))
     if m := _BONUS.search(subject):
@@ -247,13 +247,95 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
             continue
         if m := _AMOUNT.search(part):
             amount = float(m.group(1))
-        elif (m := _PERCENT.search(part)) and face_value:
-            amount = face_value * float(m.group(1)) / 100
+        elif face_value and (percent := _percent(part)) is not None:
+            amount = face_value * percent / 100
         else:
             continue
         if amount > 0:
             out.append(("dividend", amount))
     return out
+
+
+# The two scans below replace regexes that backtracked super-linearly on long input; each reads the text once (plus a binary
+# search per "from"), and finds what the regexes found: the first "from" amount followed, on its line, by a word "to" amount, and
+# the first number followed by % (spaces allowed before the %).
+def _from_to(subject: str) -> tuple[float, float] | None:
+    """(old, new) from "... from Rs 10 ... to Rs 2 ...", any case, or None: the first "from" followed by an amount, with the first word
+    "to" after it on the same line that is followed by an amount."""
+    low = subject.lower()
+    tos, to_values = [], []
+    for p in _find_all(low, "to"):
+        if (p == 0 or not _word_char(low[p - 1])) and (got := _amount_at(low, p + 2)):
+            tos.append(p)
+            to_values.append(got[0])
+    newlines = list(_find_all(low, "\n"))
+    for f in _find_all(low, "from"):
+        if not (got := _amount_at(low, f + 4)):
+            continue
+        old, end = got
+        k = bisect.bisect_left(tos, end)
+        if k < len(tos) and ((n := bisect.bisect_left(newlines, end)) == len(newlines) or newlines[n] >= tos[k]):
+            return old, to_values[k]
+    return None
+
+
+def _percent(text: str) -> float | None:
+    """The first number (digits, optionally a dot and digits) followed by %, spaces allowed before the %, or None."""
+    i = 0
+    while i < len(text):
+        if (got := _number_at(text, i)) is None:
+            i += 1
+            continue
+        if text.startswith("%", _skip_space(text, got[1])):
+            return got[0]
+        i = _digits_end(text, i)  # on to the next run of digits (a fraction's digits are one)
+    return None
+
+
+def _amount_at(low: str, i: int) -> tuple[float, int] | None:
+    """The amount written at low[i:] after "from" or "to", and where it ends: spaces, an optional rs / re / inr, an optional dot,
+    spaces, then the number."""
+    i = _skip_space(low, i)
+    for currency in _CURRENCY:
+        if low.startswith(currency, i):
+            i += len(currency)
+            break
+    if low.startswith(".", i):
+        i += 1
+    return _number_at(low, _skip_space(low, i))
+
+
+def _number_at(text: str, i: int) -> tuple[float, int] | None:
+    """The number starting at text[i] (digits, then a dot and digits if a digit follows the dot) and where it ends, or None."""
+    end = _digits_end(text, i)
+    if end == i:
+        return None
+    if end + 1 < len(text) and text[end] == "." and text[end + 1].isdecimal():
+        end = _digits_end(text, end + 1)
+    return float(text[i:end]), end
+
+
+def _digits_end(text: str, i: int) -> int:
+    while i < len(text) and text[i].isdecimal():
+        i += 1
+    return i
+
+
+def _skip_space(text: str, i: int) -> int:
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def _word_char(c: str) -> bool:
+    return c.isalnum() or c == "_"
+
+
+def _find_all(text: str, word: str) -> Iterator[int]:
+    i = text.find(word)
+    while i >= 0:
+        yield i
+        i = text.find(word, i + len(word))
 
 
 def _mcap_member(payload: bytes) -> tuple[str, bytes]:

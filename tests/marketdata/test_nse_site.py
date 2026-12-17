@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 import zipfile
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import SURV_COLS
 from marketdata.errors import NotPublished, SourceError
-from marketdata.providers.nse_site import NseSite
+from marketdata.providers.nse_site import NseSite, parse_subject
 from tests.marketdata import contract
 from tests.marketdata.nse_fakes import UrlSession, at_ist, fixture, http, zipped
 
@@ -209,3 +210,36 @@ def test_corporate_actions():
     src, _ = site(urls={ACTIONS: b"<html>blocked</html>"})
     with pytest.raises(SourceError, match="not JSON"):
         src.actions("2024-07-08", "2024-07-31", None)
+
+
+@pytest.mark.parametrize(
+    ("subject", "face_value", "want"),
+    [
+        ("Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share", 10.0, [("split", 5.0)]),
+        ("Consolidation Of Shares From Rs 1/- Per Share To Rs 10/- Per Share", 1.0, [("split", 0.1)]),
+        ("Final Dividend - Rs - 1.5000 Per Share / Special Dividend - Re 0.50 Per Share", 1.0, [("dividend", 1.5), ("dividend", 0.5)]),
+        ("Interim Dividend - Rs 2.50 Per Share", 1.0, [("dividend", 2.5)]),
+        ("Bonus 1:1", 1.0, [("bonus", 2.0)]),
+        ("Rights 1:5 @ Premium Rs 90/-", 1.0, []),
+        ("SPLIT FROM INR.10 TO RE.5", 10.0, [("split", 2.0)]),  # any case, a dot after the currency
+        ("split from 10 auto 4 to 2", 10.0, [("split", 5.0)]),  # "auto" is no word "to": the next one is
+        ("split from 10 to x / from 5 to 1", 10.0, [("split", 10.0)]),  # the first from, and the first to after it with an amount
+        ("split from 10\nto 2", 10.0, []),  # the to must be on the from's line
+        ("split from 10 to2", 10.0, [("split", 5.0)]),
+        ("Dividend - 25 %", 2.0, [("dividend", 0.5)]),  # % of face value, spaces before the %
+        ("Dividend 1.2.5% of face value", 10.0, [("dividend", 0.25)]),  # the first number right before the % is 2.5
+        ("Dividend 12.% of face value", 10.0, []),
+        ("Dividend - 25%", None, []),  # no face value to take the % of
+    ],
+)
+def test_parse_subject(subject, face_value, want):
+    assert parse_subject(subject, face_value) == want
+
+
+def test_parse_subject_is_linear_on_long_subjects():
+    """The split and % patterns backtracked super-linearly: "from 1 " repeated with no "to", a long run of digits with no %, or a
+    "from" followed by many spaces took seconds at these sizes. Each subject must now parse in well under a second."""
+    for subject in ("split " + "from 1 " * 20_000, "dividend " + "1" * 50_000, "split from" + " " * 50_000 + "x", "dividend" + " 1" * 30_000):
+        start = time.perf_counter()
+        assert parse_subject(subject, 10.0) == []
+        assert time.perf_counter() - start < 1.0, subject[:20]
