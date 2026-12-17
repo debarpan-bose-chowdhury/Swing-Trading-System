@@ -4,6 +4,10 @@ The file holds the writer's PID, host and start time as JSON. A lock left behind
 when the file is older than stale_after_hours (the only test for a lock written by another host); a long holder calls refresh() to
 reset that age. Reclaiming happens under a second O_EXCL file, writer.lock.reclaim, holding its owner's token (only the owner
 removes it; one left by a crash is reclaimed after 60 s), so two writers that both judge a lock stale can't both take it over.
+The lock file is flushed and fsynced when made, and an unreadable one (a power cut between create and write leaves it empty) is
+stale once older than those same 60 s: the evening's retries after a crash take it over instead of all reporting busy. What the
+file holds is only ever logged or raised as its checked fields (an int PID, a host name of name characters, a parsed time), so a
+forged lock file can't forge log lines.
 Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills the process; Windows asks OpenProcess and
 GetExitCodeProcess instead.
 """
@@ -11,6 +15,7 @@ GetExitCodeProcess instead.
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import sys
@@ -28,6 +33,7 @@ GUARD_STALE_SECONDS = 60  # a reclaim guard older than this was left by a crash 
 STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 ERROR_ACCESS_DENIED = 5
+_HOST = re.compile(r"[A-Za-z0-9._-]+")  # what describe() lets through of a lock file's host
 
 log = logging.getLogger("marketdata.storage")
 
@@ -70,6 +76,24 @@ def pid_alive(pid: int, *, platform: str | None = None, kill: Callable | None = 
     return True
 
 
+def describe(held: dict | None, missing: str = "unreadable lock file") -> str:
+    """The lock file's content for a log line or message, its fields checked: a PID only when an int, a host only in name
+    characters (at most 64), a start time only when it parses. Nothing else of the file, and no CR or LF, gets through."""
+    if held is None:
+        return missing
+    pid = held.get("pid")
+    host = held.get("host")
+    try:
+        started = datetime.fromisoformat(held["started"]).isoformat() if isinstance(held.get("started"), str) else "?"
+    except ValueError:
+        started = "?"
+    return ", ".join((
+        f"PID {pid}" if isinstance(pid, int) and not isinstance(pid, bool) else "PID ?",
+        f"host {host[:64]}" if isinstance(host, str) and _HOST.fullmatch(host[:64]) else "host ?",
+        f"started {started}",
+    ))
+
+
 class WriterLock:
     """Context manager holding home/writer.lock; raises Busy when another live writer holds it. pause is a test hook, called inside the
     reclaim guard before the stale lock is re-read and removed."""
@@ -99,7 +123,7 @@ class WriterLock:
         except FileExistsError:
             held = self._read()
             if self._stale(held) is None:
-                raise Busy(f"another writer holds {self.path}: {held or 'unreadable lock file'}") from None
+                raise Busy(f"another writer holds {self.path}: {describe(held)}") from None
             self._reclaim(held, mine)
         self._mine = mine
         return self
@@ -117,13 +141,15 @@ class WriterLock:
         """Check the lock file still holds this lock (Busy if another writer reclaimed it) and reset its age to now."""
         held = self._read()
         if self._mine is None or held != self._mine:
-            raise Busy(f"the writer lock {self.path} was reclaimed by another writer: {held or 'gone or unreadable'}")
+            raise Busy(f"the writer lock {self.path} was reclaimed by another writer: {describe(held, 'gone or unreadable')}")
         os.utime(self.path)
 
     def _create(self, mine: dict) -> None:
         fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(mine, f)
+            f.flush()
+            os.fsync(f.fileno())  # a power cut must not leave an empty lock behind
 
     def _reclaim(self, held: dict | None, mine: dict) -> None:
         """Take over the stale lock held, under the reclaim guard: re-read it, remove it and create ours, or raise Busy."""
@@ -133,8 +159,8 @@ class WriterLock:
             now = self._read()
             why = self._stale(now)
             if now != held or why is None:  # a racing writer took it over first, or it came alive
-                raise Busy(f"another writer holds {self.path}: {now or 'unreadable lock file'}")
-            log.warning("Reclaiming the writer lock %s (%s): %s", self.path, why, held or "unreadable")
+                raise Busy(f"another writer holds {self.path}: {describe(now)}")
+            log.warning("Reclaiming the writer lock %s (%s): %s", self.path, why, describe(held))
             self.path.unlink(missing_ok=True)
             try:
                 self._create(mine)
@@ -198,8 +224,10 @@ class WriterLock:
             return "gone"
         if age > self.stale_after_hours * 3600:
             return f"older than {self.stale_after_hours} h"
-        if held is None or held.get("host") != socket.gethostname() or not isinstance(held.get("pid"), int):
-            return None  # unreadable, or another host's PID: only age reclaims
+        if held is None:  # empty or cut short: a writer killed between create and write, unless it is writing right now
+            return f"unreadable and older than {GUARD_STALE_SECONDS} s" if age > GUARD_STALE_SECONDS else None
+        if held.get("host") != socket.gethostname() or not isinstance(held.get("pid"), int):
+            return None  # another host's PID: only age reclaims
         if not (self._alive or pid_alive)(held["pid"]):
             return f"PID {held['pid']} is not running"
         return None

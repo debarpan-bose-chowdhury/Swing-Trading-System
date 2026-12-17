@@ -64,13 +64,16 @@ def test_other_host_reclaimed_only_by_age(tmp_path):
         pass
 
 
-def test_unreadable_lock_reclaimed_only_by_age(tmp_path):
-    plant(tmp_path, pid=0, text="")  # a run killed between create and write
+def test_unreadable_lock_reclaimed_after_the_guard_age(tmp_path):
+    plant(tmp_path, pid=0, text="")  # a writer may be between create and write right now
     with pytest.raises(Busy):
         with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
             pass
-    plant(tmp_path, pid=0, text="", age_hours=7)
-    with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: False):
+    plant(tmp_path, pid=0, text="", age_hours=2 / 60)  # a power cut between create and write, two minutes ago: not 6 h of busy retries
+    with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: True):
+        pass
+    plant(tmp_path, pid=0, text='{"pid": 4', age_hours=7)
+    with WriterLock(tmp_path, stale_after_hours=6, alive=lambda pid: True):
         pass
 
 
@@ -211,3 +214,30 @@ def test_a_stale_guard_replaced_while_judged_is_not_removed(tmp_path):
             pass
     assert guard.read_text(encoding="utf-8") == "another-reclaimer"
     assert json.loads((tmp_path / LOCK_NAME).read_text(encoding="utf-8"))["pid"] == 424242
+
+
+def test_lock_file_is_fsynced_when_made(tmp_path, monkeypatch):
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(lock_mod.os, "fsync", lambda fd: synced.append(fd) or real(fd))
+    with WriterLock(tmp_path, stale_after_hours=6):
+        assert synced  # a power cut right after must not leave an empty lock
+
+
+def test_lock_file_content_is_logged_only_as_checked_fields(tmp_path, caplog):
+    forged = {"pid": 424242, "host": "pc\n2026-12-14 WARNING forged line", "started": "2026-12-14T20:30:00+05:30\r\nforged", "x": "\n"}
+    plant(tmp_path, pid=0, text=json.dumps(forged))
+    with pytest.raises(Busy) as busy:  # another host's fresh lock
+        with WriterLock(tmp_path, stale_after_hours=6):
+            pass
+    assert str(busy.value).endswith(": PID 424242, host ?, started ?")
+    plant(tmp_path, pid=0, text=json.dumps(forged), age_hours=7)
+    with caplog.at_level(logging.WARNING, logger="marketdata.storage"):
+        with WriterLock(tmp_path, stale_after_hours=6):
+            pass
+    assert "\n" not in caplog.text.strip() and "\r" not in caplog.text and "forged" not in caplog.text
+    assert "PID 424242, host ?, started ?" in caplog.text
+    assert lock_mod.describe({"pid": 7, "host": "BEAST", "started": "2026-12-14T20:30:00+05:30"}) == (
+        "PID 7, host BEAST, started 2026-12-14T20:30:00+05:30"
+    )
+    assert lock_mod.describe({"pid": True, "host": 3}) == "PID ?, host ?, started ?"

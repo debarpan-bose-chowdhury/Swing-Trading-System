@@ -132,8 +132,8 @@ store behind the newest migration refuses with "run python -m marketdata update 
 ### One writer, many readers
 
 - **Writer lock.** The update, the backfill, `verify`, `import-tri` and `clear-refusal` take `<home>/writer.lock` (created with
-  `O_CREAT | O_EXCL`). A second writer gets `Busy` (exit 2). A lock left behind is reclaimed when its PID is dead, or when it
-  is older than `lock.staleAfterHours` (6).
+  `O_CREAT | O_EXCL`, fsynced). A second writer gets `Busy` (exit 2). A lock left behind is reclaimed when its PID is dead, or
+  when it is older than `lock.staleAfterHours` (6); an unreadable one (a power cut between create and write) after 60 s.
 - **Writes.** A write is one transaction: all of its rows land or none do. A day's bars are one write.
 - **Short connections.** DuckDB lets one process write a file, and on Windows a writer blocks every other open. So the writer
   opens its read-write connection only inside a write. A reader opens a read-only connection per call and closes it at once.
