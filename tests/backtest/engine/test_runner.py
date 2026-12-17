@@ -756,8 +756,9 @@ class Help(unittest.TestCase):
             self.assertIn("usage:", err)
 
     def test_an_overlay_turns_the_auto_restart_off(self):
-        Path(self.tmp, "o.json").write_text(json.dumps({"ladder": {"autoRestart": {"enabled": False}}}))
-        cfg = runner.load_config([str(Path(self.tmp, "o.json"))])
+        with tempfile.TemporaryDirectory(dir=REPO) as tmp:  # an overlay must be inside the working directory or the repository
+            Path(tmp, "o.json").write_text(json.dumps({"ladder": {"autoRestart": {"enabled": False}}}))
+            cfg = runner.load_config([str(Path(tmp, "o.json"))])
         self.assertIsNone(config.restart_after(cfg))
 
 

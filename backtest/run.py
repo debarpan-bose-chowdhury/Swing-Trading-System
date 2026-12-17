@@ -32,6 +32,7 @@ first).
 import argparse
 import importlib.metadata
 import multiprocessing
+import os
 import platform
 import subprocess
 import sys
@@ -119,11 +120,11 @@ def execution_models(cfg: dict, risk: dict) -> Models:
 def holdout_of(cfg: dict) -> evaluation.Holdout:
     """The holdout at evaluation.holdoutFile, a path inside the working directory (the repository); one outside it is refused."""
     ev = cfg["evaluation"]
-    here = Path.cwd().resolve()
-    path = (here / ev["holdoutFile"]).resolve()
-    if not path.is_relative_to(here):
+    here = os.path.realpath(os.getcwd())
+    full = os.path.realpath(os.path.join(here, ev["holdoutFile"]))
+    if os.path.splitdrive(full)[0] != os.path.splitdrive(here)[0] or os.path.commonpath([full, here]) != here:
         raise ValueError(f"evaluation.holdoutFile: {ev['holdoutFile']!r} is outside the repository")
-    return evaluation.Holdout(path.relative_to(here), ev["holdoutDays"])
+    return evaluation.Holdout(Path(os.path.relpath(full, here)), ev["holdoutDays"])
 
 
 def index_frame(cfg: dict) -> pd.DataFrame:
