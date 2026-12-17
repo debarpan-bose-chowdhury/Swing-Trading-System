@@ -12,6 +12,7 @@ resolution-markers = [
 
 [manifest]
 constraints = [
+    { name = "duckdb", specifier = "==2.0.1" },
     { name = "numpy", specifier = "==2.5.3" },
     { name = "pandas", specifier = "==3.0.6" },
     { name = "pyarrow", specifier = "==25.0.1" },
