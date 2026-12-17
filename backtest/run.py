@@ -662,10 +662,10 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
             notes.append(f"Nifty 50 TRI covers the runs' span (up to {prep.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
     except prep.MissingInput as e:
         print(f"run: check: {e}", file=sys.stderr)
-        return 3
+        return cli.GATE
     except Exception as e:
         print(f"run: check FAILED: {e!r}", file=sys.stderr)
-        return 1
+        return cli.FAILED
     print("run: check ok" + "".join(f"\n  {n}" for n in notes))
     return 0
 
@@ -712,13 +712,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except prep.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)
-        return 3
+        return cli.GATE
     except (Refused, evaluation.HoldoutError) as e:
         print(f"run: {e}", file=sys.stderr)
-        return 1
+        return cli.FAILED
     except Exception as e:
         print(f"run: FAILED: {e!r}", file=sys.stderr)
-        return 1
+        return cli.FAILED
 
 
 if __name__ == "__main__":

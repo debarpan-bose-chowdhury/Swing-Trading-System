@@ -332,13 +332,13 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(lines))
         bad = sum(1 for part in ("targets", "signals") for r in report.get(part, {}).get("rows", []) if r["status"] in ("DIFF", "NO_BACKTEST_ROW"))
         print(f"parity: wrote {out}; " + ("MISMATCHES FOUND" if bad else "no mismatches (refused replays are listed above, not counted)"))
-        return 1 if bad else 0
+        return cli.FAILED if bad else 0
     except prep.MissingInput as e:
         print(f"parity: {e}", file=sys.stderr)
-        return 3
+        return cli.GATE
     except Exception as e:
         print(f"parity: FAILED: {e!r}", file=sys.stderr)
-        return 1
+        return cli.FAILED
 
 
 if __name__ == "__main__":

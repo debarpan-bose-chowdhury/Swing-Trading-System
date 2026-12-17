@@ -29,7 +29,7 @@ from app.strategy import live_rules_tunables
 from app.strategy.base import Decision, Order, View
 from app.strategy.tunable import LinearConstraint, TunableParam, read_value, write_paths
 
-LOG = logging.getLogger("app.strategy.live_rules")
+LOG = logging.getLogger(__name__)
 NO_PATH = Path("-")  # decide() reads and writes no file; the Portfolio's paths are never used
 UNKNOWN = {"raw": "Unknown", "active": "Unknown"}
 STR = pd.Series(["x"]).dtype  # the dtype pandas infers for a column of text

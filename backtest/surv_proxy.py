@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         snaps = load_snapshots(Path(cfg["paths"]["data"]) / "surveillance")
         if not snaps:
             print("surv_proxy: no usable snapshots (run --snapshot after app.risk.surveillance has produced lists)", file=sys.stderr)
-            return 3
+            return cli.GATE
         data = prep.load_pit(cfg)
         print(f"surv_proxy: calibrating on {len(snaps)} snapshot days ({min(snaps)} to {max(snaps)}); thresholds stay PROVISIONAL")
         for name, table in calibrate(data, snaps, GRID).items():
@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except Exception as e:
         print(f"surv_proxy: FAILED: {e!r}", file=sys.stderr)
-        return 1
+        return cli.FAILED
 
 
 if __name__ == "__main__":
