@@ -77,7 +77,7 @@ class UnknownKeys(unittest.TestCase):
     and the key (D-4); the old keys that had a hint are now refused the same way."""
 
     def refused(self, over: dict, key: str, base: dict | None = None) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=".") as tmp:  # an overlay must be inside the working directory (the repository)
             path = Path(tmp, "over.json")
             path.write_text(json.dumps(over))
             with self.assertRaisesRegex(ValueError, f"^{re.escape(f'{path}: {key}: unknown key')}$"):
@@ -96,12 +96,24 @@ class UnknownKeys(unittest.TestCase):
             self.refused(old, key)
 
     def test_known_keys_names_and_values_below_a_null_pass(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=".") as tmp:
             path = Path(tmp, "over.json")
             path.write_text(json.dumps({"_note": "x", "ledger": {"_note": "y"}, "strategy": {"label": "x"},
                                         "stress": {"2030 crash": [["2030-01-01", "2030-02-01"]]}, "execution": {"volumeCapPct": {"LargeCap": 1}},
                                         "overrides": {"analyst": {"selector": {"trendBuffer": 0, "keepRank": 20}}}}))
             config.validate(config.apply_overlay(cfg(), str(path)))
+
+    def test_an_overlay_outside_the_working_directory_and_the_repository_is_refused(self):
+        with tempfile.TemporaryDirectory() as elsewhere:
+            path = Path(elsewhere, "over.json")
+            path.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "over.json: outside the working directory and the repository"):
+                config.apply_overlay(cfg(), str(path))
+            with self.assertRaisesRegex(ValueError, "outside the working directory and the repository"):
+                config.apply_overlay(cfg(), "../../../../../../../../.." + str(path))
+        with tempfile.TemporaryDirectory(dir=".") as tmp:
+            Path(tmp, "ok.json").write_text("{}")
+            config.apply_overlay(cfg(), str(Path(tmp, "ok.json")))
 
     def test_an_unknown_set_path_is_refused(self):
         for item, key in (("risk.sizing.noSuchKey=3", "risk.sizing.noSuchKey"), ("analyst.selector.nosuch=1", "analyst.selector.nosuch"),

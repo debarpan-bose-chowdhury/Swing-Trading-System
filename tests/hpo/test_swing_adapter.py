@@ -92,8 +92,16 @@ def test_try_key_is_canonical():
     assert len(key) == 64
 
 
-def test_config_fingerprint_sees_an_overlay_s_contents_not_its_notes_or_paths(tmp_path):
-    overlay = tmp_path / "overlay.json"
+
+@pytest.fixture
+def here_tmp():
+    """A temp folder inside the working directory: backtest.run reads an overlay only from there or the repository."""
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        yield Path(tmp)
+
+
+def test_config_fingerprint_sees_an_overlay_s_contents_not_its_notes_or_paths(here_tmp):
+    overlay = here_tmp / "overlay.json"
     overlay.write_text(json.dumps({"ledger": {"writeOffShare": 0.0}}), encoding="utf-8")
     first = config_fingerprint(backtest_run.load_config([str(overlay)], strategy="live_rules"))
     assert len(first) == 64 and first == config_fingerprint(backtest_run.load_config([str(overlay)], strategy="live_rules"))
@@ -121,10 +129,10 @@ def test_config_fingerprint_sees_the_app_configs(monkeypatch):
     ("live_rules", ["backtest/config/compare/pit_0.json"], {"sizing.minNewOrderInr": 12000, "sizing.minAdjustmentInr": 6000}),
     ("simple", ["backtest/config/simple.json"], {"topN": 12, "keepRank": 30, "nameCap": 0.08}),
 ])
-def test_candidate_overrides_stack_on_the_study_overlays(tmp_path, strategy, overlays, params):
+def test_candidate_overrides_stack_on_the_study_overlays(here_tmp, strategy, overlays, params):
     """The candidate holds only what the settings change; stacked after the study's overlays it reads back as the settings."""
     overrides = candidate_overrides(strategy, overlays, params)
-    candidate = tmp_path / "candidate.json"
+    candidate = here_tmp / "candidate.json"
     candidate.write_text(json.dumps({"_note": "test", "overrides": overrides}), encoding="utf-8")
     cls = swing.strategy_class(strategy)
     read = cls.read_params(*backtest_config.app_configs(backtest_run.load_config([*overlays, str(candidate)], strategy=strategy)))
