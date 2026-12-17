@@ -15,7 +15,7 @@ runs it (default swing, the engine of backtest/run.py); hpo/engines.py lists the
 names. A study keeps its store, report and candidate in <data-dir>/<study name>/ (default hpo/data); --ledger is the
 lifetime try ledger (default hpo/tries.json; a study counted in any other ledger yields no candidate). Exit codes: 0 ok,
 1 failed, refused or stopped, 2 busy (another run holds the study's lock or the ledger's), 3 gate not met. A refusal is
-one line on stderr. A busy study is reported as busy before anything else about its store is judged."""
+one line on stderr (a bad command line also prints the usage). A busy study is reported as busy before anything else about its store is judged."""
 
 import argparse
 import contextlib
@@ -44,13 +44,8 @@ COMMANDS = ("run", "resume", "gate", "report", "seed-ledger")
 ME = "uv run --project hpo python -m hpo.run"
 
 
-class _Parser(argparse.ArgumentParser):
-    def error(self, message):
-        raise cli.Refused(f"{message} (see --help)")
-
-
 def _parser() -> argparse.ArgumentParser:
-    p = _Parser(prog="python -m hpo.run", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = cli.parser("python -m hpo.run", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--check", metavar="STUDY", help="dry run: build everything a run needs and print the span; writes nothing")
     p.add_argument("command", nargs="?", choices=COMMANDS)
     p.add_argument("study", nargs="?", metavar="STUDY", help="a study file's path, or the name of one in hpo/studies/")
@@ -335,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
         return _dispatch(args)
-    except SystemExit as done:  # --help; any other exit from inside a command counts as a failure
+    except SystemExit as done:  # --help, a usage error (exit 1); any other exit from inside a command counts as a failure
         return done.code if isinstance(done.code, int) else 1
     except Busy as error:  # the core's own Busy (hpo/core imports no repo code): the CLI's busy all the same
         print(_line(error), file=sys.stderr)

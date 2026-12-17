@@ -3,8 +3,8 @@
   python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--start D] [--end D]
                          [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--workers N]
 
-Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too; a flag of the old CLI says what replaced it),
-2 busy, 3 gate not met (run the upstream stage first).
+Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too), 2 busy, 3 gate not met (run the upstream stage
+first).
 
 - --check validates every config section, the compat and compare overlays and everything a run checks before it starts
   (validate: the app configs, the strategy, the point-in-time universe, the sessions), and says where the holdout starts
@@ -44,7 +44,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app import fileio
+from app import cli, fileio
 from app.analyst import regime
 from app.cli import Refused
 from app.market.store import Store
@@ -670,18 +670,6 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
     return 0
 
 
-# Flags of the old CLI, refused with what to use instead (argparse alone would exit 2, the code that means "busy").
-REMOVED_FLAGS = {
-    "--single": "--single was removed: one run is the only mode now; drop the flag",
-    "--universe": "--universe was removed: the point-in-time universe is the default; for today's names use "
-                  "--overlay backtest/config/compare/today.json",
-    "--no-auto-restart": "--no-auto-restart was removed: put {\"ladder\": {\"autoRestart\": {\"enabled\": false}}} in a file and "
-                         "pass it with --overlay FILE (--set edits only the live risk and analyst configs)",
-    "--fixes": "--fixes was removed: the per-fix table was a one-time check during the engine rewrite; to see what a switch "
-               "changes, use --compare with an overlay per case, or two runs with different --overlay files",
-}
-
-
 def _workers(text: str) -> int:
     """--workers: a whole number from 1 to config.MAX_WORKERS, the bound of compute.workers."""
     if not (text.isdigit() and 1 <= int(text) <= config.MAX_WORKERS):
@@ -689,14 +677,8 @@ def _workers(text: str) -> int:
     return int(text)
 
 
-class _Parser(argparse.ArgumentParser):
-    def error(self, message: str):
-        """A command line argparse rejects: main prints it with the usage and exits 1, not argparse's 2 (2 means busy)."""
-        raise Refused(message)
-
-
 def main(argv: list[str] | None = None) -> int:
-    p = _Parser(prog="backtest.run", description="Backtest on the event-driven engine.")
+    p = cli.parser("backtest.run", description="Backtest on the event-driven engine.")
     p.add_argument("--check", action="store_true", help="validate the config, overlays and app configs only (no network, no writes)")
     p.add_argument("--overlay", action="append", default=[], metavar="FILE",
                    help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/compat.json")
@@ -713,16 +695,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="one case per overlay file in parallel processes; a folder means its *.json files, sorted "
                         "(default: backtest/config/compare/pit_0, pit_50, pit_100, today)")
     p.add_argument("--workers", type=_workers, help="--compare: parallel processes (default compute.workers; 1 = one after another)")
-    given = sys.argv[1:] if argv is None else argv
-    removed = [hint for flag, hint in REMOVED_FLAGS.items() if any(a == flag or a.startswith(flag + "=") for a in given)]
-    try:
-        if removed:
-            raise Refused("; ".join(removed))
-        args = p.parse_args(argv)
-    except Refused as e:
-        p.print_usage(sys.stderr)
-        print(f"run: {e}", file=sys.stderr)
-        return 1
+    args = p.parse_args(argv)
     if args.check:
         return check(args.overlay, args.set, args.strategy)
     try:

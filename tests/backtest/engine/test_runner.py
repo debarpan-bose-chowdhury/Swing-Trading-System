@@ -736,9 +736,13 @@ class Help(unittest.TestCase):
         self.assertIn("usage:", p.stdout)
 
     def run_main(self, *argv: str) -> tuple[int, str]:
+        """main's exit code and stderr; a usage error exits from inside argparse (app.cli.parser), as every stage's does."""
         err = io.StringIO()
         with contextlib.redirect_stderr(err), patch.object(runner, "run_one") as run_one, patch.object(runner, "check") as check:
-            code = runner.main(list(argv))
+            try:
+                code = runner.main(list(argv))
+            except SystemExit as done:
+                code = done.code
         run_one.assert_not_called()
         check.assert_not_called()
         return code, err.getvalue()
@@ -750,22 +754,7 @@ class Help(unittest.TestCase):
             self.assertEqual(code, 1, argv)
             self.assertIn("usage:", err)
 
-    def test_removed_flags_say_what_replaced_them(self):
-        for argv, hint in ((["--single"], "one run is the only mode now"),
-                           (["--universe", "today"], "--overlay backtest/config/compare/today.json"),
-                           (["--universe=today"], "--overlay backtest/config/compare/today.json"),
-                           (["--no-auto-restart", "--start", "2020-01-01"], '{"ladder": {"autoRestart": {"enabled": false}}}'),
-                           (["--fixes", "--end", "2020-01-01"], "use --compare with an overlay per case")):
-            code, err = self.run_main(*argv)
-            self.assertEqual(code, 1, argv)
-            self.assertIn(hint, err)
-            self.assertIn("was removed", err)
-        self.assertTrue(Path(REPO, "backtest/config/compare/today.json").exists())  # the path the hint names
-        p = subprocess.run([sys.executable, "-m", "backtest.run", "--single"], cwd=REPO, capture_output=True, text=True, timeout=120, check=False)
-        self.assertEqual(p.returncode, 1, p.stderr)  # the process's exit code too, not argparse's 2
-        self.assertIn("--single was removed", p.stderr)
-
-    def test_the_no_auto_restart_overlay_in_the_hint_turns_the_restart_off(self):
+    def test_an_overlay_turns_the_auto_restart_off(self):
         Path(self.tmp, "o.json").write_text(json.dumps({"ladder": {"autoRestart": {"enabled": False}}}))
         cfg = runner.load_config([str(Path(self.tmp, "o.json"))])
         self.assertIsNone(config.restart_after(cfg))

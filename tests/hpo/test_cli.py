@@ -669,10 +669,14 @@ def test_a_double_quote_in_an_overlay_or_the_data_dir_is_refused(fake, tmp_path)
 def test_errors_are_one_line(fake, tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({"name": "bad", "strategy": "fake", "params": {}, "tries": 6}))
-    for argv in (("run", str(bad)), ("--check", str(tmp_path / "missing.json")), ("dance", str(bad)), ("run",)):
+    for argv in (("run", str(bad)), ("--check", str(tmp_path / "missing.json")), ("run",)):
         code, out, err = call(*argv)
         assert code == 1, argv
         assert len(err.strip().splitlines()) == 1 and "Traceback" not in err, argv
+    code, out, err = call("dance", str(bad))  # a usage error: the usage, then one error line (app.cli.parser)
+    assert code == 1
+    assert err.startswith("usage: python -m hpo.run") and "Traceback" not in err
+    assert err.strip().splitlines()[-1].startswith("python -m hpo.run: error: argument command: invalid choice: 'dance'")
 
 
 # --- the shipped files -------------------------------------------------------------------------------------------------

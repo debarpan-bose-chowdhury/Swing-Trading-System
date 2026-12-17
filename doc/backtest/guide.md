@@ -129,15 +129,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--compare [OVERLAY ...]` | One case per overlay file, in parallel processes; a folder means its `*.json` files, sorted (section 5). |
 | `--workers N` | `--compare`: parallel processes (1 to 8; default `compute.workers`; 1 = one after another). |
 
-A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy). Flags of the old CLI are refused
-with what replaced them:
-
-| Old command | New command |
-|---|---|
-| `run --single` | `run` (one run is the only mode now). |
-| `run --universe today` | `run --overlay backtest/config/compare/today.json` (the point-in-time universe is the default). |
-| `run --no-auto-restart` | `run --overlay FILE`, where FILE holds `{"ladder": {"autoRestart": {"enabled": false}}}` (`--set` edits only the live risk and analyst configs). |
-| `run --fixes` | `run --compare` with one overlay per case, or two runs with different `--overlay` files (the per-fix table was a one-time check during the engine rewrite). |
+A bad command line exits 1 with the usage (not argparse's usual 2, which here means busy).
 
 ## 4. Overlays and --set
 
