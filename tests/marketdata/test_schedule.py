@@ -3,7 +3,7 @@ through a fake runner: no schtasks is ever run here."""
 
 import subprocess
 import xml.etree.ElementTree as ET
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -11,7 +11,7 @@ from marketdata.services import schedule
 
 NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
 REPO = PureWindowsPath(r"C:\Users\deba\OneDrive - Personal\swing-trading-system")
-UV = r"C:\Users\deba\.local\bin\uv.exe"
+PYTHON = REPO / "marketdata" / ".venv" / "Scripts" / "python.exe"
 
 
 def parsed(xml: str) -> ET.Element:
@@ -25,7 +25,7 @@ def text(root: ET.Element, path: str) -> str:
 
 
 def test_task_xml_settings():
-    xml = schedule.task_xml(schedule.python_cmd(REPO, uv=UV), REPO, user=r"BEAST\deba")
+    xml = schedule.task_xml(schedule.python_cmd(REPO, on_windows=True), REPO, user=r"BEAST\deba")
     assert xml.startswith('<?xml version="1.0" encoding="UTF-16"?>')
     root = parsed(xml)
     assert root.tag == f"{{{NS['t']}}}Task" and root.get("version") == "1.2"
@@ -48,10 +48,8 @@ def test_task_xml_settings():
     assert text(root, s + "t:ExecutionTimeLimit") == "PT4H"
     assert text(root, s + "t:RestartOnFailure/t:Interval") == "PT30M" and text(root, s + "t:RestartOnFailure/t:Count") == "6"
     assert text(root, s + "t:DisallowStartIfOnBatteries") == "false" and text(root, s + "t:StopIfGoingOnBatteries") == "false"
-    assert text(root, "t:Actions/t:Exec/t:Command") == UV
-    assert text(root, "t:Actions/t:Exec/t:Arguments") == (
-        r'run --project "C:\Users\deba\OneDrive - Personal\swing-trading-system\marketdata" python -m marketdata update --scheduled'
-    )
+    assert text(root, "t:Actions/t:Exec/t:Command") == f'"{PYTHON}"'  # the venv's python, quoted (the path has spaces)
+    assert text(root, "t:Actions/t:Exec/t:Arguments") == "-m marketdata update --scheduled"
     assert text(root, "t:Actions/t:Exec/t:WorkingDirectory") == str(REPO)  # the repo root, where the marketdata package is found
 
 
@@ -68,8 +66,10 @@ def test_task_xml_at_and_quoting():
             schedule.task_xml(["uv"], REPO, at=bad)
 
 
-def test_python_cmd_is_the_spec_command():
-    assert schedule.python_cmd(REPO, uv="uv") == ["uv", "run", "--project", str(REPO / "marketdata"), "python"]
+def test_python_cmd_is_the_venv_python_never_uv_run():
+    """The task ran `uv run`, which exits 1 or 2 on its own errors and syncs at run time; scheduled tasks call the venv's python."""
+    assert schedule.python_cmd(REPO, on_windows=True) == [r"C:\Users\deba\OneDrive - Personal\swing-trading-system\marketdata\.venv\Scripts\python.exe"]
+    assert schedule.python_cmd(PurePosixPath("/home/deba/sts"), on_windows=False) == ["/home/deba/sts/marketdata/.venv/bin/python"]
 
 
 class Runner:
@@ -85,7 +85,7 @@ class Runner:
 
 
 def test_install_calls_schtasks(capsys):
-    xml = schedule.task_xml(schedule.python_cmd(REPO, uv="uv"), REPO)
+    xml = schedule.task_xml(schedule.python_cmd(REPO, on_windows=True), REPO)
     runner = Runner()
     assert schedule.install(xml, runner, on_windows=True) == 0
     [argv] = runner.calls

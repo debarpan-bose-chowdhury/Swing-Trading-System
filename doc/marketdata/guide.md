@@ -99,7 +99,7 @@ md status
 md schedule --install
 ```
 
-This creates the Windows Task Scheduler task "MarketData Update". It runs `md update --scheduled`:
+This creates the Windows Task Scheduler task "MarketData Update". It runs `update --scheduled`:
 
 - daily at 20:30 IST, then every 30 minutes for 3 hours;
 - at start-up (after 5 minutes) and at log-on (after 2 minutes);
@@ -111,8 +111,9 @@ Running it more often costs nothing: a run on a current store fetches almost not
 
 - `--at HH:MM` sets another daily time (IST).
 - `md schedule --show` prints the task as Windows has it; `md schedule --remove` deletes it.
-- Install from a `cmd` where `uv` is on PATH: the task stores uv's full path. If Windows says access is denied, run it again
-  from an administrator prompt.
+- The task runs the marketdata environment's own Python, `marketdata\.venv\Scripts\python.exe -m marketdata update
+  --scheduled`, never `uv run`. Run `uv sync --project marketdata` once before installing, and again after `marketdata/uv.lock`
+  changes: the task never syncs. If Windows says access is denied, run it again from an administrator prompt.
 - The task runs in the repo folder. If the repo is in OneDrive, mark the folder "Always keep on this device".
 
 ## 7. Check it

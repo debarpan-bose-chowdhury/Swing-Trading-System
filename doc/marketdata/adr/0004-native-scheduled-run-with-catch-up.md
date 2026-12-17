@@ -34,6 +34,8 @@ Three layers, so no single one has to be perfect:
 - Lists NSE serves for the newest session only (market caps, surveillance) can't be recovered after a missed day. The store
   keeps the last known list and logs a `gap`; `status` and the mail show it.
 - The run log under `<home>/logs/` is the only record of a scheduled run's output.
-- The task's action runs `uv run --project <repo>\marketdata python -m marketdata update --scheduled`. The repo's shared
-  conventions (§1) ask for the environment's own `python.exe` instead; that change is still to make.
+- The task's action runs the marketdata environment's own Python, `<repo>\marketdata\.venv\Scripts\python.exe -m marketdata
+  update --scheduled`, never `uv run`, which exits 1 or 2 on its own errors and may sync the environment at run time (the
+  repo's shared conventions, §1). That environment must exist before the task runs: `uv sync --project marketdata` makes it,
+  and a change of `marketdata/uv.lock` needs the sync again, since the task never syncs.
 - The analyst and risk containers read the store through a bind mount of `MARKETDATA_HOME`; this must be checked on Beast.

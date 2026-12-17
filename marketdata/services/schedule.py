@@ -11,7 +11,8 @@ whether or not the user is logged on, no password stored; registering it may nee
 IgnoreNew (a repetition, boot or log-on trigger during a run starts no second one), ExecutionTimeLimit PT4H, RestartOnFailure every
 PT30M up to 6 times, and the battery rules off (a laptop on battery still runs it).
 
-The action runs `uv run --project <repo>\\marketdata python -m marketdata update --scheduled` in the repo root. --scheduled exits 0
+The action runs the marketdata environment's own Python, `<repo>\\marketdata\\.venv\\Scripts\\python.exe -m marketdata update --scheduled`,
+in the repo root, never `uv run`: uv exits 1 or 2 on its own errors and may sync the environment at run time. --scheduled exits 0
 when the run is behind (NSE's files not out yet, a backfill still to run) or busy (another run holds the store): neither is a failure
 a restart can fix, and Microsoft's documentation of RestartOnFailure says only "if the task fails for any reason", so the task never
 hands Task Scheduler a non-zero code for them. The catch-up comes from the next trigger (the evening's repetition, daily, boot, log-on) and StartWhenAvailable,
@@ -24,7 +25,6 @@ run schtasks.
 
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,10 +69,11 @@ def run_schtasks(argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(argv, capture_output=True, text=True, check=False)
 
 
-def python_cmd(repo: PurePath, uv: str | None = None) -> list[str]:
-    """The argv that starts Python in the marketdata environment: uv (default: its full path when on PATH, else "uv") run --project
-    <repo>/marketdata python."""
-    return [uv or shutil.which("uv") or "uv", "run", "--project", str(repo / "marketdata"), "python"]
+def python_cmd(repo: PurePath, *, on_windows: bool | None = None) -> list[str]:
+    """The argv that starts Python in the marketdata environment: its venv's python (`uv sync --project marketdata` makes it),
+    <repo>/marketdata/.venv/Scripts/python.exe on Windows, <repo>/marketdata/.venv/bin/python elsewhere."""
+    venv = repo / "marketdata" / ".venv"
+    return [str(venv / "Scripts" / "python.exe" if (windows() if on_windows is None else on_windows) else venv / "bin" / "python")]
 
 
 def _sub(parent: ET.Element, tag: str, text: str | None = None, **attrs) -> ET.Element:
