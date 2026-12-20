@@ -281,3 +281,20 @@ def test_status_never_loads_a_provider(tmp_path):
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=REPO, check=True)
     assert "LOADED []" in out.stdout
+
+
+def test_status_text_shows_a_run_still_writing(tmp_path, capsys):
+    """Final review M-5: only status --json carried the run in progress."""
+    home = tmp_path / "home"
+    build(home, LAST)
+    store = Store.open(home, read_only=False, now=lambda: ist(LAST))
+    store.start_run(2)
+    store.close()
+    code, out = run(["status"], env_for(home, tmp_path), capsys)
+    running = json.loads(run(["status", "--json"], env_for(home, tmp_path), capsys)[1])["running"]
+    assert running["run_id"] == 2
+    assert f"An update or backfill is writing: run 2, started {running['started']} UTC, last write {running['last_write']} UTC" in out
+    store = Store.open(home, read_only=False, now=lambda: ist(LAST))
+    store.finish_run(2, "ok")
+    store.close()
+    assert "is writing" not in run(["status"], env_for(home, tmp_path), capsys)[1]

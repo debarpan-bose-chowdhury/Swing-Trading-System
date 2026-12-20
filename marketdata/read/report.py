@@ -1,6 +1,6 @@
 """What `check` and `status` print, from the read API's Status: one verdict and its exit code, telling stale data (final sessions not
 stored yet: run the update) from history not backfilled (only a backfill fixes it), each with the command that fixes it; and the
-status page (what is stored, the last run, gaps, the source order still marked unchosen, sources skipped after a refused login and
+status page (what is stored, the last run, a run still writing, gaps, the source order still marked unchosen, sources skipped after a refused login and
 how to clear them). Reads the store only: no source is loaded or called."""
 
 import dataclasses
@@ -103,6 +103,10 @@ def status_lines(h: Health, verdict_lines: list[str], creds_line: str) -> list[s
         names = sorted(st.newest_stored, key=lambda k: (k not in LABELS, list(LABELS).index(k) if k in LABELS else 0, k))
         out += [f"  {LABELS.get(k, k):<22}{st.newest_stored[k]}" for k in names]
         out.append(f"Last run: {_run(st)}")
+        if st.running:
+            r = st.running
+            out.append(f"An update or backfill is writing: run {r['run_id']}, started {r['started']} UTC, last write {r['last_write']} UTC"
+                       " (its steps store one by one)")  # fmt: skip
         if st.gaps:
             out.append("Gaps (lists NSE serves for the day only; the last known list stays in use): " + ", ".join(st.gaps))
         out.append("")
