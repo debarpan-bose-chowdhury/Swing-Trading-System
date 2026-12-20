@@ -1,7 +1,7 @@
 """Conventions checked from the source text alone (doc/CONVENTIONS.md): the docs' claims about the shipped files and commands,
-one doc root, every write going through app/fileio.py, the import layers, no literal exit codes, a reason on every suppression
-and the network guard in every suite. Reads files and parses Python with ast; imports nothing from the packages, so it runs in
-the root suite and covers app, backtest and hpo."""
+one doc root, every write going through app/fileio.py (or marketdata's copy), the import layers, no literal exit codes, a reason
+on every suppression and the network guard in every suite. Reads files and parses Python with ast; imports nothing from the
+packages, so it runs in the root suite and covers app, backtest, hpo and marketdata."""
 
 import ast
 import io
@@ -18,11 +18,9 @@ DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "d
         "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/Stock_Analyst_TDD.md",
         "doc/Risk_Manager_TDD.md"]
 # Files allowed to write directly (CONVENTIONS §3), each with its reason.
-RAW_WRITERS = {"app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file"}
-# Folders left out of a check until the conventions pass after the market data merge (CONVENTIONS §16, "Pending" rows).
-PENDING = {
-    "marketdata": "standalone: its own writes and lock until it joins app/fileio's rules (§3, §7)",
-    "tests/marketdata": "no block_network conftest yet, and its noqa comments give no reason yet (§10, §16)",
+RAW_WRITERS = {
+    "app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file",
+    "marketdata/files.py": "marketdata's copy of the writer (standalone, ADR marketdata-0005; the contract test keeps it equal)",
 }
 WRITE_MODES = re.compile(r"[wax+]")
 FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml"}
@@ -147,10 +145,10 @@ def _raw_writes(path: str, source: str) -> list[str]:
 
 
 def test_raw_writes():
-    """app/, backtest/ and marketdata/ write only through app/fileio.py (atomic, retried, named in errors), apart from
-    RAW_WRITERS (CONVENTIONS §3); marketdata/ is PENDING."""
+    """app/, backtest/ and marketdata/ write only through app/fileio.py or marketdata's copy, marketdata/files.py (atomic,
+    retried, named in errors), apart from RAW_WRITERS (CONVENTIONS §3)."""
     found = []
-    for top in ("app", "backtest"):
+    for top in ("app", "backtest", "marketdata"):
         for f in sorted((REPO / top).rglob("*.py")):
             path = f.relative_to(REPO).as_posix()
             if path not in RAW_WRITERS and ".venv" not in f.parts:
@@ -178,9 +176,10 @@ def test_fileio_imports_only_the_standard_library_and_the_cli():
 
 def test_read_json_is_defined_once():
     """One name, one contract (CONVENTIONS §3): read_json is app/fileio.py's strict reader; the tolerant one for state files is
-    read_json_or_none, so a new config read can't pick up the tolerant one by its name."""
-    defined = [path for path, source in _sources("app", "backtest", "hpo") if re.search(r"^def read_json\(", source, re.M)]
-    assert defined == ["app/fileio.py"]
+    read_json_or_none, so a new config read can't pick up the tolerant one by its name. marketdata/files.py is marketdata's copy
+    of the same strict reader (standalone, ADR marketdata-0005)."""
+    defined = [path for path, source in _sources("app", "backtest", "hpo", "marketdata") if re.search(r"^def read_json\(", source, re.M)]
+    assert defined == ["app/fileio.py", "marketdata/files.py"]
 
 def _sources(*tops: str) -> list[tuple[str, str]]:
     """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
@@ -275,9 +274,9 @@ def _suppressions_without_reason(path: str, source: str) -> list[str]:
 
 def test_exceptions_have_reasons():
     """Every suppression gives its reason at the site: a `# noqa: <CODE> <reason>` comment, or a reason in an allowlist here."""
-    assert [s for path, source in _sources("app", "backtest", "hpo", "tests") if not path.startswith("tests/marketdata/")  # PENDING
+    assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "tests")
             for s in _suppressions_without_reason(path, source)] == []
-    assert all(isinstance(reason, str) and reason.strip() for reason in [*RAW_WRITERS.values(), *PENDING.values()])
+    assert all(isinstance(reason, str) and reason.strip() for reason in RAW_WRITERS.values())
 
 
 def test_exceptions_have_reasons_catch_what_they_check():
@@ -289,8 +288,8 @@ def test_exceptions_have_reasons_catch_what_they_check():
 
 def test_suites_use_netguard():
     """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
-    suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")) and p.name != "marketdata")  # PENDING
-    assert [s.name for s in suites] == ["app", "backtest", "hpo"]
+    suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")))
+    assert [s.name for s in suites] == ["app", "backtest", "hpo", "marketdata"]
     for suite in suites:
         conftest = suite / "conftest.py"
         assert conftest.is_file(), suite

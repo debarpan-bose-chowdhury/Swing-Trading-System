@@ -10,7 +10,7 @@ The one exit table is in CLAUDE.md, "Exit codes" (§11): codes 0 done, 1 failed,
 
 Task Scheduler can't act on a code: stages retry through their repeat triggers. Scheduled tasks call `.venv\Scripts\python.exe -m <module>` (or the wrapper), never `uv run`, which exits 1 or 2 on its own errors.
 
-`app/cli.py` holds the constants and `Busy`, `Gate`, `Refused` once, and maps exceptions to codes; `hpo/run.py` maps `hpo/core`'s `Busy` (§16) to 2.
+`app/cli.py` holds the constants and `Busy`, `Gate`, `Refused` once, and maps exceptions to codes; `hpo/run.py` maps `hpo/core`'s `Busy` (§16) to 2; standalone `marketdata/` holds its own constants once, in `marketdata/errors.py` (§16).
 
 *Check:* `test_exit_table_matches_claude_md`; `test_conventions::test_no_literal_exit` (no `sys.exit(<int>)` or `SystemExit(<int>)` outside `app/cli.py`).
 
@@ -26,7 +26,7 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 ## 3. File I/O
 
-All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
+All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py` (standalone `marketdata/` through its copy, `marketdata/files.py`, §16):
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
 - **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age or the clock says; one with a dead PID, or holding no PID and written before the last boot, is stale and is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). The guard holds the taker's PID and a guard left behind is judged the same way: a stale one is removed with a warning, a live one or one holding no PID written since the boot gives exit 2. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test.
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
@@ -35,7 +35,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 
 *Check:*
 - `test_conventions::test_raw_writes` flags `os.replace`, `os.rename`, `shutil.move`, `.write_text`, `.write_bytes`, `.to_csv(path)`, `.to_parquet(path)` and write-mode `open` outside `fileio` and the allowlist.
-- `tests/hpo/test_fileio_contract.py` runs the same cases against `app.fileio` and `hpo.core`; stale-after and the before-boot rule are app-only.
+- `tests/hpo/test_fileio_contract.py` runs the same cases against `app.fileio` and `hpo.core`, and its write and JSON cases against `marketdata.files` too; stale-after and the before-boot rule are app-only.
 - A 7-hour-old lock with a live PID gives `Busy`.
 
 ## 4. Logging and output
@@ -90,7 +90,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py`:
 - **Return types:** every public function has one.
 - **Argument types:** required in `app/cli.py`, `app/fileio.py`, `app/stage.py`, `marketdata/` and `hpo/core` (§16); elsewhere added when a file is rewritten, never in a sweep.
 
-*Check:* ruff `ANN201` (tests excluded); ruff `ANN001` in `app/cli.py`, `app/fileio.py` and `app/stage.py` (every other file is in its `per-file-ignores`).
+*Check:* ruff `ANN201` (tests excluded); ruff `ANN001` in `app/cli.py`, `app/fileio.py`, `app/stage.py` and `marketdata/` (every other file is in its `per-file-ignores`).
 
 ## 10. Tests
 
@@ -169,6 +169,5 @@ A suppression without a reason fails `test_conventions::test_exceptions_have_rea
 | §9 `ANN001` | `hpo/core` | 30 gaps, fixed in PR-H | Architects |
 | §13 format | whole repo | Adopted in PR-W, after `marketdata/` | Architects |
 | §14 SHA pin | `CI-CD@main` reusable workflows | The owner's pipeline and update model | Deba |
-| §7 standalone; §1, §3, §4, §9 | `marketdata/`, `tests/marketdata/` | Fully standalone: `marketdata/` imports nothing from `app/` (`tests/marketdata/test_boundary.py`), so its writes, lock, logs and exit codes are its own; the conventions pass after the market data merge brings them under §1, §3, §4 and §9 and adds it to `tests/hpo/test_fileio_contract.py`. Until then `test_raw_writes` leaves it out (`PENDING` in `test_conventions.py`) and ruff's `per-file-ignores` lift `T20` and `ANN201` there | Pending: conventions pass |
-| §16 reasons | `marketdata/`, `tests/marketdata/` | Their `# noqa: E731` comments give no reason yet; `test_exceptions_have_reasons` leaves them out until the conventions pass | Pending: conventions pass |
-| §10 no network | `tests/marketdata/` | No `conftest.py` with `block_network` yet (each test fakes its sources); `test_suites_use_netguard` leaves it out until the conventions pass | Pending: conventions pass |
+| §7 standalone; §1, §3 | `marketdata/errors.py`, `marketdata/files.py` | Fully standalone: `marketdata/` imports nothing from `app/` (`tests/marketdata/test_boundary.py`), so it keeps its own exit constants and its own copy of the writer and JSON reader; the contract test runs the write and JSON cases against the copy | Deba (ADR marketdata-0005) |
+| §3 lock | `marketdata/storage/lock.py` | Its writer lock takes over a live holder's lock older than `lock.staleAfterHours`, judges another host's lock by age alone, holds JSON (PID, host, start) and clears a take-over guard after 60 s; the contract's lock cases assume none of these, so it is not in `tests/hpo/test_fileio_contract.py` until the owner decides whether it takes the contract | Pending: owner |
