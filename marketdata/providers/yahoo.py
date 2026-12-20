@@ -6,8 +6,11 @@ and ^BSESN. yfinance is imported when a download runs, so marketdata imports wit
 
 yfinance opens its own connections, so this source paces itself: bucket.take(cost=batch size) before each download and bucket.done()
 after it, so the 15 s gap counts from the end of each batch, as for every source, and the hourly budget counts requests. A breaker, if
-given, hears every batch as HttpClient's would. A download that raises is a SourceError naming only the exception's type; a symbol
-missing from the answer is simply absent (the router treats it as missing).
+given, hears every batch as HttpClient's would. A download that raises is a SourceError naming only the exception's type. yfinance
+swallows network errors (it logs "N Failed download" and answers an empty frame), so a download that logged a failed ticker and
+answered no rows is a SourceError too, and the router asks the next source; one that answered rows for some tickers keeps them. A
+symbol missing from the answer, or one Yahoo logs as not served (possibly delisted), is simply absent (the router treats it as
+missing). recorded_download reports each download to a CallRecord sink (build_sources passes it: the calls table, verify's requests).
 
 Yahoo's prices and volumes are split-adjusted even with auto_adjust=False, so stock bars are made raw again: each download runs to
 today (no end), so every later split is seen; a row's Open, High, Low and Close are multiplied by the product of the split ratios
@@ -22,7 +25,9 @@ that day is already on the new basis). Splits are read up to today for that, wha
 
 import logging
 import re
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
@@ -31,6 +36,7 @@ import pandas as pd
 
 from marketdata.core.models import BAR_COLS, Action, SourceLimits
 from marketdata.errors import Paused, RateLimited, SourceError
+from marketdata.providers.http import CallRecord
 
 if TYPE_CHECKING:
     from marketdata.services.ratelimit import Breaker, TokenBucket
@@ -42,13 +48,84 @@ PRICE = {"Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume
 BLOCK = re.compile(r"\b429\b|\b999\b|too many requests|rate ?limit", re.I)
 
 
-class _Capture(logging.Handler):
-    """yfinance logs per-ticker errors (rate limits included) instead of raising; listen for blocks there."""
+FAILED = re.compile(r"failed download", re.I)
+FAILED_HEAD = re.compile(r"^\s*\d+ failed downloads?:?\s*$", re.I)
+NOT_SERVED = re.compile(r"possibly delisted|no (?:price )?data found|no timezone found|PricesMissing|TzMissing", re.I)
 
-    blocked = False
+
+class _Listen(logging.Handler):
+    """yfinance logs rate limits and failed downloads instead of raising them; listen for them while a download runs. failed counts
+    the tickers that failed (a network error, say), no_data those it doesn't serve (possibly delisted, no price data)."""
+
+    def __init__(self):
+        super().__init__()
+        self.blocked = False
+        self.failed = 0
+        self.no_data = 0
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.blocked = self.blocked or bool(BLOCK.search(record.getMessage()))
+        text = record.getMessage()
+        if BLOCK.search(text):
+            self.blocked = True
+            return
+        if record.levelno < logging.ERROR and not FAILED.search(text):
+            return
+        lines = [line for line in text.splitlines() if line.strip() and not FAILED_HEAD.match(line)] or [text]
+        for line in lines:
+            if NOT_SERVED.search(line):
+                self.no_data += 1
+            else:
+                self.failed += 1
+
+
+@contextmanager
+def _listening() -> Iterator[_Listen]:
+    handler, yf_log = _Listen(), logging.getLogger("yfinance")
+    yf_log.addHandler(handler)
+    try:
+        yield handler
+    finally:
+        yf_log.removeHandler(handler)
+
+
+def _no_rows(raw: object) -> bool:
+    return raw is None or not len(raw)
+
+
+def recorded_download(on_call: Callable[[CallRecord], None], download: Callable[..., pd.DataFrame] | None = None,
+                      clock: Callable[[], float] | None = None) -> Callable[..., pd.DataFrame]:
+    """yfinance.download (or download) wrapped so each download is reported to on_call as a CallRecord: this provider opens its own
+    connections, so HttpClient never sees them (config.build_sources passes it, so they reach the run's calls table and verify's
+    requests.csv). The outcome is rate_limited when yfinance logs or raises a block; error when it raises anything else (raised on) or
+    logs a failed ticker; no_data when it logs only tickers it doesn't serve. The answer is returned as given: telling a failure from
+    an empty answer is the provider's (Yahoo._fetch)."""
+
+    def run(tickers: str | list[str], **kw: object) -> pd.DataFrame:
+        fn = download
+        if fn is None:
+            import yfinance  # noqa: PLC0415 - optional at import time; resolved per call
+
+            fn = yfinance.download
+        tick = clock or time.perf_counter
+        start, outcome = tick(), "ok"
+        with _listening() as heard:
+            try:
+                return fn(tickers, **kw)
+            except Exception as exc:
+                outcome = "rate_limited" if BLOCK.search(f"{type(exc).__name__} {exc}") else "error"
+                raise
+            finally:
+                if heard.blocked:
+                    outcome = "rate_limited"
+                elif outcome == "ok" and heard.failed:
+                    outcome = "error"
+                elif outcome == "ok" and heard.no_data:
+                    outcome = "no_data"
+                span = " ".join(f"{k}={kw[k]}" for k in ("start", "end", "period") if kw.get(k))
+                n = len(tickers.split()) if isinstance(tickers, str) else len(tickers)
+                on_call(CallRecord(NAME, f"yfinance download {n} ticker(s) {span}".strip(), None, 0, tick() - start, outcome))
+
+    return run
 
 
 class _NoBucket:
@@ -156,18 +233,18 @@ class Yahoo:
         self.bucket.take(cost=len(tickers))
         if self.breaker is not None and self.breaker.open:  # it may have opened while this call waited for its turn
             raise Paused(NAME, "paused: too many rate-limit refusals this run")
-        capture, yf_log = _Capture(), logging.getLogger("yfinance")
         failure = None
         try:
-            yf_log.addHandler(capture)
-            raw = download(tickers, interval="1d", auto_adjust=False, actions=True, group_by="ticker", threads=False, progress=False, **dates)
+            with _listening() as heard:
+                raw = download(tickers, interval="1d", auto_adjust=False, actions=True, group_by="ticker", threads=False, progress=False, **dates)
         except Exception as exc:  # yfinance raises many types; only the type name is kept
             failure = (type(exc).__name__, bool(BLOCK.search(f"{type(exc).__name__} {exc}")))
         finally:
             self.bucket.done()
-            yf_log.removeHandler(capture)
-        if failure is not None or capture.blocked:
-            limited = capture.blocked or failure[1]
+        if failure is None and heard.failed and not heard.blocked and _no_rows(raw):
+            failure = (f"{heard.failed} ticker(s)", False)  # yfinance swallowed the error (a network failure): not an empty answer
+        if failure is not None or heard.blocked:
+            limited = heard.blocked or failure[1]
             if self.breaker is not None:
                 self.breaker.record(ok=False, rate_limited=limited)
             if limited:

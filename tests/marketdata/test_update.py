@@ -305,6 +305,26 @@ def test_build_sources_leaves_out_smartapi_without_credentials(tmp_path, caplog)
     assert full.registry["smartapi"].limits.min_gap_seconds == 0.4 and set(full.breakers) == set(full.buckets)
 
 
+def test_build_sources_records_every_yahoo_download(tmp_path):
+    """Final review I-1 (Task 12 m4): yfinance opens its own connections, so build_sources wraps Yahoo's download to report each one to
+    on_call (the run's calls table), and a quietly failed download is a SourceError."""
+    import pandas as pd
+
+    from marketdata.errors import SourceError
+
+    def offline(tickers, **kw):
+        logging.getLogger("yfinance").error("\n1 Failed download:\n['TCS.NS']: ConnectionError('reset')")
+        return pd.DataFrame()
+
+    records = []
+    built = build_sources(load_config(env={}), {"MARKETDATA_HOME": str(tmp_path)}, calendar=CalendarRef(Market(ist("2026-12-14")).calendar),
+                          on_call=records.append, download=offline)  # fmt: skip
+    with pytest.raises(SourceError):
+        built.registry["yahoo"].history("TCS", "2026-12-01", "2026-12-11")
+    assert [(r.source, r.outcome) for r in records] == [("yahoo", "error")]
+    assert records[0].url == "yfinance download 1 ticker(s) start=2026-12-01"
+
+
 def test_store_marks_land_with_their_write(tmp_path):
     store = Store.open(tmp_path / "home", read_only=False)
     assert store.mark("x") is None

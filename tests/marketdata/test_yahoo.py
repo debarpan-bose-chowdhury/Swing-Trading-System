@@ -141,7 +141,7 @@ def test_breaker_rechecked_after_the_bucket():
     with pytest.raises(Paused):
         Yahoo(download=dl, bucket=Opening(), breaker=breaker).history("SBIN", "2024-01-01", "2024-01-03")
     assert not dl.calls
-    assert not [h for h in logging.getLogger("yfinance").handlers if type(h).__name__ == "_Capture"]
+    assert not [h for h in logging.getLogger("yfinance").handlers if type(h).__name__ == "_Listen"]
 
 
 def test_batches_of_50_take_cost_and_done():
@@ -249,3 +249,75 @@ def test_yfinance_resolved_at_call_time(monkeypatch):
     monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=dl))
     assert not Yahoo().history("SBIN", "2024-01-01", "2024-01-03").empty
     assert dl.calls
+
+
+# ---------- quiet failures (final review I-1): yfinance logs a failed download and returns an empty frame ----------------------------
+def logs_failure(*failed: str, rows=None, reason="ConnectionError('Failed to resolve query1.finance.yahoo.com')"):
+    """A fake download that logs yfinance's "N Failed download" record for failed and answers rows (None: an empty frame)."""
+
+    def answer(tickers, kwargs):
+        listed = "\n".join(f"['{t}']: {reason}" for t in failed)
+        logging.getLogger("yfinance").error("\n%d Failed download%s:\n%s", len(failed), "s" if len(failed) > 1 else "", listed)
+        return pd.DataFrame() if rows is None else rows(tickers)
+
+    return Download(answer)
+
+
+def test_a_failed_download_with_no_rows_raises_and_is_not_a_success_on_the_breaker():
+    breaker = Breaker(trip_after=2)
+    breaker.record(ok=False, rate_limited=True)  # one rate limit in the streak: a success would reset it
+    src = Yahoo(download=logs_failure("SBIN.NS"), breaker=breaker)
+    for ask in (lambda: src.history("SBIN", "2024-01-01", "2024-01-03"), lambda: src.bars("2024-01-02", ["SBIN"]),
+                lambda: src.actions("2024-01-01", "2024-01-03", ["SBIN"])):  # fmt: skip
+        with pytest.raises(SourceError) as err:
+            ask()
+        assert not isinstance(err.value, RateLimited)
+        assert str(err.value).endswith("download of 1 ticker(s) failed: 1 ticker(s)")
+        assert "query1" not in str(err.value) and "ConnectionError" not in str(err.value)
+    breaker.record(ok=False, rate_limited=True)
+    assert breaker.open  # the failures neither counted as rate limits nor reset the streak
+    assert not [h for h in logging.getLogger("yfinance").handlers if type(h).__module__ == "marketdata.providers.yahoo"]
+
+
+def test_a_partly_failed_download_keeps_the_rows_it_got():
+    dl = logs_failure("INFY.NS", rows=lambda tickers: grouped({"SBIN.NS": frame(DAYS)}))
+    breaker = Breaker(trip_after=1)
+    df = Yahoo(download=dl, breaker=breaker).bars("2024-01-02", ["SBIN", "INFY"])
+    assert list(df.symbol) == ["SBIN"]  # INFY is missing, so the router asks the next source for it
+    assert not breaker.open
+
+
+def test_a_ticker_yahoo_does_not_serve_stays_an_empty_answer():
+    dl = logs_failure("OLD.NS", reason="YFPricesMissingError('possibly delisted; no price data found')")
+    assert Yahoo(download=dl).history("OLD", "2024-01-01", "2024-01-03").empty
+    many = logs_failure("A.NS", "B.NS", reason="YFTzMissingError('possibly delisted; no timezone found')")
+    assert Yahoo(download=many).bars("2024-01-02", ["A", "B"]).empty
+
+
+def test_a_warning_that_is_not_a_failure_is_ignored():
+    def warns(tickers, kwargs):
+        logging.getLogger("yfinance").warning("some deprecation note")
+        return pd.DataFrame()
+
+    assert Yahoo(download=Download(warns)).history("SBIN", "2024-01-01", "2024-01-03").empty
+
+
+def test_recorded_download_reports_each_download_with_its_outcome():
+    from marketdata.providers.http import CallRecord
+    from marketdata.providers.yahoo import recorded_download
+
+    seen, t = [], [0.0]
+
+    def clock():
+        t[0] += 0.75
+        return t[0]
+
+    ok = Download(every)
+    src = Yahoo(download=recorded_download(seen.append, ok, clock))
+    assert len(src.history("SBIN", "2024-01-01", "2024-01-03")) == 3
+    assert seen == [CallRecord("yahoo", "yfinance download 1 ticker(s) start=2024-01-01", None, 0, 0.75, "ok")]
+    with pytest.raises(SourceError):
+        Yahoo(download=recorded_download(seen.append, logs_failure("SBIN.NS"))).history("SBIN", "2024-01-01", "2024-01-03")
+    gone = logs_failure("OLD.NS", reason="YFPricesMissingError('possibly delisted; no price data found')")
+    assert Yahoo(download=recorded_download(seen.append, gone)).history("OLD", "2024-01-01", "2024-01-03").empty
+    assert [r.outcome for r in seen] == ["ok", "error", "no_data"]

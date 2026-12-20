@@ -455,3 +455,20 @@ def test_not_published_then_empty_answer_raises_not_published():
     backup = FakeBars("backup", [])  # an empty answer is a missing symbol, not a failure
     with pytest.raises(NotPublished):
         router(main, backup).fetch_day_bars(DAY, ["AAA"])
+
+
+def test_a_quietly_failed_yahoo_download_fails_over():
+    """Final review I-1: yfinance logs a network failure and answers an empty frame; the router must ask the next source."""
+    import logging
+
+    from marketdata.providers.yahoo import Yahoo
+
+    def offline(tickers, **kw):
+        logging.getLogger("yfinance").error("\n1 Failed download:\n['%s']: ConnectionError('reset')", tickers[0])
+        return pd.DataFrame()
+
+    yahoo = Yahoo(download=offline, limits=SourceLimits(calls_per_second=1.0, symbols_per_call=50))
+    backup = FakeBars("backup", ["AAA"])
+    rows, rejections, used = router(yahoo, backup).fetch_day_bars(DAY, ["AAA"])
+    assert list(rows.symbol) == ["AAA"] and used == {"AAA": "backup"}
+    assert [r.rule for r in rejections] == ["source_failed"] and rejections[0].detail.startswith("yahoo: ")

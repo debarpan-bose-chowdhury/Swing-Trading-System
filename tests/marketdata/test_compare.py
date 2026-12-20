@@ -19,6 +19,7 @@ from marketdata.core.calendar import Calendar
 from marketdata.core.models import BAR_COLS, Action, Instrument, SourceLimits
 from marketdata.errors import NoData, Paused, RateLimited, SourceError
 from marketdata.providers.http import CallRecord
+from marketdata.providers.yahoo import recorded_download
 from marketdata.services import compare as cmp
 from marketdata.services.compare import (
     BACKOFF_SECONDS,
@@ -29,7 +30,6 @@ from marketdata.services.compare import (
     coverage,
     depth_probe,
     quality,
-    recorded_download,
     run_compare,
     sample_of,
     speed,
@@ -403,7 +403,7 @@ def test_yahoo_blocks_are_recorded_as_rate_limited():
         with pytest.raises((RuntimeError, KeyError)):
             recorded_download(seen.append, fn)(["TCS.NS"])
     assert [r.outcome for r in seen] == ["rate_limited", "rate_limited", "error"]
-    assert not any(isinstance(h, cmp._Blocked) for h in logging.getLogger("yfinance").handlers)
+    assert not [h for h in logging.getLogger("yfinance").handlers if type(h).__name__ == "_Listen"]
 
 
 # ---------- measures (study: test_quality, test_agree_and_mismatch, test_split_check, test_speed_and_summary) ----------------------
@@ -713,8 +713,7 @@ def test_yahoo_quiet_failures_are_errors_and_empty_answers_are_counted(tmp_path)
         logging.getLogger("yfinance").error("\n1 Failed download:\n['INFY.NS']: ConnectionError('reset')")
         return pd.DataFrame({"Close": [1.0]})
 
-    with pytest.raises(cmp.FailedDownload):
-        recorded_download(seen.append, offline)(["TCS.NS"])
+    assert len(recorded_download(seen.append, offline)(["TCS.NS"])) == 0  # recorded as an error; the provider raises (below)
     assert len(recorded_download(seen.append, delisted)(["OLD.NS"])) == 0
     assert len(recorded_download(seen.append, partly)(["TCS.NS", "INFY.NS"])) == 1
     assert [r.outcome for r in seen] == ["error", "no_data", "error"]

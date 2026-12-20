@@ -186,13 +186,14 @@ def build_sources(
 ) -> SourceSet:
     """Every provider with its limits from config, its TokenBucket and its Breaker (trip after breaker.tripAfter rate limits in a
     row). A source whose credentials aren't all set in env is left out, with one log line naming the source. on_call receives every
-    HttpClient CallRecord; session, download, clock and sleep are for tests (None: requests, yfinance, the real clock)."""
+    HttpClient CallRecord and one for each Yahoo download (yahoo.recorded_download); session, download, clock and sleep are for tests
+    (None: requests, yfinance, the real clock)."""
     from marketdata.providers import smartapi  # the providers load here, so a reader of config (the read API) loads none
     from marketdata.providers.http import HttpClient
     from marketdata.providers.niftyindices import NiftyIndices
     from marketdata.providers.nse_files import NseFiles
     from marketdata.providers.nse_site import NseSite
-    from marketdata.providers.yahoo import Yahoo
+    from marketdata.providers.yahoo import Yahoo, recorded_download
 
     trip = int(cfg["breaker"]["tripAfter"])
     built = SourceSet({})
@@ -223,6 +224,7 @@ def build_sources(
     else:
         http = smartapi.client(built.buckets["smartapi"], built.breakers["smartapi"], on_call, session=session)
         built.registry["smartapi"] = smartapi.SmartApi(http, env, limits=limits(cfg, "smartapi"), sleep=sleep)
-    built.registry["yahoo"] = Yahoo(download, built.buckets["yahoo"], built.breakers["yahoo"], limits=limits(cfg, "yahoo"))
+    yahoo_download = download if on_call is None else recorded_download(on_call, download, clock)  # yfinance's calls reach on_call too
+    built.registry["yahoo"] = Yahoo(yahoo_download, built.buckets["yahoo"], built.breakers["yahoo"], limits=limits(cfg, "yahoo"))
     built.registry["niftyindices"] = NiftyIndices(client("niftyindices"), limits=limits(cfg, "niftyindices"))
     return built

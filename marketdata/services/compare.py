@@ -43,7 +43,6 @@ import itertools
 import json
 import logging
 import math
-import re
 import shutil
 import statistics
 import time
@@ -69,7 +68,6 @@ from marketdata.credentials import CREDENTIALS, unset
 from marketdata.errors import Busy, NoData, NotPublished, Paused, RateLimited, SourceError
 from marketdata.files import write_text_atomic
 from marketdata.providers.http import CallRecord
-from marketdata.providers.yahoo import BLOCK
 from marketdata.services import ratelimit
 from marketdata.services.agreement import compare
 from marketdata.services.routing import Router
@@ -149,81 +147,6 @@ class Recorder:
 
     def of(self, source: str, phase: str) -> list[dict]:
         return [r for r in self.rows if r["source"] == source and r["phase"] == phase]
-
-
-FAILED = re.compile(r"failed download", re.I)
-FAILED_HEAD = re.compile(r"^\s*\d+ failed downloads?:?\s*$", re.I)
-NOT_SERVED = re.compile(r"possibly delisted|no (?:price )?data found|no timezone found|PricesMissing|TzMissing", re.I)
-
-
-class FailedDownload(Exception):
-    """A yfinance download that logged a failure (not a block, not a ticker it doesn't serve) and returned no rows."""
-
-
-class _Blocked(logging.Handler):
-    """yfinance logs rate limits and failed downloads instead of raising them; listen for them while a download runs. failed counts
-    the tickers that failed (a network error, say), no_data those it doesn't serve (possibly delisted, no price data)."""
-
-    def __init__(self):
-        super().__init__()
-        self.blocked = False
-        self.failed = 0
-        self.no_data = 0
-
-    def emit(self, record: logging.LogRecord) -> None:
-        text = record.getMessage()
-        if BLOCK.search(text):
-            self.blocked = True
-            return
-        if record.levelno < logging.ERROR and not FAILED.search(text):
-            return
-        lines = [line for line in text.splitlines() if line.strip() and not FAILED_HEAD.match(line)] or [text]
-        for line in lines:
-            if NOT_SERVED.search(line):
-                self.no_data += 1
-            else:
-                self.failed += 1
-
-
-def recorded_download(on_call: Callable[[CallRecord], None], download: Callable[..., pd.DataFrame] | None = None,
-                      clock: Callable[[], float] | None = None) -> Callable[..., pd.DataFrame]:
-    """yfinance.download (or download) wrapped so each download is reported to on_call as a CallRecord: Yahoo's provider opens its own
-    connections, so HttpClient never sees them. The outcome is rate_limited when yfinance logs or raises a block; error when it raises
-    anything else (which is raised on) or logs a failed ticker; no_data when it logs only tickers it doesn't serve. A download that
-    logged a failure and returned no rows raises FailedDownload, so the provider reports it as a SourceError instead of a clean empty
-    answer (yfinance swallows network errors); one that returned rows for some tickers is kept, its failure recorded."""
-
-    def run(tickers: str | list[str], **kw: object) -> pd.DataFrame:
-        fn = download
-        if fn is None:
-            import yfinance  # noqa: PLC0415 - optional at import time, as in the provider
-
-            fn = yfinance.download
-        handler, yf_log = _Blocked(), logging.getLogger("yfinance")
-        tick = clock or time.perf_counter
-        start, outcome = tick(), "ok"
-        yf_log.addHandler(handler)
-        try:
-            got = fn(tickers, **kw)
-            if handler.failed and not handler.blocked and (got is None or not len(got)):
-                raise FailedDownload(f"{handler.failed} ticker(s) failed")
-            return got
-        except Exception as exc:
-            outcome = "rate_limited" if BLOCK.search(f"{type(exc).__name__} {exc}") else "error"
-            raise
-        finally:
-            yf_log.removeHandler(handler)
-            if handler.blocked:
-                outcome = "rate_limited"
-            elif outcome == "ok" and handler.failed:
-                outcome = "error"
-            elif outcome == "ok" and handler.no_data:
-                outcome = "no_data"
-            span = " ".join(f"{k}={kw[k]}" for k in ("start", "end", "period") if kw.get(k))
-            n = len(tickers.split()) if isinstance(tickers, str) else len(tickers)
-            on_call(CallRecord("yahoo", f"yfinance download {n} ticker(s) {span}".strip(), None, 0, tick() - start, outcome))
-
-    return run
 
 
 @dataclass
@@ -400,7 +323,7 @@ def _builder(now: datetime, download: Callable[..., pd.DataFrame] | None, clock:
             now=lambda: now,
             on_call=on_call,
             session=session,
-            download=recorded_download(on_call, download, clock),
+            download=download,  # build_sources records each Yahoo download to on_call (yahoo.recorded_download)
             clock=clock,
             sleep=sleep,
         )
