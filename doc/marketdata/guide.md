@@ -169,7 +169,7 @@ The scheduled task reports busy and behind to Task Scheduler as 0, because a res
 Two things to know about the log:
 
 - **A "started" line with no exit line after it** means the run was stopped before it ended: Task Scheduler's 4-hour limit, a
-  power cut, or the process was killed. Nothing is half-written; the next run catches up and reclaims the lock.
+  power cut, or the process was killed. Nothing is half-written; the next run catches up and takes the lock over.
 - **One file a day.** A new file starts each IST day; old ones are kept until you delete them. Two runs on one day (a second
   one exits busy) append to the same file.
 

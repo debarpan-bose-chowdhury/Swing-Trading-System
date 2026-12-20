@@ -726,7 +726,7 @@ class _Study:
         self.cfg, self.names, self.registry, self.v, self.calendar = cfg, names, registry, v, calendar
         self.env, self.now, self.years, self.limit, self.sample_size, self.sleep = env, now, years, limit, sample, sleep
         self.given = symbols
-        self.keep = keep  # called at each phase: the writer lock's refresh, so a long run isn't reclaimed as stale
+        self.keep = keep  # called at each phase: the writer lock's refresh (still ours; its age is the time since the last phase)
         self.res: dict = {
             "run": {},
             "left_out": {},

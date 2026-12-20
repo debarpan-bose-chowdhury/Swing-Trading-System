@@ -422,12 +422,13 @@ def test_second_writer_is_busy(store):
                 pass
 
 
-def test_holds_lock_while_the_hold_is_open_and_not_reclaimed(store):
-    """holds_lock: only inside hold(), and not once another writer has reclaimed the lock file (a run's Busy then isn't its own)."""
+def test_holds_lock_while_the_hold_is_open_and_not_taken_over(store):
+    """holds_lock: only inside hold(), and not once the lock file was removed and taken by another run (a run's Busy then isn't
+    its own)."""
     assert not store.holds_lock()
     with store.hold():
         assert store.holds_lock()
-        (store.home / "writer.lock").write_text('{"pid": 424242, "host": "elsewhere", "started": "2026-12-14T03:00:00+05:30"}', encoding="utf-8")
+        (store.home / "writer.lock").write_text("424242", encoding="utf-8")
         assert not store.holds_lock()
     assert not store.holds_lock()
 
@@ -700,18 +701,15 @@ def test_write_inside_a_hold_refreshes_the_lock_age(store):
         assert time.time() - lock.stat().st_mtime < 60
 
 
-def test_write_inside_a_reclaimed_hold_is_busy(store):
-    import json
-    import socket
-
+def test_write_inside_a_hold_taken_over_is_busy(store):
     seed(store)
     with store.hold():
-        (store.home / "writer.lock").write_text(json.dumps({"pid": 424242, "host": socket.gethostname(), "started": "x"}), encoding="utf-8")
-        with pytest.raises(Busy, match="reclaimed"):
+        (store.home / "writer.lock").write_text("424242", encoding="utf-8")  # removed by hand and taken by another run
+        with pytest.raises(Busy, match="no longer this run's"):
             with store.write("2020-01-02", 2) as w:
                 w.upsert_bars(bars("AAA", ["2020-01-02"]))
     assert store.bars(None, None, None).empty
-    assert json.loads((store.home / "writer.lock").read_text(encoding="utf-8"))["pid"] == 424242  # not ours to remove
+    assert (store.home / "writer.lock").read_text(encoding="utf-8") == "424242"  # not ours to remove
 
 
 def test_finish_run_records_behind_and_a_later_write_keeps_it(store):

@@ -1,41 +1,50 @@
 """The writer lock: one writer at a time across processes, by a lock file made with O_CREAT | O_EXCL (no fcntl: Beast is Windows).
 
-The file holds the writer's PID, host and start time as JSON. A lock left behind is reclaimed when its PID is dead on this host, or
-when the file is older than stale_after_hours (the only test for a lock written by another host); a long holder calls refresh() to
-reset that age. Reclaiming happens under a second O_EXCL file, writer.lock.reclaim, holding its owner's token (only the owner
-removes it; one left by a crash is reclaimed after 60 s), so two writers that both judge a lock stale can't both take it over.
-The lock file is flushed and fsynced when made, and an unreadable one (a power cut between create and write leaves it empty) is
-stale once older than those same 60 s: the evening's retries after a crash take it over instead of all reporting busy. What the
-file holds is only ever logged or raised as its checked fields (an int PID, a host name of name characters, a parsed time), so a
-forged lock file can't forge log lines.
-Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills the process; Windows asks OpenProcess and
-GetExitCodeProcess instead.
+It follows the repo's lock contract (CONVENTIONS §3), as app/fileio.py and hpo/core/store.py do; marketdata keeps its own copy
+because it imports nothing from app (ADR marketdata-0005), and tests/hpo/test_fileio_contract.py runs the same cases against all
+three. The file holds its owner's process id, flushed and fsynced when made. A lock whose process is alive is never taken over,
+whatever its age or the clock says; given staleAfterHours, a live lock older than that is named with its age in the Busy, as a run
+that may be stuck (Task Scheduler's time limit ends a stuck scheduled run, and its lock is then stale). A lock whose process has
+ended, that holds this process's id without this process holding it, or that holds no process id and was written before the
+machine last started (a crash between create and write, or a lock an older version left) is stale and is taken over, with a
+warning naming the old holder. A lock holding no process id written since the start is busy until removed by hand: a run may be
+writing it right now. The before-boot test reads the wall clock, which a time sync can step forward, so it never overrules a
+live process.
+A take-over runs under a guard file created exclusively (`<lock>.takeover`) that holds the taker's process id, and removes the
+lock only if it still holds the text judged stale, so two runs meeting one stale lock can't both end up holding it. A guard left
+behind is judged as a lock is: one whose process has ended, or holding no process id and written before the start, is removed
+with a warning; a live one, or one holding no process id written since the start, is busy.
+What the lock file holds is only ever logged or raised as a checked int (a process id of at most ten digits), so a forged lock file
+can't forge log lines. Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills the process; Windows asks
+OpenProcess and GetExitCodeProcess instead.
 """
 
-import json
 import logging
 import os
+import random
 import re
-import secrets
-import socket
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from datetime import UTC, datetime
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from marketdata.errors import Busy
 
 LOCK_NAME = "writer.lock"
-GUARD_SUFFIX = ".reclaim"
-GUARD_STALE_SECONDS = 60  # a reclaim guard older than this was left by a crash mid-reclaim
+GUARD_SUFFIX = ".takeover"
 STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 ERROR_ACCESS_DENIED = 5
-_HOST = re.compile(r"[A-Za-z0-9._-]+")  # what describe() lets through of a lock file's host
+_BOOT_SLACK_SECONDS = 60  # a lock this close to the start time is not called older than it (clock jitter)
+_DIGITS = re.compile("[0-9]{1,10}")
+_MAX_PID = 2**31 - 1
+_NO_PID = "unknown (the file held no process id)"
+_HELD: set[Path] = set()
+_GUARD = threading.Lock()  # makes taking and releasing atomic within this process, across threads
 
-log = logging.getLogger("marketdata.storage")
+_log = logging.getLogger(__name__)
 
 
 def _windows_alive(pid: int) -> bool:
@@ -55,14 +64,14 @@ def _windows_alive(pid: int) -> bool:
     try:
         code = wintypes.DWORD()
         if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-            return True  # can't tell: leave it to the age rule
+            return True  # can't tell: a lock that may be live is never taken over
         return code.value == STILL_ACTIVE
     finally:
         kernel32.CloseHandle(handle)
 
 
 def pid_alive(pid: int, *, platform: str | None = None, kill: Callable | None = None, probe: Callable[[int], bool] | None = None) -> bool:
-    """True while pid runs on this host. platform defaults to sys.platform; kill (POSIX) and probe (Windows) are for tests."""
+    """True while pid runs on this machine. platform defaults to sys.platform; kill (POSIX) and probe (Windows) are for tests."""
     if (platform or sys.platform) == "win32":
         return (probe or _windows_alive)(pid)
     try:
@@ -72,165 +81,239 @@ def pid_alive(pid: int, *, platform: str | None = None, kill: Callable | None = 
     except PermissionError:
         return True  # it exists under another user
     except OSError:
-        return True  # can't tell: leave it to the age rule
+        return True  # can't tell: a lock that may be live is never taken over
     return True
 
 
-def describe(held: dict | None, missing: str = "unreadable lock file") -> str:
-    """The lock file's content for a log line or message, its fields checked: a PID only when an int, a host only in name
-    characters (at most 64), a start time only when it parses. Nothing else of the file, and no CR or LF, gets through."""
-    if held is None:
-        return missing
-    pid = held.get("pid")
-    host = held.get("host")
+@contextmanager
+def exclusive_lock(path: Path, wait: float = 0.0, stale_after_hours: float | None = None, *, alive: Callable[[int], bool] | None = None) -> Iterator[None]:
+    """Hold the lock file at path for the block; raises Busy when a running process holds it, or this process already does.
+    With wait > 0 a busy lock is retried for up to wait seconds (not when this process holds it), and the last Busy is raised
+    when the time runs out. stale_after_hours only words the Busy: a live lock older than that is named with its age (it is
+    still not taken over). alive (a process id check) is for tests; None asks the operating system."""
+    path = Path(path)
+    _take(path, wait, stale_after_hours, alive)
     try:
-        started = datetime.fromisoformat(held["started"]).isoformat() if isinstance(held.get("started"), str) else "?"
-    except ValueError:
-        started = "?"
-    return ", ".join((
-        f"PID {pid}" if isinstance(pid, int) and not isinstance(pid, bool) else "PID ?",
-        f"host {host[:64]}" if isinstance(host, str) and _HOST.fullmatch(host[:64]) else "host ?",
-        f"started {started}",
-    ))
+        yield
+    finally:
+        _release(path)
 
 
 class WriterLock:
-    """Context manager holding home/writer.lock; raises Busy when another live writer holds it. pause is a test hook, called inside the
-    reclaim guard before the stale lock is re-read and removed."""
+    """Context manager holding home/writer.lock by exclusive_lock's rules; raises Busy when another live writer holds it. A long
+    holder (the store's hold(), verify) calls refresh() to check the lock is still its own and to reset its age, so the age a Busy
+    names is the time since the holder's last write."""
 
-    def __init__(
-        self,
-        home: Path,
-        stale_after_hours: float,
-        *,
-        alive: Callable[[int], bool] | None = None,
-        clock: Callable[[], float] | None = None,
-        pause: Callable[[], None] | None = None,
-    ):
+    def __init__(self, home: Path, stale_after_hours: float, *, alive: Callable[[int], bool] | None = None):
         self.path = Path(home) / LOCK_NAME
-        self.guard = self.path.with_name(LOCK_NAME + GUARD_SUFFIX)
         self.stale_after_hours = stale_after_hours
         self._alive = alive
-        self._clock = clock
-        self._pause = pause
-        self._mine: dict | None = None
+        self._taken = False
 
     def __enter__(self) -> "WriterLock":
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        mine = {"pid": os.getpid(), "host": socket.gethostname(), "started": datetime.now(UTC).astimezone().isoformat(timespec="seconds")}
-        try:
-            self._create(mine)
-        except FileExistsError:
-            held = self._read()
-            if self._stale(held) is None:
-                raise Busy(f"another writer holds {self.path}: {describe(held)}") from None
-            self._reclaim(held, mine)
-        self._mine = mine
+        _take(self.path, 0.0, self.stale_after_hours, self._alive)
+        self._taken = True
         return self
 
-    def __exit__(self, *exc) -> None:
-        if self.held():  # not one another writer reclaimed from us after stale_after_hours
-            self.path.unlink(missing_ok=True)
-        self._mine = None
+    def __exit__(self, *exc: object) -> None:
+        if self._taken:
+            self._taken = False
+            _release(self.path)
 
     def held(self) -> bool:
-        """Whether this lock is taken and the lock file still holds it (no other writer reclaimed it)."""
-        return self._mine is not None and self._read() == self._mine
+        """Whether this lock is taken and the lock file still holds this process's id (nobody removed or replaced it)."""
+        return self._taken and _holder(self.path) == os.getpid()
 
     def refresh(self) -> None:
-        """Check the lock file still holds this lock (Busy if another writer reclaimed it) and reset its age to now."""
-        held = self._read()
-        if self._mine is None or held != self._mine:
-            raise Busy(f"the writer lock {self.path} was reclaimed by another writer: {describe(held, 'gone or unreadable')}")
+        """Check the lock file still holds this lock (Busy if it was removed or another run took it over) and reset its age."""
+        if not self.held():
+            raise Busy(f"the writer lock {self.path} is no longer this run's: it was removed, or another run took it over")
         os.utime(self.path)
 
-    def _create(self, mine: dict) -> None:
-        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(mine, f)
-            f.flush()
-            os.fsync(f.fileno())  # a power cut must not leave an empty lock behind
 
-    def _reclaim(self, held: dict | None, mine: dict) -> None:
-        """Take over the stale lock held, under the reclaim guard: re-read it, remove it and create ours, or raise Busy."""
-        with self._guarded():
-            if self._pause is not None:
-                self._pause()
-            now = self._read()
-            why = self._stale(now)
-            if now != held or why is None:  # a racing writer took it over first, or it came alive
-                raise Busy(f"another writer holds {self.path}: {describe(now)}")
-            pid = held.get("pid") if held else None
-            holder = int(pid) if isinstance(pid, int) and not isinstance(pid, bool) else "unknown"
-            # Only the path, a fixed reason and an int go into the log: nothing read from the file as text (log injection)
-            log.warning("Reclaiming the writer lock %s (%s; held by PID %s)", self.path, why, holder)
-            self.path.unlink(missing_ok=True)
+def _take(path: Path, wait: float, stale_after_hours: float | None, alive: Callable[[int], bool] | None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = path.resolve()
+    deadline = time.monotonic() + wait
+    while True:
+        with _GUARD:
             try:
-                self._create(mine)
-            except FileExistsError:  # a fresh writer created it between our unlink and create
-                raise Busy(f"another writer holds {self.path}") from None
+                _acquire(path, key, stale_after_hours, alive)
+                return
+            except Busy:
+                left = deadline - time.monotonic()
+                if left <= 0 or key in _HELD:
+                    raise
+        time.sleep(min(left, random.uniform(0.02, 0.1)))
 
-    @contextmanager
-    def _guarded(self) -> Iterator[None]:
-        """Hold the reclaim guard, a file holding our owner token: only its owner removes it. A guard older than
-        GUARD_STALE_SECONDS is removed if it still holds the token it had when judged stale; after removing one, a guard found again
-        means another reclaimer got in first (Busy)."""
-        token = f"{os.getpid()}-{secrets.token_hex(8)}"
-        removed = False
-        for _ in range(3):
-            try:
-                fd = os.open(self.guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                if removed:
-                    raise Busy(f"another writer is reclaiming {self.path}") from None
-                owner = self._guard_owner()
-                try:
-                    age = (self._clock or time.time)() - self.guard.stat().st_mtime
-                except FileNotFoundError:
-                    continue  # the other reclaimer just finished: try again
-                if age <= GUARD_STALE_SECONDS or owner is None or self._guard_owner() != owner:  # fresh, or replaced while we looked
-                    raise Busy(f"another writer is reclaiming {self.path}") from None
-                log.warning("Removing the reclaim guard %s left %.0f s ago", self.guard, age)
-                self.guard.unlink(missing_ok=True)
-                removed = True
-                continue
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(token)
-            break
+
+def _release(path: Path) -> None:
+    with _GUARD:
+        _HELD.discard(path.resolve())
+        if _holder(path) == os.getpid():  # never a lock another run took over
+            with suppress(FileNotFoundError, PermissionError):
+                path.unlink()
+
+
+def _acquire(path: Path, key: Path, stale_after_hours: float | None, alive: Callable[[int], bool] | None) -> None:
+    for _ in range(3):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            pass
+        except PermissionError as error:
+            raise Busy(f"{path} can't be created ({error}); another run may be holding or removing it") from None
         else:
-            raise Busy(f"another writer is reclaiming {self.path}")
+            _HELD.add(key)
+            try:
+                _write_own_pid(fd)
+            except BaseException:
+                _HELD.discard(key)
+                with suppress(OSError):
+                    path.unlink()  # ours, created just above: never leave an empty lock behind
+                raise
+            return
         try:
-            yield
-        finally:
-            if self._guard_owner() == token:  # never another reclaimer's guard
-                self.guard.unlink(missing_ok=True)
-
-    def _guard_owner(self) -> str | None:
-        """The token in the reclaim guard, None when it is gone or unreadable."""
-        try:
-            return self.guard.read_text(encoding="utf-8")
-        except OSError:
-            return None
-
-    def _read(self) -> dict | None:
-        try:
-            held = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return held if isinstance(held, dict) else None
-
-    def _stale(self, held: dict | None) -> str | None:
-        """Why the lock on file may be taken over, or None when it may not."""
-        try:
-            age = (self._clock or time.time)() - self.path.stat().st_mtime
+            text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return "gone"
-        if age > self.stale_after_hours * 3600:
-            return f"older than {self.stale_after_hours} h"
-        if held is None:  # empty or cut short: a writer killed between create and write, unless it is writing right now
-            return f"unreadable and older than {GUARD_STALE_SECONDS} s" if age > GUARD_STALE_SECONDS else None
-        if held.get("host") != socket.gethostname() or not isinstance(held.get("pid"), int):
-            return None  # another host's PID: only age reclaims
-        if not (self._alive or pid_alive)(held["pid"]):
-            return "its process is not running"
+            continue
+        except PermissionError as error:
+            raise Busy(f"{path} can't be read ({error}); another run may be holding it") from None
+        except UnicodeDecodeError:
+            text = ""  # not text at all: it holds no process id
+        holder = _pid(text)
+        if holder is None:
+            if not _before_boot(path):
+                raise Busy(f"{path} holds no process id; remove it if no run is going")
+        elif (key in _HELD) if holder == os.getpid() else _live(holder, alive):
+            raise Busy(f"{path} is held by process {holder}{_age_note(path, stale_after_hours)}")
+        _take_over(path, text, alive)
+    raise Busy(f"{path} was taken by another run")
+
+
+def _take_over(path: Path, text: str, alive: Callable[[int], bool] | None) -> None:
+    """Remove the stale lock at path, read as text, if it still holds text: under the guard file, which holds this process's
+    id, so no other run can take the lock between that check and the removal. A guard left behind is judged as a lock is (see
+    _clear_guard); when it is stale it is removed instead and the caller tries again."""
+    guard = path.with_name(path.name + GUARD_SUFFIX)
+    try:
+        fd = os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        _clear_guard(path, guard, alive)
+        return
+    except PermissionError as error:
+        raise Busy(f"{guard} can't be created ({error}); another run may be taking {path} over") from None
+    try:
+        _write_own_pid(fd)
+        if _read_text(path) != text:
+            return  # a newer run took the lock since it was judged stale: it keeps it
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except PermissionError as error:
+        raise Busy(f"{path} can't be removed ({error}); another run may be holding it") from None
+    finally:
+        guard.unlink(missing_ok=True)
+    _log.warning("took over stale lock %s of process %s", path, _holder_named(text))
+
+
+def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -> None:
+    """Remove a take-over guard that a crash or a killed run left: one whose process has ended, or holding no process id and
+    written before the last start. A live one is another run's take-over, and one holding no process id written since the start
+    may be one being written, so both are busy."""
+    # shortcut (as in app.fileio): read, then delete. Two runs that find the same dead guard at the same moment can both clear
+    # it and both take the lock over; it needs a crash inside a take-over and then two runs starting together.
+    try:
+        text = _read_text(guard)
+    except FileNotFoundError:
+        return  # the other run's take-over has ended: try again
+    except PermissionError as error:
+        raise Busy(f"{guard} can't be read ({error}); another run may be taking {path} over") from None
+    holder = _pid(text)
+    if holder is None:
+        if not _before_boot(guard):
+            raise Busy(f"{path} is being taken over by another run; remove {guard} if no run is going")
+    elif holder != os.getpid() and _live(holder, alive):  # this process takes over only under _GUARD: a guard with its id is not its own
+        raise Busy(f"{path} is being taken over by process {holder}")
+    guard.unlink(missing_ok=True)
+    _log.warning("removed take-over guard %s of process %s", guard, _holder_named(text))
+
+
+def _write_own_pid(fd: int) -> None:
+    """Write this process's id to the file just created at fd, flushed and fsynced (a power cut must not leave it empty), and
+    close it."""
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _read_text(path: Path) -> str:
+    """The file's text; a file that isn't UTF-8 reads as holding no process id."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return ""
+
+
+def _holder_named(text: str) -> str:
+    """The process id a lock holds, or a fixed phrase when it holds none: never the file's text (log injection)."""
+    holder = _pid(text)
+    return str(holder) if holder is not None else _NO_PID
+
+
+def _age_note(path: Path, stale_after_hours: float | None) -> str:
+    if stale_after_hours is None:
+        return ""
+    with suppress(OSError):
+        hours = (time.time() - path.stat().st_mtime) / 3600
+        if hours > stale_after_hours:
+            return f", for {hours:.1f} hours (more than staleAfterHours {stale_after_hours:g}): check that process"
+    return ""
+
+
+def _holder(path: Path) -> int | None:
+    try:
+        return _pid(_read_text(path))
+    except OSError:
         return None
+
+
+def _pid(text: str) -> int | None:
+    text = text.strip()
+    if not _DIGITS.fullmatch(text):
+        return None
+    pid = int(text)
+    return pid if pid <= _MAX_PID else None
+
+
+def _before_boot(path: Path) -> bool:
+    boot = _boot_time()
+    if boot is None:
+        return False
+    try:
+        return path.stat().st_mtime < boot - _BOOT_SLACK_SECONDS
+    except OSError:
+        return False
+
+
+def _boot_time() -> float | None:
+    """When the machine last started, as a time.time() value; None where the standard library can't tell."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+        return time.time() - kernel32.GetTickCount64() / 1000
+    return None
+
+
+def _live(pid: int, alive: Callable[[int], bool] | None) -> bool:
+    """Whether the process holding a lock runs: alive (a test's check) when given, else _running."""
+    return alive(pid) if alive is not None else _running(pid)
+
+
+def _running(pid: int) -> bool:
+    return pid > 0 and pid_alive(pid)

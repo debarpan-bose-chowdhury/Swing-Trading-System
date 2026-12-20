@@ -132,8 +132,14 @@ store behind the newest migration refuses with "run python -m marketdata update 
 ### One writer, many readers
 
 - **Writer lock.** The update, the backfill, `verify`, `import-tri` and `clear-refusal` take `<home>/writer.lock` (created with
-  `O_CREAT | O_EXCL`, fsynced). A second writer gets `Busy` (exit 2). A lock left behind is reclaimed when its PID is dead, or
-  when it is older than `lock.staleAfterHours` (6); an unreadable one (a power cut between create and write) after 60 s.
+  `O_CREAT | O_EXCL`, fsynced), which holds the writer's process id. It follows the repo's lock contract (CONVENTIONS §3; its
+  own copy in `storage/lock.py`, run through `tests/hpo/test_fileio_contract.py`). A second writer gets `Busy` (exit 2). A lock
+  whose process is alive is never taken over, whatever its age: past `lock.staleAfterHours` (6) the `Busy` names its age, as a
+  run that may be stuck (Task Scheduler ends a scheduled run after 4 hours, and its lock is then stale). A lock whose process
+  has ended is taken over at once, with a warning in the run log; one holding no process id (a power cut between create and
+  write, or a JSON lock from a version before 20 Dec 2026) is taken over once the machine has restarted since it was written,
+  and until then is busy, to be removed by hand if no run is going. A take-over runs under `<home>/writer.lock.takeover`. The
+  lock knows only this machine's processes: one home is written from one machine.
 - **Writes.** A write is one transaction: all of its rows land or none do. A day's bars are one write.
 - **Short connections.** DuckDB lets one process write a file, and on Windows a writer blocks every other open. So the writer
   opens its read-write connection only inside a write. A reader opens a read-only connection per call and closes it at once.

@@ -5,8 +5,8 @@ committed; readers see the run marked running (Store.start_run) from its start u
 issues row of kind "step_failed") and the run goes on with the next step; Busy (another writer took the lock over, or a reader held
 the file past lock.readerWaitSeconds) and anything that isn't an Exception (Ctrl-C) end the run. A run that ends on an error outside
 finish (Ctrl-C, Busy, or an error outside a step) is set failed on its way out (with Run as a context manager), best effort, so its
-mark ends; but not on Busy once another writer has reclaimed the lock: that writer's start_run has closed the mark. After a crash or
-power cut the next run closes it and sets the run failed (readers drop it after lock.staleAfterHours).
+mark ends; but not on Busy once another writer has taken the lock (it was removed by hand): that writer's start_run has closed
+the mark. After a crash or power cut the next run closes it and sets the run failed (readers drop it after lock.staleAfterHours).
 """
 
 import logging
@@ -127,7 +127,7 @@ class Run:
     def abandon(self, exc: BaseException) -> None:
         """Set a run that ends on exc before finish failed, best effort, so its running mark ends (else readers see it running for
         lock.staleAfterHours). Nothing when finish_run has run already, or on Busy once this run no longer holds the writer lock: the
-        writer that reclaimed it closed the mark in its own start_run. Busy while this run still holds the lock (a reader kept the file
+        writer that took it closed the mark in its own start_run. Busy while this run still holds the lock (a reader kept the file
         past lock.readerWaitSeconds) ends the mark like any other error."""
         if self.ended or (isinstance(exc, Busy) and not self.store.holds_lock()):
             return

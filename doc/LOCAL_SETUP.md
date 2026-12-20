@@ -155,7 +155,7 @@ Full guide: `doc/backtest/guide.md`.
 | `requires-python` / syntax errors | use Python 3.12: `uv sync --python 3.12` |
 | File-not-found for config/data | run from the repo root |
 | Exit code 3 | an upstream stage has not produced today's output, or the store is behind: run `marketdata update` |
-| Exit code 2 | a running process holds the lock (the message names its process id, and its age past `staleAfterHours`); wait, or stop that process if it is stuck. The store's `writer.lock` in `MARKETDATA_HOME` counts as stale after 6 hours or when its process is gone |
+| Exit code 2 | a running process holds the lock (the message names its process id, and its age past `staleAfterHours`); wait, or stop that process if it is stuck. The store's `writer.lock` in `MARKETDATA_HOME` follows the same rules |
 | "no market data store at ..." | run `marketdata backfill` |
 | "the store at ... is at schema ..." | a pull brought a migration: run `marketdata update` once |
 | Signals refuses to start | `"placeholders": true` in `analyst.json` |

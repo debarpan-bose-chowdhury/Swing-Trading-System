@@ -483,7 +483,8 @@ class Store:
     def hold(self) -> Iterator[None]:
         """Hold the writer lock across several writes (a whole run), so no other writer slips in between them. Taken once and
         re-entrant on this Store; another Store's hold() or write() meanwhile raises Busy. Each write() inside checks the lock file
-        still holds this lock (Busy if another writer reclaimed it) and refreshes its age, so a long backfill isn't reclaimed as stale."""
+        still holds this lock (Busy if it was removed and another writer took it) and refreshes its age, so the age a Busy names is the
+        time since the last write."""
         self._writable()
         if self._lock is not None:
             self._hold_depth += 1
@@ -500,7 +501,7 @@ class Store:
                 self._lock, self._hold_depth = None, 0
 
     def holds_lock(self) -> bool:
-        """Whether this Store's hold() is open and still holds the writer lock (no other writer reclaimed it)."""
+        """Whether this Store's hold() is open and still holds the writer lock (nobody removed it and another writer took it)."""
         return self._lock is not None and self._lock.held()
 
     # ---------------------------------------------------------------- schema and writes

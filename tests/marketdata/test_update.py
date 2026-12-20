@@ -5,7 +5,6 @@ import json
 import logging
 import re
 import smtplib
-import socket
 from datetime import UTC, datetime
 
 import duckdb
@@ -117,10 +116,9 @@ def test_killed_mid_run_then_rerun(tmp_path, cfg):
     assert (r.status, r.sessions) == ("ok", WEEK[2:])
 
 
-def test_dead_writers_lock_reclaimed(tmp_path, cfg):
+def test_dead_writers_lock_taken_over(tmp_path, cfg):
     store, _, src = setup(tmp_path, ist("2026-12-14"), alive=lambda pid: False)
-    held = {"pid": 424242, "host": socket.gethostname(), "started": "2026-12-14T03:00:00+05:30"}
-    (store.home / LOCK_NAME).write_text(json.dumps(held), encoding="utf-8")
+    (store.home / LOCK_NAME).write_text("424242", encoding="utf-8")
     r = run_update(cfg, ist("2026-12-14"), src, store, env={})
     assert (r.status, r.sessions) == ("ok", WEEK)
     assert not (store.home / LOCK_NAME).exists()
@@ -399,9 +397,8 @@ def test_a_run_that_finished_and_then_raised_keeps_its_status(tmp_path, cfg, mon
 
 
 def take_over(store: Store) -> None:
-    """Another writer reclaims the lock file from store's hold() (as after lock.staleAfterHours): its refresh() would raise Busy."""
-    held = {"pid": 424242, "host": "elsewhere", "started": "2026-12-14T03:00:00+05:30"}
-    (store.home / LOCK_NAME).write_text(json.dumps(held), encoding="utf-8")
+    """Another run takes the lock file from store's hold() (it was removed by hand): its refresh() would raise Busy."""
+    (store.home / LOCK_NAME).write_text("424242", encoding="utf-8")
 
 
 def test_busy_outside_a_step_leaves_the_mark_to_the_run_that_took_over(tmp_path, cfg, monkeypatch):

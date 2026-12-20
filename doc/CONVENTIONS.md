@@ -35,7 +35,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py` (
 
 *Check:*
 - `test_conventions::test_raw_writes` flags `os.replace`, `os.rename`, `shutil.move`, `.write_text`, `.write_bytes`, `.to_csv(path)`, `.to_parquet(path)` and write-mode `open` outside `fileio` and the allowlist.
-- `tests/hpo/test_fileio_contract.py` runs the same cases against `app.fileio` and `hpo.core`, and its write and JSON cases against `marketdata.files` too; stale-after and the before-boot rule are app-only.
+- `tests/hpo/test_fileio_contract.py` runs the same write, JSON and lock cases against `app.fileio`, `hpo.core` and marketdata (`marketdata.files`, `marketdata.storage.lock`); stale-after and the before-boot rule run against app and marketdata, not `hpo.core`.
 - A 7-hour-old lock with a live PID gives `Busy`.
 
 ## 4. Logging and output
@@ -169,5 +169,4 @@ A suppression without a reason fails `test_conventions::test_exceptions_have_rea
 | §9 `ANN001` | `hpo/core` | 30 gaps, fixed in PR-H | Architects |
 | §13 format | whole repo | Adopted in PR-W, after `marketdata/` | Architects |
 | §14 SHA pin | `CI-CD@main` reusable workflows | The owner's pipeline and update model | Deba |
-| §7 standalone; §1, §3 | `marketdata/errors.py`, `marketdata/files.py` | Fully standalone: `marketdata/` imports nothing from `app/` (`tests/marketdata/test_boundary.py`), so it keeps its own exit constants and its own copy of the writer and JSON reader; the contract test runs the write and JSON cases against the copy | Deba (ADR marketdata-0005) |
-| §3 lock | `marketdata/storage/lock.py` | Its writer lock takes over a live holder's lock older than `lock.staleAfterHours`, judges another host's lock by age alone, holds JSON (PID, host, start) and clears a take-over guard after 60 s; the contract's lock cases assume none of these, so it is not in `tests/hpo/test_fileio_contract.py` until the owner decides whether it takes the contract | Pending: owner |
+| §7 standalone; §1, §3 | `marketdata/errors.py`, `marketdata/files.py`, `marketdata/storage/lock.py` | Fully standalone: `marketdata/` imports nothing from `app/` (`tests/marketdata/test_boundary.py`), so it keeps its own exit constants and its own copies of the writer, the JSON reader and the lock (`marketdata/storage/lock.py`, the writer lock); the contract test runs the write, JSON and lock cases against the copies | Deba (ADR marketdata-0005) |

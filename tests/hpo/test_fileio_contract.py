@@ -1,11 +1,12 @@
-"""app/fileio.py, hpo/core (files.py, and the lock in store.py) and marketdata/files.py are three copies of one behaviour (ADR
-hpo-0007 keeps hpo/core free of repo code, ADR marketdata-0005 keeps marketdata standalone): the same cases run against each.
-The write and JSON cases run against all three; the lock cases against app.fileio and hpo.core, since marketdata's writer lock
-(marketdata/storage/lock.py) is its own design until the owner decides whether it takes this contract (CONVENTIONS §16).
-App-only, and tested on app.fileio alone: a lock or a take-over guard holding no process id and written before the machine last
-started is stale (a live process id is busy even so), a live lock older than staleAfterHours is named with its age, read_json
-names the file, and a write the destination still refuses reads "<path> is open in another program" (marketdata's read_json and
-refusal message are tested in tests/marketdata/test_files.py). This suite is the one environment that can import every copy."""
+"""app/fileio.py, hpo/core (files.py, and the lock in store.py) and marketdata (files.py, and the writer lock in storage/lock.py)
+are three copies of one behaviour (ADR hpo-0007 keeps hpo/core free of repo code, ADR marketdata-0005 keeps marketdata
+standalone): the same cases run against each. The write, JSON and lock cases run against all three.
+App and marketdata, not hpo.core: a lock or a take-over guard holding no process id and written before the machine last started
+is stale (a live process id is busy even so), and a live lock older than staleAfterHours is named with its age.
+App-only, and tested on app.fileio alone: lock_held, an old-format lock taken over is named by its text (marketdata logs only
+checked fields, tests/marketdata/test_lock.py), read_json names the file, and a write the destination still refuses reads
+"<path> is open in another program" (marketdata's read_json and refusal message are tested in tests/marketdata/test_files.py).
+This suite is the one environment that can import every copy."""
 
 import os
 import subprocess
@@ -19,12 +20,19 @@ import pytest
 from app import cli, fileio
 from hpo.core import files as hpo_files
 from hpo.core import store as hpo_store
+from marketdata import errors as marketdata_errors
 from marketdata import files as marketdata_files
+from marketdata.storage import lock as marketdata_lock
 from tests.pids import dead_pid
 
 LOCKS = [
     pytest.param(SimpleNamespace(locks=fileio, Busy=cli.Busy), id="app.fileio"),
     pytest.param(SimpleNamespace(locks=hpo_store, Busy=hpo_store.Busy), id="hpo.core"),
+    pytest.param(SimpleNamespace(locks=marketdata_lock, Busy=marketdata_errors.Busy), id="marketdata.lock"),
+]
+BOOT_LOCKS = [  # the copies with the before-boot rule and the staleAfterHours wording
+    pytest.param(SimpleNamespace(locks=fileio, Busy=cli.Busy), id="app.fileio"),
+    pytest.param(SimpleNamespace(locks=marketdata_lock, Busy=marketdata_errors.Busy), id="marketdata.lock"),
 ]
 WRITERS = [
     pytest.param(fileio, id="app.fileio"),
@@ -35,6 +43,11 @@ WRITERS = [
 
 @pytest.fixture(params=LOCKS)
 def impl(request):
+    return request.param
+
+
+@pytest.fixture(params=BOOT_LOCKS)
+def booted(request):
     return request.param
 
 
@@ -268,27 +281,65 @@ def test_waiting_gives_up_with_the_last_busy(impl, tmp_path):
     assert 0.2 <= time.monotonic() - started < 2
 
 
-# --- app only ---------------------------------------------------------------------------------------------------------
-def test_app_a_live_lock_or_guard_written_before_the_machine_started_is_busy(tmp_path, monkeypatch):
+# --- app and marketdata ----------------------------------------------------------------------------------------------
+def test_a_live_lock_or_guard_written_before_the_machine_started_is_busy(booted, tmp_path, monkeypatch):
     """The before-boot test ran before the live-process test, so after the wall clock stepped forward (a time sync) a running
     holder's lock or take-over guard read as written before the boot and was taken over: two runs held it. A live process id
     is now always busy; the before-boot rule applies only to a file holding no process id."""
     path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
     written = time.time() - 2 * 3600
-    monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
+    monkeypatch.setattr(booted.locks, "_boot_time", lambda: time.time() - 3600)
     path.write_text(str(os.getppid()), encoding="utf-8")
     os.utime(path, (written, written))
-    assert fileio.lock_held(path)
-    with pytest.raises(cli.Busy, match=f"held by process {os.getppid()}$"), fileio.exclusive_lock(path):
+    with pytest.raises(booted.Busy, match=f"held by process {os.getppid()}$"), booted.locks.exclusive_lock(path):
         pass
     path.write_text(str(dead_pid()), encoding="utf-8")
     guard.write_text(str(os.getppid()), encoding="utf-8")
     os.utime(guard, (written, written))
-    with pytest.raises(cli.Busy, match=f"is being taken over by process {os.getppid()}$"), fileio.exclusive_lock(path):
+    with pytest.raises(booted.Busy, match=f"is being taken over by process {os.getppid()}$"), booted.locks.exclusive_lock(path):
         pass
     assert guard.read_text(encoding="utf-8") == str(os.getppid())
 
 
+def test_a_lock_holding_no_process_id_written_before_the_machine_started_is_taken_over(booted, tmp_path, monkeypatch, caplog):
+    path = tmp_path / ".lock"
+    path.write_text("123 2026-12-15T09:00:00", encoding="utf-8")
+    written = time.time() - 2 * 3600
+    os.utime(path, (written, written))
+    monkeypatch.setattr(booted.locks, "_boot_time", lambda: time.time() - 3600)
+    with caplog.at_level("WARNING", logger=booted.locks.__name__), booted.locks.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert [r.getMessage().startswith(f"took over stale lock {path} of ") for r in caplog.records] == [True]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_take_over_guard_holding_no_process_id_written_before_the_machine_started_is_cleared(booted, tmp_path, monkeypatch):
+    """A crash between creating the guard and writing its process id can't leave exit 2 for good: after a restart the guard is
+    removed and the stale lock taken over."""
+    path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
+    path.write_text(str(dead_pid()), encoding="utf-8")
+    guard.write_text("", encoding="utf-8")
+    written = time.time() - 2 * 3600
+    os.utime(guard, (written, written))
+    monkeypatch.setattr(booted.locks, "_boot_time", lambda: time.time() - 3600)
+    with booted.locks.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_live_lock_older_than_stale_after_is_named_with_its_age_and_kept(booted, tmp_path, monkeypatch):
+    path = tmp_path / ".lock"
+    path.write_text(str(os.getppid()), encoding="utf-8")
+    written = time.time() - 7 * 3600
+    os.utime(path, (written, written))
+    monkeypatch.setattr(booted.locks, "_boot_time", lambda: time.time() - 30 * 86400)
+    with pytest.raises(booted.Busy, match=rf"held by process {os.getppid()}, for 7.0 hours \(more than staleAfterHours 6\)"):
+        with booted.locks.exclusive_lock(path, stale_after_hours=6):
+            pass
+    assert path.read_text(encoding="utf-8") == str(os.getppid())
+
+
+# --- app only ---------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize(("text", "named"), [("", "''"), ("123 2026-12-15T09:00:00", "'123 2026-12-15T09:00:00'")])
 def test_app_an_old_format_lock_written_before_the_machine_started_is_taken_over_naming_its_text(tmp_path, monkeypatch, caplog, text, named):
     path = tmp_path / ".lock"
@@ -301,36 +352,17 @@ def test_app_an_old_format_lock_written_before_the_machine_started_is_taken_over
     assert [r.getMessage() for r in caplog.records] == [f"took over stale lock {path} of process {named}"]
 
 
-def test_app_a_take_over_guard_holding_no_process_id_written_before_the_machine_started_is_cleared(tmp_path, monkeypatch):
-    """A crash between creating the guard and writing its process id can't leave exit 2 for good: after a restart the guard is
-    removed and the stale lock taken over."""
-    path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
-    path.write_text(str(dead_pid()), encoding="utf-8")
-    guard.write_text("", encoding="utf-8")
-    written = time.time() - 2 * 3600
-    os.utime(guard, (written, written))
-    monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
-    with fileio.exclusive_lock(path):
-        assert path.read_text(encoding="utf-8") == str(os.getpid())
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_app_a_live_lock_older_than_stale_after_is_named_with_its_age_and_kept(tmp_path, monkeypatch):
+def test_app_lock_held_follows_the_lock(tmp_path, monkeypatch):
+    """lock_held is exclusive_lock's test: a live process id is held even when written before the boot or older than
+    staleAfterHours."""
     path = tmp_path / ".lock"
+    assert not fileio.lock_held(path)
     path.write_text(str(os.getppid()), encoding="utf-8")
     written = time.time() - 7 * 3600
     os.utime(path, (written, written))
-    monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 30 * 86400)
+    monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
     assert fileio.lock_held(path)
-    with pytest.raises(cli.Busy, match=rf"held by process {os.getppid()}, for 7.0 hours \(more than staleAfterHours 6\)"):
-        with fileio.exclusive_lock(path, stale_after_hours=6):
-            pass
-    assert path.read_text(encoding="utf-8") == str(os.getppid())
-
-
-def test_app_lock_held_follows_the_lock(tmp_path):
-    path = tmp_path / ".lock"
-    assert not fileio.lock_held(path)
+    path.unlink()
     with fileio.exclusive_lock(path):
         assert fileio.lock_held(path)
     path.write_text(str(dead_pid()), encoding="utf-8")
