@@ -1,14 +1,11 @@
-"""What the two NSE providers share: the publish cut-off, the kept series, CSV rows, zips and atomic cache writes."""
+"""What the two NSE providers share: the publish cut-off, the kept series, CSV rows and zips."""
 
 import csv
 import io
-import os
-import tempfile
 import zipfile
 import zlib
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time
-from pathlib import Path
 
 from marketdata.core.calendar import IST, Calendar
 from marketdata.errors import NotPublished, SourceError
@@ -66,15 +63,3 @@ def number(text: str) -> float | None:
     except ValueError:
         return None
 
-
-def atomic_write(path: Path, data: bytes) -> None:
-    """Write data to path through a temp file in the same folder, then rename, so a reader never sees half a file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise

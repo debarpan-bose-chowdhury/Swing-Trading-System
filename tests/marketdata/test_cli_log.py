@@ -1,13 +1,14 @@
-"""The run log: update and backfill append to <home>/logs/marketdata.log (Task Scheduler discards a scheduled run's stdout and stderr),
-with the start, the summary, the real exit code (and, with --scheduled, that Task Scheduler was told 0) and the traceback of anything
-uncaught. No secret reaches it, and a refused command creates no home just to log."""
+"""The run log: update and backfill append to <home>/logs/marketdata_<command>_<IST date>.log (CONVENTIONS §4; Task Scheduler discards
+a scheduled run's stdout and stderr), with the start, the summary, the real exit code (and, with --scheduled, that Task Scheduler was
+told 0) and the traceback of anything uncaught, which the console gets as one line. No secret reaches it, and a refused command
+creates no home just to log."""
 
 import logging
 import pathlib
 
 import pytest
 
-from marketdata import cli
+from marketdata import cli, runlog
 from marketdata.services import update
 from marketdata.services.run import busy
 from tests.marketdata.fakes import LAST, Market, ist, sources
@@ -15,7 +16,15 @@ from tests.marketdata.test_cli import FAKE_SECRET, build, env_for, result, run
 
 
 def log_text(home) -> str:
-    return (home / "logs" / "marketdata.log").read_text(encoding="utf-8")
+    """Every run log in home, in name order (one file per command and IST day)."""
+    return "".join(p.read_text(encoding="utf-8") for p in sorted((home / "logs").glob("marketdata_*.log")))
+
+
+def test_the_log_file_is_named_by_command_and_ist_date(tmp_path):
+    """CONVENTIONS §4: <package>_<stage>_<YYYY-MM-DD>.log with the IST date (it was one rotated marketdata.log)."""
+    late = ist("2026-12-14", "23:30")  # 18:00 UTC: the IST date, not the UTC one, names the file
+    assert runlog.log_path(tmp_path, "update", late) == tmp_path / "logs" / "marketdata_update_2026-12-14.log"
+    assert runlog.log_path(tmp_path, "backfill", ist("2026-12-15", "00:10")).name == "marketdata_backfill_2026-12-15.log"
 
 
 def logged(status: str, code: int):
@@ -58,17 +67,43 @@ def test_a_refused_or_failing_update_is_logged(tmp_path, capsys, monkeypatch):
     assert "disk full" in log_text(home) and "exit 1" in log_text(home)
 
 
-def test_an_uncaught_exception_is_logged_with_its_traceback_and_raised(tmp_path, capsys, monkeypatch):
+def test_an_uncaught_exception_is_one_console_line_with_its_traceback_in_the_log(tmp_path, capsys, monkeypatch):
+    """CONVENTIONS §4: the console gets one line and the log the traceback (the exception used to escape main, so the console got
+    the interpreter's traceback); the exit code is 1, as it was."""
     home = tmp_path / "home"
 
     def broken(*a, **kw):
         raise RuntimeError("the store's file is a cloud-only placeholder")
 
     monkeypatch.setattr(cli, "run_update", broken)
-    with pytest.raises(RuntimeError, match="placeholder"):
-        cli.main(["update", "--scheduled"], env=env_for(home, tmp_path))
+    code, out = run(["update", "--scheduled"], env_for(home, tmp_path), capsys)
+    assert code == 1 and "Traceback" not in out
+    assert out.strip() == "error: RuntimeError: the store's file is a cloud-only placeholder"
     text = log_text(home)
     assert "Traceback (most recent call last)" in text and "RuntimeError: the store's file is a cloud-only placeholder" in text
+    assert "exit 1 (uncaught RuntimeError)" in text
+
+
+def test_progress_reaches_the_console_one_line_a_record(tmp_path, capsys, monkeypatch):
+    """With -v the run's records go to stdout for a writing command, one line each (a traceback only in the log), and to stderr
+    for check and status, whose stdout is their output."""
+    home = tmp_path / "home"
+
+    def noisy(cfg, now, *, env):
+        try:
+            raise OSError("a cached file was cut short")
+        except OSError:
+            logging.getLogger("marketdata.update").warning("cache skipped", exc_info=True)
+        return logged("ok", 0)
+
+    monkeypatch.setattr(cli, "run_update", noisy)
+    code = cli.main(["-v", "update"], env=env_for(home, tmp_path), now=ist(LAST))
+    got = capsys.readouterr()
+    assert code == 0 and "WARNING marketdata.update: cache skipped" in got.out and "Traceback" not in got.out + got.err
+    assert "Traceback" in log_text(home) and "a cached file was cut short" in log_text(home)
+    cli.main(["-v", "check"], env=env_for(home, tmp_path), now=ist(LAST))
+    got = capsys.readouterr()
+    assert "Missing:" in got.out and "WARNING" not in got.out
 
 
 def test_the_log_handler_is_removed_after_the_command(tmp_path, capsys, monkeypatch):
@@ -109,7 +144,7 @@ def test_a_config_that_fails_to_load_is_logged(tmp_path, capsys, monkeypatch):
     code, out = run(["update", "--scheduled"], env, capsys)
     assert code == 1 and "error:" in out
     text = log_text(home)
-    assert "update --scheduled: started" in text and "exit 1 (config)" in text and "JSONDecodeError" in text and "Traceback" in text
+    assert "update --scheduled: started" in text and "exit 1 (config)" in text and "invalid JSON" in text and "Traceback" in text
     assert FAKE_SECRET not in text
     code, _ = run(["backfill"], env, capsys)
     assert code == 1 and log_text(home).count("exit 1 (config)") == 2
@@ -149,10 +184,11 @@ def test_check_and_status_log_no_config_failure(tmp_path, capsys):
 
 def test_a_log_that_cannot_be_opened_warns_once_and_the_run_still_runs(tmp_path, capsys, monkeypatch):
     home = tmp_path / "home"
-    (home / "logs" / "marketdata.log").mkdir(parents=True)  # a folder where the file should be: open fails
+    runlog.log_path(home, "update", ist(LAST)).mkdir(parents=True)  # a folder where the file should be: open fails
     ran = []
     monkeypatch.setattr(cli, "run_update", lambda cfg, now, *, env: ran.append(1) or logged("ok", 0))
     code = cli.main(["update", "--scheduled"], env=env_for(home, tmp_path), now=ist(LAST))
-    err = capsys.readouterr().err
+    got = capsys.readouterr()
+    out = got.out + got.err
     assert code == 0 and ran == [1]
-    assert err.count("warning:") == 1 and "run log" in err and "running without it" in err
+    assert out.count("WARNING") == 1 and "run log" in out and "running without it" in out

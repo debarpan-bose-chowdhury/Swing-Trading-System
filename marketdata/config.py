@@ -7,7 +7,6 @@ then map names to names. Secrets are never in config: SmartAPI
 reads ANGEL_* and the mailer SMTP_USER / SMTP_PASSWORD from the environment, filled in from the credentials file (load_env).
 """
 
-import json
 import logging
 import os
 import sys
@@ -15,11 +14,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import SourceLimits
 from marketdata.credentials import CREDENTIALS, unset
+from marketdata.files import read_json
 from marketdata.services.ratelimit import Breaker, TokenBucket
+
+if TYPE_CHECKING:
+    import requests
 
 PACKAGED = Path(__file__).with_name("config.json")
 REPO = Path(__file__).resolve().parents[1]  # nseFiles.localDirs entries that are relative resolve against it
@@ -56,20 +60,25 @@ def _overlay(base: dict, extra: dict, where: str) -> dict:
 
 
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> dict:
-    """The packaged config.json, overlaid by the file at path, else the file MARKETDATA_CONFIG names (if set). Unknown keys raise
-    ValueError."""
+    """The packaged config.json, overlaid by the file at path, else the file MARKETDATA_CONFIG names (if set). Both are read with
+    files.read_json (a key named twice is refused); every error names the file: an unknown key raises
+    ValueError("<file>: unknown config key '<key.path>' ...")."""
     env = os.environ if env is None else env
-    cfg = json.loads(PACKAGED.read_text(encoding="utf-8"))
+    cfg = read_json(PACKAGED)
     extra = path if path is not None else env.get("MARKETDATA_CONFIG")
     if extra:
-        cfg = _overlay(cfg, json.loads(Path(extra).read_text(encoding="utf-8")), "")
+        overlay = read_json(Path(extra))
+        try:
+            cfg = _overlay(cfg, overlay, "")
+        except ValueError as e:
+            raise ValueError(f"{extra}: {e}") from None
     _check_aliases(cfg.get("underlyingAliases"))
     return cfg
 
 
-def _check_aliases(block) -> None:
+def _check_aliases(block: object) -> None:
     """config underlyingAliases is null or maps names to names (non-empty text to non-empty text); else ValueError."""
-    names = lambda *xs: all(isinstance(x, str) and x for x in xs)  # noqa: E731
+    names = lambda *xs: all(isinstance(x, str) and x for x in xs)
     if block is not None and not (isinstance(block, dict) and all(names(k, v) for k, v in block.items())):
         raise ValueError(f"config underlyingAliases must be null or map an F&O source's underlying name to a stored symbol, got {block!r}")
 
@@ -170,8 +179,8 @@ def build_sources(
     calendar: Calendar | CalendarRef,
     now: Callable[[], datetime] | None = None,
     on_call: Callable | None = None,
-    session=None,
-    download=None,
+    session: "requests.Session | None" = None,
+    download: Callable[..., object] | None = None,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
 ) -> SourceSet:

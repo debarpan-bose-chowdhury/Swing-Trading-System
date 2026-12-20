@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
-from marketdata.config import CalendarRef, load_env
+from marketdata.config import CalendarRef, SourceSet, load_env
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.ports import CorporateActions, DailyBars
 from marketdata.errors import Busy, NotPublished
@@ -42,7 +42,7 @@ def run_backfill(
     cfg: dict,
     start: str = FIRST_DAY,
     end: str | None = None,
-    sources=None,
+    sources: SourceSet | Mapping[str, object] | None = None,
     store: Store | None = None,
     *,
     now: datetime | None = None,
@@ -78,12 +78,13 @@ def run_backfill(
     return result
 
 
-def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources, store: Store, env, sleep) -> RunResult:
+def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources: SourceSet | Mapping[str, object] | None, store: Store,
+              env: Mapping[str, str], sleep: Callable[[float], None] | None) -> RunResult:
     calendar, calls = CalendarRef(Calendar(store.calendar())), CallLog()
     built, close = sources_for(cfg, env, sources, calendar, now, calls)
     try:
         with Run(cfg, store, built, calls, calendar, now, sleep=sleep) as run:  # an error outside a step ends the run failed
-            final = lambda: calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()  # noqa: E731
+            final = lambda: calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()
             run.step("calendar", lambda: reference.calendar_step(run, years(store, start, min(end or final(), final())), strict=False))
             run.newest = min(end or final(), final())
             if run.newest < start:

@@ -101,3 +101,23 @@ def test_tri_csv_refusals_match_old(tmp_path, text, message):
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         import_tri_csv(path)
+
+
+@pytest.mark.parametrize(
+    "text, error, message",
+    [
+        (None, FileNotFoundError, "no such file"),
+        ("", ValueError, "empty"),
+        ("Date,Close\n2020/01/01,1\n", ValueError, "unreadable date"),
+    ],
+)
+def test_tri_csv_refusals_are_one_line_naming_the_file(tmp_path, text, error, message):
+    """Merge-report intent 10 (D-10): a missing or empty benchmark file, or a bad date, is a one-line refusal naming the file. A
+    missing file raised pandas' "[Errno 2] ..." and an empty one "No columns to parse from file", neither naming it as
+    `<file>: <problem>`; a bad date named no file."""
+    path = tmp_path / "tri.csv"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    with pytest.raises(error) as raised:
+        import_tri_csv(path)
+    assert str(raised.value).startswith(f"{path}: ") and message in str(raised.value) and "\n" not in str(raised.value)

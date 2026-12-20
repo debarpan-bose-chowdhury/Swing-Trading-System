@@ -27,8 +27,10 @@ from marketdata.core.adjust import confirm, implied_actions, tape_actions
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import BAR_COLS, Action, Instrument, SourceLimits
 from marketdata.errors import NoData, NotPublished, SourceError
+from marketdata.files import write_bytes_atomic
 from marketdata.providers import nse_bhav
-from marketdata.providers.nse_common import PUBLISHED_BY, UNREADABLE, atomic_write, not_published, unzip, utc_now
+from marketdata.providers.http import HttpClient
+from marketdata.providers.nse_common import PUBLISHED_BY, UNREADABLE, not_published, unzip, utc_now
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +57,7 @@ class NseFiles:
 
     def __init__(
         self,
-        http,
+        http: HttpClient,
         cache_dir: Path | None = None,
         local_dirs: list[Path] | tuple[Path, ...] = (),
         *,
@@ -192,7 +194,7 @@ class NseFiles:
             raise SourceError(self.name, f"{day} {name}: unreadable ({type(e).__name__}: {e})") from None
         if fetched and self.cache_dir is not None and len(df) >= min_rows:
             try:
-                atomic_write(self.cache_dir / name, text)
+                write_bytes_atomic(self.cache_dir / name, text)
             except OSError as e:
                 log.warning("%s: could not cache %s: %s", self.name, name, e)
         return df

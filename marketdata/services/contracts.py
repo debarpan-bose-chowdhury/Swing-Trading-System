@@ -40,7 +40,7 @@ def check_contracts(rows: pd.DataFrame, day: str, listed: set[str]) -> tuple[pd.
     df, bad_price, bad_ohlc = price_faults(rows[rows.symbol.isin(listed)])
     bad_day = (df.date != day).to_numpy() | df.duplicated("symbol", keep=False).to_numpy()
     bad = bad_price | bad_ohlc | bad_day
-    why = lambda p, q: "price <= 0 or null" if p else "not low <= open, close <= high" if q else f"not one bar dated {day}"  # noqa: E731
+    why = lambda p, q: "price <= 0 or null" if p else "not low <= open, close <= high" if q else f"not one bar dated {day}"
     out = [
         Rejection(s, str(d), "CONTRACT_BAR", f"{src}: {why(p, q)}", "reject")
         for s, d, src, p, q in zip(df.symbol[bad], df.date[bad], df.source[bad], bad_price[bad], bad_ohlc[bad], strict=True)

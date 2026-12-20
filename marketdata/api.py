@@ -24,7 +24,7 @@ Unknown symbols are left out of bars, panel and frame_compat without a warning, 
 on the view's day (panel(["S03"]) has a column NEWCO): index by the returned names (the caller decides on a mapping).
 """
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -137,7 +137,7 @@ class MarketData:
                 out[s:e] = sched.at(days[s:e])
         return out
 
-    def _rows(self, symbols, kind: str, start: str | None, end: str | None) -> pd.DataFrame:
+    def _rows(self, symbols: str | Sequence[str] | None, kind: str, start: str | None, end: str | None) -> pd.DataFrame:
         pairs = self._c.resolve(symbols, kind)
         if not pairs:
             return pd.DataFrame(columns=["instrument_id", *LONG_COLS, "open_interest"])
@@ -145,7 +145,7 @@ class MarketData:
         return df.assign(symbol=df.instrument_id.map(dict(pairs)))
 
     @_reads
-    def bars(self, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
+    def bars(self, symbols: str | Sequence[str] | None, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
              adjusted_as_of: str | None = None, kind: str = "equity") -> pd.DataFrame:  # fmt: skip
         """Stock bars, long: symbol, date, open, high, low, close, volume, value, source, by symbol and date. symbols: a list (or one;
         None: every stock of the view); start, end inclusive (None: open). value stays raw (money); adjusted volume is float64.
@@ -178,7 +178,7 @@ class MarketData:
                              "Volume": np.rint(df.volume.to_numpy(np.float64) / split).astype(np.int64)})  # fmt: skip
 
     @_reads
-    def panel(self, field: str, symbols, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
+    def panel(self, field: str, symbols: str | Sequence[str] | None, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
               adjusted_as_of: str | None = None, kind: str = "equity") -> pd.DataFrame:  # fmt: skip
         """Date x symbol (ISO dates ascending; symbols as asked, None: every stock by name) of one field: a price (adjusted), volume
         (in split-adjusted shares unless raw) or value (raw). NaN where a stock has no bar. adjusted_as_of: adjust with the actions
@@ -237,7 +237,7 @@ class MarketData:
         return r.drop(columns="instrument_id").reset_index(drop=True)
 
     @_reads
-    def actions(self, symbols=None, start: str | None = None, end: str | None = None, basis: str = "raw",
+    def actions(self, symbols: str | Sequence[str] | None = None, start: str | None = None, end: str | None = None, basis: str = "raw",
                 adjusted_as_of: str | None = None) -> pd.DataFrame:  # fmt: skip
         """Corporate actions known on the view's day (ex-date and first seen on or before it): symbol, ex_date, kind, ratio, amount,
         source. basis "splits" puts each dividend on the view's split-adjusted share basis (the backtest's holdings); with

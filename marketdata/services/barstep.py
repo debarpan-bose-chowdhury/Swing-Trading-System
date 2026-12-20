@@ -28,7 +28,7 @@ class Alive:
 
     whole_market = False
 
-    def __init__(self, source):
+    def __init__(self, source: DailyBars):
         self.source = source
         self.name, self.limits, self.credentials = source.name, source.limits, source.credentials
         self.alive: set[str] = set()

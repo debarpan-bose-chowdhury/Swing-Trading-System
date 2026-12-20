@@ -119,7 +119,7 @@ def test_actions_window_padding_first_seen_and_mark(tmp_path, cfg):
     run_update(cfg, ist("2026-12-14"), src, store, env={})
     assert src["nse_files"].asked("actions") == [("2026-11-17", "2026-12-14")]  # 13 sessions before 12-07, the 11-24 holiday skipped
     assert store.mark("corporateActions") == "2026-12-14"
-    seen = lambda as_of: {(a.symbol, a.ex_date) for a in store.actions(None, None, None, as_of=as_of)}  # noqa: E731
+    seen = lambda as_of: {(a.symbol, a.ex_date) for a in store.actions(None, None, None, as_of=as_of)}
     assert ("S05", "2026-12-09") in seen("2026-12-14") and ("S05", "2026-12-09") not in seen("2026-12-11")
 
 

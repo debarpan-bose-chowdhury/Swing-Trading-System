@@ -6,11 +6,15 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 
 from marketdata.errors import BodyError, Paused, RateLimited, SourceError
+
+if TYPE_CHECKING:
+    from marketdata.services.ratelimit import Breaker, TokenBucket
 
 log = logging.getLogger(__name__)
 
@@ -82,14 +86,14 @@ class HttpClient:
     def __init__(
         self,
         source: str,
-        bucket,
-        breaker,
-        recorder,
+        bucket: "TokenBucket",
+        breaker: "Breaker",
+        recorder: "Callable[[CallRecord], None] | None",
         headers: dict,
         timeout: float = 30,
-        session=None,
+        session: requests.Session | None = None,
         home_url: str = NSE_HOME,
-        clock=None,
+        clock: Callable[[], float] | None = None,
         body_error: Callable[[dict], str | None] | None = None,
     ):
         self.source = source
@@ -105,7 +109,8 @@ class HttpClient:
         self._clock = clock
 
     @property
-    def session(self):
+    def session(self) -> requests.Session:
+        """The requests.Session the calls go through, made at first use (one per client, shared by its threads)."""
         with self._session_lock:
             if self._session is None:
                 self._session = requests.Session()
@@ -116,7 +121,7 @@ class HttpClient:
         self._succeeded(resp, safe, seconds)
         return resp.content
 
-    def post_json(self, url: str, body, headers: dict) -> dict:
+    def post_json(self, url: str, body: object, headers: dict) -> dict:
         resp, safe, seconds = self._call("POST", url, body=body, headers=headers, check_body=True)
         try:
             data = resp.json()
@@ -130,7 +135,8 @@ class HttpClient:
         self._succeeded(resp, safe, seconds)
         return data
 
-    def _call(self, method: str, url: str, params=None, body=None, headers=None, check_body=False):
+    def _call(self, method: str, url: str, params: dict | list[tuple] | None = None, body: object = None, headers: dict | None = None,
+              check_body: bool = False) -> tuple[requests.Response, str, float]:
         """Send through the breaker and bucket: (response, safe URL, seconds) for an HTTP answer below 400 that isn't a rate limit.
 
         Rate limits and HTTP errors are recorded and raised here; the caller records the outcome of an answer it accepts.
@@ -158,7 +164,7 @@ class HttpClient:
             raise SourceError(self.source, f"{method} {safe}: HTTP {resp.status_code}", resp.status_code)
         return resp, safe, seconds
 
-    def _json_error(self, resp) -> str | None:
+    def _json_error(self, resp: requests.Response) -> str | None:
         """body_error's name for an error answer's JSON body; None without the hook or when the body isn't JSON."""
         if self.body_error is None:
             return None
@@ -168,11 +174,12 @@ class HttpClient:
             return None
         return self.body_error(data)
 
-    def _succeeded(self, resp, safe: str, seconds: float) -> None:
+    def _succeeded(self, resp: requests.Response, safe: str, seconds: float) -> None:
         self.breaker.record(ok=True)
         self._record(resp, safe, seconds, "ok")
 
-    def _send(self, method, url, safe, params, body, headers):
+    def _send(self, method: str, url: str, safe: str, params: dict | list[tuple] | None, body: object,
+              headers: dict) -> tuple[requests.Response, float]:
         """One request through the bucket: (response, seconds). A transport error is recorded and raised without its message.
 
         The breaker is checked again once the token comes, as another thread may have opened it meanwhile. The bucket hears when the
@@ -208,7 +215,7 @@ class HttpClient:
             return
         self._record(resp, safe, seconds, "warm_up")
 
-    def _record(self, resp, safe: str, seconds: float, outcome: str) -> None:
+    def _record(self, resp: requests.Response, safe: str, seconds: float, outcome: str) -> None:
         self._emit(CallRecord(self.source, safe, resp.status_code, len(resp.content or b""), seconds, outcome))
 
     def _emit(self, record: CallRecord) -> None:

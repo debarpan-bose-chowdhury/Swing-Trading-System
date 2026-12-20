@@ -24,15 +24,20 @@ import json
 import os
 import struct
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from marketdata.core.models import BAR_COLS, Instrument, SourceLimits
 from marketdata.credentials import CREDENTIALS, unset
 from marketdata.errors import BodyError, Paused, RateLimited, SourceError
-from marketdata.providers.http import HttpClient
+from marketdata.providers.http import CallRecord, HttpClient
+from marketdata.services.ratelimit import Breaker, TokenBucket
+
+if TYPE_CHECKING:
+    import requests
 
 NAME = "smartapi"
 ROOT = "https://apiconnect.angelone.in"
@@ -64,7 +69,7 @@ def totp(secret: str, now: float, digits: int = 6, step: int = TOTP_STEP) -> str
     return str((struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF) % 10**digits).zfill(digits)
 
 
-def body_error(data) -> str | None:
+def body_error(data: object) -> str | None:
     """HttpClient's body_error hook: "<code>: <message>" for a SmartAPI answer whose status isn't true ({"status": false, "errorcode"}
     or the gateway's {"success": false, "errorCode"}), else None."""
     if not isinstance(data, dict) or data.get("status") is True:
@@ -72,7 +77,8 @@ def body_error(data) -> str | None:
     return f"{data.get('errorcode') or data.get('errorCode') or 'no code'}: {str(data.get('message') or '')[:200]}"
 
 
-def client(bucket, breaker, on_call=None, session=None, timeout: float = 30) -> HttpClient:
+def client(bucket: TokenBucket, breaker: Breaker, on_call: Callable[[CallRecord], None] | None = None,
+           session: "requests.Session | None" = None, timeout: float = 30) -> HttpClient:
     """The HttpClient for SmartAPI: its body_error hook set and no secret header (those go per call)."""
     return HttpClient(NAME, bucket, breaker, on_call, {}, timeout, session, body_error=body_error)
 
@@ -92,7 +98,7 @@ def _code(error: SourceError) -> str:
     return error.reason.split(":", 1)[0].strip()
 
 
-def _ist_date(stamp) -> str:
+def _ist_date(stamp: object) -> str:
     """The IST date of a candle timestamp; one without an offset is IST already."""
     when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
     return (when if when.tzinfo else when.replace(tzinfo=IST)).astimezone(IST).date().isoformat()
@@ -106,7 +112,8 @@ class SmartApi:
     credentials = CREDENTIALS
     whole_market = False
 
-    def __init__(self, http, env: Mapping[str, str] = os.environ, clock=None, *, sleep=None, limits: SourceLimits | None = None):
+    def __init__(self, http: HttpClient, env: Mapping[str, str] = os.environ, clock: Callable[[], float] | None = None, *,
+                 sleep: Callable[[float], None] | None = None, limits: SourceLimits | None = None):
         self.http, self.env, self._clock, self._sleep = http, env, clock, sleep
         self.limits = limits or SourceLimits(calls_per_second=3.0, min_gap_seconds=0.4, symbols_per_call=1)
         self._jwt: str | None = None
@@ -312,14 +319,14 @@ class SmartApi:
         return None
 
 
-def _int(value) -> int | None:
+def _int(value: object) -> int | None:
     try:
         return int(float(value))
     except (TypeError, ValueError):
         return None
 
 
-def _paise(value) -> float | None:
+def _paise(value: object) -> float | None:
     try:
         return round(float(value) / 100, 4) if float(value) > 0 else None
     except (TypeError, ValueError):

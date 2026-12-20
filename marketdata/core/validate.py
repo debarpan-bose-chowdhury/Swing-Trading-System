@@ -82,7 +82,7 @@ def check_bars(
     reason = np.full(n, None, dtype=object)
     detail = np.full(n, None, dtype=object)
 
-    def flag(code: str, mask, text: str) -> None:
+    def flag(code: str, mask: pd.Series | np.ndarray, text: str) -> None:
         hit = np.asarray(mask, dtype=bool) & pd.isna(reason)
         reason[hit] = code
         detail[hit] = text

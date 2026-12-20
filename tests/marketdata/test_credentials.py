@@ -67,7 +67,7 @@ def test_the_template_is_committed() -> None:
 
 @pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="not a git checkout")
 def test_the_real_file_is_git_ignored_and_not_tracked() -> None:
-    git = lambda *args: subprocess.run(["git", *args], check=False, cwd=ROOT, capture_output=True).returncode  # noqa: E731
+    git = lambda *args: subprocess.run(["git", *args], check=False, cwd=ROOT, capture_output=True).returncode
     template = CREDENTIALS_FILE.with_name("credentials.env.example")
     assert git("check-ignore", "-q", str(CREDENTIALS_FILE)) == 0
     assert git("check-ignore", "-q", str(template)) == 1

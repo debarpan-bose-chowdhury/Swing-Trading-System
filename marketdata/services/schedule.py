@@ -34,6 +34,8 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path, PurePath
 
+from marketdata.errors import FAILED, OK
+
 TASK_NAME = "MarketData Update"
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 COMMAND = ["-m", "marketdata", "update", "--scheduled"]
@@ -141,15 +143,15 @@ def _report(done: subprocess.CompletedProcess) -> int:
         print(done.stdout.rstrip())
     if done.returncode != 0:
         print((done.stderr or "").rstrip() or f"schtasks exited {done.returncode}", file=sys.stderr)
-        return 1
-    return 0
+        return FAILED
+    return OK
 
 
 def _off_windows(what: str, xml: str | None = None) -> int:
     if xml is not None:
         print(xml)
     print(f"Windows only: {what} uses Windows Task Scheduler (schtasks); nothing was changed on this host.")
-    return 1
+    return FAILED
 
 
 def install(xml: str, runner: Runner | None = None, *, on_windows: bool | None = None) -> int:

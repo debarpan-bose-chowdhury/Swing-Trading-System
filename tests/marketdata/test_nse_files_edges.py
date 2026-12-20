@@ -70,7 +70,7 @@ def test_cache_write_failure_is_a_warning(tmp_path, monkeypatch, caplog):
     def full(path, data):
         raise OSError("disk full")
 
-    monkeypatch.setattr(nse_files, "atomic_write", full)
+    monkeypatch.setattr(nse_files, "write_bytes_atomic", full)
     src, _ = source(cache_dir=tmp_path, min_cache_rows=1)
     with caplog.at_level(logging.WARNING, logger="marketdata.providers.nse_files"):
         assert len(src.bars("2024-07-08", None)) == 4

@@ -43,7 +43,8 @@ def open_store(cfg: dict, env: Mapping[str, str]) -> Store:
     return Store.open(home(cfg, env), read_only=False, wait_seconds=float(lock["readerWaitSeconds"]), stale_after_hours=float(lock["staleAfterHours"]))
 
 
-def sources_for(cfg: dict, env: Mapping[str, str], sources, calendar: CalendarRef, now: datetime, calls: CallLog) -> tuple[SourceSet, bool]:
+def sources_for(cfg: dict, env: Mapping[str, str], sources: SourceSet | Mapping[str, object] | None, calendar: CalendarRef, now: datetime,
+                calls: CallLog) -> tuple[SourceSet, bool]:
     """(the run's SourceSet, whether this run built it and so closes it). sources may be a SourceSet or a plain name -> source dict."""
     if isinstance(sources, SourceSet):
         return sources, False
@@ -55,7 +56,7 @@ def sources_for(cfg: dict, env: Mapping[str, str], sources, calendar: CalendarRe
 def run_update(
     cfg: dict,
     now: datetime,
-    sources=None,
+    sources: SourceSet | Mapping[str, object] | None = None,
     store: Store | None = None,
     *,
     env: Mapping[str, str] | None = None,
@@ -84,7 +85,8 @@ def run_update(
     return result
 
 
-def _update(cfg: dict, now: datetime, sources, store: Store, env: Mapping[str, str], sleep) -> RunResult:
+def _update(cfg: dict, now: datetime, sources: SourceSet | Mapping[str, object] | None, store: Store, env: Mapping[str, str],
+            sleep: Callable[[float], None] | None) -> RunResult:
     calendar, calls = CalendarRef(Calendar(store.calendar())), CallLog()
     built, close = sources_for(cfg, env, sources, calendar, now, calls)
     try:

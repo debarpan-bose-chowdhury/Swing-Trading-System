@@ -253,11 +253,16 @@ def test_local_dirs_default_to_the_old_bhavcopy_cache(tmp_path):
     assert built.registry["nse_files"].local_dirs == [REPO / "backtest" / "data" / "bhav" / "raw", tmp_path / "mine"]
 
 
-def test_report_constants_match_the_run():
+def test_exit_codes_are_one_table_of_named_constants():
+    """CONVENTIONS §1: 0 done, 1 failed or a usage error, 2 busy, 3 gate not met, defined once (marketdata.errors). read.report kept
+    a second table (EXIT) that a test had to keep equal to services.run's."""
+    from marketdata import errors
     from marketdata.read import report
     from marketdata.services.run import EXIT_CODES
 
-    assert {k: EXIT_CODES[k] for k in report.EXIT} == report.EXIT and report.CLEAR == CLEAR_HINT
+    assert (errors.OK, errors.FAILED, errors.BUSY, errors.GATE) == (0, 1, 2, 3)
+    assert EXIT_CODES == {"ok": errors.OK, "partial": errors.FAILED, "failed": errors.FAILED, "busy": errors.BUSY, "behind": errors.GATE}
+    assert not hasattr(report, "EXIT") and report.CLEAR == CLEAR_HINT
 
 
 def test_python_dash_m_marketdata_help_runs():

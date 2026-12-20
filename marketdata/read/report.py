@@ -11,10 +11,10 @@ from pathlib import Path
 
 from marketdata import config
 from marketdata.api import MarketData
+from marketdata.errors import FAILED, GATE, OK
 from marketdata.read.status import Status
 
-EXIT = {"ok": 0, "failed": 1, "busy": 2, "behind": 3}  # services.run.EXIT_CODES (a test keeps them equal)
-STATES = {0: "ok", 1: "failed", 3: "behind"}
+STATES = {OK: "ok", FAILED: "failed", GATE: "behind"}
 LABELS = {"bars": "stock bars", "caps": "market caps", "surveillance": "surveillance lists", "tri": "total return", "calendar": "calendar"}
 CLEAR = "fix its credentials (ANGEL_* for smartapi), then clear the refusal: python -m marketdata clear-refusal {source}"  # = services.run.CLEAR_HINT
 
@@ -45,7 +45,7 @@ def verdict(h: Health) -> tuple[int, list[str]]:
     failed (whatever else holds); else 0."""
     st = h.status
     if st is None:
-        return EXIT["behind"], [f"Missing: no market data store in {h.home}: run python -m marketdata backfill --from {h.cfg.get('historyStart')}"]
+        return GATE, [f"Missing: no market data store in {h.home}: run python -m marketdata backfill --from {h.cfg.get('historyStart')}"]
     lines = []
     for line in st.behind:
         what, _, rest = line.partition(": ")
@@ -54,15 +54,15 @@ def verdict(h: Health) -> tuple[int, list[str]]:
         else:
             lines.append(f"History not backfilled: {rest}")
     run, status = st.last_run.get("run_id"), st.last_run.get("status")
-    code = EXIT["behind"] if lines else EXIT["ok"]
+    code = GATE if lines else OK
     if status == "failed":
         error = st.last_run.get("error")
         lines.append(f"Failed: the last run (run {run}) failed{f': {error}' if error else ''}; python -m marketdata update tries again")
-        code = EXIT["failed"]
+        code = FAILED
     elif status == "behind":
         lines.append(f"Behind: the last run (run {run}) ended behind; python -m marketdata update says why")
-        code = EXIT["behind"]
-    if code == EXIT["ok"]:
+        code = GATE
+    if code == OK:
         lines.append(f"ok: stock bars stored through {st.newest_stored.get('bars')}, the newest final session is {st.newest_final}; last run {_run(st)}")
     return code, lines
 

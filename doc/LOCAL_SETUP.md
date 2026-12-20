@@ -102,7 +102,7 @@ python -m app.risk.evaluate
 Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals: no lock, log file, status or mail).
 Exit codes, and what to do for each: CLAUDE.md, [Exit codes](../CLAUDE.md#exit-codes).
 
-Outputs to inspect: `marketdata status`, `<MARKETDATA_HOME>/logs/marketdata.log`,
+Outputs to inspect: `marketdata status`, `<MARKETDATA_HOME>/logs/marketdata_update_<date>.log`,
 `app/data/analyst/targets/targets_<date>.json`, `app/data/risk/signals/signals_<asOf>.json`.
 
 ## 8. Optional: health endpoint

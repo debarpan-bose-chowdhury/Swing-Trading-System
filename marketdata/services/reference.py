@@ -7,6 +7,7 @@ from marketdata.errors import NotPublished
 from marketdata.services.history import day_before, shift
 from marketdata.services.run import Run, StepFailed
 from marketdata.services.steps import BACKFILL_HINT, store_instruments
+from marketdata.storage.duckdb_store import Writer
 
 
 def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = True) -> None:
@@ -72,7 +73,7 @@ def instruments_step(run: Run) -> None:
     run.caught.setdefault("instruments", []).append(f"{run.newest}: {len(got.data)} from {got.source}")
 
 
-def _known(run: Run, frame: pd.DataFrame, what: str, w) -> pd.DataFrame:
+def _known(run: Run, frame: pd.DataFrame, what: str, w: Writer) -> pd.DataFrame:
     """frame's rows of stored stocks; the others get one issue."""
     known = set(run.store.instruments("equity").symbol)
     unknown = sorted(set(frame.symbol) - known)

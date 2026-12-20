@@ -38,6 +38,7 @@ paste only when every source config names for it was measured.
 
 import copy
 import csv
+import io
 import itertools
 import json
 import logging
@@ -52,6 +53,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -65,6 +67,7 @@ from marketdata.core.ports import CorporateActions, DailyBars, IndexBars
 from marketdata.core.validate import check_bars
 from marketdata.credentials import CREDENTIALS, unset
 from marketdata.errors import Busy, NoData, NotPublished, Paused, RateLimited, SourceError
+from marketdata.files import write_text_atomic
 from marketdata.providers.http import CallRecord
 from marketdata.providers.yahoo import BLOCK
 from marketdata.services import ratelimit
@@ -72,6 +75,9 @@ from marketdata.services.agreement import compare
 from marketdata.services.routing import Router
 from marketdata.storage.duckdb_store import inside_repo
 from marketdata.storage.lock import WriterLock
+
+if TYPE_CHECKING:
+    import requests
 
 SERIES = ("EQ", "BE", "BZ")
 SENSEX = "SENSEX"
@@ -179,14 +185,15 @@ class _Blocked(logging.Handler):
                 self.failed += 1
 
 
-def recorded_download(on_call: Callable[[CallRecord], None], download=None, clock=None):
+def recorded_download(on_call: Callable[[CallRecord], None], download: Callable[..., pd.DataFrame] | None = None,
+                      clock: Callable[[], float] | None = None) -> Callable[..., pd.DataFrame]:
     """yfinance.download (or download) wrapped so each download is reported to on_call as a CallRecord: Yahoo's provider opens its own
     connections, so HttpClient never sees them. The outcome is rate_limited when yfinance logs or raises a block; error when it raises
     anything else (which is raised on) or logs a failed ticker; no_data when it logs only tickers it doesn't serve. A download that
     logged a failure and returned no rows raises FailedDownload, so the provider reports it as a SourceError instead of a clean empty
     answer (yfinance swallows network errors); one that returned rows for some tickers is kept, its failure recorded."""
 
-    def run(tickers, **kw):
+    def run(tickers: str | list[str], **kw: object) -> pd.DataFrame:
         fn = download
         if fn is None:
             import yfinance  # noqa: PLC0415 - optional at import time, as in the provider
@@ -240,7 +247,8 @@ class Verify:
     """Asks sources and keeps the score: a Meter per (source, phase), each phase's wall time per source, the errors (scrubbed) and the
     sources paused for the run. clock (seconds, monotonic) and sleep are for tests; None resolves time.perf_counter / time.sleep."""
 
-    def __init__(self, recorder: Recorder, *, clock=None, sleep=None, scrub: Callable[[object], str] = str, max_in_row: int = MAX_IN_ROW):
+    def __init__(self, recorder: Recorder, *, clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None,
+                 scrub: Callable[[object], str] = str, max_in_row: int = MAX_IN_ROW):
         self.recorder = recorder
         self.clock = clock
         self.sleep = sleep
@@ -278,7 +286,7 @@ class Verify:
             key = (name, self.recorder.phase)
             self.walls[key] = self.walls.get(key, 0.0) + self.now() - start
 
-    def ask(self, name: str, label: str, fn: Callable[[], object]):
+    def ask(self, name: str, label: str, fn: Callable[[], object]) -> object | None:
         """fn()'s answer, retried as the router retries; None when it failed, answered no data, or was not made."""
         phase, m = self.recorder.phase, self.meter(name)
         if name in self.paused or (name, phase) in self._stopped:
@@ -382,7 +390,8 @@ def default_sources(cfg: dict) -> list[str]:
     return [n for n in config.SOURCE_NAMES if n in named]
 
 
-def _builder(now: datetime, download, clock, sleep, session=None):
+def _builder(now: datetime, download: Callable[..., pd.DataFrame] | None, clock: Callable[[], float] | None, sleep: Callable[[float], None] | None,
+             session: "requests.Session | None" = None) -> Callable[[dict, Mapping[str, str], CalendarRef, Recorder], SourceSet]:
     def build(cfg: dict, env: Mapping[str, str], calendar: CalendarRef, on_call: Recorder) -> SourceSet:
         return config.build_sources(
             cfg,
@@ -445,7 +454,8 @@ def speed(meter: Meter, requests: list[dict], wall: float | None) -> dict:
     }
 
 
-def _quality(frame, asked, sessions, rules, calendar, actions=()) -> tuple[dict, pd.DataFrame]:
+def _quality(frame: pd.DataFrame | None, asked: list[str], sessions: list[str], rules: dict, calendar: Calendar | CalendarRef,
+             actions: Iterable[Action] = ()) -> tuple[dict, pd.DataFrame]:
     raw = frame if frame is not None and len(frame) else _bars()
     kept, found = check_bars(raw, None, list(actions), rules, calendar) if len(raw) else (_bars(), [])
     rejected = Counter(r.rule for r in found if r.severity == "reject")
@@ -472,7 +482,8 @@ def _quality(frame, asked, sessions, rules, calendar, actions=()) -> tuple[dict,
     return out, kept
 
 
-def quality(frame: pd.DataFrame | None, asked: list[str], sessions: list[str], rules: dict, calendar, actions: Iterable[Action] = ()) -> dict:
+def quality(frame: pd.DataFrame | None, asked: list[str], sessions: list[str], rules: dict, calendar: Calendar | CalendarRef,
+            actions: Iterable[Action] = ()) -> dict:
     """One source's bars judged by the validation rules (core.validate.check_bars: rejections by rule, JUMP warnings with the actions
     excusing a move), with the stock-days missing after each stock's first row and the rows dated on no session."""
     return _quality(frame, asked, sessions, rules, calendar, actions)[0]
@@ -611,7 +622,7 @@ def split_check(splits: Iterable[Action], frames: Mapping[str, pd.DataFrame | No
     return list(rows.values())
 
 
-def depth_probe(v: Verify, name: str, source) -> dict:
+def depth_probe(v: Verify, name: str, source: DailyBars) -> dict:
     """How far back a DailyBars source goes: DEPTH_PROBES asked oldest first (a whole-market source for its file, a per-stock one for
     DEPTH_SPAN days of DEPTH_SYMBOLS[0]), stopping at the first served; earliest is that answer's first date."""
     out = {"declared_start": source.limits.history_start, "earliest": None, "probes": {}}
@@ -633,7 +644,8 @@ def depth_probe(v: Verify, name: str, source) -> dict:
     return out
 
 
-def stress_source(v: Verify, name: str, source, asks: Iterator[tuple[str, Callable[[], object]]], shares: tuple[float, ...] = STRESS_SHARES) -> dict:
+def stress_source(v: Verify, name: str, source: DailyBars | IndexBars | CorporateActions, asks: Iterator[tuple[str, Callable[[], object]]],
+                  shares: tuple[float, ...] = STRESS_SHARES) -> dict:
     """Call a source at rising shares of its declared rate (each share <= 1: the gap between the end of one call and the start of the
     next is never below max(1 / calls_per_second, min_gap_seconds)), STRESS_LEVEL_SECONDS a level, no retries. Stops at the first
     rate-limit refusal (or pause) and waits BACKOFF_SECONDS; stops when asks runs out. A no-data answer counts as ok (served)."""
@@ -692,7 +704,7 @@ def stress_source(v: Verify, name: str, source, asks: Iterator[tuple[str, Callab
 # ---------------------------------------------------------------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------------------------------------------------------------
-def _checked(sources, years, limit, sample) -> list[str]:
+def _checked(sources: Iterable[str], years: object, limit: object, sample: object) -> list[str]:
     names = list(dict.fromkeys(s.strip() for s in sources if s and s.strip()))
     unknown = [n for n in names if n not in config.SOURCE_NAMES]
     if not names or unknown:
@@ -708,7 +720,9 @@ def _checked(sources, years, limit, sample) -> list[str]:
 class _Study:
     """The state of one verify run, phase by phase."""
 
-    def __init__(self, cfg, names, registry, v: Verify, calendar: CalendarRef, env, now, years, symbols, limit, sample, sleep, keep=None):
+    def __init__(self, cfg: dict, names: list[str], registry: Mapping[str, object], v: Verify, calendar: CalendarRef, env: Mapping[str, str],
+                 now: datetime, years: int, symbols: list[str] | None, limit: int | None, sample: int, sleep: Callable[[float], None] | None,
+                 keep: Callable[[], None] | None = None):
         self.cfg, self.names, self.registry, self.v, self.calendar = cfg, names, registry, v, calendar
         self.env, self.now, self.years, self.limit, self.sample_size, self.sleep = env, now, years, limit, sample, sleep
         self.given = symbols
@@ -1084,7 +1098,7 @@ def _ranked(res: dict, dataset: str, rows: dict[str, dict], current: list[str], 
 # ---------------------------------------------------------------------------------------------------------------------------------
 # The report
 # ---------------------------------------------------------------------------------------------------------------------------------
-def _f(value) -> str:
+def _f(value: object) -> str:
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return "-"
     return str(value)
@@ -1326,7 +1340,7 @@ def _suggestion_md(res: dict) -> list[str]:
 # ---------------------------------------------------------------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------------------------------------------------------------
-def _plain(value):
+def _plain(value: object) -> object:
     """results.json: NaN and infinities as null, numpy scalars as Python, sets as sorted lists, tuples as lists."""
     if isinstance(value, dict):
         return {str(k): _plain(v) for k, v in value.items()}
@@ -1342,17 +1356,20 @@ def _plain(value):
 
 
 def _write(out: Path, res: dict, recorder: Recorder, mismatches: list[pd.DataFrame]) -> None:
-    with (out / "requests.csv").open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(REQUEST_COLS))
-        w.writeheader()
-        w.writerows(recorder.rows)
+    """The run's four files, each written atomically (marketdata.files)."""
+    requests = io.StringIO(newline="")
+    w = csv.DictWriter(requests, fieldnames=list(REQUEST_COLS))
+    w.writeheader()
+    w.writerows(recorder.rows)
+    write_text_atomic(out / "requests.csv", requests.getvalue())
     frames = [m for m in mismatches if len(m)]
-    (pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=list(MISMATCH_COLS))).to_csv(out / "mismatches.csv", index=False)
-    (out / "results.json").write_text(json.dumps(_plain(res), indent=2, default=str), encoding="utf-8")
-    (out / "summary.md").write_text(summary_md(res), encoding="utf-8")
+    table = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=list(MISMATCH_COLS))
+    write_text_atomic(out / "mismatches.csv", table.to_csv(index=False))
+    write_text_atomic(out / "results.json", json.dumps(_plain(res), indent=2, default=str))
+    write_text_atomic(out / "summary.md", summary_md(res))
 
 
-def _close_sources(built) -> None:
+def _close_sources(built: SourceSet | Mapping[str, object]) -> None:
     if isinstance(built, SourceSet):
         built.close()
         return
@@ -1387,13 +1404,13 @@ def run_compare(
     env: Mapping[str, str] | None = None,
     now: datetime | None = None,
     build: Callable | None = None,
-    download=None,
+    download: Callable[..., pd.DataFrame] | None = None,
     calendar: Calendar | None = None,
     symbols: list[str] | None = None,
     sample: int = SAMPLE,
-    clock=None,
-    sleep=None,
-    session=None,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    session: "requests.Session | None" = None,
 ) -> Path:
     """The source test (see the module docstring); returns the folder it wrote. sources: names from config.SOURCE_NAMES (None:
     default_sources); years: the window before the newest final session; limit: only the first N stocks of the list; stress: also the

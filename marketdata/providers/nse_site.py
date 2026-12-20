@@ -24,6 +24,7 @@ import pandas as pd
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import CAP_COLS, SURV_COLS, Action, Instrument, SourceLimits
 from marketdata.errors import NotPublished, SourceError
+from marketdata.providers.http import HttpClient
 from marketdata.providers.nse_common import SERIES_KEEP, UNREADABLE, csv_rows, csv_table, not_published, number, unzip, utc_now
 
 log = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ class NseSite:
     name = "nse_site"
     credentials: tuple[str, ...] = ()
 
-    def __init__(self, http, *, calendar: Calendar, now: Callable[[], datetime] | None = None, limits: SourceLimits | None = None):
+    def __init__(self, http: HttpClient, *, calendar: Calendar, now: Callable[[], datetime] | None = None, limits: SourceLimits | None = None):
         self.http = http
         self.calendar = calendar
         self.limits = limits or SourceLimits(calls_per_second=1.0)
@@ -121,7 +122,7 @@ class NseSite:
             raise SourceError(self.name, f"{day}: mcap file has no usable symbol / market cap rows")
         return pd.DataFrame({"symbol": list(caps), "date": [day] * len(caps), "market_cap": list(caps.values())})[list(CAP_COLS)]
 
-    def _pr_url(self, data) -> str:
+    def _pr_url(self, data: list | dict) -> str:
         items = data if isinstance(data, list) else [i for v in data.values() if isinstance(v, list) for i in v]
         for item in items:
             if isinstance(item, dict) and "bhavcopy (pr)(zip)" in str(item.get("displayName", "")).lower():

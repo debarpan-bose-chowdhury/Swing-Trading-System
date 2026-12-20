@@ -11,7 +11,7 @@ have taken are counted as holes. The old build's file reading, pricing and splic
 
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date, timedelta
 
 import numpy as np
@@ -24,13 +24,13 @@ MEMBER_COLS = ("date", "bucket", "symbol", "rank")
 USABLE_GAP_DAYS = 5  # the old universe builder's usable(): a row within this many calendar days before the date (a halt is not a death)
 
 
-def _need(frame: pd.DataFrame, cols, what: str) -> None:
+def _need(frame: pd.DataFrame, cols: Iterable[str], what: str) -> None:
     missing = [c for c in cols if c not in frame.columns]
     if missing:
         raise ValueError(f"{what} lacks columns {missing}")
 
 
-def _check_iso(field: str, values) -> None:
+def _check_iso(field: str, values: Iterable[object]) -> None:
     for v in values:
         try:
             ok = isinstance(v, str) and ISO.fullmatch(v) is not None and date.fromisoformat(v).isoformat() == v

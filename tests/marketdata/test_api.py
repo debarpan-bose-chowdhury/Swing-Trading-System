@@ -2,6 +2,7 @@
 (today's COLS through frame_compat), panels, universes, status and the freshness guard. Stores are built from the fake market."""
 
 import hashlib
+import logging
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -395,9 +396,9 @@ def test_full_load_under_a_second(tmp_path):
             times.append(time.perf_counter() - start)
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     took = min(times)
-    print(
-        f"\npanel {p.shape} in {took:.3f} s (best of {', '.join(f'{t:.3f}' for t in times)}); peak RSS {peak / 1024:.0f} MB"
-        f" (before the read {rss / 1024:.0f} MB); margin {1.0 - took:.3f} s"
+    logging.getLogger(__name__).warning(  # shown with the test's result (CONVENTIONS §4: no print outside a CLI's result)
+        "panel %s in %.3f s (best of %s); peak RSS %.0f MB (before the read %.0f MB); margin %.3f s",
+        p.shape, took, ", ".join(f"{t:.3f}" for t in times), peak / 1024, rss / 1024, 1.0 - took,
     )
     assert p.shape == (n, stocks) and p.notna().all().all()
     assert took < 1.0

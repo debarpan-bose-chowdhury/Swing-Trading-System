@@ -9,6 +9,7 @@ The name asked is the index's own (e.g. NIFTY 50); the TRI_COLS frame carries it
 """
 
 import json
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pandas as pd
 
 from marketdata.core.models import TRI_COLS, SourceLimits
 from marketdata.errors import SourceError
+from marketdata.providers.http import HttpClient
 
 NAME = "niftyindices"
 SITE = "https://www.niftyindices.com"
@@ -39,7 +41,7 @@ class NiftyIndices:
     name = NAME
     credentials: tuple[str, ...] = ()
 
-    def __init__(self, http, *, limits: SourceLimits | None = None):
+    def __init__(self, http: HttpClient, *, limits: SourceLimits | None = None):
         self.http = http
         self.limits = limits or SourceLimits(calls_per_second=1.0)
 
@@ -74,14 +76,24 @@ class NiftyIndices:
 
 def import_tri_csv(path: Path, name: str = "NIFTY 50") -> pd.DataFrame:
     """TRI_COLS from a niftyindices.com CSV: a Date column and a Total Returns Index or Close column (header case and spaces ignored;
-    the total-return column wins when both exist). Raises ValueError as read_benchmark raises BadInput."""
-    raw = pd.read_csv(path, dtype=str, skipinitialspace=True)
+    the total-return column wins when both exist). Raises ValueError as read_benchmark raises BadInput; every refusal is one line
+    that starts with the file's name (FileNotFoundError for a missing file)."""
+    try:
+        raw = pd.read_csv(path, dtype=str, skipinitialspace=True)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"{path}: no such file") from None
+    except pd.errors.EmptyDataError:
+        raise ValueError(f"{path}: empty (no header and no rows)") from None
     cols = {_key(c): c for c in raw.columns}
     close = next((cols[k] for k in CLOSE_NAMES if k in cols), None)
     if "date" not in cols or close is None:
         raise ValueError(f"{path}: needs a Date column and one of Close, Total Returns Index (found {list(raw.columns)})")
     raw = raw[[cols["date"], close]].dropna(how="all")
-    df = pd.DataFrame({"Date": [_date(d) for d in raw[cols["date"]].astype(str)],
+    try:
+        dates = [_date(d) for d in raw[cols["date"]].astype(str)]
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from None
+    df = pd.DataFrame({"Date": dates,
                        "Close": pd.to_numeric(raw[close].astype(str).str.replace(",", "").str.strip(), errors="coerce")})
     bad = df[~(df.Close > 0)]
     if len(bad):
@@ -95,7 +107,7 @@ def import_tri_csv(path: Path, name: str = "NIFTY 50") -> pd.DataFrame:
     return _frame(name, list(df.Date), df.Close.to_numpy())
 
 
-def _frame(name: str, dates: list[str], values) -> pd.DataFrame:
+def _frame(name: str, dates: list[str], values: Iterable[float]) -> pd.DataFrame:
     return pd.DataFrame({"index": pd.Series([name] * len(dates), dtype=object), "date": pd.Series(dates, dtype=object),
                          "value": pd.Series(values, dtype=float)})
 

@@ -5,13 +5,15 @@ ISIN under a different symbol later). Early bhavcopy files (2007 to about 2010) 
 the other two. Reading those files is the providers' job; this module only builds the ISIN links, combines tables and resolves chains.
 """
 
+from collections.abc import Iterable
+
 import pandas as pd
 
 LINK_COLS = ("old", "new", "date", "source", "gap_days")
 ISIN_SOURCE = "ISIN"
 
 
-def _need(frame: pd.DataFrame, cols, what: str) -> None:
+def _need(frame: pd.DataFrame, cols: Iterable[str], what: str) -> None:
     missing = [c for c in cols if c not in frame.columns]
     if missing:
         raise ValueError(f"{what} lacks columns {missing}")

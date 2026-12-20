@@ -7,6 +7,7 @@ import random
 import threading
 import time
 from collections import deque
+from collections.abc import Callable, Sequence
 
 from marketdata.core.models import SourceLimits
 from marketdata.errors import NoData, NotPublished, Paused, SourceError
@@ -20,7 +21,7 @@ class TokenBucket:
     The gap runs from the later of a call's start (take) and its end (done).
     """
 
-    def __init__(self, limits: SourceLimits, clock=None, sleep=None):
+    def __init__(self, limits: SourceLimits, clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None):
         self.limits = limits
         self._clock = clock
         self._sleep = sleep
@@ -102,7 +103,8 @@ class Breaker:
                     self._open = True
 
 
-def retry(call, attempts: int = 3, backoff=(2, 4, 8), jitter: float = 0.25, sleep=None):
+def retry[T](call: Callable[[], T], attempts: int = 3, backoff: Sequence[float] = (2, 4, 8), jitter: float = 0.25,
+             sleep: Callable[[float], None] | None = None) -> T:
     """Call `call()`, retrying a SourceError with backoff (each delay ± jitter); NotPublished, NoData and Paused are raised at once."""
     if attempts < 1:
         raise ValueError(f"attempts must be >= 1, got {attempts}")

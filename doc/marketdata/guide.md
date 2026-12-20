@@ -159,18 +159,19 @@ The scheduled task reports busy and behind to Task Scheduler as 0, because a res
 "Last Run Result" says little. Look here instead:
 
 1. **`md status`**: the verdict, the last run and why it is behind or failed.
-2. **The run log**, `<home>\logs\marketdata.log`. `update` and `backfill` append to it: a "started" line, the progress, the
-   summary, the real exit code (and "reported to Task Scheduler as 0" when that differs), and the traceback of anything
-   unexpected. A config or credentials file that fails to load is logged there too.
+2. **The run log**, `<home>\logs\marketdata_<command>_<YYYY-MM-DD>.log` (one file per command and IST day, e.g.
+   `marketdata_update_2026-12-14.log`). `update` and `backfill` append to it: a "started" line, the progress, the summary, the
+   real exit code (and "reported to Task Scheduler as 0" when that differs), and the traceback of anything unexpected, which
+   the console shows as one line. A config or credentials file that fails to load is logged there too. Older versions wrote
+   one `marketdata.log`; it is no longer written and can be deleted.
 3. **The mail**, when it is set (section 11): one digest a night, plus one each time a run's status changes.
 
 Two things to know about the log:
 
 - **A "started" line with no exit line after it** means the run was stopped before it ended: Task Scheduler's 4-hour limit, a
   power cut, or the process was killed. Nothing is half-written; the next run catches up and reclaims the lock.
-- **Rotation on Windows.** The log rotates at 1 MB and keeps 5 old files. Windows can't rename the file while another
-  marketdata process has it open (two updates or backfills at once, where the second exits busy). Python then prints
-  "--- Logging error ---" on stderr and that run's lines are lost from the file. The store is not affected.
+- **One file a day.** A new file starts each IST day; old ones are kept until you delete them. Two runs on one day (a second
+  one exits busy) append to the same file.
 
 ## 10. After a pull
 

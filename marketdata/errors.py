@@ -1,4 +1,10 @@
-"""Errors the market data module raises."""
+"""Errors the market data module raises, and its exit codes (CONVENTIONS §1, the table in CLAUDE.md): the one place they are
+defined, used by the CLI, the run's result and the check/status verdict."""
+
+OK = 0  # done
+FAILED = 1  # failed, or a usage error
+BUSY = 2  # another writer holds the store: the next trigger retries
+GATE = 3  # gate not met: behind, history not backfilled, or no store yet
 
 
 class MarketDataError(Exception):

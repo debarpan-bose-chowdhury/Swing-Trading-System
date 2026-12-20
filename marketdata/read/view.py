@@ -7,6 +7,7 @@ Names: each instrument is named by the symbol it held on the cut (core.names). T
 with the newer bar keeps the name, each other is named "<symbol>~<its last bar on the cut>".
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pandas as pd
@@ -38,7 +39,7 @@ class Cut:
     def names(self) -> dict[int, str]:
         return dict(zip(self.rows.instrument_id, self.rows.symbol, strict=True))
 
-    def resolve(self, symbols, kind: str) -> list[tuple[int, str]]:
+    def resolve(self, symbols: str | Sequence[str] | None, kind: str) -> list[tuple[int, str]]:
         """(instrument_id, name) for each symbol known on the cut, in the order asked (None: every instrument of kind, by name); a symbol
         renamed away on or before the cut leads to its newer name; an unknown one is left out."""
         if symbols is None:
@@ -87,7 +88,7 @@ def build_cut(store: Store, cut: str | None, dormant: int) -> Cut:
     return Cut(cut, day, out, ids, older, calendar)
 
 
-def _earliest(listed, first):
+def _earliest(listed: object, first: object) -> str | None:
     known = [d for d in (listed, first) if isinstance(d, str)]
     return min(known) if known else None
 

@@ -317,7 +317,9 @@ class Store:
     """The market data store. Open with Store.open(); write inside write() (a run's writes inside hold()); read with the read
     methods."""
 
-    def __init__(self, home: Path, read_only: bool, wait_seconds: float, stale_after_hours: float, connect, sleep, clock, now, alive):
+    def __init__(self, home: Path, read_only: bool, wait_seconds: float, stale_after_hours: float,
+                 connect: Callable[..., duckdb.DuckDBPyConnection], sleep: Callable[[float], None], clock: Callable[[], float],
+                 now: Callable[[], datetime], alive: Callable[[int], bool] | None):
         self.home = home
         self.path = home / DB_NAME
         self._key = str(self.path.resolve())  # this file in the registry of open connections
@@ -584,11 +586,11 @@ class Store:
                 raise
 
     @staticmethod
-    def _rollback(con) -> None:
+    def _rollback(con: duckdb.DuckDBPyConnection) -> None:
         with suppress(duckdb.Error):  # the failed statement or COMMIT may have ended the transaction already
             con.execute("ROLLBACK")
 
-    def _record_run(self, con, run_id: int, started: datetime, day: str | None, error: str | None, kind: str) -> None:
+    def _record_run(self, con: duckdb.DuckDBPyConnection, run_id: int, started: datetime, day: str | None, error: str | None, kind: str) -> None:
         failed = int(error is not None)
         con.execute(
             """INSERT INTO runs (run_id, started, finished, status, day, writes, failed, error, kind) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
@@ -600,7 +602,8 @@ class Store:
             [int(run_id), started, self._utcnow(), "failed" if failed else "ok", day, failed, error, kind],
         )
 
-    def _record_failure(self, con, writer: "Writer", run_id: int, started: datetime, day: str | None, exc: BaseException, kind: str) -> None:
+    def _record_failure(self, con: duckdb.DuckDBPyConnection, writer: "Writer", run_id: int, started: datetime, day: str | None,
+                        exc: BaseException, kind: str) -> None:
         try:
             con.execute("BEGIN TRANSACTION")
             writer._flush(committing=False)
@@ -964,7 +967,7 @@ class Writer:
                 out[rows] = ids[np.searchsorted(starts, day[rows], side="right") - 1]
         return out
 
-    def _keyed(self, df: pd.DataFrame, cols, key: list[str], source: str | None, what: str, kind: str) -> pd.DataFrame:
+    def _keyed(self, df: pd.DataFrame, cols: Iterable[str], key: list[str], source: str | None, what: str, kind: str) -> pd.DataFrame:
         """df's cols with instrument_id for symbol and a source column; ValueError on a missing column, source or a repeated key."""
         _kind(kind)
         _need(df, cols, what)

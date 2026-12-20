@@ -3,6 +3,7 @@ and the config (login refusals: test_update_refusals.py). No socket opens and no
 
 import json
 import logging
+import re
 import smtplib
 import socket
 from datetime import UTC, datetime
@@ -267,6 +268,23 @@ def test_config_packaged_and_refuses_unknown_keys(tmp_path):
     extra.write_text(json.dumps({"quality": {"minStockPerDay": 5}}), encoding="utf-8")
     with pytest.raises(ValueError, match="quality.minStockPerDay"):
         load_config(extra, env={})
+
+
+def test_config_errors_name_the_file_and_a_key_named_twice_is_refused(tmp_path):
+    """CONVENTIONS §5 (merge-report intent 3): the overlay was read with json.loads, so a key named twice kept its last value
+    silently, and an unknown key or bad JSON named no file."""
+    extra = tmp_path / "mine.json"
+    extra.write_text('{"quality": {"minStocksPerDay": 5, "minStocksPerDay": 6}}', encoding="utf-8")
+    with pytest.raises(ValueError, match=f"^{re.escape(str(extra))}: minStocksPerDay: named twice in one object$"):
+        load_config(extra, env={})
+    extra.write_text(json.dumps({"quality": {"minStockPerDay": 5}}), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"^{re.escape(str(extra))}: unknown config key 'quality.minStockPerDay'"):
+        load_config(extra, env={})
+    extra.write_text('{"quality": ', encoding="utf-8")
+    with pytest.raises(ValueError, match=f"^{re.escape(str(extra))}: invalid JSON"):
+        load_config(extra, env={})
+    with pytest.raises(FileNotFoundError, match="nope.json: no such file"):
+        load_config(tmp_path / "nope.json", env={})
 
 
 def test_home_rule(tmp_path):

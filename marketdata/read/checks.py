@@ -3,6 +3,7 @@
 import functools
 from collections.abc import Callable
 from datetime import date
+from typing import Any
 
 PIT_RULES = ("sizes", "rankWindow", "rankMinObs", "excludePattern", "scopeTop")
 
@@ -11,7 +12,7 @@ def reads(method: Callable) -> Callable:
     """Run a MarketData method in one session of the store (Shared.session): one connection, one snapshot a call."""
 
     @functools.wraps(method)
-    def call(self, *args, **kwargs):
+    def call(self: Any, *args: object, **kwargs: object) -> object:
         with self._shared.session():
             return method(self, *args, **kwargs)
 

@@ -15,18 +15,19 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from types import TracebackType
 
 from marketdata.config import CalendarRef, SourceSet, orders
 from marketdata.core.calendar import IST
 from marketdata.core.validate import DAY_SYMBOL, Rejection
-from marketdata.errors import Busy
+from marketdata.errors import BUSY, FAILED, GATE, OK, Busy
 from marketdata.providers.http import CallRecord
 from marketdata.services import ratelimit
 from marketdata.services.history import REFUSED, standing_refusals
 from marketdata.services.routing import Router
 from marketdata.storage.duckdb_store import Store, Writer
 
-EXIT_CODES = {"ok": 0, "partial": 1, "failed": 1, "busy": 2, "behind": 3}
+EXIT_CODES = {"ok": OK, "partial": FAILED, "failed": FAILED, "busy": BUSY, "behind": GATE}  # a run status's exit code
 # Only a refused login is kept (skipped until clear_refusal): retrying it would cost a refused login every run. A session refused
 # after a successful login is not: retrying costs no refused login, and the fault may be on the broker's side.
 PERSISTED = ("login refused",)
@@ -92,7 +93,8 @@ def next_run_id(store: Store) -> int:
 class Run:
     """The state of one run: the store, the sources and their order (refused sources left out), the router, and what to report."""
 
-    def __init__(self, cfg: dict, store: Store, sources: SourceSet, calls: CallLog, calendar: CalendarRef, now: datetime, *, sleep=None):
+    def __init__(self, cfg: dict, store: Store, sources: SourceSet, calls: CallLog, calendar: CalendarRef, now: datetime, *,
+                 sleep: Callable[[float], None] | None = None):
         self.cfg, self.store, self.sources, self.calls, self.calendar, self.now = cfg, store, sources, calls, calendar, now
         self.sleep = sleep
         self.run_id = next_run_id(store)
@@ -118,7 +120,7 @@ class Run:
     def __enter__(self) -> "Run":
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> None:
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None) -> None:
         if exc is not None:
             self.abandon(exc)
 

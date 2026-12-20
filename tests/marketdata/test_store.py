@@ -1,5 +1,6 @@
 """The DuckDB store: one transaction a write, upserts by key, ids that survive renames, point-in-time reads, bounded reader waits."""
 
+import logging
 import threading
 import time
 from datetime import UTC, date, datetime, timedelta
@@ -458,7 +459,7 @@ def test_two_thousand_symbols_a_year_well_under_five_seconds(store):
         w.upsert_bars(frame)
     got = store.bars(list(ids.values()), None, None)
     took = time.perf_counter() - start
-    print(f"2,000 x 250 write + read: {took:.2f} s")
+    logging.getLogger(__name__).warning("2,000 x 250 write + read: %.2f s", took)  # shown with the test's result
     assert len(got) == n
     assert took < 5.0, f"{took:.2f} s"  # about 1.3 s here; the loose bound keeps a busy Beast from flaking
 

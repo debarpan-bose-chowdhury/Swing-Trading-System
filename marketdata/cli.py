@@ -13,9 +13,10 @@
 Exit codes: 0 ok, 1 failed (or a usage error), 2 busy (another writer holds the store), 3 behind or missing (the newest final session
 is not stored, the history needs a backfill, or there is no store yet). update --scheduled turns 2 and 3 into 0 (services.schedule).
 
-update and backfill append to <home>/logs/marketdata.log (marketdata.runlog), since Task Scheduler keeps no output of a scheduled
-run: the start, the progress the run logs, its summary, the real exit code (and the 0 Task Scheduler was told instead), the traceback
-of anything uncaught and a config or credentials file that failed to load. check, status and a refused command write no log and create
+update and backfill append to <home>/logs/marketdata_<command>_<IST date>.log (marketdata.runlog), since Task Scheduler keeps no
+output of a scheduled run: the start, the progress the run logs, its summary, the real exit code (and the 0 Task Scheduler was told
+instead), the traceback of anything that failed and a config or credentials file that failed to load. The console gets one line per
+record and per error, never a traceback. check, status and a refused command write no log and create
 no home. clear-refusal and import-tri are maintenance writes: they never count as the last run, and on a home with no store they create
 none (exit 3: backfill first).
 
@@ -32,15 +33,19 @@ import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, NoReturn
 
 from marketdata import config
 from marketdata.core.calendar import IST
 from marketdata.credentials import CREDENTIALS, unset
-from marketdata.errors import Busy
-from marketdata.read.report import EXIT, Health, describe, health, status_lines, verdict
-from marketdata.runlog import LOG_FORMAT, load_failed, run_log
+from marketdata.errors import BUSY, FAILED, GATE, OK, Busy
+from marketdata.read.report import Health, describe, health, status_lines, verdict
+from marketdata.runlog import console, load_failed, run_log
 from marketdata.services import schedule
 from marketdata.storage.duckdb_store import DB_NAME
+
+if TYPE_CHECKING:
+    from marketdata.services.run import RunResult
 
 log = logging.getLogger("marketdata.cli")
 
@@ -50,24 +55,27 @@ class UsageError(Exception):
 
 
 class Parser(argparse.ArgumentParser):
-    def error(self, message: str):
+    def error(self, message: str) -> NoReturn:
+        """A usage error: raised as UsageError (exit 1), never argparse's exit 2."""
         raise UsageError(f"{self.prog}: {message}")
 
 
-def run_update(cfg: dict, now: datetime, *, env: Mapping[str, str]):
+def run_update(cfg: dict, now: datetime, *, env: Mapping[str, str]) -> "RunResult":
     """services.update.run_update, imported on use so check and status load no provider."""
     from marketdata.services.update import run_update as update
 
     return update(cfg, now, env=env)
 
 
-def run_backfill(cfg: dict, start: str, end: str | None, *, now: datetime, env: Mapping[str, str]):
+def run_backfill(cfg: dict, start: str, end: str | None, *, now: datetime, env: Mapping[str, str]) -> "RunResult":
+    """services.backfill.run_backfill, imported on use."""
     from marketdata.services.backfill import run_backfill as backfill
 
     return backfill(cfg, start, end, now=now, env=env)
 
 
-def run_compare(cfg: dict, sources: list[str] | None, years: int, limit: int | None, stress: bool, *, env: Mapping[str, str], now: datetime):
+def run_compare(cfg: dict, sources: list[str] | None, years: int, limit: int | None, stress: bool, *, env: Mapping[str, str],
+                now: datetime) -> Path:
     """services.compare.run_compare (the source test), imported on use."""
     from marketdata.services.compare import run_compare as verify
 
@@ -76,7 +84,7 @@ def run_compare(cfg: dict, sources: list[str] | None, years: int, limit: int | N
 
 def parser() -> Parser:
     p = Parser(prog="python -m marketdata", description="The market data store: update, backfill, check, status.", epilog=__doc__.split("\n\n")[2])
-    p.add_argument("-v", "--verbose", action="store_true", help="log progress to stderr")
+    p.add_argument("-v", "--verbose", action="store_true", help="log progress to the console (stdout; stderr for check and status)")
     sub = p.add_subparsers(dest="command", required=True, parser_class=Parser)
     up = sub.add_parser("update", help="bring the store up to the newest final session")
     up.add_argument("--scheduled", action="store_true", help="for the scheduled task: exit 0 when behind or busy (the next trigger catches up)")
@@ -124,58 +132,66 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         args = parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     except UsageError as e:
         print(e, file=sys.stderr)
-        return EXIT["failed"]
+        return FAILED
     except SystemExit as e:  # --help
-        return int(e.code or 0)
-    level = logging.INFO if args.verbose else logging.WARNING
-    stderr = logging.StreamHandler()
-    stderr.setLevel(level)  # the run log's INFO records reach stderr only with -v
-    logging.basicConfig(level=level, format=LOG_FORMAT, handlers=[stderr])
-    given = os.environ if env is None else env
-    now = now or datetime.now(IST)
+        return OK if e.code in (None, 0) else FAILED
+    with console(args.command, args.verbose):  # one line a record; the INFO records only with -v
+        return _main(args, os.environ if env is None else env, now or datetime.now(IST))
+
+
+def _main(args: argparse.Namespace, given: Mapping[str, str], now: datetime) -> int:
     try:
         env = config.load_env(given)
         cfg = config.load_config(env=env)
     except Exception as e:  # logged where the store's home is when config doesn't move it (paths.home isn't known yet)
-        load_failed(args, config.home({}, given), e)
-        if not isinstance(e, (ValueError, OSError)):
-            raise
-        print(f"error: {e}", file=sys.stderr)
-        return EXIT["failed"]
-    with run_log(args, config.home(cfg, env)):
+        load_failed(args, config.home({}, given), now, e)
+        print(f"error: {_one_line(e)}", file=sys.stderr)
+        return FAILED
+    with run_log(args, config.home(cfg, env), now):
         return _command(args, cfg, env, now)
 
 
-def _command(args, cfg, env, now) -> int:
+def _one_line(e: BaseException) -> str:
+    """An error as the console's one line: its message, with the exception's name unless it is a ValueError or an OSError (whose
+    messages name the file or value at fault)."""
+    return str(e) if isinstance(e, (ValueError, OSError)) else f"{type(e).__name__}: {e}"
+
+
+def _command(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
+    """The command's exit code; an error is one line on stderr, and its traceback goes to the run log (update, backfill)."""
     try:
         return COMMANDS[args.command](args, cfg, env, now)
     except Busy as e:
         print(f"busy: {e}", file=sys.stderr)
         log.info("exit 2 (busy): %s", e)
-        return EXIT["busy"]
+        return BUSY
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         log.info("exit 1 (error): %s", e)
-        return EXIT["failed"]
+        return FAILED
+    except Exception as e:
+        print(f"error: {_one_line(e)}", file=sys.stderr)
+        log.info("exit 1 (uncaught %s): %s", type(e).__name__, e, exc_info=True)
+        return FAILED
 
 
-def _finish(result, scheduled: bool = False) -> int:
+def _finish(result: "RunResult", scheduled: bool = False) -> int:
     """Print the run's summary (and log it for a busy run: the services log every other summary themselves); log its exit code.
     Scheduled, behind and busy are reported as 0: not a failure a restart can fix, the next trigger catches up (services.schedule)."""
     print(result.summary)
     code = result.exit_code
-    told = EXIT["ok"] if scheduled and code in (EXIT["busy"], EXIT["behind"]) else code
+    told = OK if scheduled and code in (BUSY, GATE) else code
     if result.status == "busy":
         log.info("%s", result.summary)
     log.info("exit %d (%s)%s", code, result.status, f", reported to Task Scheduler as {told}" if told != code else "")
     return told
 
 
-def _update(args, cfg, env, now) -> int:
+def _update(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     return _finish(run_update(cfg, now, env=env), args.scheduled)
 
 
-def _backfill(args, cfg, env, now) -> int:
+def _backfill(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     return _finish(run_backfill(cfg, args.start or cfg["historyStart"], args.end, now=now, env=env))
 
 
@@ -188,14 +204,14 @@ def _no_store(cfg: dict, env: Mapping[str, str]) -> bool:
     return True
 
 
-def _check(args, cfg, env, now) -> int:
+def _check(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     found = health(cfg, env, now)
     code, lines = verdict(found)
     print("\n".join(lines))
     return code
 
 
-def _status(args, cfg, env, now) -> int:
+def _status(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     found = health(cfg, env, now)
     code, lines = verdict(found)
     creds = [n for n in CREDENTIALS if unset(env.get(n))]
@@ -206,17 +222,17 @@ def _status(args, cfg, env, now) -> int:
     return code
 
 
-def _status_text(found, verdict_lines: list[str], missing_creds: list[str]) -> list[str]:
+def _status_text(found: Health, verdict_lines: list[str], missing_creds: list[str]) -> list[str]:
     creds = "set" if not missing_creds else f"not all set ({', '.join(missing_creds)}): fill {config.CREDENTIALS_FILE} or set MARKETDATA_CREDENTIALS"
     return status_lines(found, verdict_lines, f"SmartAPI credentials: {creds}")
 
 
-def _clear_refusal(args, cfg, env, now) -> int:
+def _clear_refusal(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     if args.source not in config.SOURCE_NAMES:
         print(f"unknown source {args.source!r} (one of {', '.join(config.SOURCE_NAMES)})", file=sys.stderr)
-        return EXIT["failed"]
+        return FAILED
     if _no_store(cfg, env):
-        return EXIT["behind"]
+        return GATE
     from marketdata.services.update import clear_refusal, open_store
 
     store = open_store(cfg, env)
@@ -228,16 +244,16 @@ def _clear_refusal(args, cfg, env, now) -> int:
         print(f"{args.source}: login refusal cleared; the next run tries it again")
     else:
         print(f"{args.source}: no login refusal stands; nothing to clear")
-    return EXIT["ok"]
+    return OK
 
 
-def _import_tri(args, cfg, env, now) -> int:
+def _import_tri(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     from marketdata.providers.niftyindices import import_tri_csv
     from marketdata.services.run import next_run_id
     from marketdata.services.update import open_store
 
     if _no_store(cfg, env):
-        return EXIT["behind"]
+        return GATE
     df = import_tri_csv(args.csv, args.name)
     store = open_store(cfg, env)
     try:
@@ -246,18 +262,18 @@ def _import_tri(args, cfg, env, now) -> int:
     finally:
         store.close()
     print(f"{args.name}: stored {len(df)} value(s), {df.date.min()} .. {df.date.max()}, from {args.csv}")
-    return EXIT["ok"]
+    return OK
 
 
-def _verify(args, cfg, env, now) -> int:
+def _verify(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     """The source test; a bad source name or number is a ValueError, exit 1; another writer holding the store is Busy, exit 2."""
     sources = None if args.sources is None else [s.strip() for s in args.sources.split(",") if s.strip()]
     out = run_compare(cfg, sources, args.years, args.limit, args.stress, env=env, now=now)
     print(f"verify: wrote {out}; read {out / 'summary.md'} (its last section suggests a source order; config is not changed)")
-    return EXIT["ok"]
+    return OK
 
 
-def _schedule(args, cfg, env, now) -> int:
+def _schedule(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     xml = schedule.task_xml(schedule.python_cmd(config.REPO), config.REPO, args.at, user=_user(env))
     if args.install:
         return schedule.install(xml)

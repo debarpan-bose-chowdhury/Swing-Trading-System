@@ -8,11 +8,15 @@ import smtplib
 import ssl
 from collections.abc import Callable, Mapping
 from email.message import EmailMessage
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from marketdata.services.run import RunResult
 
 log = logging.getLogger("marketdata.mail")
 
 
-def _placeholder(value) -> bool:
+def _placeholder(value: object) -> bool:
     return not isinstance(value, str) or not value.strip() or value.strip().startswith("<")
 
 
@@ -51,7 +55,7 @@ def send(mail: dict | None, subject: str, body: str, env: Mapping[str, str], smt
         return False
 
 
-def report(mail: dict | None, subject: str, result, env: Mapping[str, str], smtp: Callable | None = None) -> bool:
+def report(mail: dict | None, subject: str, result: "RunResult", env: Mapping[str, str], smtp: Callable | None = None) -> bool:
     """Mail a run's summary (a RunResult) when it has news; else log that it wasn't mailed."""
     if not result.news:
         log.info("summary not mailed: nothing new stored and the status (%s) is the previous run's", result.status)

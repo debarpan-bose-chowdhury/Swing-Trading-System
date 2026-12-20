@@ -98,5 +98,6 @@ class FactorCache:
     def clear(self) -> None:
         self._get.cache_clear()
 
-    def info(self):
+    def info(self) -> functools._CacheInfo:
+        """The cache's hits, misses and size (functools.lru_cache's cache_info)."""
         return self._get.cache_info()

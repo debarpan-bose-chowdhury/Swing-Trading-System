@@ -1,34 +1,76 @@
-"""The run log of update and backfill: <home>/logs/marketdata.log (rotated, a few files of 1 MB), since Task Scheduler keeps no output
-of a scheduled run. It takes the marketdata loggers' INFO records while the command runs: the start, the progress and summary the run
-logs, the real exit code (cli) and the traceback of anything uncaught. A config or credentials file that fails to load is logged too,
-at MARKETDATA_HOME or the default home (config paths.home isn't known yet). The log is diagnostic: one that can't be opened is
-warned about once on stderr and the run goes on without it. No other command writes it, and none creates a home for it.
+"""The logs of a command (CONVENTIONS §4). update and backfill write <home>/logs/marketdata_<command>_<YYYY-MM-DD>.log, dated in IST,
+since Task Scheduler keeps no output of a scheduled run: it takes the marketdata loggers' INFO records while the command runs (the
+start, the progress and summary the run logs, the real exit code and the traceback of anything that failed), and a config or
+credentials file that fails to load is logged too, at MARKETDATA_HOME or the default home (config paths.home isn't known yet). The
+log is diagnostic: one that can't be opened is warned about once on the console and the run goes on without it. No other command
+writes it, and none creates a home for it.
+
+The console (console()) gets one line per record, never a traceback: stdout for a command that writes, stderr for check and status,
+whose stdout is their output. It shows warnings, and with -v the INFO records too.
 """
 
+import argparse
 import logging
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
-from logging.handlers import RotatingFileHandler
+from datetime import datetime
 from pathlib import Path
+from types import TracebackType
 
+from marketdata.core.calendar import IST
 from marketdata.storage.duckdb_store import inside_repo
 
 LOGGED = ("update", "backfill")  # the commands that write the run log
-LOG_FILE, LOG_BYTES, LOG_BACKUPS = "marketdata.log", 1_000_000, 5
+READ_ONLY = ("check", "status")  # their console records go to stderr: their stdout is their output
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 log = logging.getLogger("marketdata.cli")
 
 
-def _file(home: Path) -> RotatingFileHandler | None:
-    """The file handler, or None after one warning on stderr when the folder or file can't be opened."""
-    path = home / "logs" / LOG_FILE
+class OneLine(logging.Formatter):
+    """The console's format: a record's message without its traceback, which only the log file keeps (CONVENTIONS §4)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """The record in LOG_FORMAT, its exc_info and stack left out."""
+        saved = record.exc_info, record.exc_text, record.stack_info
+        record.exc_info = record.exc_text = record.stack_info = None
+        try:
+            return super().format(record)
+        finally:
+            record.exc_info, record.exc_text, record.stack_info = saved
+
+
+@contextmanager
+def console(command: str | None, verbose: bool) -> Iterator[None]:
+    """For the block: the root logger's console handler (one line a record; INFO with verbose, else WARNING), removed after."""
+    level = logging.INFO if verbose else logging.WARNING
+    handler = logging.StreamHandler(sys.stderr if command in READ_ONLY else sys.stdout)
+    handler.setLevel(level)
+    handler.setFormatter(OneLine(LOG_FORMAT))
+    root = logging.getLogger()
+    saved = root.level
+    root.addHandler(handler)
+    root.setLevel(level)
+    try:
+        yield
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(saved)
+
+
+def log_path(home: Path, command: str, now: datetime) -> Path:
+    """<home>/logs/marketdata_<command>_<IST date of now>.log."""
+    return Path(home) / "logs" / f"marketdata_{command}_{now.astimezone(IST).date().isoformat()}.log"
+
+
+def _file(path: Path) -> logging.FileHandler | None:
+    """The file handler (appending), or None after one warning on the console when the folder or file can't be opened."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(path, maxBytes=LOG_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8")
+        handler = logging.FileHandler(path, encoding="utf-8")
     except OSError as exc:
-        print(f"warning: the run log {path} can't be opened ({type(exc).__name__}: {exc}); running without it", file=sys.stderr)
+        log.warning("the run log %s can't be opened (%s: %s); running without it", path, type(exc).__name__, exc)
         return None
     handler.setFormatter(logging.Formatter(LOG_FORMAT))
     handler.setLevel(logging.INFO)
@@ -36,11 +78,11 @@ def _file(home: Path) -> RotatingFileHandler | None:
 
 
 @contextmanager
-def run_log(args, home: Path) -> Iterator[RotatingFileHandler | None]:
-    """For update and backfill: append the marketdata loggers' INFO records to <home>/logs/marketdata.log while the block runs, and
-    the traceback of an exception it lets out (re-raised); yields the file handler (None: no log). Not for a home inside the
+def run_log(args: argparse.Namespace, home: Path, now: datetime) -> Iterator[logging.FileHandler | None]:
+    """For update and backfill: append the marketdata loggers' INFO records to log_path(home, command, now) while the block runs,
+    and the traceback of an exception it lets out (re-raised); yields the file handler (None: no log). Not for a home inside the
     repository (the store refuses it)."""
-    handler = _file(home) if args.command in LOGGED and not inside_repo(home) else None
+    handler = _file(log_path(home, args.command, now)) if args.command in LOGGED and not inside_repo(home) else None
     if handler is None:
         yield None
         return
@@ -60,20 +102,24 @@ def run_log(args, home: Path) -> Iterator[RotatingFileHandler | None]:
         handler.close()
 
 
-def load_failed(args, home: Path, exc: BaseException) -> None:
+def load_failed(args: argparse.Namespace, home: Path, now: datetime, exc: BaseException) -> None:
     """A config or credentials file that failed to load: for update and backfill, logged with its traceback at home."""
-    with run_log(args, home) as handler:
+    with run_log(args, home, now) as handler:
         if handler is not None:
             _to_file(handler, f"exit 1 (config): the configuration or credentials could not be loaded: {type(exc).__name__}: {exc}",
                      (type(exc), exc, exc.__traceback__))  # fmt: skip
 
 
-def _to_file(handler: logging.Handler, message: str, exc_info) -> None:
-    """To the file only: the CLI prints the error, or the interpreter the traceback, to stderr itself."""
+ExcInfo = tuple[type[BaseException], BaseException, TracebackType | None] | tuple[None, None, None]
+
+
+def _to_file(handler: logging.Handler, message: str, exc_info: ExcInfo) -> None:
+    """To the file only: the CLI prints the error to the console itself, as one line."""
     handler.handle(log.makeRecord(log.name, logging.ERROR, __file__, 0, message, None, exc_info))
 
 
-def invocation(args) -> str:
+def invocation(args: argparse.Namespace) -> str:
+    """The command as typed, for the "started" line: its name, --scheduled and the --from/--to days."""
     words = [args.command]
     if getattr(args, "scheduled", False):
         words.append("--scheduled")
