@@ -67,7 +67,7 @@ Every command (the app stages and probes, backtest, hpo) exits with one of these
 Task Scheduler can't act on a code: stages retry through their repeat triggers. Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors. Start in: the repo folder (the configs' paths and the log folder are relative to it; Task Scheduler's default is `C:\Windows\System32`).
 
 ## Outputs
-`<MARKETDATA_HOME>/marketdata.duckdb` (state: `marketdata status`), `<MARKETDATA_HOME>/logs/marketdata.log`,
+`<MARKETDATA_HOME>/marketdata.duckdb` (state: `marketdata status`), `<MARKETDATA_HOME>/logs/marketdata_update_<date>.log`,
 `app/data/analyst/targets/targets_<date>.json`, `app/data/risk/signals/signals_<asOf>.json`.
 
 ## Gotchas

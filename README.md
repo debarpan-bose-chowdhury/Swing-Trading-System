@@ -58,7 +58,7 @@ the repo root as `uv run --project marketdata python -m marketdata <command>`:
   never logged or stored. Without SmartAPI's values the other sources still run.
 - **Source order.** Until Deba runs `verify` and picks an order, every source list is a placeholder (`"chosen": false`) and
   `status` says so. The order lives in config; an overlay file named by `MARKETDATA_CONFIG` changes it.
-- **Where to look.** `status`, the run log `<home>/logs/marketdata.log`, and the mail when it is set. The scheduled task
+- **Where to look.** `status`, the run log `<home>/logs/marketdata_update_<date>.log`, and the mail when it is set. The scheduled task
   reports busy and behind to Task Scheduler as 0, so its result code says little.
 - **Day-only lists.** NSE serves market caps and surveillance lists for the newest session only. A day missed is logged as a
   gap, the last known list stays in use, and `status` shows it.
