@@ -306,6 +306,18 @@ class KnownSymbolsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "seed file"):
                     common.known_symbols(self.cfg, self.md, "2026-09-25")
 
+    def test_a_seed_file_open_in_another_program_is_a_note_for_signals_and_an_error_for_the_ledger(self):
+        """Final review M-3: Excel holding the seed file makes the read raise PermissionError (an OSError), which escaped the
+        ValueError handler, so Signals failed instead of warning."""
+        (self.root / "seed.csv").write_text("ticker,qty\nOUT,10\n", encoding="utf-8")
+        with patch.object(common.pd, "read_csv", side_effect=PermissionError(13, "Permission denied")):
+            notes = []
+            self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25", notes), {"AAA", "BBB"})
+            self.assertEqual(len(notes), 1)
+            self.assertIn(f"the seed file {self.root / 'seed.csv'} can't be read (Permission denied)", notes[0])
+            with self.assertRaisesRegex(ValueError, "seed file .* can't be read"):
+                common.known_symbols(self.cfg, self.md, "2026-09-25")
+
 
 if __name__ == "__main__":
     unittest.main()

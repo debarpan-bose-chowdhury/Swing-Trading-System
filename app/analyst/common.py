@@ -34,11 +34,13 @@ def tracked_symbol(tradingsymbol: str, known) -> str | None:
 
 def seed_tickers(path: Path) -> set[str]:
     """The non-blank, stripped tickers of the seed file (seed_positions.csv); a ValueError naming the file when it can't be read as one
-    (empty, unparsable, or no ticker column)."""
+    (empty, unparsable, or no ticker column) or can't be read at all (open in Excel, say)."""
     try:
         frame = pd.read_csv(path, usecols=["ticker"], dtype=str, keep_default_na=False)
     except ValueError as e:  # pandas' EmptyDataError and ParserError are ValueErrors too
         raise ValueError(f"the seed file {path} can't be read (it needs a ticker column): {e}") from e
+    except OSError as e:
+        raise ValueError(f"the seed file {path} can't be read ({e.strerror or type(e).__name__})") from e
     return {t for t in frame.ticker.str.strip() if t}
 
 
