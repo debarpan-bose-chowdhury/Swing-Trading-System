@@ -74,7 +74,8 @@ def contracts_step(run: Run, prev: str | None) -> None:
 def _session(run: Run, day: str, aliases: dict[str, str]) -> bool:
     """One session's list and bars in one write; False when the session isn't published yet (a note). No list, no bars, or bars of
     none of the listed contracts (the sources name them differently, or one ignores the symbols asked) fail the step before the write,
-    so the session is asked again by the next run."""
+    and a list the store refuses whole (an underlying no alias maps) fails it inside the write, which rolls back: either way the
+    session is asked again by the next run."""
     try:
         got = run.router.fetch("contractMaster", day)
         listed = [replace(i, underlying=aliases.get(i.underlying, i.underlying)) for i in got.data or [] if i.kind in CONTRACT_KINDS]
@@ -96,6 +97,8 @@ def _session(run: Run, day: str, aliases: dict[str, str]) -> bool:
     with run.write(day) as w:
         run.log_rejections(w, rejections)
         stored, _ = store_instruments(run, w, listed, day)
+        if not stored:  # rolls the write back (its refusal issues stay), so the session stays to fetch
+            raise StepFailed(f"the store took none of the {len(listed)} listed contracts on {day} (see the instrument_refused issues)")
         kept, bad = check_contracts(bars.data, day, stored)
         run.log_rejections(w, bad)
         kinds = kept.symbol.map({i.symbol: i.kind for i in listed})

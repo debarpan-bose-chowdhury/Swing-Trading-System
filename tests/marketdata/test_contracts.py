@@ -307,6 +307,20 @@ def test_unknown_underlying_is_refused_with_an_issue_and_the_others_stored(tmp_p
         store.close()
 
 
+def test_a_session_whose_contracts_are_all_refused_fails_the_step_and_keeps_the_session(tmp_path, cfg):
+    """Final review M-6: when the store refuses every listed contract (an underlying no alias maps), nothing was stored and the
+    session was still marked done, so it was never asked again."""
+    result, _ = update(tmp_path / "home", with_fno(cfg, "fno"), Fno(underlying="XYZ"))
+    assert result.status == "partial" and len(result.failed) == 1
+    assert result.failed[0].startswith(f"contractMaster: StepFailed: the store took none of the 2 listed contracts on {WEEK[0]}")
+    store = reopen(tmp_path / "home")
+    try:
+        assert store.mark("contracts") == "2026-12-07" and store.instruments("future").empty and store.instruments("option").empty
+        assert set(store.issues(kinds=["instrument_refused"]).symbol) == {FUT, OPT}  # the reason stays on record
+    finally:
+        store.close()
+
+
 def test_contract_bars_get_an_index_style_check_not_the_stock_jump_rule(tmp_path, cfg):
     fno = Fno(bad={(FUT, WEEK[2])}, jump={(OPT, WEEK[3])})
     result, _ = update(tmp_path / "home", with_fno(cfg, "fno"), fno)
