@@ -137,8 +137,8 @@ store behind the newest migration refuses with "run python -m marketdata update 
   whose process is alive is never taken over, whatever its age: past `lock.staleAfterHours` (6) the `Busy` names its age, as a
   run that may be stuck (Task Scheduler ends a scheduled run after 4 hours, and its lock is then stale). A lock whose process
   has ended is taken over at once, with a warning in the run log; one holding no process id (a power cut between create and
-  write, or a JSON lock from a version before 20 Dec 2026) is busy, to be removed by hand if no run is going. Any lock written
-  before the machine last started is taken over whatever it holds (a power cut, then a process id reused after the restart). A take-over runs under `<home>/writer.lock.takeover`. The
+  write, or a JSON lock from a version before 20 Dec 2026) is taken over once the machine has restarted since it was written,
+  and until then is busy, to be removed by hand if no run is going. A take-over runs under `<home>/writer.lock.takeover`. The
   lock knows only this machine's processes: one home is written from one machine.
 - **Writes.** A write is one transaction: all of its rows land or none do. A day's bars are one write.
 - **Short connections.** DuckDB lets one process write a file, and on Windows a writer blocks every other open. So the writer

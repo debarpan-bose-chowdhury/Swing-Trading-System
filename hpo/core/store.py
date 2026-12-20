@@ -2,14 +2,10 @@
 appended and synced, a batch's asked lines in one append; returns/<number>.parquet holds a finished try's daily post-tax
 returns, written atomically (hpo.core.files); conditions.json holds the in-sample span and caps the tries are scored under,
 written atomically. records() folds the events into one record per try. exclusive_lock
-is the run lock: a file created exclusively that holds the owner's process id. A lock written before the machine last started
-is stale whatever it holds (no process that held it then still runs: a live id there is a reused one); since the start, a lock
-whose process is gone, or that holds this process's id without this process holding it, is stale, and a live one or one
-holding no process id is busy. A stale lock is taken over, under a guard file created exclusively (`<lock>.takeover`) and only
-if it still holds the text judged stale, with a warning naming the old holder; a lock this process holds never is. The
-before-boot test reads the wall clock (a minute of slack), so a forward time sync after the start can make a running
-holder's lock read as older than it (a known limit, CONVENTIONS section 3). Given a wait, it retries a busy lock until the
-wait runs out, except one this process already holds."""
+is the run lock: a file created exclusively that holds the owner's process id; a lock whose process is gone, or that holds
+this process's id without this process holding it (a reused id after a restart), is taken over, under a guard file created
+exclusively (`<lock>.takeover`) and only if it still holds the text judged stale, with a warning naming the old holder. Given a
+wait, it retries a busy lock until the wait runs out, except one this process already holds."""
 
 import io
 import json
@@ -32,7 +28,6 @@ from hpo.core.ports import TrialResult
 
 STATUSES = ("ok", "failed", "infeasible")
 _FINISH_KEYS = ("status", "value", "metrics", "trades", "tryKey", "lookbackSessions", "manifest", "error", "at")
-_BOOT_SLACK_SECONDS = 60  # a lock this close to the start time is not called older than it (clock jitter)
 _WINDOWS_ACCESS_DENIED = 5
 _WINDOWS_STILL_ACTIVE = 259
 _WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -101,13 +96,10 @@ def _acquire(path: Path, key: Path) -> None:
         except PermissionError as error:
             raise Busy(f"busy: {path} can't be read ({error}); another run may be holding it") from None
         holder = _pid(text)
-        if holder == os.getpid() and key in _HELD:
+        if holder is None:
+            raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
+        if (key in _HELD) if holder == os.getpid() else _running(holder):
             raise Busy(f"busy: {path} is held by process {holder}")
-        if not _before_boot(path):  # written before the machine started: stale whatever it holds
-            if holder is None:
-                raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
-            if holder != os.getpid() and _running(holder):
-                raise Busy(f"busy: {path} is held by process {holder}")
         _take_over(path, text)
     raise Busy(f"busy: {path} was taken by another run")
 
@@ -135,13 +127,12 @@ def _take_over(path: Path, text: str) -> None:
         raise Busy(f"busy: {path} can't be removed ({error}); another run may be holding it") from None
     finally:
         guard.unlink(missing_ok=True)
-    _log.warning("took over stale lock %s of process %s", path, _holder_named(text))
+    _log.warning("took over stale lock %s of process %s", path, _pid(text))
 
 
 def _clear_guard(path: Path, guard: Path) -> None:
-    """Remove a take-over guard that a crash or a killed run left: one written before the last boot, whatever it holds, or one
-    whose process has ended. Since the boot a live one is another run's take-over, and one holding no process id may be one
-    being written, so both are busy."""
+    """Remove a take-over guard that a crash or a killed run left: one whose process has ended. A live one is another run's
+    take-over, and one holding no process id may be one being written, so both are busy."""
     # shortcut: read, then delete. Two runs that find the same dead guard at the same moment can both clear it and both
     # take the lock over; it needs a crash inside a take-over and then two runs starting together. Recorded in
     # doc/hpo/architecture.md section 11.
@@ -152,13 +143,12 @@ def _clear_guard(path: Path, guard: Path) -> None:
     except PermissionError as error:
         raise Busy(f"busy: {guard} can't be read ({error}); another run may be taking {path} over") from None
     holder = _pid(text)
-    if not _before_boot(guard):  # written before the machine started: stale whatever it holds
-        if holder is None:
-            raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going")
-        if holder != os.getpid() and _running(holder):  # this process takes over only under _GUARD: a guard with its id is not its own
-            raise Busy(f"busy: {path} is being taken over by process {holder}")
+    if holder is None:
+        raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going")
+    if holder != os.getpid() and _running(holder):  # this process takes over only under _GUARD: a guard with its id is not its own
+        raise Busy(f"busy: {path} is being taken over by process {holder}")
     guard.unlink(missing_ok=True)
-    _log.warning("removed take-over guard %s of process %s", guard, _holder_named(text))
+    _log.warning("removed take-over guard %s of process %s", guard, holder)
 
 
 def _write_own_pid(fd: int) -> None:
@@ -167,12 +157,6 @@ def _write_own_pid(fd: int) -> None:
         f.write(str(os.getpid()))
         f.flush()
         os.fsync(f.fileno())
-
-
-def _holder_named(text: str) -> str:
-    """The process id a lock holds, or a fixed phrase when it holds none: never the file's text."""
-    holder = _pid(text)
-    return str(holder) if holder is not None else "unknown (the file held no process id)"
 
 
 def _holder(path: Path) -> int | None:
@@ -188,29 +172,6 @@ def _pid(text: str) -> int | None:
         return None
     pid = int(text)
     return pid if pid <= _MAX_PID else None
-
-
-def _before_boot(path: Path) -> bool:
-    boot = _boot_time()
-    if boot is None:
-        return False
-    try:
-        return path.stat().st_mtime < boot - _BOOT_SLACK_SECONDS
-    except OSError:
-        return False
-
-
-def _boot_time() -> float | None:
-    """When the machine last started, as a time.time() value; None where the standard library can't tell."""
-    if hasattr(time, "CLOCK_BOOTTIME"):
-        return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
-    if os.name == "nt":
-        import ctypes
-
-        kernel32 = ctypes.WinDLL("kernel32")
-        kernel32.GetTickCount64.restype = ctypes.c_ulonglong
-        return time.time() - kernel32.GetTickCount64() / 1000
-    return None
 
 
 def _running(pid: int) -> bool:

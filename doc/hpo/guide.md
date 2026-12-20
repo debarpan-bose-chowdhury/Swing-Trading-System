@@ -443,8 +443,7 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
   started together after a crash can't both hold it: one exits 2. The take-over prints a warning naming the old process id.
   The guard holds its run's process id, and a guard left by a run that has ended is removed the same way, with a warning.
   Only a guard holding no process id (a crash in the instant between creating it and writing the id) gives exit 2 with a
-  message naming that file: delete it when no run is going, or restart the machine (a lock or guard written before the last
-  start is always taken over).
+  message naming that file: delete it when no run is going.
 
 ## 17. When something goes wrong
 

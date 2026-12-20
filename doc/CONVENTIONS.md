@@ -28,14 +28,14 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py` (standalone `marketdata/` through its copy, `marketdata/files.py`, §16):
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
-- **Lock (`exclusive_lock`, `lock_held`):** a lock written before the last boot is stale whatever it holds (no process that held it then still runs: a live PID there is a reused one). Since the boot, a lock with a live PID is never taken over, whatever its age, and one holding no PID gives exit 2; one with a dead PID is stale. A lock this process holds is never taken over. A stale lock is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). The guard holds the taker's PID and a guard left behind is judged the same way: a stale one is removed with a warning, a live one or one holding no PID written since the boot gives exit 2. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test. Known limit: the boot test reads the wall clock (one minute of slack), so a forward time sync after the boot can make a running holder's lock read as older than the boot and let a second run take it over.
+- **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age or the clock says; one with a dead PID, or holding no PID and written before the last boot, is stale and is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). The guard holds the taker's PID and a guard left behind is judged the same way: a stale one is removed with a warning, a live one or one holding no PID written since the boot gives exit 2. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test.
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
 - **`read_json_or_none`** (`app/shared/files.py`): only for state files that may be missing or unreadable, which give `None`; configs and every other input use `read_json`.
 - **Storage swaps:** build aside, rename through `.old`, and recover leftovers on start.
 
 *Check:*
 - `test_conventions::test_raw_writes` flags `os.replace`, `os.rename`, `shutil.move`, `.write_text`, `.write_bytes`, `.to_csv(path)`, `.to_parquet(path)` and write-mode `open` outside `fileio` and the allowlist.
-- `tests/hpo/test_fileio_contract.py` runs the same write, JSON and lock cases against `app.fileio`, `hpo.core` and marketdata (`marketdata.files`, `marketdata.storage.lock`); the before-boot rule runs against all three; stale-after against app and marketdata, not `hpo.core`.
+- `tests/hpo/test_fileio_contract.py` runs the same write, JSON and lock cases against `app.fileio`, `hpo.core` and marketdata (`marketdata.files`, `marketdata.storage.lock`); stale-after and the before-boot rule run against app and marketdata, not `hpo.core`.
 - A 7-hour-old lock with a live PID gives `Busy`.
 
 ## 4. Logging and output
