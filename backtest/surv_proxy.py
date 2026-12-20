@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 
 from app import cli
-from app.fileio import write_text_atomic
+from app.fileio import read_json, write_text_atomic
 from app.risk.surveillance import lists
 from backtest import config, pit
 from marketdata.api import MarketData
@@ -107,7 +107,7 @@ def snapshot(cfg: dict, md: MarketData) -> int:
 def load_snapshots(folder: Path) -> dict[str, dict]:
     out = {}
     for f in sorted(folder.glob("surveillance_????-??-??.json")):
-        s = json.loads(f.read_text(encoding="utf-8"))
+        s = read_json(f)
         if all(v == "ok" for v in s.get("sources", {}).values()):  # only files the app wrote before the move to the store carry sources
             out[s["asOf"]] = {"asm": set(s["asm"]["LT"]) | set(s["asm"]["ST"]), "t2t": set(s["t2t"])}
     return out
@@ -159,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         from backtest import data as bt_data
         if args.snapshot:
             print(f"surv_proxy: wrote {snapshot(cfg, bt_data.open_market())} days of surveillance lists to {cfg['paths']['data']}/surveillance")
-            return 0
+            return cli.OK
         snaps = load_snapshots(Path(cfg["paths"]["data"]) / "surveillance")
         if not snaps:
             print("surv_proxy: no usable snapshots (run --snapshot once marketdata update has stored surveillance lists)", file=sys.stderr)
@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"surv_proxy: calibrating on {len(snaps)} snapshot days ({min(snaps)} to {max(snaps)}); thresholds stay PROVISIONAL")
         for name, table in calibrate(data, snaps, GRID).items():
             print(f"\n{name}: best 8 of {len(table)}\n{table.head(8).to_string(index=False)}")
-        return 0
+        return cli.OK
     except Exception as e:
         print(f"surv_proxy: FAILED: {e!r}", file=sys.stderr)
         return cli.FAILED

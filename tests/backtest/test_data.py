@@ -113,3 +113,13 @@ def test_tri_is_none_without_one_and_cut_before_the_day(tree):
     full, cut = bt_data.load_tri(md, None), bt_data.load_tri(md, DAYS[10])
     assert full.Date.tolist() == DAYS and full.Close.iloc[0] == 30000.0
     assert cut.Date.tolist() == DAYS[:10]
+
+
+def test_live_rules_reads_the_app_config_strictly_naming_the_file(tmp_path):
+    """CONVENTIONS §5 (merge-report, app/backtest side): live_rules read app/config/config.json with json.loads, so a key named
+    twice kept its last value silently and a broken file named no file."""
+    (tmp_path / "config.json").write_text('{"filter": {"capBuckets": [], "capBuckets": [{"name": "LargeCap", "topN": 4}]}}', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"config\.json: capBuckets: named twice in one object"):
+        bt_data.live_rules(tmp_path)
+    (tmp_path / "config.json").write_text('{"filter": {"capBuckets": [{"name": "LargeCap", "topN": 4}]}}', encoding="utf-8")
+    assert bt_data.band_sizes(tmp_path) == {"LargeCap": 4}

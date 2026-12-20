@@ -201,7 +201,7 @@ def _check(a: argparse.Namespace) -> int:
         rows[s.name] = stats(momentum(data, history, analyst["composition"], c, start, end, cap, s), risk)
         print(f"{s.name}: {rows[s.name]}", flush=True)
     print(json.dumps(rows, indent=1))
-    return 0
+    return cli.OK
 
 
 if __name__ == "__main__":

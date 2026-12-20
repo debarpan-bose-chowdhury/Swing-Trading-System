@@ -3,6 +3,7 @@
 import json
 
 import pandas as pd
+import pytest
 
 from backtest import surv_proxy
 from tests.backtest.helpers import Market
@@ -54,3 +55,10 @@ def test_load_snapshots_skips_an_old_app_file_with_a_failed_source(tmp_path):
     good = {**old, "asOf": DAYS[1], "sources": {"ASM": "ok"}}
     (tmp_path / f"surveillance_{DAYS[1]}.json").write_text(json.dumps(good), encoding="utf-8")
     assert surv_proxy.load_snapshots(tmp_path) == {DAYS[1]: {"asm": {"AAA"}, "t2t": set()}}
+
+
+def test_a_snapshot_with_a_key_named_twice_is_refused_naming_it(tmp_path):
+    """CONVENTIONS §5: load_snapshots read with json.loads, so a key named twice kept its last value silently."""
+    (tmp_path / "surveillance_2026-01-05.json").write_text('{"asOf": "2026-01-05", "asOf": "2026-01-06"}', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"surveillance_2026-01-05\.json: asOf: named twice in one object"):
+        surv_proxy.load_snapshots(tmp_path)

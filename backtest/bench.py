@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                 out = io.StringIO()
                 pstats.Stats(prof, stream=out).sort_stats(key).print_stats(a.profile)
                 print(out.getvalue())
-    return 0
+    return cli.OK
 
 
 if __name__ == "__main__":

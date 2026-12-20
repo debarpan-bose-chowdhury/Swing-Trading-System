@@ -693,7 +693,7 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
         print(f"run: check FAILED: {e!r}", file=sys.stderr)
         return cli.FAILED
     print("run: check ok" + "".join(f"\n  {n}" for n in notes))
-    return 0
+    return cli.OK
 
 
 def _workers(text: str) -> int:
@@ -736,9 +736,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise Refused("--losses is for a single run, not --compare")
             table, paths = compare(args.overlay, args.set, args.strategy, args.compare, args.start, args.end, args.workers)
             print(table + "\n" + "\n".join(f"run: wrote {p}\nrun: wrote {p.with_suffix('.html')}" for p in paths))
-            return 0
+            return cli.OK
         run_one(load_config(args.overlay, args.set, args.strategy), args.start, args.end, args.open_holdout, args.reopen_holdout, args.losses)
-        return 0
+        return cli.OK
     except bt_data.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)
         return cli.GATE

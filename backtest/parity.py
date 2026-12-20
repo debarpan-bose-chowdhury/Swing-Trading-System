@@ -42,7 +42,7 @@ from app import cli
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector, signals
 from app.cli import Gate
-from app.fileio import write_text_atomic
+from app.fileio import read_json, write_text_atomic
 from app.risk import common as risk_common
 from app.risk.common import iso
 from app.shared import market
@@ -251,7 +251,7 @@ def check_targets(acfg: dict, tg: Backtest, recent: int, spread: int, replay=liv
     folder = Path(acfg["paths"]["analyst"]) / "targets"
     for f in sorted(folder.glob("targets_*.json")) if folder.exists() else []:
         d = f.stem.removeprefix("targets_")
-        live = json.loads(f.read_text(encoding="utf-8"))
+        live = read_json(f)
         mine = tg.build(d)
         if mine is None:
             rows.append(
@@ -271,7 +271,7 @@ def check_signals(rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
     folder = Path(rcfg["paths"]["risk"]) / "signals"
     rows = []
     for f in sorted(folder.glob("signals_*.json")) if folder.exists() else []:
-        s = json.loads(f.read_text(encoding="utf-8"))
+        s = read_json(f)
         d, problems = s["asOf"], []
         mine, _ = tg.regimes(d)
         if s["regime"].get("active") != mine["active"]:
@@ -340,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{'yes' if found['regimeHistory'] else 'no'}"
         )
         if args.check or not (args.targets or args.signals):
-            return 0
+            return cli.OK
         cfg["universe"]["mode"] = "today"  # the app replays with today's cap buckets, which the static universe mirrors
         md = bt_data.open_market()
         data = bt_data.load_pit(md, cfg, None)
@@ -359,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(lines))
         bad = sum(1 for part in ("targets", "signals") for r in report.get(part, {}).get("rows", []) if r["status"] in ("DIFF", "NO_BACKTEST_ROW"))
         print(f"parity: wrote {out}; " + ("MISMATCHES FOUND" if bad else "no mismatches (refused replays are listed above, not counted)"))
-        return cli.FAILED if bad else 0
+        return cli.FAILED if bad else cli.OK
     except bt_data.MissingInput as e:
         print(f"parity: {e}", file=sys.stderr)
         return cli.GATE

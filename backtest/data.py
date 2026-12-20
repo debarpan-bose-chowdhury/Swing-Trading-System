@@ -29,14 +29,13 @@ refuses to resume a study begun before the rename (start a new one). universe.ex
 that date too.
 """
 
-import json
 import logging
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 
-from app import cli
+from app import cli, fileio
 from app.shared.market import index_history
 from backtest import config
 from backtest.dividends import Dividends
@@ -78,8 +77,9 @@ def band_sizes(app_config: str | Path) -> dict[str, int]:
 
 
 def live_rules(app_config: str | Path) -> dict:
-    """The app's live bucket rules: the filter block of app/config/config.json."""
-    return json.loads((Path(app_config) / "config.json").read_text(encoding="utf-8"))["filter"]
+    """The app's live bucket rules: the filter block of app/config/config.json (read_json: a key named twice is refused, errors name
+    the file)."""
+    return fileio.read_json(Path(app_config) / "config.json")["filter"]
 
 
 def pit_rules(cfg: dict) -> dict:
