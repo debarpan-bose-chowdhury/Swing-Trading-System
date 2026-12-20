@@ -2,18 +2,20 @@
 
 It follows the repo's lock contract (CONVENTIONS §3), as app/fileio.py and hpo/core/store.py do; marketdata keeps its own copy
 because it imports nothing from app (ADR marketdata-0005), and tests/hpo/test_fileio_contract.py runs the same cases against all
-three. The file holds its owner's process id, flushed and fsynced when made. A lock whose process is alive is never taken over,
-whatever its age or the clock says; given staleAfterHours, a live lock older than that is named with its age in the Busy, as a run
-that may be stuck (Task Scheduler's time limit ends a stuck scheduled run, and its lock is then stale). A lock whose process has
-ended, that holds this process's id without this process holding it, or that holds no process id and was written before the
-machine last started (a crash between create and write, or a lock an older version left) is stale and is taken over, with a
-warning naming the old holder. A lock holding no process id written since the start is busy until removed by hand: a run may be
-writing it right now. The before-boot test reads the wall clock, which a time sync can step forward, so it never overrules a
-live process.
+three. The file holds its owner's process id, flushed and fsynced when made. A lock written before the machine last started is
+stale whatever it holds: no process that held it then still runs, so a live process id there is a reused one (a power cut during
+an update, then a restart; on Windows ids are reused freely). Since the start, a lock whose process is alive is never taken over,
+whatever its age; given staleAfterHours, a live lock older than that is named with its age in the Busy, as a run that may be stuck
+(Task Scheduler's time limit ends a stuck scheduled run, and its lock is then stale). A lock whose process has ended, or that
+holds this process's id without this process holding it, is stale. A lock holding no process id written since the start is busy
+until removed by hand: a run may be writing it right now. Stale locks are taken over, with a warning naming the old holder; a lock
+this process holds never is. The before-boot test reads the wall clock (with a minute of slack), so a forward time sync after the
+start can make a running writer's lock read as older than the start (a known limit, CONVENTIONS §3); the writer then finds at
+its next write (refresh) that the lock is no longer its own and stops with Busy.
 A take-over runs under a guard file created exclusively (`<lock>.takeover`) that holds the taker's process id, and removes the
 lock only if it still holds the text judged stale, so two runs meeting one stale lock can't both end up holding it. A guard left
-behind is judged as a lock is: one whose process has ended, or holding no process id and written before the start, is removed
-with a warning; a live one, or one holding no process id written since the start, is busy.
+behind is judged as a lock is: one written before the start, or whose process has ended, is removed with a warning; since the
+start a live one, or one holding no process id, is busy.
 What the lock file holds is only ever logged or raised as a checked int (a process id of at most ten digits), so a forged lock file
 can't forge log lines. Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills the process; Windows asks
 OpenProcess and GetExitCodeProcess instead.
@@ -188,11 +190,13 @@ def _acquire(path: Path, key: Path, stale_after_hours: float | None, alive: Call
         except UnicodeDecodeError:
             text = ""  # not text at all: it holds no process id
         holder = _pid(text)
-        if holder is None:
-            if not _before_boot(path):
-                raise Busy(f"{path} holds no process id; remove it if no run is going")
-        elif (key in _HELD) if holder == os.getpid() else _live(holder, alive):
+        if holder == os.getpid() and key in _HELD:
             raise Busy(f"{path} is held by process {holder}{_age_note(path, stale_after_hours)}")
+        if not _before_boot(path):  # written before the machine started: stale whatever it holds
+            if holder is None:
+                raise Busy(f"{path} holds no process id; remove it if no run is going")
+            if holder != os.getpid() and _live(holder, alive):
+                raise Busy(f"{path} is held by process {holder}{_age_note(path, stale_after_hours)}")
         _take_over(path, text, alive)
     raise Busy(f"{path} was taken by another run")
 
@@ -224,9 +228,9 @@ def _take_over(path: Path, text: str, alive: Callable[[int], bool] | None) -> No
 
 
 def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -> None:
-    """Remove a take-over guard that a crash or a killed run left: one whose process has ended, or holding no process id and
-    written before the last start. A live one is another run's take-over, and one holding no process id written since the start
-    may be one being written, so both are busy."""
+    """Remove a take-over guard that a crash or a killed run left: one written before the last start, whatever it holds, or one
+    whose process has ended. Since the start a live one is another run's take-over, and one holding no process id may be one
+    being written, so both are busy."""
     # shortcut (as in app.fileio): read, then delete. Two runs that find the same dead guard at the same moment can both clear
     # it and both take the lock over; it needs a crash inside a take-over and then two runs starting together.
     try:
@@ -236,11 +240,11 @@ def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -
     except PermissionError as error:
         raise Busy(f"{guard} can't be read ({error}); another run may be taking {path} over") from None
     holder = _pid(text)
-    if holder is None:
-        if not _before_boot(guard):
+    if not _before_boot(guard):  # written before the machine started: stale whatever it holds
+        if holder is None:
             raise Busy(f"{path} is being taken over by another run; remove {guard} if no run is going")
-    elif holder != os.getpid() and _live(holder, alive):  # this process takes over only under _GUARD: a guard with its id is not its own
-        raise Busy(f"{path} is being taken over by process {holder}")
+        if holder != os.getpid() and _live(holder, alive):  # this process takes over only under _GUARD: a guard with its id is not its own
+            raise Busy(f"{path} is being taken over by process {holder}")
     guard.unlink(missing_ok=True)
     _log.warning("removed take-over guard %s of process %s", guard, _holder_named(text))
 
