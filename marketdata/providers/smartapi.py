@@ -34,10 +34,11 @@ from marketdata.core.models import BAR_COLS, Instrument, SourceLimits
 from marketdata.credentials import CREDENTIALS, unset
 from marketdata.errors import BodyError, Paused, RateLimited, SourceError
 from marketdata.providers.http import CallRecord, HttpClient
-from marketdata.services.ratelimit import Breaker, TokenBucket
 
 if TYPE_CHECKING:
     import requests
+
+    from marketdata.services.ratelimit import Breaker, TokenBucket
 
 NAME = "smartapi"
 ROOT = "https://apiconnect.angelone.in"
@@ -77,7 +78,7 @@ def body_error(data: object) -> str | None:
     return f"{data.get('errorcode') or data.get('errorCode') or 'no code'}: {str(data.get('message') or '')[:200]}"
 
 
-def client(bucket: TokenBucket, breaker: Breaker, on_call: Callable[[CallRecord], None] | None = None,
+def client(bucket: "TokenBucket", breaker: "Breaker", on_call: Callable[[CallRecord], None] | None = None,
            session: "requests.Session | None" = None, timeout: float = 30) -> HttpClient:
     """The HttpClient for SmartAPI: its body_error hook set and no secret header (those go per call)."""
     return HttpClient(NAME, bucket, breaker, on_call, {}, timeout, session, body_error=body_error)

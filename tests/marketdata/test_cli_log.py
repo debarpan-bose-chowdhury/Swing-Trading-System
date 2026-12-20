@@ -9,10 +9,13 @@ import pathlib
 import pytest
 
 from marketdata import cli, runlog
-from marketdata.services import update
+from marketdata.services import schedule, update
 from marketdata.services.run import busy
 from tests.marketdata.fakes import LAST, Market, ist, sources
 from tests.marketdata.test_cli import FAKE_SECRET, build, env_for, result, run
+from tests.marketdata.test_cli_maintenance import TRI_CSV
+
+DUCKDB_ERROR = 'Catalog Error: Table with name nope does not exist!\nDid you mean "pg_enum"?'  # DuckDB's messages span lines
 
 
 def log_text(home) -> str:
@@ -82,6 +85,81 @@ def test_an_uncaught_exception_is_one_console_line_with_its_traceback_in_the_log
     text = log_text(home)
     assert "Traceback (most recent call last)" in text and "RuntimeError: the store's file is a cloud-only placeholder" in text
     assert "exit 1 (uncaught RuntimeError)" in text
+
+
+def test_an_uncaught_exception_in_verify_is_one_console_line_with_its_traceback_in_its_log(tmp_path, capsys, monkeypatch):
+    """verify (an hours-long run) has its own log, as update and backfill do: the traceback is kept there, the console gets one line."""
+    home = tmp_path / "home"
+    env = env_for(home, tmp_path)
+    monkeypatch.setattr(cli, "run_compare", lambda *a, **kw: tmp_path / "v")
+    assert run(["verify"], env, capsys)[0] == 0
+
+    def broken(*a, **kw):
+        raise RuntimeError("boom inside verify")
+
+    monkeypatch.setattr(cli, "run_compare", broken)
+    code, out = run(["verify"], env, capsys)
+    assert code == 1 and out.strip() == "error: RuntimeError: boom inside verify"
+    path = runlog.log_path(home, "verify", ist(LAST))
+    assert path.name == f"marketdata_verify_{LAST}.log"
+    text = path.read_text(encoding="utf-8")
+    assert text.count("verify: started") == 2 and "exit 0" in text
+    assert "Traceback (most recent call last)" in text and "exit 1 (uncaught RuntimeError): boom inside verify" in text
+
+
+def test_maintenance_writes_log_to_their_own_file_on_a_home_with_a_store(tmp_path, capsys):
+    """import-tri and clear-refusal log as update does; on a home with no store they are refused and create none (test_cli_maintenance)."""
+    home = tmp_path / "home"
+    env = env_for(home, tmp_path)
+    build(home, LAST)
+    csv = tmp_path / "tri.csv"
+    csv.write_text(TRI_CSV, encoding="utf-8")
+    assert run(["import-tri", str(csv)], env, capsys)[0] == 0
+    assert run(["clear-refusal", "smartapi"], env, capsys)[0] == 0
+    for command in ("import-tri", "clear-refusal"):
+        text = runlog.log_path(home, command, ist(LAST)).read_text(encoding="utf-8")
+        assert f"{command}: started" in text and text.rstrip().endswith("exit 0")
+
+
+def test_a_command_without_a_log_keeps_its_traceback_on_stderr(tmp_path, capsys, monkeypatch):
+    """schedule, check and status write no log (and a run log may fail to open): the traceback of an unexpected error goes to stderr
+    after the one line, so it is never lost; still no home is created."""
+    home = tmp_path / "home"
+    env = env_for(home, tmp_path)
+
+    def broken(*a, **kw):
+        raise RuntimeError("the task could not be read")
+
+    monkeypatch.setattr(schedule, "task_xml", broken)
+    monkeypatch.setattr(cli, "health", broken)
+    for argv in (["schedule", "--show"], ["check"], ["-v", "status"]):
+        assert cli.main(argv, env=env, now=ist(LAST)) == 1
+        got = capsys.readouterr()
+        assert got.out == "" and got.err.startswith("error: RuntimeError: the task could not be read\n")
+        assert "Traceback (most recent call last)" in got.err and got.err.rstrip().endswith("RuntimeError: the task could not be read")
+    assert not home.exists()
+
+    runlog.log_path(home, "update", ist(LAST)).mkdir(parents=True)  # a folder where the file should be: the log can't be opened
+    monkeypatch.setattr(cli, "run_update", broken)
+    assert cli.main(["update"], env=env, now=ist(LAST)) == 1
+    got = capsys.readouterr()
+    assert "running without it" in got.out and "Traceback (most recent call last)" in got.err
+
+
+def test_a_multi_line_error_is_one_line_on_the_console_and_in_the_log(tmp_path, capsys, monkeypatch):
+    home = tmp_path / "home"
+    env = env_for(home, tmp_path)
+    flat = 'Catalog Error: Table with name nope does not exist! Did you mean "pg_enum"?'
+    monkeypatch.setattr(cli, "run_update", lambda *a, **kw: (_ for _ in ()).throw(OSError(DUCKDB_ERROR)))
+    code, out = run(["update"], env, capsys)
+    assert code == 1 and out.strip() == f"error: {flat}"
+    text = log_text(home)
+    assert f"exit 1 (error): {flat}" in text and "\nDid you mean" not in text
+
+    monkeypatch.setattr(cli, "run_update", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError(DUCKDB_ERROR)))
+    code, out = run(["update"], env, capsys)
+    assert code == 1 and out.strip() == f"error: RuntimeError: {flat}"
+    assert f"exit 1 (uncaught RuntimeError): {flat}" in log_text(home)
 
 
 def test_progress_reaches_the_console_one_line_a_record(tmp_path, capsys, monkeypatch):

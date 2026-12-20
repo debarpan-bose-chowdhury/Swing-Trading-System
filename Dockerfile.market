@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 # Market data module (python -m marketdata): the daily update by default; other commands run by overriding the command,
 # e.g. `python -m marketdata backfill`. The store lives in MARKETDATA_HOME (/data/marketdata), a volume at deployment.
+# Never mount a home that another machine writes (e.g. the C:\MarketData the Windows task updates): the writer lock judges
+# its holder by process id, which a container can't see across machines, so it would take over a live writer's lock.
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.source="https://github.com/debarpan-bose-chowdhury/Swing-Trading-System"

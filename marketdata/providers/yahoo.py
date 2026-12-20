@@ -24,13 +24,16 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import date, timedelta
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
 from marketdata.core.models import BAR_COLS, Action, SourceLimits
 from marketdata.errors import Paused, RateLimited, SourceError
-from marketdata.services.ratelimit import Breaker, TokenBucket
+
+if TYPE_CHECKING:
+    from marketdata.services.ratelimit import Breaker, TokenBucket
 
 NAME = "yahoo"
 BATCH = 50
@@ -90,7 +93,7 @@ class Yahoo:
     credentials: tuple[str, ...] = ()
     whole_market = False
 
-    def __init__(self, download: Callable[..., pd.DataFrame] | None = None, bucket: TokenBucket | None = None, breaker: Breaker | None = None,
+    def __init__(self, download: Callable[..., pd.DataFrame] | None = None, bucket: "TokenBucket | None" = None, breaker: "Breaker | None" = None,
                  *, limits: SourceLimits | None = None):
         self._download = download
         self.bucket = bucket or _NoBucket()

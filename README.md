@@ -274,7 +274,7 @@ The images are built in one `build-docker` job (an `images` list passed to the s
 | Image | Dockerfile | Role | Pipeline |
 |---|---|---|---|
 | `swing-trading-system` | `Dockerfile` | `service` | build, staging deploy, DAST, production deploy |
-| `swing-trading-market` | `Dockerfile.market` | `batch` | build, smoke-run, weekly scan (never deployed; the scheduled update runs natively, not this image) |
+| `swing-trading-market` | `Dockerfile.market` | `batch` | build, smoke-run, weekly scan (never deployed; the scheduled update runs natively, not this image). Never point it at a home another machine writes, such as `C:\MarketData`: the writer lock can't see a process on another machine and would take over its lock |
 | `swing-trading-analyst` | `Dockerfile.analyst` | `batch` | same as the market image (smoke-run `python -m app.analyst.signals --check`) |
 | `swing-trading-risk` | `Dockerfile.risk` | `batch` | same as the market image (smoke-run `python -m app.risk.run --check`) |
 

@@ -6,6 +6,10 @@ is stale (a live process id is busy even so), and a live lock older than staleAf
 App-only, and tested on app.fileio alone: lock_held, an old-format lock taken over is named by its text (marketdata logs only
 checked fields, tests/marketdata/test_lock.py), read_json names the file, and a write the destination still refuses reads
 "<path> is open in another program" (marketdata's read_json and refusal message are tested in tests/marketdata/test_files.py).
+The marketdata lock differs from app.fileio's on purpose in three small ways, each on the safe side and tested in
+tests/marketdata/test_lock.py: on POSIX an os.kill error other than ProcessLookupError or PermissionError counts the holder
+as alive (app counts it dead), so a lock that may be live is never taken over; a lock file that isn't UTF-8 reads as holding
+no process id (app raises UnicodeDecodeError); and a Busy prints staleAfterHours with :g (6.0 reads "6"; app prints "6.0").
 This suite is the one environment that can import every copy."""
 
 import os

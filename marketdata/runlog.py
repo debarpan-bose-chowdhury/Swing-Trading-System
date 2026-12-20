@@ -1,9 +1,11 @@
-"""The logs of a command (CONVENTIONS §4). update and backfill write <home>/logs/marketdata_<command>_<YYYY-MM-DD>.log, dated in IST,
-since Task Scheduler keeps no output of a scheduled run: it takes the marketdata loggers' INFO records while the command runs (the
-start, the progress and summary the run logs, the real exit code and the traceback of anything that failed), and a config or
-credentials file that fails to load is logged too, at MARKETDATA_HOME or the default home (config paths.home isn't known yet). The
-log is diagnostic: one that can't be opened is warned about once on the console and the run goes on without it. No other command
-writes it, and none creates a home for it.
+"""The logs of a command (CONVENTIONS §4). update, backfill, verify, import-tri and clear-refusal (LOGGED) write
+<home>/logs/marketdata_<command>_<YYYY-MM-DD>.log, dated in IST, since Task Scheduler keeps no output of a scheduled run and verify
+runs for hours: it takes the marketdata loggers' INFO records while the command runs (the start, the progress and summary the run
+logs, the real exit code and the traceback of anything that failed), and a config or credentials file that fails to load is logged
+too, at MARKETDATA_HOME or the default home (config paths.home isn't known yet). import-tri and clear-refusal log only on a home that
+holds a store: on one without they are refused, and create no home. The log is diagnostic: one that can't be opened is warned about
+once on the console and the run goes on without it. schedule, check and status write none (the CLI keeps an unexpected error's
+traceback on stderr for them).
 
 The console (console()) gets one line per record, never a traceback: stdout for a command that writes, stderr for check and status,
 whose stdout is their output. It shows warnings, and with -v the INFO records too.
@@ -19,9 +21,10 @@ from pathlib import Path
 from types import TracebackType
 
 from marketdata.core.calendar import IST
-from marketdata.storage.duckdb_store import inside_repo
+from marketdata.storage.duckdb_store import DB_NAME, inside_repo
 
-LOGGED = ("update", "backfill")  # the commands that write the run log
+LOGGED = ("update", "backfill", "verify", "import-tri", "clear-refusal")  # the commands that write a log of their own
+NEEDS_STORE = ("import-tri", "clear-refusal")  # logged only on a home that holds a store (on one without they create no home)
 READ_ONLY = ("check", "status")  # their console records go to stderr: their stdout is their output
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
@@ -77,12 +80,19 @@ def _file(path: Path) -> logging.FileHandler | None:
     return handler
 
 
+def _logs(command: str, home: Path) -> bool:
+    """Whether command writes its log at home: a LOGGED one, never at a home inside the repository (the store refuses it), and a
+    maintenance write only where a store already is."""
+    if command not in LOGGED or inside_repo(home):
+        return False
+    return command not in NEEDS_STORE or (Path(home) / DB_NAME).exists()
+
+
 @contextmanager
 def run_log(args: argparse.Namespace, home: Path, now: datetime) -> Iterator[logging.FileHandler | None]:
-    """For update and backfill: append the marketdata loggers' INFO records to log_path(home, command, now) while the block runs,
-    and the traceback of an exception it lets out (re-raised); yields the file handler (None: no log). Not for a home inside the
-    repository (the store refuses it)."""
-    handler = _file(log_path(home, args.command, now)) if args.command in LOGGED and not inside_repo(home) else None
+    """For the LOGGED commands: append the marketdata loggers' INFO records to log_path(home, command, now) while the block runs;
+    yields the file handler (None: no log). The CLI logs an exception's traceback itself (it lets none out of the block)."""
+    handler = _file(log_path(home, args.command, now)) if _logs(args.command, home) else None
     if handler is None:
         yield None
         return
@@ -93,9 +103,6 @@ def run_log(args: argparse.Namespace, home: Path, now: datetime) -> Iterator[log
     try:
         log.info("%s: started (home %s)", invocation(args), home)
         yield handler
-    except Exception:
-        _to_file(handler, "uncaught exception: exit 1", sys.exc_info())
-        raise
     finally:
         top.removeHandler(handler)
         top.setLevel(level)
@@ -103,7 +110,7 @@ def run_log(args: argparse.Namespace, home: Path, now: datetime) -> Iterator[log
 
 
 def load_failed(args: argparse.Namespace, home: Path, now: datetime, exc: BaseException) -> None:
-    """A config or credentials file that failed to load: for update and backfill, logged with its traceback at home."""
+    """A config or credentials file that failed to load: for a LOGGED command, logged with its traceback at home."""
     with run_log(args, home, now) as handler:
         if handler is not None:
             _to_file(handler, f"exit 1 (config): the configuration or credentials could not be loaded: {type(exc).__name__}: {exc}",

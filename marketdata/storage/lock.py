@@ -127,8 +127,14 @@ class WriterLock:
     def refresh(self) -> None:
         """Check the lock file still holds this lock (Busy if it was removed or another run took it over) and reset its age."""
         if not self.held():
-            raise Busy(f"the writer lock {self.path} is no longer this run's: it was removed, or another run took it over")
-        os.utime(self.path)
+            raise Busy(self._gone())
+        try:
+            os.utime(self.path)
+        except FileNotFoundError:  # removed between held() and the touch
+            raise Busy(self._gone()) from None
+
+    def _gone(self) -> str:
+        return f"the writer lock {self.path} is no longer this run's: it was removed, or another run took it over"
 
 
 def _take(path: Path, wait: float, stale_after_hours: float | None, alive: Callable[[int], bool] | None) -> None:

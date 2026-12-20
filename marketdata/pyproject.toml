@@ -20,6 +20,7 @@ constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "py
 [tool.pytest.ini_options]
 testpaths = ["../tests/marketdata"]
 pythonpath = [".."]
+addopts = "--strict-markers"
 markers = ["slow: a long test, skipped unless MARKETDATA_SLOW=1"]
 
 [tool.setuptools]

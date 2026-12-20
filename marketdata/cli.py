@@ -13,12 +13,13 @@
 Exit codes: 0 ok, 1 failed (or a usage error), 2 busy (another writer holds the store), 3 behind or missing (the newest final session
 is not stored, the history needs a backfill, or there is no store yet). update --scheduled turns 2 and 3 into 0 (services.schedule).
 
-update and backfill append to <home>/logs/marketdata_<command>_<IST date>.log (marketdata.runlog), since Task Scheduler keeps no
-output of a scheduled run: the start, the progress the run logs, its summary, the real exit code (and the 0 Task Scheduler was told
-instead), the traceback of anything that failed and a config or credentials file that failed to load. The console gets one line per
-record and per error, never a traceback. check, status and a refused command write no log and create
-no home. clear-refusal and import-tri are maintenance writes: they never count as the last run, and on a home with no store they create
-none (exit 3: backfill first).
+update, backfill, verify, import-tri and clear-refusal append to <home>/logs/marketdata_<command>_<IST date>.log (marketdata.runlog),
+since Task Scheduler keeps no output of a scheduled run: the start, the progress the run logs, its summary, the real exit code (and the
+0 Task Scheduler was told instead), the traceback of anything that failed and a config or credentials file that failed to load. The
+console gets one line per record and per error. check, status, schedule and a refused command write no log and create no home; for
+them (and for a run whose log can't be opened) the traceback of an unexpected error follows its one line on stderr, so it is never
+lost. clear-refusal and import-tri are maintenance writes: they never count as the last run, and on a home with no store they create
+none and log nothing (exit 3: backfill first).
 
 The environment is config.load_env(): the process environment, with the SmartAPI and SMTP secrets it leaves unset read from the
 git-ignored marketdata/credentials.env (or the file MARKETDATA_CREDENTIALS names). Secret values are never printed or logged: status
@@ -30,6 +31,7 @@ import json
 import logging
 import os
 import sys
+import traceback
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -40,7 +42,7 @@ from marketdata.core.calendar import IST
 from marketdata.credentials import CREDENTIALS, unset
 from marketdata.errors import BUSY, FAILED, GATE, OK, Busy
 from marketdata.read.report import Health, describe, health, status_lines, verdict
-from marketdata.runlog import console, load_failed, run_log
+from marketdata.runlog import LOGGED, console, load_failed, run_log
 from marketdata.services import schedule
 from marketdata.storage.duckdb_store import DB_NAME
 
@@ -48,6 +50,7 @@ if TYPE_CHECKING:
     from marketdata.services.run import RunResult
 
 log = logging.getLogger("marketdata.cli")
+RUNS = ("update", "backfill")  # _finish logs their exit line, with the run's status
 
 
 class UsageError(Exception):
@@ -147,32 +150,43 @@ def _main(args: argparse.Namespace, given: Mapping[str, str], now: datetime) -> 
         load_failed(args, config.home({}, given), now, e)
         print(f"error: {_one_line(e)}", file=sys.stderr)
         return FAILED
-    with run_log(args, config.home(cfg, env), now):
-        return _command(args, cfg, env, now)
+    with run_log(args, config.home(cfg, env), now) as handler:
+        return _command(args, cfg, env, now, logged=handler is not None)
+
+
+def _flat(e: BaseException) -> str:
+    """An error's message on one line: DuckDB's, for one, span several."""
+    return " ".join(str(e).split())
 
 
 def _one_line(e: BaseException) -> str:
     """An error as the console's one line: its message, with the exception's name unless it is a ValueError or an OSError (whose
     messages name the file or value at fault)."""
-    return str(e) if isinstance(e, (ValueError, OSError)) else f"{type(e).__name__}: {e}"
+    return _flat(e) if isinstance(e, (ValueError, OSError)) else f"{type(e).__name__}: {_flat(e)}"
 
 
-def _command(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
-    """The command's exit code; an error is one line on stderr, and its traceback goes to the run log (update, backfill)."""
+def _command(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime, *, logged: bool) -> int:
+    """The command's exit code; an error is one line on stderr. The traceback of an unexpected one goes to the command's log, or,
+    when it has none (logged false: schedule, check, status, or a log that couldn't be opened), to stderr after that line."""
     try:
-        return COMMANDS[args.command](args, cfg, env, now)
+        code = COMMANDS[args.command](args, cfg, env, now)
     except Busy as e:
-        print(f"busy: {e}", file=sys.stderr)
-        log.info("exit 2 (busy): %s", e)
+        print(f"busy: {_flat(e)}", file=sys.stderr)
+        log.info("exit 2 (busy): %s", _flat(e))
         return BUSY
     except (ValueError, OSError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        log.info("exit 1 (error): %s", e)
+        print(f"error: {_one_line(e)}", file=sys.stderr)
+        log.info("exit 1 (error): %s", _one_line(e))
         return FAILED
     except Exception as e:
         print(f"error: {_one_line(e)}", file=sys.stderr)
-        log.info("exit 1 (uncaught %s): %s", type(e).__name__, e, exc_info=True)
+        log.info("exit 1 (uncaught %s): %s", type(e).__name__, _flat(e), exc_info=True)
+        if not logged:
+            traceback.print_exception(e, file=sys.stderr)
         return FAILED
+    if args.command in LOGGED and args.command not in RUNS:
+        log.info("exit %d", code)
+    return code
 
 
 def _finish(result: "RunResult", scheduled: bool = False) -> int:

@@ -118,6 +118,20 @@ def test_refresh_checks_ownership_and_resets_age(tmp_path):
             lock.refresh()
 
 
+def test_refresh_is_busy_when_the_lock_goes_between_the_check_and_the_touch(tmp_path, monkeypatch):
+    """A lock removed after held() said yes is no longer this run's: Busy, not an OSError counted as a failed step."""
+    with WriterLock(tmp_path, stale_after_hours=6) as lock:
+        real = os.utime
+
+        def removed_first(path, *a, **kw):
+            os.remove(path)
+            return real(path, *a, **kw)
+
+        monkeypatch.setattr(lock_mod.os, "utime", removed_first)
+        with pytest.raises(Busy, match="no longer this run's"):
+            lock.refresh()
+
+
 def test_lock_file_is_fsynced_when_made(tmp_path, monkeypatch):
     synced = []
     real = os.fsync
