@@ -3,7 +3,8 @@
 load_config refuses a key the packaged file doesn't have (a typo would otherwise be ignored silently), except sources.contractMaster and
 sources.contractBars (OPTIONAL_SOURCES: futures and options, not fetched unless an overlay names their sources), and inside a block whose
 default is null (indexAliases, underlyingAliases, nseFiles.tapeRules, paths.home), which the overlay gives whole; underlyingAliases must
-then map names to names. Secrets are never in config: SmartAPI
+then map names to names and indexAliases names to lists of names. Every source a sources.<dataset>.order names must be one of
+SOURCE_NAMES (but in an OPTIONAL_SOURCES block, which names a source the caller registers). Secrets are never in config: SmartAPI
 reads ANGEL_* and the mailer SMTP_USER / SMTP_PASSWORD from the environment, filled in from the credentials file (load_env).
 """
 
@@ -72,15 +73,38 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
             cfg = _overlay(cfg, overlay, "")
         except ValueError as e:
             raise ValueError(f"{extra}: {e}") from None
+    _check_orders(cfg, extra or PACKAGED)
     _check_aliases(cfg.get("underlyingAliases"))
+    _check_index_aliases(cfg.get("indexAliases"))
     return cfg
+
+
+def _names(*xs: object) -> bool:
+    return all(isinstance(x, str) and x for x in xs)
+
+
+def _check_orders(cfg: dict, where: object) -> None:
+    """Every order entry of a data set build_sources serves names one of its sources (SOURCE_NAMES); else ValueError naming the
+    file, so a typo (nse_file) is refused instead of dropped from the order. The OPTIONAL_SOURCES data sets are left open: no
+    built-in source serves them yet, so their order names a source the caller registers itself."""
+    for dataset, block in cfg["sources"].items():
+        if dataset in OPTIONAL_SOURCES:
+            continue
+        for name in block["order"]:
+            if name not in SOURCE_NAMES:
+                raise ValueError(f"{where}: sources.{dataset}.order: unknown source {name!r} (known: {', '.join(SOURCE_NAMES)})")
 
 
 def _check_aliases(block: object) -> None:
     """config underlyingAliases is null or maps names to names (non-empty text to non-empty text); else ValueError."""
-    names = lambda *xs: all(isinstance(x, str) and x for x in xs)
-    if block is not None and not (isinstance(block, dict) and all(names(k, v) for k, v in block.items())):
+    if block is not None and not (isinstance(block, dict) and all(_names(k, v) for k, v in block.items())):
         raise ValueError(f"config underlyingAliases must be null or map an F&O source's underlying name to a stored symbol, got {block!r}")
+
+
+def _check_index_aliases(block: object) -> None:
+    """config indexAliases is null or maps index names to lists of older names (all non-empty text); else ValueError."""
+    if block is not None and not (isinstance(block, dict) and all(_names(k) and isinstance(v, list) and _names(*v) for k, v in block.items())):
+        raise ValueError(f"config indexAliases must be null or map an index's name to a list of its older names, got {block!r}")
 
 
 def load_env(env: Mapping[str, str] | None = None, path: Path | None = None) -> dict[str, str]:

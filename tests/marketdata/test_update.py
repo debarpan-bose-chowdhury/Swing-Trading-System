@@ -285,6 +285,26 @@ def test_config_errors_name_the_file_and_a_key_named_twice_is_refused(tmp_path):
         load_config(tmp_path / "nope.json", env={})
 
 
+def test_config_refuses_an_unknown_source_in_an_order_and_index_aliases_of_the_wrong_shape(tmp_path):
+    """Final review M-4: a source name no provider has (a typo such as nse_file) was dropped from the order silently, and
+    indexAliases had no shape check."""
+    extra = tmp_path / "mine.json"
+    known = "nse_files, nse_site, smartapi, yahoo, niftyindices"
+    for dataset in ("dailyBars", "totalReturn"):
+        extra.write_text(json.dumps({"sources": {dataset: {"order": ["yahoo", "nse_file"]}}}), encoding="utf-8")
+        with pytest.raises(ValueError, match=f"^{re.escape(str(extra))}: sources.{dataset}.order: unknown source 'nse_file' \\(known: {known}\\)$"):
+            load_config(extra, env={})
+    extra.write_text(json.dumps({"sources": {"contractMaster": {"order": ["nse_fno"], "chosen": False}}}), encoding="utf-8")
+    assert load_config(extra, env={})["sources"]["contractMaster"]["order"] == ["nse_fno"]  # a source the caller registers
+    for good in (None, {}, {"NIFTY 50": ["CNX NIFTY", "S&P CNX NIFTY"]}):
+        extra.write_text(json.dumps({"indexAliases": good}), encoding="utf-8")
+        assert load_config(extra, env={})["indexAliases"] == good
+    for bad in (["NIFTY 50"], {"NIFTY 50": "CNX NIFTY"}, {"NIFTY 50": [""]}, {"NIFTY 50": [5]}, {"": ["CNX NIFTY"]}):
+        extra.write_text(json.dumps({"indexAliases": bad}), encoding="utf-8")
+        with pytest.raises(ValueError, match="^config indexAliases must"):
+            load_config(extra, env={})
+
+
 def test_home_rule(tmp_path):
     cfg = load_config(env={})
     assert home(cfg, {"MARKETDATA_HOME": str(tmp_path / "a")}) == tmp_path / "a"

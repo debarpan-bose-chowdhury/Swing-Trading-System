@@ -186,7 +186,8 @@ backtest and HPO.
 ## 11. Config
 
 The packaged defaults are `marketdata\config.json`. To change them, write a JSON file with only the keys you change, outside
-the repo, and set `MARKETDATA_CONFIG` to its full path. An unknown key is refused (exit 1) so a typo can't be ignored.
+the repo, and set `MARKETDATA_CONFIG` to its full path. An unknown key, or a source name in a `sources.<data set>.order` that no
+source has (`nse_file` for `nse_files`), is refused (exit 1) so a typo can't be ignored.
 
 The mail block, for example:
 
