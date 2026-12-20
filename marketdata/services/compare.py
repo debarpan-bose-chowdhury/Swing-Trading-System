@@ -68,6 +68,7 @@ from marketdata.credentials import CREDENTIALS, unset
 from marketdata.errors import Busy, NoData, NotPublished, Paused, RateLimited, SourceError
 from marketdata.files import write_text_atomic
 from marketdata.providers.http import CallRecord
+from marketdata.providers.nse_common import SERIES_KEEP
 from marketdata.services import ratelimit
 from marketdata.services.agreement import compare
 from marketdata.services.routing import Router
@@ -77,7 +78,6 @@ from marketdata.storage.lock import WriterLock
 if TYPE_CHECKING:
     import requests
 
-SERIES = ("EQ", "BE", "BZ")
 SENSEX = "SENSEX"
 SAMPLE = 50  # stocks whose whole history a per-stock source is asked for (one call a stock: Yahoo's is 15 s)
 DEPTH_SYMBOLS = ("RELIANCE", "TCS", "INFY", "HDFCBANK", "ITC")
@@ -288,7 +288,7 @@ def window(calendar: Calendar | CalendarRef, now: datetime, years: int, final_af
 
 def stock_list(instruments: Iterable[Instrument], limit: int | None = None) -> list[str]:
     """The stocks (series EQ, BE, BZ) of an instrument list, sorted, the first `limit` of them."""
-    out = sorted({i.symbol for i in instruments if i.kind == "equity" and (i.series is None or i.series in SERIES)})
+    out = sorted({i.symbol for i in instruments if i.kind == "equity" and (i.series is None or i.series in SERIES_KEEP)})
     return out[:limit] if limit else out
 
 
