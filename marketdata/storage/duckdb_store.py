@@ -358,7 +358,11 @@ class Store:
             if not store.path.exists():
                 raise FileNotFoundError(f"no market data store at {store.path}: run python -m marketdata backfill first")
             store._con = store._connect(read_only=True)
-            store._current()
+            try:
+                store._current()
+            except BaseException:  # a damaged or locked file: never leave the reader's connection open (it keeps a writer out on Windows)
+                store.close()
+                raise
         else:
             home.mkdir(parents=True, exist_ok=True)
             store.migrate()

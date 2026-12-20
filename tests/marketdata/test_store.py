@@ -1045,3 +1045,34 @@ def test_the_run_whose_mark_is_closed_is_set_failed(store):
     store.start_run(8)
     run7 = store.runs(2).set_index("run_id").loc[7]
     assert run7.status == "failed" and "disk full" in run7.error
+
+
+def test_a_reader_whose_schema_read_fails_closes_its_connection(store, monkeypatch):
+    """Final review M-2: a damaged or locked file can make the schema read raise after the reader connected; the connection must
+    not stay open (on Windows an open handle keeps the writer out)."""
+    from marketdata.storage import migrations
+
+    seed(store)
+    closed = []
+
+    class Spy:
+        def __init__(self, con):
+            self.con = con
+
+        def close(self):
+            closed.append(True)
+            self.con.close()
+
+        def __getattr__(self, name):
+            return getattr(self.con, name)
+
+    def damaged(con):
+        raise duckdb.IOException("IO Error: the file is damaged")
+
+    monkeypatch.setattr(migrations, "schema_version", damaged)
+    with pytest.raises(duckdb.IOException, match="damaged"):
+        Store.open(store.home, read_only=True, connect=lambda path, read_only: Spy(duckdb.connect(path, read_only=read_only)))
+    assert closed == [True]
+    monkeypatch.undo()
+    with store.write(None, 3):  # nothing of the failed reader holds the file
+        pass
