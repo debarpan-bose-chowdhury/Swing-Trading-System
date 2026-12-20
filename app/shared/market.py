@@ -17,6 +17,7 @@ from marketdata.api import COMPAT_COLS, MarketData
 from marketdata.core.calendar import Calendar as Calendar
 from marketdata.core.calendar import rebalance_dates as rebalance_dates
 from marketdata.errors import Busy as Busy
+from marketdata.errors import session_span
 
 COLS = list(COMPAT_COLS)  # today's price row columns: Ticker, Date, Open, High, Low, Close, AdjClose, Volume
 INDEX_NAMES = {"^NSEI": "NIFTY 50", "^NSEBANK": "NIFTY BANK", "^BSESN": "SENSEX"}  # an app config's index key -> the store's name
@@ -110,7 +111,7 @@ def missing(md: MarketData, day: str, now: datetime) -> list[str]:
         return [BUSY]
     lines = _running(st)
     if st.stale:
-        lines.append(f"market data is missing {len(st.stale)} final session(s): {', '.join(st.stale)}; run python -m marketdata update")
+        lines.append(f"market data is missing {len(st.stale)} final session(s): {session_span(st.stale)}; run python -m marketdata update")
     lines += st.history
     last = st.newest_stored.get("bars")
     if not st.stale and (last is None or last < day):

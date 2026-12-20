@@ -108,6 +108,15 @@ class Ports(unittest.TestCase):
 
 
 class Errors(unittest.TestCase):
+    def test_a_long_outage_is_named_by_count_first_and_last_session(self):
+        """Final review M-1: after weeks offline the digest line listed every missing session."""
+        days = [f"2026-11-{d:02d}" for d in range(2, 31)]
+        s = errors.Stale(days)
+        self.assertEqual(str(s), "store is missing 29 session(s): 2026-11-02 .. 2026-11-30")
+        self.assertEqual(s.missing_sessions, days)
+        self.assertEqual(str(errors.Stale(["2026-12-11"])), "store is missing 1 session(s): 2026-12-11")
+        self.assertEqual(errors.session_span(["2026-12-12", "2026-12-11"]), "2026-12-11 .. 2026-12-12")
+
     def test_hierarchy(self):
         e = errors.RateLimited("smartapi", "access rate")
         self.assertIsInstance(e, errors.SourceError)
@@ -118,4 +127,5 @@ class Errors(unittest.TestCase):
         self.assertIsInstance(errors.Busy(), errors.MarketDataError)
         s = errors.Stale(["2026-12-11", "2026-12-12"])
         self.assertEqual(s.missing_sessions, ["2026-12-11", "2026-12-12"])
+        self.assertEqual(str(s), "store is missing 2 session(s): 2026-12-11 .. 2026-12-12")
         self.assertIsInstance(s, errors.MarketDataError)

@@ -100,7 +100,7 @@ class MissingTests(Env):
         md = self.store([rows("AAA", DAYS[:-2]), rows("^NSEI", DAYS, 20000.0)])
         lines = market.missing(md, FRIDAY, NOW)
         self.assertEqual(len(lines), 1)
-        self.assertIn(f"missing 2 final session(s): {THURSDAY}, {FRIDAY}", lines[0])
+        self.assertIn(f"missing 2 final session(s): {THURSDAY} .. {FRIDAY}; run", lines[0])  # first and last, not every one (M-1)
 
     def test_a_benchmark_behind_is_missing_too(self):
         lines = market.missing(self.store([rows("AAA", DAYS), rows("^NSEI", DAYS[:-1], 20000.0)]), FRIDAY, NOW)
