@@ -23,7 +23,8 @@ RUN mkdir -p app/data && chown appuser:appgroup app/data
 
 ENV PYTHONPATH=/app \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    MARKETDATA_HOME=/data/marketdata
 
 USER appuser
 

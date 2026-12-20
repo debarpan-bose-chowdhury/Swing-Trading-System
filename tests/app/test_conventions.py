@@ -294,3 +294,12 @@ def test_suites_use_netguard():
         conftest = suite / "conftest.py"
         assert conftest.is_file(), suite
         assert "tests.netguard.block_network" in _imports(conftest.read_text(encoding="utf-8")), conftest
+
+
+def test_every_image_with_marketdata_finds_the_store_at_the_market_images_path():
+    """Final review M-7: the analyst and risk images set no MARKETDATA_HOME, so without -e their readers looked in ~/.marketdata of a
+    user created with --no-create-home."""
+    home = re.compile(r"^\s*(?:ENV\s+)?MARKETDATA_HOME=(\S+)", re.M)
+    images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY marketdata ", f.read_text(encoding="utf-8"), re.M)}
+    assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.risk"} <= set(images)
+    assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/marketdata"] for name in images}

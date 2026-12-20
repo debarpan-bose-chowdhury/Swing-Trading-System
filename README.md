@@ -102,8 +102,8 @@ docker run --rm `
   ghcr.io/debarpan-bose-chowdhury/swing-trading-analyst:latest python -m app.analyst.signals
 ```
 
-Both the analyst and risk containers read the market data store, so mount it and set `MARKETDATA_HOME` as above (a step still
-to try on Beast). Signals only needs the SMTP variables; the Ledger and Probe also need the four `ANGEL_*` ones. A value still written as
+Both the analyst and risk containers read the market data store, so mount it at `/data/marketdata` as above: like the market
+image, both images set `MARKETDATA_HOME=/data/marketdata` (the `-e` only repeats it; a step still to try on Beast). Signals only needs the SMTP variables; the Ledger and Probe also need the four `ANGEL_*` ones. A value still written as
 `<set at deployment>` counts as unset. Task Scheduler triggers: Signals Friday 21:30 repeated every 60 minutes for 48.5
 hours; Ledger Monday-Friday 16:30 repeated every 60 minutes for 4 hours; neither starts a new instance while one runs.
 
