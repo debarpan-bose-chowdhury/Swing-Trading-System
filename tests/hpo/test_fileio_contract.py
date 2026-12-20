@@ -1,9 +1,11 @@
-"""app/fileio.py and hpo/core (files.py, and the lock in store.py) are two copies of one behaviour (ADR hpo-0007 keeps hpo/core
-free of repo code): the same cases run against both. App-only, and tested on app.fileio alone: a lock or a take-over guard
-holding no process id and written before the machine last started is stale (a live process id is busy even so), a live lock
-older than staleAfterHours is named with its age, read_json names the file, and a write the destination still refuses reads
-"<path> is open in another program". This suite is the one environment that can
-import both copies."""
+"""app/fileio.py, hpo/core (files.py, and the lock in store.py) and marketdata/files.py are three copies of one behaviour (ADR
+hpo-0007 keeps hpo/core free of repo code, ADR marketdata-0005 keeps marketdata standalone): the same cases run against each.
+The write and JSON cases run against all three; the lock cases against app.fileio and hpo.core, since marketdata's writer lock
+(marketdata/storage/lock.py) is its own design until the owner decides whether it takes this contract (CONVENTIONS §16).
+App-only, and tested on app.fileio alone: a lock or a take-over guard holding no process id and written before the machine last
+started is stale (a live process id is busy even so), a live lock older than staleAfterHours is named with its age, read_json
+names the file, and a write the destination still refuses reads "<path> is open in another program" (marketdata's read_json and
+refusal message are tested in tests/marketdata/test_files.py). This suite is the one environment that can import every copy."""
 
 import os
 import subprocess
@@ -17,35 +19,46 @@ import pytest
 from app import cli, fileio
 from hpo.core import files as hpo_files
 from hpo.core import store as hpo_store
+from marketdata import files as marketdata_files
 from tests.pids import dead_pid
 
-IMPLS = [
-    pytest.param(SimpleNamespace(files=fileio, locks=fileio, Busy=cli.Busy), id="app.fileio"),
-    pytest.param(SimpleNamespace(files=hpo_files, locks=hpo_store, Busy=hpo_store.Busy), id="hpo.core"),
+LOCKS = [
+    pytest.param(SimpleNamespace(locks=fileio, Busy=cli.Busy), id="app.fileio"),
+    pytest.param(SimpleNamespace(locks=hpo_store, Busy=hpo_store.Busy), id="hpo.core"),
+]
+WRITERS = [
+    pytest.param(fileio, id="app.fileio"),
+    pytest.param(hpo_files, id="hpo.core"),
+    pytest.param(marketdata_files, id="marketdata.files"),
 ]
 
 
-@pytest.fixture(params=IMPLS)
+@pytest.fixture(params=LOCKS)
 def impl(request):
     return request.param
 
 
-def test_text_is_written_whole_with_lf_line_ends(impl, tmp_path):
+@pytest.fixture(params=WRITERS)
+def files(request):
+    return request.param
+
+
+def test_text_is_written_whole_with_lf_line_ends(files, tmp_path):
     path = tmp_path / "out" / "a.json"
-    assert impl.files.write_text_atomic(path, "one\ntwo\n") == path
+    assert files.write_text_atomic(path, "one\ntwo\n") == path
     assert path.read_bytes() == b"one\ntwo\n"
     assert sorted(p.name for p in path.parent.iterdir()) == ["a.json"]
 
 
-def test_bytes_replace_an_existing_file(impl, tmp_path):
+def test_bytes_replace_an_existing_file(files, tmp_path):
     path = tmp_path / "a.parquet"
     path.write_bytes(b"old")
-    impl.files.write_bytes_atomic(path, b"PAR1\r\n\x00")
+    files.write_bytes_atomic(path, b"PAR1\r\n\x00")
     assert path.read_bytes() == b"PAR1\r\n\x00"
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_a_replace_refused_while_the_file_is_in_use_is_retried(impl, tmp_path, monkeypatch):
+def test_a_replace_refused_while_the_file_is_in_use_is_retried(files, tmp_path, monkeypatch):
     path, real, failures, sleeps = tmp_path / "a.json", os.replace, [PermissionError("in use")] * 2, []
 
     def flaky(source, target):
@@ -53,54 +66,54 @@ def test_a_replace_refused_while_the_file_is_in_use_is_retried(impl, tmp_path, m
             raise failures.pop()
         real(source, target)
 
-    monkeypatch.setattr(impl.files.os, "replace", flaky)
-    monkeypatch.setattr(impl.files.time, "sleep", sleeps.append)
-    impl.files.write_text_atomic(path, "{}\n")
+    monkeypatch.setattr(files.os, "replace", flaky)
+    monkeypatch.setattr(files.time, "sleep", sleeps.append)
+    files.write_text_atomic(path, "{}\n")
     assert (sleeps, path.read_text(encoding="utf-8")) == ([0.05, 0.1], "{}\n")
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_a_replace_refused_for_good_names_the_path_and_leaves_no_temp(impl, tmp_path, monkeypatch):
+def test_a_replace_refused_for_good_names_the_path_and_leaves_no_temp(files, tmp_path, monkeypatch):
     sleeps = []
 
     def denied(source, target):
         raise PermissionError("in use")
 
-    monkeypatch.setattr(impl.files.os, "replace", denied)
-    monkeypatch.setattr(impl.files.time, "sleep", sleeps.append)
+    monkeypatch.setattr(files.os, "replace", denied)
+    monkeypatch.setattr(files.time, "sleep", sleeps.append)
     with pytest.raises(PermissionError, match="a.json"):
-        impl.files.write_text_atomic(tmp_path / "a.json", "x")
+        files.write_text_atomic(tmp_path / "a.json", "x")
     assert sleeps == [0.05, 0.1, 0.2, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4]
     assert list(tmp_path.iterdir()) == []
 
 
-def test_the_encoding_is_honoured(impl, tmp_path):
+def test_the_encoding_is_honoured(files, tmp_path):
     path = tmp_path / "a.txt"
-    impl.files.write_text_atomic(path, "new · ü")
+    files.write_text_atomic(path, "new · ü")
     assert path.read_text(encoding="utf-8") == "new · ü"  # UTF-8 unless told otherwise
     with pytest.raises(UnicodeEncodeError):
-        impl.files.write_text_atomic(path, "ü", encoding="ascii")
+        files.write_text_atomic(path, "ü", encoding="ascii")
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_other_errors_are_not_retried(impl, tmp_path, monkeypatch):
+def test_other_errors_are_not_retried(files, tmp_path, monkeypatch):
     sleeps = []
 
     def broken(source, target):
         raise OSError("disk gone")
 
-    monkeypatch.setattr(impl.files.os, "replace", broken)
-    monkeypatch.setattr(impl.files.time, "sleep", sleeps.append)
+    monkeypatch.setattr(files.os, "replace", broken)
+    monkeypatch.setattr(files.time, "sleep", sleeps.append)
     with pytest.raises(OSError, match="disk gone"):
-        impl.files.write_text_atomic(tmp_path / "a.txt", "x")
+        files.write_text_atomic(tmp_path / "a.txt", "x")
     assert (sleeps, list(tmp_path.iterdir())) == ([], [])
 
 
-def test_a_key_named_twice_is_refused_at_any_depth(impl):
-    assert impl.files.loads_unique('{"a": {"b": 1}, "c": [{"d": 2}]}') == {"a": {"b": 1}, "c": [{"d": 2}]}
+def test_a_key_named_twice_is_refused_at_any_depth(files):
+    assert files.loads_unique('{"a": {"b": 1}, "c": [{"d": 2}]}') == {"a": {"b": 1}, "c": [{"d": 2}]}
     for text, name in (('{"a": 1, "a": 2}', "a"), ('{"x": [{"b": 1, "b": 1}]}', "b")):
-        with pytest.raises(impl.files.DuplicateName) as raised:
-            impl.files.loads_unique(text)
+        with pytest.raises(files.DuplicateName) as raised:
+            files.loads_unique(text)
         assert raised.value.args == (name,)
 
 
