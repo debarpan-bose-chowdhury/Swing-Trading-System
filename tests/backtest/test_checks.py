@@ -77,10 +77,6 @@ class ScanTests(unittest.TestCase):
         self.assertTrue(self.kinds({"CCC": bars("CCC", days, np.linspace(100, 110, 30))}).empty)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class StageTests(TreeCase):
     """python -m backtest.checks --check / --scan over a temporary store (moved here from the old prep stage)."""
 
@@ -119,3 +115,7 @@ class StageTests(TreeCase):
         with patch("backtest.config.load", return_value=self.cfg):
             self.assertEqual(checks.main(["--check"]), 0)
         self.assertFalse(Path("backtest/data").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

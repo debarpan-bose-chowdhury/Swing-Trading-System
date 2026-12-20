@@ -139,10 +139,6 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(list(full.columns), regime.HISTORY_COLS)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class IndexCloseTests(unittest.TestCase):
     def store(self, closes):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -185,3 +181,7 @@ class ExposedRegimeNumbers(unittest.TestCase):
     def test_history_passes_the_shape_through(self):
         close = series([1000 + 2 * i for i in range(300)])
         self.assertNotEqual(list(regime.regime_history(close, 1).raw_regime), list(regime.regime_history(close, 1, momentum_threshold=5.0).raw_regime))
+
+
+if __name__ == "__main__":
+    unittest.main()

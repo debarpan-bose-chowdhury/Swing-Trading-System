@@ -235,10 +235,6 @@ class LoadingTests(unittest.TestCase):
             selector.bucket_universe(md, CFG, CFG_META["filter"], "TinyCap", RD)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def bear_prices():
     rng = np.random.default_rng(3)
     return {f"S{i}": list(100 * np.cumprod(1 + rng.normal(0.004, 0.005 + 0.004 * i, 160))) for i in range(8)}
@@ -312,3 +308,7 @@ class ExposedSelectorNumbers(unittest.TestCase):
         self.assertEqual(tiered(confirmThreshold=0.0), ["A", "B"])
         self.assertEqual(tiered(confirmThreshold=-0.9), ["B", "A"])  # both confirm now: the score alone orders them
         self.assertEqual(tiered(confirmThreshold=5.0), ["B", "A"])  # neither confirms: the same
+
+
+if __name__ == "__main__":
+    unittest.main()

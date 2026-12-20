@@ -319,10 +319,6 @@ class KnownSymbolsTests(unittest.TestCase):
                 common.known_symbols(self.cfg, self.md, "2026-09-25")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ExposedNumberValidation(unittest.TestCase):
     def bad(self, mutate):
         c = cfg()
@@ -362,3 +358,7 @@ class ExposedNumberValidation(unittest.TestCase):
         for k in ("momentumThreshold", "unknownExtra"):
             c["regime"].pop(k)
         common.validate(c)
+
+
+if __name__ == "__main__":
+    unittest.main()

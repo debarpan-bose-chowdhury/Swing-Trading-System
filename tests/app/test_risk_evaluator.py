@@ -477,10 +477,6 @@ class EvaluateStageTests(JournalEnv):
         self.assertEqual(near, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TradingDaysPerYear(unittest.TestCase):
     def test_h11_default_is_252_and_scaling_follows_the_setting(self):
         r = series(np.random.default_rng(2).normal(0.001, 0.01, 300))
@@ -491,3 +487,7 @@ class TradingDaysPerYear(unittest.TestCase):
         self.assertNotEqual(a["cagr"], b["cagr"])
         self.assertEqual(evaluator.days_of({"evaluator": {}}), 252)
         self.assertEqual(evaluator.days_of({"evaluator": {"tradingDaysPerYear": 250}}), 250)
+
+
+if __name__ == "__main__":
+    unittest.main()
