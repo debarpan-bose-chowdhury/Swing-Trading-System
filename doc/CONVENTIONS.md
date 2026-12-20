@@ -2,7 +2,7 @@
 
 Applies to `app/`, `backtest/`, `hpo/`, `marketdata/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
 
-Some rules name a module or a check that the follow-up work adds (`marketdata/`, PR-W and PR-H). Until it lands, such a rule binds new code through review.
+Some rules name a check that the follow-up work adds (PR-W and PR-H). Until it lands, such a rule binds new code through review.
 
 ## 1. Exit codes
 
@@ -118,10 +118,10 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py` (
 
 ## 12. Packaging and locks
 
-- Today: three uv projects, each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
+- Today: four uv projects (the root, `backtest`, `hpo`, `marketdata`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
 - **Lock conflicts.** Never hand-merge a lock: take either side, then `uv lock`.
 - **Installs.** Nothing is built from source, so no setup script runs. CI installs with `uv sync --frozen --no-build --no-install-project --no-install-local` and runs with `uv run --frozen --no-sync`; Docker uses `uv sync --frozen` with `UV_NO_BUILD=1` and installs only the app (`--no-dev --no-install-project`).
-- **uv version.** 0.11.32, the version that wrote the three locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
+- **uv version.** 0.11.32, the version that wrote the four locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
 
 *Check:* `uv lock --check` in CI; the image smoke job.
 
