@@ -66,16 +66,18 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py` (
 
 ## 7. Layout and layers
 
-- **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
+- **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`, `portfolio`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
 - **Import direction.** One way: `hpo` → `backtest` → `app`.
   - `app` imports none of the others, unless the Dockerfiles copy that package.
   - `app/cli.py` imports only the stdlib; `app/fileio.py` only the stdlib and `app.cli` (for `Busy`).
   - `hpo/core` imports only the stdlib, numpy, pandas and optuna (ADR hpo-0007).
   - `marketdata/` imports at most `app.cli` and `app.fileio`; if fully standalone, it records an exception and joins the contract tests.
-- **One implementation per rule** (calendar, drawdown, costs, targets); a second copy is deleted or recorded as an exception.
+  - `portfolio/` imports at most `app.cli` and `app.fileio`, the cost model only in `portfolio/adapters/app_costs.py` and `marketdata` only in `portfolio/adapters/marketdata.py`; `portfolio/core` imports only the stdlib (ADR portfolio-0008).
+  - `app`, `backtest` and `hpo` reach the portfolio only through `portfolio.api`, `portfolio.adapters`, `portfolio.sim` and `portfolio.core`, never its store, services or config.
+- **One implementation per rule** (calendar, drawdown, costs, targets, the portfolio record); a second copy is deleted or recorded as an exception.
 - **No third HTML report renderer.**
 
-*Check:* `test_conventions::test_layers`, `test_conventions::test_fileio_imports_only_the_standard_library_and_the_cli`, `tests/hpo/test_boundary.py`, review.
+*Check:* `test_conventions::test_layers`, `test_conventions::test_one_record`, `test_conventions::test_fileio_imports_only_the_standard_library_and_the_cli`, `tests/hpo/test_boundary.py`, `tests/portfolio/test_boundary.py`, review.
 
 ## 8. Docstrings
 

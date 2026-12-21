@@ -15,7 +15,8 @@ REPO = Path(__file__).resolve().parents[2]
 # The docs that describe the repo as it is, with the analyst and risk TDDs, whose claims about the shipped files must hold too.
 # ADRs and doc/backtest/history.md are records as written.
 DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
-        "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/Stock_Analyst_TDD.md",
+        "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/portfolio/guide.md",
+        "doc/portfolio/architecture.md", "doc/Stock_Analyst_TDD.md",
         "doc/Risk_Manager_TDD.md"]
 # Files allowed to write directly (CONVENTIONS §3), each with its reason.
 RAW_WRITERS = {
@@ -23,7 +24,7 @@ RAW_WRITERS = {
     "marketdata/files.py": "marketdata's copy of the writer (standalone, ADR marketdata-0005; the contract test keeps it equal)",
 }
 WRITE_MODES = re.compile(r"[wax+]")
-FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml"}
+FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml", "sqlite"}
 
 
 def _module(name: str) -> Path | None:
@@ -83,7 +84,7 @@ def _claims(doc: str, n: int, line: str) -> list[str]:
             found.append(f"{where}: a pytest command that names no test path")
         found += [f"{where}: {a}: no such path" for i, a in enumerate(args)  # tests/<component> is a placeholder
                   if (a.startswith("tests/") or (i and args[i - 1] == "-c")) and "<" not in a and not (REPO / a.split("::")[0]).exists()]
-    for m in re.finditer(r"`((?:app|backtest|hpo)(?:\.[A-Za-z_]\w*)+)", line):
+    for m in re.finditer(r"`((?:app|backtest|hpo|portfolio)(?:\.[A-Za-z_]\w*)+)", line):
         name = m.group(1)
         if name.rsplit(".", 1)[1] not in FILE_SUFFIXES and not _resolves(name):
             found.append(f"{where}: `{name}` is not a module or a name defined in one")

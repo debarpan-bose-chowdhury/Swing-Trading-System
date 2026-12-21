@@ -1,0 +1,149 @@
+# Portfolio module: architecture (as built)
+
+How the portfolio record is built, for whoever changes it. How to run it is in [guide.md](guide.md); each decision's reasons
+are in the [decision records](adr/).
+
+## 1. What it does
+
+`portfolio/` is the only code that books a fill, a lot, cash, a corporate action, realised or unrealised P&L, a NAV row or
+an open order, for the live account, the shadow portfolio and the backtest. It replaced three book-keepers: the analyst's
+CSV ledger and journal, the risk run's cash and the shadow's own files, and the backtest's in-memory ledger and lot matcher.
+Any strategy reads it through a read-only view; strategy rules (stops, cooldown, ladder, deferrals) stay with the strategy.
+
+## 2. Layout
+
+```
+portfolio/
+  core/          standard library only: the model and its rules
+    events.py    the 12 event kinds, their payload checks, the canonical text the store hashes
+    lots.py      Lot, FIFO reduction, split and bonus on lots, the 12-month long-term rule
+    book.py      Book: the state of one portfolio; fold(events) moves it; snapshot()/restore()
+    money.py     Rounding: PER_FILL (live, shadow) or PER_SESSION (the backtest's compat mode)
+    valuation.py positions value, NAV row, external flow, time-weighted index, NAV jump
+    view.py      PortfolioView, the read-only snapshot a strategy gets
+    routing.py   which part a broker fill belongs to
+    reconcile.py the book against the broker's quantities -> adjustment events
+    ports.py     EventStore and RunRecord
+  store/
+    sqlite.py    the live store: one file, hash chain, snapshots, backups, triggers against UPDATE and DELETE
+    memory.py    the in-memory store for the backtest and tests
+    replay.py    load a book from the newest snapshot plus the events after it; as of a day; check a snapshot
+  adapters/      the only modules that touch the outside
+    angelone.py  the read-only Angel One client and its readers (tradebook rows, observed holdings, NSE symbols)
+    marketdata.py StoreActions: corporate actions, closes and the calendar from the market data store
+    app_costs.py AppCharges: the app's one cost model, charged per (ticker, day, side) group
+  services/
+    sync.py      the daily broker sync
+    inputs.py    your input files (cash flows, seed, moves, corrections, notes)
+    exports.py   the Excel copies
+  api.py         the public entry point (open_portfolio, run_sync, check_inputs, exists)
+  sim.py         SimLedger: the backtest's ledger over the same core
+  cli.py         python -m portfolio sync | status | verify | export | check
+  config.py, config.json  settings and the PORTFOLIO_CONFIG overlay
+```
+
+## 3. Boundaries
+
+- `portfolio/core` imports only the standard library (`tests/portfolio/test_boundary.py`).
+- The rest of `portfolio/` imports the standard library, pandas and requests, `app.cli` and `app.fileio`; the cost model
+  only in `adapters/app_costs.py`, and `marketdata` only in `adapters/marketdata.py`.
+- `app/`, `backtest/` and `hpo/` reach the portfolio through `portfolio.api`, its adapters, `portfolio.sim` and the pure
+  core, never its store, services or config (`tests/app/test_conventions.py`, `test_layers`). In the live app,
+  `app.shared.record` is the one module that turns the record into the frames the risk run and the evaluator read.
+- No new package: SQLite is in the standard library.
+
+## 4. The events
+
+Each event names its portfolio, its part (`strategy` or `own`), its IST day, its kind, a payload, its source (FILL, SEED,
+BROKER_AVG, ESTIMATED, UNKNOWN, STORE_ACTION, MANUAL, SIMULATED), a key unique within the portfolio and the run that wrote it.
+
+| Kind | Effect on the book |
+|---|---|
+| `Buy` | A new lot in the part; cash moves by `cashDelta` (strategy part only) |
+| `Sell` | The part's lots reduced oldest first, one realised piece per lot touched; cash moves by `cashDelta` |
+| `Split`, `Bonus` | Split: every lot's quantity times the ratio, cost per share divided, dates kept. Bonus: one zero-cost lot dated the ex-date. A fraction of a share is paid in cash at the close |
+| `Dividend` | Cash up by the amount per share times the quantity held before the ex-date |
+| `CashFlow` | OPENING, DEPOSIT, WITHDRAWAL, OTHER: the strategy part's cash; all but OPENING are external flows for the TWR |
+| `Move` | Lots move between parts, oldest first, with their dates and cost; an external flow of shares at the day's close |
+| `WriteOff` | A delisted holding sold at its last close less a haircut, no charges |
+| `Correct` | An ESTIMATED sale's price or day replaced; its pieces recomputed |
+| `Intent` | An open order a strategy wants; routes the next fills; expires `carryOverDays` after its execution date |
+| `Reverse` | Earlier events stop counting (a forced rerun of a day reverses that day's Intents, Valued and simulated fills) |
+| `Valued` | The day's NAV row: closes, positions value, NAV, flow, TWR index |
+
+The book keeps, next to the lots, the running average cost and holding start exactly as the old ledgers computed them, so a
+strategy's stops, sizing and tax deferral behave as before; the lots serve tax and the journal. A test checks that the lot
+quantities add up to the position after every event.
+
+## 5. The store
+
+`<home>/portfolio.sqlite`, home outside the repository and OneDrive.
+
+- **Tables:** `events` (the append-only log), `runs` (one row per command: id, command, start, finish, status, summary),
+  `snapshots` (the book's state after a run), `meta` (schema version and the chain's head).
+- **One transaction per run:** the events, the run row and the snapshot are written together or not at all.
+- **Append-only:** triggers refuse UPDATE and DELETE on `events`; a change is a new event.
+- **Idempotent:** an event whose key the portfolio holds is skipped; the same key with other values is refused.
+- **Hash chain:** `hash = sha256(prev_hash + canonical(event))` from a genesis of 64 zeros. `verify` walks the chain and
+  replays every portfolio against every snapshot; an append refuses to write while the chain is broken. The chain is tamper
+  evidence, not a lock.
+- **Writer lock:** `<home>/writer.lock` (`app.fileio.exclusive_lock`) around every write; `Portfolio.record_with` runs the
+  caller's build of its events inside the lock, so what it read cannot change before it appends.
+- **Loading:** the newest snapshot plus the events after it; a Reverse that reaches before the snapshot, or a book as of an
+  earlier day (`book(upto=day)`), replays the whole log.
+- **Backups:** after each sync, SQLite's online backup to `<home>/backups/portfolio_<date>.sqlite`.
+
+## 6. The daily sync
+
+`portfolio.services.sync.sync`, under the writer lock (called by `python -m portfolio sync` and by the analyst's Ledger
+stage, `app.analyst.ledger`, which keeps the scheduled task and the digest email):
+
+1. Skip a non-trading day or a day already synced (unless forced).
+2. Log in; fetch tradebook, positions, holdings and funds (a failed fetch does not stop the others); keep each raw reply.
+3. First sync: SEED buys from the seed file (no cash moves).
+4. Cash flows; the store's corporate actions since the last sync for the held tickers.
+5. The day's NSE delivery fills, routed to a part (`core/routing.py`): a buy goes to the strategy part when an open buy
+   order or a strategy holding names the ticker, else to your own part; a sale comes from the strategy part when an open
+   sell order names it, else from your own part if it holds it, else from the strategy part, flagged. Charges per
+   (ticker, day, side) group, split by value.
+6. Moves and corrections from the input files.
+7. Reconcile the book with Angel One's holdings by quantity (`core/reconcile.py`): MISSED_BUY, MISSED_SELL, UNSEEDED, and
+   ACTION_GAP or UNPRICED held back unbooked.
+8. Append everything with the run row and a snapshot; then exports, backup and housekeeping.
+
+The risk run's gate reads the newest sync run row: it waits until the sync for its day is ok or partial.
+
+## 7. Who reads and writes it
+
+| Caller | Portfolio | Reads | Writes |
+|---|---|---|---|
+| Ledger stage, `python -m portfolio sync` | `live` | the book, open orders | fills, actions, flows, adjustments |
+| `app.risk.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents and the day's Valued |
+| `app.risk.shadow` | `shadow` | its book | its start, simulated fills and the store's actions |
+| `app.analyst.signals` | `live` | the strategy part | nothing |
+| `app.risk.evaluate` | `live` | realised pieces, fills, the book | nothing |
+| the backtest (`portfolio.sim.SimLedger`) | a memory portfolio per run | its book | its fills, dividends, write-offs |
+
+## 8. WAF and SOLID
+
+- **Reliability:** one transaction per run; idempotent keys; reruns by reversal; snapshots checked against a replay on every
+  append; backups; a failed fetch makes a partial run, never a half-written one; the risk run waits for a good sync.
+- **Security:** the broker client has no order, GTT or portfolio-write call (a test lists its routes); secrets only from the
+  environment or `credentials.env`, never logged or stored; the record lives outside the repository and OneDrive; input
+  files parsed strictly; SQL only with bound parameters.
+- **Cost:** no new package or service; a file of a few MB.
+- **Operational excellence:** `status`, `verify`, `check`, named sync lines, the repository's exit codes, logs per command.
+- **Performance:** the fold is incremental; the backtest uses the memory store with no hashing and its golden numbers are
+  unchanged.
+- **SOLID:** one job per module; a new broker or store is a new adapter behind a port; strategies depend on the read-only
+  `PortfolioView`, not on the store.
+
+## 9. Known shortcuts and limits
+
+- Dividends are credited on the ex-date at the gross amount; the bank pays later, net of TDS. Cash is not reconciled with
+  the broker; an OTHER cash-flow row corrects it.
+- A gap that looks like a corporate action, or a missed buy with no price, is held back unbooked (ACTION_GAP, UNPRICED)
+  until the broker or the store catches up, rather than booked as a guess.
+- Writing an event costs a read of the portfolio's keys (O(events)); fine at today's size of a few thousand events a year.
+- The shadow books cash per fill in paise, as the live record does.
+- Restoring a backup loses the fills since it; the next sync's holdings check books them as MISSED_BUY or MISSED_SELL.

@@ -2,6 +2,11 @@
 
 Oct 2, 2026 · @Deba · Status: Built (see "As-built decisions")
 
+> **Note (2026-12-21): the book, cash and shadow moved to the portfolio record.** Run reads the strategy part's book, cash and
+> flows from the portfolio record (`doc/portfolio/`), waits for the portfolio sync of asOf, and records its orders and NAV row there;
+> the shadow is the record's `shadow` portfolio. Where a section below names `ledger/book.csv`, `fills.csv`, the shadow's CSV files,
+> DIVIDEND cash-flow rows or the Ledger's status block, the last as-built decision says what replaced it.
+
 > **Note (2026-12-15): market data moved to `marketdata/`.** The Ticker Data System, the Metadata pipeline and the Risk Manager's
 > own NSE list download were replaced by the market data module (`doc/marketdata/`). The Risk Manager now reads prices, the
 > index, the live cap buckets, the calendar and the surveillance lists from its store through `app/shared/market.py`. The
@@ -526,7 +531,7 @@ The values above are illustrative. A rebalance day without targets writes `"week
 
 The shadow book follows every signal exactly. It exists so you can see what the rules earn when followed, and how far your own trading drifts from them.
 
-- **Start.** On the first successful Run (asOf recorded as `shadowStartDate`), the shadow copies your actual book and cash.
+- **Start.** On the first successful Run (asOf recorded as `shadowStartDate`), the shadow copies your actual book and cash into the portfolio record's `shadow` portfolio; whether it has started is read from the record.
 - **Each Run.** (1) Apply the previous run's shadow signals as fills at the raw `Open` of asOf (the execution day), BUY at Open x (1 + slippage bps), SELL at Open x (1 - slippage bps), with the Analyst's per-bucket slippage and charges. (2) Value at raw Close. (3) Run the same Monitor and Sizer functions on the shadow book, shadow cash and shadow state, producing shadow signals for the next session.
 - **Cash shortfall.** A shadow BUY that exceeds shadow cash is reduced to the affordable whole shares, or skipped if none; a SHADOW_SHORTFALL warning records it.
 - **No Open price** (halted or missing): the fill is retried the next trading day and a warning is raised.
@@ -700,7 +705,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 - **Stop parameters are not backtested.** The multiplier 3.5, the 20-day ATR and the clamps come from practice and one research pass, not from your data. The Analyst TDD keeps backtesting out of scope, and so does this one. Calibrate from the 150-ticker history before relying on them (see "Inputs needed before go-live").
 - **Momentum crashes.** The research literature finds momentum crashes cluster in rebounds after market declines. A long-only book feels this as a sharp relative loss rather than a 70% month. The ladder re-risks one rung a week and only in BULL or TREND to reduce the chance of re-entering at the bottom.
 - **NSE surveillance sources are UNVERIFIED.** File locations, formats and the ASM/GSM staging rules were not confirmed in the research pass. NSE blocks scripted access. The probe is the safeguard, and a failed download only blocks entries (D22).
-- **One lot per ticker.** The Ledger keeps average cost and the first buy date. Tax deferral and the long-term/short-term split in the tax estimate treat a top-up as part of the first lot, which can misclassify it. The tax estimate is also simplified (see "Tax estimate").
+- **One lot per ticker** *(resolved 21 Dec 2026: the portfolio record keeps lots sold oldest first; the tax estimate uses each lot's date)*. The Ledger kept average cost and the first buy date. Tax deferral and the long-term/short-term split in the tax estimate treat a top-up as part of the first lot, which can misclassify it. The tax estimate is also simplified (see "Tax estimate").
 - **UNKNOWN entry dates.** A position seeded or reconstructed without an entry date starts its stop history at the Risk Manager's first run, so any run-up before that is ignored and it is never tax-deferred.
 - **Sale proceeds timing is UNVERIFIED.** The funding rule counts the estimated proceeds of the same file's SELLs. If Angel One credits only part of the proceeds immediately, a same-day BUY may be rejected at the broker.
 - **Index and risk-free choices.** ^NSEI is a price index. The risk-free rate is a constant you maintain, not a fetched series.
@@ -713,7 +718,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 
 ## Inputs needed before go-live
 
-- Fill `app/config/cash_flows.csv` with the OPENING row (the cash balance of the tracked universe on the day the Ledger started) and any later deposits, withdrawals and dividends.
+- Fill `app/config/cash_flows.csv` with the OPENING row (the strategy's cash on the day of the first portfolio sync) and any later deposits and withdrawals; dividends come from the market data store.
 - Confirm `risk.json` values with a calibration run on your own history: the distribution of ATR20 as a percentage of price per bucket, so the multiplier 3.5 and the clamps match your universe. Re-check the heat cap, name caps and minimum order against your actual capital.
 - Check with `python -m marketdata status` that the store holds the surveillance lists. Until it does, Surveillance waits and Run blocks entries.
 - Set the risk-free rate (`evaluator.riskFreeRatePct`) and its date. The research pass saw about 5.5% for the 91-day T-bill in late September 2026; confirm it.
@@ -722,7 +727,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 - Set the SMTP host, sender and recipients, and confirm the `--env-file` path is the same as the Analyst's.
 - Check that the market data store holds the current year's holidays (`python -m marketdata status`).
 - Decide how the host folder is backed up outside this system, including `app/data/risk/` and `cash_flows.csv`.
-- Before relying on the Ledger book as a source, make sure the Ledger go-live checklist in the Analyst TDD is complete, including the probe and `seed_positions.csv`.
+- Before relying on the portfolio record, complete the first sync in `doc/portfolio/guide.md` section 4, including the probe and `seed_positions.csv`.
 
 ## Rules fixed while writing (not asked; change them if you disagree)
 
@@ -792,6 +797,7 @@ Points the design left open or contradicted itself on, settled during the build 
 - The final retry is the last attempt in the hour before 08:00 on the next morning (Monday after a Friday). Targets are awaited until `gate.targetsWaitUntil` of the asOf week.
 - Statistics: trade and rule figures are computed once since inception; the windows (inception, trailing 252, each financial year, each calendar year) carry the return, risk, benchmark, bear and regime figures. Stats are written when asOf falls on `evaluator.statsDay`.
 - Backups are dated by the run date.
+- *(21 Dec 2026, portfolio module, ADRs `doc/portfolio/adr/`)* The book, cash, flows and Deba's own holdings come from the portfolio record's `live` portfolio as of asOf (`app.shared.record`); the gate waits for a portfolio sync of asOf that is ok or partial (`gate.maxLedgerLagTradingDays` still sets the lag). Run records the day's actions as Intents and its NAV row as a Valued event before it writes the signal file; a forced rerun reverses that day's earlier ones. The shadow is the record's `shadow` portfolio: its fills are SIMULATED events, it gets the store's dividends and corporate actions, and its cash is kept in paise per fill. `nav_actual.csv` and the shadow's state from before the record are refused on the first run. DIVIDEND cash-flow rows are refused (dividends come from the store), and `capital.cashFlowsFile` is no longer read (the portfolio's `cashFlowsFile` is). `fills.csv`, `book.csv` and `cash.csv` under `shadow/` are no longer written.
 
 ## Sources
 

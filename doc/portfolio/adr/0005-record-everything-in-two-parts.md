@@ -1,0 +1,24 @@
+# 5. Every holding recorded, in a strategy part and an own part
+
+Date: 2026-12-21
+
+## Status
+
+Accepted (Deba, 21 Dec 2026). Decided: Deba ("Record everything"; live runs one strategy at a time).
+
+## Context
+
+Holdings outside the tracked symbols were invisible: no value, no P&L. Live trading runs one strategy at a time (the signals
+and risk run apply the live rules directly; the strategy registry serves only the backtest and HPO).
+
+## Decision
+
+Every Angel One holding is recorded, in one of two parts: the strategy part (its cash, NAV and decisions) and Deba's own
+part (valued and shown, never sold or sized by a strategy, holding no cash). Fills are routed by the strategy's open orders
+and holdings; a wrong guess is fixed with a row in `moves.csv`. `ignoreSymbols` always goes to the own part.
+
+## Consequences
+
+- One strategy part; no cash moves between parts. A move of shares is an external flow at the day's close, so the TWR does
+  not jump.
+- A sale with no open sell order is booked from the strategy part and flagged SELL_WITHOUT_SIGNAL.
