@@ -16,9 +16,10 @@ the old engine (backtest/replay.py, removed after the parity run on Beast) exact
 with that engine's stored output, tests/backtest/engine/golden.json.
 """
 
+import math
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 
 import pandas as pd
@@ -28,7 +29,7 @@ from app.strategy.base import Order, Strategy
 from backtest.engine.broker import Broker
 from backtest.engine.feed import AsOf, Feed
 from marketdata.core.calendar import Calendar
-from portfolio.core.view import PortfolioView
+from portfolio.core.view import OpenOrder, PortfolioView
 from portfolio.sim import FILL_COLS, SimLedger
 
 
@@ -53,23 +54,32 @@ class View:
                  "book", "open_orders", "portfolio")
 
     def __init__(self, a: AsOf, cash: float, cal: Calendar, surveillance: dict, book: Callable[[], pd.DataFrame],
-                 open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] = lambda: None):
+                 open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] | None = None):
         d = date.fromisoformat(a.asof)
         self.asof, self.store, self.cash, self.cal, self.surveillance = a.asof, a.store, cash, cal, surveillance
         self.rebalance = cal.live_rebalance_date(d) == d
         self.members, self.panels, self.bench_close, self.index_closes = a.members, a.panels, a.bench_close, a.index_closes
-        self.book, self.open_orders, self.portfolio = book, open_orders, portfolio
+        self.book, self.open_orders, self.portfolio = book, open_orders, portfolio or _no_portfolio
 
 
-def portfolio_view(ledger: SimLedger, feed: Feed, asof: str) -> Callable[[], PortfolioView]:
-    """The ledger's portfolio view of asof, valued at each holding's raw Close of asof, else its last Close before asof (no
-    look-ahead), built when the strategy asks for it."""
+def _no_portfolio() -> PortfolioView:
+    raise RuntimeError("this View was built without a portfolio")
+
+
+def portfolio_view(ledger: SimLedger, feed: Feed, asof: str, open_orders: Callable[[], list[Order]]) -> Callable[[], PortfolioView]:
+    """The ledger's portfolio view of asof, built when the strategy asks for it. Holdings are valued at the session's raw Close,
+    else at the last finite Close before it (no look-ahead), else at cost. Its open orders are the broker's queue (with no
+    execution window: the broker keeps those). Its cash is the book's, rounded to paise; View.cash is the figure before that
+    rounding that the old engine handed the strategy, so the two may differ by less than a paisa. Its twr_index and drawdown are
+    None: the NAV rows are the strategy's own."""
 
     def build() -> PortfolioView:
         held = list(ledger.positions())
-        closes = {t: b["Close"] for t in held if (b := feed.bar(t, asof)) is not None}
-        last = {t: c for t in held if t not in closes and (c := feed.prev_close(t, asof)) is not None}
-        return ledger.view(asof, closes, last=last)
+        closes = {t: c for t in held if (b := feed.bar(t, asof)) is not None and math.isfinite(c := b["Close"])}
+        last = {t: c for t in held if t not in closes and (c := feed.prev_close(t, asof)) is not None and math.isfinite(c)}
+        pv = ledger.view(asof, closes, last=last)
+        orders = tuple(OpenOrder("", o.ticker, o.side, o.qty, "", "", o.reason) for o in open_orders())
+        return replace(pv, _orders=orders)
 
     return build
 
@@ -92,7 +102,7 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessi
         fill_warnings = broker.fill(asof, feed, ledger)
         cash = ledger.close_session()
         decision = strategy.on_session(View(feed.at(asof), cash, cal, surveillance(asof), ledger.book, broker.open_orders,
-                                            portfolio_view(ledger, feed, asof)))
+                                            portfolio_view(ledger, feed, asof, broker.open_orders)))
         sig = decision.signal
         if sig is not None:
             execution_date = sig["executionDate"]

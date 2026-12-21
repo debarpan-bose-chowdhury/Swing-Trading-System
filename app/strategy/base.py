@@ -79,7 +79,8 @@ class View(Protocol):
 
     def portfolio(self) -> PortfolioView:
         """The portfolio core's read-only view of the session (portfolio.core.view): holdings with lots, unrealised P&L and days
-        held, cash, realised P&L and fees, exposure by bucket, Deba's own holdings apart."""
+        held, cash (rounded to paise), realised P&L and fees, exposure by bucket, open orders, Deba's own holdings apart. In a
+        backtest its twr_index and drawdown are None (the NAV rows are the strategy's own)."""
         ...
 
 
