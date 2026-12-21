@@ -79,9 +79,11 @@ def loads_unique(text: str | bytes) -> object:
 
 
 def read_json(path: Path) -> object:
-    """The parsed JSON file. Every error is one line that names the file: missing, unreadable, invalid JSON or a key named
-    twice (`<path>: <key>: named twice in one object`)."""
+    """The parsed JSON file. Every error is one line that names the file: missing, a folder, unreadable, invalid JSON or a key
+    named twice (`<path>: <key>: named twice in one object`)."""
     path = Path(path)
+    if path.is_dir():  # open() on a folder says "Permission denied" on Windows
+        raise IsADirectoryError(f"{path}: a folder, not a file")
     try:
         text = path.read_bytes()
     except FileNotFoundError:

@@ -182,7 +182,8 @@ gate said no or an upstream input is missing.
 
 `run` refuses a study that already has tries; use `resume` for that.
 
-Timing on Beast: not measured yet. After the first real study, write the time per try and per study here.
+Timing on Beast (20 Dec 2026, `simple_core_v1` with 2 workers): 9.5 to 22 minutes a try. A run prints nothing until it
+ends; to see how far it got, count the finished tries in `hpo/data/<study>/trials.jsonl`.
 
 Before the first long run, do a small smoke test on Beast. Copy a study, then open the copy and change its `"name"` to
 `smoke`, `"tries"` to 4 and `"workers"` to 2 (the folder the results go to comes from `"name"`, not from the file name):
@@ -224,7 +225,7 @@ Nothing else may change. If you edit the strategy, overlays, settings, narrowing
 overlay or app config file, or if new data moved the holdout start, or you give another `--ledger`, or the in-sample
 inputs changed (a stored price, index, membership, dividend or TRI row, or a holiday or special session, dated before the
 holdout start, the backtest's
-`ENGINE_VERSION` or the strategy class's `version`), `run`, `resume`, `gate` and `report` refuse the study
+`ENGINE_VERSION`, the strategy class's `version`, or any code a try runs: the code hash), `run`, `resume`, `gate` and `report` refuse the study
 and name the change (`--check` doesn't test this), for example:
 
 ```
@@ -431,8 +432,8 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
 ## 16. Known limits
 
 - Several workers (each a separate Python process started fresh, which Windows requires), Ctrl-C with several workers,
-  resume and the study lock were tested on Beast on 14 Dec 2026 (section 5). Each worker used about 0.9 GB there, so on a
-  16 GB laptop keep `workers` to what free memory allows rather than one per CPU.
+  resume and the study lock were tested on Beast on 14 and 20 Dec 2026 (section 5). Each worker used 0.9 to 1.25 GB there,
+  so on a 16 GB laptop keep `workers` to what free memory allows rather than one per CPU.
 - A second Ctrl-C drops the results of tries still running in the worker pool. They run again on resume.
 - With `"workers": 1` the backtests run in the command's own process, and that process caps pyarrow at one thread as
   every worker does (`init_worker` in `backtest/workers.py`), so a try runs as it would in a worker.
@@ -452,11 +453,11 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
 
 | Message | What to do |
 |---|---|
-| `busy: another run holds hpo/data/<study>/.lock` | Another run of this study is going. Wait for it, or stop it. If none is running, the next run takes the old lock over by itself. |
+| `busy: another run holds hpo/data/<study>/.lock` | Another run of this study is going. Wait for it, or stop it. If none is running, the next run takes the old lock over by itself; if it still says busy (the process id in the lock now belongs to another program), delete the `.lock` file. |
 | `busy: the tries ledger ... could not be locked` | Another study is writing the ledger. Try again. |
 | `already holds N tries; resume with: ...` | Use `resume`, not `run`. |
 | `holds no tries; start it with: ...` | Use `run` first. |
-| `the conditions changed since its tries were scored (...)` | Something in the study, its configs, its in-sample data or the engine or strategy version changed, the holdout moved, or another `--ledger` was given. Start a new study under a new name. A study made before the move to the market data store hits this once: its in-sample data changed on purpose (`doc/marketdata/adr/0006-frozen-in-sample-prices.md`). |
+| `the conditions changed since its tries were scored (...)` | Something in the study, its configs, its in-sample data, the code a try runs ("fingerprint X to Y" covers configs, data and code) or the engine or strategy version changed, the holdout moved, or another `--ledger` was given. Start a new study under a new name. A study made before the move to the market data store hits this once: its in-sample data changed on purpose (`doc/marketdata/adr/0006-frozen-in-sample-prices.md`). |
 | `the name '...' appears twice in one object` | The study file gives one key twice; JSON would keep only the last. Remove one. |
 | `caps.<metric>: ... loosens the default ...` | A study can only tighten the two stuck-in-cash caps. Remove the cap or tighten it. |
 | `no market data store at ...` or `no NIFTY 50 index in the market data store` | This PC has no market data. Run `python -m marketdata backfill`, or use Beast. |

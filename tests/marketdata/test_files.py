@@ -16,7 +16,7 @@ def test_read_json_names_the_file_in_every_error(tmp_path):
     for path, error, text in ((tmp_path / "nope.json", FileNotFoundError, "nope.json: no such file"),
                               (twice, ValueError, "twice.json: b: named twice in one object"),
                               (broken, ValueError, "broken.json: invalid JSON: Expecting value (line 1 column 7)"),
-                              (folder, OSError, "folder: can't be read")):
+                              (folder, IsADirectoryError, "folder: a folder, not a file")):
         with pytest.raises(error) as raised:
             files.read_json(path)
         assert str(path) in str(raised.value) and text in str(raised.value)

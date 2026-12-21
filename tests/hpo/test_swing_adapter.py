@@ -148,7 +148,8 @@ def copy_code(to: Path, crlf: bool = False) -> Path:
         target = to / name
         target.parent.mkdir(parents=True, exist_ok=True)
         data = (swing.REPO / name).read_bytes()
-        target.write_bytes(data.replace(b"\n", b"\r\n") if crlf else data)
+        lf = data.replace(b"\r\n", b"\n")  # a Windows checkout already holds CRLF
+        target.write_bytes(lf.replace(b"\n", b"\r\n") if crlf else lf)
     return to
 
 

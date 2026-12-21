@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import os
 import runpy
 import shutil
@@ -48,6 +49,12 @@ def main(module: str, *argv: str, now: datetime | None = None) -> tuple[int, str
             code = 0
         except SystemExit as e:
             code = e.code
+        finally:  # a stage keeps its log file open until its process ends; release it so Windows can remove the temp folder
+            for name in (module.removeprefix("app."), "app.fileio"):  # app.fileio's logger shares the stage's handlers
+                logger = logging.getLogger(name)
+                for handler in logger.handlers:
+                    handler.close()
+                logger.handlers.clear()
     return code, out.getvalue(), err.getvalue()
 
 
