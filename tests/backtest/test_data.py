@@ -6,7 +6,9 @@ import pandas as pd
 import pytest
 
 from backtest import data as bt_data
+from marketdata.core.links import NSE_SOURCE, new_links
 from marketdata.core.models import Action
+from marketdata.storage.duckdb_store import Store
 from tests.backtest.helpers import TreeCase, bars, bt_config, weekdays
 
 DAYS = weekdays("2024-01-01", 40)
@@ -49,6 +51,26 @@ def test_a_renamed_symbol_is_one_series_under_its_new_name(tree):
     assert unknown == []
     assert list(series) == ["NEWCO"]
     assert series["NEWCO"].Date.tolist() == DAYS  # both names' rows, under the name held now
+
+
+def test_a_rename_from_nses_symbol_change_file_is_one_series_as_the_old_backtest_linked_it(tree):
+    """Final review I-3: before about 2011 the day files carry no ISIN, so only NSE's symbol-change file links a rename. The old
+    backtest merged the two names into one series under the newest (backtest/links.py resolve); marketdata stores the file's row as
+    an exact link (the symbolChanges step's rows, core.links.new_links) and the loader reads one series under the name held now."""
+    tree.put("OLDCO", bars("OLDCO", DAYS[:20], close=10.0))
+    tree.put("NEWCO", bars("NEWCO", DAYS[20:], close=11.0))
+    rows = pd.DataFrame({"old": ["OLDCO"], "new": ["NEWCO"], "date": [DAYS[20]]})
+    store = Store.open(tree.market.home, read_only=False)
+    try:
+        added = new_links(store.links(), rows.iloc[:0], rows, DAYS[0], DAYS[-1])
+        assert added.source.tolist() == [NSE_SOURCE]
+        with store.hold(), store.write(None, 99) as w:
+            w.add_links(added)
+    finally:
+        store.close()
+    series, unknown = bt_data._series(tree.market.open(), ["OLDCO", "NEWCO"])
+    assert unknown == [] and list(series) == ["NEWCO"]
+    assert series["NEWCO"].Date.tolist() == DAYS and series["NEWCO"].Close.tolist() == [10.0] * 20 + [11.0] * 20
 
 
 def test_an_unknown_symbol_is_counted_and_listed_never_dropped_silently(tree, caplog):

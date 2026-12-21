@@ -2,8 +2,9 @@
 
 load_config refuses a key the packaged file doesn't have (a typo would otherwise be ignored silently), except sources.contractMaster and
 sources.contractBars (OPTIONAL_SOURCES: futures and options, not fetched unless an overlay names their sources), and inside a block whose
-default is null (indexAliases, underlyingAliases, nseFiles.tapeRules, paths.home), which the overlay gives whole; underlyingAliases must
-then map names to names and indexAliases names to lists of names. Every source a sources.<dataset>.order names must be one of
+default is null (indexAliases, underlyingAliases, symbolMap, nseFiles.tapeRules, paths.home), which the overlay gives whole;
+underlyingAliases must then map names to names, indexAliases names to lists of names, and symbolMap and nseFiles.symbolChangeCopy
+must be null or a path. Every source a sources.<dataset>.order names must be one of
 SOURCE_NAMES (but in an OPTIONAL_SOURCES block, which names a source the caller registers). Secrets are never in config: SmartAPI
 reads ANGEL_* and the mailer SMTP_USER / SMTP_PASSWORD from the environment, filled in from the credentials file (load_env).
 """
@@ -76,6 +77,9 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
     _check_orders(cfg, extra or PACKAGED)
     _check_aliases(cfg.get("underlyingAliases"))
     _check_index_aliases(cfg.get("indexAliases"))
+    for key, value in (("symbolMap", cfg.get("symbolMap")), ("nseFiles.symbolChangeCopy", cfg["nseFiles"].get("symbolChangeCopy"))):
+        if value is not None and not _names(value):
+            raise ValueError(f"{extra or PACKAGED}: {key}: must be null or a file path, got {value!r}")
     return cfg
 
 
@@ -153,7 +157,26 @@ def limits(cfg: dict, source: str) -> SourceLimits:
 def local_dirs(cfg: dict) -> list[Path]:
     """config nseFiles.localDirs: folders NseFiles reads a day's file from before the network (a relative entry resolves against the
     repository root, so the default backtest/data/bhav/raw is the backtest's bhavcopy cache: <ISO day>.csv and <ISO day>.missing)."""
-    return [p if (p := Path(d).expanduser()).is_absolute() else REPO / p for d in cfg["nseFiles"].get("localDirs") or []]
+    return [_repo_path(d) for d in cfg["nseFiles"].get("localDirs") or []]
+
+
+def _repo_path(entry: str) -> Path:
+    """A config path: absolute as given (~ expanded), else against the repository root."""
+    p = Path(entry).expanduser()
+    return p if p.is_absolute() else REPO / p
+
+
+def symbol_change_copies(cfg: dict) -> list[Path]:
+    """config nseFiles.symbolChangeCopy as a list (empty when null): the saved copy of NSE's symbol-change file NseFiles reads when the
+    download fails and it has no cached copy."""
+    entry = cfg["nseFiles"].get("symbolChangeCopy")
+    return [_repo_path(entry)] if entry else []
+
+
+def symbol_map(cfg: dict) -> Path | None:
+    """config symbolMap: the manual rename map (a CSV of old,new,date), None when null."""
+    entry = cfg.get("symbolMap")
+    return _repo_path(entry) if entry else None
 
 
 def orders(cfg: dict) -> dict[str, list[str]]:
@@ -240,6 +263,7 @@ def build_sources(
         limits=limits(cfg, "nse_files"),
         tape_rules=nse.get("tapeRules"),
         index_aliases=cfg.get("indexAliases"),
+        symbol_change_copies=symbol_change_copies(cfg),
     )
     built.registry["nse_site"] = NseSite(client("nse_site"), calendar=calendar, now=now, limits=limits(cfg, "nse_site"))
     missing = [n for n in CREDENTIALS if unset(env.get(n))]

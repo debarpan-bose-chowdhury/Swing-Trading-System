@@ -31,5 +31,15 @@ Writers pass frames keyed by symbol; the store maps each row to its id by date. 
   name.
 - Renames found inside a missed span are dated on their own day, because the update stores each day's instrument list with
   that day's bars.
-- NSE's day files from 2007 to about 2010 carry no ISIN, so renames from those years are not linked: no source reads a
-  manual table or NSE's symbol-change file yet (`core/links.py` can combine them).
+- **Renames before ISINs are linked from NSE's symbol-change file and a manual map (21 Dec 2026, final review I-3).** NSE's
+  day files from 2007 to about 2010 carry no ISIN, so the ISIN chain can't see a rename there, and the stock's history restarted
+  at it (its momentum lookback with it). The old backtest linked those renames from NSE's `symbolchange.csv` and a manual table;
+  the store now does the same. The `symbolChanges` step (backfill every run, update once a week, before the stock bars) stores
+  the file's rows (`nse_files`, read from the end of each line as the old backtest did) and the rows of config `symbolMap`
+  (`old,new,date`, for renames the file lacks; its rows win for the same old symbol) as exact links, sources `nse_symbolchange`
+  and `manual`, dated from `historyStart` to the newest session. They are judged like any non-ISIN link: two instruments whose
+  ISINs are both known and name different securities are never merged (the link is kept, refused). A pair already held exact or
+  refused is not added again, and a rename the ISIN chain sees across two sessions replaces the file's link of the pair. With
+  no ISIN to tell a reused symbol from an older one, an instrument listed, else first written, on or after the day a link moved
+  its symbol away is another company and gets a new id. The old manual table (`backtest/config/symbol_map.csv`) has no date
+  column, so it is not read: a map needs the day the new symbol applies from.

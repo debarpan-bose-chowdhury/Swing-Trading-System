@@ -75,6 +75,16 @@ md backfill
   it downloads only the days that are missing there.
 - It is resumable. If it stops (Ctrl-C, sleep, power cut), run the same command again: it goes on from where it stopped.
 - Until a backfill has covered 2007-09-17, `md update` and `md check` report "behind" (exit 3) with "run backfill".
+- Run it from 2007-09-17 in one go. The day files before about 2011 carry no ISIN, so renames from those years come from
+  NSE's symbol-change file, which the backfill downloads first (step `symbolChanges`). If the download fails it reads the copy
+  the old backtest saved (`backtest\data\bhav\samples\symbolchange.csv`, config `nseFiles.symbolChangeCopy`) and says so.
+- Before you rely on the renames, look at the file once: open `<MARKETDATA_HOME>\cache\nse_files\symbolchange.csv` and check
+  that each line ends in old symbol, new symbol, date like `15-JUN-2004`, and that two or three dates are the first day the
+  new symbol shows in the day files (`backtest\data\bhav\raw\<day>.csv`). The update fetches the file again once a week.
+- For a rename the file lacks, write a CSV with the columns `old,new,date` (date as `YYYY-MM-DD`, the first day of the new
+  symbol; other columns such as a note are ignored) and set `symbolMap` to its path in your overlay (section 11). The next
+  update or backfill links it. A wrong row fails the step, naming its line, and the step stores nothing in that run.
+  `backtest\config\symbol_map.csv` (the old backtest's table) has no date column and is not read.
 
 Then the TRI. The update fetches it from niftyindices.com. If that fails, download the Nifty 50 TRI history as CSV from
 niftyindices.com by hand and import it:

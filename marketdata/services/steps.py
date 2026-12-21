@@ -6,7 +6,7 @@ with no dated rows of its own), so a step that failed is simply done again by th
 import numpy as np
 import pandas as pd
 
-from marketdata.core.links import ISIN_SOURCE
+from marketdata.core.links import ISIN_SOURCE, NSE_SOURCE
 from marketdata.core.models import BAR_COLS, Instrument
 from marketdata.core.validate import Rejection
 from marketdata.errors import NotPublished
@@ -24,7 +24,8 @@ def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: s
     """Upsert the instruments seen on day and link each stock whose ISIN moved to another symbol (source ISIN, as core.links.isin_links
     links a day file's ISIN chain):
     - before (ISIN -> symbol on the session before, from a pass over days) has the ISIN under another symbol: renamed on day, seen on
-      two consecutive sessions, so this link replaces every other ISIN link of the pair (Writer.keep_one_link).
+      two consecutive sessions, so this link replaces every other ISIN link of the pair (Writer.keep_one_link) and the symbol-change
+      file's link of the pair (Writer.drop_links; dated otherwise, it would be kept as the later exact link).
     - else the store holds the ISIN under another symbol. When the store knew that instrument after day (a bar dated after it, or, with
       no bar yet, first seen after it: a backfill filling an earlier span), day's symbol is an older one: linked old -> stored from the
       next session. Else the stock was renamed on day, or earlier (a pass starting after the rename). Both dates are inferred: the
@@ -68,6 +69,8 @@ def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: s
             w.add_links(pd.DataFrame(links, columns=["old", "new", "date"]), ISIN_SOURCE, inferred=inferred)
     if seen or renamed or older:
         w.keep_one_link([(o, n) for o, n, _ in seen + renamed + older], ISIN_SOURCE)
+    if seen:
+        w.drop_links([(o, n) for o, n, _ in seen], NSE_SOURCE)
     return stored, refused
 
 

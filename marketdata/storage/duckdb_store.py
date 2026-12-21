@@ -6,8 +6,10 @@ current symbol. Dates are ISO text in and out; prices come back float64 and volu
 
 Symbols to ids. An instrument with an ISIN is found by its ISIN first (a new symbol under a known ISIN is a rename), and a stored
 instrument of another issuer (the first seven characters of the ISIN) is never reused for it, so a retired symbol that NSE hands to a
-new company gets a new id. A face-value split keeps the security (issuer and security type, the first nine characters: INE009A01013
--> INE009A01021) and the id; another security of the same issuer under the same symbol (rights entitlements, type 20) is refused.
+new company gets a new id; where the day files carry no ISIN (before about 2011) the same is told by date: an instrument listed, else
+written, on or after the day a link moved its symbol away is a new company. A face-value split keeps the security (issuer and
+security type, the first nine characters: INE009A01013 -> INE009A01021) and the id; another security of the same issuer under the
+same symbol (rights entitlements, type 20) is refused.
 Rows resolve by date: a link old -> new on day L sends rows of the old symbol dated before L to new's instrument, and rows dated on
 or after L to the instrument that now holds the old symbol, if one does. Two instruments holding one symbol split its rows: the
 earlier (by listing; a delisted one whose listing is unknown comes first; else by the day the store first saw it,
@@ -1049,9 +1051,12 @@ class Writer:
     def upsert_instruments(self, instruments: list[Instrument]) -> dict[str, int]:
         """Store instruments; returns symbol -> instrument_id. An instrument with an ISIN takes the id of the stored one with that
         ISIN (a new symbol renames it); otherwise its symbol finds the id (through symbol_links, on its listing day), unless that
-        instrument's ISIN names another issuer: a reused symbol gets the next id, and when the split between its holders
-        rests on a first_seen (a listing unknown) an issue "link_ambiguous" names the ids. Another security of the same issuer under the symbol (same
-        first seven ISIN characters, not the first nine) raises ValueError: it needs its own symbol. An older symbol of a stored
+        instrument's ISIN names another issuer, or, when one of the two ISINs is unknown, the symbol was renamed away (a link) before
+        the instrument's listing, else before the write's day (a company that took a retired symbol, told apart by date where the
+        day files carry no ISIN): a reused
+        symbol gets the next id, and when the split between its holders rests on a first_seen (a listing unknown) an issue
+        "link_ambiguous" names the ids. Another security of the same issuer under the symbol (same first seven ISIN characters, not
+        the first nine) raises ValueError: it needs its own symbol. An older symbol of a stored
         instrument changes nothing; any other match replaces the row's fields, but listed keeps the earliest date, a missing ISIN keeps
         the stored one, and first_seen (the write's day, else today) is set once. An ISIN can't move an id to another kind
         (ValueError). Underlyings (an index, a stock or a future) must be stored or given. A stored link that a new instrument takes a
@@ -1081,9 +1086,10 @@ class Writer:
                 raise ValueError(
                     f"{inst.symbol} ({inst.kind}) has the ISIN {inst.isin} of {held[2]} (id {held[0]}, {held[1]}): an instrument can't change kind"
                 )
-            reused = None
+            reused, by_symbol = None, False
             if iid is None:
                 iid = idx.pick(inst.kind, inst.symbol, inst.listed)
+                by_symbol = iid is not None
                 other = idx.rows[iid]["isin"] if iid is not None else None
                 if iid is not None and not _same_security(other, inst.isin):
                     if _same_issuer(other, inst.isin):
@@ -1094,8 +1100,12 @@ class Writer:
                     reused, iid = iid, None  # a retired symbol another company now uses
             stored = idx.rows.get(iid) if iid is not None else None
             if stored is not None and inst.symbol != stored["symbol"] and idx.reaches(inst.symbol, stored["symbol"]):
-                out[inst.symbol] = iid  # an older symbol of a stored instrument
-                continue
+                seen = inst.listed or self.day
+                by_date = by_symbol and (inst.isin is None or stored["isin"] is None)  # no pair of ISINs says it is one company
+                if not by_date or seen is None or seen < idx.since[inst.symbol]:
+                    out[inst.symbol] = iid  # an older symbol of a stored instrument
+                    continue
+                reused, iid, stored = iid, None, None  # listed or seen on or after the day its symbol moved away: another company
             first_seen = stored["first_seen"] if stored is not None else self.day or self._store._today()
             if iid is None:
                 iid, next_id = next_id, next_id + 1
@@ -1174,6 +1184,14 @@ class Writer:
         )
         if fresh:
             self._settle(fresh, before)
+
+    def drop_links(self, pairs: Iterable[tuple[str, str]], source: str) -> None:
+        """Delete the links of these (old, new) pairs from source, but refused ones (kept as the record of a refusal). The day pass drops
+        a symbol-change file's link of a pair it has just seen renamed across two sessions: the day it saw is the one kept."""
+        self._open()
+        frame = pd.DataFrame(list(pairs), columns=["old", "new"]).drop_duplicates()
+        if not frame.empty:
+            self._insert(frame, "DELETE FROM symbol_links s USING _md_in p WHERE s.old = p.old AND s.new = p.new AND s.source = ? AND NOT s.refused", [source])
 
     def keep_one_link(self, pairs: Iterable[tuple[str, str]], source: str) -> None:
         """Keep one link of each (old, new) pair from source: its latest link seen (not inferred) if it has one, else its latest

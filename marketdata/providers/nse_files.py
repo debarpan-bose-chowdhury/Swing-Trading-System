@@ -1,6 +1,7 @@
-"""NSE archive files: the daily bhavcopy (every stock, one file a day) and the daily index file.
+"""NSE archive files: the daily bhavcopy (every stock, one file a day), the daily index file and the symbol-change file.
 
-Serves DailyBars (whole market), IndexBars, Instruments (symbol, series, ISIN from the day's file) and CorporateActions (splits
+Serves DailyBars (whole market), IndexBars, Instruments (symbol, series, ISIN from the day's file), SymbolChanges (NSE's list of
+renames, the only source of renames before the day files carried ISINs, about 2011) and CorporateActions (splits
 implied by prev_close, then confirmed and supplemented by the tape rules, because a real-data check found the bhavcopy's PREVCLOSE
 not adjusted on split ex-dates, so the source must work either way until verify measures it). A port of the old bhavcopy downloader
 (URLs, column maps, the 404 = no file rule) with the HttpClient doing every request; the router does the retries.
@@ -11,8 +12,12 @@ cache_dir under the same name (the index file under its own name), atomically. S
 each day's file is downloaded again once it leaves the in-memory memo. A bhavcopy with fewer than min_cache_rows kept rows is returned
 but not cached (a partial file would otherwise stick), and a cache write that fails only logs a warning.
 
+The symbol-change file is one small file that grows, so symbol_changes() downloads it on every call (the update asks once a week) and
+caches it in cache_dir once it parses; when the download fails or doesn't parse, the cached copy, else the first existing file of
+symbol_change_copies (config nseFiles.symbolChangeCopy: the copy the old backtest saved), is read instead, with a warning.
+
 actions() reads every file of its window, so ask for a year at a time. `notes` is a side channel of one instance (not thread-safe):
-read it right after the actions() call it describes.
+read it right after the actions() or symbol_changes() call it describes.
 """
 
 import logging
@@ -67,6 +72,7 @@ class NseFiles:
         tape_rules: dict | None = None,
         index_aliases: Mapping[str, Sequence[str]] | None = None,
         min_cache_rows: int = MIN_CACHE_ROWS,
+        symbol_change_copies: Sequence[Path] = (),
     ):
         self.http = http
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
@@ -76,7 +82,8 @@ class NseFiles:
         self.tape_rules = tape_rules
         self.index_aliases = {_norm(k): [_norm(a) for a in v] for k, v in (INDEX_ALIASES if index_aliases is None else index_aliases).items()}
         self.min_cache_rows = min_cache_rows
-        self.notes: list[str] = []  # the last actions() call's disagreements and unresolved breaks
+        self.symbol_change_copies = [Path(p) for p in symbol_change_copies]
+        self.notes: list[str] = []  # the last actions() call's disagreements and unresolved breaks, or symbol_changes()' copy read
         self._now = now
         self._memo: OrderedDict[str, pd.DataFrame] = OrderedDict()
 
@@ -145,6 +152,37 @@ class NseFiles:
         for note in self.notes:
             log.info("%s: %s", self.name, note)
         return sorted((a for a in used if start <= a.ex_date <= end), key=lambda a: (a.symbol, a.ex_date))
+
+    def symbol_changes(self, as_of: str) -> pd.DataFrame:
+        """old, new, date (ISO) of each rename in NSE's symbol-change file that applies on or before as_of (nse_bhav.parse_symbol_changes).
+        Downloaded on every call and cached once it parses; a download that fails or doesn't parse falls back to the cached copy, else
+        the first of symbol_change_copies that exists (notes says which copy was read). No copy: the download's SourceError."""
+        self.notes = []
+        name = nse_bhav.SYMBOL_CHANGE_NAME
+        try:
+            payload = self.http.get(nse_bhav.SYMBOL_CHANGE_URL)
+            text = unzip(payload)
+            df = nse_bhav.parse_symbol_changes(text)
+        except (SourceError, *UNREADABLE) as e:
+            error = e if isinstance(e, SourceError) else SourceError(self.name, f"{name}: unreadable ({type(e).__name__})")
+            copies = [*([self.cache_dir / name] if self.cache_dir else []), *self.symbol_change_copies]
+            copy = next((p for p in copies if p.is_file()), None)
+            if copy is None:
+                raise error from None
+            try:
+                df = nse_bhav.parse_symbol_changes(copy.read_bytes())
+            except UNREADABLE as bad:
+                raise SourceError(self.name, f"{name}: the download failed ({error.reason}) and the copy {copy} is unreadable ({type(bad).__name__})") from None
+            saved = datetime.fromtimestamp(copy.stat().st_mtime, IST).date().isoformat()
+            self.notes.append(f"symbolChanges: the download failed ({error.reason}); read the copy {copy} saved {saved} ({len(df)} renames)")
+            log.warning("%s: %s", self.name, self.notes[-1])
+        else:
+            if self.cache_dir is not None:
+                try:
+                    write_bytes_atomic(self.cache_dir / name, text)
+                except OSError as e:
+                    log.warning("%s: could not cache %s: %s", self.name, name, e)
+        return df[df.date <= as_of].reset_index(drop=True)
 
     # --- files ---------------------------------------------------------------------------------------------------
     def _day(self, day: str) -> pd.DataFrame:

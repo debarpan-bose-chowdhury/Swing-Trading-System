@@ -1,8 +1,9 @@
 """Symbol links: a renamed company must not look like a death plus a birth (port of backtest/links.py's pure logic).
 
-A link is old -> new. Sources, strongest first: a manual table, NSE's symbol-change file and the ISIN chain in the bars (the same
-ISIN under a different symbol later). Early bhavcopy files (2007 to about 2010) carry no ISIN, so renames from those years need one of
-the other two. Reading those files is the providers' job; this module only builds the ISIN links, combines tables and resolves chains.
+A link is old -> new. Sources: the ISIN chain in the bars (the same ISIN under a different symbol later), NSE's symbol-change file
+(source NSE_SOURCE) and a manual map (config symbolMap, source MANUAL_SOURCE). Early bhavcopy files (2007 to about 2010) carry no ISIN,
+so renames from those years need one of the other two. Reading those files is the providers' and services.symbols' job; this module
+builds the ISIN links, picks the symbol-change rows the store lacks (new_links), combines tables and resolves chains.
 """
 
 from collections.abc import Iterable
@@ -11,6 +12,8 @@ import pandas as pd
 
 LINK_COLS = ("old", "new", "date", "source", "gap_days")
 ISIN_SOURCE = "ISIN"
+NSE_SOURCE = "nse_symbolchange"  # NSE's symbol-change file: exact links, dated on the day the new symbol applies from
+MANUAL_SOURCE = "manual"  # config symbolMap: exact links for renames the NSE file lacks
 
 
 def _need(frame: pd.DataFrame, cols: Iterable[str], what: str) -> None:
@@ -75,3 +78,23 @@ def resolve(links: pd.DataFrame) -> dict[str, str]:
             seen.add(cur)
         out[old] = cur
     return out
+
+
+def new_links(stored: pd.DataFrame, manual: pd.DataFrame, nse: pd.DataFrame, first: str, last: str) -> pd.DataFrame:
+    """The exact links to add (old, new, date, source): the manual map's rows (MANUAL_SOURCE), then the NSE file's (NSE_SOURCE) but
+    those of an old symbol the map names (the map wins, as the old backtest's manual table did), each dated first .. last (before
+    the history there is nothing to link; after the newest session the rename hasn't happened yet). A pair (old, new) is added once,
+    at the map's date, else the NSE file's latest. A pair the store already holds exact (seen on consecutive sessions by the ISIN
+    chain, or added from either file) or refused is left out, as is a row whose (old, new, date) is stored at all, so a re-run adds
+    nothing. stored: Store.links() (old, new, date, source, refused, inferred); manual and nse: old, new, date."""
+    _need(stored, ("old", "new", "date", "refused", "inferred"), "stored links")
+    for frame, what in ((manual, "the manual map"), (nse, "the symbol-change rows")):
+        _need(frame, ("old", "new", "date"), what)
+    nse = nse[~nse.old.isin(set(manual.old))].sort_values("date", ascending=False, kind="stable")
+    rows = pd.concat([manual[["old", "new", "date"]].assign(source=MANUAL_SOURCE), nse[["old", "new", "date"]].assign(source=NSE_SOURCE)], ignore_index=True)
+    rows = rows[(rows.old != rows.new) & (rows.date >= first) & (rows.date <= last)].drop_duplicates(["old", "new"], keep="first")
+    held = stored[~stored.inferred.astype(bool) | stored.refused.astype(bool)]
+    pairs = set(zip(held.old, held.new, strict=True))
+    keys = set(zip(stored.old, stored.new, stored.date.astype(str), strict=True))
+    keep = [(o, n) not in pairs and (o, n, d) not in keys for o, n, d in zip(rows.old, rows.new, rows.date, strict=True)]
+    return rows.loc[keep, ["old", "new", "date", "source"]].reset_index(drop=True)

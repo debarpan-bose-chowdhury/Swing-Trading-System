@@ -253,7 +253,8 @@ def test_mail_sent_and_password_never_logged(tmp_path, cfg, caplog):
 def test_config_packaged_and_refuses_unknown_keys(tmp_path):
     cfg = load_config(env={})
     assert set(cfg["sources"]) == {"dailyBars", "indexBars", "corporateActions", "instruments", "marketCaps", "holidays", "surveillance",
-                                   "totalReturn"}  # fmt: skip
+                                   "symbolChanges", "totalReturn"}  # fmt: skip
+    assert cfg["sources"]["symbolChanges"]["order"] == ["nse_files"] and cfg["symbolMap"] is None
     assert all(block["chosen"] is False and block["order"] for block in cfg["sources"].values())
     assert cfg["sources"]["dailyBars"]["order"] == ["nse_files", "smartapi", "yahoo"]
     assert (cfg["quality"]["maxFailuresInRow"], cfg["quality"]["rejectShareRollback"], cfg["sampleCheck"]["stocks"]) == (5, 0.20, 25)

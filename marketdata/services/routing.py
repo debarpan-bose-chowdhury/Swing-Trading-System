@@ -21,7 +21,18 @@ import pandas as pd
 
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import BAR_COLS, Action
-from marketdata.core.ports import ContractMaster, CorporateActions, DailyBars, Holidays, IndexBars, Instruments, MarketCaps, Surveillance, TotalReturn
+from marketdata.core.ports import (
+    ContractMaster,
+    CorporateActions,
+    DailyBars,
+    Holidays,
+    IndexBars,
+    Instruments,
+    MarketCaps,
+    Surveillance,
+    SymbolChanges,
+    TotalReturn,
+)
 from marketdata.core.validate import DAY_SYMBOL, Rejection, check_bars, check_day, too_many_rejects
 from marketdata.errors import NoData, NotPublished, Paused, SourceError
 from marketdata.services import ratelimit
@@ -49,6 +60,7 @@ DATASETS = {
     "indexBars": Port(IndexBars, "index_bars", lambda a: a[2]),  # (name, start, end)
     "corporateActions": Port(CorporateActions, "actions", lambda a: a[1]),  # (start, end, symbols)
     "instruments": Port(Instruments, "instruments", lambda a: a[0]),  # (as_of,)
+    "symbolChanges": Port(SymbolChanges, "symbol_changes", lambda a: a[0]),  # (as_of,)
     "marketCaps": Port(MarketCaps, "caps", lambda a: a[0]),  # (day,)
     "holidays": Port(Holidays, "holidays", lambda a: f"{a[0]}-12-31"),  # (year,)
     "surveillance": Port(Surveillance, "lists", lambda a: a[0]),  # (day,)

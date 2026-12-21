@@ -1,6 +1,7 @@
 """Backfill and first fill (architecture.md §8, Backfill): fill every session from start to the newest final session that the store lacks, resumable.
 
-Order: calendar (each year not stored yet, and the newest year) -> stock bars by day from the whole-market sources over every session
+Order: calendar (each year not stored yet, and the newest year) -> symbol changes (NSE's symbol-change file and the manual map, as
+exact links, before any day is stored: services.symbols) -> stock bars by day from the whole-market sources over every session
 from start (or their history start) that has no stock bars (daypass.day_pass: one write a session holding the day's instrument list,
 its renames as symbol links, and its bars) -> instruments (today's list) -> stock bars by stock from the per-stock sources, for the
 range no whole-market source reaches (one write a stock, the range split at each source's history_start; resumes after the last stock
@@ -13,7 +14,8 @@ there, and a later call from an earlier start fills the earlier span.
 A backfill that ends with no failed step moves run mark backfillFrom down to its start when its range joins the span already covered
 (history_mark: never over a hole between them); until the mark reaches config historyStart the update reports behind.
 
-Symbol links come from the ISIN chain in the day files as each day is stored; the point-in-time membership is computed at read time
+Symbol links come from the symbol-change file and the manual map first, then from the ISIN chain in the day files as each day is
+stored (a rename the ISIN chain sees on two consecutive sessions replaces the file's link of that pair); the point-in-time membership is computed at read time
 from the stored bars' traded value, so neither needs a pass of its own once the bars are stored.
 """
 
@@ -27,7 +29,7 @@ from marketdata.config import CalendarRef, SourceSet, load_env
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.ports import CorporateActions, DailyBars
 from marketdata.errors import Busy, NotPublished
-from marketdata.services import mailer, reference, steps
+from marketdata.services import mailer, reference, steps, symbols
 from marketdata.services.actions import fetch_actions, store_actions
 from marketdata.services.daypass import day_pass
 from marketdata.services.history import FIRST_DAY, day_before, shift
@@ -90,6 +92,7 @@ def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources: So
             if run.newest < start:
                 run.failed.append(f"backfill: start {start} is after the newest final session {run.newest}")
                 return run.finish("backfill")
+            run.step("symbolChanges", lambda: symbols.symbol_changes_step(run, backfill=True))
             run.step("dailyBars", lambda: bars_by_day(run, start))
             run.step("instruments", lambda: reference.instruments_step(run))
             run.step("stockBars", lambda: stock_pass(run, start))

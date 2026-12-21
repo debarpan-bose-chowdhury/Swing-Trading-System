@@ -45,6 +45,7 @@ serve. The router checks a source instance against each port with `isinstance`.
 | `IndexBars` | Index open, high, low, close | `nse_files`, `smartapi`, `yahoo` |
 | `CorporateActions` | Splits, bonuses and dividends with ex-dates | `nse_files` (from `prev_close`), `nse_site`, `yahoo` |
 | `Instruments` | Symbol, ISIN, series, listing date, name | `nse_site`, `nse_files`, `smartapi` (scrip master) |
+| `SymbolChanges` | Renames listed by the source: old symbol, new symbol, the day the new one applies from | `nse_files` (NSE's `symbolchange.csv`) |
 | `MarketCaps` | Market cap per stock for one session | `nse_site` |
 | `Holidays` | Trading holidays and special sessions for a year | `nse_site` |
 | `Surveillance` | ASM, GSM, trade-for-trade and price-band lists for one session | `nse_site` |
@@ -113,7 +114,7 @@ can sit side by side.
 | `instruments` | `instrument_id` | kind (`equity`, `index`, `future`, `option`), segment, current symbol, underlying, expiry, strike, option type, lot and tick size, ISIN, series, name, listed, delisted, first seen |
 | `bars` | `instrument_id`, `date` | raw open, high, low, close, previous close, volume, value, open interest (empty for stocks), source, first seen |
 | `actions` | `instrument_id`, `ex_date`, `kind` | split, bonus or dividend: ratio or amount, source, first seen |
-| `symbol_links` | `old`, `new`, `date` | renames and ISIN chains (refused, held and inferred flags) |
+| `symbol_links` | `old`, `new`, `date` | renames: ISIN chains, NSE's symbol-change file, the manual map (source, refused, held and inferred flags) |
 | `market_caps` | `instrument_id`, `date` | market cap, source |
 | `calendar` | `date` | `trading`, `holiday` or `special` |
 | `surveillance` | `date`, `list`, `instrument_id` | stage or band, source |
@@ -125,6 +126,17 @@ can sit side by side.
 
 Instrument ids are integers the store assigns. A rename, or a new ISIN after a face-value split, keeps the same id through
 `symbol_links`, so a stock's history stays one series. A retired symbol that NSE gives to a new company gets a new id.
+
+Renames come from three places (ADR 0003). The day files' ISIN chain links a rename it sees across two sessions. The day files
+before about 2011 carry no ISIN, so for those years the `symbolChanges` step (`services/symbols.py`) stores the renames in NSE's
+symbol-change file (`nse_files`, `https://nsearchives.nseindia.com/content/equities/symbolchange.csv`, read from the end of each
+line: old, new, date as `%d-%b-%Y`, as the old backtest read it) and in the manual map (config `symbolMap`, a CSV of
+`old,new,date` for renames the file lacks; its rows win over the file's for the same old symbol). Both are exact links (source
+`nse_symbolchange` or `manual`), dated from `historyStart` to the newest session. A pair the store already holds exact or refused
+is not added again, and a rename the ISIN chain sees on two sessions replaces the file's link of that pair, so the day the day
+files show wins. A link between two instruments whose ISINs are both known and name different securities is refused, as for
+any non-ISIN link. Where the files carry no ISIN, a company that takes a symbol after a link moved it away is told apart by
+date: listed, else first written, on or after the link's day, it gets a new id.
 
 Schema changes are numbered migrations (`storage/migrations.py`). An applied migration is never edited. A read-only open of a
 store behind the newest migration refuses with "run python -m marketdata update once to migrate it".
@@ -199,7 +211,8 @@ with md.reading(): ...                        # many calls on one connection
 (`session.finalAfterIST`). The run never means "fetch today": it looks at the newest stored session of each data set and
 fetches every session since.
 
-calendar → stock bars, one day at a time (each day's instrument list, listings, delistings and renames with its bars) →
+calendar → symbol changes (NSE's symbol-change file once a week, run mark `symbolChanges`, and the manual map) → stock bars,
+one day at a time (each day's instrument list, listings, delistings and renames with its bars) →
 sample check → instruments (today's list) → market caps → index bars → corporate actions → surveillance lists → TRI →
 futures and options → health summary (and mail, when set).
 
@@ -235,6 +248,9 @@ store lacks. It goes day by day from the whole-market source (one write a sessio
 for any range the day files don't reach. It is resumable: a stopped backfill keeps what it stored and the next call goes on.
 `nseFiles.localDirs` (default `backtest/data/bhav/raw`, the backtest's old bhavcopy cache) is read before the network, so a
 first fill on Beast downloads only what is missing. Until a backfill has covered `historyStart`, the update reports behind.
+Every backfill fetches the symbol-change file first, before any day is stored, so a day that still shows an old symbol already
+knows its rename. When the download fails it reads the cached copy, else `nseFiles.symbolChangeCopy` (default
+`backtest/data/bhav/samples/symbolchange.csv`, where the old backtest's `--probe-symbolchange` saved it), with a note.
 
 ## 9. Adding derivatives
 
@@ -298,6 +314,19 @@ SOLID:
   (`duckdb_store.py` and `migrations.py`).
 
 ## 11. Known shortcuts and risks
+
+- **One link per old symbol resolves.** The store follows one link for each old symbol (an exact one before an inferred one,
+  then the latest). A symbol renamed away twice by two different companies (renamed in 2009, retired, reused, renamed again in
+  2020) resolves only through the later link; the earlier company's rows were merged when its link was judged, but a later read
+  by that old symbol follows the newer chain. NSE's symbol-change file reaches back to the early 2000s, so this is likelier than
+  with the ISIN chain alone; rows dated before `historyStart` are left out for that reason.
+- **The symbol-change file's layout and dates are unconfirmed.** It is read as the old backtest's config said (fields from the
+  end of each line, `%d-%b-%Y`), but its `--probe-symbolchange` step was never run on Beast. Check the header and a few dates
+  against the day files before relying on it (guide.md, First fill). A layout change makes the step fail ("no line of the
+  symbol-change file ends in ..."), never link nothing.
+- **A backfill of an earlier span after a later one** can still split a retired-and-reused symbol wrongly: an instrument first
+  written by the later backfill has no listing date, so its rows start on the day it was first written. Fill from
+  `historyStart` in one backfill.
 
 - **`delisted` is never set.** No source reports a delisting, so every stored instrument has `delisted` NULL unless a row
   was written by hand. `instruments(as_of=...)` and the expected names of a day pass (`daypass.listed_on`) therefore keep a

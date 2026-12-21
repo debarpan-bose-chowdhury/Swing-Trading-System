@@ -1,6 +1,7 @@
 """The daily update (architecture.md §8): bring the store up to the newest final session, as often as it is run.
 
-Order: calendar -> stock bars (every session since the newest stored, by the day pass: each day's instrument list with its bars, so
+Order: calendar -> symbol changes (NSE's symbol-change file once a week and the manual map: renames the day files can't link,
+services.symbols) -> stock bars (every session since the newest stored, by the day pass: each day's instrument list with its bars, so
 a missed span has its listings, delistings and renames on their own days; then the sample check against the next source) ->
 instruments (today's list, when the day pass didn't store it) -> market caps -> index bars -> corporate actions -> surveillance lists ->
 TRI -> futures and options (services.contracts, last so a long catch-up delays no other data set; none fetched unless config
@@ -25,7 +26,7 @@ from datetime import datetime
 from marketdata.config import CalendarRef, SourceSet, build_sources, home, load_env
 from marketdata.core.calendar import Calendar
 from marketdata.errors import Busy
-from marketdata.services import actions, barstep, contracts, mailer, reference, steps
+from marketdata.services import actions, barstep, contracts, mailer, reference, steps, symbols
 from marketdata.services.history import CLEARED, history_problems, standing_refusals
 from marketdata.services.run import CallLog, Run, RunResult, busy, next_run_id
 from marketdata.storage.duckdb_store import Store
@@ -93,6 +94,7 @@ def _update(cfg: dict, now: datetime, sources: SourceSet | Mapping[str, object] 
         with Run(cfg, store, built, calls, calendar, now, sleep=sleep) as run:  # an error outside a step ends the run failed
             run.step("calendar", lambda: reference.calendar_step(run))
             run.newest = calendar.last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()
+            run.step("symbolChanges", lambda: symbols.symbol_changes_step(run))
             prev = store.last_session("bars")
             last: dict = {}
             run.step("dailyBars", lambda: last.update(day=barstep.bars_step(run, prev)))

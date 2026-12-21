@@ -58,6 +58,14 @@ class Instruments(Source, Protocol):
 
 
 @runtime_checkable
+class SymbolChanges(Source, Protocol):
+    def symbol_changes(self, as_of: str) -> pd.DataFrame:
+        """old, new, date (ISO): each rename the source lists that applies on or before as_of, dated on the day the new symbol applies
+        from (the old symbol's last session is the one before)."""
+        ...
+
+
+@runtime_checkable
 class MarketCaps(Source, Protocol):
     def caps(self, day: str) -> pd.DataFrame:
         """CAP_COLS for one session."""

@@ -1,4 +1,5 @@
-"""NSE archive file formats: the bhavcopy (legacy and UDiFF) and the daily index file, a port of the old bhavcopy downloader.
+"""NSE archive file formats: the bhavcopy (legacy and UDiFF), the daily index file and the symbol-change file, a port of the old
+bhavcopy downloader and of the old backtest's symbol links (backtest/links.py nse_links).
 
 URLs, column maps and quirks are those of the old downloader's config block and its parse(): the series kept, the earlier
 kept series winning when a symbol trades in two, a two-digit year read as such (seen in the 2020-07-13 file), and the 2007 layout
@@ -6,7 +7,8 @@ without ISIN. A file's format is told from its header, so a cached or local file
 """
 
 import io
-from datetime import date
+import re
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -66,6 +68,14 @@ INDEX_COLS = {
     "turnover": "Turnover (Rs. Cr.)",
 }
 CRORE = 1e7  # the index file gives turnover in crores of rupees; bars hold rupees
+# NSE's symbol-change file, read as the old backtest read it (its config universe.symbolChange): no header row is relied on, and the
+# company name (the first field) may hold commas, so the fields are counted from the end of each line: old symbol, new symbol, the
+# date the new symbol applies from (%d-%b-%Y). To be confirmed on Beast (the old code's --probe-symbolchange step was never run).
+SYMBOL_CHANGE_URL = ARCHIVE + "/content/equities/symbolchange.csv"
+SYMBOL_CHANGE_NAME = "symbolchange.csv"
+SYMBOL_CHANGE_FROM_END = {"old": 3, "new": 2, "date": 1}
+SYMBOL_CHANGE_DATE = "%d-%b-%Y"
+SYMBOL = re.compile(r"[A-Z0-9&._-]{1,20}")  # an NSE trading symbol (M&M, BAJAJ-AUTO, MCDOWELL-N); anything else is not one
 
 
 def bhav_url(day: str) -> str:
@@ -80,6 +90,37 @@ def index_url(day: str) -> str:
 
 def index_file_name(day: str) -> str:
     return index_url(day).rsplit("/", 1)[1]
+
+
+def parse_symbol_changes(text: bytes) -> pd.DataFrame:
+    """old, new, date (ISO) for each line of NSE's symbol-change file that ends in an old symbol, a new symbol and a date
+    (SYMBOL_CHANGE_FROM_END, SYMBOL_CHANGE_DATE), as the old backtest's nse_links read it: a header or other line whose date doesn't
+    parse is skipped, as is a line whose symbols aren't NSE symbols or name the same symbol twice. Repeated lines are kept once.
+
+    Raises ValueError when no line reads (an empty file too: the real one lists hundreds of renames), so a changed layout or a cut-off
+    download fails instead of linking nothing."""
+    width = max(SYMBOL_CHANGE_FROM_END.values())
+    rows, lines = [], 0
+    for line in text.decode("utf-8-sig").splitlines():
+        if not line.strip():
+            continue
+        lines += 1
+        parts = [p.strip().strip('"').strip() for p in line.rsplit(",", width)]
+        if len(parts) <= width:
+            continue
+        n = len(parts)
+        old, new, when = (parts[n - SYMBOL_CHANGE_FROM_END[k]] for k in ("old", "new", "date"))
+        try:
+            day = datetime.strptime(when, SYMBOL_CHANGE_DATE).date().isoformat()
+        except ValueError:
+            continue  # a header-like or malformed line
+        if old == new or not (SYMBOL.fullmatch(old) and SYMBOL.fullmatch(new)):
+            continue
+        rows.append((old, new, day))
+    if not rows:
+        raise ValueError(f"no line of the symbol-change file ends in old symbol, new symbol, date ({SYMBOL_CHANGE_DATE}): {lines} line(s) read")
+    out = pd.DataFrame(rows, columns=["old", "new", "date"], dtype=object)
+    return out.drop_duplicates(ignore_index=True)
 
 
 def _to_iso(dates: pd.Series, fmt: str) -> pd.Series:
