@@ -5,6 +5,7 @@ marketdata). Raw prices and raw share ratios, because the live record holds the 
   STORE_ACTION and the key `ACT-<ticker>-<ex_date>-<kind>`, so a sync that sees one twice adds it once. A split or bonus
   carries the ex-date's close (else the last one before it), at which a fraction of a share is paid in cash.
 - `closes`, `day_bar`: the day's close, and its (low, high, close), for valuation and for pricing a missed buy.
+- `is_trading_day`, `symbols`: the NSE calendar, and the stock symbols the store knows (to read a broker symbol).
 """
 
 from collections.abc import Iterable
@@ -46,6 +47,16 @@ class StoreActions:
         start = (date.fromisoformat(day) - timedelta(days=LOOKBACK_DAYS)).isoformat()
         bars = self.md.bars([ticker], start=start, end=day, adjust="raw")
         return float(bars.close.iloc[-1]) if len(bars) else None
+
+    def is_trading_day(self, day: str) -> bool:
+        return bool(self.md.calendar().is_trading_day(day))
+
+    def symbols(self) -> frozenset[str]:
+        return frozenset(self.md.instruments("equity").symbol)
+
+    def close_on(self, ticker: str, day: str) -> float | None:
+        """The last raw close of ticker on or before day (within the look-back), or None."""
+        return self._close_by(ticker, day)
 
     def closes(self, tickers: Iterable[str], day: str) -> dict[str, float]:
         """ticker -> its raw close on day (a ticker that did not trade that day is left out)."""

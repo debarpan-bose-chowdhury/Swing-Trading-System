@@ -21,11 +21,13 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from app.cli import Refused
+from app.fileio import exclusive_lock
 from app.fileio import replace as replace_file
 from portfolio.core.events import Event, canonical, thawed, validate
 from portfolio.core.ports import RunRecord, VerifyResult
@@ -49,6 +51,15 @@ _SCHEMA = (
     "CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END",
     "CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END",
 )
+
+
+LOCK = "writer.lock"
+
+
+def writer_lock(home: Path, wait: float = 0.0) -> AbstractContextManager[None]:
+    """The one-writer lock of a home (app.fileio.exclusive_lock on <home>/writer.lock): every command that appends takes it,
+    so two writers never interleave; app.cli.Busy (exit 2) while another holds it."""
+    return exclusive_lock(check_home(home) / LOCK, wait=wait)
 
 
 def check_home(home: Path) -> Path:

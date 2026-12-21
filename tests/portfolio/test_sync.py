@@ -1,0 +1,287 @@
+"""The daily sync against a fake broker and a fake market data store, on a real SQLite record in a temporary home."""
+
+import argparse
+import json
+import logging
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from app.analyst.common import load_config
+from app.cli import Busy
+from app.fileio import exclusive_lock
+from portfolio.adapters.angelone import BrokerError, LoginFailed
+from portfolio.adapters.app_costs import AppCharges
+from portfolio.core.events import Event
+from portfolio.core.ports import RunRecord
+from portfolio.services import sync as sync_mod
+from portfolio.services.sync import SyncReport, sync
+from portfolio.store import replay
+from portfolio.store.sqlite import LOCK, SqliteStore
+
+LOG = logging.getLogger("test.sync")
+COSTS = load_config()["costs"]
+MON, TUE, WED = "2026-09-21", "2026-09-22", "2026-09-23"
+IST = datetime.fromisoformat("2026-09-21T16:30:00+05:30").tzinfo
+
+
+def at(day: str) -> datetime:
+    return datetime.fromisoformat(f"{day}T16:30:00+05:30")
+
+
+def tb(symbol: str, side: str, qty: int, price: float, fid: str) -> dict:
+    return {"tradingsymbol": symbol, "producttype": "DELIVERY", "exchange": "NSE", "transactiontype": side, "fillprice": str(price),
+            "fillsize": str(qty), "fillid": fid, "filltime": "10:15:00", "orderid": f"O-{fid}"}
+
+
+def hold(symbol: str, qty: int, avg: float, ltp: float = 0.0) -> dict:
+    return {"tradingsymbol": symbol, "exchange": "NSE", "quantity": str(qty), "t1quantity": "0", "averageprice": str(avg), "ltp": str(ltp or avg),
+            "product": "DELIVERY"}
+
+
+class FakeBroker:
+    def __init__(self, tradebook=(), holdings=(), positions=(), fail=(), login_fails=False):
+        self.data = {"tradebook": list(tradebook), "holdings": list(holdings), "positions": list(positions), "funds": {"net": "1"}}
+        self.fail, self.login_fails, self.calls, self.logged_out = set(fail), login_fails, [], False
+
+    def login(self):
+        if self.login_fails:
+            raise LoginFailed("broker login failed: AB1050")
+
+    def logout(self):
+        self.logged_out = True
+
+    def __getattr__(self, name):
+        if name not in ("tradebook", "holdings", "positions", "funds"):
+            raise AttributeError(name)
+
+        def fetch():
+            self.calls.append(name)
+            if name in self.fail:
+                raise BrokerError("AB2000", name)
+            return self.data[name]
+        return fetch
+
+
+class FakeMarket:
+    def __init__(self, closes=None, actions=(), holidays=()):
+        self.closes_by = closes or {}  # (ticker, day) -> close
+        self.acts, self.holidays = list(actions), set(holidays)
+
+    def is_trading_day(self, day):
+        return date.fromisoformat(day).weekday() < 5 and day not in self.holidays
+
+    def symbols(self):
+        return frozenset({"AAA", "BBB", "CCC", "BAJAJ-AUTO"})
+
+    def actions(self, tickers, after, upto):
+        return [e for e in self.acts if e.get("ticker") in set(tickers) and after < e.day <= upto]
+
+    def closes(self, tickers, day):
+        return {t: self.closes_by[(t, day)] for t in tickers if (t, day) in self.closes_by}
+
+    def close_on(self, ticker, day):
+        found = [(d, c) for (t, d), c in self.closes_by.items() if t == ticker and d <= day]
+        return max(found)[1] if found else None
+
+    def day_bar(self, ticker, day):
+        c = self.closes_by.get((ticker, day))
+        return (c * 0.95, c * 1.05, c) if c else None
+
+
+class Env:
+    def __init__(self, tmp: Path):
+        self.home = tmp / "home"
+        self.cfg = {"home": str(self.home), "seedFile": str(tmp / "seed.csv"), "cashFlowsFile": str(tmp / "flows.csv"), "ignoreSymbols": [],
+                    "snapshotRetentionDays": 90, "backupRetentionDays": 30, "observedQtyFields": ["quantity"]}
+        Path(self.cfg["cashFlowsFile"]).write_text("date,type,amount_inr,note\n2026-09-01,OPENING,300000,start\n", encoding="utf-8")
+        self.market = FakeMarket()
+        self.store = SqliteStore.open(self.home)
+
+    def day(self, day: str, broker: FakeBroker, force: bool = False) -> SyncReport:
+        report = SyncReport()
+        sync(self.cfg, at(day), LOG, report, argparse.Namespace(force=force), broker, self.market, self.store, AppCharges(COSTS))
+        return report
+
+    def book(self):
+        return replay.load(self.store, "live")
+
+    def intent(self, ticker: str, side: str, qty: int, day: str = MON):
+        e = Event("live", "strategy", day, "Intent", f"I-{ticker}-{side}-{day}", {"ticker": ticker, "side": side, "qty": qty, "reason": "rank",
+                  "executionDate": day, "expires": WED}, "SIMULATED")
+        self.store.append([e], RunRecord(f"risk-{ticker}-{side}-{day}", "risk", day, day, "ok", {}))
+
+    def export(self, name: str) -> list[list[str]]:
+        text = (self.home / "exports" / name).read_text(encoding="utf-8-sig")
+        return [line.split(",") for line in text.splitlines()]
+
+
+@pytest.fixture
+def env(tmp_path):
+    e = Env(tmp_path)
+    yield e
+    e.store.close()
+
+
+def test_first_sync_seeds_records_fills_and_reconciles(env):
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price,part\nAAA,10,2026-08-01,100\nBAJAJ-AUTO,2,2025-01-02,8000,own\n",
+                                         encoding="utf-8")
+    env.intent("BBB", "BUY", 5)
+    broker = FakeBroker(tradebook=[tb("BBB-EQ", "BUY", 3, 50.0, "1"), tb("BBB-EQ", "BUY", 2, 51.0, "2")],
+                        holdings=[hold("AAA-EQ", 10, 100.0), hold("BAJAJ-AUTO", 2, 8000.0), hold("BBB-EQ", 5, 50.4), hold("CCC-EQ", 7, 40.0)])
+    r = env.day(MON, broker)
+    b = env.book()
+    assert (r.status(), broker.logged_out, broker.calls) == ("ok", True, ["tradebook", "positions", "holdings", "funds"])
+    assert {t: p.qty for t, p in b.positions("strategy").items()} == {"AAA": 10, "BBB": 5}
+    assert {t: (p.qty, p.entry_source) for t, p in b.positions("own").items()} == {"BAJAJ-AUTO": (2, "SEED"), "CCC": (7, "UNKNOWN")}
+    charges = AppCharges(COSTS).total("BUY", 3 * 50.0 + 2 * 51.0)
+    assert b.cash == round(300000 - 252.0 - charges, 2)  # one charge for the two fills of one order; seeds move no cash
+    assert any(line.startswith("UNSEEDED CCC") for line in r.lines)
+    assert (env.home / "snapshots" / f"holdings_{MON}.json").exists() and (env.home / "backups" / f"portfolio_{MON}.sqlite").exists()
+    assert env.store.verify().ok
+
+
+def test_sync_twice_same_day_adds_nothing(env):
+    broker = FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 3, 50.0, "1")], holdings=[hold("AAA-EQ", 3, 50.0)])
+    env.day(MON, broker)
+    n = sum(1 for _ in env.store.events("live"))
+    assert env.day(MON, broker).quiet
+    r = env.day(MON, broker, force=True)
+    assert (sum(1 for _ in env.store.events("live")), r.status()) == (n, "ok")
+
+
+def test_non_trading_day_does_nothing(env):
+    env.market.holidays.add(MON)
+    assert env.day(MON, FakeBroker()).quiet
+    assert env.store.runs() == []
+
+
+def test_login_failure_fails_the_run_and_still_logs_out(env):
+    broker = FakeBroker(login_fails=True)
+    r = env.day(MON, broker)
+    assert (r.status(), broker.logged_out) == ("failed", True)
+    assert env.store.runs("sync")[-1].status == "failed"
+
+
+def test_failed_holdings_records_fills_but_skips_reconciliation(env):
+    env.intent("AAA", "BUY", 3)
+    r = env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 3, 50.0, "1")], fail={"holdings"}))
+    assert r.status() == "partial" and env.book().held("AAA") == 3
+    assert any("reconciliation skipped" in line for line in r.lines)
+    assert env.store.runs("sync")[-1].summary["reconciled"] is False
+
+
+def test_unmapped_tradebook_field_fails_naming_it_and_keeps_the_raw_reply(env):
+    row = tb("AAA-EQ", "BUY", 3, 50.0, "1")
+    del row["fillsize"]
+    r = env.day(MON, FakeBroker(tradebook=[row]))
+    assert r.status() == "failed" and "fillsize" in r.error
+    assert (env.home / "snapshots" / f"tradebook_{MON}.json").exists()
+
+
+def test_store_dividend_applied_once(env):
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.market.acts.append(Event("live", "strategy", TUE, "Dividend", f"ACT-AAA-{TUE}-dividend", {"ticker": "AAA", "perShare": 2.0}, "STORE_ACTION"))
+    cash = env.book().cash
+    env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]), force=True)
+    assert env.book().cash == round(cash + 20.0, 2)
+
+
+def test_split_the_broker_shows_late_is_held_back_not_traded(env):
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.market.acts.append(Event("live", "strategy", TUE, "Split", f"ACT-AAA-{TUE}-split", {"ticker": "AAA", "ratio": 2.0}, "STORE_ACTION"))
+    r = env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))  # the broker has not split yet
+    assert r.status() == "partial" and any(line.startswith("ACTION_GAP AAA") for line in r.lines)
+    assert env.book().held("AAA") == 20 and not env.book().pieces
+
+
+def test_changed_cash_flow_row_refused(env):
+    env.day(MON, FakeBroker())
+    Path(env.cfg["cashFlowsFile"]).write_text("date,type,amount_inr,note\n2026-09-01,OPENING,350000,start\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="changed or removed"):
+        env.day(TUE, FakeBroker())
+    assert env.store.runs("sync")[-1].summary["day"] == MON  # nothing of Tuesday's run was written
+
+
+def test_deposit_is_an_external_flow(env):
+    env.day(MON, FakeBroker())
+    with open(env.cfg["cashFlowsFile"], "a", encoding="utf-8") as f:
+        f.write(f"{TUE},DEPOSIT,50000,top-up\n")
+    env.day(TUE, FakeBroker())
+    assert (env.book().cash, env.book().flows) == (350000.0, [(TUE, 50000.0)])
+
+
+def test_move_row_creates_move_event_once(env):
+    env.day(MON, FakeBroker(holdings=[hold("CCC-EQ", 7, 40.0)]))  # CCC: own part, unknown
+    (env.home / "inputs").mkdir(exist_ok=True)
+    (env.home / "inputs" / "moves.csv").write_text(f"date,ticker,qty,to\n{TUE},CCC,7,strategy\n", encoding="utf-8")
+    env.market.closes_by[("CCC", TUE)] = 42.0
+    env.day(TUE, FakeBroker(holdings=[hold("CCC-EQ", 7, 40.0)]))
+    env.day(WED, FakeBroker(holdings=[hold("CCC-EQ", 7, 40.0)]))
+    moves = [e for _, e in env.store.events("live") if e.kind == "Move"]
+    assert [(e.part, e.get("to"), e.get("closeValue")) for e in moves] == [("own", "strategy", 294.0)]
+    assert env.book().held("CCC", "strategy") == 7
+
+
+def test_missed_sell_then_correction_shows_in_the_journal(env):
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0, ltp=104.0)]))
+    r = env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 4, 100.0, ltp=104.0)]))  # the broker's LTP today prices the estimate
+    key = f"ADJ-{TUE}-AAA-ESTIMATED-strategy-4"
+    assert any(line.startswith("MISSED_SELL AAA") for line in r.lines) and any(key in line for line in r.lines)
+    rows = env.export("journal.csv")
+    assert rows[1][rows[0].index("source")] == "ESTIMATED" and rows[1][rows[0].index("exit_price")] == "104.0000"
+    cash = env.book().cash
+    (env.home / "inputs").mkdir(exist_ok=True)
+    (env.home / "inputs" / "corrections.csv").write_text(f"trade_id,exit_price,exit_date\n{key},106,{TUE}\n", encoding="utf-8")
+    (env.home / "inputs" / "notes.csv").write_text(f"trade_id,notes,reason,tags\n{key}#1,sold by hand,stop,manual\n", encoding="utf-8")
+    env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 4, 100.0)]))
+    rows = env.export("journal.csv")
+    row = dict(zip(rows[0], rows[1], strict=True))
+    assert (row["source"], row["exit_price"], row["notes"], row["tags"]) == ("CORRECTED", "106.0000", "sold by hand", "manual")
+    assert env.book().cash == round(cash + 6 * 2.0, 2)
+
+
+def test_exports_written_atomically_and_open_in_excel_dialect(env):
+    env.intent("AAA", "BUY", 10)
+    env.market.closes_by[("AAA", MON)] = 101.0
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    out = env.home / "exports"
+    assert sorted(p.name for p in out.iterdir()) == ["cash.csv", "holdings.csv", "journal.csv", "lots.csv", "nav.csv"]
+    raw = (out / "holdings.csv").read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf") and b"\r\n" in raw
+    rows = env.export("holdings.csv")
+    row = dict(zip(rows[0], rows[1], strict=True))
+    assert (row["part"], row["ticker"], row["qty"], row["close"], row["value"]) == ("strategy", "AAA", "10", "101.00", "1010.00")
+    assert env.export("lots.csv")[1][:4] == ["strategy", "AAA", "FILL-2026-09-21-1", "10"]
+
+
+def test_snapshots_retention_keeps_newest(env):
+    snaps = env.home / "snapshots"
+    snaps.mkdir(parents=True)
+    for day in ("2026-01-02", "2026-03-02"):
+        (snaps / f"holdings_{day}.json").write_text("{}", encoding="utf-8")
+    (snaps / "funds_2026-01-02.json").write_text("{}", encoding="utf-8")
+    sync_mod.housekeeping(env.home, date(2026, 9, 21), env.cfg)
+    assert sorted(p.name for p in snaps.iterdir()) == ["funds_2026-01-02.json", "holdings_2026-03-02.json"]  # the newest of each kind stays
+    (snaps / "holdings_2026-09-20.json").write_text("{}", encoding="utf-8")
+    sync_mod.housekeeping(env.home, date(2026, 9, 21), env.cfg)
+    assert sorted(p.name for p in snaps.iterdir()) == ["funds_2026-01-02.json", "holdings_2026-09-20.json"]
+
+
+def test_a_second_writer_is_busy(env):
+    with exclusive_lock(env.home / LOCK), pytest.raises(Busy):
+        env.day(MON, FakeBroker())
+
+
+def test_sell_without_signal_is_named(env):
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 110.0, "2")], holdings=[hold("AAA-EQ", 6, 100.0)]))
+    assert any(line.startswith("SELL_WITHOUT_SIGNAL AAA") for line in r.lines)
+    assert env.book().held("AAA") == 6 and json.loads((env.home / "snapshots" / f"tradebook_{TUE}.json").read_text())["rows"]
