@@ -12,7 +12,7 @@ from marketdata import cli, runlog
 from marketdata.services import schedule, update
 from marketdata.services.run import busy
 from tests.marketdata.fakes import LAST, Market, ist, sources
-from tests.marketdata.test_cli import FAKE_SECRET, build, env_for, result, run
+from tests.marketdata.test_cli import PLANTED_MARKER, build, env_for, result, run
 from tests.marketdata.test_cli_maintenance import TRI_CSV
 
 DUCKDB_ERROR = 'Catalog Error: Table with name nope does not exist!\nDid you mean "pg_enum"?'  # DuckDB's messages span lines
@@ -40,14 +40,14 @@ def logged(status: str, code: int):
 def test_a_scheduled_update_logs_its_summary_and_real_exit_code(tmp_path, capsys, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setattr(cli, "run_update", lambda cfg, now, *, env: logged("behind", 3))
-    env = env_for(home, tmp_path, credentials=f"ANGEL_MPIN={FAKE_SECRET}\nANGEL_API_KEY=fake-key-0000\nSMTP_PASSWORD=fake-smtp-0000\n")
+    env = env_for(home, tmp_path, credentials=f"ANGEL_MPIN={PLANTED_MARKER}\nANGEL_API_KEY=fake-key-0000\nSMTP_PASSWORD=fake-smtp-0000\n")
     code, out = run(["update", "--scheduled"], env, capsys)
     assert code == 0 and "BEHIND" in out
     text = log_text(home)
     assert "update --scheduled: started" in text
     assert "Market data update BEHIND" in text
     assert "exit 3 (behind), reported to Task Scheduler as 0" in text
-    assert not any(secret in text for secret in (FAKE_SECRET, "fake-key-0000", "fake-smtp-0000"))
+    assert not any(secret in text for secret in (PLANTED_MARKER, "fake-key-0000", "fake-smtp-0000"))
 
     run(["update"], env, capsys)  # appended; without --scheduled the code is passed on as it is
     text = log_text(home)
@@ -216,21 +216,21 @@ def test_one_summary_per_run_and_a_busy_run_is_logged(tmp_path, capsys, monkeypa
 def test_a_config_that_fails_to_load_is_logged(tmp_path, capsys, monkeypatch):
     """A config.json with a typo fails before the store's home is known: logged at MARKETDATA_HOME (else the default), exit 1."""
     home = tmp_path / "home"
-    env = env_for(home, tmp_path, credentials=f"ANGEL_MPIN={FAKE_SECRET}\n")
+    env = env_for(home, tmp_path, credentials=f"ANGEL_MPIN={PLANTED_MARKER}\n")
     pathlib.Path(env["MARKETDATA_CONFIG"]).write_text('{"historyStart": "2026-05-04",}', encoding="utf-8")
     monkeypatch.setattr(cli, "run_update", lambda *a, **kw: pytest.fail("ran without a config"))
     code, out = run(["update", "--scheduled"], env, capsys)
     assert code == 1 and "error:" in out
     text = log_text(home)
     assert "update --scheduled: started" in text and "exit 1 (config)" in text and "invalid JSON" in text and "Traceback" in text
-    assert FAKE_SECRET not in text
+    assert PLANTED_MARKER not in text
     code, _ = run(["backfill"], env, capsys)
     assert code == 1 and log_text(home).count("exit 1 (config)") == 2
 
 
 def test_a_credentials_file_that_cannot_be_read_is_logged(tmp_path, capsys, monkeypatch):
     home = tmp_path / "home"
-    env = env_for(home, tmp_path, credentials=f"ANGEL_MPIN={FAKE_SECRET}\n")
+    env = env_for(home, tmp_path, credentials=f"ANGEL_MPIN={PLANTED_MARKER}\n")
     creds = pathlib.Path(env["MARKETDATA_CREDENTIALS"])
     real = pathlib.Path.read_text
 
@@ -243,12 +243,12 @@ def test_a_credentials_file_that_cannot_be_read_is_logged(tmp_path, capsys, monk
     code, out = run(["update", "--scheduled"], env, capsys)
     assert code == 1 and "Access is denied" in out
     text = log_text(home)
-    assert "exit 1 (config)" in text and "PermissionError" in text and FAKE_SECRET not in text
+    assert "exit 1 (config)" in text and "PermissionError" in text and PLANTED_MARKER not in text
     monkeypatch.undo()
 
-    creds.write_bytes(f"ANGEL_MPIN={FAKE_SECRET}\n".encode() + b"\xff\xfe bad\n")  # not UTF-8
+    creds.write_bytes(f"ANGEL_MPIN={PLANTED_MARKER}\n".encode() + b"\xff\xfe bad\n")  # not UTF-8
     code, out = run(["backfill"], env, capsys)
-    assert code == 1 and "UnicodeDecodeError" in log_text(home) and FAKE_SECRET not in log_text(home) + out
+    assert code == 1 and "UnicodeDecodeError" in log_text(home) and PLANTED_MARKER not in log_text(home) + out
 
 
 def test_check_and_status_log_no_config_failure(tmp_path, capsys):

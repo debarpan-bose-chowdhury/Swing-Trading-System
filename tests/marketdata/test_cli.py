@@ -18,7 +18,7 @@ from marketdata.services.run import CLEAR_HINT, RunResult
 from marketdata.storage.duckdb_store import Store
 from tests.marketdata.fakes import FIRST, INDICES, LAST, Market, ist, seed
 
-FAKE_SECRET = "fake-mpin-0000"
+PLANTED_MARKER = "fake-mpin-0000"  # a fake value the tests plant, then check no log or output carries
 
 
 def env_for(home: Path, tmp_path: Path, credentials: str | None = None) -> dict[str, str]:
@@ -179,11 +179,11 @@ def test_update_exit_codes_and_scheduled_mode(tmp_path, capsys, monkeypatch, sta
 def test_update_reads_the_credentials_file_and_never_prints_it(tmp_path, capsys, monkeypatch):
     seen = {}
     monkeypatch.setattr(cli, "run_update", lambda cfg, now, *, env: seen.update(env) or result("ok", 0))
-    env = env_for(tmp_path / "home", tmp_path, credentials=f"ANGEL_MPIN={FAKE_SECRET}\nANGEL_API_KEY=<placeholder>\n")
+    env = env_for(tmp_path / "home", tmp_path, credentials=f"ANGEL_MPIN={PLANTED_MARKER}\nANGEL_API_KEY=<placeholder>\n")
     code, out = run(["update"], env, capsys)
-    assert code == 0 and seen["ANGEL_MPIN"] == FAKE_SECRET and "ANGEL_API_KEY" not in seen
+    assert code == 0 and seen["ANGEL_MPIN"] == PLANTED_MARKER and "ANGEL_API_KEY" not in seen
     code, out = run(["status"], env, capsys)
-    assert FAKE_SECRET not in out and "SmartAPI credentials: not all set" in out and "ANGEL_API_KEY" in out
+    assert PLANTED_MARKER not in out and "SmartAPI credentials: not all set" in out and "ANGEL_API_KEY" in out
 
 
 def test_backfill_command(tmp_path, capsys, monkeypatch):
