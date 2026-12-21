@@ -1,12 +1,18 @@
-"""Domain records and frame schemas. Dates are ISO YYYY-MM-DD text everywhere."""
+"""Domain records and frame schemas, and the checks every layer shares at its trust boundary. Dates are ISO YYYY-MM-DD text
+everywhere."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
-from typing import Literal, get_args
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Literal, get_args
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 Kind = Literal["equity", "index", "future", "option"]
 ActionKind = Literal["split", "bonus", "dividend"]
 OptionType = Literal["CE", "PE"]
+KINDS = get_args(Kind)
 CONTRACT_KINDS = ("future", "option")  # the derivatives: their bars carry open_interest; each has an underlying
 
 # Frame schemas: the columns a frame of each data set carries, in order.
@@ -16,15 +22,39 @@ SURV_COLS = ("date", "list", "symbol", "stage")
 TRI_COLS = ("index", "date", "value")
 
 
-def _check_iso(field: str, value: str | None) -> None:
-    if value is None:
-        return
+def check_iso(field: str, value: str | None, *, optional: bool = True) -> str | None:
+    """value, when it is an ISO date YYYY-MM-DD (or None while optional); else ValueError naming field. The round trip refuses every
+    other form fromisoformat takes (20260101, 2026-W01-1)."""
+    if value is None and optional:
+        return None
     try:
-        ok = isinstance(value, str) and len(value) == 10 and date.fromisoformat(value).isoformat() == value
+        ok = isinstance(value, str) and date.fromisoformat(value).isoformat() == value
     except ValueError:
         ok = False
     if not ok:
         raise ValueError(f"{field} must be an ISO date YYYY-MM-DD, got {value!r}")
+    return value
+
+
+def need_columns(frame: "pd.DataFrame", cols: Iterable[str], what: str) -> None:
+    """ValueError naming what and the columns of cols that frame lacks."""
+    missing = [c for c in cols if c not in frame.columns]
+    if missing:
+        raise ValueError(f"{what} lacks columns {missing}")
+
+
+def check_kind(kind: str) -> str:
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
+    return kind
+
+
+def day_before(day: str) -> str:
+    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+
+
+def next_day(day: str) -> str:
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 
 
 @dataclass(frozen=True)
@@ -47,10 +77,9 @@ class Instrument:
     tick_size: float | None = None
 
     def __post_init__(self):
-        if self.kind not in get_args(Kind):
-            raise ValueError(f"kind must be one of {get_args(Kind)}, got {self.kind!r}")
+        check_kind(self.kind)
         for field in ("listed", "delisted", "expiry"):
-            _check_iso(field, getattr(self, field))
+            check_iso(field, getattr(self, field))
         if self.kind in ("future", "option") and (self.underlying is None or self.expiry is None):
             raise ValueError(f"a {self.kind} needs underlying and expiry: {self.symbol}")
         if self.kind == "option":
@@ -74,7 +103,7 @@ class Action:
     def __post_init__(self):
         if self.kind not in get_args(ActionKind):
             raise ValueError(f"kind must be one of {get_args(ActionKind)}, got {self.kind!r}")
-        _check_iso("ex_date", self.ex_date)
+        check_iso("ex_date", self.ex_date)
         if self.kind == "dividend":
             if self.ratio is not None or self.amount is None or self.amount <= 0:
                 raise ValueError(f"a dividend needs amount > 0 and no ratio: {self.symbol} {self.ex_date}")
@@ -102,4 +131,4 @@ class SourceLimits:
             value = getattr(self, field)
             if value is not None and value <= 0:
                 raise ValueError(f"{field} must be > 0, got {value}")
-        _check_iso("history_start", self.history_start)
+        check_iso("history_start", self.history_start)

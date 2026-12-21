@@ -9,7 +9,6 @@ company is one name (links.resolve). A name with no usable series that day is sk
 have taken are counted as holes. The old build's file reading, pricing and splicing are not ported: the store holds every series.
 """
 
-import re
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Sequence
 from datetime import date, timedelta
@@ -18,26 +17,15 @@ import numpy as np
 import pandas as pd
 
 from marketdata.core.calendar import rebalance_dates
+from marketdata.core.models import check_iso, need_columns
 
-ISO = re.compile(r"\d{4}-\d{2}-\d{2}")
 MEMBER_COLS = ("date", "bucket", "symbol", "rank")
 USABLE_GAP_DAYS = 5  # the old universe builder's usable(): a row within this many calendar days before the date (a halt is not a death)
 
 
-def _need(frame: pd.DataFrame, cols: Iterable[str], what: str) -> None:
-    missing = [c for c in cols if c not in frame.columns]
-    if missing:
-        raise ValueError(f"{what} lacks columns {missing}")
-
-
 def _check_iso(field: str, values: Iterable[object]) -> None:
     for v in values:
-        try:
-            ok = isinstance(v, str) and ISO.fullmatch(v) is not None and date.fromisoformat(v).isoformat() == v
-        except ValueError:
-            ok = False
-        if not ok:
-            raise ValueError(f"{field} must be ISO dates YYYY-MM-DD, got {v!r}")
+        check_iso(field, v, optional=False)  # a non-string is refused too
 
 
 def _check_rules(rules: dict) -> tuple[float, list[dict]]:
@@ -73,8 +61,8 @@ def live_buckets(caps: pd.DataFrame, instruments: pd.DataFrame, as_of: str, rule
     (no date, no cap) are skipped here silently."""
     _check_iso("as_of", [as_of])
     min_days, buckets = _check_rules(rules)
-    _need(caps, ("symbol", "date", "market_cap"), "caps")
-    _need(instruments, ("symbol", "listed"), "instruments")
+    need_columns(caps, ("symbol", "date", "market_cap"), "caps")
+    need_columns(instruments, ("symbol", "listed"), "instruments")
     if instruments.symbol.duplicated().any():
         raise ValueError(f"instruments has duplicate symbols: {sorted(set(instruments.symbol[instruments.symbol.duplicated()]))[:5]}")
     on = caps.date[caps.date <= as_of]
@@ -99,7 +87,7 @@ def live_buckets(caps: pd.DataFrame, instruments: pd.DataFrame, as_of: str, rule
 def value_panel(values: pd.DataFrame, final: dict[str, str] | None = None) -> pd.DataFrame:
     """Date-by-symbol traded value (float32, dates ascending), renamed symbols merged into their final symbol (the larger value when
     both trade on a day). values: symbol, date (ISO), value; final: old symbol -> newest (links.resolve)."""
-    _need(values, ("symbol", "date", "value"), "values")
+    need_columns(values, ("symbol", "date", "value"), "values")
     sym = values.symbol
     if final:
         sym = sym.map(final).fillna(sym)
@@ -147,7 +135,7 @@ class Membership:
     unrestricted top slots went to names with no usable series (the survivorship bias left in)."""
 
     def __init__(self, table: pd.DataFrame, names: list[str], holes: dict[str, int] | None = None):
-        _need(table, MEMBER_COLS, "a membership table")
+        need_columns(table, MEMBER_COLS, "a membership table")
         self.names, self.table, self.holes = names, table, dict(holes or {})
         self.days, self._sets = [], []
         for day, g in table.groupby("date"):
@@ -225,7 +213,7 @@ def pit_membership(
     in values, as build used for the index's trading days). final: old symbol -> newest (links.resolve). usable(symbol, date): whether
     a usable price series exists (default: a values row on the date or within 5 calendar days before it, the old usable() on the
     name's own rows). scope_top: rank only names that were in the top scope_top at some month end, as build did (default: everyone)."""
-    _need(values, ("symbol", "date", "value"), "values")
+    need_columns(values, ("symbol", "date", "value"), "values")
     _check_iso("values date", pd.unique(values.date))
     if not sizes or any(not isinstance(n, int) or n < 0 for n in sizes.values()):
         raise ValueError(f"sizes must map bucket names to ints >= 0: {sizes}")

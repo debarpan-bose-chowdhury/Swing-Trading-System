@@ -36,9 +36,10 @@ from marketdata import config
 from marketdata.core.adjust import Mode
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import CONTRACT_KINDS  # their bars and panels carry open_interest
+from marketdata.core.models import check_iso as _iso
+from marketdata.core.models import check_kind as _kind
 from marketdata.core.universe import Membership, live_buckets
 from marketdata.read.checks import earlier as _earlier
-from marketdata.read.checks import iso as _iso
 from marketdata.read.checks import mode as _mode
 from marketdata.read.checks import pit_rules as _pit_rules
 from marketdata.read.checks import reads as _reads
@@ -46,19 +47,12 @@ from marketdata.read.factors import to_days, to_iso
 from marketdata.read.shared import Shared
 from marketdata.read.status import Status, build_status
 from marketdata.read.view import Cut
-from marketdata.storage.duckdb_store import KINDS
 
 PRICES = ("open", "high", "low", "close")
 PANEL_FIELDS = (*PRICES, "volume", "value")
 LONG_COLS = ["symbol", "date", "open", "high", "low", "close", "volume", "value", "source"]
 COMPAT_COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]  # today's COLS (the old ticker pipeline's and the old adjuster's)
 ACTION_COLS = ["symbol", "ex_date", "kind", "ratio", "amount", "source"]
-
-
-def _kind(kind: str) -> str:
-    if kind not in KINDS:
-        raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
-    return kind
 
 
 class MarketData:
@@ -94,7 +88,7 @@ class MarketData:
 
     def as_of(self, t: str) -> "MarketData":
         """A view of the data as of day t (ISO): nothing dated or learnt after t. A view of a view can only move earlier."""
-        _iso("as_of", t)
+        _iso("as_of", t, optional=False)
         if self.cut is not None and t > self.cut:
             raise ValueError(f"as_of {t} is after this view's day {self.cut}")
         return MarketData(self._shared, t)

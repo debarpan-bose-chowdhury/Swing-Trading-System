@@ -7,20 +7,14 @@ providers' and services.symbols' job; this module picks the symbol-change rows t
 resolves chains.
 """
 
-from collections.abc import Iterable
-
 import pandas as pd
+
+from marketdata.core.models import need_columns
 
 LINK_COLS = ("old", "new", "date", "source")
 ISIN_SOURCE = "ISIN"
 NSE_SOURCE = "nse_symbolchange"  # NSE's symbol-change file: exact links, dated on the day the new symbol applies from
 MANUAL_SOURCE = "manual"  # config symbolMap: exact links for renames the NSE file lacks
-
-
-def _need(frame: pd.DataFrame, cols: Iterable[str], what: str) -> None:
-    missing = [c for c in cols if c not in frame.columns]
-    if missing:
-        raise ValueError(f"{what} lacks columns {missing}")
 
 
 def _empty() -> pd.DataFrame:
@@ -31,7 +25,7 @@ def combine(*tables: pd.DataFrame) -> pd.DataFrame:
     """Stack link tables, strongest first (the first table to link an old symbol wins), and drop self-links and every link on a chain
     that returns to a symbol already on it (a cycle), so resolve never walks forever. Each table needs columns old and new."""
     for t in tables:
-        _need(t, ("old", "new"), "a link table")
+        need_columns(t, ("old", "new"), "a link table")
     used = [t for t in tables if len(t)]
     t = pd.concat(used, ignore_index=True) if used else _empty()
     t = t[t.old != t.new].drop_duplicates("old", keep="first").reset_index(drop=True)
@@ -48,7 +42,7 @@ def combine(*tables: pd.DataFrame) -> pd.DataFrame:
 
 def resolve(links: pd.DataFrame) -> dict[str, str]:
     """old symbol -> the newest symbol of its chain (links: old, new; one row per old symbol, as combine gives)."""
-    _need(links, ("old", "new"), "links")
+    need_columns(links, ("old", "new"), "links")
     nxt = dict(zip(links.old, links.new, strict=True))
     out = {}
     for old in nxt:
@@ -67,9 +61,9 @@ def new_links(stored: pd.DataFrame, manual: pd.DataFrame, nse: pd.DataFrame, fir
     at the map's date, else the NSE file's latest. A pair the store already holds exact (seen on consecutive sessions by the ISIN
     chain, or added from either file) or refused is left out, as is a row whose (old, new, date) is stored at all, so a re-run adds
     nothing. stored: Store.links() (old, new, date, source, refused, inferred); manual and nse: old, new, date."""
-    _need(stored, ("old", "new", "date", "refused", "inferred"), "stored links")
+    need_columns(stored, ("old", "new", "date", "refused", "inferred"), "stored links")
     for frame, what in ((manual, "the manual map"), (nse, "the symbol-change rows")):
-        _need(frame, ("old", "new", "date"), what)
+        need_columns(frame, ("old", "new", "date"), what)
     nse = nse[~nse.old.isin(set(manual.old))].sort_values("date", ascending=False, kind="stable")
     rows = pd.concat([manual[["old", "new", "date"]].assign(source=MANUAL_SOURCE), nse[["old", "new", "date"]].assign(source=NSE_SOURCE)], ignore_index=True)
     rows = rows[(rows.old != rows.new) & (rows.date >= first) & (rows.date <= last)].drop_duplicates(["old", "new"], keep="first")

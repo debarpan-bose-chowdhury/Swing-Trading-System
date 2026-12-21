@@ -33,9 +33,9 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import NamedTuple, get_args
+from typing import NamedTuple
 
 import duckdb
 import numpy as np
@@ -43,7 +43,7 @@ import pandas as pd
 
 from marketdata.core.calendar import IST, STATUSES
 from marketdata.core.links import ISIN_SOURCE, combine, resolve
-from marketdata.core.models import BAR_COLS, CAP_COLS, SURV_COLS, TRI_COLS, Action, Instrument, Kind
+from marketdata.core.models import BAR_COLS, CAP_COLS, KINDS, SURV_COLS, TRI_COLS, Action, Instrument, check_iso, check_kind, day_before, need_columns
 from marketdata.core.names import kept_links
 from marketdata.errors import Busy
 from marketdata.storage import migrations
@@ -53,7 +53,6 @@ DB_NAME = "marketdata.duckdb"
 REPO = Path(__file__).resolve().parents[2]
 TEXT_MAX = 500  # longest error or detail text kept in runs, calls and issues
 FIRST_WAIT, LONGEST_WAIT = 0.05, 2.0  # seconds between open attempts: doubling from the first, capped at the longest
-KINDS = get_args(Kind)
 RUN_STATUSES = ("ok", "failed", "partial", "behind")
 RUN_KINDS = ("run", "maintenance")  # an update or backfill; a write by hand (import-tri, clear-refusal), never "the last run"
 ENDED_UNFINISHED = "ended without finishing (crash or power cut)"  # a run whose mark the next run closes (start_run)
@@ -115,29 +114,6 @@ def _open_here(path: str, read_only: bool) -> bool:
         return _OPEN.get(path, [0, 0])[int(read_only)] > 0
 
 
-def _iso(field: str, value: str | None) -> None:
-    if value is None:
-        return
-    try:
-        ok = isinstance(value, str) and date.fromisoformat(value).isoformat() == value
-    except ValueError:
-        ok = False
-    if not ok:
-        raise ValueError(f"{field} must be an ISO date YYYY-MM-DD, got {value!r}")
-
-
-def _kind(kind: str) -> str:
-    if kind not in KINDS:
-        raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
-    return kind
-
-
-def _need(frame: pd.DataFrame, cols: Iterable[str], what: str) -> None:
-    missing = [c for c in cols if c not in frame.columns]
-    if missing:
-        raise ValueError(f"{what} lacks columns {missing}")
-
-
 def _retryable(exc: Exception, path: str, read_only: bool) -> bool:
     """True when opening failed only because another connection holds the file: another process's lock, or (in this process) an
     open connection of the other read_only mode."""
@@ -183,10 +159,6 @@ def _same_issuer(a: str | None, b: str | None) -> bool:
 
 def _same_security(a: str | None, b: str | None) -> bool:
     return _same_isin_prefix(a, b, 9)
-
-
-def _day_before(day: str) -> str:
-    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
 
 
 def _conflict(link: "_Link", day: str, why: str) -> str:
@@ -310,7 +282,7 @@ class _Ids:
         them takes a side no instrument held when the link was judged before (a later holder of a side already held is a reuser)."""
         pairs, old_held, new_held = [], link.old_held, link.new_held
         for kind in KINDS:
-            a, b = self.pick(kind, link.old, _day_before(link.date)), self.pick(kind, link.new, link.date)
+            a, b = self.pick(kind, link.old, day_before(link.date)), self.pick(kind, link.new, link.date)
             if a is not None and (self.rows[a]["listed"] or "") >= link.date:
                 a = None  # listed on or after the link: a later reuser of old, which can't have held it the day before
             old_held, new_held = old_held or a is not None, new_held or b is not None
@@ -534,7 +506,7 @@ class Store:
         Ctrl-C included). day is the session written (None for writes not tied to one, e.g. a backfill: then a bar's first_seen is its
         own date). The run's runs row (of kind, one of RUN_KINDS) counts the write as ok or failed; calls and issues logged inside are
         kept even when it fails (the merge issues of add_links only when it commits)."""
-        _iso("day", day)
+        check_iso("day", day)
         if kind not in RUN_KINDS:
             raise ValueError(f"run kind must be one of {RUN_KINDS}, got {kind!r}")
         with self._writing() as con:
@@ -634,7 +606,7 @@ class Store:
         """instrument_id, BAR_COLS (symbol = the current symbol), source; ids None = every instrument; start, end inclusive (None =
         open); as_of keeps bars dated on or before it. open_interest is float64 (NaN for stocks)."""
         for f, v in (("start", start), ("end", end), ("as_of", as_of)):
-            _iso(f, v)
+            check_iso(f, v)
         where, params = _where(
             ("b.instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)), ("b.date >= ?::DATE", start), ("b.date <= ?::DATE", _cut(end, as_of))
         )
@@ -649,7 +621,7 @@ class Store:
         """Actions with ex-dates from start to end (inclusive, None = open), under the current symbol; as_of keeps those with ex-date
         and first_seen on or before it, so an action announced late is invisible before the store knew it."""
         for f, v in (("start", start), ("end", end), ("as_of", as_of)):
-            _iso(f, v)
+            check_iso(f, v)
         where, params = _where(
             ("a.instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)),
             ("a.ex_date >= ?::DATE", start),
@@ -668,7 +640,7 @@ class Store:
         """instrument_id, the Instrument fields (underlying as its current symbol) and underlying_id, by symbol. as_of keeps the
         instruments listed on that day: listed on or before it (or unknown) and not delisted (delisted is the first day off the list).
         No source sets delisted yet, so as_of drops no instrument for having left (architecture.md, known shortcuts)."""
-        _iso("as_of", as_of)
+        check_iso("as_of", as_of)
         where, params = _where(
             ("i.kind = ?", kind), ("(i.listed IS NULL OR i.listed <= ?::DATE)", as_of), ("(i.delisted IS NULL OR i.delisted > ?::DATE)", as_of)
         )
@@ -682,7 +654,7 @@ class Store:
 
     def caps(self, as_of: str | None = None) -> pd.DataFrame:
         """instrument_id, CAP_COLS, source: the snapshot on the newest date on or before as_of (None = the newest stored)."""
-        _iso("as_of", as_of)
+        check_iso("as_of", as_of)
         where, params = _where(("date <= ?::DATE", as_of))
         return self._frame(
             f"WITH d AS (SELECT max(date) AS date FROM market_caps{where})"
@@ -699,7 +671,7 @@ class Store:
     def surveillance(self, as_of: str | None = None) -> pd.DataFrame:
         """instrument_id, SURV_COLS, source: the snapshot on the newest date on or before as_of (None = the newest stored). The lists
         arrive together, one snapshot a session, so a list with no rows on that date was empty then, not unknown."""
-        _iso("as_of", as_of)
+        check_iso("as_of", as_of)
         where, params = _where(("date <= ?::DATE", as_of))
         return self._frame(
             f"WITH d AS (SELECT max(date) AS date FROM surveillance{where})"
@@ -710,8 +682,8 @@ class Store:
 
     def tri(self, name: str, start: str | None, end: str | None) -> pd.DataFrame:
         """TRI_COLS and source for one total return index, start to end inclusive (None = open)."""
-        _iso("start", start)
-        _iso("end", end)
+        check_iso("start", start)
+        check_iso("end", end)
         where, params = _where(('"index" = ?', name), ("date >= ?::DATE", start), ("date <= ?::DATE", end))
         return self._frame(f'SELECT "index", CAST(date AS VARCHAR) AS date, value, source FROM tri{where} ORDER BY date', params)
 
@@ -720,7 +692,7 @@ class Store:
         (None = the newest), None when there is none."""
         if dataset not in LAST_SESSION:
             raise ValueError(f"dataset must be one of {sorted(LAST_SESSION)}, got {dataset!r}")
-        _iso("as_of", as_of)
+        check_iso("as_of", as_of)
         table, col, fixed = LAST_SESSION[dataset]
         conds = [c for c in (fixed, f"{col} <= ?::DATE" if as_of else None) if c]
         where = " WHERE " + " AND ".join(conds) if conds else ""
@@ -729,8 +701,8 @@ class Store:
 
     def bar_dates(self, start: str, end: str, ids: Iterable[int] | None = None) -> set[str]:
         """The dates from start to end (inclusive) with a stored bar: of the instruments ids, else of any stock."""
-        _iso("start", start)
-        _iso("end", end)
+        check_iso("start", start)
+        check_iso("end", end)
         who = ("b.instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)) if ids is not None else ("i.kind = ?", "equity")
         where, params = _where(who, ("b.date >= ?::DATE", start), ("b.date <= ?::DATE", end))
         rows = self._frame(f"SELECT DISTINCT CAST(b.date AS VARCHAR) AS date FROM bars b JOIN instruments i USING (instrument_id){where}", params)
@@ -739,7 +711,7 @@ class Store:
     def bar_spans(self, as_of: str | None = None) -> pd.DataFrame:
         """instrument_id, kind, first, last, newest for each instrument with a bar: its first bar, its newest bar on or before as_of (None
         when it has none by then; as_of None: the newest) and its newest bar of all (ISO text)."""
-        _iso("as_of", as_of)
+        check_iso("as_of", as_of)
         cut = "b.date <= ?::DATE" if as_of else "true"
         return self._frame(
             f"SELECT b.instrument_id, i.kind, CAST(min(b.date) AS VARCHAR) AS first, CAST(max(b.date) FILTER (WHERE {cut}) AS VARCHAR) AS last,"
@@ -755,8 +727,8 @@ class Store:
         bad = [f for f in fields if f not in ("open", "high", "low", "close", "prev_close", "volume", "value", "open_interest")]
         if bad:
             raise ValueError(f"bar_arrays fields must be bar columns, got {bad}")
-        _iso("start", start)
-        _iso("end", end)
+        check_iso("start", start)
+        check_iso("end", end)
         where, params = _where(("instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)), ("date >= ?::DATE", start), ("date <= ?::DATE", end))
         cols = "".join(f", CAST({f} AS DOUBLE) AS {f}" for f in fields)
         with self._reading() as con:
@@ -767,7 +739,7 @@ class Store:
         """As actions(), as a frame keyed by instrument_id: instrument_id, ex_date, kind, ratio, amount, source (two instruments may
         share a current symbol, so ids, not symbols, say whose an action is)."""
         for f, v in (("start", start), ("end", end), ("as_of", as_of)):
-            _iso(f, v)
+            check_iso(f, v)
         where, params = _where(
             ("instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)),
             ("ex_date >= ?::DATE", start),
@@ -784,7 +756,7 @@ class Store:
         """instrument_id, date, close (raw): the only bars an adjustment factor depends on, for the instruments of ids with an action
         visible as of as_of (action_frame's cut): their first and newest bar on or before as_of, and for each such action the bar before
         its ex-date and the first bar on or after it. Factors computed on these rows equal those of the whole series on them."""
-        _iso("as_of", as_of)
+        check_iso("as_of", as_of)
         acts, params = _where(("instrument_id IN (SELECT unnest(?::BIGINT[]))", _id_list(ids)), ("ex_date <= ?::DATE", as_of), ("first_seen <= ?::DATE", as_of))
         cut = " WHERE date <= ?::DATE" if as_of else ""
         return self._frame(
@@ -804,7 +776,7 @@ class Store:
 
     def known_after(self, ids: Iterable[int], day: str) -> set[int]:
         """The instruments of ids the store knew after day: with a bar dated after it, or, with no bar at all, first seen after it."""
-        _iso("day", day)
+        check_iso("day", day)
         rows = self._frame(
             "SELECT instrument_id FROM instruments i WHERE instrument_id IN (SELECT unnest(?::BIGINT[])) AND CASE"
             " WHEN EXISTS (SELECT 1 FROM bars b WHERE b.instrument_id = i.instrument_id)"
@@ -844,7 +816,7 @@ class Store:
 
     def issues(self, since: str | None = None, kinds: Iterable[str] | None = None) -> pd.DataFrame:
         """Issues about days on or after since (None = all), of kinds (None = all), in the order logged."""
-        _iso("since", since)
+        check_iso("since", since)
         where, params = _where(("date >= ?::DATE", since), ("kind IN (SELECT unnest(?::VARCHAR[]))", None if kinds is None else list(kinds)))
         return self._frame(
             "SELECT issue_id, run_id, CAST(date AS VARCHAR) AS date, kind, symbol, source, detail, CAST(logged AS VARCHAR) AS logged"
@@ -969,7 +941,7 @@ class Writer:
         symbols are told is left to the ISIN judge (upsert_instruments, add_links). Returns the links refused (old, new, date). Call
         it before the day's instruments are stored, so that day resolves without them."""
         self._open()
-        _iso("day", day)
+        check_iso("day", day)
         names, isin = sorted({str(s) for s in symbols}), {str(s) for s in told}
         crossed = self._con.execute(
             "SELECT old, new, CAST(date AS VARCHAR), source FROM symbol_links WHERE NOT refused AND source <> ? AND date > CAST(? AS DATE)"
@@ -1016,8 +988,8 @@ class Writer:
 
     def _keyed(self, df: pd.DataFrame, cols: Iterable[str], key: list[str], source: str | None, what: str, kind: str) -> pd.DataFrame:
         """df's cols with instrument_id for symbol and a source column; ValueError on a missing column, source or a repeated key."""
-        _kind(kind)
-        _need(df, cols, what)
+        check_kind(kind)
+        need_columns(df, cols, what)
         out = df[list(cols)].copy()
         if "source" in df.columns:
             out["source"] = df["source"].to_numpy()
@@ -1037,14 +1009,14 @@ class Writer:
         """The symbols of kind no instrument answers to (its symbol, or an older one linked to it), sorted: rows of them would make
         upsert_bars refuse the frame. Sees this write's own changes."""
         self._open()
-        idx = self._index((_kind(kind),))
+        idx = self._index((check_kind(kind),))
         return sorted({str(s) for s in symbols if not idx.spans(kind, s)})
 
     def ids(self, symbols: Iterable[str], days: Iterable[str], kind: str = "equity") -> list[int]:
         """The instrument_id each (symbol, day) row of kind would be stored under, as the upserts map it (an older symbol finds its
         instrument); ValueError names an unknown symbol (see unknown). Sees this write's own changes."""
         self._open()
-        return self._ids(pd.Series(list(symbols), dtype=object), pd.Series(list(days), dtype=object), _kind(kind)).tolist()
+        return self._ids(pd.Series(list(symbols), dtype=object), pd.Series(list(days), dtype=object), check_kind(kind)).tolist()
 
     def upsert_bars(self, df: pd.DataFrame, source: str | None = None, *, kind: str = "equity") -> None:
         """BAR_COLS (+ source) of instruments of one kind. A stored (instrument, date) is replaced, values and source; its first_seen
@@ -1070,8 +1042,8 @@ class Writer:
         when a later call corrects the ratio or amount: actions are not versioned, so an as-of read before the correction sees the
         corrected values. The source router must therefore not store a backup source's action over the primary's."""
         self._open()
-        _kind(kind)
-        _iso("first_seen", first_seen)
+        check_kind(kind)
+        check_iso("first_seen", first_seen)
         if not actions:
             return
         ids = self._ids(pd.Series([a.symbol for a in actions], dtype=object), pd.Series([a.ex_date for a in actions], dtype=object), kind)
@@ -1205,7 +1177,7 @@ class Writer:
         that no instrument holds yet is judged when upsert_instruments stores one there. Merge issues are kept only if the write
         commits. inferred: the links' dates are inferred, not seen (see keep_one_link); a link stored again as seen is seen."""
         self._open()
-        _need(df, ("old", "new", "date"), "links")
+        need_columns(df, ("old", "new", "date"), "links")
         frame = df[["old", "new", "date"]].copy()
         frame["source"] = df["source"].to_numpy() if "source" in df.columns else source
         frame["inferred"] = inferred
@@ -1215,7 +1187,7 @@ class Writer:
         if frame.empty:
             return
         for d in pd.unique(frame["date"]):
-            _iso("link date", d)
+            check_iso("link date", d)
         stored = set(self._con.sql("SELECT old, new, CAST(date AS VARCHAR) FROM symbol_links").fetchall())
         fresh = [_Link(r.old, r.new, r.date, r.source) for r in frame.itertuples(index=False) if (r.old, r.new, r.date) not in stored]
         before = self._index()
@@ -1323,7 +1295,7 @@ class Writer:
         if bad:
             raise ValueError(f"calendar status must be one of {STATUSES}: {dict(list(bad.items())[:3])}")
         for d in days:
-            _iso("calendar date", d)
+            check_iso("calendar date", d)
         if days:
             frame = pd.DataFrame({"date": list(days), "status": list(days.values())})
             self._insert(frame, "INSERT INTO calendar SELECT CAST(date AS DATE), status FROM _md_in ON CONFLICT (date) DO UPDATE SET status = excluded.status")
@@ -1345,7 +1317,7 @@ class Writer:
     def upsert_tri(self, df: pd.DataFrame, source: str | None = None) -> None:
         """TRI_COLS (+ source), keyed (index, date); a stored row is replaced."""
         self._open()
-        _need(df, TRI_COLS, "tri")
+        need_columns(df, TRI_COLS, "tri")
         if df.empty:
             return
         frame = df[list(TRI_COLS)].copy()
@@ -1385,7 +1357,7 @@ class Writer:
         """Record an issue (a rejected row, a gap, drift) about date (default: the write's day, else today in IST); kept even when the
         write fails."""
         self._open()
-        _iso("date", date)
+        check_iso("date", date)
         self._issues.append((True, self._issue(kind, detail, symbol, date, source)))
 
     def _note(self, kind: str, detail: str, symbol: str | None) -> None:

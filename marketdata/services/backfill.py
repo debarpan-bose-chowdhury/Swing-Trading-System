@@ -21,18 +21,19 @@ from the stored bars' traded value, so neither needs a pass of its own once the 
 
 import logging
 from collections.abc import Callable, Mapping
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 import pandas as pd
 
 from marketdata.config import CalendarRef, SourceSet, load_env
 from marketdata.core.calendar import IST, Calendar
+from marketdata.core.models import day_before, next_day
 from marketdata.core.ports import CorporateActions, DailyBars
 from marketdata.errors import Busy, NotPublished
 from marketdata.services import mailer, reference, steps, symbols
 from marketdata.services.actions import fetch_actions, store_actions
 from marketdata.services.daypass import day_pass
-from marketdata.services.history import FIRST_DAY, day_before, shift
+from marketdata.services.history import FIRST_DAY, shift
 from marketdata.services.run import CallLog, Run, RunResult, StepFailed, busy
 from marketdata.services.update import _aware, open_store, sources_for
 from marketdata.storage.duckdb_store import Store
@@ -260,7 +261,7 @@ def actions_pass(run: Run, start: str) -> None:
     symbols = sorted(run.store.instruments("equity").symbol)
     span = (run.store.mark("backfillActions") or "").split()
     lo, hi = (span[0], span[1]) if len(span) == 2 else (None, None)
-    passes = [list(reversed(chunks(start, day_before(lo)))) if lo and start < lo else [], chunks(_next_day(hi), through) if hi and hi < through else []]
+    passes = [list(reversed(chunks(start, day_before(lo)))) if lo and start < lo else [], chunks(next_day(hi), through) if hi and hi < through else []]
     if lo is None:
         passes = [[], chunks(start, through)]
     failed = []
@@ -301,6 +302,3 @@ def actions_pass(run: Run, start: str) -> None:
     with run.write(None, data=False) as w:
         w.set_mark("corporateActions", through)
 
-
-def _next_day(day: str) -> str:
-    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()

@@ -2,7 +2,6 @@
 
 import functools
 from collections.abc import Callable
-from datetime import date
 from typing import Any
 
 PIT_RULES = ("sizes", "rankWindow", "rankMinObs", "excludePattern", "scopeTop")
@@ -17,16 +16,6 @@ def reads(method: Callable) -> Callable:
             return method(self, *args, **kwargs)
 
     return call
-
-
-def iso(field: str, value: str) -> str:
-    try:
-        ok = isinstance(value, str) and date.fromisoformat(value).isoformat() == value
-    except ValueError:
-        ok = False
-    if not ok:
-        raise ValueError(f"{field} must be an ISO date YYYY-MM-DD, got {value!r}")
-    return value
 
 
 def earlier(a: str | None, b: str | None) -> str | None:

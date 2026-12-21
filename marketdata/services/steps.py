@@ -7,10 +7,10 @@ import numpy as np
 import pandas as pd
 
 from marketdata.core.links import ISIN_SOURCE, NSE_SOURCE
-from marketdata.core.models import BAR_COLS, Instrument
+from marketdata.core.models import BAR_COLS, Instrument, day_before
 from marketdata.core.validate import Rejection
 from marketdata.errors import NotPublished
-from marketdata.services.history import BENCHMARK, day_before, next_session
+from marketdata.services.history import BENCHMARK, next_session
 from marketdata.services.run import Run, StepFailed
 from marketdata.storage.duckdb_store import Writer
 

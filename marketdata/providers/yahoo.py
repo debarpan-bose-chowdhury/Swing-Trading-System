@@ -28,13 +28,12 @@ import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
-from marketdata.core.models import BAR_COLS, Action, SourceLimits
+from marketdata.core.models import BAR_COLS, Action, SourceLimits, next_day
 from marketdata.errors import Paused, RateLimited, SourceError
 from marketdata.providers.http import CallRecord
 
@@ -160,10 +159,6 @@ def _empty() -> pd.DataFrame:
     return pd.DataFrame({c: pd.Series(dtype=object if c in ("symbol", "date") else float) for c in BAR_COLS})
 
 
-def _next_day(day: str) -> str:
-    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
-
-
 def _ratios(d: pd.DataFrame) -> np.ndarray:
     """Each row's split ratio (1 where there is none) from a ticker frame's Stock Splits column."""
     splits = pd.to_numeric(d.get("Stock Splits", pd.Series(0.0, index=d.index)), errors="coerce").fillna(0.0).to_numpy(np.float64)
@@ -227,7 +222,7 @@ class Yahoo:
     # --- downloads ------------------------------------------------------------------------------------------------
     def _bars(self, tickers: dict[str, str], start: str, last: str, index: bool = False) -> pd.DataFrame:
         """BAR_COLS from start to last. Stocks are downloaded to today and made raw (_unsplit); indices to last, as given."""
-        raw = self._fetch(list(tickers), start=start, end=_next_day(last)) if index else self._fetch(list(tickers), start=start)
+        raw = self._fetch(list(tickers), start=start, end=next_day(last)) if index else self._fetch(list(tickers), start=start)
         frames = []
         for symbol, given in _per_ticker(raw, tickers):
             answer = given if index else _unsplit(given)

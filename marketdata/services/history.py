@@ -4,16 +4,13 @@ refusals that outlast a run, and why stored history can't be trusted. Imports on
 from datetime import date, timedelta
 
 from marketdata.core.calendar import Calendar
+from marketdata.core.models import day_before
 from marketdata.storage.duckdb_store import Store
 
 FIRST_DAY = "2007-09-17"  # config historyStart's default
 BENCHMARK = "NIFTY 50"  # its newest bar missing is "behind" (live regime checks read it); another index's lag is a note
 DORMANT_AFTER = 5  # sessions; config quality.dormantAfterSessions overrides
 REFUSED, CLEARED = "source_refused", "source_cleared"
-
-
-def day_before(day: str) -> str:
-    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
 
 
 def next_session(calendar: Calendar, day: str) -> str:

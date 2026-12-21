@@ -3,8 +3,9 @@
 import pandas as pd
 
 from marketdata.core.calendar import Calendar
+from marketdata.core.models import day_before
 from marketdata.errors import NotPublished
-from marketdata.services.history import day_before, shift
+from marketdata.services.history import shift
 from marketdata.services.run import Run, StepFailed
 from marketdata.services.steps import BACKFILL_HINT, store_instruments
 from marketdata.storage.duckdb_store import Writer
