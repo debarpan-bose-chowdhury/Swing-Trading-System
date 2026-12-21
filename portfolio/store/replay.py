@@ -35,6 +35,16 @@ def load(store: EventStore, portfolio: str, cash: float = 0.0, rounding: Roundin
     return fold(Book(portfolio, cash, rounding, keep_log=True), (e for _, e in store.events(portfolio)))
 
 
+def load_upto(store: EventStore, portfolio: str, upto: str, cash: float = 0.0, rounding: Rounding = Rounding.PER_FILL) -> Book:
+    """The book of portfolio as of the end of day upto: the whole log replayed from an empty book, keeping only events dated on or
+    before upto (an event recorded later but dated earlier counts; one dated after upto, or a Reverse dated after it, does not).
+    The start cash and rounding come from the newest snapshot when there is one."""
+    found = store.latest_snapshot(portfolio)
+    if found is not None:
+        cash, rounding = found[1]["startCash"], Rounding(found[1]["rounding"])
+    return fold(Book(portfolio, cash, rounding, keep_log=True), (e for _, e in store.events(portfolio) if e.day <= upto))
+
+
 def _reaches_back(tail: list[Event]) -> bool:
     """Whether a Reverse in tail names a key that is not in tail (an event from before the snapshot)."""
     keys = {e.key for e in tail}

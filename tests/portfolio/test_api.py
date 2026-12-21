@@ -69,3 +69,33 @@ def test_a_key_recorded_with_other_values_refused():
                     "SIMULATED")
     with pytest.raises(ValueError, match="already recorded with other values"):
         p.record([changed], run(2))
+
+
+def test_book_upto_a_day_leaves_out_later_events():
+    p = open_portfolio("shadow", store=MemoryStore(), readonly=False)
+    p.record(events(), run(1))
+    later = [Event("shadow", "strategy", "2026-09-05", "CashFlow", "D1", {"type": "DEPOSIT", "amount": 500.0}, "MANUAL"),
+             Event("shadow", "strategy", "2026-09-05", "Reverse", "R1", {"keys": ["B1"]}, "SIMULATED"),
+             Event("shadow", "strategy", "2026-09-01", "CashFlow", "D0", {"type": "DEPOSIT", "amount": 7.0}, "MANUAL")]  # recorded late, dated early
+    p.record(later, run(2))
+    assert (p.book("2026-09-02").cash, sorted(p.book("2026-09-02").positions("strategy"))) == (806.0, ["A"])
+    assert (p.book().cash, p.book().positions("strategy")) == (1507.0, {})
+
+
+def test_record_with_builds_inside_the_lock_and_preview_records_nothing(tmp_path):
+    with open_portfolio("shadow", tmp_path / "home", readonly=False) as p:
+        p.record(events()[:1], run(1))
+        assert p.preview(events()[1:2]).cash == 799.0 and p.book().cash == 1000.0
+        seen = []
+
+        def build(q):
+            with pytest.raises(Busy):  # the lock is held while build reads
+                with exclusive_lock(tmp_path / "home" / LOCK):
+                    pass
+            seen.append(q.book().cash)
+            return events()[1:]
+
+        assert [e.key for e in p.record_with(build, run(2))] == ["B1", "V1"]
+        assert seen == [1000.0] and [r.id for r in p.runs("risk")] == ["r1", "r2"] and len(p.events()) == 3
+        assert p.journal_rows() == [] and p.last_good_sync_day() is None
+

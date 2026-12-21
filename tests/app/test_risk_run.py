@@ -14,6 +14,8 @@ from app.risk.common import Report
 from app.shared import record
 from app.shared.clock import IST
 from marketdata.errors import Busy
+from portfolio.api import open_portfolio
+from portfolio.store.memory import MemoryStore
 from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
 from tests.app.store_helpers import status_sessions
 
@@ -80,6 +82,34 @@ class GateTests(RunEnv):
         with self.assertRaisesRegex(ValueError, "nav_actual.csv"):
             run.run(self.cfg, NOW, LOG, report, argparse.Namespace(force=False, check=False), self.md)
         self.assertFalse((self.risk / "signals").exists())
+
+    def test_a_shadow_start_whose_run_then_failed_is_not_started_again(self):
+        """Review of the record move, finding 1: the shadow is started once, from the record, whatever the state file says."""
+        with patch.object(run.record, "record_signal", side_effect=OSError("held")), self.assertRaises(OSError):
+            self.run_risk()
+        self.ok()
+        with record.open_record(record.SHADOW) as r:
+            self.assertEqual([e.day for e in r.events() if e.key == "OPEN"], [FRIDAY])
+        ladder = json.loads((self.risk / "state/ladder_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(ladder["shadowStartDate"], FRIDAY)
+
+    def test_old_shadow_history_or_state_without_a_shadow_in_the_record_is_refused(self):
+        """Finding 3: an empty shadow in the record does not continue the old shadow's NAV history or state."""
+        self.ok()
+        with patch.object(run.shadow, "start_day", return_value=None):
+            with self.assertRaisesRegex(ValueError, "nav_shadow.csv"):
+                self.run_risk(force=True)
+            (self.risk / "nav/nav_shadow.csv").unlink()
+            with self.assertRaisesRegex(ValueError, "holds no shadow"):
+                self.run_risk(force=True)
+
+    def test_a_rerun_does_not_count_cash_recorded_for_a_later_day(self):
+        """Finding 2: the run's book is the record as of asof, so a deposit dated after it waits for its own day."""
+        first = self.ok() and self.signals()["nav"]
+        self.flows([("2026-01-01", "OPENING", 700000), ("2026-09-26", "DEPOSIT", 50000)])
+        self.run_risk(force=True)
+        again = self.signals()["nav"]
+        self.assertEqual((again["cashInr"], again["navInr"]), (first["cashInr"], first["navInr"]))
 
     def test_a_store_behind_asof_is_a_gate_naming_the_missing_sessions(self):
         for t, f in list(self.prices.items()):
@@ -523,6 +553,17 @@ class HousekeepingTests(RunEnv):
         backup = self.risk / "backup" / "2026-09-25"
         for sub in ("state/ladder_state.json", "nav/nav_actual.csv", "shadow/state/ladder_state.json"):
             self.assertTrue((backup / sub).exists(), sub)
+
+class RecordSignalTests(unittest.TestCase):
+    def test_a_signal_naming_a_ticker_and_side_twice_is_refused(self):
+        """Review finding 10: an Intent's key is the ticker and side, so a signal must name each pair once."""
+        p = open_portfolio("live", store=MemoryStore(), readonly=False)
+        sig = {"executionDate": "2026-09-28", "actions": [{"ticker": "A", "side": "BUY", "qty": 1}, {"ticker": "A", "side": "BUY", "qty": 2}]}
+        nav_row = {"positions_value": 0.0, "nav": 1.0, "flow": 0.0, "twr_index": 1.0}
+        with self.assertRaisesRegex(ValueError, "twice"):
+            record.record_signal(p, FRIDAY, sig, nav_row, {}, "risk-x", 7, "t", "t")
+        self.assertEqual(p.events(), [])
+
 
 
 if __name__ == "__main__":

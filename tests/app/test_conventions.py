@@ -221,12 +221,17 @@ def _layer_breaks(path: str, source: str) -> list[str]:
                or (n.split(".")[0] == "app" and not _within(n, allowed) and not (n == "app.analyst" and "app.analyst.costs" in allowed))}
     else:
         bad = set()
+    if top in ("app", "backtest", "hpo"):  # the portfolio through its public API, adapters, simulator and pure core only
+        bad |= {n for n in names if n.split(".")[0] == "portfolio" and n != "portfolio"
+                and not _within(n, ("portfolio.api", "portfolio.adapters", "portfolio.sim", "portfolio.core"))}
     return [f"{path}: imports {n}" for n in sorted(bad)]
 
 
 def test_layers():
     """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ and portfolio/ use at most app.cli and
-    app.fileio (portfolio's cost-model adapter also app.analyst.costs; its own rules are in tests/portfolio/test_boundary.py)."""
+    app.fileio (portfolio's cost-model adapter also app.analyst.costs; its own rules are in tests/portfolio/test_boundary.py); the
+    others reach the portfolio through portfolio.api, its adapters, its simulator and its pure core, never its store, services or
+    config."""
     assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") for b in _layer_breaks(path, source)] == []
 
 
@@ -235,12 +240,15 @@ def test_layers_catch_what_they_check():
     bad = [("app/x.py", "from backtest import run"), ("app/x.py", "import hpo.core"), ("backtest/x.py", "from hpo.core import files"),
            ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.shared import market"), ("marketdata/x.py", "import backtest"),
            ("portfolio/x.py", "from app.shared import market"), ("portfolio/x.py", "import backtest.run"), ("portfolio/x.py", "from app.analyst import costs"),
-           ("portfolio/adapters/app_costs.py", "from app.analyst import ledger"), ("marketdata/x.py", "from app import shared")]
+           ("portfolio/adapters/app_costs.py", "from app.analyst import ledger"), ("marketdata/x.py", "from app import shared"),
+           ("app/x.py", "from portfolio.store import replay"), ("app/x.py", "from portfolio import config"),
+           ("backtest/x.py", "import portfolio.services.sync")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
     good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
             ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/adapters/app_costs.py", "from app.analyst import costs"),
-            ("portfolio/x.py", "from app.cli import Busy"), ("marketdata/x.py", "from app.fileio import write_text_atomic")]
+            ("portfolio/x.py", "from app.cli import Busy"), ("marketdata/x.py", "from app.fileio import write_text_atomic"),
+            ("app/x.py", "from portfolio.api import Event, open_portfolio"), ("backtest/x.py", "from portfolio.core.lots import Lot")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
 

@@ -5,11 +5,15 @@ store; its book is rebuilt from the newest snapshot plus the events after it, an
         view = p.view("2026-09-21", closes)
     with open_portfolio("shadow", readonly=False) as p:
         p.record(events, run)                  # under the writer lock, one transaction, with a snapshot
+        p.record_with(build, run)              # build(p) reads the record and returns the events, inside the same lock
+
+Callers use this module (and the adapters) only; Event and RunRecord are re-exported here so they need not reach into the
+store or the core.
 
 `store` lets a caller use its own store (MemoryStore for tests and the backtest); it is not closed here.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -21,7 +25,9 @@ from portfolio.core.money import Rounding
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.view import PortfolioView, view_of
 from portfolio.store import replay
-from portfolio.store.sqlite import SqliteStore, writer_lock
+from portfolio.store.sqlite import FILE, SqliteStore, writer_lock
+
+__all__ = ["Book", "Event", "Portfolio", "PortfolioView", "Rounding", "RunRecord", "check_cash_flows", "exists", "open_portfolio"]
 
 
 class Portfolio:
@@ -39,9 +45,25 @@ class Portfolio:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    def book(self) -> Book:
-        """The book now (newest snapshot plus the events after it)."""
+    def book(self, upto: str | None = None) -> Book:
+        """The book now (newest snapshot plus the events after it); with upto, as of the end of that day (a full replay of the
+        events dated on or before it), so a rerun of an earlier day does not see what was recorded for later days."""
+        if upto is not None:
+            return replay.load_upto(self.store, self.name, upto, rounding=self.rounding)
         return replay.load(self.store, self.name, rounding=self.rounding)
+
+    def preview(self, events: Sequence[Event]) -> Book:
+        """The book as it would be after events (nothing is recorded)."""
+        book = replay.load(self.store, self.name, rounding=self.rounding, then=events)
+        return fold(book, events)
+
+    def events(self) -> list[Event]:
+        """Every event of this portfolio, in the order recorded (reversed ones included: book().voided names them)."""
+        return [e for _, e in self.store.events(self.name)]
+
+    def runs(self, command: str | None = None) -> list[RunRecord]:
+        """The run rows (all portfolios share them), oldest first; command filters by the command that wrote them."""
+        return self.store.runs(command)
 
     def view(self, asof: str, closes: Mapping[str, float], last: Mapping[str, float] | None = None) -> PortfolioView:
         """The read-only view on asof at closes (ticker -> close); a holding without one is valued at last, else at cost."""
@@ -56,12 +78,21 @@ class Portfolio:
             raise PermissionError(f"portfolio {self.name!r} is open read-only: open it with readonly=False to record")
         if any(e.portfolio != self.name for e in events):
             raise ValueError(f"every event must belong to portfolio {self.name!r}")
+        return self.record_with(lambda _: events, run)
+
+    def record_with(self, build: Callable[["Portfolio"], Sequence[Event]], run: RunRecord) -> list[Event]:
+        """record(build(self), run), with build run inside the writer lock: what it reads of the record cannot change before its
+        events are appended."""
+        if self.readonly:
+            raise PermissionError(f"portfolio {self.name!r} is open read-only: open it with readonly=False to record")
         with writer_lock(self.home) if self.home is not None else nullcontext():
+            events = list(build(self))
+            if any(e.portfolio != self.name for e in events):
+                raise ValueError(f"every event must belong to portfolio {self.name!r}")
             known = {e.key for _, e in self.store.events(self.name)}
             events = [e if e.run_id else replace(e, run_id=run.id) for e in events]  # as the store stamps them
             new = [e for e in events if e.key not in known and not known.add(e.key)]  # each key once, as the store keeps it
-            book = replay.load(self.store, self.name, rounding=self.rounding, then=new)
-            fold(book, new)
+            book = self.preview(new)
             day = max((e.day for e in new), default=None)
             snapshot = {"day": day, "state": book.snapshot()} if day else None
             return self.store.append(events, run, snapshot)
@@ -70,6 +101,33 @@ class Portfolio:
         """The newest sync run row (ok, partial or failed), or None: the risk gate's input."""
         runs = self.store.runs("sync")
         return runs[-1] if runs else None
+
+    def journal_rows(self, book: Book | None = None) -> list[dict]:
+        """The realised journal (one row per lot piece sold) of book (default: the book now), as `python -m portfolio export`
+        writes it, without notes."""
+        from portfolio.services import exports
+
+        book = book if book is not None else self.book()
+        writeoffs = frozenset(e.key for e in self.events() if e.kind == "WriteOff")
+        return exports.journal_rows(book, {}, writeoffs)
+
+    def last_good_sync_day(self) -> str | None:
+        """The day of the newest ok or partial sync, or None."""
+        good = [r.summary.get("day") for r in self.store.runs("sync") if r.status in ("ok", "partial") and r.summary.get("day")]
+        return max(good) if good else None
+
+
+def check_cash_flows(today: str) -> None:
+    """Read the configured cash-flow file as the sync reads it (no record needed); ValueError naming what is wrong."""
+    from portfolio.services import inputs
+
+    inputs.read_cash_flows(Path(config.load_config()["cashFlowsFile"]), {}, today)
+
+
+def exists(home: Path | None = None) -> bool:
+    """Whether the record at home (default: the configured home) has been created."""
+    home = Path(home) if home is not None else Path(config.load_config()["home"])
+    return (home / FILE).exists()
 
 
 def open_portfolio(name: str = "live", home: Path | None = None, readonly: bool = True, store: EventStore | None = None,

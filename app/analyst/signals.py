@@ -23,7 +23,6 @@ from portfolio.adapters.marketdata import StoreActions
 SCHEMA_VERSION = 1
 EXCLUDED = ("inactive", "noRowOnRebalanceDate", "insufficientHistory", "noPriceData", "illiquid")
 TARGETS = re.compile(r"targets_(\d{4}-\d{2}-\d{2})\b")
-# Holdings snapshot row fields. UNVERIFIED until the Angel One probe has been run (Ledger phase).
 
 
 def is_last_attempt(now: datetime, cfg: dict) -> bool:

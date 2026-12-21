@@ -4,6 +4,7 @@ dividends, splits and bonus issues like the live record, so the live-against-sha
 reverses that day's earlier fills first, so it is idempotent."""
 
 import hashlib
+import uuid
 from datetime import date
 from pathlib import Path
 
@@ -11,10 +12,7 @@ from app.risk.common import CARRY_OVER_DAYS, Account, Context, is_date, read_jso
 from app.risk.fills import fill_action
 from app.shared import record
 from portfolio.adapters.marketdata import StoreActions
-from portfolio.core.book import fold
-from portfolio.core.events import Event
-from portfolio.core.ports import RunRecord
-from portfolio.store import replay
+from portfolio.api import Event, RunRecord
 
 LOOKBACK_DAYS = CARRY_OVER_DAYS  # the shadow.carryOverDays default
 COMMAND = "shadow"
@@ -33,20 +31,29 @@ def account(cfg: dict, book, cash: float) -> Account:
     return Account("shadow", r / "state", risk_dir(cfg) / "nav" / "nav_shadow.csv", r / "signals", book, cash)
 
 
+def start_day() -> str | None:
+    """The day the shadow portfolio was started (its OPEN cash flow), or None when the record holds no shadow yet."""
+    with record.open_record(record.SHADOW) as rec:
+        return next((e.day for e in rec.events() if e.key == "OPEN"), None)
+
+
 def seed(cfg: dict, actual: Account, asof: str) -> None:
-    """Start: the actual book (SEED buys keeping their entry dates, UNKNOWN where none is known; no cash moves) and its cash."""
+    """Start: the actual book (SEED buys keeping their entry dates, UNKNOWN where none is known; no cash moves) and its cash. Only
+    for a record with no shadow yet (start_day() is None); the run id is unique, so a start the run then fails after is not
+    retried (the next run sees start_day() set)."""
     events = [Event(record.SHADOW, "strategy", asof, "CashFlow", "OPEN", {"type": "OPENING", "amount": round(actual.cash, 2)}, "MANUAL")]
     for r in actual.book.itertuples():
         known = is_date(r.entry_date)
         events.append(Event(record.SHADOW, "strategy", r.entry_date if known else asof, "Buy", f"SEED-strategy-{r.ticker}",
                             {"ticker": r.ticker, "qty": int(r.qty), "price": float(r.avg_price), "charges": 0.0, "cashDelta": 0.0},
                             "SEED" if known else "UNKNOWN"))
+    run = RunRecord(f"shadow-start-{asof}-{uuid.uuid4().hex[:6]}", COMMAND, asof, asof, "ok", {"day": asof, "start": True})
     with record.open_record(record.SHADOW, readonly=False) as rec:
-        rec.record(events, RunRecord(f"shadow-start-{asof}", COMMAND, asof, asof, "ok", {"day": asof, "start": True}))
+        rec.record(events, run)
 
 
 def _last_day(rec) -> str | None:
-    days = [r.summary.get("day") for r in rec.store.runs(COMMAND) if r.summary.get("day")]
+    days = [r.summary.get("day") for r in rec.runs(COMMAND) if r.summary.get("day")]
     return max(days) if days else None
 
 
@@ -55,7 +62,10 @@ def apply(ctx: Context, run_id: str) -> Account:
     shadow account valued from its book."""
     cfg, asof, c = ctx.cfg, ctx.asof, ctx.cfg["costs"]
     carry, tag = carry_over_days(cfg), hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
-    with record.open_record(record.SHADOW, readonly=False) as rec:
+    new: list[tuple[str, str]] = []
+
+    def build(rec) -> list[Event]:
+        new.clear()  # what this build adds (build runs once, under the writer lock)
         book = rec.book()
         events: list[Event] = []
         today = record.day_events(rec, book, asof, ("SIM",))
@@ -65,12 +75,10 @@ def apply(ctx: Context, run_id: str) -> Account:
         held_names = {t for part in ("strategy", "own") for t in book.positions(part)}
         if last is not None and last < asof:
             events += StoreActions(ctx.store, record.SHADOW).actions(held_names, last, asof)
-        book = replay.load(rec.store, record.SHADOW, then=events)
-        fold(book, events)
+        book = rec.preview(events)
         done = record.fills_frame(rec, book)
         cash, held = book.cash, {t: p.qty for t, p in book.positions("strategy").items()}
         files = sorted(f for f in (root(cfg) / "signals").glob("signals_*.json") if "superseded" not in f.name)
-        new = []
         for f in files:
             sig = read_json_or_none(f)
             if not sig or sig["asOf"] >= asof or sig["executionDate"] > asof or (date.fromisoformat(asof) - date.fromisoformat(sig["asOf"])).days > carry:
@@ -94,6 +102,9 @@ def apply(ctx: Context, run_id: str) -> Account:
                 events.append(Event(record.SHADOW, "strategy", asof, "Buy" if side == "BUY" else "Sell", f"SIM-{asof}-{t}-{side}-{tag}",
                                     {"ticker": t, "qty": qty, "price": fill["price"], "charges": fill["charges"], "cashDelta": fill["cash_delta"]},
                                     "SIMULATED"))
-        rec.record(events, RunRecord(f"{run_id}-shadow", COMMAND, asof, asof, "ok", {"day": asof, "fills": len(new)}))
+        return events
+
+    with record.open_record(record.SHADOW, readonly=False) as rec:
+        rec.record_with(build, RunRecord(f"{run_id}-shadow", COMMAND, asof, asof, "ok", {"day": asof}))
         book = rec.book()
     return account(cfg, record.book_frame(book), book.cash)

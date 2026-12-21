@@ -11,40 +11,27 @@ The record's home comes from the portfolio's config (PORTFOLIO_HOME, else portfo
 import hashlib
 from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
-from pathlib import Path
 
 import pandas as pd
 
-from portfolio import config as pconfig
+from portfolio.api import Book, Event, RunRecord, exists, open_portfolio
 from portfolio.api import Portfolio as Record
-from portfolio.api import open_portfolio
-from portfolio.core.book import Book
-from portfolio.core.events import Event
-from portfolio.core.ports import RunRecord
-from portfolio.services import exports
 
 LIVE, SHADOW = "live", "shadow"
 BOOK_COLS = ["ticker", "qty", "avg_price", "entry_date", "entry_source"]
 FILL_COLS = ["fill_key", "trade_date", "ticker", "side", "qty", "price", "kind"]
 JOURNAL_COLS = ["trade_id", "ticker", "qty", "entry_date", "entry_price", "exit_date", "exit_price", "pl", "pl_pct", "est_charges", "net_pl",
                 "source", "term"]
-TRADED_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # fills that moved money (a seed predates the record)
 JOURNAL_SOURCE = {"FILL": "FILLS", "CORRECTED": "MANUAL_VERIFIED", "ESTIMATED": "ESTIMATED", "WRITEOFF": "FILLS"}
-
-
-def home() -> Path:
-    return Path(pconfig.load_config()["home"])
 
 
 def open_record(name: str = LIVE, readonly: bool = True) -> Record:
     """The portfolio name in the configured home. A read of a home with no record yet is a ValueError naming it."""
-    return open_portfolio(name, home(), readonly=readonly)
+    return open_portfolio(name, readonly=readonly)
 
 
 def has_record() -> bool:
-    from portfolio.store.sqlite import FILE
-
-    return (home() / FILE).exists()
+    return exists()
 
 
 def book_frame(book: Book, part: str = "strategy") -> pd.DataFrame:
@@ -66,16 +53,14 @@ def flows(book: Book) -> list[tuple[str, float]]:
 
 def sync_status(record: Record) -> tuple[str | None, str | None]:
     """(status of the newest sync run, day of the newest ok or partial one): what the risk gate checks."""
-    runs = record.store.runs("sync")
-    good = [r.summary.get("day") for r in runs if r.status in ("ok", "partial") and r.summary.get("day")]
-    return (runs[-1].status if runs else None), (max(good) if good else None)
+    last = record.last_sync()
+    return (last.status if last else None), record.last_good_sync_day()
 
 
 def journal_frame(record: Record, book: Book, part: str = "strategy") -> pd.DataFrame:
     """One row per realised lot piece of part, in the columns the evaluator and the tax estimate read (source FILLS or
     MANUAL_VERIFIED is trusted; ESTIMATED is not)."""
-    writeoffs = frozenset(e.key for _, e in record.store.events(record.name) if e.kind == "WriteOff")
-    rows = [r for r in exports.journal_rows(book, {}, writeoffs) if r["part"] == part]
+    rows = [r for r in record.journal_rows(book) if r["part"] == part]
     out = [{"trade_id": r["trade_id"], "ticker": r["ticker"], "qty": str(r["qty"]), "entry_date": r["entry_date"], "entry_price": r["entry_price"],
             "exit_date": r["exit_date"], "exit_price": r["exit_price"], "pl": r["pl"], "pl_pct": r["pl_pct"], "est_charges": r["charges"],
             "net_pl": r["net_pl"], "source": JOURNAL_SOURCE[r["source"]], "term": r["term"]} for r in rows]
@@ -87,7 +72,7 @@ def fills_frame(record: Record, book: Book, part: str = "strategy") -> pd.DataFr
     SIMULATED read as FILL)."""
     rows = [{"fill_key": e.key, "trade_date": e.day, "ticker": e.get("ticker"), "side": e.kind.upper(), "qty": int(e.get("qty")),
              "price": float(e.get("price")), "kind": "FILL" if e.source == "SIMULATED" else e.source}
-            for _, e in record.store.events(record.name) if e.kind in ("Buy", "Sell") and e.part == part and e.key not in book.voided]
+            for e in record.events() if e.kind in ("Buy", "Sell") and e.part == part and e.key not in book.voided]
     return pd.DataFrame(rows, columns=FILL_COLS).astype({"qty": "int64", "price": "float64"})
 
 
@@ -98,26 +83,34 @@ def _tag(run_id: str) -> str:
 def day_events(record: Record, book: Book, asof: str, prefixes: Iterable[str]) -> list[str]:
     """The keys of the events of asof this app wrote (by key prefix) that are still in force (not reversed)."""
     starts = tuple(f"{p}-{asof}-" for p in prefixes)
-    return [e.key for _, e in record.store.events(record.name) if e.key.startswith(starts) and e.key not in book.voided]
+    return [e.key for e in record.events() if e.key.startswith(starts) and e.key not in book.voided]
 
 
 def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, closes: Mapping[str, float], run_id: str,
                   carry_days: int, started: str, finished: str) -> list[Event]:
     """The day's Intents (one per signal action: it expires carry_days after its execution date) and its Valued event, in one
-    append; an earlier run of the same day is reversed first (a forced rerun), so only the newest day's orders stay open."""
-    book = record.book()
-    old = day_events(record, book, asof, ("INT", "VAL"))
-    tag, events = _tag(run_id), []
-    if old:
-        events.append(Event(record.name, "strategy", asof, "Reverse", f"REV-{asof}-{tag}", {"keys": old}, "MANUAL", run_id))
+    append; an earlier run of the same day is reversed first (a forced rerun), so only the newest day's orders stay open. The
+    earlier run is read under the writer lock, so a sync cannot write in between."""
+    pairs = [(a["ticker"], a["side"]) for a in signal["actions"]]
+    if len(set(pairs)) != len(pairs):
+        raise ValueError(f"the signal for {asof} names a ticker and side twice: {sorted(p for p in set(pairs) if pairs.count(p) > 1)}")
+    tag = _tag(run_id)
     execution = signal["executionDate"]
     expires = (date.fromisoformat(execution) + timedelta(days=carry_days)).isoformat()
-    for a in signal["actions"]:
-        events.append(Event(record.name, "strategy", asof, "Intent", f"INT-{asof}-{a['ticker']}-{a['side']}-{tag}",
-                            {"ticker": a["ticker"], "side": a["side"], "qty": int(a["qty"]), "executionDate": execution, "expires": expires,
-                             "reason": str(a.get("reason", ""))}, "SIMULATED" if record.name == SHADOW else "MANUAL", run_id))
-    priced = {t: float(c) for t, c in closes.items() if c and c > 0}
-    events.append(Event(record.name, "strategy", asof, "Valued", f"VAL-{asof}-{tag}",
-                        {"closes": priced, "positionsValue": float(nav_row["positions_value"]), "nav": float(nav_row["nav"]),
-                         "flow": float(nav_row["flow"]), "twrIndex": float(nav_row["twr_index"])}, "MANUAL", run_id))
-    return record.record(events, RunRecord(run_id + f"-{record.name}", "risk", started, finished, "ok", {"day": asof, "actions": len(signal["actions"])}))
+    intent_source = "SIMULATED" if record.name == SHADOW else "MANUAL"
+
+    def build(rec: Record) -> list[Event]:
+        events = []
+        if old := day_events(rec, rec.book(), asof, ("INT", "VAL")):
+            events.append(Event(rec.name, "strategy", asof, "Reverse", f"REV-{asof}-{tag}", {"keys": old}, "MANUAL", run_id))
+        for a in signal["actions"]:
+            events.append(Event(rec.name, "strategy", asof, "Intent", f"INT-{asof}-{a['ticker']}-{a['side']}-{tag}",
+                                {"ticker": a["ticker"], "side": a["side"], "qty": int(a["qty"]), "executionDate": execution, "expires": expires,
+                                 "reason": str(a.get("reason", ""))}, intent_source, run_id))
+        priced = {t: float(c) for t, c in closes.items() if c and c > 0}
+        events.append(Event(rec.name, "strategy", asof, "Valued", f"VAL-{asof}-{tag}",
+                            {"closes": priced, "positionsValue": float(nav_row["positions_value"]), "nav": float(nav_row["nav"]),
+                             "flow": float(nav_row["flow"]), "twrIndex": float(nav_row["twr_index"])}, "MANUAL", run_id))
+        return events
+
+    return record.record_with(build, RunRecord(run_id + f"-{record.name}", "risk", started, finished, "ok", {"day": asof, "actions": len(pairs)}))

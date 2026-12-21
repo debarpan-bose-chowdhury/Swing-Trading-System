@@ -10,8 +10,9 @@ import pandas as pd
 from app.risk import nav as navmod
 from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json_or_none, read_table
 from app.risk.tax import TRUSTED, fy
-from app.shared import record
 from app.shared.clock import iso
+
+TRADED_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # the fill kinds (app.shared.record.fills_frame) that moved money; a seed predates the record
 
 DAYS = TRADING_DAYS_PER_YEAR  # also the length of the trailing252 window (a label, not a scaling)
 POSITION_COLS = ["date", "ticker", "qty", "close", "value", "day_pl", "day_return", "drawdown"]
@@ -173,7 +174,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
     p = len(wins) / len(pnl) if len(pnl) else None
     avg_nav = float(navs.nav.mean()) if len(navs) else None
     traded = (
-        float((fills.qty.astype(float) * fills.price.astype(float))[fills.kind.isin(record.TRADED_KINDS) & fills.side.isin(["BUY", "SELL"])].sum())
+        float((fills.qty.astype(float) * fills.price.astype(float))[fills.kind.isin(TRADED_KINDS) & fills.side.isin(["BUY", "SELL"])].sum())
         if len(fills)
         else 0.0
     )
