@@ -45,6 +45,12 @@ LISTS = {
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
 _AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*(\d+(?:\.\d+)?)", re.I)
 _BONUS = re.compile(r"bonus\D*?(\d+)\s*:\s*(\d+)", re.I)
+# A bonus of preference shares, debentures or other non-equity instruments ("Scheme Of Arrangement - Bonus Ncrps 4:1": non-convertible
+# redeemable preference shares) adds no ordinary shares, so it moves no price: the bhavcopy showed no jump on such real ex-dates
+# (TVSMOTOR 25-Aug-2025, TVSHLTD 08-Sep-2026, SIYSIL 21-Aug-2026), where reading it as an equity bonus would have cut earlier prices
+# by 5, 47 and 20. A subject part naming one of these gives no bonus.
+_NON_EQUITY = re.compile(r"\b(?:n?c?rps|ocrps|ccps|preference|pref|redeemable|debentures?|ncds?)\b", re.I)
+_PARTS = re.compile(r"\s/\s|/(?=\s*[a-z])", re.I)
 _CURRENCY = ("rs", "re", "inr")
 
 
@@ -232,18 +238,23 @@ class NseSite:
 
 def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, float]]:
     """(kind, size) pairs from one corporate-action subject: ("dividend", Rs a share), ("split", old / new face value) or
-    ("bonus", (a + b) / b). A subject can name several (parts split on "/"); a dividend given only in % of face value uses face_value."""
+    ("bonus", (a + b) / b, the first equity bonus). A subject can name several (parts split on "/"); a dividend given only in % of
+    face value uses face_value. A bonus in a part that names preference shares, debentures or the like (_NON_EQUITY) is no equity
+    bonus and gives nothing."""
     out = []
     low = subject.lower()
+    parts = _PARTS.split(subject)
     if ("split" in low or "sub-division" in low or "consolidation" in low) and (face := _from_to(subject)):
         old, new = face
         if old > 0 and new > 0 and old != new:
             out.append(("split", old / new))
-    if m := _BONUS.search(subject):
-        a, b = int(m.group(1)), int(m.group(2))
-        if a > 0 and b > 0:
-            out.append(("bonus", (a + b) / b))
-    for part in re.split(r"\s/\s|/(?=\s*[a-z])", subject, flags=re.I):
+    for part in parts:
+        if (m := _BONUS.search(part)) and not _NON_EQUITY.search(part):
+            a, b = int(m.group(1)), int(m.group(2))
+            if a > 0 and b > 0:
+                out.append(("bonus", (a + b) / b))
+            break
+    for part in parts:
         if "dividend" not in part.lower():
             continue
         if m := _AMOUNT.search(part):
