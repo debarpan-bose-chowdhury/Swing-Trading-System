@@ -67,7 +67,7 @@ def weekly(cfg: dict, cal: Calendar, asof: str, sig: dict, navs: pd.DataFrame, p
     risk = risk_dir(cfg)
     with record.open_record(record.LIVE) as live:  # the realised lot pieces and fills of the strategy part
         book = live.book(upto=asof)
-        journal, fills, held = record.journal_frame(live, book), record.fills_frame(live, book), record.book_frame(book)
+        journal, fills, held = record.journal_frame(live, book), record.fills_frame(live, book, upto=asof), record.book_frame(book)
     stats = evaluator.build(cfg, cal, asof, journal, fills, positions)
     write_json(risk / "reports" / f"stats_{asof}.json", stats)
     report.block["statsFile"] = f"reports/stats_{asof}.json"

@@ -20,8 +20,10 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, bro
 
 
 def check_config(cfg: dict, now: datetime) -> None:
-    """`--check`: the portfolio's config, home, seed and cash-flow files and cost model, read as the sync will read them."""
-    check_inputs(iso(now.date()))
+    """`--check`: the portfolio's config, home, seed and cash-flow files and cost model, read as the sync will read them; what only a
+    sync needs (the broker secrets, by name) is a warning."""
+    for note in check_inputs(iso(now.date())):
+        logging.getLogger(__name__).warning("%s", note)
 
 
 if __name__ == "__main__":

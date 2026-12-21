@@ -14,7 +14,7 @@ from app.risk.common import Report
 from app.shared import record
 from app.shared.clock import IST
 from marketdata.errors import Busy
-from portfolio.api import open_portfolio
+from portfolio.api import Event, RunRecord, open_portfolio
 from portfolio.store.memory import MemoryStore
 from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
 from tests.app.store_helpers import status_sessions
@@ -100,8 +100,20 @@ class GateTests(RunEnv):
             with self.assertRaisesRegex(ValueError, "nav_shadow.csv"):
                 self.run_risk(force=True)
             (self.risk / "nav/nav_shadow.csv").unlink()
+            with self.assertRaisesRegex(ValueError, "ladder_state.json"):
+                self.run_risk(force=True)
+            (self.risk / "shadow/state/ladder_state.json").unlink()
             with self.assertRaisesRegex(ValueError, "holds no shadow"):
                 self.run_risk(force=True)
+
+    def test_an_old_shadow_state_without_a_shadow_in_the_record_is_refused(self):
+        """Review of Task 14, finding 3: an old shadow's ladder state would continue its peak and rung on a fresh shadow."""
+        folder = self.risk / "shadow/state"
+        folder.mkdir(parents=True)
+        (folder / "ladder_state.json").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ladder_state.json"):
+            self.run_risk()
+        self.assertFalse((self.risk / "signals").exists())
 
     def test_a_rerun_does_not_count_cash_recorded_for_a_later_day(self):
         """Finding 2: the run's book is the record as of asof, so a deposit dated after it waits for its own day."""
@@ -555,6 +567,14 @@ class HousekeepingTests(RunEnv):
             self.assertTrue((backup / sub).exists(), sub)
 
 class RecordSignalTests(unittest.TestCase):
+    def test_fills_as_of_a_day_leave_out_later_fills(self):
+        """Review of Task 14, finding 2: the weekly job's turnover counts no fill dated after its day."""
+        p = open_portfolio("live", store=MemoryStore(), readonly=False)
+        buy = {"ticker": "A", "qty": 1, "price": 10.0, "charges": 0.0, "cashDelta": -10.0}
+        p.record([Event("live", "strategy", d, "Buy", f"B-{d}", buy, "FILL") for d in (THURSDAY, "2026-09-28")], RunRecord("r", "sync", "t", "t", "ok", {}))
+        self.assertEqual(list(record.fills_frame(p, p.book(FRIDAY), upto=FRIDAY).trade_date), [THURSDAY])
+        self.assertEqual(len(record.fills_frame(p, p.book())), 2)
+
     def test_a_signal_naming_a_ticker_and_side_twice_is_refused(self):
         """Review finding 10: an Intent's key is the ticker and side, so a signal must name each pair once."""
         p = open_portfolio("live", store=MemoryStore(), readonly=False)

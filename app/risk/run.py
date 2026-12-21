@@ -224,15 +224,16 @@ def housekeeping(cfg: dict, asof: str, today: date) -> None:
 
 # --- stage -------------------------------------------------------------------------------------------------------
 def stale_state(cfg: dict, live) -> list[Path]:
-    """The NAV history left from before the portfolio record (design §10: the record starts fresh): while the record holds no NAV
+    """The risk history left from before the portfolio record (design §10: the record starts fresh): while the record holds no NAV
     row yet, an old nav_actual.csv would continue its index on a cash figure from the old ledger; while it holds no shadow, an old
-    nav_shadow.csv would continue on an empty shadow. The run refuses and names them."""
-    stale = []
+    nav_shadow.csv or shadow ladder state would continue on an empty shadow. The run refuses and names them."""
+    navs, states = [], []
     if not live.book().valuations:
-        stale.append(risk_dir(cfg) / "nav" / "nav_actual.csv")
+        navs.append(risk_dir(cfg) / "nav" / "nav_actual.csv")
     if cfg["shadow"]["enabled"] and shadow.start_day() is None:
-        stale.append(risk_dir(cfg) / "nav" / "nav_shadow.csv")
-    return [p for p in stale if p.exists() and len(nav.read_nav(p))]
+        navs.append(risk_dir(cfg) / "nav" / "nav_shadow.csv")
+        states.append(shadow.root(cfg) / "state" / "ladder_state.json")  # an old shadow's peak, rung and drawdown
+    return [p for p in navs if p.exists() and len(nav.read_nav(p))] + [p for p in states if p.exists()]
 
 
 def check_config(cfg: dict, now: datetime) -> None:
@@ -284,8 +285,9 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     try:
         T, notes = check_gate(cfg, md, cal, asof, now, ctx)
         if stale := stale_state(cfg, live):
-            raise ValueError("the NAV history from before the portfolio record must go before the first run on it (the record starts "
-                             "fresh): " + ", ".join(str(p) for p in stale) + "; move it and the risk state folder out of the risk folder")
+            raise ValueError("the risk history from before the portfolio record must go before the first run on it (the record starts "
+                             "fresh): " + ", ".join(str(p) for p in stale) + f"; move them and the state folders {risk / 'state'} and "
+                             f"{shadow.root(cfg) / 'state'} out of the risk folder")
         ctx.targets, ctx.buckets_of, ctx.surv = T, bucket_symbols(md, cfg, asof), surveillance.load(md, cfg, cal, asof)
         live_book = live.book(upto=asof)  # a rerun of an earlier day sees nothing the sync recorded for later days
         book = record.book_frame(live_book)
@@ -317,7 +319,8 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
         if started is None:
             if ladder["shadowStartDate"] is not None:
                 raise ValueError(f"the risk state says the shadow started on {ladder['shadowStartDate']} but the portfolio record holds no "
-                                 f"shadow (the record starts fresh): move the risk state folder {actual.state} out of the risk folder")
+                                 f"shadow (the record starts fresh): move the state folders {actual.state} and {shadow.root(cfg) / 'state'} "
+                                 "out of the risk folder")
             shadow.seed(cfg, actual, asof)
             started = asof
         if ladder["shadowStartDate"] is None:  # a start whose run then failed keeps the record's day

@@ -54,7 +54,8 @@ def _reaches_back(tail: list[Event]) -> bool:
 def check_snapshot(store: EventStore, portfolio: str, state: Mapping) -> None:
     """ValueError unless state equals the book a replay of portfolio's stored log gives (before the snapshot is stored), so a
     snapshot that disagrees with the log is never written."""
-    replayed = json.loads(state_text(load(store, portfolio).snapshot()))
+    start = (state.get("startCash", 0.0), Rounding(state.get("rounding", Rounding.PER_FILL)))  # the empty book a first snapshot grew from
+    replayed = json.loads(state_text(load(store, portfolio, *start).snapshot()))
     given = json.loads(state_text(state))
     if replayed != given:
         keys = sorted(k for k in set(replayed) | set(given) if replayed.get(k) != given.get(k))

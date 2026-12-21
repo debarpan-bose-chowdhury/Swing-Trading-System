@@ -67,12 +67,13 @@ def journal_frame(record: Record, book: Book, part: str = "strategy") -> pd.Data
     return pd.DataFrame(out, columns=JOURNAL_COLS)
 
 
-def fills_frame(record: Record, book: Book, part: str = "strategy") -> pd.DataFrame:
-    """Every Buy and Sell of part not reversed, in the old fills.csv columns the evaluator reads (kind is the event's source,
-    SIMULATED read as FILL)."""
+def fills_frame(record: Record, book: Book, part: str = "strategy", upto: str | None = None) -> pd.DataFrame:
+    """Every Buy and Sell of part not reversed in book, in the old fills.csv columns the evaluator reads (kind is the event's
+    source, SIMULATED read as FILL); with upto, only those dated on or before it (pass the book as of the same day)."""
     rows = [{"fill_key": e.key, "trade_date": e.day, "ticker": e.get("ticker"), "side": e.kind.upper(), "qty": int(e.get("qty")),
              "price": float(e.get("price")), "kind": "FILL" if e.source == "SIMULATED" else e.source}
-            for e in record.events() if e.kind in ("Buy", "Sell") and e.part == part and e.key not in book.voided]
+            for e in record.events() if e.kind in ("Buy", "Sell") and e.part == part and e.key not in book.voided
+            and (upto is None or e.day <= upto)]
     return pd.DataFrame(rows, columns=FILL_COLS).astype({"qty": "int64", "price": "float64"})
 
 

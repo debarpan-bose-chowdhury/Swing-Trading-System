@@ -25,7 +25,6 @@ from portfolio.core.money import Rounding
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.view import PortfolioView, view_of
 from portfolio.store import replay
-from portfolio.store.sqlite import FILE, SqliteStore, writer_lock
 
 __all__ = ["Book", "Event", "Portfolio", "PortfolioView", "Rounding", "RunRecord", "charges", "check_cash_flows", "check_inputs", "exists",
            "open_portfolio", "run_sync"]
@@ -86,6 +85,8 @@ class Portfolio:
         events are appended."""
         if self.readonly:
             raise PermissionError(f"portfolio {self.name!r} is open read-only: open it with readonly=False to record")
+        from portfolio.store.sqlite import writer_lock
+
         with writer_lock(self.home) if self.home is not None else nullcontext():
             events = list(build(self))
             if any(e.portfolio != self.name for e in events):
@@ -158,12 +159,25 @@ def run_sync(now, log, report, force: bool = False, env: Mapping[str, str] | Non
     from portfolio.adapters.angelone import AngelOne
     from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market, reading
     from portfolio.services.sync import sync
+    from portfolio.store.sqlite import SqliteStore
 
     cfg = config.load_config(env=env)
     model = charges(cfg)
-    broker = broker or AngelOne(cfg, broker_secrets(env), log)
+    broker = broker or _Lazy(lambda: AngelOne(cfg, broker_secrets(env), log))  # secrets read only when the sync logs in
     with reading(), (nullcontext(md) if md is not None else open_market()) as market, SqliteStore.open(Path(cfg["home"])) as store:
         sync(cfg, now, log, report, Namespace(force=force), broker, StoreActions(market), store, model)
+
+
+class _Lazy:
+    """An object built on its first use (an attribute read): the broker, so a day with nothing to sync needs no secrets."""
+
+    def __init__(self, make: Callable[[], object]):
+        self._make, self._obj = make, None
+
+    def __getattr__(self, name: str):  # noqa: ANN204 - whatever the built object's attribute is
+        if self._obj is None:
+            self._obj = self._make()
+        return getattr(self._obj, name)
 
 
 def check_cash_flows(today: str) -> None:
@@ -175,6 +189,8 @@ def check_cash_flows(today: str) -> None:
 
 def exists(home: Path | None = None) -> bool:
     """Whether the record at home (default: the configured home) has been created."""
+    from portfolio.store.sqlite import FILE
+
     home = Path(home) if home is not None else Path(config.load_config()["home"])
     return (home / FILE).exists()
 
@@ -184,5 +200,7 @@ def open_portfolio(name: str = "live", home: Path | None = None, readonly: bool 
     """The portfolio name in the record at home (default: the configured home), or in store when given."""
     if store is not None:
         return Portfolio(name, store, None, readonly, False, rounding)
+    from portfolio.store.sqlite import SqliteStore  # here, so importing the API (the backtest does) loads no SQLite
+
     home = Path(home) if home is not None else Path(config.load_config()["home"])
     return Portfolio(name, SqliteStore.open(home, readonly=readonly), home, readonly, True, rounding)

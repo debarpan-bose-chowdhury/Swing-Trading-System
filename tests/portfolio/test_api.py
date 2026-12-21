@@ -99,3 +99,32 @@ def test_record_with_builds_inside_the_lock_and_preview_records_nothing(tmp_path
         assert seen == [1000.0] and [r.id for r in p.runs("risk")] == ["r1", "r2"] and len(p.events()) == 3
         assert p.journal_rows() == [] and p.last_good_sync_day() is None
 
+
+
+def test_record_with_refuses_another_portfolios_events_and_a_read_only_record(tmp_path):
+    p = open_portfolio("shadow", store=MemoryStore(), readonly=False)
+    with pytest.raises(ValueError, match="portfolio 'shadow'"):
+        p.record_with(lambda q: events("live"), run(1))
+    assert p.events() == []
+    with open_portfolio("shadow", tmp_path / "home", readonly=False) as w:
+        w.record(events()[:1], run(1))
+    with open_portfolio("shadow", tmp_path / "home") as ro, pytest.raises(PermissionError, match="read-only"):
+        ro.record_with(lambda q: pytest.fail("build ran"), run(2))
+
+
+def test_book_upto_starts_from_the_snapshots_start_cash_and_rounding(tmp_path):
+    from portfolio.core.money import Rounding
+
+    store = MemoryStore()
+    p = open_portfolio("shadow", store=store, readonly=False, rounding=Rounding.PER_SESSION)
+    p.record(events(), run(1))
+    assert p.book("2026-09-01").rounding == Rounding.PER_SESSION and p.book("2026-08-01").cash == 0.0
+
+
+def test_importing_the_api_loads_no_sqlite():
+    """The backtest imports the live app's strategies, which import the API: a backtest worker loads no SQLite (review)."""
+    import subprocess
+    import sys
+
+    code = "import sys, app.strategy.registry, portfolio.api; sys.exit('portfolio.store.sqlite' in sys.modules or 'sqlite3' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

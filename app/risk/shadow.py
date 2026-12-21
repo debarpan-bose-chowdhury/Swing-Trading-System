@@ -63,6 +63,7 @@ def apply(ctx: Context, run_id: str) -> Account:
     cfg, asof, c = ctx.cfg, ctx.asof, ctx.cfg["costs"]
     carry, tag = carry_over_days(cfg), hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
     new: list[tuple[str, str]] = []
+    summary = {"day": asof}
 
     def build(rec) -> list[Event]:
         new.clear()  # what this build adds (build runs once, under the writer lock)
@@ -102,9 +103,10 @@ def apply(ctx: Context, run_id: str) -> Account:
                 events.append(Event(record.SHADOW, "strategy", asof, "Buy" if side == "BUY" else "Sell", f"SIM-{asof}-{t}-{side}-{tag}",
                                     {"ticker": t, "qty": qty, "price": fill["price"], "charges": fill["charges"], "cashDelta": fill["cash_delta"]},
                                     "SIMULATED"))
+        summary["fills"] = len(new)  # the run row is appended after build returns
         return events
 
     with record.open_record(record.SHADOW, readonly=False) as rec:
-        rec.record_with(build, RunRecord(f"{run_id}-shadow", COMMAND, asof, asof, "ok", {"day": asof}))
+        rec.record_with(build, RunRecord(f"{run_id}-shadow", COMMAND, asof, asof, "ok", summary))
         book = rec.book()
     return account(cfg, record.book_frame(book), book.cash)

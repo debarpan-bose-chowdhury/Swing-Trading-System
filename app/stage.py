@@ -135,6 +135,8 @@ def run_stage(component: Component, stage: str, run: Callable, argv: list[str] |
             except Gate as g:
                 log.warning("gate not met: %s", g)
                 sys.exit(exit_code(g))
+            except Busy:  # a lock the stage's work takes (the portfolio record's writer lock, say): busy, like the stage's own
+                raise
             except Exception as e:
                 log.exception("%s failed: %s", stage, str(e) or repr(e))
                 if report is None or reading:
