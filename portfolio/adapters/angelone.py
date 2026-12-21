@@ -174,16 +174,18 @@ class AngelOne:
 SERIES_SUFFIX = re.compile(r"-[A-Z]{2}$")  # Angel One trading symbols carry the series, e.g. TATASTEEL-EQ
 
 
-def nse_symbol(tradingsymbol: str, known: Container[str] = ()) -> str:
+def nse_symbol(tradingsymbol: str, known: Container[str]) -> str:
     """The NSE symbol of a broker trading symbol: itself when known (a hyphenated symbol such as BAJAJ-AUTO), else with its
     series suffix stripped (TATASTEEL-EQ -> TATASTEEL). known: the market data store's symbols."""
     return tradingsymbol if tradingsymbol in known else SERIES_SUFFIX.sub("", tradingsymbol)
 
 
-def tradebook_rows(rows: list[dict], day: str, known: Container[str] = ()) -> list[dict]:
+def tradebook_rows(rows: list[dict], day: str, known: Container[str]) -> list[dict]:
     """The day's NSE DELIVERY tradebook rows as plain fills: key, day, ticker, broker_symbol, side, qty, price, fill_time,
     order_id. ValueError naming the fields a reply lacks (run `python -m app.analyst.probe --check-broker`). The key is the
-    broker's fill id, or a hash of the order id, time, quantity and price when it has none, so a rerun finds the same fill."""
+    broker's fill id (`FILL-<day>-<fillid>`; the record starts fresh, so not the old ledger's fill_key), or the first 16 hex of
+    a hash of the order id, time, quantity and price when it has none, so a rerun finds the same fill. Two fills with no id and
+    the same order, time, quantity and price get one key and the second is skipped; reconcile then books the shares."""
     if rows and (missing := [f for f in EXPECTED["tradebook"] if f not in rows[0]]):
         raise ValueError(f"tradebook field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
     fills = []
@@ -199,7 +201,7 @@ def tradebook_rows(rows: list[dict], day: str, known: Container[str] = ()) -> li
 
 
 def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: list[str],
-                       known: Container[str] = ()) -> dict[str, tuple[int, float]]:
+                       known: Container[str]) -> dict[str, tuple[int, float]]:
     """ticker -> (quantity, average price) the broker reports, every NSE equity holding (both parts are recorded). Holdings
     first; shares bought today that holdings do not show yet come from the DELIVERY position's net quantity. qty_fields: the
     holdings fields that count (`quantity`, and `t1quantity` once the T+1 rule is confirmed on the account)."""
@@ -214,6 +216,8 @@ def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: 
         if qty > 0:
             q0, a0 = out.get(t, (0, 0.0))
             out[t] = (q0 + qty, (q0 * a0 + qty * float(h["averageprice"])) / (q0 + qty))
+    if positions and (missing := [f for f in EXPECTED["positions"] if f not in positions[0]]):
+        raise ValueError(f"positions field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
     for p in positions:
         t = nse_symbol(str(p["tradingsymbol"]), known)
         if t in out or str(p["producttype"]).upper() != "DELIVERY" or str(p.get("exchange", "NSE")).upper() != "NSE":

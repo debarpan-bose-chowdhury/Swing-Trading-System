@@ -3,15 +3,18 @@ marketdata). Raw prices and raw share ratios, because the live record holds the 
 
 - `actions`: each split, bonus and dividend with its ex-date in (after, upto] for the tickers named, as events with source
   STORE_ACTION and the key `ACT-<ticker>-<ex_date>-<kind>`, so a sync that sees one twice adds it once. A split or bonus
-  carries the ex-date's close, at which a fraction of a share is paid in cash.
+  carries the ex-date's close (else the last one before it), at which a fraction of a share is paid in cash.
 - `closes`, `day_bar`: the day's close, and its (low, high, close), for valuation and for pricing a missed buy.
 """
 
 from collections.abc import Iterable
+from datetime import date, timedelta
 
 from portfolio.core.events import Event
 
 KINDS = {"split": "Split", "bonus": "Bonus", "dividend": "Dividend"}
+ORDER = {"Dividend": 0, "Split": 1, "Bonus": 2}
+LOOKBACK_DAYS = 30
 
 
 class StoreActions:
@@ -20,28 +23,29 @@ class StoreActions:
         self.md, self.portfolio = md, portfolio
 
     def actions(self, tickers: Iterable[str], after: str, upto: str) -> list[Event]:
-        names = sorted(set(tickers))
-        if not names:
-            return []
-        frame = self.md.actions(names, start=after, end=upto, basis="raw")
-        frame = frame[frame.ex_date > after]
-        closes = self._closes_on(frame)
+        """Asked one ticker at a time, so each event names the ticker the book holds even when the store knows the stock by a
+        newer name. On one ex-date a dividend comes before a split or bonus (its amount is per share before them)."""
         events = []
-        for r in frame.itertuples(index=False):
-            kind = KINDS[r.kind]
-            payload = {"ticker": r.symbol, "perShare": float(r.amount)} if kind == "Dividend" else {"ticker": r.symbol, "ratio": float(r.ratio)}
-            close = closes.get((r.symbol, r.ex_date))
-            if kind != "Dividend" and close:
-                payload["close"] = close
-            events.append(Event(self.portfolio, "strategy", r.ex_date, kind, f"ACT-{r.symbol}-{r.ex_date}-{r.kind}", payload, "STORE_ACTION"))
-        return sorted(events, key=lambda e: (e.day, e.get("ticker"), e.kind))
+        for ticker in sorted(set(tickers)):
+            frame = self.md.actions([ticker], start=after, end=upto, basis="raw")
+            for r in frame[frame.ex_date > after].itertuples(index=False):
+                kind = KINDS[r.kind]
+                if kind == "Dividend":
+                    payload = {"ticker": ticker, "perShare": float(r.amount)}
+                else:
+                    payload = {"ticker": ticker, "ratio": float(r.ratio)}
+                    close = self._close_by(ticker, r.ex_date)
+                    if close:
+                        payload["close"] = close
+                events.append(Event(self.portfolio, "strategy", r.ex_date, kind, f"ACT-{ticker}-{r.ex_date}-{r.kind}", payload, "STORE_ACTION"))
+        return sorted(events, key=lambda e: (e.day, e.get("ticker"), ORDER[e.kind]))
 
-    def _closes_on(self, frame) -> dict[tuple[str, str], float]:
-        wanted = frame[frame.kind != "dividend"]
-        if wanted.empty:
-            return {}
-        bars = self.md.bars(sorted(set(wanted.symbol)), start=wanted.ex_date.min(), end=wanted.ex_date.max(), adjust="raw")
-        return {(r.symbol, r.date): float(r.close) for r in bars.itertuples(index=False)}
+    def _close_by(self, ticker: str, day: str) -> float | None:
+        """The last raw close on or before day within LOOKBACK_DAYS (the ex-date's own when the store has it), at which a fraction
+        of a share is paid; None when the stock has no bar in that window (the fraction is then flagged, not paid)."""
+        start = (date.fromisoformat(day) - timedelta(days=LOOKBACK_DAYS)).isoformat()
+        bars = self.md.bars([ticker], start=start, end=day, adjust="raw")
+        return float(bars.close.iloc[-1]) if len(bars) else None
 
     def closes(self, tickers: Iterable[str], day: str) -> dict[str, float]:
         """ticker -> its raw close on day (a ticker that did not trade that day is left out)."""
