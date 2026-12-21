@@ -6,6 +6,7 @@ from typing import Literal, Protocol
 import pandas as pd
 
 from app.shared.market import Calendar
+from portfolio.core.view import PortfolioView
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,11 @@ class View(Protocol):
 
     def open_orders(self) -> list[Order]:
         """Orders placed earlier that have not filled yet."""
+        ...
+
+    def portfolio(self) -> PortfolioView:
+        """The portfolio core's read-only view of the session (portfolio.core.view): holdings with lots, unrealised P&L and days
+        held, cash, realised P&L and fees, exposure by bucket, Deba's own holdings apart."""
         ...
 
 

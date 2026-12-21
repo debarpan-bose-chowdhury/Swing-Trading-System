@@ -28,6 +28,7 @@ from app.strategy.base import Order, Strategy
 from backtest.engine.broker import Broker
 from backtest.engine.feed import AsOf, Feed
 from marketdata.core.calendar import Calendar
+from portfolio.core.view import PortfolioView
 from portfolio.sim import FILL_COLS, SimLedger
 
 
@@ -45,18 +46,32 @@ class Result:
 
 class View:
     """The strategy's read-only view of one session (app.strategy.base.View): the feed's as-of data, the ledger's book and the
-    session's cash, the broker's open orders. Data reads are the as-of view's slices; nothing is copied here."""
+    session's cash, the broker's open orders, and portfolio(), the portfolio core's view of the session (built only when called).
+    Data reads are the as-of view's slices; nothing is copied here."""
 
     __slots__ = ("asof", "rebalance", "store", "cash", "cal", "surveillance", "members", "panels", "bench_close", "index_closes",
-                 "book", "open_orders")
+                 "book", "open_orders", "portfolio")
 
     def __init__(self, a: AsOf, cash: float, cal: Calendar, surveillance: dict, book: Callable[[], pd.DataFrame],
-                 open_orders: Callable[[], list[Order]]):
+                 open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] = lambda: None):
         d = date.fromisoformat(a.asof)
         self.asof, self.store, self.cash, self.cal, self.surveillance = a.asof, a.store, cash, cal, surveillance
         self.rebalance = cal.live_rebalance_date(d) == d
         self.members, self.panels, self.bench_close, self.index_closes = a.members, a.panels, a.bench_close, a.index_closes
-        self.book, self.open_orders = book, open_orders
+        self.book, self.open_orders, self.portfolio = book, open_orders, portfolio
+
+
+def portfolio_view(ledger: SimLedger, feed: Feed, asof: str) -> Callable[[], PortfolioView]:
+    """The ledger's portfolio view of asof, valued at each holding's raw Close of asof, else its last Close before asof (no
+    look-ahead), built when the strategy asks for it."""
+
+    def build() -> PortfolioView:
+        held = list(ledger.positions())
+        closes = {t: b["Close"] for t in held if (b := feed.bar(t, asof)) is not None}
+        last = {t: c for t in held if t not in closes and (c := feed.prev_close(t, asof)) is not None}
+        return ledger.view(asof, closes, last=last)
+
+    return build
 
 
 def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
@@ -76,7 +91,8 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessi
         result.delisted += ledger.delist(asof, feed, delist_grace, haircut, sessions)
         fill_warnings = broker.fill(asof, feed, ledger)
         cash = ledger.close_session()
-        decision = strategy.on_session(View(feed.at(asof), cash, cal, surveillance(asof), ledger.book, broker.open_orders))
+        decision = strategy.on_session(View(feed.at(asof), cash, cal, surveillance(asof), ledger.book, broker.open_orders,
+                                            portfolio_view(ledger, feed, asof)))
         sig = decision.signal
         if sig is not None:
             execution_date = sig["executionDate"]
