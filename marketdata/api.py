@@ -37,7 +37,6 @@ from marketdata.core.adjust import Mode
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import CONTRACT_KINDS  # their bars and panels carry open_interest
 from marketdata.core.universe import Membership, live_buckets
-from marketdata.errors import NotBackfilled, Stale
 from marketdata.read.checks import earlier as _earlier
 from marketdata.read.checks import iso as _iso
 from marketdata.read.checks import mode as _mode
@@ -70,12 +69,11 @@ class MarketData:
 
     @classmethod
     def open(cls, home: Path | None = None, cfg: dict | None = None, *, env: Mapping[str, str] | None = None,
-             clock: Callable[[], datetime] | None = None, update: Callable | None = None) -> "MarketData":  # fmt: skip
+             clock: Callable[[], datetime] | None = None) -> "MarketData":  # fmt: skip
         """Open the store read-only (config.home(cfg) when home is None; config.load_config() when cfg is None), waiting up to
-        lock.readerWaitSeconds while a writer holds it. clock (the status' now) and update(cfg, now, store) (require_fresh's catch-up;
-        default services.update.run_update with env) are for tests."""
+        lock.readerWaitSeconds while a writer holds it. clock (the status' now) is for tests."""
         cfg = config.load_config() if cfg is None else cfg
-        return cls(Shared(Path(home) if home is not None else config.home(cfg, env), cfg, env, clock, update))
+        return cls(Shared(Path(home) if home is not None else config.home(cfg, env), cfg, clock))
 
     def close(self) -> None:
         """End this MarketData and every view of it: later calls raise RuntimeError."""
@@ -303,16 +301,3 @@ class MarketData:
         last = dict(zip(idx.symbol, idx.last_bar, strict=True))
         index_last = {n: (v if isinstance(v := last.get(n), str) else None) for n in self._shared.cfg.get("indices", [])}
         return build_status(self._shared.store, self._shared.cfg, self._c.calendar, now, self.cut, index_last)
-
-    def require_fresh(self, now: datetime, catch_up: bool) -> None:
-        """The freshness guard. Final sessions missing (stock bars or the benchmark): with catch_up, run the update (not inside
-        reading()) and look again; still missing raises Stale naming them. History a backfill must fix raises NotBackfilled
-        (a Stale): the update can't fix it."""
-        st = self.status(now)
-        if st.stale and catch_up:
-            self._shared.catch_up(now)
-            st = self.status(now)
-        if st.stale:
-            raise Stale(st.stale)
-        if st.history:
-            raise NotBackfilled(st.history)

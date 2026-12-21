@@ -51,22 +51,3 @@ def session_span(days: list[str]) -> str:
     (after weeks offline a list would fill the line)."""
     first, last = min(days), max(days)
     return first if first == last else f"{first} .. {last}"
-
-
-class Stale(MarketDataError):
-    """The store is behind: these final sessions are missing (all of them in missing_sessions; the message names the count, the
-    first and the last)."""
-
-    def __init__(self, missing_sessions: list[str]):
-        super().__init__(f"store is missing {len(missing_sessions)} session(s): {session_span(missing_sessions)}")
-        self.missing_sessions = missing_sessions
-
-
-class NotBackfilled(Stale):
-    """The stored history can't be trusted yet: no backfill has covered the configured start, or sessions inside it hold no bars. A
-    Stale, so a guard that stops on Stale stops here too; the cure is a backfill, which the daily update never runs."""
-
-    def __init__(self, problems: list[str]):
-        MarketDataError.__init__(self, "; ".join(problems))
-        self.problems = problems
-        self.missing_sessions: list[str] = []

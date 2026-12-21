@@ -1,11 +1,9 @@
 """The state every view of one MarketData shares: the store, opened read-only for each call only (Shared.session), and its bounded
-caches (factor schedules, view states, PIT memberships), dropped whenever the store's generation shows a write committed since; and
-the catch-up that runs the update."""
+caches (factor schedules, view states, PIT memberships), dropped whenever the store's generation shows a write committed since."""
 
 import functools
 import json
-import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -16,23 +14,20 @@ import pandas as pd
 from marketdata.core.calendar import rebalance_dates
 from marketdata.core.models import Action
 from marketdata.core.universe import Membership, pit_membership
-from marketdata.errors import Busy
 from marketdata.read.factors import CACHE_SIZE, FactorCache, Schedule, schedule, to_iso
 from marketdata.read.view import Cut, build_cut
 from marketdata.services.history import DORMANT_AFTER
 from marketdata.storage.duckdb_store import Store
 
 VIEWS_CACHED, MEMBERSHIPS_CACHED = 64, 8
-log = logging.getLogger("marketdata.api")
 
 
 class Shared:
     """One store and the bounded caches every view of it shares: factor schedules, view states, PIT memberships. No connection is
     held between sessions, so the daily update can write while a MarketData is open."""
 
-    def __init__(self, home: Path, cfg: dict, env: Mapping[str, str] | None, clock: Callable[[], datetime] | None, update: Callable | None,
-                 *, factor_cache: int = CACHE_SIZE):  # fmt: skip
-        self.home, self.cfg, self.env, self.clock, self.update = home, cfg, env, clock, update
+    def __init__(self, home: Path, cfg: dict, clock: Callable[[], datetime] | None, *, factor_cache: int = CACHE_SIZE):
+        self.home, self.cfg, self.clock = home, cfg, clock
         self.store = Store.open(home, read_only=True, wait_seconds=float(cfg["lock"]["readerWaitSeconds"]))  # it exists and opens
         try:
             self._generation = self.store.generation()
@@ -142,23 +137,3 @@ class Shared:
             dates = [d for d in (str(x.date()) for x in rebalance_dates(pd.DatetimeIndex(days))) if d <= c.date]  # a week ends on its last session
         return pit_membership(values, rules["sizes"], int(rules["rankWindow"]), int(rules["rankMinObs"]), rules.get("excludePattern"),
                               dates=dates, scope_top=rules.get("scopeTop"))  # fmt: skip
-
-    def catch_up(self, now: datetime) -> None:
-        """Run the update in a read-write store; the next session sees the new generation and drops every cache."""
-        if self._depth:
-            raise RuntimeError("require_fresh(catch_up=True) runs the update, which can't write while reading() holds the store: call it outside")
-        lock = self.cfg["lock"]
-        try:
-            rw = Store.open(self.home, read_only=False, wait_seconds=float(lock["readerWaitSeconds"]), stale_after_hours=float(lock["staleAfterHours"]))
-        except Busy as exc:
-            log.warning("catch-up not run: %s", exc)
-            return
-        try:
-            (self.update or self._run_update)(self.cfg, now, rw)
-        finally:
-            rw.close()
-
-    def _run_update(self, cfg: dict, now: datetime, store: Store) -> None:
-        from marketdata.services.update import run_update  # the update's sources are needed only for a catch-up
-
-        run_update(cfg, now, store=store, env=self.env)

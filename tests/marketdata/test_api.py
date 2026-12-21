@@ -1,5 +1,5 @@
 """The read API: one MarketData over a read-only store, its as-of views (nothing after the cut leaks from any method), adjusted series
-(today's COLS through frame_compat), panels, universes, status and the freshness guard. Stores are built from the fake market."""
+(today's COLS through frame_compat), panels, universes and status. Stores are built from the fake market."""
 
 import hashlib
 import logging
@@ -18,10 +18,8 @@ from marketdata.core.adjust import adjust_frame
 from marketdata.core.calendar import rebalance_dates
 from marketdata.core.models import BAR_COLS, Action, Instrument
 from marketdata.core.universe import live_buckets, pit_membership
-from marketdata.errors import NotBackfilled, Stale
-from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import DB_NAME, Store
-from tests.marketdata.fakes import DIVIDEND, FIRST, INDICES, LAST, Market, ist, seed, sources
+from tests.marketdata.fakes import DIVIDEND, FIRST, INDICES, LAST, Market, ist, seed
 
 T = "2026-08-31"  # after the split (08-03) and the dividend (07-01), before the rename S03 -> NEWCO (09-01)
 LATE = ("S05", "2026-06-15", 2.0, "2026-10-01")  # a dividend the store learnt of after T
@@ -275,27 +273,10 @@ def test_universe_live_and_pit(full):
         full.universe("pit", {"rankWindow": 20})
 
 
-def test_require_fresh_raises_with_days(tmp_path):
-    cfg = config()
-    market = build(tmp_path, "2026-12-07")
-    now = ist(LAST)
-    with MarketData.open(tmp_path, cfg) as md:
-        assert md.status(now).stale == WEEK and md.status(now).history == []
-        with pytest.raises(Stale) as err:
-            md.require_fresh(now, catch_up=False)
-        assert type(err.value) is Stale and err.value.missing_sessions == WEEK
-    seen = []
-    idle = MarketData.open(tmp_path, cfg, update=lambda cfg, now, store: seen.append(store.read_only))
-    with pytest.raises(Stale, match="5 session"):
-        idle.require_fresh(now, catch_up=True)
-    assert seen == [False]  # the update got a writable store: the reader holds no connection between calls
-    idle.close()
-    real = MarketData.open(tmp_path, cfg, update=lambda cfg, now, store: run_update(cfg, now, sources(market), store, env={}))
-    real.frame_compat("S01")
-    real.require_fresh(now, catch_up=True)
-    assert real.frame_compat("S01").Date.max() == LAST and real.date == LAST  # reopened and the caches cleared
-    real.require_fresh(now, catch_up=False)
-    real.close()
+def test_status_names_the_missing_sessions(tmp_path):
+    build(tmp_path, "2026-12-07")
+    with MarketData.open(tmp_path, config()) as md:
+        assert md.status(ist(LAST)).stale == WEEK and md.status(ist(LAST)).history == []
 
 
 def test_status_tells_history_from_stale_data(tmp_path):
@@ -311,9 +292,6 @@ def test_status_tells_history_from_stale_data(tmp_path):
         assert s.chosen is False and s.sources["dailyBars"]["order"] == ["nse_files", "smartapi", "yahoo"]
         assert "login refused" in s.sources["dailyBars"]["skipped"]["smartapi"] and "smartapi" not in s.sources["marketCaps"].get("skipped", {})
         assert s.last_run["run_id"] == 3
-        with pytest.raises(NotBackfilled) as err:
-            md.require_fresh(ist(LAST), catch_up=False)
-        assert isinstance(err.value, Stale) and "backfill" in str(err.value)
         later = md.status(ist("2026-12-15"))
         assert later.stale == ["2026-12-15"] and any(b.startswith("stale:") for b in later.behind)
 

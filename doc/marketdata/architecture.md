@@ -180,7 +180,7 @@ md.index(name, start, end) ; md.tri(name, start, end)
 md.instruments(kind="equity", underlying=None, expiry=None)
 md.actions(symbols, start, end, basis="raw", adjusted_as_of=None)
 md.universe("live" | "pit", rules) ; md.membership(rules)
-md.surveillance() ; md.status() ; md.require_fresh(now, catch_up)
+md.surveillance() ; md.status()
 md.as_of(t)                                   # a view cut at day t
 with md.reading(): ...                        # many calls on one connection
 ```
@@ -234,8 +234,7 @@ Exit codes: 0 ok, 1 failed or partial, 2 busy, 3 behind (the newest session is n
 2. **Catch-up inside the run.** Every run fills all sessions since the newest one stored. After a week offline, the first run
    back fetches the whole week, with its listings and renames on their own days.
 3. **A freshness guard in the consumers.** `md.status()` says which final sessions are missing and whether a run is still
-   writing. The live stages wait (exit 3, retried) until the store holds their day. `md.require_fresh(now, catch_up=True)`
-   runs the update and looks again; still missing raises `Stale`.
+   writing. The live stages wait (exit 3, retried) until the store holds their day.
 
 ### Missed runs
 

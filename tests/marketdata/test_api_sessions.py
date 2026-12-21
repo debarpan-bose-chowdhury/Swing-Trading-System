@@ -119,7 +119,7 @@ def test_reading_batches_calls_in_one_session_and_close_ends_every_read(tmp_path
 
 def test_views_share_one_bounded_factor_cache(tmp_path):
     build(tmp_path, BEFORE)
-    md = MarketData(Shared(tmp_path, config(), None, None, None, factor_cache=8))
+    md = MarketData(Shared(tmp_path, config(), None, factor_cache=8))
     days = list(pd.bdate_range("2026-08-10", "2026-09-30").strftime("%Y-%m-%d"))[:12]
     want = {d: md.as_of(d).frame_compat("S01") for d in days}  # two schedules a view (splits, total): 24 asked
     info = md._shared.factors.info()
