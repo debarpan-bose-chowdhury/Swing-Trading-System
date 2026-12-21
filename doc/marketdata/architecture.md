@@ -274,14 +274,11 @@ The store and the read API are ready for futures and options; no source fetches 
 1. Write the provider in `marketdata/providers/`. It implements `ContractMaster` (`contracts(as_of)`, returning `Instrument`s
    of kind `future` or `option`) and `DailyBars` (`whole_market`, `bars(day, symbols)` with `open_interest`, and
    `history`): the router checks every member of a port.
-2. Add its name to `SOURCE_NAMES` in `marketdata/config.py`.
-3. Add a `limits.<name>` block to the packaged `marketdata/config.json`. `build_sources` builds a token bucket and a breaker for
-   every name in `SOURCE_NAMES` from that block.
-4. Build it in `config.build_sources`, next to the other providers. Leave it out when its credentials are not set.
-5. In the overlay file named by `MARKETDATA_CONFIG`, add `"sources": {"contractMaster": {"order": ["<name>"], "chosen": false},
+2. Register it and build it: steps 2 and 3 of the guide's [Add a source in 5 steps](guide.md#add-a-source-in-5-steps).
+3. In the overlay file named by `MARKETDATA_CONFIG`, add `"sources": {"contractMaster": {"order": ["<name>"], "chosen": false},
    "contractBars": {"order": ["<name>"], "chosen": false}}`. The step runs only when both orders name a source. With one alone
    it fetches nothing and stores nothing.
-6. If the source names an underlying differently from the store, set `underlyingAliases` in the overlay. It is given whole and
+4. If the source names an underlying differently from the store, set `underlyingAliases` in the overlay. It is given whole and
    replaces the default (`null`: `NIFTY` → `NIFTY 50`, `BANKNIFTY` → `NIFTY BANK`). A contract whose underlying the store
    doesn't hold is an `instrument_refused` issue; the others are stored.
 

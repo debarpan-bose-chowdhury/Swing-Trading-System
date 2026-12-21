@@ -253,11 +253,4 @@ Futures and options take the same steps plus two config blocks; see architecture
 
 ## 13. Exit codes
 
-| Code | Meaning | What to do |
-|---|---|---|
-| 0 | ok | nothing |
-| 1 | failed (or a bad command line) | read the message and the run log |
-| 2 | busy: another writer holds the store | wait; the next run catches up |
-| 3 | behind or missing: the newest session isn't out yet, the history needs a backfill, or there is no store | run what the message names |
-
-`update --scheduled` turns 2 and 3 into 0 for Task Scheduler.
+The codes and what to do on each: CLAUDE.md, [Exit codes](../../CLAUDE.md#exit-codes).

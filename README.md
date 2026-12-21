@@ -63,7 +63,7 @@ the repo root as `uv run --project marketdata python -m marketdata <command>`:
 - **Day-only lists.** NSE serves market caps and surveillance lists for the newest session only. A day missed is logged as a
   gap, the last known list stays in use, and `status` shows it.
 - **After a pull with a schema migration**, run `update` once: until then every reader refuses the store.
-- Exit codes: 0 ok, 1 failed, 2 busy (another writer holds the store), 3 behind or missing (the command to run is named).
+- Exit codes and their operator actions: CLAUDE.md, [Exit codes](CLAUDE.md#exit-codes).
 
 ### Stock Analyst (weekly targets)
 
