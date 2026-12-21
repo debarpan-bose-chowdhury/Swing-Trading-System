@@ -61,3 +61,47 @@ def test_payload_is_read_only():
 def test_rounding_policy_and_cents():
     assert Rounding("per_fill") is Rounding.PER_FILL and Rounding("per_session") is Rounding.PER_SESSION
     assert cents(1.005) == round(1.005, 2) and cents(-2.344) == -2.34
+
+
+def test_nested_payload_is_frozen():
+    e = Event("live", "strategy", "2026-01-05", "Reverse", "r", {"keys": ["a"], "reason": "rerun"}, "MANUAL")
+    with pytest.raises(AttributeError):
+        e.payload["keys"].append("b")  # type: ignore[union-attr]
+    assert canonical(e) == canonical(Event("live", "strategy", "2026-01-05", "Reverse", "r", {"keys": ("a",), "reason": "rerun"}, "MANUAL"))
+
+
+def test_pickle_and_deepcopy_roundtrip():
+    import copy
+    import pickle
+
+    e = Event("live", "strategy", "2026-01-05", "Valued", "v", {"closes": {"A": 10.0}, "positionsValue": 1.0, "nav": 2.0, "flow": 0.0,
+                                                                 "twrIndex": 1.0}, "MANUAL")
+    for got in (pickle.loads(pickle.dumps(e)), copy.deepcopy(e)):
+        assert got == e and canonical(got) == canonical(e)
+
+
+def test_numpy_numbers_become_plain():
+    np = pytest.importorskip("numpy")
+    e = ev(qty=np.int64(10), price=np.float64(100.5), cashDelta=np.float64(-1006.0))
+    validate(e)
+    assert type(e.payload["qty"]) is int and type(e.payload["price"]) is float
+
+
+def test_money_fields_are_always_float_in_canonical_text():
+    assert canonical(ev(price=100, cashDelta=-1001)) == canonical(ev(price=100.0, cashDelta=-1001.0))
+
+
+def test_writeoff_haircut_may_be_whole():
+    validate(Event("live", "strategy", "2026-01-05", "WriteOff", "w", {"ticker": "X", "lastClose": 10.0, "haircut": 1.0}, "SIMULATED"))
+
+
+def test_cross_field_rules():
+    with pytest.raises(ValueError, match="strategy part"):
+        validate(Event("live", "own", "2026-01-05", "CashFlow", "c", {"type": "DEPOSIT", "amount": 1.0}, "MANUAL"))
+    with pytest.raises(ValueError, match="other part"):
+        validate(Event("live", "own", "2026-01-05", "Move", "m", {"ticker": "A", "qty": 1, "to": "own", "closeValue": 1.0}, "MANUAL"))
+    with pytest.raises(ValueError, match="before the execution date"):
+        validate(Event("live", "strategy", "2026-01-05", "Intent", "i", {"ticker": "A", "side": "BUY", "qty": 1, "executionDate": "2026-01-06",
+                                                                           "expires": "2026-01-05"}, "MANUAL"))
+    with pytest.raises(ValueError, match="cashDelta"):
+        validate(ev(cashDelta=5.0))
