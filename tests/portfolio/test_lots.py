@@ -1,0 +1,71 @@
+"""Lots: oldest sold first, a piece per lot touched, splits and bonus issues on lots."""
+
+from collections import deque
+
+import pytest
+
+from portfolio.core.lots import Lot, bonus, holding_is_long, reduce_fifo, split
+
+
+def three() -> deque[Lot]:
+    return deque([Lot("b1", 10, 100.0, 0.5, "2024-01-02", "FILL"), Lot("b2", 5, 110.0, 0.4, "2024-02-02", "FILL"),
+                  Lot("b3", 5, 120.0, 0.3, "2024-03-04", "FILL")])
+
+
+def test_fifo_across_three_lots():
+    lots = three()
+    pieces = reduce_fifo(lots, 12, "TCS", "s1", 130.0, 0.2, "2024-06-03")
+    assert [(p.lot_id, p.qty) for p in pieces] == [("b1", 10), ("b2", 2)]
+    assert [(lot.lot_id, lot.qty) for lot in lots] == [("b2", 3), ("b3", 5)]
+
+
+def test_pnl_matches_backtest_tax_expression():
+    lots = three()
+    p1, p2 = reduce_fifo(lots, 12, "TCS", "s1", 130.0, 0.2, "2024-06-03")
+    assert p1.pnl == (130.0 - 100.0) * 10 - (0.5 + 0.2) * 10
+    assert p2.pnl == (130.0 - 110.0) * 2 - (0.4 + 0.2) * 2
+
+
+def test_long_flag_uses_each_lots_date():
+    lots = deque([Lot("b1", 5, 100.0, 0.0, "2024-01-02", "FILL"), Lot("b2", 5, 100.0, 0.0, "2024-11-01", "FILL")])
+    p1, p2 = reduce_fifo(lots, 10, "TCS", "s1", 120.0, 0.0, "2025-01-10")
+    assert (p1.long, p2.long) == (True, False)
+    assert not holding_is_long("2025-05-01", "2026-05-01") and holding_is_long("2025-05-01", "2026-05-02")
+
+
+def test_oversell_raises():
+    with pytest.raises(ValueError, match="exceeds the 20 held"):
+        reduce_fifo(three(), 21, "TCS", "s1", 130.0, 0.0, "2024-06-03")
+
+
+def test_split_keeps_dates_and_total_cost():
+    lots = three()
+    before = [(lot.acquired, lot.qty * lot.price, lot.qty * lot.cps) for lot in lots]
+    assert split(lots, 5.0) == 0.0
+    assert [lot.qty for lot in lots] == [50, 25, 25]
+    after = [(lot.acquired, lot.qty * lot.price, lot.qty * lot.cps) for lot in lots]
+    assert [a[0] for a in after] == [b[0] for b in before]
+    assert [x for a in after for x in a[1:]] == pytest.approx([x for b in before for x in b[1:]])
+
+
+def test_split_fraction_paid_in_cash():
+    lots = deque([Lot("b1", 3, 100.0, 0.0, "2024-01-02", "FILL"), Lot("b2", 4, 100.0, 0.0, "2024-01-03", "FILL")])
+    fraction = split(lots, 1.5)
+    assert sum(lot.qty for lot in lots) == 10 and fraction == pytest.approx(0.5)
+    assert [lot.qty for lot in lots] == [4, 6]  # 4.5 and 6 floored; the holding's floor (10) adds no share
+    assert sum(lot.qty * lot.price for lot in lots) == pytest.approx(700.0)
+
+
+def test_bonus_is_zero_cost_lot_dated_ex_date():
+    lots = three()
+    lot, fraction = bonus(lots, 2.0, "2024-07-01", "ACT-TCS-2024-07-01-bonus")
+    assert (lot.qty, lot.price, lot.cps, lot.acquired, lot.source) == (20, 0.0, 0.0, "2024-07-01", "STORE_ACTION")
+    assert lots[-1] is lot and fraction == 0.0
+    small, fraction = bonus(deque([Lot("b", 1, 10.0, 0.0, "2024-01-02", "FILL")]), 1.5, "2024-07-01", "k")
+    assert small is None and fraction == pytest.approx(0.5)
+
+
+def test_split_leftover_shares_go_to_oldest_lots():
+    lots = deque([Lot("b1", 1, 90.0, 0.0, "2024-01-02", "FILL"), Lot("b2", 1, 90.0, 0.0, "2024-01-03", "FILL")])
+    assert split(lots, 1.5) == pytest.approx(0.0)  # 3 shares in all: 1 + 1 floored, the third to the oldest lot
+    assert [lot.qty for lot in lots] == [2, 1]

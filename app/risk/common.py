@@ -18,6 +18,7 @@ from app.cli import Gate
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import read_json_or_none, run_lock, safe_path, write_csv
+from portfolio.core.lots import anniversary  # noqa: F401 - re-exported: the one 12-month rule lives in the portfolio core
 
 CONFIG_PATH = "app/config/risk.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR", "Unknown")
@@ -205,14 +206,6 @@ def add_trading_days(cal: market.Calendar, day: date, n: int) -> date:
 def trading_days_between(cal: market.Calendar, a: str, b: str) -> int:
     """Trading days in (a, b]."""
     return len(cal.days(date.fromisoformat(a) + timedelta(days=1), date.fromisoformat(b))) if a < b else 0
-
-
-def anniversary(d: date) -> date:
-    """Same day one year later (29 Feb becomes 28 Feb)."""
-    try:
-        return d.replace(year=d.year + 1)
-    except ValueError:
-        return d.replace(year=d.year + 1, day=28)
 
 
 def iso_week(d: str) -> str:
