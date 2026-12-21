@@ -151,7 +151,8 @@ md clear-refusal smartapi
 
 ## 8. Measure the sources: verify
 
-The source orders in config are placeholders (`"chosen": false`) until you run the source test:
+The orders for prices, indices and corporate actions were chosen from this test (`"chosen": true`); the others are still
+placeholders (`"chosen": false`). Run it again to check a choice:
 
 ```
 md verify
@@ -220,9 +221,9 @@ After `verify`, put the order you choose in the overlay and mark it chosen:
 ```
 
 The first source is asked first; the next ones are asked for what is still missing. `summary.md` ends with a block to paste.
-`md status` shows the configured order and marks a source skipped after a refused login. The run drops, without a
-message, a name that is not a known source (`nse_files`, `nse_site`, `smartapi`, `yahoo`, `niftyindices`), so spell the names
-exactly. A source whose credentials are not set is left out with one run-log line.
+`md status` shows the configured order and marks a source skipped after a refused login. A name that is not a known
+source (`nse_files`, `nse_site`, `smartapi`, `yahoo`, `niftyindices`) fails the config load, naming the file, the data set and
+the source. A source whose credentials are not set is left out with one run-log line.
 
 ### Add a source in 5 steps
 

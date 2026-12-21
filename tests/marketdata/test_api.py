@@ -289,7 +289,7 @@ def test_status_tells_history_from_stale_data(tmp_path):
         s = md.status(ist(LAST))
         assert s.stale == [] and s.newest_final == LAST and s.newest_stored["bars"] == LAST and s.newest_stored["index NIFTY 50"] == LAST
         assert s.history and s.history[0].startswith("history: no backfill has finished yet") and s.behind == s.history
-        assert s.chosen is False and s.sources["dailyBars"]["order"] == ["nse_files", "smartapi", "yahoo"]
+        assert s.chosen is False and s.sources["dailyBars"]["order"] == ["nse_files", "yahoo", "smartapi"]
         assert "login refused" in s.sources["dailyBars"]["skipped"]["smartapi"] and "smartapi" not in s.sources["marketCaps"].get("skipped", {})
         assert s.last_run["run_id"] == 3
         later = md.status(ist("2026-12-15"))

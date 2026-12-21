@@ -12,9 +12,9 @@
     "finalAfterIST": "20:00"
   },
   "sources": {
-    "dailyBars": { "order": ["nse_files", "smartapi", "yahoo"], "chosen": false },
-    "indexBars": { "order": ["nse_files", "smartapi", "yahoo"], "chosen": false },
-    "corporateActions": { "order": ["nse_files", "nse_site", "yahoo"], "chosen": false },
+    "dailyBars": { "order": ["nse_files", "yahoo", "smartapi"], "chosen": true },
+    "indexBars": { "order": ["nse_files", "yahoo", "smartapi"], "chosen": true },
+    "corporateActions": { "order": ["nse_site", "nse_files", "yahoo"], "chosen": true },
     "instruments": { "order": ["nse_site", "nse_files", "smartapi"], "chosen": false },
     "marketCaps": { "order": ["nse_site"], "chosen": false },
     "holidays": { "order": ["nse_site"], "chosen": false },
@@ -25,7 +25,7 @@
   "limits": {
     "nse_files": { "callsPerSecond": 2, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
     "nse_site": { "callsPerSecond": 1, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
-    "smartapi": { "callsPerSecond": 3, "minGapSeconds": 0.4, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
+    "smartapi": { "callsPerSecond": 1, "minGapSeconds": 1, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
     "yahoo": { "callsPerSecond": 1, "minGapSeconds": 15, "historyStart": "2007-09-17", "hourlyBudget": 2000, "symbolsPerCall": 50 },
     "niftyindices": { "callsPerSecond": 1, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 }
   },

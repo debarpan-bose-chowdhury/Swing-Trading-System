@@ -59,6 +59,7 @@ def test_backfill_resumes(tmp_path, cfg):
 
 
 def test_backfill_by_stock_split_at_history_start(tmp_path, cfg):
+    cfg["sources"]["dailyBars"]["order"] = ["nse_files", "smartapi", "yahoo"]  # this test's order, not the packaged one
     store, market, src = setup(tmp_path, stocks=12)  # one write a stock: a short market keeps the test short
     src["nse_files"] = FakeFiles(market, history_start="2026-08-10")
     src["smartapi"] = FakeStock(market, "smartapi", history_start="2026-08-03")

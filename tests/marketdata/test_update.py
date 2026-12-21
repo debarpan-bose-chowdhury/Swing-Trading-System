@@ -167,11 +167,12 @@ def test_holiday_skipped(tmp_path, cfg):
 
 def test_drift_logged(tmp_path, cfg):
     cfg["sampleCheck"]["stocks"] = 40
+    cfg["sources"]["dailyBars"]["order"] = ["nse_files", "yahoo", "smartapi"]  # this test's order: yahoo is the next source
     store, market, src = setup(tmp_path, ist("2026-12-14"), through="2026-12-11")
-    src["smartapi"].scale = {"S05": 1.02}
+    src["yahoo"].scale = {"S05": 1.02}
     r = run_update(cfg, ist("2026-12-14"), src, store, env={})
     drift = store.issues().query("kind == 'drift'")
-    assert list(drift.symbol) == ["S05"] and list(drift.source) == ["smartapi"] and len(r.drift) == 1
+    assert list(drift.symbol) == ["S05"] and list(drift.source) == ["yahoo"] and len(r.drift) == 1
     assert r.status == "ok"  # drift is reported, not a failure
     kept = store.bars(None, "2026-12-14", "2026-12-14").set_index("symbol")
     want = market.day("2026-12-14").set_index("symbol")
@@ -180,8 +181,9 @@ def test_drift_logged(tmp_path, cfg):
 
 
 def test_sample_none_back_is_its_own_issue(tmp_path, cfg):
+    cfg["sources"]["dailyBars"]["order"] = ["nse_files", "yahoo", "smartapi"]  # this test's order: yahoo is the next source
     store, _, src = setup(tmp_path, ist("2026-12-14"), through="2026-12-11")
-    src["smartapi"].hide = {"2026-12-14"}
+    src["yahoo"].hide = {"2026-12-14"}
     r = run_update(cfg, ist("2026-12-14"), src, store, env={})
     kinds = set(store.issues().kind)
     assert "sample_unmatched" in kinds and "drift" not in kinds and r.drift == []
@@ -255,12 +257,14 @@ def test_config_packaged_and_refuses_unknown_keys(tmp_path):
     assert set(cfg["sources"]) == {"dailyBars", "indexBars", "corporateActions", "instruments", "marketCaps", "holidays", "surveillance",
                                    "symbolChanges", "totalReturn"}  # fmt: skip
     assert cfg["sources"]["symbolChanges"]["order"] == ["nse_files"] and cfg["symbolMap"] is None
-    assert all(block["chosen"] is False and block["order"] for block in cfg["sources"].values())
-    assert cfg["sources"]["dailyBars"]["order"] == ["nse_files", "smartapi", "yahoo"]
+    chosen = {"dailyBars", "indexBars", "corporateActions"}  # the owner's choice from the source test; the rest stay placeholders
+    assert all(block["chosen"] is (name in chosen) and block["order"] for name, block in cfg["sources"].items())
+    assert cfg["sources"]["dailyBars"]["order"] == cfg["sources"]["indexBars"]["order"] == ["nse_files", "yahoo", "smartapi"]
+    assert cfg["sources"]["corporateActions"]["order"] == ["nse_site", "nse_files", "yahoo"]
     assert (cfg["quality"]["maxFailuresInRow"], cfg["quality"]["rejectShareRollback"], cfg["sampleCheck"]["stocks"]) == (5, 0.20, 25)
     y, s = cfg["limits"]["yahoo"], cfg["limits"]["smartapi"]
     assert (y["minGapSeconds"], y["hourlyBudget"], y["symbolsPerCall"]) == (15, 2000, 50)
-    assert (s["callsPerSecond"], s["minGapSeconds"], s["symbolsPerCall"]) == (3, 0.4, 1)
+    assert (s["callsPerSecond"], s["minGapSeconds"], s["symbolsPerCall"]) == (1, 1, 1)
     extra = tmp_path / "mine.json"
     extra.write_text(json.dumps({"_comment": "mine", "quality": {"minStocksPerDay": 5}}), encoding="utf-8")
     assert load_config(env={"MARKETDATA_CONFIG": str(extra)})["quality"]["minStocksPerDay"] == 5
@@ -323,7 +327,7 @@ def test_build_sources_leaves_out_smartapi_without_credentials(tmp_path, caplog)
     assert "smartapi left out" in caplog.text and "FAKE-API-KEY-7f3a" not in caplog.text
     assert built.registry["nse_files"].cache_dir == tmp_path / "cache" / "nse_files"
     full = build_sources(cfg, {**ENV, "MARKETDATA_HOME": str(tmp_path)}, calendar=cal)
-    assert full.registry["smartapi"].limits.min_gap_seconds == 0.4 and set(full.breakers) == set(full.buckets)
+    assert full.registry["smartapi"].limits.min_gap_seconds == 1 and set(full.breakers) == set(full.buckets)
 
 
 def test_build_sources_records_every_yahoo_download(tmp_path):

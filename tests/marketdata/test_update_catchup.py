@@ -143,6 +143,7 @@ def test_per_stock_actions_only_as_a_fallback_and_for_alive_stocks(tmp_path, cfg
 def test_backup_source_never_overwrites_a_stored_action(tmp_path, cfg):
     """A later source added any action whose key the store held only for start .. end and under the current symbol, so one in the
     first source's padded window, or given under an older symbol, overwrote the action the first source had stored."""
+    cfg["sources"]["corporateActions"]["order"] = ["nse_files", "nse_site", "yahoo"]  # this test's order: nse_site is the backup
     store, _, src = setup(tmp_path, ist("2026-12-14"))
     padded, renamed = ("S05", "2026-11-20", "dividend"), (NEW, "2026-12-09", "dividend")
     with store.hold(), write(store, "2026-12-07") as w:

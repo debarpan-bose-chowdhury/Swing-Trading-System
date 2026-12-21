@@ -86,8 +86,10 @@ Rules that keep this safe:
 - **Sample check.** After each session's bars, `sampleCheck.stocks` (25) stocks are fetched again from the next source and
   compared (`priceTol` 0.005, `volumeTol` 0.05). A disagreement is a `drift` issue. The backup's rows are never stored.
 
-Until Deba runs the source test (`verify`) and picks an order, every order is a placeholder and marked `"chosen": false`.
-`status` says so.
+The orders for `dailyBars`, `indexBars` and `corporateActions` were chosen from the source test (`verify`) run on Beast on
+21 Dec 2026 and are marked `"chosen": true`: NSE files took 4 s for a day's bars against Yahoo's 70 min, the two agreed on 99.2%
+of stock-days, and the NSE site gave the most splits and dividends. SmartAPI is last: Angel One refused its candle calls as
+rate-limited after 40 calls. Every other order is still a placeholder (`"chosen": false`), and `status` says so.
 
 ## 5. Quality checks
 

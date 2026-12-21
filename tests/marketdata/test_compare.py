@@ -512,7 +512,7 @@ def test_run_compare_end_to_end(full):
     assert not (out / ".cache").exists()
     assert full.summary.startswith("# Source test")
     assert json.dumps(full.cfg, sort_keys=True) == full.cfg_before  # config is never changed
-    assert load_config(env={})["sources"]["dailyBars"]["chosen"] is False
+    assert load_config(env={})["sources"]["dailyBars"]["chosen"] is True  # the packaged choice, untouched by verify
 
 
 # ---------- added for the module: actions, Sensex, depth, stress, the suggested order -------------------------------------------
