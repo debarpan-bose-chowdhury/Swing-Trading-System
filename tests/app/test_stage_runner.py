@@ -99,16 +99,19 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
         self.assertIn("analyst.json still has placeholders: true", err)
 
     def test_risk_run_check_reads_cash_flows(self):
-        """The shipped ledger is header-only: the run would fail "must have exactly one OPENING row", so --check does too."""
+        """--check reads the portfolio's cash-flow file as its sync will (a header-only file is fine until the first sync)."""
         flows = self.root / "app/config/cash_flows.csv"
-        code, _, err = main("app.risk.run", "--check")
-        self.assertEqual(code, 1)
-        self.assertIn("exactly one OPENING row", err)
-        flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
-        self.assertEqual(main("app.risk.run", "--check")[0], 0)
-        flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
-        self.assertEqual(main("app.risk.run", "--check")[0], 1)
-        self.assertEqual(main("app.risk.evaluate", "--check")[0], 0)  # the other risk stages do not read the ledger
+        overlay = self.root / "portfolio.json"
+        overlay.write_text(json.dumps({"cashFlowsFile": str(flows)}), encoding="utf-8")
+        with patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf")}):
+            self.assertEqual(main("app.risk.run", "--check")[0], 0)
+            flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
+            self.assertEqual(main("app.risk.run", "--check")[0], 0)
+            flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
+            code, _, err = main("app.risk.run", "--check")
+            self.assertEqual(code, 1)
+            self.assertIn("OPENNING", err)
+            self.assertEqual(main("app.risk.evaluate", "--check")[0], 0)  # the other risk stages do not read it
 
     def test_ledger_check_reads_the_seed(self):
         seed = self.root / "app/config/seed_positions.csv"

@@ -1,5 +1,6 @@
 """Run end to end: gate conditions, targets wait, idempotence, --force, status file, files written, housekeeping, digest."""
 
+import argparse
 import json
 import unittest
 from datetime import datetime, timedelta
@@ -10,9 +11,10 @@ import pandas as pd
 from app.cli import Gate
 from app.risk import common, run
 from app.risk.common import Report
+from app.shared import record
 from app.shared.clock import IST
 from marketdata.errors import Busy
-from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env, bars
+from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
 from tests.app.store_helpers import status_sessions
 
 SUNDAY_LATE = datetime(2026, 9, 27, 22, 30, tzinfo=IST)
@@ -44,9 +46,40 @@ class GateTests(RunEnv):
         report = self.ok()
         self.assertEqual(report.block["signals"], 2)
         for f in ("signals/signals_2026-09-25.json", "state/positions.csv", "state/cooldown.csv", "state/deferred_drops.csv", "state/ladder_state.json",
-                  "nav/nav_actual.csv", "nav/nav_shadow.csv", "shadow/fills.csv", "shadow/cash.csv", "shadow/signals/signals_2026-09-25.json",
+                  "nav/nav_actual.csv", "nav/nav_shadow.csv", "shadow/signals/signals_2026-09-25.json",
                   "shadow/state/ladder_state.json", "backup/2026-09-25/state/ladder_state.json"):
             self.assertTrue((self.risk / f).exists(), f)
+        with record.open_record(record.SHADOW) as shadow_record:
+            self.assertEqual(shadow_record.book().cash, 700000.0)  # the shadow starts as a copy of the actual account
+
+    def test_run_records_intents_and_valuation(self):
+        self.ok()
+        sig = self.signals()
+        with record.open_record() as live:
+            book = live.book()
+        self.assertEqual(sorted((e.get("ticker"), e.get("side"), e.get("qty")) for e in book.intents.values()),
+                         sorted((a["ticker"], a["side"], a["qty"]) for a in sig["actions"]))
+        self.assertEqual({e.get("executionDate") for e in book.intents.values()}, {sig["executionDate"]})
+        (valued,) = book.valuations.values()
+        self.assertEqual((valued.day, valued.get("nav"), valued.get("twrIndex")), (FRIDAY, sig["nav"]["navInr"], sig["nav"]["twrIndex"]))
+
+    def test_forced_rerun_reverses_the_days_earlier_orders(self):
+        self.ok()
+        self.targets({"SmallCap": ["ABC"]})
+        self.run_risk(force=True)
+        with record.open_record() as live:
+            book = live.book()
+        self.assertEqual(sorted(e.get("ticker") for e in book.intents.values()), [a["ticker"] for a in self.signals()["actions"]])
+        self.assertEqual(len(book.valuations), 1)
+
+    def test_risk_run_refuses_an_old_nav_history_on_the_first_run(self):
+        (self.risk / "nav").mkdir(parents=True)
+        (self.risk / "nav/nav_actual.csv").write_text("date,positions_value,cash,nav,flow,twr_index,bench_close,active_regime,rung\n"
+                                                     "2026-09-24,0,1,1,0,1.2,1,BULL,0\n", encoding="utf-8")
+        report = Report("run")
+        with self.assertRaisesRegex(ValueError, "nav_actual.csv"):
+            run.run(self.cfg, NOW, LOG, report, argparse.Namespace(force=False, check=False), self.md)
+        self.assertFalse((self.risk / "signals").exists())
 
     def test_a_store_behind_asof_is_a_gate_naming_the_missing_sessions(self):
         for t, f in list(self.prices.items()):
@@ -102,9 +135,9 @@ class GateTests(RunEnv):
 
     def test_ledger_must_have_succeeded_on_asof(self):
         self.ledger_status(status="failed")
-        self.assertIn("Ledger has not succeeded", self.gate())
+        self.assertIn("portfolio sync has not succeeded", self.gate())
         self.ledger_status(good="2026-09-24")
-        self.assertIn("Ledger has not succeeded", self.gate())
+        self.assertIn("portfolio sync has not succeeded", self.gate())
         self.cfg["gate"]["maxLedgerLagTradingDays"] = 1
         self.ok()
 
@@ -136,10 +169,10 @@ class GateTests(RunEnv):
         with self.assertRaisesRegex(ValueError, "no holidays for 2026"):
             self.run_risk()
 
-    def test_missing_opening_row_fails_fast_naming_the_file(self):
-        self.flows([("2026-01-02", "DEPOSIT", 5)])
-        with self.assertRaisesRegex(ValueError, "cash_flows.csv"):
-            self.run_risk()
+    def test_gate_waits_for_the_first_portfolio_sync(self):
+        for f in self.home.glob("portfolio.sqlite*"):
+            f.unlink()
+        self.assertIn("portfolio sync has not succeeded", self.gate())
         self.assertFalse((self.risk / "signals").exists())
 
     def test_nothing_is_written_when_the_gate_waits(self):
@@ -447,8 +480,8 @@ class StatusAndOutputTests(RunEnv):
         self.assertEqual([a["side"] for a in acts], ["SELL", "BUY", "BUY"])
         self.assertEqual(acts[0]["ticker"], "XYZ")
 
-    def test_the_book_may_be_missing_before_the_ledger_has_ever_written_one(self):
-        (self.analyst / "ledger/book.csv").unlink()
+    def test_an_empty_strategy_part_has_no_positions(self):
+        self.book([])
         self.ok()
         self.assertEqual(self.signals()["positions"], [])
 
@@ -488,7 +521,7 @@ class HousekeepingTests(RunEnv):
     def test_backup_copies_state_nav_and_shadow(self):
         self.ok()
         backup = self.risk / "backup" / "2026-09-25"
-        for sub in ("state/ladder_state.json", "nav/nav_actual.csv", "shadow/fills.csv"):
+        for sub in ("state/ladder_state.json", "nav/nav_actual.csv", "shadow/state/ladder_state.json"):
             self.assertTrue((backup / sub).exists(), sub)
 
 

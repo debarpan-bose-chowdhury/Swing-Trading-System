@@ -1,4 +1,5 @@
-"""Realised-gain tax estimate per financial year from trading_journal.csv (an estimate, not tax advice)."""
+"""Realised-gain tax estimate per financial year from the realised lot pieces of the portfolio record (app.shared.record.journal_frame:
+one row per lot piece, each with its own buy date, so long or short term goes by each lot). An estimate, not tax advice."""
 
 from datetime import date
 

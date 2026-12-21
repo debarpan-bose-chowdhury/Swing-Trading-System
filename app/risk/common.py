@@ -273,6 +273,7 @@ class Context:
     warnings: list = field(default_factory=list)
     cache: dict = field(default_factory=dict)
     reader: Callable[[Any, str, str, str], pd.DataFrame] = history  # (store, ticker, since, asof) -> rows in COLS
+    record: Any = None  # the live portfolio record (portfolio.api.Portfolio), read-only; None before its first sync
 
     def warn(self, text: str) -> None:
         if text not in self.warnings:
@@ -297,8 +298,9 @@ class Context:
 
 
 @dataclass
-class Portfolio:
-    """The actual book or the shadow book: where its state lives and what it holds."""
+class Account:
+    """The actual or the shadow strategy account: where the risk run keeps its state, and the book and cash it reads from the
+    portfolio record (the strategy part) for the day."""
 
     name: str
     state: Path

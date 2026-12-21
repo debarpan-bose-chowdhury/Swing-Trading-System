@@ -467,9 +467,16 @@ class EvaluateStageTests(JournalEnv):
         report = self.go()
         self.assertTrue(any("Near 12 months: XYZ (15 days, 25%)" in line for line in report.lines))
 
-    def test_tax_estimate_reads_the_journal(self):
-        self.analyst.mkdir(exist_ok=True)
-        self.journal([("A", "2026-04-10", "2026-05-10", 100.0, 200.0, 1000, "FILLS")]).to_csv(self.analyst / "trading_journal.csv", index=False)
+    def test_tax_estimate_reads_the_records_lot_pieces(self):
+        from portfolio.core.events import Event
+        from portfolio.core.ports import RunRecord
+        from portfolio.store.sqlite import SqliteStore
+
+        buy = {"ticker": "A", "qty": 1000, "price": 100.0, "charges": 5.0, "cashDelta": -100005.0}
+        sell = {"ticker": "A", "qty": 1000, "price": 200.0, "charges": 5.0, "cashDelta": 199995.0}
+        trades = [Event("live", "strategy", "2026-04-10", "Buy", "TB", buy, "FILL"), Event("live", "strategy", "2026-05-10", "Sell", "TS", sell, "FILL")]
+        with SqliteStore.open(self.home) as store:
+            store.append(trades, RunRecord("trades", "test", "t", "t", "ok", {}))
         self.go()
         tax_file = json.loads((self.risk / "reports/tax_2026-27.json").read_text())
         self.assertAlmostEqual(tax_file["netShortTermGainInr"], 99990.0)

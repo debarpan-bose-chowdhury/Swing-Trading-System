@@ -3,17 +3,14 @@ Reporting only: it never changes signals or the state Run reads."""
 
 import logging
 from datetime import datetime
-from pathlib import Path
 
 import pandas as pd
 
-from app.analyst.journal import read as read_journal
-from app.analyst.ledger import read_fills
 from app.cli import Gate
 from app.risk import evaluator, nav, tax
 from app.risk.common import SESSION_FINAL, WEEKDAYS, Report, read_json_or_none, risk_dir, run_stage, write_json
 from app.risk.run import final_attempt
-from app.shared import market
+from app.shared import market, record
 from app.shared.clock import iso
 from app.shared.files import write_csv
 from app.shared.market import Calendar, MarketData
@@ -67,9 +64,10 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
 
 
 def weekly(cfg: dict, cal: Calendar, asof: str, sig: dict, navs: pd.DataFrame, positions: pd.DataFrame, report: Report) -> None:
-    risk, analyst = risk_dir(cfg), Path(cfg["paths"]["analyst"])
-    journal = read_journal(analyst / "trading_journal.csv")
-    fills = read_fills(analyst / "ledger" / "fills.csv")
+    risk = risk_dir(cfg)
+    with record.open_record(record.LIVE) as live:  # the realised lot pieces and fills of the strategy part
+        book = live.book()
+        journal, fills, held = record.journal_frame(live, book), record.fills_frame(live, book), record.book_frame(book)
     stats = evaluator.build(cfg, cal, asof, journal, fills, positions)
     write_json(risk / "reports" / f"stats_{asof}.json", stats)
     report.block["statsFile"] = f"reports/stats_{asof}.json"
@@ -77,8 +75,9 @@ def weekly(cfg: dict, cal: Calendar, asof: str, sig: dict, navs: pd.DataFrame, p
     a = inception.get("actual", {})
     report.lines.append(f"Statistics: return {a.get('totalReturn')}, max drawdown {a.get('maxDrawdown')}, Sharpe {a.get('sharpe')}, "
                         f"alpha {a.get('alphaAnnual')}, tracking gap {inception.get('trackingGap')}")
-    book = [{"ticker": p["ticker"], "entry_date": next((b.entry_date for b in read_book(analyst).itertuples() if b.ticker == p["ticker"]), "UNKNOWN"),
-             "avg": p["avgCostInr"], "close": p["closeInr"]} for p in sig["positions"]]
+    opened = dict(zip(held.ticker, held.entry_date, strict=True))
+    book = [{"ticker": p["ticker"], "entry_date": opened.get(p["ticker"], "UNKNOWN"), "avg": p["avgCostInr"], "close": p["closeInr"]}
+            for p in sig["positions"]]
     reports = tax.estimate(journal, cfg["tax"]["rates"], navs, book, asof)
     for year, rep in reports.items():
         write_json(risk / "reports" / f"tax_{year}.json", rep)
@@ -89,10 +88,6 @@ def weekly(cfg: dict, cal: Calendar, asof: str, sig: dict, navs: pd.DataFrame, p
             "Near 12 months: " + ", ".join(f"{n['ticker']} ({n['daysToTwelveMonths']} days, {n['unrealisedGainPct']:.0%})" for n in cur["nearTwelveMonth"])
         )
 
-
-def read_book(analyst: Path) -> pd.DataFrame:
-    path = analyst / "ledger" / "book.csv"
-    return pd.read_csv(path, dtype=str, keep_default_na=False) if path.exists() else pd.DataFrame(columns=["ticker", "entry_date"])
 
 
 if __name__ == "__main__":

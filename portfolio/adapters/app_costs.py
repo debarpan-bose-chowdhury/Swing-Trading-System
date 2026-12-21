@@ -2,7 +2,7 @@
 
 Angel One charges per order and scrip, not per fill: a sale filled in three tradebook rows pays one brokerage minimum and one
 DP charge. So the charges of a (ticker, day, side) group come from the model on the group's whole value, as the old
-`app.risk.nav.fill_cash` did, and are split across its rows in proportion to value, the last row taking the remainder so the
+risk run's own cash used to, and are split across its rows in proportion to value, the last row taking the remainder so the
 rows add up to the group's charge exactly.
 """
 

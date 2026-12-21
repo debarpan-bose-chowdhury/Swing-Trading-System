@@ -1,64 +1,15 @@
-"""Cash ledger, NAV and the time-weighted index. NAV covers the tracked book plus ledger cash."""
+"""The strategy's NAV history file (nav_actual.csv, nav_shadow.csv) and the NAV and index rule (from the portfolio core). Cash and
+external flows come from the portfolio record (app.shared.record)."""
 
-from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
-from app.analyst import costs
-from app.risk.common import FLOW_TYPES, read_table
-from app.shared.files import safe_path, write_csv
+from app.risk.common import read_table
+from app.shared.files import write_csv
 from portfolio.core.valuation import JUMP, nav_row  # noqa: F401 - re-exported: the NAV and index rule lives in the portfolio core
 
 NAV_COLS = ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"]
-FLOW_COLS = ["date", "type", "amount_inr", "note"]
-CASH_FILL_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # SEED rows predate the ledger; SET rows are corporate actions
-
-
-def read_flows(cfg: dict, today: str) -> pd.DataFrame:
-    """cash_flows.csv with typed columns; raises ValueError naming the file when it breaks the TDD's rules."""
-    name = cfg["capital"]["cashFlowsFile"]
-    df = read_table(safe_path(name), FLOW_COLS)
-    if (df.type == "OPENING").sum() != 1:
-        raise ValueError(f"{name} must have exactly one OPENING row (the cash balance at the start of the ledger)")
-    try:
-        bad = df[~df.type.isin(FLOW_TYPES)]
-        if len(bad) or any(date.fromisoformat(d) > date.fromisoformat(today) for d in df.date):
-            raise ValueError
-        df["amount"] = df.amount_inr.astype(float)
-    except ValueError:
-        raise ValueError(f"{name}: types must be one of {FLOW_TYPES}, dates ISO and not in the future, amounts numeric") from None
-    return df
-
-
-def signed(row) -> float:
-    """Cash effect of a flow row: the type gives the sign (OTHER keeps its own sign)."""
-    return -row.amount if row.type == "WITHDRAWAL" else row.amount
-
-
-def external_flow(flows: pd.DataFrame, after: str, upto: str) -> float:
-    """Deposits, withdrawals and OTHER dated in (after, upto]. Opening cash and dividends are not external flows."""
-    f = flows[flows.type.isin(["DEPOSIT", "WITHDRAWAL", "OTHER"]) & (flows.date > after) & (flows.date <= upto)]
-    return float(sum(signed(r) for r in f.itertuples()))
-
-
-def fill_cash(cfg: dict, fills: pd.DataFrame) -> float:
-    """Net cash effect of BUY / SELL fills: sales minus purchases, with charges from the Analyst's cost model."""
-    total = 0.0
-    f = fills[fills.side.isin(["BUY", "SELL"])]
-    for (_, _, side), g in f.groupby(["ticker", "trade_date", "side"]):
-        n = float((g.qty.astype(float) * g.price.astype(float)).sum())
-        total += n - costs.sell_charges(cfg["costs"], n) if side == "SELL" else -(n + costs.buy_charges(cfg["costs"], n))
-    return total
-
-
-def ledger_cash(cfg: dict, flows: pd.DataFrame, fills: pd.DataFrame, asof: str) -> float:
-    """Opening cash + deposits + dividends - withdrawals + SELL fills - BUY fills (with charges), from the OPENING date to asof."""
-    opening = flows[flows.type == "OPENING"].iloc[0]
-    rows = flows[(flows.date >= opening.date) & (flows.date <= asof)]
-    money = float(sum(signed(r) for r in rows.itertuples()))
-    mine = fills[(fills.trade_date >= opening.date) & (fills.trade_date <= asof) & fills.kind.isin(CASH_FILL_KINDS)]
-    return money + fill_cash(cfg, mine)
 
 
 def read_nav(path: Path) -> pd.DataFrame:

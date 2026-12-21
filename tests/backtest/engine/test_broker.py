@@ -8,13 +8,15 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 
 from app.analyst import common, costs
 from app.risk import shadow
-from app.risk.common import Context, Portfolio
+from app.risk.common import Account, Context
+from app.shared import record
 from app.shared.market import COLS
 from app.strategy.base import Order
 from backtest import pit
@@ -167,6 +169,9 @@ class ShadowParity(unittest.TestCase):
         self.store = PitStore(self.data)
         self.cfg = {"paths": {"risk": "data/risk"}, "costs": COSTS}
         self.bucket_of = {s: b for b, ss in self.BUCKETS.items() for s in ss}
+        env = mock.patch.dict(os.environ, {"PORTFOLIO_HOME": str(Path(tmp.name).resolve() / "portfolio")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def signal(self, i: int, ledger: SimLedger, prev: dict | None) -> dict:
         """Random actions for day i: sells (some larger than held), big and small buys, and a repeat of yesterday's sells."""
@@ -182,25 +187,24 @@ class ShadowParity(unittest.TestCase):
         return {"asOf": self.days[i], "executionDate": nxt, "actions": acts}
 
     def test_day_by_day_against_shadow_apply(self):
-        ledger, broker, feed = SimLedger(100000.0, paise=False), Broker(shadow.LOOKBACK_DAYS, OFF), Feed(self.data)
-        shadow.seed(self.cfg, Portfolio("actual", Path("s"), Path("n"), Path("g"), ledger.book(), 100000.0), self.days[0])
+        ledger, broker, feed = SimLedger(100000.0, paise=True), Broker(shadow.LOOKBACK_DAYS, OFF), Feed(self.data)  # the record books per fill, in paise
+        shadow.seed(self.cfg, Account("actual", Path("s"), Path("n"), Path("g"), ledger.book(), 100000.0), self.days[0])
         sig_dir = shadow.root(self.cfg) / "signals"
         sig_dir.mkdir(parents=True)
         seen, prev = {"fills": 0, "NO_OPEN": 0, "SHORTFALL": 0}, None
         for i, day in enumerate(self.days[:-1]):
             self.store.asof = day
             ctx = Context(self.cfg, day, None, self.store, LOG, {})
-            pf = shadow.apply(ctx)
+            pf = shadow.apply(ctx, f"run-{day}")
             new, warns, cash = session(broker, ledger, day, OpenOnly(feed))
 
-            live = shadow.read_fills(shadow.root(self.cfg) / "fills.csv")
+            with record.open_record(record.SHADOW) as rec:
+                live = record.fills_frame(rec, rec.book())
             live = live[(live.trade_date == day) & (live.kind == "FILL")]
             self.assertEqual([(f["ticker"], f["side"], f["qty"], f["price"]) for f in new],
                              list(zip(live.ticker, live.side, live.qty, live.price, strict=True)), day)
             pd.testing.assert_frame_equal(ledger.book(), pf.book.reset_index(drop=True), check_dtype=False, obj=f"book {day}")
-            self.assertEqual(cash, pf.cash, day)
-            stored = pd.read_csv(shadow.root(self.cfg) / "cash.csv", dtype=str)
-            self.assertEqual(f"{ledger.cash:.2f}", f"{float(stored.cash.iloc[-1]):.2f}", day)
+            self.assertEqual(f"{cash:.2f}", f"{pf.cash:.2f}", day)  # the record keeps cash in paise
             self.assertEqual(sorted(warns), sorted(ctx.warnings), day)
             seen["fills"] += len(new)
             seen["NO_OPEN"] += any(w.startswith("SHADOW_NO_OPEN") for w in warns)

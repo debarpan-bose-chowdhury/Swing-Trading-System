@@ -83,6 +83,11 @@ class PitStore:
     def read_archive(self, key: str) -> pd.DataFrame:
         return pd.DataFrame(columns=COLS)
 
+    def actions(self, tickers, start=None, end=None, basis="raw") -> pd.DataFrame:
+        """No corporate actions: the synthetic series are unadjusted, so the shadow (portfolio.adapters.marketdata.StoreActions)
+        books none."""
+        return pd.DataFrame(columns=["ticker", "ex_date", "kind", "amount", "ratio"])
+
 
 def digest(x) -> str:
     """SHA-256 of x's canonical JSON (sorted keys, numpy scalars as Python), as golden.json and old_core.json store signals and

@@ -18,7 +18,7 @@ from app.analyst import regime
 from app.risk import common as risk_common
 from app.risk import nav
 from app.risk import run as risk_run
-from app.risk.common import TABLES, Portfolio
+from app.risk.common import TABLES, Account
 from app.shared.clock import IST
 from app.strategy.live_rules import LiveRules
 from backtest import pit, surv_proxy
@@ -299,7 +299,7 @@ class ThroughFiles(Engine):
         real = risk_run.decide
 
         def decide(ctx, pf, st, navs, flows, bench, regimes, run_id, untracked):
-            ref = Portfolio(pf.name, folder / "state", folder / "nav.csv", folder / "signals", pf.book, pf.cash)
+            ref = Account(pf.name, folder / "state", folder / "nav.csv", folder / "signals", pf.book, pf.cash)
             on_disk, navs_on_disk = risk_run.load_state(ref.state), nav.read_nav(ref.nav_file)
             sessions.append((ctx.asof, st, navs, on_disk, navs_on_disk))
             out = real(ctx, ref, on_disk, navs_on_disk, flows, bench, regimes, run_id, untracked)

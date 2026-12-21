@@ -19,6 +19,9 @@ from app.cli import Gate
 from app.shared.clock import IST
 from app.shared.market import COLS, Calendar
 from marketdata.errors import Busy
+from portfolio.core.events import Event
+from portfolio.core.ports import RunRecord
+from portfolio.store.sqlite import SqliteStore
 from tests.app.store_helpers import make_store, status_sessions
 
 LOG = logging.getLogger("test.signals")
@@ -57,6 +60,9 @@ class Env(unittest.TestCase):
         (self.root / "config").mkdir()
         (self.root / "config/config.json").write_text(META, encoding="utf-8")
         self.analyst = self.root / "data/analyst"
+        env = mock.patch.dict(os.environ, {"PORTFOLIO_HOME": str(self.root / "data/portfolio")})  # never the real record
+        env.start()
+        self.addCleanup(env.stop)
         self.holidays = ["2026-10-02"]
         self.frames: dict[str, pd.DataFrame] = {}
         self.caps: dict[str, str] = {}  # symbol -> bucket
@@ -97,13 +103,15 @@ class Env(unittest.TestCase):
     def targets(self) -> dict:
         return json.loads((self.analyst / "targets" / f"targets_{FRIDAY}.json").read_text(encoding="utf-8"))
 
-    def ledger(self, positions: list[tuple], ltp: dict, good="2026-09-25", untracked=()):
-        (self.analyst / "ledger").mkdir(parents=True, exist_ok=True)
-        pd.DataFrame(positions, columns=["ticker", "qty", "avg_price"]).to_csv(self.analyst / "ledger/book.csv", index=False)
-        (self.analyst / "snapshots").mkdir(exist_ok=True)
-        snap = {"fetchedAt": good, "endpoint": "holdings", "rows": [{"tradingsymbol": f"{t}-EQ", "ltp": p} for t, p in ltp.items()]}
-        (self.analyst / f"snapshots/holdings_{good}.json").write_text(json.dumps(snap), encoding="utf-8")
-        (self.analyst / "analyst_status.json").write_text(json.dumps({"ledger": {"lastGoodRunDate": good, "untracked": list(untracked)}}), encoding="utf-8")
+    def ledger(self, positions: list[tuple], good="2026-09-25", untracked=()):
+        """The portfolio record: positions (ticker, qty, avg) in the strategy part, untracked ones in Deba's own part, a good sync on good."""
+        home = self.root / "data/portfolio"
+        events = [Event("live", "strategy", "2026-01-05", "Buy", f"B-{t}", {"ticker": t, "qty": q, "price": a, "charges": 0.0, "cashDelta": 0.0}, "FILL")
+                  for t, q, a in positions]
+        events += [Event("live", "own", "2026-01-05", "Buy", f"O-{t}", {"ticker": t, "qty": 1, "price": 1.0, "charges": 0.0, "cashDelta": 0.0}, "UNKNOWN")
+                   for t in untracked]
+        with SqliteStore.open(home) as store:
+            store.append(events, RunRecord("sync-1", "sync", good, good, "ok", {"day": good, "reconciled": True}))
 
 
 class TargetsTests(Env):
@@ -139,50 +147,41 @@ class TargetsTests(Env):
         self.assertEqual((report.block["selectedCount"], report.block["targetsFile"]), (2, f"targets/targets_{FRIDAY}.json"))
         self.assertTrue(any("holdings unavailable" in line for line in report.lines))
 
-    def test_a_malformed_seed_file_is_a_warning_not_a_failure(self):
-        """Before the ledger's first run, signals reads the seed rows to know what is tracked; a seed file it can't read (empty, or no
-        ticker column) is a digest warning naming it, and the targets are still written (review 3 m3)."""
-        for text in ("", "symbol,qty\nFAST,10\n"):
-            with self.subTest(text=text):
-                (self.root / "config/seed.csv").write_text(text, encoding="utf-8")
-                report = self.run_signals(force=True)
-                self.assertEqual((report.error, self.targets()["status"]), (None, "ok"))
-                self.assertEqual(len([line for line in report.lines if "seed file" in line]), 1)
-
     def test_delta_keep_add_drop_capital_and_costs(self):
-        self.ledger([("FAST", 10, 300.0), ("OLDHOLD", 20, 50.0), ("LAX", 5, 400.0)], {"FAST": 320.0, "OLDHOLD": 40.0, "LAX": 410.0}, untracked=["ABCD"])
+        self.ledger([("FAST", 10, 300.0), ("OLDHOLD", 20, 50.0), ("LAX", 5, 400.0)], untracked=["ABCD"])
+        self.stored("LAX", self.days[-5:], 0.0)  # LAX closes at 100 on Friday; OLDHOLD has no bar, so its cost stands in
+        fast = 100 + 3.0 * 219  # FAST's raw close on Friday (220 rows from 100, 3 a day)
         self.caps["OLDHOLD"] = "LargeCap"  # OLDHOLD gets a bucket from the market caps; LAX sits in the weight-0 LargeCap bucket
         self.run_signals()
         t = self.targets()
         statuses = {p["ticker"]: p["status"] for p in t["buckets"]["SmallCap"]["selected"]}
         self.assertEqual(statuses, {"FAST": "KEEP", "MID": "ADD"})
         keep = t["buckets"]["SmallCap"]["selected"][0]
-        self.assertEqual(keep["refNotionalInr"], 3200.0)  # 10 shares at the snapshot ltp
+        self.assertEqual(keep["refNotionalInr"], 10 * fast)  # 10 shares at the store's close
         drops = {d["ticker"]: d for d in t["delta"]["drop"]}
         self.assertEqual(set(drops), {"OLDHOLD", "LAX"})
         self.assertEqual((drops["LAX"]["bucket"], drops["LAX"]["reason"]), ("LargeCap", "NO_ALLOCATION"))
         self.assertEqual(drops["OLDHOLD"]["reason"], "NO_ALLOCATION")  # it too is listed in the weight-0 LargeCap file
-        self.assertEqual((drops["LAX"]["qty"], drops["LAX"]["avgCost"], drops["LAX"]["ltp"]), (5, 400.0, 410.0))
+        self.assertEqual((drops["LAX"]["qty"], drops["LAX"]["avgCost"], drops["LAX"]["ltp"]), (5, 400.0, 100.0))
         self.assertGreater(drops["LAX"]["estExitCostInr"], 0)
         cap = t["capital"]
-        self.assertEqual((cap["investedCostInr"], cap["investedMarketValueInr"], cap["holdingsAsOf"]), (3000 + 1000 + 2000, 3200 + 800 + 2050, "2026-09-25"))
+        invested = (cap["investedCostInr"], cap["investedMarketValueInr"], cap["holdingsAsOf"])
+        self.assertEqual(invested, (3000 + 1000 + 2000, 10 * fast + 1000 + 500, "2026-09-25"))
         self.assertEqual(cap["totalInr"], cap["floatingInr"] + cap["investedCostInr"])
         self.assertEqual(t["untracked"], ["ABCD"])
 
     def test_held_ticker_in_no_bucket_is_dropped_as_not_selected_with_null_bucket(self):
-        self.ledger([("ORPHAN", 1, 10.0)], {"ORPHAN": 11.0})
+        self.ledger([("ORPHAN", 1, 10.0)])
         self.run_signals()
         d = self.targets()["delta"]["drop"][0]
         self.assertEqual((d["ticker"], d["bucket"], d["reason"]), ("ORPHAN", None, "NOT_SELECTED"))
 
-    def test_stale_holdings_snapshot_omits_delta_even_with_a_fresh_ledger_date(self):
-        self.ledger([("FAST", 10, 300.0)], {"FAST": 320.0})
-        (self.analyst / "snapshots/holdings_2026-09-25.json").rename(self.analyst / "snapshots/holdings_2026-09-10.json")
+    def test_no_record_yet_omits_delta(self):
         self.run_signals()
         self.assertFalse(self.targets()["delta"]["available"])
 
     def test_stale_ledger_omits_delta(self):
-        self.ledger([("FAST", 10, 300.0)], {"FAST": 320.0}, good="2026-09-20")
+        self.ledger([("FAST", 10, 300.0)], good="2026-09-20")
         report = self.run_signals()
         t = self.targets()
         self.assertEqual(t["delta"], {"available": False, "drop": []})
@@ -190,7 +189,7 @@ class TargetsTests(Env):
 
     def test_unknown_regime_drops_every_holding(self):
         self.index(self.days[-215:])  # 215 rows: raw regime exists but is never activated
-        self.ledger([("FAST", 10, 300.0)], {"FAST": 320.0})
+        self.ledger([("FAST", 10, 300.0)])
         self.cfg["regime"]["persistenceWeeks"] = 40
         self.run_signals()
         t = self.targets()
