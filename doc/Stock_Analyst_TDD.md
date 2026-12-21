@@ -63,7 +63,7 @@ Raised while implementing against the built Ticker Data and Metadata systems and
 |---|---|---|
 | D25 | Signals gate | Checks `market/status.json` `status` (ok or partial), that `lastTradingDay` equals the rebalance date **when it is set**, and that `market/.lock` is not held by a running process. The Archiver also writes that file, with no `lastTradingDay`; after it runs the index-row and missing-share checks decide readiness. `stage` is not checked |
 | D26 | Rebalance date | Last **Monday to Friday** trading day of the ISO week, in history and live. Weekend special sessions (Muhurat) are ignored. A week with no such day is skipped |
-| D27 | `--as-of` | Read-only replay: recomputes regime and selection for the rebalance date on or before the given date, prints the target JSON, writes nothing, skips the freshness gates and the delta. It uses the bucket file on disk (the Cleaner keeps one per quarter), so it reproduces a run but is not a backtest |
+| D27 | `--as-of` | Read-only replay: recomputes regime and selection for the rebalance date on or before the given date, prints the target JSON, writes nothing, skips the freshness gates and the delta. It uses the bucket file on disk and, once the quarterly Cleaner has deleted it, the universe that rebalance's targets file recorded (universeFile, universeSymbols), so it reproduces a run but is not a backtest. Without either (a targets file written before the universe was recorded, or one past targetsRetentionWeeks) it fails naming both |
 | D28 | Ledger state *(phase 2)* | `ledger/fills.csv` is the single source of truth; `book.csv` is replayed from the seed plus fills (and synthetic adjustment rows for CORP_ACTION, MISSED_BUY and ESTIMATED sells). Journal rows are appended idempotently by deterministic `trade_id`, so the pending-file merge is dropped; a journal that Excel holds open catches up on the next run. The Ledger block of `analyst_status.json` keeps a persisted `lastGoodRunDate` (used for the stale-holdings check and the "already succeeded today" exit). The Ledger skips the broker login on non-trading days |
 | D29 | Parameter values | Strategy numbers are the strategy repository's `REGIME_STRATEGIES` (BULL top_n 2 / lookback 126, TREND 4 / 168, WEAK 6 / 84, BEAR 8 / 63, trend MA 150, same for every bucket), persistence 4 weeks, composition LargeCap 0 / MidCap 0 / SmallCap 1, limits 17% / 50%. That repository's own guide lists different top_n values, so `placeholders` was `true` until the owner confirmed the numbers; app/config/analyst.json now holds the owner's values |
 | D30 | Selector | Trend MA needs the **full** N-row window (replaces the `min_periods=1` limitation; otherwise `insufficientHistory`). Optional `selector.momentumSkipDays` (default 0 = original formula). Liquidity filter inside the selector, all regimes: median of the last 20 days of raw `Close x Volume` must be at least `minAdvCr` (10 crore), full window required, else `illiquid`. A bucket whose composition weight is 0 gets no selection and its held tickers are DROP `NO_ALLOCATION` |
@@ -297,7 +297,7 @@ persistenceWeeks is an integer of 1 or more from config. A raw regime missing on
 
 ### Output
 
-regime/regime_history.csv (date, raw_regime, active_regime, pending_regime, pending_remaining_days), one row per rebalance date, rewritten on every run. --as-of YYYY-MM-DD reruns any past rebalance date and gives the same answer, because nothing is carried between runs.
+regime/regime_history.csv (date, raw_regime, active_regime, pending_regime, pending_remaining_days), one row per rebalance date, rewritten on every run. --as-of YYYY-MM-DD reruns a past rebalance date and gives the same answer, because nothing is carried between runs, as long as its universe is still at hand: the bucket file, or the universe its targets file recorded (see "Universe per bucket").
 
 ## Stock selector
 
@@ -307,6 +307,7 @@ The selection rule is yours, unchanged: among stocks whose latest price is above
 
 - Bucket names come from the Metadata config.json (capBuckets), read only.
 - For each bucket take the newest {Bucket}_{date}.csv in app/data/storage/ dated on or before the rebalance date. If it is older than selector.maxBucketFileAgeDays (7), Signals fails rather than trade on a stale universe.
+- The targets file records, per bucket, that file's date (universeFile) and its symbols (universeSymbols). The quarterly Cleaner keeps only the newest bucket file, so a replay (`--as-of`) of an earlier rebalance uses that record when the bucket file is gone; the file on disk wins when both exist.
 - Keep symbols that exist in registry.csv with status active and have a stored price file. Inactive symbols are counted and excluded (fix c).
 
 ### Price series
@@ -385,11 +386,13 @@ Holdings come from ledger/book.csv as of the latest good Ledger run. If that run
     "LargeCap": {
       "strategy": { "top_n": 10, "lookback": 126, "stock_trend_ma": 100 },
       "universe": 50,
+      "universeFile": "2026-10-02",
       "excluded": { "inactive": 0, "noRowOnRebalanceDate": 1, "insufficientHistory": 0, "noPriceData": 0 },
       "selected": [
         { "ticker": "RELIANCE", "rank": 1, "momentum": 0.214, "price": 2987.4, "trendMa": 2801.2,
           "status": "KEEP", "estRoundTripCostInr": 412.0, "refNotionalInr": 120000.0 }
-      ]
+      ],
+      "universeSymbols": ["ADANIENT", "...", "WIPRO"]
     }
   },
   "delta": {
@@ -407,6 +410,8 @@ Holdings come from ledger/book.csv as of the latest good Ledger run. If that run
 The values above are illustrative.
 
 **Cost fields.** estRoundTripCostInr for an ADD or KEEP uses refNotionalInr (for ADD, costs.minTradeNotionalInr; for KEEP, the held market value). estExitCostInr for a DROP is the sell-side charges plus DP on the held quantity at LTP. Slippage is included at the bucket's bps (see "Execution cost model").
+
+**Universe.** universe counts the bucket's symbols, universeFile is the date of the bucket file they came from (null for a bucket not selected from that has no usable file) and universeSymbols lists them, sorted, so a replay can rebuild the universe after the Cleaner deletes the file. The two keys came without a schema version change: the Risk Manager and the backtest's parity read neither.
 
 **Capital.** investedCostInr is the cost basis of tracked holdings (D21). floatingInr is the manual capital.floatingCapitalInr from config, re-read on every run. totalInr is their sum.
 
