@@ -38,10 +38,10 @@ def _rows(path: Path, cols: tuple[str, ...], optional: tuple[str, ...] = ()) -> 
     """(row number as Excel shows it, row) of the non-blank rows; [] when the file does not exist. utf-8 with or without the BOM
     Excel writes."""
     path = Path(path)
-    if not path.exists():
+    if not path.exists():  # NOSONAR: the path is the owner's own setting, confined by portfolio.config.confined (or the record's home)
         return []
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        text = path.read_text(encoding="utf-8-sig")  # NOSONAR: as above, a file the owner names in their own settings
     except OSError as e:
         raise ValueError(f"{path}: can't be read ({e}); is it open in Excel?") from e
     reader = csv.DictReader(io.StringIO(text))
