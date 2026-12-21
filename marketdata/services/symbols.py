@@ -6,7 +6,8 @@ renames from NSE's symbol-change file and a manual table (backtest/links.py); th
 from the symbolChanges order (nse_files serves it), the manual map from config symbolMap (a CSV of old,new,date), and
 core.links.new_links picks the rows the store lacks; Writer.add_links stores them as exact links (not inferred), so they are judged
 like any other: a link between two securities whose ISINs are both known and differ is refused (merge_refused) and never used, and
-two instruments it joins are merged.
+two instruments it joins are merged. A link whose new symbol another company held before it (both symbols on one day file before
+the link's date, or both instruments with bars on one day before it) is refused too (link_conflict).
 
 The update asks for the file once a week (run mark symbolChanges: the day of the last fetch), the backfill on every run; the manual map
 is read on every run (a local file). Both run before the stock bars, so a day pass that meets an old symbol already knows its rename.

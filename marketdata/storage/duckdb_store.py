@@ -189,6 +189,13 @@ def _day_before(day: str) -> str:
     return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
 
 
+def _conflict(link: "_Link", day: str, why: str) -> str:
+    return (
+        f"link {link.old} -> {link.new} ({link.date}, {link.source}) refused: {day}, before the link, {why}, so {link.new} was another"
+        f" company's then; {link.old}'s rows stay its own"
+    )
+
+
 class _Link(NamedTuple):
     """A stored symbol link and whether an instrument held each side when it was judged."""
 
@@ -899,7 +906,8 @@ class Writer:
 
     def _settle(self, links: list[_Link], idx: _Ids, fresh: set[int] | None = None) -> dict[int, int]:
         """Judge stored links on idx (an index without them, _Ids.judge) and act on the verdicts, as add_links describes: a link joining
-        two securities is refused (issue "merge_refused"), the others merge what they join. Records which sides were held. Returns
+        two securities is refused (issue "merge_refused"), and a non-ISIN one whose two instruments traded on one day before it
+        (issue "link_conflict"); the others merge what they join. Records which sides were held. Returns
         each merged id -> the id it was merged into."""
         parent: dict[int, int] = {}
 
@@ -911,7 +919,7 @@ class Writer:
         verdicts = []
         for link in sorted(links, key=lambda r: (r.date, r.old, r.new)):
             pairs, old_held, new_held = idx.judge(link, root, fresh)
-            for a, b, ok in pairs:
+            for i, (a, b, ok) in enumerate(pairs):
                 if not ok:
                     ia, ib = idx.rows[a]["isin"], idx.rows[b]["isin"]
                     self._note(
@@ -919,6 +927,9 @@ class Writer:
                         f"link {link.old} -> {link.new} ({link.date}, {link.source}) joins two securities, {ia} (id {a}) and {ib} (id {b}): not merged",
                         link.new,
                     )
+                elif link.source != ISIN_SOURCE and (both := self._both_traded(a, b, link.date)) is not None:
+                    pairs[i] = (a, b, False)
+                    self._note("link_conflict", _conflict(link, both, f"ids {a} and {b} both have bars on it"), link.new)
             refused = not all(ok for *_, ok in pairs)
             if not refused:
                 for a, b, _ in pairs:
@@ -941,6 +952,35 @@ class Writer:
                     self._merge(members, after)
                     merged |= dict.fromkeys(members[1:], members[0])
         return merged
+
+    def _both_traded(self, a: int, b: int, before: str) -> str | None:
+        """The first day before `before` on which instruments a and b both have a bar, None when there is none."""
+        return self._con.execute(
+            "SELECT CAST(min(x.date) AS VARCHAR) FROM bars x JOIN bars y ON x.date = y.date WHERE x.instrument_id = ? AND y.instrument_id = ?"
+            " AND x.date < CAST(? AS DATE)",
+            [a, b, before],
+        ).fetchall()[0][0]
+
+    def refuse_crossed_links(self, symbols: Iterable[str], day: str, told: Iterable[str] = ()) -> list[tuple[str, str, str]]:
+        """Refuse every link not refused and not from the ISIN chain whose old and new symbols are both among symbols (the symbols a
+        day file carries) on day, a day before the link's date: before the rename the new symbol was another company's, which no ISIN
+        tells apart where the day files carry none, so the link would put the renamed company's rows on that company's instrument
+        (issue "link_conflict" names the pair and the day). told: the symbols whose ISIN the day file gives; a link both of whose
+        symbols are told is left to the ISIN judge (upsert_instruments, add_links). Returns the links refused (old, new, date). Call
+        it before the day's instruments are stored, so that day resolves without them."""
+        self._open()
+        _iso("day", day)
+        names, isin = sorted({str(s) for s in symbols}), {str(s) for s in told}
+        crossed = self._con.execute(
+            "SELECT old, new, CAST(date AS VARCHAR), source FROM symbol_links WHERE NOT refused AND source <> ? AND date > CAST(? AS DATE)"
+            " AND old IN (SELECT unnest(?::VARCHAR[])) AND new IN (SELECT unnest(?::VARCHAR[])) ORDER BY date, old, new",
+            [ISIN_SOURCE, day, names, names],
+        ).fetchall()
+        crossed = [c for c in crossed if not (c[0] in isin and c[1] in isin)]
+        for old, new, when, source in crossed:
+            self._con.execute("UPDATE symbol_links SET refused = true WHERE old = ? AND new = ? AND date = CAST(? AS DATE)", [old, new, when])
+            self._note("link_conflict", _conflict(_Link(old, new, when, source), day, "both symbols trade on it"), new)
+        return [(old, new, when) for old, new, when, _ in crossed]
 
     def _ids(self, symbols: pd.Series, days: pd.Series, kind: str) -> np.ndarray:
         """The instrument_id of each row: its symbol of this kind, on its day (see the module docstring)."""
@@ -1159,7 +1199,9 @@ class Writer:
         key the newest symbol's row wins, and one "merge_conflict" issue counts the rows dropped), the row takes the newest symbol's
         fields and the earliest listing and first_seen, and an issue of kind "merge" records it. A new link that would join two
         instruments whose ISINs name different securities, in any kind, is refused unless its source is "ISIN" (issue "merge_refused"):
-        it merges nothing, and it is stored as refused, so it never resolves a symbol (each symbol's rows stay on its own ids). A side
+        it merges nothing, and it is stored as refused, so it never resolves a symbol (each symbol's rows stay on its own ids). So is a
+        non-ISIN link whose two instruments both have bars on one day before its date (issue "link_conflict"): one company can't trade
+        under both symbols, so before the rename the new symbol was another company's. A side
         that no instrument holds yet is judged when upsert_instruments stores one there. Merge issues are kept only if the write
         commits. inferred: the links' dates are inferred, not seen (see keep_one_link); a link stored again as seen is seen."""
         self._open()

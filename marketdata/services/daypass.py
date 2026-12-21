@@ -15,6 +15,10 @@ without bars (day_rolled_back) and fails the pass, so it is asked again; the upd
 every source keeps rejecting stays stuck until quality.rejectShareRollback is raised (in the file MARKETDATA_CONFIG names; point it at
 an override file if none is set) and the run is repeated; the failure says so.
 
+A day before a non-ISIN link's date that carries both its old and its new symbol (in its bars or its list), not both with an ISIN,
+refuses that link in the same write (Writer.refuse_crossed_links, issue link_conflict): before the rename the new symbol was another
+company's.
+
 Rows of a symbol the store doesn't hold once the day's list is stored (refused, or not adopted: e.g. a rename the store judged the
 wrong way round) are left out with a bars_refused issue, so one symbol can't fail the day.
 """
@@ -114,6 +118,9 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
         keep = got.rows
         with run.write(day) as w:
             outage += _missing(run, w, empty, f"{day} has bars")
+            stocks = [i for i in listed.data if i.kind == "equity"] if listed is not None and listed.data else []
+            told = {i.symbol for i in stocks if i.isin}
+            w.refuse_crossed_links(set(keep.symbol) | {i.symbol for i in stocks}, day, told)  # a rename's new symbol another company held before it
             if listed is not None:
                 run.log_rejections(w, listed.rejections)
                 if listed.data and set(listed.data) != seen:  # the list rarely changes from one day to the next

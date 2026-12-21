@@ -136,7 +136,10 @@ line: old, new, date as `%d-%b-%Y`, as the old backtest read it) and in the manu
 is not added again, and a rename the ISIN chain sees on two sessions replaces the file's link of that pair, so the day the day
 files show wins. A link between two instruments whose ISINs are both known and name different securities is refused, as for
 any non-ISIN link. Where the files carry no ISIN, a company that takes a symbol after a link moved it away is told apart by
-date: listed, else first written, on or after the link's day, it gets a new id.
+date: listed, else first written, on or after the link's day, it gets a new id. A company that held the new symbol before the
+link is told apart the same way: a day file dated before the link that carries both symbols (not both with an ISIN) refuses
+the link in that day's write, and a link whose two instruments both have bars on one day before its date is refused instead
+of merged (issue `link_conflict` names the pair and the day; `Writer.refuse_crossed_links`, `Writer.add_links`).
 
 Schema changes are numbered migrations (`storage/migrations.py`). An applied migration is never edited. A read-only open of a
 store behind the newest migration refuses with "run python -m marketdata update once to migrate it".
@@ -324,6 +327,12 @@ SOLID:
   end of each line, `%d-%b-%Y`), but its `--probe-symbolchange` step was never run on Beast. Check the header and a few dates
   against the day files before relying on it (guide.md, First fill). A layout change makes the step fail ("no line of the
   symbol-change file ends in ..."), never link nothing.
+- **A rename into a symbol another company held before it is refused, not split.** Before about 2011 nothing tells the
+  earlier holder of the new symbol from the renamed company, so such a link is refused (`link_conflict`, final review 2 I-B):
+  the renamed company's rows before the rename stay on its old symbol's id, and its rows under the new symbol join the earlier
+  holder's instrument, as with no link. Giving the renamed company its own id there would need a date-split of the new symbol
+  that the store doesn't do; the manual map can't fix it either. How often NSE renamed into a symbol another listed company
+  held during 2007 to 2011 is unknown: count them on Beast (guide.md, First fill).
 - **A backfill of an earlier span after a later one** can still split a retired-and-reused symbol wrongly: an instrument first
   written by the later backfill has no listing date, so its rows start on the day it was first written. Fill from
   `historyStart` in one backfill.

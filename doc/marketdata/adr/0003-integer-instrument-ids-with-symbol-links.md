@@ -41,5 +41,9 @@ Writers pass frames keyed by symbol; the store maps each row to its id by date. 
   ISINs are both known and name different securities are never merged (the link is kept, refused). A pair already held exact or
   refused is not added again, and a rename the ISIN chain sees across two sessions replaces the file's link of the pair. With
   no ISIN to tell a reused symbol from an older one, an instrument listed, else first written, on or after the day a link moved
-  its symbol away is another company and gets a new id. The old manual table (`backtest/config/symbol_map.csv`) has no date
+  its symbol away is another company and gets a new id. The other way round (final review 2, I-B), a link whose new symbol
+  another company held before the rename is refused (issue `link_conflict`): a day file before the link's date that carries
+  both symbols, not both with an ISIN, refuses it in that day's write, and a link whose two instruments both have bars on one
+  day before its date is refused instead of merged. The renamed company then keeps its old symbol's rows on their own id and
+  its rows under the new symbol join the earlier holder's instrument, as before the link existed. The old manual table (`backtest/config/symbol_map.csv`) has no date
   column, so it is not read: a map needs the day the new symbol applies from.

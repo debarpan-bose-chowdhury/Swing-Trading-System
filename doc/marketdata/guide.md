@@ -81,6 +81,9 @@ md backfill
 - Before you rely on the renames, look at the file once: open `<MARKETDATA_HOME>\cache\nse_files\symbolchange.csv` and check
   that each line ends in old symbol, new symbol, date like `15-JUN-2004`, and that two or three dates are the first day the
   new symbol shows in the day files (`backtest\data\bhav\raw\<day>.csv`). The update fetches the file again once a week.
+- Then count the file's rows dated 2007-09-17 to 2011 whose new symbol trades in the bhavcopy cache on a day before the row's
+  date: another company held that symbol before the rename. The store refuses each such link (an `issues` row of kind
+  `link_conflict`), so that stock's history still restarts at the rename. If there are many, tell Claude.
 - For a rename the file lacks, write a CSV with the columns `old,new,date` (date as `YYYY-MM-DD`, the first day of the new
   symbol; other columns such as a note are ignored) and set `symbolMap` to its path in your overlay (section 11). The next
   update or backfill links it. A wrong row fails the step, naming its line, and the step stores nothing in that run.

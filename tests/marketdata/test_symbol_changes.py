@@ -1,7 +1,8 @@
 """Renames from NSE's symbol-change file and the manual map (final review I-3): the file's format as the old backtest read it, the
 provider's download, cache and saved copy, the rows the store lacks, and the store across a rename from before the day files carried
 ISINs (one instrument, one continuous series), a cross-issuer link refused, a re-run that adds nothing, a seen ISIN rename replacing
-the file's link, a retired symbol taken by a new company, and the manual map."""
+the file's link, a retired symbol taken by a new company, a new symbol another company held before the rename (the link refused),
+and the manual map."""
 
 from datetime import date, datetime, timedelta
 
@@ -135,6 +136,8 @@ def test_the_symbol_map_reads_old_new_date_and_names_a_bad_line(tmp_path):
 FIRST, LAST = "2009-06-01", "2009-07-31"
 RENAMED = "2009-07-01"  # S03 trades as NEWCO from this day
 REUSED = "2009-07-15"  # Early(reuse=True): another company lists as S03 from this day
+OTHER_UNTIL = "2009-06-15"  # Early(other=True): another company trades as NEWCO until this day, at OTHER_CLOSE
+OTHER_CLOSE = 999.0
 
 
 def weekdays(start: str, end: str) -> list[str]:
@@ -148,20 +151,21 @@ def weekdays(start: str, end: str) -> list[str]:
 
 class Early:
     """A market of 2009, as NSE's day files then were: 12 stocks, no ISIN (or, isins=True, one each), S03 renamed NEWCO on RENAMED,
-    and with reuse=True a new company listing as S03 on REUSED. changes: what symbol_changes serves (old, new, date)."""
+    with reuse=True a new company listing as S03 on REUSED, and with other=True another company trading as NEWCO until OTHER_UNTIL
+    (the new symbol of a rename held before it by someone else). changes: what symbol_changes serves (old, new, date)."""
 
     name, credentials, whole_market = "nse_files", (), True
 
-    def __init__(self, *, isins: bool = False, reuse: bool = False):
+    def __init__(self, *, isins: bool = False, reuse: bool = False, other: bool = False):
         self.limits = SourceLimits(calls_per_second=1.0, history_start=FIRST)
-        self.isins, self.reuse = isins, reuse
+        self.isins, self.reuse, self.other = isins, reuse, other
         self.sessions = weekdays(FIRST, LAST)
         self.changes = frame()
         self.calls: list[str] = []
 
     def symbols(self, day: str) -> list[str]:
         out = [("NEWCO" if n == 3 and day >= RENAMED else f"S{n:02d}") for n in range(12)]
-        return out + (["S03"] if self.reuse and day >= REUSED else [])
+        return out + (["S03"] if self.reuse and day >= REUSED else []) + (["NEWCO"] if self.other and day <= OTHER_UNTIL else [])
 
     def isin(self, symbol: str) -> str | None:
         n = 3 if symbol == "NEWCO" else int(symbol[1:])
@@ -173,8 +177,9 @@ class Early:
         rows = []
         for s in self.symbols(day):
             n = 50 if s == "S03" and day >= RENAMED else 3 if s == "NEWCO" else int(s[1:])
-            c = round((100 + 5 * n) * (1 + 0.001 * i), 2)
+            c = OTHER_CLOSE if s == "NEWCO" and day < RENAMED else round((100 + 5 * n) * (1 + 0.001 * i), 2)
             prev = None if i == 0 or (s == "S03" and day == REUSED) else round((100 + 5 * n) * (1 + 0.001 * (i - 1)), 2)
+            prev = OTHER_CLOSE if s == "NEWCO" and day < RENAMED and i else prev
             rows.append((s, day, c, c * 1.01, c * 0.99, c, prev, 1000 + n, c * (1000 + n), None))
         df = pd.DataFrame(rows, columns=list(BAR_COLS))
         return df if symbols is None else df[df.symbol.isin(symbols)].reset_index(drop=True)
@@ -305,6 +310,70 @@ def test_a_retired_symbol_taken_by_a_new_company_gets_its_own_instrument(tmp_pat
     counts = held(store)
     assert counts["NEWCO"] == len(src.sessions)  # the renamed company keeps its whole history
     assert counts["S03"] == len([d for d in src.sessions if d >= REUSED])  # the newcomer only its own days
+
+
+def newco(store) -> tuple[list[str], list[float]]:
+    """The dates and closes of the instrument held under NEWCO."""
+    ids = store.instruments("equity").set_index("symbol").instrument_id
+    b = store.bars([int(ids["NEWCO"])], None, None)
+    return b.date.astype(str).tolist(), b.close.tolist()
+
+
+def the_conflict_is_refused(store, src, s03_before: int) -> None:
+    """S03 -> NEWCO is refused (link_conflict), merges nothing, and each company keeps its own rows."""
+    stored = store.links()
+    row = stored[(stored.old == "S03") & (stored.new == "NEWCO")]
+    assert len(row) == 1 and bool(row.refused.iloc[0])
+    kinds = list(store.issues().kind)
+    assert kinds.count("link_conflict") == 1 and "merge" not in kinds and "merge_conflict" not in kinds
+    assert held(store)["S03"] == s03_before == len([d for d in src.sessions if d < RENAMED])
+    dates, closes = newco(store)
+    other = [d for d in src.sessions if d <= OTHER_UNTIL]
+    assert dates == other + [d for d in src.sessions if d >= RENAMED]  # the other company's days, then the renamed one's (no link)
+    assert closes[: len(other)] == [OTHER_CLOSE] * len(other) and OTHER_CLOSE not in closes[len(other) :]
+
+
+def test_a_rename_into_a_symbol_another_company_held_before_is_refused_on_a_fresh_backfill(tmp_path, cfg):
+    """Final review 2, I-B: before ISINs nothing tells the earlier holder of the new symbol from the renamed company. With the link
+    stored first, S03's rows resolved to the other company's NEWCO and the first day both traded failed ("bars repeat a key"), so
+    no day was stored. A day before the link that carries both symbols refuses the link in its own write."""
+    store, src = Store.open(tmp_path / "home", read_only=False), Early(other=True)
+    src.changes = frame(("S03", "NEWCO", RENAMED))
+    backfill(cfg, store, src)
+    the_conflict_is_refused(store, src, held(store)["S03"])
+    detail = store.issues()[store.issues().kind == "link_conflict"].iloc[0]
+    assert "S03 -> NEWCO" in detail.detail and str(detail.date)[:10] == FIRST
+    links, issues = store.links(), store.issues()
+    backfill(cfg, store, src)  # a re-run adds nothing
+    pd.testing.assert_frame_equal(store.links(), links)
+    assert len(store.issues()) == len(issues)
+
+
+def test_a_rename_into_a_symbol_another_company_held_before_merges_nothing_in_an_existing_store(tmp_path, cfg):
+    """On a store filled before the file was read, the link used to merge the two companies (merge_conflict kept the other
+    company's rows on the shared days). A link whose two instruments have bars on one day before it is refused instead."""
+    store, src = Store.open(tmp_path / "home", read_only=False), Early(other=True)
+    backfill(cfg, store, src)
+    before = held(store)
+    src.changes = frame(("S03", "NEWCO", RENAMED))
+    backfill(cfg, store, src)
+    assert held(store) == before
+    the_conflict_is_refused(store, src, before["S03"])
+    links, issues = store.links(), store.issues()
+    backfill(cfg, store, src)
+    pd.testing.assert_frame_equal(store.links(), links)
+    assert len(store.issues()) == len(issues)
+
+
+@pytest.mark.parametrize("lag", [-2, 2])
+def test_a_files_date_a_few_sessions_off_the_day_files_is_no_conflict(tmp_path, cfg, lag):
+    """The day files never carry the old and the new symbol of a real rename on one day, so a file dated two sessions before or
+    after the day files' rename still links one series (final review 2, probe B')."""
+    store, src = Store.open(tmp_path / "home", read_only=False), Early()
+    src.changes = frame(("S03", "NEWCO", src.sessions[src.sessions.index(RENAMED) + lag]))
+    backfill(cfg, store, src)
+    assert held(store)["NEWCO"] == len(src.sessions) and "S03" not in held(store)
+    assert "link_conflict" not in set(store.issues().kind)
 
 
 def test_a_seen_isin_rename_replaces_the_files_link_of_the_pair(tmp_path):
