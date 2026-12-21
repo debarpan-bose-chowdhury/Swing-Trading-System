@@ -235,6 +235,26 @@ def test_adjusted_as_of_ignores_later_actions_and_finds_a_renamed_stock_by_its_n
         assert dividend(md.actions(["S02"], basis="splits")).amount.tolist() == [DIVIDEND[2] / 5]  # the later 1:5 split moves it
 
 
+def test_a_same_day_split_and_bonus_adjust_by_their_product(tmp_path):
+    """The store keys an action (instrument, ex-date, kind), so a split and a bonus on one ex-date (the NSE site's AHCL 24 Apr 2026:
+    split 5, bonus 2) are both kept, and the read adjusts earlier prices by their product, not by one of them."""
+    build(tmp_path, LAST)
+    with MarketData.open(tmp_path, config()) as md:
+        raw = md.bars(["S02"], adjust="raw")
+    ex = raw.date.iloc[len(raw) // 2]
+    store = Store.open(tmp_path, read_only=False, now=lambda: ist(LAST))
+    with store.write(None, 2) as w:
+        w.upsert_actions([Action("S02", ex, "split", 5.0, None, "nse_site"), Action("S02", ex, "bonus", 2.0, None, "nse_site")], LAST)
+    store.finish_run(2, "ok")
+    store.close()
+    with MarketData.open(tmp_path, config()) as md:
+        got = md.bars(["S02"], adjust="splits")
+        assert {"split", "bonus"} <= set(md.actions(["S02"]).kind)
+    before = (raw.date < ex).to_numpy()
+    np.testing.assert_allclose(got.close.to_numpy()[before], raw.close.to_numpy()[before] / 10)
+    np.testing.assert_allclose(got.close.to_numpy()[~before], raw.close.to_numpy()[~before])
+
+
 def test_panel_shape(tmp_path):
     market = build(tmp_path, LAST, market=Market(ist(LAST), stocks=12, halted={"S05": "2026-10-01"}))
     with MarketData.open(tmp_path, config()) as md:

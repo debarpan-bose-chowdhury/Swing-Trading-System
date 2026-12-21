@@ -14,6 +14,7 @@ from marketdata.storage.duckdb_store import Writer
 
 TAPE_WINDOW = 10  # adjust.tape_actions' default volumeWindow, when config nseFiles.tapeRules doesn't set one
 TAPE_PAD = 3  # sessions more than the tape's window, so a split only the tape shows is still found
+SHARES = "shares"  # store_actions' group of a day's splits and bonuses
 
 
 def split_sources(run: Run) -> tuple[list[str], list[str]]:
@@ -51,12 +52,20 @@ def fetch_actions(
     return batches, rejections
 
 
+def _group(kind: str) -> str:
+    """A day's splits and bonuses are one group (SHARES): their product is the day's share-count change."""
+    return SHARES if kind in ("split", "bonus") else kind
+
+
 def store_actions(run: Run, w: Writer, batches: list[list[Action]], first_seen: str | None, *, replace: bool = True) -> int:
     """Merge fetch_actions' batches and upsert them (first_seen given, else each action's ex_date); returns how many were stored. An
-    action is keyed (instrument, ex_date, kind), its symbol mapped as the writer maps it (an older symbol of a renamed stock finds its
-    instrument). The first batch keeps all its actions (it may correct a stored one) when replace; any other adds only actions no
+    action belongs to a group keyed (instrument, ex_date, dividend or SHARES), its symbol mapped as the writer maps it (an older symbol
+    of a renamed stock finds its instrument). A day's splits and bonuses are one group, because sources tell one event differently
+    (the NSE site's AHCL 24 Apr 2026 split 5 and bonus 2, NSE files' split 10 from prev_close; a bonus 1:1 the site calls a bonus,
+    NSE files a split) and the adjustment multiplies every stored one. The first batch keeps all its groups (it may correct a stored
+    one, which it then replaces whole: a stored split or bonus it doesn't give is dropped) when replace; any other adds only groups no
     earlier batch gave and the store doesn't hold, so a backup source never overwrites what the primary stored (Writer.upsert_actions).
-    Actions of symbols no instrument answers to get one issue."""
+    Within a batch the first action of each kind in a group is kept. Actions of symbols no instrument answers to get one issue."""
     unknown = w.unknown({a.symbol for batch in batches for a in batch})
     if unknown:
         run.issue(w, "unknown_symbol", f"actions of {len(unknown)} symbol(s) the store doesn't hold left out: {', '.join(unknown[:10])}")
@@ -67,14 +76,19 @@ def store_actions(run: Run, w: Writer, batches: list[list[Action]], first_seen: 
         return 0
     ids = iter(w.ids([a.symbol for a in every], [a.ex_date for a in every]))
     held = run.store.action_frame(None, min(a.ex_date for a in every), max(a.ex_date for a in every))
-    stored = set(zip(held.instrument_id.astype(int), held.ex_date, held.kind, strict=True))
-    taken: dict[tuple, Action] = {}
+    stored: dict[tuple, set[str]] = {}
+    for iid, ex, kind in zip(held.instrument_id.astype(int), held.ex_date, held.kind, strict=True):
+        stored.setdefault((iid, ex, _group(kind)), set()).add(kind)
+    taken: dict[tuple, dict[str, Action]] = {}
     for n, batch in enumerate(batches):
+        mine: dict[tuple, dict[str, Action]] = {}
         for a in batch:
-            key = (next(ids), a.ex_date, a.kind)
+            mine.setdefault((next(ids), a.ex_date, _group(a.kind)), {}).setdefault(a.kind, a)
+        for key, group in mine.items():
             if key not in taken and ((replace and n == 0) or key not in stored):
-                taken[key] = a
-    actions = list(taken.values())
+                taken[key] = group
+    w.drop_actions((key[0], key[1], kind) for key, group in taken.items() for kind in stored.get(key, ()) if kind not in group)
+    actions = [a for group in taken.values() for a in group.values()]
     if first_seen is not None:
         w.upsert_actions(actions, first_seen)
         return len(actions)

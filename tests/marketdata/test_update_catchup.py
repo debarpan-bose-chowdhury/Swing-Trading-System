@@ -1,6 +1,8 @@
 """The update's catch-up through the day pass (each missed session's whole-market instrument list stored with its bars), the
 backfill-complete mark, the dormant-stock rule, corporate actions (the tape window, the per-stock fallback) and the index checks."""
 
+import math
+
 import pandas as pd
 import pytest
 
@@ -156,6 +158,48 @@ def test_backup_source_never_overwrites_a_stored_action(tmp_path, cfg):
     run_update(cfg, ist("2026-12-14"), src, store, env={})
     got = {(a.symbol, a.ex_date, a.kind): (a.amount, a.source) for a in store.actions(None, "2026-11-01", None)}
     assert got[padded] == (2.0, "nse_files") and got[renamed] == (1.0, "nse_files")
+
+
+def share_factor(store, symbol, day):
+    """The product of a stock's stored splits and bonuses on one ex-date: what the adjustment divides earlier prices by."""
+    return math.prod(a.ratio for a in store.actions(None, "2026-11-01", None) if (a.symbol, a.ex_date) == (symbol, day) and a.kind != "dividend")
+
+
+def test_a_same_day_split_and_bonus_are_one_event_across_sources(tmp_path, cfg):
+    """store_actions keyed an action (stock, ex-date, kind), so one source's bonus and another's split for the same event were both
+    stored and multiplied: the NSE site's bonus 1:1 (2) and NSE files' split 2 (from prev_close) gave 4. A day's splits and bonuses
+    are now one group: the first source that gives the group (or the store) keeps it whole, and a later one adds nothing to it."""
+    day = "2026-12-09"
+    store, _, src = setup(tmp_path, ist("2026-12-14"))  # the packaged order: nse_site, then nse_files
+    src["nse_site"].actions = lambda start, end, symbols: [
+        Action("S05", day, "split", 5.0, None, "nse_site"),
+        Action("S05", day, "bonus", 2.0, None, "nse_site"),
+        Action("S06", day, "bonus", 2.0, None, "nse_site"),
+    ]
+    src["nse_files"].actions = lambda start, end, symbols: [
+        Action("S05", day, "split", 10.0, None, "nse_files"),
+        Action("S06", day, "split", 2.0, None, "nse_files"),
+        Action("S07", day, "split", 4.0, None, "nse_files"),  # a split only the backup gives is still added
+    ]
+    run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert (share_factor(store, "S05", day), share_factor(store, "S06", day), share_factor(store, "S07", day)) == (10.0, 2.0, 4.0)
+    kinds = {(a.symbol, a.kind, a.source) for a in store.actions(None, day, day)}
+    assert {("S05", "split", "nse_site"), ("S05", "bonus", "nse_site"), ("S06", "bonus", "nse_site")} <= kinds
+    assert ("S06", "split", "nse_files") not in kinds
+
+
+def test_a_first_source_replaces_a_stored_split_and_bonus_group_whole(tmp_path, cfg):
+    """The first source to answer may correct a stored action, but it replaced only the kinds it gave: NSE files' split 10, given
+    while the NSE site was down, replaced the stored split 5 and left the stored bonus 2, so the stock adjusted by 20."""
+    day = "2026-12-09"
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    with store.hold(), write(store, "2026-12-07") as w:
+        w.upsert_actions([Action("S05", day, "split", 5.0, None, "nse_site"), Action("S05", day, "bonus", 2.0, None, "nse_site")], "2026-12-07")
+    src["nse_site"].fail = raiser(SourceError("nse_site", "HTTP 500", 500), "actions")
+    src["nse_files"].actions = lambda start, end, symbols: [Action("S05", day, "split", 10.0, None, "nse_files")]
+    run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert share_factor(store, "S05", day) == 10.0
+    assert {(a.kind, a.source) for a in store.actions(None, day, day) if a.symbol == "S05"} == {("split", "nse_files")}
 
 
 def test_bad_index_bar_rejected_and_missing_index_day_logged(tmp_path, cfg):

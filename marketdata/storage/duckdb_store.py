@@ -1060,6 +1060,18 @@ class Writer:
             [first_seen],
         )
 
+    def drop_actions(self, keys: Iterable[tuple[int, str, str]]) -> None:
+        """Delete the stored actions of these (instrument_id, ex_date, kind) keys. store_actions drops a day's stored split or bonus
+        that a source replacing the day's splits and bonuses as one group does not give."""
+        self._open()
+        frame = pd.DataFrame(list(keys), columns=["instrument_id", "ex_date", "kind"]).drop_duplicates()
+        if not frame.empty:
+            self._insert(
+                frame,
+                "DELETE FROM actions a USING _md_in d WHERE a.instrument_id = d.instrument_id AND a.ex_date = CAST(d.ex_date AS DATE)"
+                " AND a.kind = d.kind",
+            )
+
     def upsert_instruments(self, instruments: list[Instrument]) -> dict[str, int]:
         """Store instruments; returns symbol -> instrument_id. An instrument with an ISIN takes the id of the stored one with that
         ISIN (a new symbol renames it); otherwise its symbol finds the id (through symbol_links, on its listing day), unless that

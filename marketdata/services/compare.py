@@ -446,8 +446,21 @@ def agreement(frames: Mapping[str, pd.DataFrame | None], price_tol: float, volum
     return out, mismatches
 
 
+def _share_ratios(actions: Iterable[Action], symbols: set[str] | None = None, *, per_source: bool = True) -> dict[tuple[str, str], dict[str, float]]:
+    """(symbol, ex-date) -> source -> the product of that source's splits and bonuses on the day (an action repeated counts once);
+    without per_source the actions are one source's, keyed "". A source can give a split and a bonus on one ex-date (the NSE site's
+    AHCL 24 Apr 2026: split 5, bonus 2), and another the same event as one split (NSE files' 10, from prev_close): only their
+    products compare like with like."""
+    parts: dict[tuple[str, str], dict[str, set[tuple[str, float]]]] = {}
+    for a in actions:
+        if a.kind in ("split", "bonus") and (symbols is None or a.symbol in symbols):
+            parts.setdefault((a.symbol, a.ex_date), {}).setdefault(a.source if per_source else "", set()).add((a.kind, a.ratio))
+    return {key: {src: round(math.prod(r for _, r in got), 6) for src, got in by.items()} for key, by in parts.items()}
+
+
 def _splits(actions: Iterable[Action], symbols: set[str]) -> dict[tuple[str, str], float]:
-    return {(a.symbol, a.ex_date): a.ratio for a in actions if a.kind in ("split", "bonus") and a.symbol in symbols}
+    """One source's splits and bonuses: (symbol, ex-date) -> their product on the day (_share_ratios)."""
+    return {key: by[""] for key, by in _share_ratios(actions, symbols, per_source=False).items()}
 
 
 def _dividends(actions: Iterable[Action], symbols: set[str]) -> dict[tuple[str, str], float]:
@@ -523,16 +536,13 @@ def actions_agreement(
 
 
 def split_check(splits: Iterable[Action], frames: Mapping[str, pd.DataFrame | None]) -> list[dict]:
-    """For each split or bonus (one row per symbol and ex-date; found_by names who reported it): does each source's bars show the
-    raw jump on the ex-date (close the session before over open on it, within 25% of the ratio: "unadjusted") or a smooth series
-    ("adjusted")? The module expects raw prices from every source."""
+    """For each split or bonus (one row per symbol and ex-date; found_by names who reported it, ratios each one's product of its
+    splits and bonuses on the day, ratio the first's): does each source's bars show the raw jump on the ex-date (close the session
+    before over open on it, within 25% of any reported ratio: "unadjusted") or a smooth series ("adjusted")? The module expects raw
+    prices from every source."""
     rows: dict[tuple[str, str], dict] = {}
-    for a in splits:
-        if a.kind not in ("split", "bonus"):
-            continue
-        row = rows.setdefault((a.symbol, a.ex_date), {"symbol": a.symbol, "date": a.ex_date, "ratio": a.ratio, "found_by": []})
-        if a.source not in row["found_by"]:
-            row["found_by"].append(a.source)
+    for (symbol, day), ratios in _share_ratios(splits).items():
+        rows[(symbol, day)] = {"symbol": symbol, "date": day, "ratio": next(iter(ratios.values())), "ratios": ratios, "found_by": list(ratios)}
     for row in rows.values():
         for name, df in frames.items():
             g = df[df.symbol == row["symbol"]].sort_values("date") if df is not None and len(df) else _bars()
@@ -541,7 +551,8 @@ def split_check(splits: Iterable[Action], frames: Mapping[str, pd.DataFrame | No
                 row[name] = "no data"
                 continue
             jump = float(before.close.iloc[0]) / float(on.open.iloc[0])
-            row[name] = f"jump x{jump:.2f} ({'unadjusted' if abs(jump / row['ratio'] - 1) < 0.25 else 'adjusted'})"
+            raw = any(abs(jump / r - 1) < 0.25 for r in row["ratios"].values())
+            row[name] = f"jump x{jump:.2f} ({'unadjusted' if raw else 'adjusted'})"
     return list(rows.values())
 
 
@@ -1174,8 +1185,10 @@ def summary_md(res: dict) -> str:
     if res.get("splits"):
         lines += ["## Splits in the window (raw jump on the ex-date: the module expects raw prices)", ""]
         for r in res["splits"]:
-            seen = ", ".join(f"{k} {v}" for k, v in r.items() if k not in ("symbol", "date", "ratio", "found_by"))
-            lines.append(f"- {r['symbol']} {r['date']} ratio {r['ratio']} (from {', '.join(r['found_by'])}): {seen}")
+            seen = ", ".join(f"{k} {v}" for k, v in r.items() if k not in ("symbol", "date", "ratio", "ratios", "found_by"))
+            ratios = r.get("ratios") or {}
+            said = f"ratios {', '.join(f'{n} {v:g}' for n, v in ratios.items())}" if len(set(ratios.values())) > 1 else f"ratio {r['ratio']}"
+            lines.append(f"- {r['symbol']} {r['date']} {said} (from {', '.join(r['found_by'])}): {seen}")
         lines.append("")
     if res.get("depth"):
         rows = [[n, d["declared_start"], d["earliest"], "; ".join(f"{k}: {v}" for k, v in d["probes"].items())] for n, d in res["depth"].items()]

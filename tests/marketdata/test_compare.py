@@ -463,6 +463,41 @@ def test_split_check_tells_raw_from_adjusted_prices():
     assert row["yahoo"] == "no data"
 
 
+def test_split_check_combines_a_same_day_split_and_bonus_per_source():
+    """split_check kept one ratio per stock and ex-date (the last action's), so NSE's AHCL split 5 and bonus 2 on 24 Apr 2026 were
+    checked against 2 alone and its raw x10 jump read "adjusted". Each source's same-day splits and bonuses now multiply into one
+    ratio, a source's repeated action counts once, and the row keeps every source's combined ratio."""
+    site = [Action("AHCL", "2026-04-24", "split", 5.0, None, "nse_site"), Action("AHCL", "2026-04-24", "bonus", 2.0, None, "nse_site")]
+    files = Action("AHCL", "2026-04-24", "split", 10.0, None, "nse_files prev_close")
+    raw = frame([("AHCL", "2026-04-23", 899, 899, 899, 899, 1), ("AHCL", "2026-04-24", 100, 100, 100, 100, 1)])  # x8.99
+    [row] = split_check([*site, site[1], files], {"nse_files": raw})
+    assert row["ratio"] == 10.0 and row["ratios"] == {"nse_site": 10.0, "nse_files prev_close": 10.0}
+    assert "unadjusted" in row["nse_files"]
+    differ = [Action("X", "2026-04-24", "split", 5.0, None, "yahoo"), Action("X", "2026-04-24", "split", 10.0, None, "nse_files prev_close")]
+    [row] = split_check(differ, {"nse_files": raw.assign(symbol="X")})
+    assert row["ratios"] == {"yahoo": 5.0, "nse_files prev_close": 10.0}
+    assert "unadjusted" in row["nse_files"], "a jump matching any source's ratio is raw"
+    md = summary_md({"splits": [row]})
+    assert "ratios yahoo 5, nse_files prev_close 10" in md and "ratios {" not in md
+
+
+def test_actions_agreement_compares_a_combined_split_and_bonus():
+    """_splits kept one of a same-day split and bonus, so nse_files' split 10 (from prev_close) against the NSE site's split 5 and
+    bonus 2 counted as a ratio that differs. Each source's same-day splits and bonuses now multiply before sources are compared."""
+    sample = {"AHCL"}
+    found = {
+        "nse_files": [Action("AHCL", "2026-04-24", "split", 10.0, None, "nse_files")],
+        "nse_site": [Action("AHCL", "2026-04-24", "split", 5.0, None, "nse_site"), Action("AHCL", "2026-04-24", "bonus", 2.0, None, "nse_site")],
+    }
+    implied = [Action("AHCL", "2026-04-24", "split", 10.0, None, "nse_prev_close")]
+    got = cmp.actions_agreement(found, dict.fromkeys(found, sample), implied, sample, sample, own_prev_close={"nse_files"})
+    pair = got["pairs"]["nse_files vs nse_site"]
+    assert (pair["splits_a"], pair["splits_b"], pair["splits_both"], pair["split_ratio_differs"]) == (1, 1, 1, 0)
+    site = got["sources"]["nse_site"]
+    assert (site["splits"], site["confirmed"], site["differs"]) == (1, 1, 0)
+    assert got["prev_close"]["nse_site"] == {"splits": 1, "shown": 1, "own": False}
+
+
 def test_speed_and_summary():
     m = Meter(asks=2, rows=100, retries=1, limit_hits=1)
     sp = speed(m, [{"seconds": 0.2, "outcome": "ok", "bytes": 1000}, {"seconds": 0.4, "outcome": "rate_limited", "bytes": 0}], 2.0)
