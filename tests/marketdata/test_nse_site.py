@@ -270,6 +270,17 @@ def test_corporate_actions_from_real_rows_with_preference_bonuses_and_same_day_p
         ("Bonus Ncd 1:1", 1.0, []),
         ("Bonus NCDs 1:1 / Interim Dividend - Rs 2 Per Share", 1.0, [("dividend", 2.0)]),  # the dividend part still counts
         ("Bonus 1:1 / Bonus Ncrps 4:1", 1.0, [("bonus", 2.0)]),  # an equity bonus beside a preference one is kept
+        # The non-equity words are judged per bonus (its own words up to its ratio, then up to the next "/", "&", "and", "," or bonus),
+        # so an equity bonus beside a preference one in the same part, or before a redemption of preference shares, is kept.
+        ("Bonus 1:1 & Bonus Ncrps 4:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus Equity 1:1 & Bonus Ncrps 4:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:1 And Redemption Of Preference Shares", 1.0, [("bonus", 2.0)]),
+        ("Bonus Ncrps 4:1 & Bonus 1:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:1 Bonus Ncrps 4:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:1 Preference Shares", 1.0, []),  # the words after its ratio name what the bonus is
+        ("Bonus 1:1, Bonus Debentures 2:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:1 / Dividend Rs 2", 1.0, [("bonus", 2.0), ("dividend", 2.0)]),
+        ("Bonus 1:1/Dividend - Rs 2", 1.0, [("bonus", 2.0), ("dividend", 2.0)]),
         ("Rights 23:49 @ Premium Rs 181/-", 2.0, []),  # DELPHIFX 14-Oct-2025
         ("Rights 1:5 @ Premium Rs 90/-", 1.0, []),
         ("SPLIT FROM INR.10 TO RE.5", 10.0, [("split", 2.0)]),  # any case, a dot after the currency
