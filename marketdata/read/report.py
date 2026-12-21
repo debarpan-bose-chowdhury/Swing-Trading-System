@@ -112,7 +112,7 @@ def status_lines(h: Health, verdict_lines: list[str], creds_line: str) -> list[s
         out.append("")
     unchosen = not all(e["chosen"] for e in sources.values())
     out.append("Sources, in the order each data set asks them" + (
-        " (a placeholder order until python -m marketdata verify has been run and an order chosen):" if unchosen else ":"))  # fmt: skip
+        " (an order not yet chosen is a placeholder until python -m marketdata verify has measured it):" if unchosen else ":"))  # fmt: skip
     skipped: dict[str, str] = {}
     for dataset, entry in sources.items():
         skips = entry.get("skipped") or {}
