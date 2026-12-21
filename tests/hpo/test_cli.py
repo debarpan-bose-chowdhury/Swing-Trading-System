@@ -305,7 +305,7 @@ def test_a_second_engine_runs_a_study_end_to_end(fake, monkeypatch):
     assert [spec.engine for spec in fake.engine.specs] == ["fake"]
     assert len([r for r in TrialStore(fake.folder).records() if not r["plateau"]]) == 6
     assert (fake.folder / "candidate.json").exists()
-    command = f"fake-backtest --overlay {(fake.folder / 'candidate.json').as_posix()} --strategy fake --open-holdout"
+    command = f"fake-backtest --overlay {engines.shell_arg((fake.folder / 'candidate.json').as_posix())} --strategy fake --open-holdout"
     assert out.splitlines()[-1] == command
     assert json.loads((fake.folder / "report.json").read_text(encoding="utf-8"))["holdoutCommand"] == command
     assert (fake.call("gate")[0], fake.call("report")[0]) == (0, 0)
@@ -608,7 +608,7 @@ def test_ctrl_c_outside_the_runner_is_one_line(fake, monkeypatch, where):
         monkeypatch.setattr(cli.report, "write_json", interrupt)
     code, out, err = fake.call("run")
     assert code == 1
-    resume = f"uv run --project hpo python -m hpo.run resume {fake.study} --data-dir {(fake.folder.parent).as_posix()}"
+    resume = f"uv run --project hpo python -m hpo.run resume {engines.shell_arg(str(fake.study))} --data-dir {engines.shell_arg(str(fake.folder.parent))}"
     assert err.splitlines() == [f"interrupted; resume with: {resume}"]
 
 

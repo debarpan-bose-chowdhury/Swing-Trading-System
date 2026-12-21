@@ -81,7 +81,7 @@ class Env(unittest.TestCase):
         (self.market / "status.json").write_text(json.dumps({"status": status, "stage": "updator", "lastTradingDay": last}))
         (self.market / ".lock").unlink(missing_ok=True)
         if lock:
-            (self.market / ".lock").write_text("1")
+            (self.market / ".lock").write_text(str(os.getppid()))  # a running process on every platform
 
     def ledger_status(self, status="ok", good=FRIDAY, untracked=()):
         self.analyst.mkdir(parents=True, exist_ok=True)

@@ -58,7 +58,7 @@ ROWS = {  # id: (argv given the world, exit code, text in stderr)
                                         "L1.csv: the date '2021/05/21' is not YYYY-MM-DD"),
     "D13-4 overlay missing": (lambda w: ["--overlay", "nope.json"], 1, "nope.json: no such file"),
     "D13-5 overlay not JSON": (lambda w: ["--overlay", "bad.json"], 1, "bad.json: invalid JSON: Expecting value (line 1 column 10)"),
-    "D13 overlay folder": (lambda w: ["--overlay", "dup"], 1, "dup: can't be read"),
+    "D13 overlay folder": (lambda w: ["--overlay", "dup"], 1, "dup: a folder, not a file"),
     "D12-1 check without a PIT universe": (lambda w: ["--check", "--overlay", "pit.json"], 3, "no point-in-time universe"),
     **{f"D14 --workers {n}": (lambda w, n=n: ["--compare", "backtest/config/ablate/no_stops.json", "--workers", n], 1,
                               f"argument --workers: '{n}' is not a whole number from 1 to 8") for n in ("0", "-1", "9", "99")},

@@ -42,7 +42,7 @@ class StageCheckTests(unittest.TestCase):
         with patch.dict(os.environ, {"CONFIG_PATH": "app/config/does_not_exist.json"}):
             code, ran, _, err = self.run_check(metadata_common, ["--check"])
         self.assertEqual((code, ran), (1, []))
-        self.assertIn("check FAILED: FileNotFoundError('app/config/does_not_exist.json: no such file')", err)  # D-13
+        self.assertRegex(err, r"check FAILED: FileNotFoundError\('[^']*does_not_exist\.json: no such file'\)")  # D-13; backslashes on Windows
 
     def test_without_the_flag_the_stage_still_runs(self):
         ran = []

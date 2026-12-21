@@ -126,7 +126,7 @@ class RunStageTests(unittest.TestCase):
         with patch.object(common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()) as err:
             code, _ = self.run_stage(lambda *a: None, ["--check"])
         self.assertEqual((code, len(err.getvalue().splitlines())), (1, 1))
-        self.assertIn("app/config/missing.json: no such file", err.getvalue())
+        self.assertIn("missing.json: no such file", err.getvalue())  # the resolved path: backslashes on Windows
         Path("app/config/analyst.json").write_text('{"placeholders": ', encoding="utf-8")
         with contextlib.redirect_stderr(io.StringIO()) as err:
             code, _ = self.run_stage(lambda *a: None, ["--check"])

@@ -84,9 +84,11 @@ def loads_unique(text: str | bytes) -> object:
 
 
 def read_json(path: Path) -> object:
-    """The parsed JSON file. Every error is one line that names the file: missing, unreadable, invalid JSON or a key named
-    twice (`<path>: <key>: named twice in one object`)."""
+    """The parsed JSON file. Every error is one line that names the file: missing, a folder, unreadable, invalid JSON or a key
+    named twice (`<path>: <key>: named twice in one object`)."""
     path = Path(path)
+    if path.is_dir():  # open() on a folder says "Permission denied" on Windows
+        raise IsADirectoryError(f"{path}: a folder, not a file")
     try:
         text = path.read_bytes()
     except FileNotFoundError:
@@ -98,11 +100,13 @@ def read_json(path: Path) -> object:
 
 def read_json_inside(path: str | Path, here: str | Path, repo: str | Path) -> object:
     """read_json for a file named on the command line: refused (a ValueError naming it) unless it resolves inside here (the
-    working directory) or repo (the repository)."""
+    working directory) or repo (the repository); its other errors are read_json's."""
     full = os.path.realpath(path)
     here, repo = os.path.realpath(here), os.path.realpath(repo)
     if not (full.startswith(here + os.sep) or full.startswith(repo + os.sep)):
         raise ValueError(f"{path}: outside the working directory and the repository")
+    if os.path.isdir(full):  # open() on a folder says "Permission denied" on Windows
+        raise IsADirectoryError(f"{path}: a folder, not a file")
     try:
         with open(full, "rb") as f:
             text = f.read()

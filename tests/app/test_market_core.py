@@ -162,9 +162,9 @@ class CommonTests(Env):
             os.utime(lock, (written, written))
             with patch("app.fileio._boot_time", return_value=time.time() - 3600), common.run_lock(self.cfg, "market"):
                 self.assertEqual(lock.read_text(), str(os.getpid()))
-        lock.write_text("1")  # init: running
+        lock.write_text(str(os.getppid()))  # the test runner's parent: running on every platform (PID 1 is not, on Windows)
         os.utime(lock, (written, written))
-        with patch("app.fileio._boot_time", return_value=time.time() - 3600), self.assertRaisesRegex(Busy, "held by process 1"):
+        with patch("app.fileio._boot_time", return_value=time.time() - 3600), self.assertRaisesRegex(Busy, f"held by process {os.getppid()}"):
             with common.run_lock(self.cfg, "market"):
                 pass
 

@@ -6,6 +6,7 @@ older than staleAfterHours is named with its age, read_json names the file, and 
 import both copies."""
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -136,12 +137,12 @@ def test_a_stale_lock_is_taken_over_with_a_warning_naming_the_old_holder(impl, t
     assert list(tmp_path.iterdir()) == []  # no lock and no take-over guard left
 
 
-CHILD = """import importlib, sys, time
+CHILD = """import importlib, os, sys, time
 from pathlib import Path
 locks = importlib.import_module(sys.argv[1])
 lock, held, release = map(Path, sys.argv[2:])
 with locks.exclusive_lock(lock):
-    held.write_text("1")
+    held.write_text(str(os.getpid()))
     while not release.exists():
         time.sleep(0.02)
 """
@@ -169,8 +170,9 @@ def test_two_runs_meeting_one_stale_lock_never_both_hold_it(impl, tmp_path, monk
     try:
         with pytest.raises(impl.Busy) as busy, impl.locks.exclusive_lock(path):
             pass
-        assert f"is held by process {other[0].pid}" in str(busy.value)
-        assert path.read_text(encoding="utf-8") == str(other[0].pid)
+        pid = held.read_text()  # the child's own id: on Windows a venv's python.exe is a launcher with another id
+        assert f"is held by process {pid}" in str(busy.value)
+        assert path.read_text(encoding="utf-8") == pid
         assert other[0].poll() is None
     finally:
         release.write_text("1")
@@ -186,7 +188,7 @@ def test_a_take_over_guard_holding_no_process_id_is_busy_and_names_it(impl, tmp_
     path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
     path.write_text(str(dead_pid()), encoding="utf-8")
     guard.touch()
-    with pytest.raises(impl.Busy, match=f"is being taken over by another run; remove {guard} if no run is going"):
+    with pytest.raises(impl.Busy, match=re.escape(f"is being taken over by another run; remove {guard} if no run is going")):
         with impl.locks.exclusive_lock(path):
             pass
     assert sorted(p.name for p in tmp_path.iterdir()) == [".lock", ".lock.takeover"]
@@ -336,7 +338,7 @@ def test_app_read_json_names_the_file_in_every_error_and_read_json_inside_refuse
     for path, error, text in ((tmp_path / "nope.json", FileNotFoundError, "nope.json: no such file"),
                               (twice, ValueError, "twice.json: b: named twice in one object"),
                               (broken, ValueError, "broken.json: invalid JSON: Expecting value (line 1 column 7)"),
-                              (folder, OSError, "folder: can't be read")):
+                              (folder, IsADirectoryError, "folder: a folder, not a file")):
         for read in (fileio.read_json, lambda p: fileio.read_json_inside(p, tmp_path, tmp_path)):
             with pytest.raises(error) as raised:
                 read(path)
@@ -353,5 +355,5 @@ def test_app_a_write_refused_for_good_says_the_file_is_open_in_another_program(t
 
     monkeypatch.setattr(fileio.os, "replace", denied)
     monkeypatch.setattr(fileio.time, "sleep", lambda seconds: None)
-    with pytest.raises(PermissionError, match=f"^{tmp_path / 'a.csv'} is open in another program$"):
+    with pytest.raises(PermissionError, match=f"^{re.escape(str(tmp_path / 'a.csv'))} is open in another program$"):
         fileio.write_text_atomic(tmp_path / "a.csv", "x")
