@@ -1,4 +1,6 @@
-"""The import boundary: portfolio/core is pure (standard library only); the rest of portfolio/ reaches the repo through named adapters."""
+"""The import boundary: portfolio/core is pure (standard library and portfolio.core only); the rest of portfolio/ imports an
+allowlist: the standard library, portfolio itself, pandas and requests (root dependencies), app.cli and app.fileio, the cost model
+only in adapters/app_costs.py and marketdata only in adapters/marketdata.py. No new third-party package slips in."""
 
 import ast
 import sys
@@ -6,23 +8,26 @@ from pathlib import Path
 
 PKG = Path(__file__).resolve().parents[2] / "portfolio"
 SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache"}
-# repo modules a portfolio file may import, by file (relative to portfolio/); every other file gets only ALWAYS
-ALWAYS = {"app.cli", "app.fileio"}
+THIRD_PARTY = ("pandas", "requests")
+ALWAYS = ("app.cli", "app.fileio")
 ONLY_IN = {"app.analyst.costs": "adapters/app_costs.py", "marketdata": "adapters/marketdata.py"}
 
 
 def imported_modules(source: str, package: str) -> set[str]:
-    """Absolute names of every module a source file imports (relative imports resolved against package)."""
+    """Absolute names a source file imports: `import a.b` gives a.b; `from a import b` gives a and a.b (b may be a module);
+    relative imports are resolved against package."""
     names = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                base = package.split(".")[: len(package.split(".")) - node.level + 1]
-                names.add(".".join([*base, node.module] if node.module else base))
+                parts = package.split(".")[: len(package.split(".")) - node.level + 1]
+                base = ".".join([*parts, node.module] if node.module else parts)
             else:
-                names.add(node.module)
+                base = node.module
+            names.add(base)
+            names.update(f"{base}.{alias.name}" for alias in node.names if alias.name != "*")
     return names
 
 
@@ -34,19 +39,25 @@ def module_package(path: Path) -> str:
     return ".".join(["portfolio", *path.relative_to(PKG).parent.parts])
 
 
+def within(name: str, module: str) -> bool:
+    return name == module or name.startswith(module + ".")
+
+
 def core_breaks(names: set[str]) -> set[str]:
-    return {n for n in names if n.split(".")[0] not in sys.stdlib_module_names and n != "portfolio" and not n.startswith("portfolio.")}
+    return {n for n in names if n.split(".")[0] not in sys.stdlib_module_names and n != "portfolio" and not within(n, "portfolio.core")}
 
 
 def package_breaks(rel: str, names: set[str]) -> set[str]:
-    """Imports of the file portfolio/<rel> outside the rules: no backtest or hpo; app only app.cli and app.fileio (plus the cost model
-    in its adapter); marketdata only in its adapter."""
+    """Imports of the file portfolio/<rel> outside the allowlist. A bare package name (`app`, `app.analyst`) is the parent of a
+    `from … import` and is judged by the names it brings in."""
+    allowed = ALWAYS + tuple(m for m, only in ONLY_IN.items() if only == rel)
+    parents = {p for m in allowed for p in (".".join(m.split(".")[:i]) for i in range(1, len(m.split("."))))}
     bad = set()
     for n in names:
         top = n.split(".")[0]
-        costs = rel == ONLY_IN["app.analyst.costs"] and n in {"app.analyst", "app.analyst.costs"}  # `from app.analyst import costs`
-        if (top in {"backtest", "hpo"} or (top == "app" and n != "app" and n not in ALWAYS and not costs)
-                or (top == "marketdata" and rel != ONLY_IN["marketdata"])):
+        ok = (top in sys.stdlib_module_names or within(n, "portfolio") or top in THIRD_PARTY or n in parents
+              or any(within(n, m) for m in allowed))
+        if not ok:
             bad.add(n)
     return bad
 
@@ -67,9 +78,15 @@ def test_package_imports_allowed():
 
 
 def test_checker_sees_bad_imports():
-    assert core_breaks({"os", "pandas", "portfolio.core.lots", "app.cli"}) == {"pandas", "app.cli"}
-    assert package_breaks("services/sync.py", {"app.cli", "app.shared.market", "marketdata.api", "backtest.run"}) == {
-        "app.shared.market", "marketdata.api", "backtest.run"}
-    assert package_breaks("adapters/app_costs.py", {"app.analyst", "app.analyst.costs"}) == set()
-    assert package_breaks("services/sync.py", {"app.analyst"}) == {"app.analyst"}
-    assert package_breaks("adapters/marketdata.py", {"marketdata.api", "app.fileio"}) == set()
+    core = lambda src: core_breaks(imported_modules(src, "portfolio.core"))
+    assert core("import os\nfrom . import lots\nfrom .lots import Lot\n") == set()
+    assert core("import pandas\nfrom .. import adapters\nfrom app.cli import Busy\n") == {
+        "pandas", "portfolio.adapters", "app.cli", "app.cli.Busy"}
+    pkg = lambda rel, src: package_breaks(rel, imported_modules(src, "portfolio.services"))
+    assert pkg("services/sync.py", "from app.cli import Busy\nfrom app import fileio\nimport pandas as pd\nimport requests\n") == set()
+    assert pkg("services/sync.py", "from app import analyst\nimport numpy\nimport marketdata.api\nimport backtest.run\n") == {
+        "app.analyst", "numpy", "marketdata.api", "backtest.run"}
+    assert pkg("services/sync.py", "from app.analyst import costs\n") == {"app.analyst", "app.analyst.costs"}
+    assert pkg("adapters/app_costs.py", "from app.analyst import costs\n") == set()
+    assert pkg("adapters/app_costs.py", "from app.analyst import ledger\n") == {"app.analyst.ledger"}
+    assert pkg("adapters/marketdata.py", "from marketdata.api import open_store\nfrom app.fileio import write_text_atomic\n") == set()

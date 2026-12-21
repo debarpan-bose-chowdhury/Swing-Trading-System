@@ -199,6 +199,11 @@ def _imports(source: str) -> set[str]:
     return names
 
 
+def _within(name: str, modules: tuple[str, ...]) -> bool:
+    """Whether name is one of the modules or a name inside one (`from app.cli import Busy` gives app.cli.Busy)."""
+    return any(name == m or name.startswith(m + ".") for m in modules) or name == "app"
+
+
 def _layer_breaks(path: str, source: str) -> list[str]:
     """The imports of path that break CONVENTIONS §7 (hpo/core has its own test, tests/hpo/test_boundary.py)."""
     copied = {m.group(1) for f in REPO.glob("Dockerfile*") for m in re.finditer(r"^COPY (\w+) ", f.read_text(encoding="utf-8"), re.M)}
@@ -210,20 +215,18 @@ def _layer_breaks(path: str, source: str) -> list[str]:
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata", "portfolio"} - copied}
     elif top == "backtest":
         bad = {n for n in names if n.split(".")[0] == "hpo"}
-    elif top == "marketdata":  # at most app.cli and app.fileio
+    elif top in ("marketdata", "portfolio"):  # at most app.cli and app.fileio (portfolio: and the cost model in its adapter)
+        allowed = ("app.cli", "app.fileio") + (("app.analyst.costs",) if path == "portfolio/adapters/app_costs.py" else ())
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"}
-               or (n.split(".")[0] == "app" and n != "app" and n not in {"app.cli", "app.fileio"})}
-    elif top == "portfolio":  # at most app.cli and app.fileio, and the cost model in its adapter (tests/portfolio/test_boundary.py)
-        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"}
-               or (n.split(".")[0] == "app" and n != "app" and n not in {"app.cli", "app.fileio"}
-                   and not (path == "portfolio/adapters/app_costs.py" and n in {"app.analyst", "app.analyst.costs"}))}
+               or (n.split(".")[0] == "app" and not _within(n, allowed) and not (n == "app.analyst" and "app.analyst.costs" in allowed))}
     else:
         bad = set()
     return [f"{path}: imports {n}" for n in sorted(bad)]
 
 
 def test_layers():
-    """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ uses at most app.cli and app.fileio."""
+    """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ and portfolio/ use at most app.cli and
+    app.fileio (portfolio's cost-model adapter also app.analyst.costs; its own rules are in tests/portfolio/test_boundary.py)."""
     assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") for b in _layer_breaks(path, source)] == []
 
 
@@ -231,11 +234,13 @@ def test_layers_catch_what_they_check():
     """Each layer rule fires on an import that breaks it, and a permitted import passes."""
     bad = [("app/x.py", "from backtest import run"), ("app/x.py", "import hpo.core"), ("backtest/x.py", "from hpo.core import files"),
            ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.shared import market"), ("marketdata/x.py", "import backtest"),
-           ("portfolio/x.py", "from app.shared import market"), ("portfolio/x.py", "import backtest.run"), ("portfolio/x.py", "from app.analyst import costs")]
+           ("portfolio/x.py", "from app.shared import market"), ("portfolio/x.py", "import backtest.run"), ("portfolio/x.py", "from app.analyst import costs"),
+           ("portfolio/adapters/app_costs.py", "from app.analyst import ledger"), ("marketdata/x.py", "from app import shared")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
     good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
-            ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/adapters/app_costs.py", "from app.analyst import costs")]
+            ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/adapters/app_costs.py", "from app.analyst import costs"),
+            ("portfolio/x.py", "from app.cli import Busy"), ("marketdata/x.py", "from app.fileio import write_text_atomic")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
 
