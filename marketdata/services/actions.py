@@ -128,6 +128,11 @@ def store_actions(run: Run, w: Writer, batches: list[Batch], first_seen: str | N
             size, old = stored[key][kind]
             symbol = next(iter(taken[key].values())).symbol
             run.notes.append(f"corporateActions: dropped {symbol} {key[1]} {kind} {size:g} from {old} ({by[key]} gave the day's splits and bonuses)")
+    for key, group in taken.items():  # a kept kind whose ratio the replacing source changes is noted too
+        for kind, a in group.items():
+            if kind in stored.get(key, {}) and a.ratio is not None and abs(a.ratio - stored[key][kind][0]) > 1e-9:
+                size, old = stored[key][kind]
+                run.notes.append(f"corporateActions: replaced {a.symbol} {key[1]} {kind} {size:g} from {old} with {a.ratio:g} from {by[key]}")
     # A replaced group's members are one event: the new ones take the group's earliest first_seen, so no as-of read sees half of it.
     on: dict[str, list[Action]] = {}
     for key, group in taken.items():

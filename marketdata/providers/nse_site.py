@@ -44,13 +44,15 @@ LISTS = {
 }
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
 _AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*(\d+(?:\.\d+)?)", re.I)
-_BONUS = re.compile(r"bonus\D*?(\d+)\s*:\s*(\d+)", re.I)
+_BONUS = re.compile(r"bonus\D{0,80}?(\d+)\s*:\s*(\d+)", re.I)  # bounded: a real subject is short
 # A bonus of preference shares, debentures or other non-equity instruments ("Scheme Of Arrangement - Bonus Ncrps 4:1": non-convertible
 # redeemable preference shares) adds no ordinary shares, so it moves no price: the bhavcopy showed no jump on such real ex-dates
 # (TVSMOTOR 25-Aug-2025, TVSHLTD 08-Sep-2026, SIYSIL 21-Aug-2026), where reading it as an equity bonus would have cut earlier prices
-# by 5, 47 and 20. Such words in a bonus's own text (from "bonus" to its ratio, then on to the next _BONUS_END) make it no bonus.
+# by 5, 47 and 20. Such words in a bonus's clause make it no bonus: the clause starts after the previous separator (_SEP) or the
+# previous bonus, whichever is later, and runs past its ratio to the next _BONUS_END.
 _NON_EQUITY = re.compile(r"\b(?:n?c?rps|ocrps|ccps|preference|pref|redeemable|debentures?|ncds?)\b", re.I)
-_BONUS_END = re.compile(r"[/&,]|\band\b|bonus", re.I)  # where a bonus's own text ends: the next separator or bonus
+_SEP = re.compile(r"[/&,]|\band\b", re.I)
+_BONUS_END = re.compile(r"[/&,]|\band\b|bonus", re.I)  # where a bonus's clause ends: the next separator or bonus
 _PARTS = re.compile(r"\s/\s|/(?=\s*[a-z])", re.I)
 _CURRENCY = ("rs", "re", "inr")
 
@@ -268,12 +270,16 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
 
 
 def _equity_bonus(part: str) -> float | None:
-    """(a + b) / b of the first bonus a:b in part whose own text names no non-equity instrument (_NON_EQUITY), or None. Its own text
-    is the match from "bonus" to the ratio plus what follows the ratio up to the next "/", "&", "and", "," or bonus, so "Bonus 1:1 &
-    Bonus Ncrps 4:1" and "Bonus 1:1 And Redemption Of Preference Shares" keep the equity bonus 1:1."""
+    """(a + b) / b of the first bonus a:b in part whose clause names no non-equity instrument (_NON_EQUITY), or None. A bonus's
+    clause starts after the previous "/", "&", "and" or "," or the previous bonus, whichever is later, and runs past its ratio to the
+    next of those or the next bonus. So "Bonus 1:1 & Bonus Ncrps 4:1" and "Bonus 1:1 And Redemption Of Preference Shares" keep the
+    equity bonus 1:1, and "Scheme Of Arrangement - Ncrps Bonus 4:1" gives none."""
+    previous = 0
     for m in _BONUS.finditer(part):
+        start = max([previous, *(s.end() for s in _SEP.finditer(part, 0, m.start()))])
         end = e.start() if (e := _BONUS_END.search(part, m.end())) else len(part)
-        if _NON_EQUITY.search(part, m.start(), end):
+        previous = m.end()
+        if _NON_EQUITY.search(part, start, end):
             continue
         a, b = int(m.group(1)), int(m.group(2))
         return (a + b) / b if a > 0 and b > 0 else None

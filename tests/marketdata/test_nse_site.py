@@ -280,6 +280,12 @@ def test_corporate_actions_from_real_rows_with_preference_bonuses_and_same_day_p
         ("Bonus 1:1 Preference Shares", 1.0, []),  # the words after its ratio name what the bonus is
         ("Bonus 1:1, Bonus Debentures 2:1", 1.0, [("bonus", 2.0)]),
         ("Bonus 1:1 / Dividend Rs 2", 1.0, [("bonus", 2.0), ("dividend", 2.0)]),
+        # Words before "bonus" in its clause count too (the clause starts after the previous separator or bonus).
+        ("Ncrps Bonus 4:1", 1.0, []),
+        ("Scheme Of Arrangement - Ncrps Bonus 4:1", 1.0, []),
+        ("Issue Of Ncrps As Bonus 4:1", 1.0, []),
+        ("Redeemable Preference Shares - Bonus 1:1", 1.0, []),
+        ("Dividend Rs 2 / Preference Bonus 1:1 & Bonus 1:1", 1.0, [("bonus", 2.0), ("dividend", 2.0)]),
         ("Bonus 1:1/Dividend - Rs 2", 1.0, [("bonus", 2.0), ("dividend", 2.0)]),
         ("Rights 23:49 @ Premium Rs 181/-", 2.0, []),  # DELPHIFX 14-Oct-2025
         ("Rights 1:5 @ Premium Rs 90/-", 1.0, []),

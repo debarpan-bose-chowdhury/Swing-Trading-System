@@ -106,7 +106,7 @@ The orders for `dailyBars`, `indexBars` and `corporateActions` were chosen from 
 of stock-days, and the NSE site gave the most splits and dividends. SmartAPI is last: Angel One refused its candle calls as
 rate-limited after exactly 40 calls with calls 1.0 s or 0.4 s apart, and served 104 calls (under 3 minutes) with no refusal 1.6 s
 apart, so its cap is about 40 candle calls a minute. Its limits in `limits.smartapi` ([config.json](../../marketdata/config.json))
-space calls by the larger of `1 / callsPerSecond` and `minGapSeconds`, so it makes one call every `minGapSeconds`. An hourly or
+space calls by the larger of `1 / callsPerSecond` and `minGapSeconds`. An hourly or
 daily cap was not tested: measure it before relying on SmartAPI for a backfill. Every other order is still a placeholder
 (`"chosen": false`), and `status` says so.
 
@@ -339,7 +339,7 @@ SOLID:
   (and the like) was stored as an equity bonus (TVSMOTOR 25 Aug 2025, TVSHLTD 8 Sep 2026, SIYSIL 21 Aug 2026), cutting earlier
   prices by 5, 47 and 20. Fetching those days again does not remove such a row: no source gives a group for that day any more, so
   nothing replaces it. A store whose corporate actions were fetched before the fix must be filled fresh (delete
-  `marketdata.duckdb` and backfill; guide.md, First fill). Beast's store had not been filled when the fix landed.
+  `marketdata.duckdb` and backfill; guide.md, First fill).
 
 - **One link per old symbol resolves.** The store follows one link for each old symbol (an exact one before an inferred one,
   then the latest). A symbol renamed away twice by two different companies (renamed in 2009, retired, reused, renamed again in

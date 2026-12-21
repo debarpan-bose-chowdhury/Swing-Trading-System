@@ -250,6 +250,8 @@ def test_a_source_ranked_at_or_above_replaces_a_stored_group_whole_and_keeps_its
     assert math.prod(a.ratio for a in early if a.symbol == "S06") == 10.0 and [a.kind for a in early if a.symbol == "S05"] == ["bonus"]
     assert f"corporateActions: dropped S05 {day} split 2 from nse_files (nse_site gave the day's splits and bonuses)" in r.summary
     assert r.summary.count("corporateActions: dropped") == 1
+    assert f"corporateActions: replaced S06 {day} split 10 from nse_files with 5 from nse_site" in r.summary  # a changed ratio is named too
+    assert f"corporateActions: replaced S07 {day} split 3 from old_feed with 4 from nse_files" in r.summary
 
 
 def test_two_different_actions_of_one_kind_on_a_stock_day_keep_the_first_and_raise_an_issue(tmp_path, cfg):
