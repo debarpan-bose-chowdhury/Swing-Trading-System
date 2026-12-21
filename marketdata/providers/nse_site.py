@@ -44,7 +44,16 @@ LISTS = {
 }
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
 _AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*(\d+(?:\.\d+)?)", re.I)
-_BONUS = re.compile(r"bonus\D*?(\d+)\s*:\s*(\d+)", re.I)
+_BONUS = re.compile(r"bonus\D{0,80}?(\d+)\s*:\s*(\d+)", re.I)  # bounded: a real subject is short
+# A bonus of preference shares, debentures or other non-equity instruments ("Scheme Of Arrangement - Bonus Ncrps 4:1": non-convertible
+# redeemable preference shares) adds no ordinary shares, so it moves no price: the bhavcopy showed no jump on such real ex-dates
+# (TVSMOTOR 25-Aug-2025, TVSHLTD 08-Sep-2026, SIYSIL 21-Aug-2026), where reading it as an equity bonus would have cut earlier prices
+# by 5, 47 and 20. Such words in a bonus's clause make it no bonus: the clause starts after the previous separator (_SEP) or the
+# previous bonus, whichever is later, and runs past its ratio to the next _BONUS_END.
+_NON_EQUITY = re.compile(r"\b(?:n?c?rps|ocrps|ccps|preference|pref|redeemable|debentures?|ncds?)\b", re.I)
+_SEP = re.compile(r"[/&,]|\band\b", re.I)
+_BONUS_END = re.compile(r"[/&,]|\band\b|bonus", re.I)  # where a bonus's clause ends: the next separator or bonus
+_PARTS = re.compile(r"\s/\s|/(?=\s*[a-z])", re.I)
 _CURRENCY = ("rs", "re", "inr")
 
 
@@ -232,18 +241,21 @@ class NseSite:
 
 def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, float]]:
     """(kind, size) pairs from one corporate-action subject: ("dividend", Rs a share), ("split", old / new face value) or
-    ("bonus", (a + b) / b). A subject can name several (parts split on "/"); a dividend given only in % of face value uses face_value."""
+    ("bonus", (a + b) / b, the first equity bonus). A subject can name several (parts split on "/"); a dividend given only in % of
+    face value uses face_value. A bonus whose own words name preference shares, debentures or the like (_equity_bonus) is no equity
+    bonus and gives nothing."""
     out = []
     low = subject.lower()
+    parts = _PARTS.split(subject)
     if ("split" in low or "sub-division" in low or "consolidation" in low) and (face := _from_to(subject)):
         old, new = face
         if old > 0 and new > 0 and old != new:
             out.append(("split", old / new))
-    if m := _BONUS.search(subject):
-        a, b = int(m.group(1)), int(m.group(2))
-        if a > 0 and b > 0:
-            out.append(("bonus", (a + b) / b))
-    for part in re.split(r"\s/\s|/(?=\s*[a-z])", subject, flags=re.I):
+    for part in parts:
+        if bonus := _equity_bonus(part):
+            out.append(("bonus", bonus))
+            break
+    for part in parts:
         if "dividend" not in part.lower():
             continue
         if m := _AMOUNT.search(part):
@@ -255,6 +267,23 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
         if amount > 0:
             out.append(("dividend", amount))
     return out
+
+
+def _equity_bonus(part: str) -> float | None:
+    """(a + b) / b of the first bonus a:b in part whose clause names no non-equity instrument (_NON_EQUITY), or None. A bonus's
+    clause starts after the previous "/", "&", "and" or "," or the previous bonus, whichever is later, and runs past its ratio to the
+    next of those or the next bonus. So "Bonus 1:1 & Bonus Ncrps 4:1" and "Bonus 1:1 And Redemption Of Preference Shares" keep the
+    equity bonus 1:1, and "Scheme Of Arrangement - Ncrps Bonus 4:1" gives none."""
+    previous = 0
+    for m in _BONUS.finditer(part):
+        start = max([previous, *(s.end() for s in _SEP.finditer(part, 0, m.start()))])
+        end = e.start() if (e := _BONUS_END.search(part, m.end())) else len(part)
+        previous = m.end()
+        if _NON_EQUITY.search(part, start, end):
+            continue
+        a, b = int(m.group(1)), int(m.group(2))
+        return (a + b) / b if a > 0 and b > 0 else None
+    return None
 
 
 # The two scans below replace regexes that backtracked super-linearly on long input; each reads the text once (plus a binary

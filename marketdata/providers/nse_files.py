@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from marketdata.core.adjust import confirm, implied_actions, tape_actions
+from marketdata.core.adjust import IMPLIED_SOURCE, TAPE_SOURCE, confirm, implied_actions, tape_actions
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import BAR_COLS, Action, Instrument, SourceLimits
 from marketdata.errors import NoData, NotPublished, SourceError
@@ -59,6 +59,7 @@ class NseFiles:
     name = "nse_files"
     credentials: tuple[str, ...] = ()
     whole_market = True
+    action_sources = (IMPLIED_SOURCE, TAPE_SOURCE)  # its actions' source names; store_actions ranks them as nse_files
 
     def __init__(
         self,

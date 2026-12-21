@@ -80,6 +80,8 @@ def _scrips() -> bytes:
 
 
 def test_smartapi_refused_once_per_run_and_shared_by_steps(tmp_path, cfg, caplog):
+    for dataset in ("dailyBars", "indexBars"):  # this test's order: smartapi is asked in both steps before yahoo
+        cfg["sources"][dataset]["order"] = ["nse_files", "smartapi", "yahoo"]
     store, market, fakes = setup(tmp_path, ist("2026-12-14"), through="2026-12-11")
     session = SmartSession(logins=[error("AB7001", "Invalid MPIN")], scrips=_scrips())
     t, records = [0.0], []

@@ -12,7 +12,7 @@ taking a source split dated up to MATCH_DAYS calendar days off the implied one a
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import date
 from typing import Literal, get_args
@@ -32,6 +32,29 @@ TAPE_SOURCE = "tape"
 TAPE_RULES = {"minMove": 0.30, "niceTolerance": 0.05, "volumeWindow": 10, "volumeTolerance": 0.40, "minPost": 5, "tightTolerance": 0.03, "crashSpike": 4.0}
 # confirm's window: a source split or bonus this many calendar days or fewer from an implied one is the same event.
 MATCH_DAYS = 3
+
+
+def first_per_kind(actions: Iterable[Action], *, by_source: bool = False) -> tuple[list[Action], list[tuple[Action, Action]]]:
+    """One source's actions with only the first of each (symbol, ex_date, kind) kept, in order (by_source: a list of several sources'
+    actions, keyed by source too), and (kept, later) for each later one with another ratio or amount (the same row repeated is no
+    conflict). A source's actions may carry several source names (NSE files: nse_prev_close, tape), so one source's are keyed without
+    them. The store (services.actions.store_actions) and verify (services.compare) both read a source this way, so a source giving
+    two splits for one stock-day reads the same in both."""
+    first: dict[tuple, Action] = {}
+    clashes: list[tuple[Action, Action]] = []
+    for a in actions:
+        key = (a.source if by_source else "", a.symbol, a.ex_date, a.kind)
+        if key not in first:
+            first[key] = a
+        elif (a.ratio, a.amount) != (first[key].ratio, first[key].amount):
+            clashes.append((first[key], a))
+    return list(first.values()), clashes
+
+
+def clash_text(kept: Action, other: Action) -> str:
+    """One line for a first_per_kind conflict: symbol, ex-date, then each one's kind and ratio or amount (checked fields only)."""
+    sizes = [f"{a.kind} {a.ratio if a.amount is None else a.amount:g}" for a in (kept, other)]
+    return f"{kept.symbol} {kept.ex_date} {sizes[0]} kept, {sizes[1]} also given"
 
 
 def _check_mode(mode: str) -> None:

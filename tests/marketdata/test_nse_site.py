@@ -212,6 +212,42 @@ def test_corporate_actions():
         src.actions("2024-07-08", "2024-07-31", None)
 
 
+def test_corporate_actions_from_real_rows_with_preference_bonuses_and_same_day_pairs():
+    """NSE rows fetched on Beast (Dec 2026). A bonus of NCRPS (non-convertible redeemable preference shares) was read as an equity
+    bonus, so TVSMOTOR got 5, TVSHLTD 47 and SIYSIL 20 (two same-day rows multiplied), though the bhavcopy showed no jump on those
+    ex-dates. They give nothing now. A same-day equity bonus and split stay two actions, which the adjustment multiplies (AHCL 2 x 5 = 10,
+    the bhavcopy's jump of about 9.99)."""
+    rows = [
+        ("TVSMOTOR", "25-Aug-2025", "1", "Scheme Of Arrangement - Bonus Ncrps 4:1"),
+        ("TVSHLTD", "08-Sep-2026", "5", "Scheme Of Arrangement - Bonus Ncrps 46:1"),
+        ("SIYSIL", "21-Aug-2026", "2", "Scheme Of Arrangement - Bonus Ncrps 4:1"),
+        ("SIYSIL", "21-Aug-2026", "2", "Scheme Of Arrangement - Bonus Ncrps 3:1"),
+        ("AHCL", "24-Apr-2026", "2", "Bonus 1:1"),
+        ("AHCL", "24-Apr-2026", "2", "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share"),
+        ("BESTAGRO", "16-Jan-2026", "1", "Bonus 1:2"),
+        ("BESTAGRO", "16-Jan-2026", "1", "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share"),
+        ("FCL", "31-Oct-2025", "1", "Bonus 4:1"),
+        ("FCL", "31-Oct-2025", "1", "Face Value Split (Sub-Division) - From Rs 2/- Per Share To Re 1/- Per Share"),
+        ("DELPHIFX", "13-Feb-2026", "2", "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share"),
+        ("DELPHIFX", "13-Feb-2026", "2", "Bonus 2:1"),
+        ("DELPHIFX", "14-Oct-2025", "10", "Rights 23:49 @ Premium Rs 181/-"),
+    ]
+    items = [{"symbol": s, "series": "EQ", "exDate": ex, "faceVal": fv, "subject": sub} for s, ex, fv, sub in rows]
+    url = "https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date=01-08-2025&to_date=30-09-2026"
+    src, _ = site(urls={url: json.dumps(items).encode()})
+    got = sorted((a.symbol, a.ex_date, a.kind, a.ratio) for a in src.actions("2025-08-01", "2026-09-30", None))
+    assert got == [
+        ("AHCL", "2026-04-24", "bonus", 2.0),
+        ("AHCL", "2026-04-24", "split", 5.0),
+        ("BESTAGRO", "2026-01-16", "bonus", 1.5),
+        ("BESTAGRO", "2026-01-16", "split", 10.0),
+        ("DELPHIFX", "2026-02-13", "bonus", 3.0),
+        ("DELPHIFX", "2026-02-13", "split", 5.0),
+        ("FCL", "2025-10-31", "bonus", 5.0),
+        ("FCL", "2025-10-31", "split", 2.0),
+    ]
+
+
 @pytest.mark.parametrize(
     ("subject", "face_value", "want"),
     [
@@ -220,6 +256,38 @@ def test_corporate_actions():
         ("Final Dividend - Rs - 1.5000 Per Share / Special Dividend - Re 0.50 Per Share", 1.0, [("dividend", 1.5), ("dividend", 0.5)]),
         ("Interim Dividend - Rs 2.50 Per Share", 1.0, [("dividend", 2.5)]),
         ("Bonus 1:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:2", 10.0, [("bonus", 1.5)]),  # BESTAGRO 16-Jan-2026: a plain bonus stays an equity bonus
+        # A bonus of non-convertible redeemable preference shares (NCRPS) adds no ordinary shares: the bhavcopy showed no jump on
+        # these real ex-dates (TVSMOTOR 25-Aug-2025, TVSHLTD 08-Sep-2026, SIYSIL 21-Aug-2026 twice), so they give no bonus.
+        ("Scheme Of Arrangement - Bonus Ncrps 4:1", 1.0, []),
+        ("Scheme Of Arrangement - Bonus Ncrps 46:1", 5.0, []),
+        ("Scheme Of Arrangement - Bonus Ncrps 3:1", 2.0, []),
+        ("Bonus Issue Of Crps 1:1", 1.0, []),
+        ("Bonus Preference Shares 1:10", 1.0, []),
+        ("Bonus Of Pref Shares 1:4", 1.0, []),
+        ("Bonus Redeemable Shares 2:1", 1.0, []),
+        ("Bonus Debentures 1:1", 1.0, []),
+        ("Bonus Ncd 1:1", 1.0, []),
+        ("Bonus NCDs 1:1 / Interim Dividend - Rs 2 Per Share", 1.0, [("dividend", 2.0)]),  # the dividend part still counts
+        ("Bonus 1:1 / Bonus Ncrps 4:1", 1.0, [("bonus", 2.0)]),  # an equity bonus beside a preference one is kept
+        # The non-equity words are judged per bonus (its own words up to its ratio, then up to the next "/", "&", "and", "," or bonus),
+        # so an equity bonus beside a preference one in the same part, or before a redemption of preference shares, is kept.
+        ("Bonus 1:1 & Bonus Ncrps 4:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus Equity 1:1 & Bonus Ncrps 4:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:1 And Redemption Of Preference Shares", 1.0, [("bonus", 2.0)]),
+        ("Bonus Ncrps 4:1 & Bonus 1:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:1 Bonus Ncrps 4:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:1 Preference Shares", 1.0, []),  # the words after its ratio name what the bonus is
+        ("Bonus 1:1, Bonus Debentures 2:1", 1.0, [("bonus", 2.0)]),
+        ("Bonus 1:1 / Dividend Rs 2", 1.0, [("bonus", 2.0), ("dividend", 2.0)]),
+        # Words before "bonus" in its clause count too (the clause starts after the previous separator or bonus).
+        ("Ncrps Bonus 4:1", 1.0, []),
+        ("Scheme Of Arrangement - Ncrps Bonus 4:1", 1.0, []),
+        ("Issue Of Ncrps As Bonus 4:1", 1.0, []),
+        ("Redeemable Preference Shares - Bonus 1:1", 1.0, []),
+        ("Dividend Rs 2 / Preference Bonus 1:1 & Bonus 1:1", 1.0, [("bonus", 2.0), ("dividend", 2.0)]),
+        ("Bonus 1:1/Dividend - Rs 2", 1.0, [("bonus", 2.0), ("dividend", 2.0)]),
+        ("Rights 23:49 @ Premium Rs 181/-", 2.0, []),  # DELPHIFX 14-Oct-2025
         ("Rights 1:5 @ Premium Rs 90/-", 1.0, []),
         ("SPLIT FROM INR.10 TO RE.5", 10.0, [("split", 2.0)]),  # any case, a dot after the currency
         ("split from 10 auto 4 to 2", 10.0, [("split", 5.0)]),  # "auto" is no word "to": the next one is

@@ -463,6 +463,71 @@ def test_split_check_tells_raw_from_adjusted_prices():
     assert row["yahoo"] == "no data"
 
 
+def test_split_check_combines_a_same_day_split_and_bonus_per_source():
+    """split_check kept one ratio per stock and ex-date (the last action's), so NSE's AHCL split 5 and bonus 2 on 24 Apr 2026 were
+    checked against 2 alone and its raw x10 jump read "adjusted". Each source's same-day splits and bonuses now multiply into one
+    ratio, a source's repeated action counts once, and the row keeps every source's combined ratio."""
+    site = [Action("AHCL", "2026-04-24", "split", 5.0, None, "nse_site"), Action("AHCL", "2026-04-24", "bonus", 2.0, None, "nse_site")]
+    files = Action("AHCL", "2026-04-24", "split", 10.0, None, "nse_files prev_close")
+    raw = frame([("AHCL", "2026-04-23", 899, 899, 899, 899, 1), ("AHCL", "2026-04-24", 100, 100, 100, 100, 1)])  # x8.99
+    [row] = split_check([*site, site[1], files], {"nse_files": raw})
+    assert row["ratio"] == 10.0 and row["ratios"] == {"nse_site": 10.0, "nse_files prev_close": 10.0}
+    assert "unadjusted" in row["nse_files"]
+    differ = [Action("X", "2026-04-24", "split", 5.0, None, "yahoo"), Action("X", "2026-04-24", "split", 10.0, None, "nse_files prev_close")]
+    [row] = split_check(differ, {"nse_files": raw.assign(symbol="X")})
+    assert row["ratios"] == {"yahoo": 5.0, "nse_files prev_close": 10.0}
+    assert "unadjusted" in row["nse_files"], "a jump matching any source's ratio is raw"
+    md = summary_md({"splits": [row]})
+    assert "ratios yahoo 5, nse_files prev_close 10" in md and "ratios {" not in md
+
+
+def test_verify_keeps_a_sources_first_action_of_a_kind_on_a_stock_day_as_the_store_does(tmp_path):
+    """Verify multiplied every distinct (kind, ratio) of a source's stock-day, while the store keeps the first of each kind, so a
+    source giving split 2 and split 5 for one day read 10 in verify and 2 in the store. Verify now keeps the first of each kind, then
+    multiplies the split and the bonus, and notes the conflict."""
+    two = [Action("X", "2026-04-24", "split", 2.0, None, "yahoo"), Action("X", "2026-04-24", "split", 5.0, None, "yahoo"),
+           Action("X", "2026-04-24", "bonus", 1.5, None, "yahoo")]  # fmt: skip
+    raw = frame([("X", "2026-04-23", 300, 300, 300, 300, 1), ("X", "2026-04-24", 100, 100, 100, 100, 1)])
+    [row] = split_check(two, {"nse_files": raw})
+    assert row["ratios"] == {"yahoo": 3.0}
+    sample = {"X"}
+    got = cmp.actions_agreement({"yahoo": two}, {"yahoo": sample}, [], sample, sample)
+    assert got["sources"]["yahoo"]["splits"] == 1
+    divs = [Action("X", "2026-04-24", "dividend", None, 2.0, "yahoo"), Action("X", "2026-04-24", "dividend", None, 3.0, "yahoo"),
+            Action("Y", "2026-04-24", "dividend", None, 1.0, "yahoo")]  # fmt: skip
+    pair = cmp.actions_agreement({"yahoo": divs, "nse_site": [Action("X", "2026-04-24", "dividend", None, 2.0, "nse_site")]},
+                                 {"yahoo": {"X", "Y"}, "nse_site": {"X", "Y"}}, [], {"X", "Y"}, {"X", "Y"})  # fmt: skip
+    assert pair["pairs"]["nse_site vs yahoo"]["dividend_amount_differs"] == 0  # yahoo's first dividend, 2, as the store keeps
+    tagged = [Action("Z", "2026-04-24", "split", 2.0, None, "tape"), Action("Z", "2026-04-24", "split", 2.0, None, "nse_prev_close")]
+    assert cmp._splits(tagged, {"Z"}) == {("Z", "2026-04-24"): 2.0}  # one source's split, whatever name it carries, counts once
+
+    market = Market(ist(LAST), stocks=4)
+    reg = fakes(market)
+    sym, ex, _ = SPLIT
+    plain = reg["nse_site"].actions
+    reg["nse_site"].actions = lambda start, end, symbols: plain(start, end, symbols) + [
+        Action(sym, ex, "split", 2.0, None, "nse_site"), Action(sym, ex, "split", 5.0, None, "nse_site")]  # fmt: skip
+    _, res = go(tmp_path / "out", reg, ("nse_files", "nse_site"), calendar=market.calendar)
+    assert any(e == f"nse_site actions: {sym} {ex} split 2 kept, split 5 also given" for e in res["errors"])
+
+
+def test_actions_agreement_compares_a_combined_split_and_bonus():
+    """_splits kept one of a same-day split and bonus, so nse_files' split 10 (from prev_close) against the NSE site's split 5 and
+    bonus 2 counted as a ratio that differs. Each source's same-day splits and bonuses now multiply before sources are compared."""
+    sample = {"AHCL"}
+    found = {
+        "nse_files": [Action("AHCL", "2026-04-24", "split", 10.0, None, "nse_files")],
+        "nse_site": [Action("AHCL", "2026-04-24", "split", 5.0, None, "nse_site"), Action("AHCL", "2026-04-24", "bonus", 2.0, None, "nse_site")],
+    }
+    implied = [Action("AHCL", "2026-04-24", "split", 10.0, None, "nse_prev_close")]
+    got = cmp.actions_agreement(found, dict.fromkeys(found, sample), implied, sample, sample, own_prev_close={"nse_files"})
+    pair = got["pairs"]["nse_files vs nse_site"]
+    assert (pair["splits_a"], pair["splits_b"], pair["splits_both"], pair["split_ratio_differs"]) == (1, 1, 1, 0)
+    site = got["sources"]["nse_site"]
+    assert (site["splits"], site["confirmed"], site["differs"]) == (1, 1, 0)
+    assert got["prev_close"]["nse_site"] == {"splits": 1, "shown": 1, "own": False}
+
+
 def test_speed_and_summary():
     m = Meter(asks=2, rows=100, retries=1, limit_hits=1)
     sp = speed(m, [{"seconds": 0.2, "outcome": "ok", "bytes": 1000}, {"seconds": 0.4, "outcome": "rate_limited", "bytes": 0}], 2.0)
@@ -512,7 +577,7 @@ def test_run_compare_end_to_end(full):
     assert not (out / ".cache").exists()
     assert full.summary.startswith("# Source test")
     assert json.dumps(full.cfg, sort_keys=True) == full.cfg_before  # config is never changed
-    assert load_config(env={})["sources"]["dailyBars"]["chosen"] is False
+    assert load_config(env={})["sources"]["dailyBars"]["chosen"] is True  # the packaged choice, untouched by verify
 
 
 # ---------- added for the module: actions, Sensex, depth, stress, the suggested order -------------------------------------------

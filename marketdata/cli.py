@@ -232,12 +232,13 @@ def _status(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: da
     if args.json:
         print(json.dumps(describe(found, code, creds), indent=2, default=str))
     else:
-        print("\n".join(_status_text(found, lines, creds)))
+        print("\n".join(_status_text(found, lines, creds, Path(env.get("MARKETDATA_CREDENTIALS") or config.CREDENTIALS_FILE))))
     return code
 
 
-def _status_text(found: Health, verdict_lines: list[str], missing_creds: list[str]) -> list[str]:
-    creds = "set" if not missing_creds else f"not all set ({', '.join(missing_creds)}): fill {config.CREDENTIALS_FILE} or set MARKETDATA_CREDENTIALS"
+def _status_text(found: Health, verdict_lines: list[str], missing_creds: list[str], creds_file: Path) -> list[str]:
+    """creds_file: the credentials file load_env read (MARKETDATA_CREDENTIALS, else the packaged default)."""
+    creds = "set" if not missing_creds else f"not all set ({', '.join(missing_creds)}): fill {creds_file}"
     return status_lines(found, verdict_lines, f"SmartAPI credentials: {creds}")
 
 

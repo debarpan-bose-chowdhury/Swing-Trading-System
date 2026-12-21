@@ -21,10 +21,12 @@ from tests.marketdata.fakes import FIRST, INDICES, LAST, Market, ist, seed
 PLANTED_MARKER = "fake-mpin-0000"  # a fake value the tests plant, then check no log or output carries
 
 
-def env_for(home: Path, tmp_path: Path, credentials: str | None = None) -> dict[str, str]:
-    """The environment a test runs the CLI with: its own home and credentials file (never the real one), and its own config."""
+def env_for(home: Path, tmp_path: Path, credentials: str | None = None, sources: dict | None = None) -> dict[str, str]:
+    """The environment a test runs the CLI with: its own home and credentials file (never the real one), and its own config
+    (sources: source order blocks laid over the packaged ones)."""
     cfg = tmp_path / "config.json"
-    cfg.write_text(json.dumps({"historyStart": FIRST, "indices": list(INDICES), "quality": {"minStocksPerDay": 10}}), encoding="utf-8")
+    overlay = {"historyStart": FIRST, "indices": list(INDICES), "quality": {"minStocksPerDay": 10}, **({"sources": sources} if sources else {})}
+    cfg.write_text(json.dumps(overlay), encoding="utf-8")
     creds = tmp_path / "credentials.env"
     if credentials is not None:
         creds.write_text(credentials, encoding="utf-8")
@@ -93,9 +95,16 @@ def test_check_and_status_say_busy_with_exit_2(tmp_path, capsys, monkeypatch):
         assert code == 2 and "busy" in out.lower()
 
 
+def unchosen() -> dict:
+    """Every source order block marked unchosen, dailyBars as nse_files, smartapi, yahoo: the test's own orders, not the packaged ones."""
+    blocks = {name: {"order": block["order"], "chosen": False} for name, block in load_config(env={})["sources"].items()}
+    blocks["dailyBars"]["order"] = ["nse_files", "smartapi", "yahoo"]
+    return blocks
+
+
 def test_status_marks_unchosen_order(tmp_path, capsys):
     home = tmp_path / "home"
-    env = env_for(home, tmp_path)
+    env = env_for(home, tmp_path, sources=unchosen())
     code, out = run(["status"], env, capsys)  # no store yet: still shows where it would be and the placeholder order
     assert code == 3 and str(home) in out and "no market data store" in out
     assert "dailyBars: nse_files, smartapi, yahoo" in out and "chosen: false" in out and "verify" in out
@@ -122,7 +131,7 @@ def test_status_marks_unchosen_order(tmp_path, capsys):
     }
     assert doc["newest_stored"]["bars"] == LAST and doc["stale"] == [] and doc["history"] == []
 
-    code, text = run(["status", "--json"], env_for(tmp_path / "empty", tmp_path), capsys)
+    code, text = run(["status", "--json"], env_for(tmp_path / "empty", tmp_path, sources=unchosen()), capsys)
     doc = json.loads(text)
     assert code == 3 and doc["state"] == "missing" and doc["sources"]["dailyBars"]["chosen"] is False
 
@@ -184,6 +193,7 @@ def test_update_reads_the_credentials_file_and_never_prints_it(tmp_path, capsys,
     assert code == 0 and seen["ANGEL_MPIN"] == PLANTED_MARKER and "ANGEL_API_KEY" not in seen
     code, out = run(["status"], env, capsys)
     assert PLANTED_MARKER not in out and "SmartAPI credentials: not all set" in out and "ANGEL_API_KEY" in out
+    assert f"fill {env['MARKETDATA_CREDENTIALS']}" in out  # the file it read, not the packaged default
 
 
 def test_backfill_command(tmp_path, capsys, monkeypatch):

@@ -58,6 +58,21 @@ start, hourly budget) and the environment variables it needs (`credentials`). Th
 `DailyBars.whole_market` is true for a source that gives the whole market in one call. On a source that also serves
 `Instruments`, it also means the source can give a past day's instrument list, not only today's.
 
+Corporate actions count only what changes the number of ordinary shares. A bonus of preference shares, debentures or the like
+(NSE's "Bonus Ncrps 4:1": non-convertible redeemable preference shares; also CRPS, "preference", "redeemable", "debenture", NCD) is
+not an equity bonus and gives no action: the bhavcopy showed no price jump on such ex-dates (TVSMOTOR, TVSHLTD, SIYSIL). A split
+and a bonus on one ex-date are kept as two actions and adjust by their product (AHCL 24 Apr 2026: split 5, bonus 2, a raw jump of
+about 10). Sources tell one event differently (NSE files calls the same change one split from `prev_close`), so the store takes a
+day's splits and bonuses as one group (`services/actions.py`, `store_actions`). In one run the first source in the
+`corporateActions` order that gives the group takes it, and a later source adds nothing to it. A group the store already holds is
+replaced whole only by a source that ranks at or above the stored group's source in that order (NSE files' `nse_prev_close` and
+`tape` actions rank as NSE files; a source no longer in the order ranks last). A split or bonus of the replaced group that the new
+one lacks is deleted and named in the run's notes, and the new members take the group's earliest `first_seen`, so no
+point-in-time read sees half an event. A backup source answering while the primary
+is down only adds groups the store lacks, so it never rewrites the primary's. When one source gives two different actions of one
+kind for a stock-day, the store keeps the first and logs an `action_conflict` issue; `verify` reads a source the same way and
+notes it.
+
 ## 4. Routing and failover
 
 Config `sources.<dataset>.order` lists the sources of each data set in order. `services/routing.py` asks the first. It moves
@@ -86,8 +101,14 @@ Rules that keep this safe:
 - **Sample check.** After each session's bars, `sampleCheck.stocks` (25) stocks are fetched again from the next source and
   compared (`priceTol` 0.005, `volumeTol` 0.05). A disagreement is a `drift` issue. The backup's rows are never stored.
 
-Until Deba runs the source test (`verify`) and picks an order, every order is a placeholder and marked `"chosen": false`.
-`status` says so.
+The orders for `dailyBars`, `indexBars` and `corporateActions` were chosen from the source test (`verify`) run on Beast on
+21 Dec 2026 and are marked `"chosen": true`: NSE files took 4 s for a day's bars against Yahoo's 70 min, the two agreed on 99.2%
+of stock-days, and the NSE site gave the most splits and dividends. SmartAPI is last: Angel One refused its candle calls as
+rate-limited after exactly 40 calls with calls 1.0 s or 0.4 s apart, and served 104 calls (under 3 minutes) with no refusal 1.6 s
+apart, so its cap is about 40 candle calls a minute. Its limits in `limits.smartapi` ([config.json](../../marketdata/config.json))
+space calls by the larger of `1 / callsPerSecond` and `minGapSeconds`. An hourly or
+daily cap was not tested: measure it before relying on SmartAPI for a backfill. Every other order is still a placeholder
+(`"chosen": false`), and `status` says so.
 
 ## 5. Quality checks
 
@@ -313,6 +334,12 @@ SOLID:
   (`duckdb_store.py` and `migrations.py`).
 
 ## 11. Known shortcuts and risks
+
+- **Corporate actions fetched before the preference-bonus fix are not repaired.** Before that fix, the NSE site's "Bonus Ncrps 4:1"
+  (and the like) was stored as an equity bonus (TVSMOTOR 25 Aug 2025, TVSHLTD 8 Sep 2026, SIYSIL 21 Aug 2026), cutting earlier
+  prices by 5, 47 and 20. Fetching those days again does not remove such a row: no source gives a group for that day any more, so
+  nothing replaces it. A store whose corporate actions were fetched before the fix must be filled fresh (delete
+  `marketdata.duckdb` and backfill; guide.md, First fill).
 
 - **One link per old symbol resolves.** The store follows one link for each old symbol (an exact one before an inferred one,
   then the latest). A symbol renamed away twice by two different companies (renamed in 2009, retired, reused, renamed again in

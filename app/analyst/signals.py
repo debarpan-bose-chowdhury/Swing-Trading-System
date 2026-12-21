@@ -66,7 +66,19 @@ def load_holdings(cfg: dict, now: datetime, md: MarketData) -> dict:
     return {"book": frame, "ltp": ltp, "asOf": good, "available": fresh, "untracked": record.own_tickers(book)}
 
 
-def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history_row: pd.Series, now: datetime, holdings: dict | None) -> dict:
+def stored_universes(cfg: dict, rebalance: str) -> dict[str, tuple[str | None, list[str]]]:
+    """bucket -> (market caps date, symbols) as targets_<rebalance>.json recorded them, for a replay of a day whose market caps the
+    store no longer holds. {} without that file; a file written before the universe was recorded gives no entries."""
+    path = Path(cfg["paths"]["analyst"]) / "targets" / f"targets_{rebalance}.json"
+    if not path.exists():
+        return {}
+    buckets = fileio.read_json(path).get("buckets", {})
+    return {b: (e.get("universeFile"), e["universeSymbols"]) for b, e in buckets.items() if e.get("universeSymbols")}
+
+
+def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history_row: pd.Series, now: datetime, holdings: dict | None,
+                  stored: dict | None = None) -> dict:
+    """The targets dict for the rebalance date. stored (a replay's stored_universes) stands in for market caps the store no longer holds."""
     active = history_row.active_regime
     meta = fileio.read_json(cfg["paths"]["metadataConfig"])
     rows = selector.rows_needed(cfg)
@@ -78,13 +90,19 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
         strategy = cfg["strategies"].get(active, {}).get(b)
         selecting = bool(strategy and strategy["top_n"] > 0 and cfg["composition"].get(b, 0) > 0)
         try:
-            _, symbols = selector.bucket_universe(md, cfg, meta["filter"], b, rebalance)
+            day, symbols = selector.bucket_universe(md, cfg, meta["filter"], b, rebalance)
         except ValueError as e:
-            if selecting:
+            if stored is not None and b in stored:
+                day, symbols = stored[b]
+                log.info("%s: %s; using the %d symbols targets_%s.json recorded (market caps of %s)", b, e, len(symbols), rebalance, day)
+            elif selecting and stored is not None:
+                raise ValueError(f"{e}, and no stored targets_{rebalance}.json records the {b} universe") from None
+            elif selecting:
                 raise  # a bucket we select from must have a fresh universe
-            log.warning("A bucket that is not selected from has no usable universe; its held tickers will show bucket null")
-            report.lines.append(f"WARNING {b}: {e}; held tickers in it show bucket null")
-            symbols = []
+            else:
+                log.warning("A bucket that is not selected from has no usable universe file; its held tickers will show bucket null")
+                report.lines.append(f"WARNING {b}: {e}; held tickers in it show bucket null")
+                day, symbols = None, []
         bucket_of.update(dict.fromkeys(symbols, b))
         excluded = dict.fromkeys(EXCLUDED, 0)
         picks, reserve = [], []
@@ -98,7 +116,8 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
             excluded.update(counts, inactive=len(known) - len(live), noPriceData=len(symbols) - len(known) + no_data)
             if counts["noRowOnRebalanceDate"] / len(symbols) > cfg["selector"]["maxMissingShare"]:
                 raise Gate(f"{b}: {counts['noRowOnRebalanceDate']}/{len(symbols)} tickers have no row on {rebalance}")
-        buckets[b] = {"strategy": strategy, "universe": len(symbols), "excluded": excluded, "selected": picks, **({"reserve": reserve} if reserve else {})}
+        buckets[b] = {"strategy": strategy, "universe": len(symbols), "universeFile": day, "excluded": excluded, "selected": picks,
+                      **({"reserve": reserve} if reserve else {}), "universeSymbols": symbols}
 
     book = holdings["book"] if holdings else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
     held = {r.ticker: r for r in book.itertuples()}
@@ -230,7 +249,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
                 targets = None
                 if replay or cal.scheduled(rebalance, cfg["rebalance"]["schedule"]):
                     holdings = None if replay else load_holdings(cfg, now, md)
-                    targets = build_targets(cfg, md, cal, log, report, rebalance, row, now, holdings)
+                    stored = stored_universes(cfg, rebalance) if replay else None
+                    targets = build_targets(cfg, md, cal, log, report, rebalance, row, now, holdings, stored)
     except Gate as g:
         if replay or not is_last_attempt(now, cfg):
             raise

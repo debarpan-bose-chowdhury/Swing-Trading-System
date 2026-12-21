@@ -50,6 +50,16 @@ class FactorTests(unittest.TestCase):
         np.testing.assert_allclose(out.value, bars.value)  # turnover in rupees does not change with the share count
         np.testing.assert_allclose(factors(D, bars.close.to_numpy(), [split(D[2], 5.0)], "splits"), [0.2, 0.2, 1, 1])
 
+    def test_a_same_day_split_and_bonus_multiply(self):
+        """A source can give a split and a bonus on one ex-date (the NSE site's AHCL 24 Apr 2026: split 5, bonus 2, a raw jump of
+        about 10): both scale the earlier rows, whichever order they come in."""
+        closes = np.array([1000.0, 1000.0, 100.0, 100.0])
+        for acts in ([split(D[2], 5.0), split(D[2], 2.0, kind="bonus")], [split(D[2], 2.0, kind="bonus"), split(D[2], 5.0)]):
+            np.testing.assert_allclose(factors(D, closes, acts, "splits"), [0.1, 0.1, 1, 1])
+        out = adjust_frame(frame(D, closes, volume=[10, 10, 100, 100]), [split(D[2], 5.0), split(D[2], 2.0, kind="bonus")], "splits")
+        np.testing.assert_allclose(out.close, [100, 100, 100, 100])
+        np.testing.assert_allclose(out.volume, [100, 100, 100, 100])
+
     def test_dividend_total_only(self):
         bars = frame(D[:2], [100, 100], volume=[10, 10])
         acts = [dividend(D[1], 2.0)]

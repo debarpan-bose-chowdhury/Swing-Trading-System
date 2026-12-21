@@ -56,8 +56,9 @@ the repo root as `uv run --project marketdata python -m marketdata <command>`:
 - **Secrets.** SmartAPI's `ANGEL_*` and the mail's `SMTP_USER` / `SMTP_PASSWORD` come from the environment or from the
   git-ignored `marketdata/credentials.env` (template: `marketdata/credentials.env.example`). The module reads no `.env`. Secrets are
   never logged or stored. Without SmartAPI's values the other sources still run.
-- **Source order.** Until Deba runs `verify` and picks an order, every source list is a placeholder (`"chosen": false`) and
-  `status` says so. The order lives in config; an overlay file named by `MARKETDATA_CONFIG` changes it.
+- **Source order.** Chosen from the Dec 2026 source test on Beast: prices and indices NSE files, then Yahoo, then SmartAPI;
+  corporate actions the NSE site, then NSE files, then Yahoo (`"chosen": true`). The other lists are placeholders
+  (`"chosen": false`) and `status` says so. The order lives in config; an overlay file named by `MARKETDATA_CONFIG` changes it.
 - **Where to look.** `status`, the run log `<home>/logs/marketdata_update_<date>.log`, and the mail when it is set. The scheduled task
   reports busy and behind to Task Scheduler as 0, so its result code says little.
 - **Day-only lists.** NSE serves market caps and surveillance lists for the newest session only. A day missed is logged as a

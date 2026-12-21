@@ -69,6 +69,11 @@ has, the task doesn't see your user variables: use the credentials file.
 md backfill
 ```
 
+- **A store from before the preference-bonus fix must be filled fresh.** If the store's corporate actions were fetched before
+  the fix that stops reading a bonus of preference shares ("Bonus Ncrps 4:1") as an equity bonus, delete
+  `<MARKETDATA_HOME>\marketdata.duckdb` and run the backfill again: fetching again does not remove such a wrong bonus
+  (architecture.md, Known shortcuts and risks). A store that never ran `update` or `backfill` needs nothing.
+
 - It fills every session from `historyStart` (2007-09-17) to the newest final session. `--from YYYY-MM-DD` and
   `--to YYYY-MM-DD` narrow it.
 - It reads the backtest's old bhavcopy cache (`backtest\data\bhav\raw`, config `nseFiles.localDirs`) before the network, so
@@ -151,7 +156,8 @@ md clear-refusal smartapi
 
 ## 8. Measure the sources: verify
 
-The source orders in config are placeholders (`"chosen": false`) until you run the source test:
+The orders for prices, indices and corporate actions were chosen from this test (`"chosen": true`); the others are still
+placeholders (`"chosen": false`). Run it again to check a choice:
 
 ```
 md verify
@@ -162,6 +168,9 @@ It asks every source, through the same code the update uses, for the same stocks
 
 - `--sources nse_files,yahoo` measures only those; `--years N` sets the window (default 2); `--limit N` takes only the first
   N stocks; `--stress` also steps each source's call rate up to its declared limit, never above it.
+- In the corporate-actions table, a source's `splits` counts stock-days with a split or bonus, not actions: a split and a bonus
+  on one day count once, as their product. A source giving two different actions of one kind for a stock-day is noted, and its
+  first one counts, as in the store.
 - **verify holds the writer lock** for its whole run. Started while an update or backfill runs, it exits 2 (busy). An update
   that starts while verify runs exits busy too; the scheduled one reports that as 0 and a later trigger catches up. The
   evening's retries stop at 23:30, so run verify outside 20:30 to 23:30, or the next update waits for the next start-up,
@@ -190,6 +199,9 @@ Two things to know about the log:
   one exits busy) append to the same file.
 
 ## 10. After a pull
+
+**After a pull that brings the preference-bonus fix**, a store whose corporate actions were already fetched must be filled
+fresh: delete `marketdata.duckdb` and run `md backfill` (section 5).
 
 **Run `md update` once after a pull that brings a schema migration.** A new migration is a new
 `marketdata\storage\schema_NNN_*.sql` file. Until an update migrates the store, every reader refuses with "the store at ... is
@@ -220,9 +232,9 @@ After `verify`, put the order you choose in the overlay and mark it chosen:
 ```
 
 The first source is asked first; the next ones are asked for what is still missing. `summary.md` ends with a block to paste.
-`md status` shows the configured order and marks a source skipped after a refused login. The run drops, without a
-message, a name that is not a known source (`nse_files`, `nse_site`, `smartapi`, `yahoo`, `niftyindices`), so spell the names
-exactly. A source whose credentials are not set is left out with one run-log line.
+`md status` shows the configured order and marks a source skipped after a refused login. A name that is not a known
+source (`nse_files`, `nse_site`, `smartapi`, `yahoo`, `niftyindices`) fails the config load, naming the file, the data set and
+the source. A source whose credentials are not set is left out with one run-log line.
 
 ### Add a source in 5 steps
 
