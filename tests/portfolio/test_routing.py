@@ -65,3 +65,12 @@ def test_sell_never_crosses_parts():
 def test_bad_side_refused():
     with pytest.raises(ValueError, match="side"):
         route("SET", "A", D2, book())
+
+
+def test_a_sale_larger_than_the_routed_part_is_flagged_not_taken_from_the_other_part():
+    b = book(buy("A", 3), buy("A", 2, "own", key="own-A"))
+    part, _ = route("SELL", "A", D2, b)
+    b.apply(Event("live", part, D2, "Sell", "S-A", {"ticker": "A", "qty": 5, "price": 100.0, "charges": 0.0, "cashDelta": 500.0}, "FILL"))
+    b.close_session()
+    assert (b.held("A", "own"), b.held("A", "strategy")) == (0, 3)
+    assert any(f.startswith("OVERSELL:A") for f in b.flags), b.flags
