@@ -5,8 +5,8 @@
 - `seed_positions.csv` (ticker, qty, entry_date, entry_price[, part]): read on the first sync only, one SEED buy per row; part
   `strategy` (default) or `own`. A seed moves no cash: those shares were bought before the record's opening cash.
 - `moves.csv` (date, ticker, qty, to): a Move of shares to the other part, valued at that day's close (no cash moves).
-- `corrections.csv` (trade_id, exit_price, exit_date): a Correct event for an ESTIMATED sale (trade_id is the sale's key, as
-  the journal export shows it); the strategy part's cash is adjusted by the price difference.
+- `corrections.csv` (trade_id, exit_price, exit_date): a Correct event for an ESTIMATED sale (trade_id as the journal export
+  shows it); the strategy part's cash is adjusted by the price difference.
 - `notes.csv` (trade_id, notes, reason, tags): shown in the journal export, never events.
 
 Each row's key is a hash of its values, so the same row is imported once. The files are append-only for rows already
@@ -17,6 +17,8 @@ column, a bad number or date are refused naming the file, row and column.
 import csv
 import hashlib
 import io
+import math
+import re
 from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
@@ -68,6 +70,8 @@ def _number(path: Path, n: int, col: str, text: str, whole: bool = False, positi
         value = int(text) if whole else float(text)
     except ValueError:
         raise ValueError(f"{path}: row {n}: {col} {text!r} is not a {'whole number' if whole else 'number'}") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{path}: row {n}: {col} must be a finite number, got {text}")
     if positive and not value > 0:
         raise ValueError(f"{path}: row {n}: {col} must be above 0, got {text}")
     return value
@@ -115,10 +119,12 @@ def read_cash_flows(path: Path, imported: Mapping[str, Event], today: str) -> li
     return events
 
 
-def read_seed(path: Path) -> list[Event]:
-    """One SEED buy per row of seed_positions.csv (first sync only); [] when the file does not exist."""
+def read_seed(path: Path, symbol: Callable[[str], str] = str, today: str | None = None) -> list[Event]:
+    """One SEED buy per row of seed_positions.csv (first sync only); [] when the file does not exist. symbol maps a ticker as
+    written (a broker symbol such as TATASTEEL-EQ) to the NSE symbol the record uses."""
     events, seen = [], set()
-    for n, r in _rows(path, SEED_COLS, ("part",)):
+    for n, raw in _rows(path, SEED_COLS, ("part",)):
+        r = {**raw, "ticker": symbol(raw["ticker"])}
         part = r.get("part") or "strategy"
         if part not in PARTS:
             raise ValueError(f"{path}: row {n}: part {part!r} must be one of {PARTS}")
@@ -127,15 +133,16 @@ def read_seed(path: Path) -> list[Event]:
         seen.add((part, r["ticker"]))
         qty = int(_number(path, n, "qty", r["qty"], whole=True))
         price = _number(path, n, "entry_price", r["entry_price"])
-        day = _day(path, n, "entry_date", r["entry_date"])
+        day = _day(path, n, "entry_date", r["entry_date"], today)
         events.append(Event(PORTFOLIO, part, day, "Buy", f"SEED-{part}-{r['ticker']}", {"ticker": r["ticker"], "qty": qty, "price": price,
                                                                                          "charges": 0.0, "cashDelta": 0.0}, "SEED"))
     return events
 
 
 def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None], imported: Mapping[str, Event], today: str) -> list[Event]:
-    """The new Move events of moves.csv; close(ticker, day) values the shares moved (0 when the store has no close)."""
-    events, keys = [], set()
+    """The new Move events of moves.csv; close(ticker, day) values the shares moved. A row whose day has no close in the
+    market data store is refused (it would skew the strategy's return), and is read again once the store has it."""
+    events, keys, moving = [], set(), {}
     for n, r in _rows(path, MOVE_COLS):
         to = r["to"].lower()
         if to not in PARTS:
@@ -147,20 +154,25 @@ def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None]
         if key in imported:
             continue
         src = "own" if to == "strategy" else "strategy"
-        if book.held(r["ticker"], src) < qty:
-            raise ValueError(f"{path}: row {n}: the {src} part holds {book.held(r['ticker'], src)} {r['ticker']}, fewer than {qty} to move")
-        price = close(r["ticker"], day) or 0.0
+        left = book.held(r["ticker"], src) - moving.get((src, r["ticker"]), 0)
+        if left < qty:
+            raise ValueError(f"{path}: row {n}: the {src} part holds {left} {r['ticker']} not yet moved, fewer than {qty} to move")
+        moving[src, r["ticker"]] = moving.get((src, r["ticker"]), 0) + qty
+        price = close(r["ticker"], day)
+        if not price:
+            raise ValueError(f"{path}: row {n}: no close for {r['ticker']} on {day} in the market data store yet; it is read again next sync")
         events.append(Event(PORTFOLIO, src, day, "Move", key, {"ticker": r["ticker"], "qty": qty, "to": to, "closeValue": qty * price}, "MANUAL"))
     _kept(path, "MOVE", keys, imported, lambda e: f"{e.day} {e.get('ticker')} {e.get('qty')} to {e.get('to')}")
     return events
 
 
-def read_corrections(path: Path, book: Book, imported: Mapping[str, Event]) -> list[Event]:
-    """The new Correct events of corrections.csv: each names an ESTIMATED sale by its key and gives the contract note's price
-    and date. The strategy part's cash moves by (new price - estimated price) x shares."""
+def read_corrections(path: Path, book: Book, imported: Mapping[str, Event], today: str | None = None) -> list[Event]:
+    """The new Correct events of corrections.csv: each names an ESTIMATED sale by its trade_id as the journal export shows it
+    (`<sale key>#<n>`, or the sale key alone) and gives the contract note's price and date. The strategy part's cash moves by
+    (new price - estimated price) x shares."""
     events, keys, targets = [], set(), {e.get("target") for e in imported.values()}
     for n, r in _rows(path, CORRECTION_COLS):
-        target = r["trade_id"]
+        target = re.sub(r"#\d+$", "", r["trade_id"])
         key = _key("COR", r, CORRECTION_COLS)
         keys.add(key)
         if key in imported:
@@ -171,7 +183,7 @@ def read_corrections(path: Path, book: Book, imported: Mapping[str, Event]) -> l
             raise ValueError(f"{path}: row {n}: {target!r} is not an ESTIMATED sale of the record (see the journal export's trade_id)")
         targets.add(target)
         price = _number(path, n, "exit_price", r["exit_price"])
-        day = _day(path, n, "exit_date", r["exit_date"])
+        day = _day(path, n, "exit_date", r["exit_date"], today)
         pieces = [pc for pc in book.pieces if pc.sell_key == target]
         adjust = sum((price - pc.sell_price) * pc.qty for pc in pieces)
         events.append(Event(PORTFOLIO, book.estimated[target], day, "Correct", key, {"target": target, "price": price, "day": day,

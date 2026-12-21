@@ -33,6 +33,9 @@ ENTRY_SOURCE = {"FILL": "FILLS", "SIMULATED": "FILLS", "SEED": "SEED", "UNKNOWN"
                 "ESTIMATED": "FILLS", "MANUAL": "FILLS", "STORE_ACTION": "FILLS"}
 TRADES = ("Buy", "Sell")
 SETTLED_KINDS = ("Dividend", "Split", "Bonus", "Move", "WriteOff", "Correct")
+# A reconciliation's fills (portfolio.core.reconcile) come after the day's real fills have settled, so they close the session
+# first, as a SETTLED kind does: the replay of the log then settles in the order the sync did.
+ADJUSTMENT_SOURCES = ("BROKER_AVG", "UNKNOWN", "ESTIMATED")
 LIGHT_KINDS = ("Intent", "Valued")  # dropped by a reversal without a rebuild
 
 
@@ -106,7 +109,7 @@ class Book:
         if e.kind == "Reverse":
             return self._reverse(e)
         pre: list[str] = []
-        if e.kind in SETTLED_KINDS and self.pending:
+        if (e.kind in SETTLED_KINDS or (e.kind in ("Buy", "Sell") and e.source in ADJUSTMENT_SOURCES)) and self.pending:
             if self.rounding is not Rounding.PER_FILL:
                 raise RuntimeError(f"event {e.key!r}: {e.kind} comes before the session's fills (close the session first)")
             self.close_session()

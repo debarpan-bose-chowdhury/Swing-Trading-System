@@ -58,7 +58,7 @@ def lot_rows(view: PortfolioView, book: Book) -> list[dict]:
     return rows
 
 
-def journal_rows(book: Book, notes: Mapping[str, Mapping[str, str]]) -> list[dict]:
+def journal_rows(book: Book, notes: Mapping[str, Mapping[str, str]], writeoffs: frozenset[str] = frozenset()) -> list[dict]:
     rows, count = [], {}
     for pc in book.pieces:
         count[pc.sell_key] = n = count.get(pc.sell_key, 0) + 1
@@ -66,7 +66,8 @@ def journal_rows(book: Book, notes: Mapping[str, Mapping[str, str]]) -> list[dic
         charges = (pc.buy_cps + pc.sell_cps) * pc.qty
         gross = pc.pnl + charges
         cost = pc.buy_price * pc.qty
-        source = "CORRECTED" if pc.sell_key in book.corrected else ("ESTIMATED" if pc.sell_key in book.estimated else "FILL")
+        source = ("CORRECTED" if pc.sell_key in book.corrected else "ESTIMATED" if pc.sell_key in book.estimated
+                  else "WRITEOFF" if pc.sell_key in writeoffs else "FILL")
         mine = notes.get(trade_id) or notes.get(pc.sell_key) or {}
         rows.append({"trade_id": trade_id, "sell_key": pc.sell_key, "part": pc.part, "ticker": pc.ticker, "qty": pc.qty,
                      "entry_date": pc.buy_day, "entry_price": _money(pc.buy_price, 4), "exit_date": pc.sell_day,
@@ -91,10 +92,12 @@ def cash_rows(book: Book) -> list[dict]:
     return sorted(rows, key=lambda r: (r["date"], r["kind"], r["ticker"]))
 
 
-def write_all(home: Path, book: Book, view: PortfolioView, notes: Mapping[str, Mapping[str, str]]) -> list[Path]:
-    """Rewrite the five copies in <home>/exports; returns their paths."""
+def write_all(home: Path, book: Book, view: PortfolioView, notes: Mapping[str, Mapping[str, str]],
+              writeoffs: frozenset[str] = frozenset()) -> list[Path]:
+    """Rewrite the five copies in <home>/exports; returns their paths. writeoffs: the keys of the WriteOff events (a delisting
+    sale, shown as WRITEOFF in the journal)."""
     out = Path(home) / "exports"
     files = {"holdings.csv": _csv(HOLDING_COLS, holdings_rows(view)), "lots.csv": _csv(LOT_COLS, lot_rows(view, book)),
-             "journal.csv": _csv(JOURNAL_COLS, journal_rows(book, notes)), "nav.csv": _csv(NAV_COLS, nav_rows(book)),
+             "journal.csv": _csv(JOURNAL_COLS, journal_rows(book, notes, writeoffs)), "nav.csv": _csv(NAV_COLS, nav_rows(book)),
              "cash.csv": _csv(CASH_COLS, cash_rows(book))}
     return [write_text_atomic(out / name, text) for name, text in files.items()]

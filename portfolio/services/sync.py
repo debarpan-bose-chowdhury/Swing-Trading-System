@@ -82,10 +82,21 @@ class _Run:
             self.flags += self.book.flags
 
 
-def last_synced(store: EventStore) -> str | None:
-    """The day of the newest sync run that recorded something (ok or partial)."""
-    days = [r.summary.get("day") for r in store.runs(COMMAND) if r.status in ("ok", "partial") and r.summary.get("day")]
+def last_synced(store: EventStore, before: str | None = None) -> str | None:
+    """The day of the newest sync run that recorded something (ok or partial), before the day `before` when given."""
+    days = [d for r in store.runs(COMMAND) if r.status in ("ok", "partial") and (d := r.summary.get("day")) and (before is None or d < before)]
     return max(days) if days else None
+
+
+def reconciled_before(store: EventStore) -> bool:
+    """Whether a sync has reconciled with the broker's holdings: until one has, the next sync is the first (it seeds, and a
+    holding never seen is UNKNOWN in the own part, not a missed buy at today's price)."""
+    return any(r.summary.get("reconciled") for r in store.runs(COMMAND) if r.status in ("ok", "partial"))
+
+
+def _days_between(after: str, before: str) -> list[str]:
+    start, end = date.fromisoformat(after), date.fromisoformat(before)
+    return [(start + timedelta(days=i)).isoformat() for i in range(1, (end - start).days)]
 
 
 def synced_ok(store: EventStore, day: str) -> bool:
@@ -176,23 +187,56 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         record([], "failed", {"error": str(e)})
         return
 
+    try:
+        _record(cfg, today, home, log, report, market, store, charges, fills, observed, known, run_id, record)
+    except Exception as e:
+        report.error = f"{e}" or repr(e)
+        try:  # the risk gate reads this row (unless the run was recorded before the error, in its exports or backup)
+            if not any(r.id == run_id for r in store.runs(COMMAND)):
+                record([], "failed", {"error": report.error})
+        except Exception as again:  # the first error is the one to report
+            log.warning("the failed run row was not written: %r", again)
+        raise
+
+
+def _record(cfg, today, home, log, report, market, store, charges, fills, observed, known, run_id, record) -> None:
+    lines = report.lines
     book = replay.load(store, PORTFOLIO)
     stored = {e.key: e for _, e in store.events(PORTFOLIO)}
     run = _Run(book, stored, run_id)
-    first = last_synced(store) is None
+    first = not reconciled_before(store)
+    prev = last_synced(store, before=today)
     inputs_dir = home / "inputs"
 
+    def soft(name: str, read: Callable[[], list[Event]]) -> list[Event]:
+        """An input file that does not read is a digest line and a partial run: the day's fills are still recorded."""
+        try:
+            return read()
+        except ValueError as e:
+            lines.append(f"INPUT NOT READ ({name}): {e}")
+            report.partial = True
+            return []
+
     if first:
-        for e in inputs.read_seed(Path(cfg["seedFile"])):
+        for e in inputs.read_seed(Path(cfg["seedFile"]), lambda t: nse_symbol(t, known), today):
             run.add(e)
-    for e in inputs.read_cash_flows(Path(cfg["cashFlowsFile"]), {k: e for k, e in stored.items() if e.kind == "CashFlow"}, today):
+    path = Path(cfg["cashFlowsFile"])
+    imported = {k: e for k, e in stored.items() if e.kind == "CashFlow"}
+
+    def read_flows() -> list[Event]:
+        return inputs.read_cash_flows(path, imported, today)
+
+    new_flows = read_flows() if first else soft(path.name, read_flows)  # the first sync needs its opening cash: an error fails it
+    if first and not any(e.get("type") == "OPENING" for e in [*imported.values(), *new_flows]):
+        raise ValueError(f"{path}: the OPENING row (the cash at the start of the record) is needed before the first sync")
+    for e in new_flows:
         run.add(e)
-    ratios = {}
     if not first:
         held = {t for part in ("strategy", "own") for t in book.positions(part)}
-        for e in market.actions(held, last_synced(store), today):
-            if run.add(e) and e.kind in ("Split", "Bonus"):
-                ratios[e.get("ticker")] = float(e.get("ratio"))
+        for e in market.actions(held, prev or today, today):
+            run.add(e)
+    after = prev or today
+    ratios = {e.get("ticker"): float(e.get("ratio")) for e in stored.values() if e.kind in ("Split", "Bonus") and after < e.day <= today}
 
     ignore = frozenset(cfg["ignoreSymbols"])
     groups: dict[tuple[str, str], list[dict]] = {}
@@ -209,9 +253,11 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
                           "price": f["price"], "charges": cost, "cashDelta": delta, "fillTime": f["fill_time"], "orderId": f["order_id"],
                           "brokerSymbol": f["broker_symbol"]}, "FILL"))
     run.settle()
-    for e in inputs.read_moves(inputs_dir / "moves.csv", book, market.close_on, {k: e for k, e in stored.items() if e.kind == "Move"}, today):
+    moves = {k: e for k, e in stored.items() if e.kind == "Move"}
+    for e in soft("moves.csv", lambda: inputs.read_moves(inputs_dir / "moves.csv", book, market.close_on, moves, today)):
         run.add(e)
-    for e in inputs.read_corrections(inputs_dir / "corrections.csv", book, {k: e for k, e in stored.items() if e.kind == "Correct"}):
+    fixes = {k: e for k, e in stored.items() if e.kind == "Correct"}
+    for e in soft("corrections.csv", lambda: inputs.read_corrections(inputs_dir / "corrections.csv", book, fixes, today)):
         run.add(e)
     run.settle()
 
@@ -226,23 +272,27 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
     else:
         lines.append("Holdings not fetched: reconciliation skipped; the next sync reconciles by difference")
     report.partial = report.partial or bool(held_back) or observed is None
+    gaps = [d for d in _days_between(prev, today) if market.is_trading_day(d)] if prev else []
+    if gaps:
+        lines.append("Trading days with no sync (their fills were never fetched; reconcile books them): " + ", ".join(gaps))
 
     added = record(run.events, "partial" if report.partial else "ok",
-                   {"reconciled": observed is not None, "events": len(run.events), "heldBack": sorted(held_back)},
+                   {"reconciled": observed is not None, "events": len(run.events), "heldBack": sorted(held_back), "missedDays": gaps},
                    {"day": today, "state": book.snapshot()})
     tickers = {t for part in ("strategy", "own") for t in book.positions(part)}
     closes = market.closes(tickers, today)
     last = {t: c for t in tickers - set(closes) if (c := market.close_on(t, today))}
     view = view_of(book, today, closes, [{"twr_index": float(e.get("twrIndex"))} for _, e in sorted(book.valuations.items())], last)
     try:
-        exports.write_all(home, book, view, inputs.read_notes(inputs_dir / "notes.csv"))
+        writeoffs = frozenset(k for k, e in run.stored.items() if e.kind == "WriteOff")
+        exports.write_all(home, book, view, inputs.read_notes(inputs_dir / "notes.csv"), writeoffs)
     except (OSError, ValueError) as e:  # a copy open in Excel: the record is written; the copies catch up on the next run
         log.warning("exports not written: %r", e)
         report.partial = True
         lines.append(f"Exports not written ({e}); they catch up on the next run")
     try:
         store.backup(home / "backups" / f"portfolio_{today}.sqlite")
-        housekeeping(home, now.date(), cfg)
+        housekeeping(home, date.fromisoformat(today), cfg)
     except OSError as e:
         log.warning("backup or housekeeping failed: %r", e)
         lines.append("Backup or purge failed; see the log")
@@ -256,5 +306,5 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
     n_fills = sum(1 for e in added if e.kind in ("Buy", "Sell") and e.source == "FILL")
     lines.append(f"Events recorded {len(added)} (fills {n_fills}); "
                  f"holdings: strategy {len(book.positions('strategy'))}, own {len(book.positions('own'))}; cash {book.cash:.2f}")
-    report.block.update(eventsRecorded=len(added), heldBack=sorted(held_back), estimatedSales=len(estimated),
+    report.block.update(eventsRecorded=len(added), heldBack=sorted(held_back), estimatedSales=len(estimated), missedTradingDays=gaps,
                         strategyHoldings=len(book.positions("strategy")), ownHoldings=len(book.positions("own")), cash=book.cash)

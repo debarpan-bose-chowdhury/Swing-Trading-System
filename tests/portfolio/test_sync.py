@@ -203,9 +203,63 @@ def test_split_the_broker_shows_late_is_held_back_not_traded(env):
 def test_changed_cash_flow_row_refused(env):
     env.day(MON, FakeBroker())
     Path(env.cfg["cashFlowsFile"]).write_text("date,type,amount_inr,note\n2026-09-01,OPENING,350000,start\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="changed or removed"):
-        env.day(TUE, FakeBroker())
-    assert env.store.runs("sync")[-1].summary["day"] == MON  # nothing of Tuesday's run was written
+    env.intent("AAA", "BUY", 3, TUE)
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 3, 50.0, "1")], holdings=[hold("AAA-EQ", 3, 50.0)]))
+    assert r.status() == "partial" and any(line.startswith("INPUT NOT READ (flows.csv)") and "changed or removed" in line for line in r.lines)
+    assert env.book().held("AAA") == 3  # the day's fills are still recorded
+    assert [e.get("amount") for _, e in env.store.events("live") if e.kind == "CashFlow"] == [300000.0]
+
+
+def test_first_sync_without_opening_cash_fails_and_stays_first(env):
+    Path(env.cfg["cashFlowsFile"]).write_text("date,type,amount_inr,note\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="OPENING row"):
+        env.day(MON, FakeBroker(holdings=[hold("CCC-EQ", 7, 40.0)]))
+    assert env.store.runs("sync")[-1].status == "failed" and list(env.store.events("live")) == []
+
+
+def test_malformed_seed_fails_the_first_sync(env):
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price\nAAA,ten,2026-08-01,100\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="qty 'ten'"):
+        env.day(MON, FakeBroker())
+    assert env.store.runs("sync")[-1].status == "failed"
+
+
+def test_first_sync_without_holdings_stays_first(env):
+    env.day(MON, FakeBroker(fail={"holdings"}))
+    r = env.day(TUE, FakeBroker(holdings=[hold("CCC-EQ", 7, 40.0)]))
+    p = env.book().position("CCC", "own")
+    assert (p.avg, p.entry_source, p.opened) == (40.0, "UNKNOWN", "UNKNOWN") and any(line.startswith("UNSEEDED CCC") for line in r.lines)
+
+
+def test_failed_tradebook_is_partial_and_the_next_run_reconciles_by_difference(env):
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    r = env.day(TUE, FakeBroker(fail={"tradebook"}, holdings=[hold("AAA-EQ", 10, 100.0)]))
+    assert r.status() == "partial"
+    env.market.closes_by[("AAA", WED)] = 108.0
+    r = env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 14, 102.0)]))  # Tuesday's 4 shares were never fetched
+    assert any(line.startswith("MISSED_BUY AAA") for line in r.lines) and env.book().held("AAA") == 14
+
+
+def test_a_sale_and_a_missed_buy_of_one_ticker_on_one_day_replay_alike(env):
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.market.closes_by[("AAA", TUE)] = 104.0
+    env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 104.0, "2")], holdings=[hold("AAA-EQ", 10, 104.0)]))
+    assert env.book().held("AAA") == 10 and env.store.verify().ok
+
+
+def test_missed_trading_days_are_listed(env):
+    env.day(MON, FakeBroker())
+    r = env.day("2026-09-24", FakeBroker())
+    assert any(line.startswith("Trading days with no sync") and TUE in line and WED in line for line in r.lines)
+
+
+def test_oversell_is_flagged_in_the_digest(env):
+    env.day(MON, FakeBroker())
+    env.intent("AAA", "SELL", 3, TUE)
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 3, 50.0, "1")]))
+    assert any(line.startswith("FLAG OVERSELL:AAA") for line in r.lines)
 
 
 def test_deposit_is_an_external_flow(env):
