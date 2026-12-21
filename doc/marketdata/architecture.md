@@ -222,7 +222,7 @@ futures and options → health summary (and mail, when set).
 Each step commits on its own. A failed step is an `issues` row; the run goes on with the next step, and the next run tries the
 failed one again. Running twice does nothing the second time.
 
-Exit codes: 0 ok, 1 failed or partial, 2 busy, 3 behind (the newest session is not out yet, or the history needs a backfill).
+Exit codes follow the repo's one table in [CLAUDE.md, "Exit codes"](../../CLAUDE.md#exit-codes); a partial run exits 1.
 
 ### Three layers of "at least once"
 
