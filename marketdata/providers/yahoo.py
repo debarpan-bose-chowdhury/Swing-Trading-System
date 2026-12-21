@@ -50,18 +50,35 @@ BLOCK = re.compile(r"\b429\b|\b999\b|too many requests|rate ?limit", re.I)
 
 FAILED = re.compile(r"failed download", re.I)
 FAILED_HEAD = re.compile(r"^\s*\d+ failed downloads?:?\s*$", re.I)
+DETAIL = re.compile(r"^\s*\[([^\]]*)\]:")  # multi.py's "['A.NS', 'B.NS']: <error>", one record per distinct error
 NOT_SERVED = re.compile(r"possibly delisted|no (?:price )?data found|no timezone found|PricesMissing|TzMissing", re.I)
 
 
 class _Listen(logging.Handler):
     """yfinance logs rate limits and failed downloads instead of raising them; listen for them while a download runs. failed counts
-    the tickers that failed (a network error, say), no_data those it doesn't serve (possibly delisted, no price data)."""
+    the tickers that failed (a network error, say), no_data those it doesn't serve (possibly delisted, no price data).
+
+    yfinance 1.7.0 logs a failed download as records of its own (multi.py): each ticker's own error first (base.py, history.py),
+    then the head "N Failed download(s):", then one record per distinct error listing its tickers. The head counts nothing; the
+    tickers are counted from the detail lines' lists, and the other error records count only when no detail line came (a
+    yfinance that logs another way is still heard)."""
 
     def __init__(self):
         super().__init__()
         self.blocked = False
-        self.failed = 0
-        self.no_data = 0
+        self._listed = {"failed": 0, "no_data": 0}  # from the detail lines
+        self._loose = {"failed": 0, "no_data": 0}  # from any other error record
+
+    def _count(self, kind: str) -> int:
+        return self._listed[kind] if any(self._listed.values()) else self._loose[kind]
+
+    @property
+    def failed(self) -> int:
+        return self._count("failed")
+
+    @property
+    def no_data(self) -> int:
+        return self._count("no_data")
 
     def emit(self, record: logging.LogRecord) -> None:
         text = record.getMessage()
@@ -70,12 +87,15 @@ class _Listen(logging.Handler):
             return
         if record.levelno < logging.ERROR and not FAILED.search(text):
             return
-        lines = [line for line in text.splitlines() if line.strip() and not FAILED_HEAD.match(line)] or [text]
-        for line in lines:
-            if NOT_SERVED.search(line):
-                self.no_data += 1
+        for line in text.splitlines():
+            if not line.strip() or FAILED_HEAD.match(line):
+                continue
+            kind = "no_data" if NOT_SERVED.search(line) else "failed"
+            listed = DETAIL.match(line)
+            if listed:
+                self._listed[kind] += max(1, len(re.findall(r"'([^']+)'", listed.group(1))))
             else:
-                self.failed += 1
+                self._loose[kind] += 1
 
 
 @contextmanager

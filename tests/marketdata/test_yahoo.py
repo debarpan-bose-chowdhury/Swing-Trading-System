@@ -13,6 +13,7 @@ from marketdata.errors import Paused, RateLimited, SourceError
 from marketdata.providers.yahoo import Yahoo
 from marketdata.services.ratelimit import Breaker
 from tests.marketdata import contract
+from tests.marketdata.fakes import NETWORK, NO_TZ, UNSERVED, log_failed_download
 
 FIELDS = ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]
 
@@ -252,12 +253,16 @@ def test_yfinance_resolved_at_call_time(monkeypatch):
 
 
 # ---------- quiet failures (final review I-1): yfinance logs a failed download and returns an empty frame ----------------------------
-def logs_failure(*failed: str, rows=None, reason="ConnectionError('Failed to resolve query1.finance.yahoo.com')"):
-    """A fake download that logs yfinance's "N Failed download" record for failed and answers rows (None: an empty frame)."""
+def logs_failure(*failed: str, rows=None, reason=NETWORK):
+    """A fake download that logs failed as yfinance does (fakes.log_failed_download) and answers rows (None: an empty frame)."""
+    return logs_errors({reason: list(failed)}, rows=rows)
+
+
+def logs_errors(errors: dict[str, list[str]], rows=None):
+    """A fake download that logs errors (reason -> tickers) as yfinance does and answers rows (None: an empty frame)."""
 
     def answer(tickers, kwargs):
-        listed = "\n".join(f"['{t}']: {reason}" for t in failed)
-        logging.getLogger("yfinance").error("\n%d Failed download%s:\n%s", len(failed), "s" if len(failed) > 1 else "", listed)
+        log_failed_download(errors)
         return pd.DataFrame() if rows is None else rows(tickers)
 
     return Download(answer)
@@ -288,10 +293,27 @@ def test_a_partly_failed_download_keeps_the_rows_it_got():
 
 
 def test_a_ticker_yahoo_does_not_serve_stays_an_empty_answer():
-    dl = logs_failure("OLD.NS", reason="YFPricesMissingError('possibly delisted; no price data found')")
-    assert Yahoo(download=dl).history("OLD", "2024-01-01", "2024-01-03").empty
-    many = logs_failure("A.NS", "B.NS", reason="YFTzMissingError('possibly delisted; no timezone found')")
-    assert Yahoo(download=many).bars("2024-01-02", ["A", "B"]).empty
+    """Final review 2, I-A: yfinance logs its "N Failed download" head as a record of its own; it is no failed ticker."""
+    breaker = Breaker(trip_after=1)
+    assert Yahoo(download=logs_failure("OLD.NS", reason=UNSERVED), breaker=breaker).history("OLD", "2024-01-01", "2024-01-03").empty
+    many = logs_failure("A.NS", "B.NS", reason=NO_TZ)
+    assert Yahoo(download=many, breaker=breaker).bars("2024-01-02", ["A", "B"]).empty
+    assert Yahoo(download=many, breaker=breaker).actions("2024-01-01", "2024-01-03", ["A", "B"]) == []
+    assert not breaker.open  # an empty answer is a success
+
+
+def test_a_batch_with_a_network_error_and_an_unserved_ticker_and_no_rows_raises():
+    dl = logs_errors({NETWORK: ["SBIN.NS"], UNSERVED: ["OLD.NS"]})
+    with pytest.raises(SourceError) as err:
+        Yahoo(download=dl).bars("2024-01-02", ["SBIN", "OLD"])
+    assert str(err.value).endswith("download of 2 ticker(s) failed: 1 ticker(s)")
+
+
+def test_the_failed_count_counts_the_tickers_of_each_detail_line():
+    """m1: one detail record lists every ticker that failed the same way."""
+    with pytest.raises(SourceError) as err:
+        Yahoo(download=logs_failure("A.NS", "B.NS", "C.NS")).bars("2024-01-02", ["A", "B", "C"])
+    assert str(err.value).endswith("download of 3 ticker(s) failed: 3 ticker(s)")
 
 
 def test_a_warning_that_is_not_a_failure_is_ignored():
@@ -318,6 +340,6 @@ def test_recorded_download_reports_each_download_with_its_outcome():
     assert seen == [CallRecord("yahoo", "yfinance download 1 ticker(s) start=2024-01-01", None, 0, 0.75, "ok")]
     with pytest.raises(SourceError):
         Yahoo(download=recorded_download(seen.append, logs_failure("SBIN.NS"))).history("SBIN", "2024-01-01", "2024-01-03")
-    gone = logs_failure("OLD.NS", reason="YFPricesMissingError('possibly delisted; no price data found')")
+    gone = logs_failure("OLD.NS", reason=UNSERVED)
     assert Yahoo(download=recorded_download(seen.append, gone)).history("OLD", "2024-01-01", "2024-01-03").empty
     assert [r.outcome for r in seen] == ["ok", "error", "no_data"]

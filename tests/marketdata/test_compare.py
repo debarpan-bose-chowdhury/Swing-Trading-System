@@ -40,7 +40,20 @@ from marketdata.services.compare import (
     verify_config,
     window,
 )
-from tests.marketdata.fakes import DIVIDEND, LAST, SPLIT, FakeFiles, FakeSite, FakeStock, FakeYahoo, Market, ist
+from tests.marketdata.fakes import (
+    DIVIDEND,
+    LAST,
+    NETWORK,
+    SPLIT,
+    UNSERVED,
+    FakeFiles,
+    FakeSite,
+    FakeStock,
+    FakeYahoo,
+    Market,
+    ist,
+    log_failed_download,
+)
 
 SECRETS = {
     "ANGEL_API_KEY": "fake-apikey-7f3a",
@@ -702,15 +715,15 @@ def test_yahoo_quiet_failures_are_errors_and_empty_answers_are_counted(tmp_path)
     seen = []
 
     def offline(tickers, **kw):
-        logging.getLogger("yfinance").error("\n1 Failed download:\n['TCS.NS']: ConnectionError('Failed to resolve query1.finance.yahoo.com')")
+        log_failed_download({NETWORK: ["TCS.NS"]})
         return pd.DataFrame()
 
     def delisted(tickers, **kw):
-        logging.getLogger("yfinance").error("\n1 Failed download:\n['OLD.NS']: YFPricesMissingError('possibly delisted; no price data found')")
+        log_failed_download({UNSERVED: ["OLD.NS"]})
         return pd.DataFrame()
 
     def partly(tickers, **kw):
-        logging.getLogger("yfinance").error("\n1 Failed download:\n['INFY.NS']: ConnectionError('reset')")
+        log_failed_download({NETWORK: ["INFY.NS"]})
         return pd.DataFrame({"Close": [1.0]})
 
     assert len(recorded_download(seen.append, offline)(["TCS.NS"])) == 0  # recorded as an error; the provider raises (below)

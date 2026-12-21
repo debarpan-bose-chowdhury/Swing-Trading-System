@@ -5,6 +5,7 @@ Market.now decides what is published: a day after the newest final session as of
 FakeFiles answers a published session with no rows (a holiday the calendar lacks) with NoData, as NseFiles answers a past day's 404.
 """
 
+import logging
 from datetime import date, datetime
 
 import pandas as pd
@@ -302,3 +303,23 @@ def seed(store: Store, market: Market, through: str, *, backfilled: bool = True)
         if backfilled:
             w.set_mark("backfillFrom", FIRST)  # a backfill covered the market from its first day (tests set historyStart = FIRST)
     store.finish_run(1, "ok")
+
+
+# ---------------------------------------------------------------------------------------------------- yfinance's failure log
+NETWORK = "ConnectionError('Failed to resolve query1.finance.yahoo.com')"
+UNSERVED = "possibly delisted; no price data found  (1d 2024-01-01 -> 2024-01-04)"
+NO_TZ = "possibly delisted; no timezone found"
+
+
+def log_failed_download(errors: dict[str, list[str]]) -> None:
+    """Log a failed yfinance.download as yfinance 1.7.0 does: each ticker's own record first (base.py's "Failed to get ticker" for a
+    network error, history.py's "$T: <reason>" for one Yahoo doesn't serve), then multi.py's head as a record of its own
+    ("\nN Failed download(s):"), then one record per distinct error with the list of its tickers. errors: reason -> tickers."""
+    log = logging.getLogger("yfinance")
+    for reason, tickers in errors.items():
+        for t in tickers:
+            log.error(f"${t}: {reason}" if "possibly delisted" in reason else f"Failed to get ticker '{t}' reason: {reason}")
+    n = sum(len(t) for t in errors.values())
+    log.error("\n%.f Failed download%s:" % (n, "s" if n > 1 else ""))  # noqa: UP031 - yfinance's own formatting
+    for reason, tickers in errors.items():
+        log.error(f"{tickers}: " + reason)
