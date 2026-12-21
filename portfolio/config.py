@@ -28,10 +28,28 @@ def _overlay(base: dict, extra: dict, where: str) -> dict:
     return out
 
 
-def _check(cfg: dict) -> None:
+def _same_kind(value: object, default: object) -> bool:
+    if isinstance(default, bool) or isinstance(value, bool):
+        return type(value) is type(default)
+    if isinstance(default, (int, float)):
+        return isinstance(value, (int, float)) and value > 0
+    if isinstance(default, list):
+        return isinstance(value, list) and all(_same_kind(v, default[0]) for v in value) if default else isinstance(value, list)
+    return isinstance(value, type(default))
+
+
+def _check(cfg: dict, packaged: dict) -> None:
     for key, kind in (("ignoreSymbols", list), ("observedQtyFields", list), ("broker", dict)):
         if not isinstance(cfg[key], kind):
             raise ValueError(f"config {key} must be a {kind.__name__}, got {cfg[key]!r}")
+    for key, default in packaged["broker"].items():
+        if key in FREE_KEYS:
+            continue
+        if not _same_kind(cfg["broker"][key], default):
+            above = ", above 0" if isinstance(default, (int, float)) else ""
+            raise ValueError(f"config broker.{key} must be like {default!r} (a {type(default).__name__}{above}), got {cfg['broker'][key]!r}")
+    if not all(isinstance(s, str) and s for s in cfg["ignoreSymbols"]):
+        raise ValueError(f"config ignoreSymbols must list symbols, got {cfg['ignoreSymbols']!r}")
     for key in ("snapshotRetentionDays", "backupRetentionDays", "carryOverDays"):
         if not (isinstance(cfg[key], int) and not isinstance(cfg[key], bool) and cfg[key] >= 1):
             raise ValueError(f"config {key} must be a whole number of days, 1 or more, got {cfg[key]!r}")
@@ -48,13 +66,13 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
     """The packaged config, overlaid by the file at path, else the one PORTFOLIO_CONFIG names; each error names the file. The
     file paths come back absolute (relative ones against the repository), and home resolved (home())."""
     env = os.environ if env is None else env
-    cfg = read_json(PACKAGED)
+    cfg = packaged = read_json(PACKAGED)
     extra = path if path is not None else env.get("PORTFOLIO_CONFIG")
     source = Path(extra) if extra else PACKAGED
     try:
         if extra:
             cfg = _overlay(cfg, read_json(source), "")
-        _check(cfg)
+        _check(cfg, packaged)
     except ValueError as e:
         raise ValueError(f"{source}: {e}") from None
     for key in FILES:
@@ -69,5 +87,6 @@ def home(cfg: Mapping, env: Mapping[str, str] | None = None) -> Path:
     env = os.environ if env is None else env
     chosen = env.get("PORTFOLIO_HOME") or cfg.get("home")
     if chosen:
-        return Path(chosen).expanduser()
+        path = Path(chosen).expanduser()
+        return path if path.is_absolute() else REPO / path  # the scheduled task's working folder may differ
     return Path("C:/Portfolio") if sys.platform == "win32" else Path.home() / ".portfolio"

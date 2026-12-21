@@ -17,13 +17,14 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.cli import FAILED, OK, Busy, exit_code, parser
+from app.cli import FAILED, OK, Busy, Gate, Refused, exit_code, parser
 from app.fileio import read_json
 from portfolio import config
 from portfolio.services import inputs
 
 IST = timezone(timedelta(hours=5, minutes=30))
-log = logging.getLogger("portfolio")
+LOGGED = ("sync", "export")  # the commands that write: each keeps <home>/logs/portfolio_<command>_<IST date>.log
+log = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -49,16 +50,51 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if command is None:
         build_parser().print_usage(sys.stderr)
         return FAILED
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
+    now = now or datetime.now(IST)
+    root = logging.getLogger("portfolio")
+    console = logging.StreamHandler(sys.stderr)
+    console.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    root.addHandler(console)
+    root.setLevel(logging.INFO)
+    handler = None
     try:
         cfg = config.load_config(env=env)
-        return COMMANDS[command](args, cfg, env, now or datetime.now(IST))
-    except Busy as e:
-        print(f"busy: {e}", file=sys.stderr)
+        if command in LOGGED:
+            handler = _log_file(Path(cfg["home"]), command, now)
+        return COMMANDS[command](args, cfg, env, now)
+    except (Busy, Gate) as e:
+        print(f"{'busy' if isinstance(e, Busy) else 'not ready'}: {e}", file=sys.stderr)
+        log.info("exit %d: %s", exit_code(e), e)
         return exit_code(e)
-    except Exception as e:  # one line on stderr; ValueError and OSError name the file or value at fault
-        print(f"error: {e}" if isinstance(e, (ValueError, OSError)) else f"error: {type(e).__name__}: {e}", file=sys.stderr)
+    except Exception as e:  # one line on stderr; the traceback goes to the command's log (or after the line when it keeps none)
+        plain = isinstance(e, (ValueError, OSError, Refused))
+        print(f"error: {e}" if plain else f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        log.error("exit 1: %s", e, exc_info=not plain)
+        if handler is None and not plain:
+            import traceback
+
+            traceback.print_exception(e, file=sys.stderr)
         return exit_code(e)
+    finally:
+        root.removeHandler(console)
+        if handler is not None:
+            root.removeHandler(handler)
+            handler.close()
+
+
+def _log_file(home: Path, command: str, now: datetime) -> logging.Handler | None:
+    """A file handler for <home>/logs/portfolio_<command>_<IST date>.log, or None when the home is refused or can't be written."""
+    from portfolio.store.sqlite import check_home
+
+    try:
+        folder = check_home(home) / "logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(folder / f"portfolio_{command}_{now.astimezone(IST).date().isoformat()}.log", encoding="utf-8")
+    except (ValueError, OSError):
+        return None
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger("portfolio").addHandler(handler)
+    return handler
 
 
 def _check(args, cfg: dict, env, now: datetime) -> int:
@@ -68,24 +104,36 @@ def _check(args, cfg: dict, env, now: datetime) -> int:
     check_home(Path(cfg["home"]))
     inputs.read_seed(Path(cfg["seedFile"]), today=today)
     inputs.read_cash_flows(Path(cfg["cashFlowsFile"]), {}, today)
-    costs = read_json(Path(cfg["costsFile"]))
-    if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
-        raise ValueError(f"{cfg['costsFile']}: no costs block")
+    from portfolio.adapters.marketdata import broker_secrets
+
+    _charges(cfg).total("BUY", 1.0)
+    try:
+        broker_secrets(env)
+    except ValueError as e:  # names the variables, never a value; check passes: only sync needs them
+        print(f"portfolio: note: {e}; sync will fail until they are set")
     print("portfolio: check ok")
     return OK
 
 
+def _charges(cfg: dict):  # noqa: ANN202 the adapter's AppCharges, imported here so check and sync share one validation
+    from portfolio.adapters.app_costs import AppCharges
+
+    costs = read_json(Path(cfg["costsFile"]))
+    if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
+        raise ValueError(f"{cfg['costsFile']}: no costs block")
+    return AppCharges(costs["costs"])
+
+
 def _sync(args, cfg: dict, env, now: datetime) -> int:
     from portfolio.adapters.angelone import AngelOne
-    from portfolio.adapters.app_costs import AppCharges
-    from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market
+    from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market, reading
     from portfolio.services.sync import SyncReport, sync
     from portfolio.store.sqlite import SqliteStore
 
-    charges = AppCharges(read_json(Path(cfg["costsFile"]))["costs"])
+    charges = _charges(cfg)
     broker = AngelOne(cfg, broker_secrets(env), log)
     report = SyncReport()
-    with open_market() as md, SqliteStore.open(Path(cfg["home"])) as store:
+    with reading(), open_market() as md, SqliteStore.open(Path(cfg["home"])) as store:
         try:
             sync(cfg, now, log, report, args, broker, StoreActions(md), store, charges)
         finally:
@@ -138,12 +186,13 @@ def _verify(args, cfg: dict, env, now: datetime) -> int:
 
 
 def _export(args, cfg: dict, env, now: datetime) -> int:
-    from portfolio.adapters.marketdata import StoreActions, open_market
+    from portfolio.adapters.marketdata import StoreActions, open_market, reading
     from portfolio.api import open_portfolio
     from portfolio.services import exports
+    from portfolio.store.sqlite import writer_lock
 
     today = now.date().isoformat()
-    with open_portfolio("live", Path(cfg["home"]), readonly=True) as p, open_market() as md:
+    with writer_lock(Path(cfg["home"])), reading(), open_portfolio("live", Path(cfg["home"]), readonly=True) as p, open_market() as md:
         book, market = p.book(), StoreActions(md)
         tickers = {t for part in ("strategy", "own") for t in book.positions(part)}
         closes = market.closes(tickers, today)

@@ -10,10 +10,12 @@ marketdata). Raw prices and raw share ratios, because the live record holds the 
   (ANGEL_*) from the environment or marketdata/credentials.env: the same account and the same file market data uses.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
+from app.cli import Gate
 from portfolio.adapters.angelone import BROKER_SECRETS
 from portfolio.core.events import Event
 
@@ -22,10 +24,25 @@ if TYPE_CHECKING:
 
 
 def open_market() -> "MarketData":
-    """The market data store (marketdata.api.MarketData), read-only; the caller closes it."""
+    """The market data store (marketdata.api.MarketData), read-only; the caller closes it. No store yet is app.cli.Gate (exit 3:
+    run the market data backfill first); its update holding the store past the reader's wait is Gate too (the next try reads)."""
     from marketdata.api import MarketData  # here, so importing the portfolio does not load DuckDB
 
-    return MarketData.open()
+    try:
+        return MarketData.open()
+    except FileNotFoundError as e:  # with marketdata's config loaded, only the store file can be missing
+        raise Gate(f"no market data store yet ({e}); run python -m marketdata backfill first") from None
+
+
+@contextmanager
+def reading() -> Iterator[None]:
+    """Turn marketdata's Busy (its update holds the store) into app.cli.Gate for the block."""
+    from marketdata.errors import Busy
+
+    try:
+        yield
+    except Busy as e:
+        raise Gate(f"the market data update holds the store: {e}; the next try reads it") from None
 
 
 def broker_secrets(env: Mapping[str, str] | None = None) -> dict[str, str]:

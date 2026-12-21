@@ -38,3 +38,18 @@ def test_overlay_from_the_environment_and_home(tmp_path):
     cfg = config.load_config(env={"PORTFOLIO_CONFIG": str(path)})
     assert (cfg["ignoreSymbols"], cfg["home"]) == (["LIQUIDBEES"], str(tmp_path / "cfg-home"))
     assert config.load_config(env={"PORTFOLIO_CONFIG": str(path), "PORTFOLIO_HOME": str(tmp_path / "env-home")})["home"] == str(tmp_path / "env-home")
+
+
+def test_broker_values_keep_their_type(tmp_path):
+    with pytest.raises(ValueError, match=r"broker.timeoutSeconds must be like 15"):
+        config.load_config(overlay(tmp_path, {"broker": {"timeoutSeconds": "15"}}), env={})
+    with pytest.raises(ValueError, match=r"broker.backoffSeconds"):
+        config.load_config(overlay(tmp_path, {"broker": {"backoffSeconds": 2}}), env={})
+    with pytest.raises(ValueError, match="broker must be a dict"):
+        config.load_config(overlay(tmp_path, {"broker": "AngelOne"}), env={})
+    with pytest.raises(ValueError, match="ignoreSymbols must list symbols"):
+        config.load_config(overlay(tmp_path, {"ignoreSymbols": [1]}), env={})
+
+
+def test_a_relative_home_resolves_against_the_repository():
+    assert config.home({"home": "data/pf"}, env={}) == config.REPO / "data" / "pf"

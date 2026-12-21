@@ -51,3 +51,21 @@ def test_memory_store_and_last_sync():
     assert p.last_sync() is None
     store.append([], RunRecord("s1", "sync", "t", "t", "partial", {"day": "2026-09-02"}))
     assert p.last_sync().status == "partial"
+
+
+def test_reverse_of_an_event_recorded_earlier(tmp_path):
+    with open_portfolio("shadow", tmp_path / "home", readonly=False) as p:
+        p.record(events(), run(1))
+        rev = Event("shadow", "strategy", "2026-09-03", "Reverse", "R1", {"keys": ["B1"]}, "SIMULATED")
+        assert [e.key for e in p.record([rev], run(2))] == ["R1"]
+        assert p.book().position("A") is None and p.book().cash == 1000.0
+        assert p.store.verify().ok
+
+
+def test_a_key_recorded_with_other_values_refused():
+    p = open_portfolio("shadow", store=MemoryStore(), readonly=False)
+    p.record(events(), run(1))
+    changed = Event("shadow", "strategy", "2026-09-02", "Buy", "B1", {"ticker": "A", "qty": 3, "price": 100.0, "charges": 1.0, "cashDelta": -301.0},
+                    "SIMULATED")
+    with pytest.raises(ValueError, match="already recorded with other values"):
+        p.record([changed], run(2))

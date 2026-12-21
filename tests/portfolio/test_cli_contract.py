@@ -82,3 +82,100 @@ def test_home_inside_the_repo_refused(env, capsys):
 
     assert cli.main(["check"], env={**env, "PORTFOLIO_HOME": str(REPO / "pf")}) == 1
     assert "outside the repository" in capsys.readouterr().err
+
+
+class Broker:
+    def __init__(self, *a, **k):
+        pass
+
+    def login(self):
+        pass
+
+    def logout(self):
+        pass
+
+    def tradebook(self):
+        return []
+
+    def positions(self):
+        return []
+
+    def holdings(self):
+        return []
+
+    def funds(self):
+        return {}
+
+
+class Market:
+    def __init__(self, *a):
+        pass
+
+    def is_trading_day(self, day):
+        return True
+
+    def symbols(self):
+        return frozenset()
+
+    def actions(self, *a):
+        return []
+
+    def closes(self, *a):
+        return {}
+
+    def close_on(self, *a):
+        return None
+
+    def day_bar(self, *a):
+        return None
+
+
+class Store:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+
+def fake_adapters(monkeypatch, secrets=True):
+    from contextlib import nullcontext
+
+    from portfolio.adapters import angelone
+    from portfolio.adapters import marketdata as mdad
+
+    monkeypatch.setattr(angelone, "AngelOne", Broker)
+    monkeypatch.setattr(mdad, "StoreActions", Market)
+    monkeypatch.setattr(mdad, "open_market", Store)
+    monkeypatch.setattr(mdad, "reading", nullcontext)
+    if secrets:
+        monkeypatch.setattr(mdad, "broker_secrets", lambda env=None: {})
+
+
+def test_sync_through_the_cli_writes_a_log(tmp_path, env, capsys, monkeypatch):
+    fake_adapters(monkeypatch)
+    assert cli.main(["sync"], env=env) == 0
+    out = capsys.readouterr().out
+    assert "portfolio sync: ok" in out
+    logs = list((tmp_path / "home" / "logs").glob("portfolio_sync_*.log"))
+    assert len(logs) == 1
+    assert cli.main(["sync"], env=env) == 0 and "nothing to do" in capsys.readouterr().out
+
+
+def test_sync_busy_is_2(tmp_path, env, capsys, monkeypatch):
+    from app.fileio import exclusive_lock
+    from portfolio.store.sqlite import LOCK
+
+    fake_adapters(monkeypatch)
+    with exclusive_lock(tmp_path / "home" / LOCK):
+        assert cli.main(["sync"], env=env) == 2
+    assert capsys.readouterr().err.startswith("busy:")
+
+
+def test_missing_secrets_are_named_never_their_values(tmp_path, env, capsys, monkeypatch):
+    from portfolio.adapters.marketdata import broker_secrets
+
+    with pytest.raises(ValueError) as err:
+        broker_secrets({"ANGEL_API_KEY": "KEY-SECRET-VALUE", "ANGEL_MPIN": "<set me>", "MARKETDATA_CREDENTIALS": str(tmp_path / "none.env")})
+    text = str(err.value)
+    assert "ANGEL_MPIN" in text and "ANGEL_CLIENT_CODE" in text and "ANGEL_API_KEY" not in text and "KEY-SECRET-VALUE" not in text

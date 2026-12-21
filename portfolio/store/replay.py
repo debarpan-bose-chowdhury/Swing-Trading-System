@@ -19,15 +19,17 @@ def state_text(state: Mapping) -> str:
     return json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
-def load(store: EventStore, portfolio: str, cash: float = 0.0, rounding: Rounding = Rounding.PER_FILL) -> Book:
+def load(store: EventStore, portfolio: str, cash: float = 0.0, rounding: Rounding = Rounding.PER_FILL, then: Iterable[Event] = ()) -> Book:
     """The book of portfolio now: its newest snapshot plus the events after it, or the whole log from an empty book (cash and
     rounding are used only when no snapshot exists). Keeps its log, so a later Reverse can rebuild. A Reverse after the snapshot
-    that names an event from before it needs that event in the log, so then the whole log is replayed from an empty book."""
+    that names an event from before it needs that event in the log, so then the whole log is replayed from an empty book. then:
+    events about to be applied to the book (a Reverse among them counts too)."""
+    then = list(then)
     found = store.latest_snapshot(portfolio)
     if found is not None:
         seq, state = found
         tail = [e for _, e in store.events(portfolio, seq)]
-        if not _reaches_back(tail):
+        if not _reaches_back(tail + then):
             return fold(Book.restore(state, keep_log=True), tail)
         cash, rounding = state["startCash"], Rounding(state["rounding"])
     return fold(Book(portfolio, cash, rounding, keep_log=True), (e for _, e in store.events(portfolio)))

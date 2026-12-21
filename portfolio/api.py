@@ -57,10 +57,10 @@ class Portfolio:
         if any(e.portfolio != self.name for e in events):
             raise ValueError(f"every event must belong to portfolio {self.name!r}")
         with writer_lock(self.home) if self.home is not None else nullcontext():
-            book = self.book()
             known = {e.key for _, e in self.store.events(self.name)}
             events = [e if e.run_id else replace(e, run_id=run.id) for e in events]  # as the store stamps them
             new = [e for e in events if e.key not in known and not known.add(e.key)]  # each key once, as the store keeps it
+            book = replay.load(self.store, self.name, rounding=self.rounding, then=new)
             fold(book, new)
             day = max((e.day for e in new), default=None)
             snapshot = {"day": day, "state": book.snapshot()} if day else None
