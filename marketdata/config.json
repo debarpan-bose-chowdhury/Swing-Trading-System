@@ -25,7 +25,7 @@
   "limits": {
     "nse_files": { "callsPerSecond": 2, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
     "nse_site": { "callsPerSecond": 1, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
-    "smartapi": { "callsPerSecond": 1, "minGapSeconds": 1, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
+    "smartapi": { "callsPerSecond": 1, "minGapSeconds": 1.6, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 },
     "yahoo": { "callsPerSecond": 1, "minGapSeconds": 15, "historyStart": "2007-09-17", "hourlyBudget": 2000, "symbolsPerCall": 50 },
     "niftyindices": { "callsPerSecond": 1, "minGapSeconds": 0, "historyStart": "2007-09-17", "hourlyBudget": null, "symbolsPerCall": 1 }
   },

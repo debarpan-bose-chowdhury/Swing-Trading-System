@@ -58,6 +58,14 @@ start, hourly budget) and the environment variables it needs (`credentials`). Th
 `DailyBars.whole_market` is true for a source that gives the whole market in one call. On a source that also serves
 `Instruments`, it also means the source can give a past day's instrument list, not only today's.
 
+Corporate actions count only what changes the number of ordinary shares. A bonus of preference shares, debentures or the like
+(NSE's "Bonus Ncrps 4:1": non-convertible redeemable preference shares; also CRPS, "preference", "redeemable", "debenture", NCD) is
+not an equity bonus and gives no action: the bhavcopy showed no price jump on such ex-dates (TVSMOTOR, TVSHLTD, SIYSIL). A split
+and a bonus on one ex-date are kept as two actions and adjust by their product (AHCL 24 Apr 2026: split 5, bonus 2, a raw jump of
+about 10). Sources tell one event differently (NSE files calls the same change one split from `prev_close`), so the store takes a
+day's splits and bonuses as one group: the first source that gives the group, or the store, keeps it whole, and a later source
+adds nothing to it.
+
 ## 4. Routing and failover
 
 Config `sources.<dataset>.order` lists the sources of each data set in order. `services/routing.py` asks the first. It moves
@@ -89,7 +97,9 @@ Rules that keep this safe:
 The orders for `dailyBars`, `indexBars` and `corporateActions` were chosen from the source test (`verify`) run on Beast on
 21 Dec 2026 and are marked `"chosen": true`: NSE files took 4 s for a day's bars against Yahoo's 70 min, the two agreed on 99.2%
 of stock-days, and the NSE site gave the most splits and dividends. SmartAPI is last: Angel One refused its candle calls as
-rate-limited after 40 calls. Every other order is still a placeholder (`"chosen": false`), and `status` says so.
+rate-limited after exactly 40 calls with calls 1.0 s or 0.4 s apart, and served 104 with no refusal 1.6 s apart, so its cap is
+about 40 candle calls a minute and its limits are 1 call a second, at least 1.6 s apart. Every other order is still a placeholder
+(`"chosen": false`), and `status` says so.
 
 ## 5. Quality checks
 

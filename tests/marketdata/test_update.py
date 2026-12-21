@@ -264,7 +264,7 @@ def test_config_packaged_and_refuses_unknown_keys(tmp_path):
     assert (cfg["quality"]["maxFailuresInRow"], cfg["quality"]["rejectShareRollback"], cfg["sampleCheck"]["stocks"]) == (5, 0.20, 25)
     y, s = cfg["limits"]["yahoo"], cfg["limits"]["smartapi"]
     assert (y["minGapSeconds"], y["hourlyBudget"], y["symbolsPerCall"]) == (15, 2000, 50)
-    assert (s["callsPerSecond"], s["minGapSeconds"], s["symbolsPerCall"]) == (1, 1, 1)
+    assert (s["callsPerSecond"], s["minGapSeconds"], s["symbolsPerCall"]) == (1, 1.6, 1)  # Angel One refused after 40 candle calls at 1 s
     extra = tmp_path / "mine.json"
     extra.write_text(json.dumps({"_comment": "mine", "quality": {"minStocksPerDay": 5}}), encoding="utf-8")
     assert load_config(env={"MARKETDATA_CONFIG": str(extra)})["quality"]["minStocksPerDay"] == 5
@@ -327,7 +327,7 @@ def test_build_sources_leaves_out_smartapi_without_credentials(tmp_path, caplog)
     assert "smartapi left out" in caplog.text and "FAKE-API-KEY-7f3a" not in caplog.text
     assert built.registry["nse_files"].cache_dir == tmp_path / "cache" / "nse_files"
     full = build_sources(cfg, {**ENV, "MARKETDATA_HOME": str(tmp_path)}, calendar=cal)
-    assert full.registry["smartapi"].limits.min_gap_seconds == 1 and set(full.breakers) == set(full.buckets)
+    assert full.registry["smartapi"].limits.min_gap_seconds == 1.6 and set(full.breakers) == set(full.buckets)
 
 
 def test_build_sources_records_every_yahoo_download(tmp_path):
