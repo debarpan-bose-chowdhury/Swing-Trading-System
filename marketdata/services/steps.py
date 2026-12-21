@@ -21,8 +21,8 @@ BACKFILL_HINT = "nothing stored: run python -m marketdata backfill"
 
 
 def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: str, before: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
-    """Upsert the instruments seen on day and link each stock whose ISIN moved to another symbol (source ISIN, as core.links.isin_links
-    links a day file's ISIN chain):
+    """Upsert the instruments seen on day and link each stock whose ISIN moved to another symbol (source ISIN: the same ISIN under a
+    different symbol later):
     - before (ISIN -> symbol on the session before, from a pass over days) has the ISIN under another symbol: renamed on day, seen on
       two consecutive sessions, so this link replaces every other ISIN link of the pair (Writer.keep_one_link) and the symbol-change
       file's link of the pair (Writer.drop_links; dated otherwise, it would be kept as the later exact link).
