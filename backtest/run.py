@@ -44,7 +44,6 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -184,10 +183,6 @@ def run_start(cfg: dict, start: str | None, index: pd.DataFrame, analyst: dict) 
     return start or cfg["window"]["start"] or first_known_regime(index, analyst)
 
 
-def _day_before(d: str) -> str:
-    return (date.fromisoformat(d) - timedelta(1)).isoformat()
-
-
 # --- one run ------------------------------------------------------------------------------------------------------------
 @dataclass
 class Plan:
@@ -236,12 +231,12 @@ def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool =
         raise Refused("--open-holdout needs the Nifty 50 TRI: none is stored, so the holdout would be scored against the price index "
                       "and the one-time opening spent on the weaker benchmark; import the TRI first with "
                       "`python -m marketdata import-tri FILE`")
-    _check_tri(cfg, tri, idx, start, end or (dates[-1] if open_holdout else _day_before(hstart)), None if open_holdout else hstart)
+    _check_tri(cfg, tri, idx, start, end or (dates[-1] if open_holdout else bt_data.day_before(hstart)), None if open_holdout else hstart)
     if open_holdout:
         opening = holdout.check_open(config.strategy_label(cfg), reopen_reason)  # HoldoutError
         plan = Plan(cfg, start, end, hstart, True, opening, reopen_reason, label, data_end=dates[-1])
     else:
-        plan = Plan(cfg, start, end or _day_before(hstart), hstart, label=label, prior_openings=holdout.openings(config.strategy_label(cfg)),
+        plan = Plan(cfg, start, end or bt_data.day_before(hstart), hstart, label=label, prior_openings=holdout.openings(config.strategy_label(cfg)),
                     data_end=dates[-1])
         idx = idx[idx.Date < hstart].reset_index(drop=True)  # the index the run gets
     _sessions(plan, Feed(pit.PitData({}, idx, {})), md.calendar(), analyst)
@@ -678,7 +673,7 @@ def check(overlays=(), sets=(), strategy: str | None = None) -> int:
             notes.append("tax schedule is a draft: set tax.confirmed once you have verified it")
         hs, pinned = holdout_of(cfg).peek_start(plan.data_end)
         notes.append(f"holdout from {hs} ({'pinned in' if pinned else 'not pinned yet; the first run pins it in'} "
-                     f"{cfg['evaluation']['holdoutFile']}); runs without --open-holdout end on {_day_before(hs)}")
+                     f"{cfg['evaluation']['holdoutFile']}); runs without --open-holdout end on {bt_data.day_before(hs)}")
         tri = tri_dates(md)
         if tri is None:
             notes.append("no Nifty 50 TRI stored: runs compare with the price index and --open-holdout is refused "
