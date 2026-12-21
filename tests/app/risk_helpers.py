@@ -63,7 +63,6 @@ class Env(unittest.TestCase):
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
             "risk": "data/risk", "analyst": "data/analyst", "metadataConfig": "config/config.json", "analystConfig": "config/analyst.json",
             "logs": "data/logs"}.items()}
-        self.cfg["capital"]["cashFlowsFile"] = "config/cash_flows.csv"
         (self.root / "config").mkdir()
         self.home = self.root / "data" / "portfolio"
         (self.root / "config/portfolio.json").write_text(json.dumps({"cashFlowsFile": str(self.root / "config/cash_flows.csv"),

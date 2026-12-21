@@ -1,18 +1,6 @@
 {
   "placeholders": false,
-  "broker": {
-    "name": "AngelOne",
-    "timeoutSeconds": 15,
-    "minCallGapSeconds": 1.0,
-    "maxRetries": 3,
-    "backoffSeconds": [2, 4, 8],
-    "loginAttempts": 3,
-    "loginRetryGapSeconds": 60,
-    "clientLocalIp": "127.0.0.1",
-    "clientPublicIp": "127.0.0.1",
-    "clientMacAddress": "00:00:00:00:00:00"
-  },
-  "capital": { "floatingCapitalInr": 100000, "ignoreSymbols": [] },
+  "capital": { "floatingCapitalInr": 100000 },
   "limits": { "maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5 },
   "composition": { "LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2 },
   "rebalance": { "schedule": "weekly", "execution": "monday_open" },
@@ -53,17 +41,7 @@
       "confirmThreshold": 0.0
     }
   },
-  "ledger": {
-    "runTime": "16:30",
-    "retryEveryMinutes": 60,
-    "retryUntil": "20:30",
-    "snapshotRetentionDays": 90,
-    "backupRetentionDays": 30,
-    "corpActionCostTolerance": 0.01,
-    "observedQtyFields": ["quantity"]
-  },
   "signals": {
-    "runTime": "21:30",
     "retryEveryMinutes": 60,
     "retryUntil": "Sun 22:00",
     "maxHoldingsSnapshotAgeDays": 3,
@@ -86,10 +64,8 @@
   "paths": {
     "analyst": "app/data/analyst",
     "market": "app/data/market",
-    "upstreamStorage": "app/data/storage",
     "metadataConfig": "app/config/config.json",
     "calendar": "app/config/nse_calendar.json",
-    "seed": "app/config/seed_positions.csv",
     "logs": "app/data/logs"
   },
   "lock": { "staleAfterHours": 6 },

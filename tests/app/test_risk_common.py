@@ -164,11 +164,11 @@ class ValidationTests(Env):
         self.bad(lambda c: c["liquidity"]["maxParticipationPct"].update(SmallCap=2), "liquidity")
         self.bad(lambda c: c["liquidity"].update(advDays=0), "liquidity")
 
-    def test_surveillance_sources_are_required_by_no_stage(self):
-        cfg = copy.deepcopy(self.cfg)  # the lists come from the market data store: the stage no longer downloads them
-        cfg["surveillance"]["sources"] = dict.fromkeys(("asm", "gsm", "t2t", "bands"), "<set after probe>")
+    def test_the_config_has_no_surveillance_sources(self):
+        """The lists come from the market data store, so the stage downloads nothing and the config names no source."""
+        self.assertNotIn("sources", self.cfg["surveillance"])
         for stage in ("run", "evaluate", "surveillance"):
-            common.validate(cfg, stage)
+            common.validate(copy.deepcopy(self.cfg), stage)
 
     def test_surveillance_rules(self):
         self.bad(lambda c: c["surveillance"].update(staleExitDays=-1), "staleExitDays")
