@@ -128,6 +128,8 @@ class TargetsTests(Env):
         self.assertEqual([p["rank"] for p in small["selected"]], [1, 2])
         self.assertEqual(small["excluded"], {"inactive": 1, "noRowOnRebalanceDate": 1, "insufficientHistory": 0, "noPriceData": 0, "illiquid": 1})
         self.assertEqual(small["universe"], 6)
+        self.assertEqual((small["universeFile"], small["universeSymbols"]), (FRIDAY, sorted(self.SPECS)))  # what a replay falls back on
+        self.assertEqual((t["buckets"]["LargeCap"]["universeFile"], t["buckets"]["LargeCap"]["universeSymbols"]), (FRIDAY, ["LAX"]))
         self.assertEqual(t["buckets"]["LargeCap"]["selected"], [])  # composition weight 0: no selection
         self.assertEqual(t["composition"], {"LargeCap": 0, "MidCap": 0, "SmallCap": 1})
         self.assertEqual(t["limits"], {"maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5})
@@ -392,6 +394,52 @@ class RerunAndReplayTests(Env):
         with contextlib.redirect_stdout(out):
             self.run_signals(as_of=FRIDAY)
         self.assertEqual(json.loads(out.getvalue())["regime"], self.targets()["regime"])
+
+    def replay(self, as_of: str) -> dict:
+        import contextlib
+        import io
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.run_signals(as_of=as_of)
+        return json.loads(out.getvalue())
+
+    def test_replay_uses_the_recorded_universe_when_the_store_has_no_market_caps_for_it(self):
+        """A replay of a past rebalance whose market caps the store no longer holds (a rebuilt store) takes the universe the
+        rebalance's own targets file recorded, and still writes nothing."""
+        self.run_signals()
+        stored = self.targets()
+        self.caps = {}
+        before = sorted((p.name, p.stat().st_mtime_ns) for p in self.analyst.rglob("*"))
+        replayed = self.replay(FRIDAY)
+        for b, e in stored["buckets"].items():
+            got = replayed["buckets"][b]
+            self.assertEqual((got["universeFile"], got["universeSymbols"], got["universe"]), (FRIDAY, e["universeSymbols"], e["universe"]), b)
+            self.assertEqual([p["ticker"] for p in got["selected"]], [p["ticker"] for p in e["selected"]], b)
+        self.assertEqual(sorted((p.name, p.stat().st_mtime_ns) for p in self.analyst.rglob("*")), before)
+
+    def test_replay_without_market_caps_or_a_recorded_universe_fails_naming_both(self):
+        self.run_signals()
+        t = self.targets()
+        for e in t["buckets"].values():  # a targets file written before the universe was recorded
+            del e["universeFile"], e["universeSymbols"]
+        (self.analyst / "targets" / f"targets_{FRIDAY}.json").write_text(json.dumps(t), encoding="utf-8")
+        self.caps = {}
+        want = f"no market caps on or before {FRIDAY}, and no stored targets_{FRIDAY}.json records the SmallCap universe"
+        with self.assertRaisesRegex(ValueError, want):
+            self.replay(FRIDAY)
+        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
+        with self.assertRaisesRegex(ValueError, want):
+            self.replay(FRIDAY)
+
+    def test_replay_prefers_the_store_market_caps_to_the_recorded_universe(self):
+        self.run_signals()
+        t = self.targets()
+        live = t["buckets"]["SmallCap"]["universeSymbols"]
+        t["buckets"]["SmallCap"]["universeSymbols"] = ["FAST"]
+        (self.analyst / "targets" / f"targets_{FRIDAY}.json").write_text(json.dumps(t), encoding="utf-8")
+        self.assertNotEqual(live, ["FAST"])
+        self.assertEqual(self.replay(FRIDAY)["buckets"]["SmallCap"]["universeSymbols"], live)
 
     def test_old_target_files_are_deleted_by_retention(self):
         folder = self.analyst / "targets"
