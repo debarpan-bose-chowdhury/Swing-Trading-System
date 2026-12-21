@@ -184,6 +184,7 @@ def test_update_reads_the_credentials_file_and_never_prints_it(tmp_path, capsys,
     assert code == 0 and seen["ANGEL_MPIN"] == PLANTED_MARKER and "ANGEL_API_KEY" not in seen
     code, out = run(["status"], env, capsys)
     assert PLANTED_MARKER not in out and "SmartAPI credentials: not all set" in out and "ANGEL_API_KEY" in out
+    assert f"fill {env['MARKETDATA_CREDENTIALS']}" in out  # the file it read, not the packaged default
 
 
 def test_backfill_command(tmp_path, capsys, monkeypatch):
