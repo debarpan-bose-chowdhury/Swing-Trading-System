@@ -15,7 +15,7 @@ price to 4 decimals and rounds cash once at the end of a call, so a session's fi
 
 - The shared fill function `app.risk.shadow.fill_action` keeps `shadow.apply`'s rounding exactly (price to 4 decimals, cash
   delta from the unrounded price).
-- The engine's ledger (`backtest/engine/ledger.py`) rounds cash to 2 decimals after every fill when `ledger.paise` is true
+- The engine's ledger (`portfolio/sim.py`, over the portfolio core; `backtest/engine/ledger.py` until 21 Dec 2026) rounds cash to 2 decimals after every fill when `ledger.paise` is true
   (the default). With `ledger.paise: false` (the compat profile) it rounds once per session, as the old engine did.
 - Dividend credits and write-offs round cash after each credit in both modes.
 

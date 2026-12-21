@@ -39,7 +39,7 @@ class FillFeed(Protocol):
 
 
 class FillLedger(Protocol):
-    """What fill reads and writes of the book (backtest.engine.ledger.Ledger)."""
+    """What fill reads and writes of the book (portfolio.sim.SimLedger)."""
 
     cash: float
     last_fill: dict[tuple[str, str], str]

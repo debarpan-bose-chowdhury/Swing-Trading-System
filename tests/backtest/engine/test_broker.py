@@ -21,8 +21,8 @@ from backtest import pit
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
-from backtest.engine.ledger import Ledger
 from backtest.pit import PitData
+from portfolio.sim import SimLedger
 from tests.backtest.helpers import PitStore, bars, weekdays
 
 COSTS = common.load_config()["costs"]  # read before any test changes the working directory
@@ -46,16 +46,16 @@ class OpenOnly:
         self.open = feed.open
 
 
-def holding(qty: int, ticker="T", capital=1_000_000.0) -> Ledger:
+def holding(qty: int, ticker="T", capital=1_000_000.0) -> SimLedger:
     """A ledger holding qty of ticker, bought at 100 before DAYS[0]."""
-    ledger = Ledger(capital, paise=False)
+    ledger = SimLedger(capital, paise=False)
     ledger.apply({"qty": qty, "price": 100.0, "charges": 0.0, "cash_delta": -100.0 * qty, "ticker": ticker, "bucket": "LargeCap",
                   "side": "BUY", "date": "2023-12-29"}, "R")
     ledger.close_session()
     return ledger
 
 
-def session(broker: Broker, ledger: Ledger, day: str, feed) -> tuple[list[dict], list[str], float]:
+def session(broker: Broker, ledger: SimLedger, day: str, feed) -> tuple[list[dict], list[str], float]:
     """One session's fill: (its fills, its warnings, the cash close_session returns)."""
     n = len(ledger.fills)
     warnings = broker.fill(day, feed, ledger)
@@ -78,7 +78,7 @@ class ModelsOff(unittest.TestCase):
         spans = dict.fromkeys(names, DAYS)
         spans["G1"] = DAYS[:6] + DAYS[8:12] + DAYS[22:]  # no open on DAYS[6:8] (2 sessions) and DAYS[12:22] (14 calendar days)
         feed = make_feed(spans, close={"G1": 0.2})  # a penny stock: its 5-share buys stay affordable when cash runs out
-        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, OFF)
+        ledger, broker = SimLedger(CAPITAL, paise=False), Broker(7, OFF)
         stop_qty, count, seen, g1_fills = 0, 0, set(), []
         self.assertEqual([o["day"] for o in OLD], DAYS[:-2])
         for i, (day, old) in enumerate(zip(DAYS[:-2], OLD, strict=True)):
@@ -97,10 +97,10 @@ class ModelsOff(unittest.TestCase):
             if i == 18:  # the G1 BUYs submitted before its long gap have all expired and left the queue
                 self.assertEqual([o for o in broker.open_orders() if o.ticker == "G1" and o.side == "BUY"], [])
             # the next session's orders
-            acts = [{"ticker": t, "bucket": names[t], "side": "SELL", "qty": int(p["qty"] * rng.choice([0.5, 1.0, 1.5])), "reason": "S"}
-                    for t, p in sorted(ledger.pos.items()) if t != "L2" and rng.random() < 0.3]
-            if "L2" in ledger.pos and not stop_qty:
-                stop_qty = int(ledger.pos["L2"]["qty"])
+            acts = [{"ticker": t, "bucket": names[t], "side": "SELL", "qty": int(p.qty * rng.choice([0.5, 1.0, 1.5])), "reason": "S"}
+                    for t, p in sorted(ledger.positions().items()) if t != "L2" and rng.random() < 0.3]
+            if "L2" in ledger.positions() and not stop_qty:
+                stop_qty = int(ledger.position("L2").qty)
             if stop_qty:  # a STOP on L2, re-issued every session with its first qty, as live repeats it until the position is gone
                 acts.append({"ticker": "L2", "bucket": "LargeCap", "side": "SELL", "qty": stop_qty, "reason": "STOP"})
             buys = [str(t) for t in rng.choice(["L1", "L2", "M1", "S1"], size=2, replace=False)] + (["G1"] if 4 <= i < 12 else [])
@@ -118,7 +118,7 @@ class ModelsOff(unittest.TestCase):
         """A missing open is retried for lifetime_days calendar days from the submitting session, then the order is dropped; an order
         not yet due waits."""
         feed = make_feed({"T": DAYS[:1] + DAYS[10:], "U": DAYS})
-        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, OFF)
+        ledger, broker = SimLedger(CAPITAL, paise=False), Broker(7, OFF)
         broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 10, "B")])
         broker.submit(DAYS[0], DAYS[8], [Order("U", "LargeCap", "BUY", 10, "late")])  # due on DAYS[8], 9 days after: expires first
         for day in DAYS[1:6]:  # 2024-01-02 .. 2024-01-08: up to 7 days after the submit
@@ -168,12 +168,12 @@ class ShadowParity(unittest.TestCase):
         self.cfg = {"paths": {"risk": "data/risk"}, "costs": COSTS}
         self.bucket_of = {s: b for b, ss in self.BUCKETS.items() for s in ss}
 
-    def signal(self, i: int, ledger: Ledger, prev: dict | None) -> dict:
+    def signal(self, i: int, ledger: SimLedger, prev: dict | None) -> dict:
         """Random actions for day i: sells (some larger than held), big and small buys, and a repeat of yesterday's sells."""
         acts = []
-        for t, p in sorted(ledger.pos.items()):
+        for t, p in sorted(ledger.positions().items()):
             if self.rng.random() < 0.3:
-                acts.append({"ticker": t, "bucket": self.bucket_of[t], "side": "SELL", "qty": int(p["qty"] * self.rng.choice([0.5, 1.0, 1.5]))})
+                acts.append({"ticker": t, "bucket": self.bucket_of[t], "side": "SELL", "qty": int(p.qty * self.rng.choice([0.5, 1.0, 1.5]))})
         if prev:
             acts += [a for a in prev["actions"] if a["side"] == "SELL"]  # a STOP repeats until the position is gone
         for t in self.rng.choice(sorted(self.bucket_of), size=3, replace=False):
@@ -182,7 +182,7 @@ class ShadowParity(unittest.TestCase):
         return {"asOf": self.days[i], "executionDate": nxt, "actions": acts}
 
     def test_day_by_day_against_shadow_apply(self):
-        ledger, broker, feed = Ledger(100000.0, paise=False), Broker(shadow.LOOKBACK_DAYS, OFF), Feed(self.data)
+        ledger, broker, feed = SimLedger(100000.0, paise=False), Broker(shadow.LOOKBACK_DAYS, OFF), Feed(self.data)
         shadow.seed(self.cfg, Portfolio("actual", Path("s"), Path("n"), Path("g"), ledger.book(), 100000.0), self.days[0])
         sig_dir = shadow.root(self.cfg) / "signals"
         sig_dir.mkdir(parents=True)
@@ -258,7 +258,7 @@ class Spill(unittest.TestCase):
 
     def test_new_order_replaces_a_pending_remainder_but_not_another_order(self):
         feed = make_feed({"T": DAYS}, volume={"T": 1000})
-        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
+        ledger, broker = SimLedger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
         broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 1000, "B")])
         fs, warnings, _ = session(broker, ledger, DAYS[1], feed)
         self.assertEqual(([f["qty"] for f in fs], warnings), ([300], ["VOLUME_CAP:T"]))
@@ -280,7 +280,7 @@ class Spill(unittest.TestCase):
         """An older order for the same ticker and side falls due while a remainder waits: the older one (first in the queue) fills, and
         the remainder waits for the next session."""
         feed = make_feed({"T": DAYS}, volume={"T": 1000})
-        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
+        ledger, broker = SimLedger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
         broker.submit(DAYS[0], DAYS[2], [Order("T", "LargeCap", "BUY", 100, "A")])
         broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 400, "B")])
         bought = [[(f["qty"], ledger.reasons[ledger.fills.index(f)]) for f in session(broker, ledger, day, feed)[0]] for day in DAYS[1:5]]
@@ -288,7 +288,7 @@ class Spill(unittest.TestCase):
 
     def test_volume_cap_to_zero_is_warned_and_waits(self):
         feed = make_feed({"T": DAYS}, volume={"T": [0] * 3 + [1000] * 37})
-        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
+        ledger, broker = SimLedger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
         broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 200, "B")])
         for day in DAYS[1:3]:
             self.assertEqual(session(broker, ledger, day, feed)[:2], ([], ["VOLUME_CAP:T"]), day)
@@ -334,7 +334,7 @@ class Spill(unittest.TestCase):
         """B's remainder sits ahead of A (same ticker and side, due DAYS[2]) in the queue: the remainder fills on DAYS[2], and A, which
         can no longer fill (this session already filled the pair, and the last-fill rule then holds), is dropped."""
         feed = make_feed({"T": DAYS}, volume={"T": 1000})
-        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
+        ledger, broker = SimLedger(CAPITAL, paise=False), Broker(7, self.cap(0.3))
         broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 400, "B")])
         broker.submit(DAYS[0], DAYS[2], [Order("T", "LargeCap", "BUY", 100, "A")])
         session(broker, ledger, DAYS[1], feed)
@@ -347,7 +347,7 @@ class Spill(unittest.TestCase):
         frame = bars("T", DAYS, 100.0)
         frame.loc[1, ["Open", "High", "Low", "Close"]] = 120.0  # flat at +20%: an upper lock
         feed = Feed(PitData({"T": frame}, bars("^NSEI", DAYS, 10000.0), {"LargeCap": ["T"]}))
-        ledger = Ledger(CAPITAL, paise=False)
+        ledger = SimLedger(CAPITAL, paise=False)
         broker = Broker(7, Models(COSTS, circuit=CircuitLock({"LargeCap": 20}, lambda t: None)))
         broker.submit(DAYS[0], DAYS[1], [Order("T", "LargeCap", "BUY", 50, "B")])
         self.assertEqual(session(broker, ledger, DAYS[1], feed)[:2], ([], ["CIRCUIT_LOCK:T"]))
@@ -363,7 +363,7 @@ class Slippage(unittest.TestCase):
         volume = list(range(1000, 1025)) + [10**9] * 15
         feed = make_feed({"T": DAYS}, close={"T": 100.0}, volume={"T": volume})
         slip = SqrtSlippage(COSTS, {"LargeCap": 40})
-        ledger, broker = Ledger(CAPITAL, paise=False), Broker(7, Models(COSTS, slippage=slip))
+        ledger, broker = SimLedger(CAPITAL, paise=False), Broker(7, Models(COSTS, slippage=slip))
         broker.submit(DAYS[24], DAYS[25], [Order("T", "LargeCap", "BUY", 100, "B")])
         fs, _, _ = session(broker, ledger, DAYS[25], feed)
         adv = float(np.mean([100.0 * v for v in volume[5:25]]))

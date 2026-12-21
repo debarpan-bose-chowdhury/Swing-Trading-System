@@ -152,8 +152,8 @@ def validate(e: Event) -> None:
         raise ValueError(f"{where}: to: a move goes to the other part than {e.part!r}")
     if e.kind == "Intent" and e.get("executionDate") > e.get("expires"):
         raise ValueError(f"{where}: expires: {e.get('expires')} is before the execution date {e.get('executionDate')}")
-    if e.kind in ("Buy", "Sell") and (e.get("cashDelta") > 0 if e.kind == "Buy" else e.get("cashDelta") < 0):
-        raise ValueError(f"{where}: cashDelta: a {e.kind} moves cash {'out (0 or less)' if e.kind == 'Buy' else 'in (0 or more)'}")
+    if e.kind == "Buy" and e.get("cashDelta") > 0:  # a tiny sale's charges may exceed its value, so a Sell's sign is not checked
+        raise ValueError(f"{where}: cashDelta: a Buy moves cash out (0 or less)")
     if e.kind == "Correct" and not _num(e.get("cashAdjust", 0.0)):
         raise ValueError(f"{where}: cashAdjust: must be a number")
     if e.kind == "Correct" and e.get("price") is None and e.get("day") is None:

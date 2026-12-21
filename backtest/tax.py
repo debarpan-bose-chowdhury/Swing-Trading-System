@@ -1,6 +1,6 @@
 """Post-tax overlay. Decisions run on the pre-tax NAV exactly as live does; this module only reads the fills afterwards.
 
-Lots are matched FIFO per ticker (the demat rule). Net P&L per lot piece = price difference less the buy and sell charges
+Lots are matched FIFO per ticker (the demat rule), by the portfolio core's reduce_fifo. Net P&L per lot piece = price difference less the buy and sell charges
 allocated to it, the same "net_pl" convention as the live trading journal (so STT is treated as deductible: slightly conservative).
 Rates come from the dated schedule in backtest.json by sale date. Within a financial year: short-term losses offset long-term
 gains, long-term losses offset nothing, the long-term exemption applies once per year (against the lowest-rate gains first),
@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 import pandas as pd
 
 from app.risk.tax import fy, holding_is_long
+from portfolio.core.lots import Lot, reduce_fifo
 
 
 def row_at(schedule: list[dict], day: str) -> dict:
@@ -29,25 +30,20 @@ def lots(fills: pd.DataFrame) -> pd.DataFrame:
             "sell_row"]
     if fills.empty:
         return pd.DataFrame(columns=cols)
-    queues: dict[str, deque] = defaultdict(deque)
+    queues: dict[str, deque[Lot]] = defaultdict(deque)
     out = []
     for row, f in enumerate(fills.itertuples()):
         if f.side == "BUY":
-            queues[f.ticker].append([f.qty, f.price, f.trade_date, f.charges / f.qty, row])
+            queues[f.ticker].append(Lot(str(row), int(f.qty), f.price, f.charges / f.qty, f.trade_date, "FILL"))
             continue
-        left, sell_cps = f.qty, f.charges / f.qty
         q = queues[f.ticker]
-        while left > 0 and q:
-            lot = q[0]
-            take = min(left, lot[0])
-            out.append({"ticker": f.ticker, "buy_date": lot[2], "sell_date": f.trade_date, "qty": take,
-                        "pnl": (f.price - lot[1]) * take - (lot[3] + sell_cps) * take,
-                        "long": holding_is_long(lot[2], f.trade_date),
-                        "buy_price": lot[1], "sell_price": f.price, "buy_cps": lot[3], "sell_cps": sell_cps, "buy_row": lot[4], "sell_row": row})
-            lot[0] -= take
-            left -= take
-            if lot[0] == 0:
-                q.popleft()
+        take = min(int(f.qty), sum(lot.qty for lot in q))  # a sale beyond the lots (none in a run) realises what they hold
+        if take <= 0:
+            continue
+        for pc in reduce_fifo(q, take, f.ticker, str(row), f.price, f.charges / f.qty, f.trade_date):
+            out.append({"ticker": pc.ticker, "buy_date": pc.buy_day, "sell_date": pc.sell_day, "qty": pc.qty, "pnl": pc.pnl, "long": pc.long,
+                        "buy_price": pc.buy_price, "sell_price": pc.sell_price, "buy_cps": pc.buy_cps, "sell_cps": pc.sell_cps,
+                        "buy_row": int(pc.lot_id), "sell_row": row})
     return pd.DataFrame(out, columns=cols)
 
 

@@ -23,8 +23,8 @@ from app.shared.clock import IST
 from app.strategy.live_rules import LiveRules
 from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
-from backtest.engine.ledger import Ledger
 from marketdata.core.calendar import Calendar, rebalance_dates
+from portfolio.sim import SimLedger
 from tests.backtest.engine.test_golden import assert_same
 from tests.backtest.helpers import BUCKETS, RISK_CFG, Engine, Membership, World, digest
 
@@ -36,7 +36,7 @@ def view_at(feed: Feed, cal: Calendar, asof: str, book: pd.DataFrame | None = No
     """Feed.at(asof) for the data parts plus a fake broker: the given book and cash, no open orders, the calendar's weekly
     rebalance flag and the 'proxy off' surveillance dict."""
     a, d = feed.at(asof), date.fromisoformat(asof)
-    book = Ledger(0.0, paise=False).book() if book is None else book
+    book = SimLedger(0.0, paise=False).book() if book is None else book
     return SimpleNamespace(asof=asof, store=a.store, members=a.members, panels=a.panels, bench_close=a.bench_close, index_closes=a.index_closes,
                            book=lambda: book, cash=cash, open_orders=list, cal=cal, rebalance=cal.live_rebalance_date(d) == d,
                            surveillance=surv_proxy.no_surveillance(asof))

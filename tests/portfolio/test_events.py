@@ -105,3 +105,5 @@ def test_cross_field_rules():
                                                                            "expires": "2026-01-05"}, "MANUAL"))
     with pytest.raises(ValueError, match="cashDelta"):
         validate(ev(cashDelta=5.0))
+    validate(Event("live", "strategy", "2026-01-05", "Sell", "s", {"ticker": "A", "qty": 1, "price": 1.0, "charges": 20.0, "cashDelta": -19.0},
+                   "FILL"))  # a tiny sale's charges may exceed its value

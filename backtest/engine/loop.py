@@ -11,7 +11,7 @@ Each session, in this order:
 6. record: NAV row, warnings (each distinct warning counted once per session; BENCH_GAP:<date> on a session whose index close the
    clock carried forward), optional signal.
 
-With compat components (Ledger paise=False, delist_grace=0, every execution model off, compat sessions, LiveRules) a run equals
+With compat components (SimLedger paise=False, delist_grace=0, every execution model off, compat sessions, LiveRules) a run equals
 the old engine (backtest/replay.py, removed after the parity run on Beast) exactly: tests/backtest/engine/test_golden.py compares it
 with that engine's stored output, tests/backtest/engine/golden.json.
 """
@@ -27,8 +27,8 @@ from app.risk import nav
 from app.strategy.base import Order, Strategy
 from backtest.engine.broker import Broker
 from backtest.engine.feed import AsOf, Feed
-from backtest.engine.ledger import FILL_COLS, Ledger
 from marketdata.core.calendar import Calendar
+from portfolio.sim import FILL_COLS, SimLedger
 
 
 @dataclass
@@ -59,12 +59,12 @@ class View:
         self.book, self.open_orders = book, open_orders
 
 
-def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: Ledger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
+def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
         delist_grace: int = 5, haircut: float = 0.0, progress=None, keep_signals: bool = False) -> Result:
     """Simulate `sessions` (ascending ISO dates, from clock.sessions) and return what happened.
 
     dividends: backtest.dividends.Dividends or None. surveillance: callable(asof) -> the surveillance dict the strategy sees.
-    delist_grace / haircut: Ledger.delist's grace (in sessions; compat 0) and write-off haircut. progress: optional
+    delist_grace / haircut: SimLedger.delist's grace (in sessions; compat 0) and write-off haircut. progress: optional
     callable(done, total, asof), called about once per percent of the sessions and on the last one.
     """
     result = Result(pd.DataFrame(), pd.DataFrame())

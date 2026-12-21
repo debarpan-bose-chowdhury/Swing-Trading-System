@@ -8,7 +8,7 @@ Accepted as a known limitation (a look-ahead inherited from the old engine).
 
 ## Context
 
-A held name whose data stops must leave the book. The ledger (`Ledger.delist` in `backtest/engine/ledger.py`) decides this
+A held name whose data stops must leave the book. The ledger (`SimLedger.delist` in `portfolio/sim.py`; `backtest/engine/ledger.py` until 21 Dec 2026) decides this
 with `feed.last_date(t)`: the date of the last row of the name's whole loaded series. On a session before that date the engine
 already knows whether the series will end, which is a later fact. Concretely, with a grace of N sessions:
 
