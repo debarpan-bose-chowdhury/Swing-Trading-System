@@ -413,14 +413,6 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(signals.is_last_attempt(datetime(2026, 9, 27, 20, 30, tzinfo=IST), CFG))
         self.assertFalse(signals.is_last_attempt(NOW, CFG))
 
-    def test_tracked_symbol_strips_series_only_for_known_tickers(self):
-        known = {"TATASTEEL", "BAJAJ-AUTO", "M&M"}
-        self.assertEqual(common.tracked_symbol("TATASTEEL-EQ", known), "TATASTEEL")
-        self.assertEqual(common.tracked_symbol("BAJAJ-AUTO-EQ", known), "BAJAJ-AUTO")
-        self.assertEqual(common.tracked_symbol("BAJAJ-AUTO", known), "BAJAJ-AUTO")
-        self.assertEqual(common.tracked_symbol("M&M-BE", known), "M&M")
-        self.assertIsNone(common.tracked_symbol("UNKNOWN-EQ", known))
-
 
 if __name__ == "__main__":
     unittest.main()

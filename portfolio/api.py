@@ -27,7 +27,8 @@ from portfolio.core.view import PortfolioView, view_of
 from portfolio.store import replay
 from portfolio.store.sqlite import FILE, SqliteStore, writer_lock
 
-__all__ = ["Book", "Event", "Portfolio", "PortfolioView", "Rounding", "RunRecord", "check_cash_flows", "exists", "open_portfolio"]
+__all__ = ["Book", "Event", "Portfolio", "PortfolioView", "Rounding", "RunRecord", "charges", "check_cash_flows", "check_inputs", "exists",
+           "open_portfolio", "run_sync"]
 
 
 class Portfolio:
@@ -115,6 +116,54 @@ class Portfolio:
         """The day of the newest ok or partial sync, or None."""
         good = [r.summary.get("day") for r in self.store.runs("sync") if r.status in ("ok", "partial") and r.summary.get("day")]
         return max(good) if good else None
+
+
+def charges(cfg: Mapping | None = None):  # noqa: ANN201 - adapters.app_costs.AppCharges, imported lazily (the API loads no cost model until asked)
+    """The cost model of the configured costsFile as the sync charges fills; ValueError when it has no costs block."""
+    from app.fileio import read_json
+    from portfolio.adapters.app_costs import AppCharges
+
+    cfg = cfg if cfg is not None else config.load_config()
+    costs = read_json(Path(cfg["costsFile"]))
+    if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
+        raise ValueError(f"{cfg['costsFile']}: no costs block")
+    return AppCharges(costs["costs"])
+
+
+def check_inputs(today: str, env: Mapping[str, str] | None = None) -> list[str]:
+    """What a sync will read, read now with no network and no writes: the config, the home, the seed and cash-flow files and the
+    cost model. A problem is a ValueError naming it; the returned notes name what only a sync needs (the broker secrets, by name)."""
+    from portfolio.adapters.marketdata import broker_secrets
+    from portfolio.services import inputs
+    from portfolio.store.sqlite import check_home
+
+    cfg = config.load_config(env=env)
+    check_home(Path(cfg["home"]))
+    inputs.read_seed(Path(cfg["seedFile"]), today=today)
+    inputs.read_cash_flows(Path(cfg["cashFlowsFile"]), {}, today)
+    charges(cfg).total("BUY", 1.0)
+    try:
+        broker_secrets(env)
+    except ValueError as e:  # names the variables, never a value
+        return [f"{e}; sync will fail until they are set"]
+    return []
+
+
+def run_sync(now, log, report, force: bool = False, env: Mapping[str, str] | None = None, broker=None, md=None) -> None:  # noqa: ANN001 - datetime, Logger and the adapters' duck types
+    """One daily sync of the live record (python -m portfolio sync, and the analyst's Ledger stage). report: anything with lines,
+    block, partial, error and quiet (services.sync.SyncReport, or an app stage's Report). broker: the read-only Angel One client
+    (default: built from the secrets); md: an open market data store (default: opened read-only here and closed after)."""
+    from argparse import Namespace
+
+    from portfolio.adapters.angelone import AngelOne
+    from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market, reading
+    from portfolio.services.sync import sync
+
+    cfg = config.load_config(env=env)
+    model = charges(cfg)
+    broker = broker or AngelOne(cfg, broker_secrets(env), log)
+    with reading(), (nullcontext(md) if md is not None else open_market()) as market, SqliteStore.open(Path(cfg["home"])) as store:
+        sync(cfg, now, log, report, Namespace(force=force), broker, StoreActions(market), store, model)
 
 
 def check_cash_flows(today: str) -> None:

@@ -10,11 +10,11 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from app.analyst.journal import COLS as JOURNAL_COLS
 from app.cli import Gate
 from app.risk import common, evaluate, evaluator, tax
 from app.risk.common import Report
 from app.shared.clock import IST
+from app.shared.record import FILL_COLS, JOURNAL_COLS
 from marketdata.errors import Busy
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
@@ -251,7 +251,6 @@ class TaxTests(JournalEnv):
 
 class TradeStatsTests(JournalEnv):
     def build(self, rows, fills=None):
-        from app.analyst.ledger import FILL_COLS
         navs = pd.DataFrame({"date": ["2026-05-01"], "nav": [100000.0], "positions_value": [50000.0], "flow": [0.0]})
         fills = fills if fills is not None else pd.DataFrame(columns=FILL_COLS).astype({"qty": "int64", "price": "float64"})
         return evaluator.trade_stats(self.cfg, self.context().cal, FRIDAY, navs, self.journal(rows), fills)
@@ -267,7 +266,6 @@ class TradeStatsTests(JournalEnv):
         self.assertAlmostEqual(s["expectancyInr"], p * np.mean(wins) - (1 - p) * loss, places=2)
 
     def test_turnover_and_cost_drag_over_average_nav(self):
-        from app.analyst.ledger import FILL_COLS
         fills = pd.DataFrame([{"fill_key": "a", "trade_date": "2026-02-01", "ticker": "A", "broker_symbol": "A", "side": "BUY", "qty": 100, "price": 200.0,
                                "fill_time": "", "order_id": "", "run_id": "", "kind": "FILL"},
                               {"fill_key": "b", "trade_date": "2026-03-01", "ticker": "A", "broker_symbol": "A", "side": "SELL", "qty": 100, "price": 300.0,
@@ -299,7 +297,6 @@ class TradeStatsTests(JournalEnv):
         self.assertEqual(self.build([])["rules"]["whipsawRate"], 0.5)
 
     def test_signal_adherence_matches_shadow_signals_to_actual_fills(self):
-        from app.analyst.ledger import FILL_COLS
         folder = self.risk / "shadow" / "signals"
         folder.mkdir(parents=True)
         (folder / f"signals_{THURSDAY}.json").write_text(json.dumps({"asOf": THURSDAY, "executionDate": FRIDAY, "actions": [

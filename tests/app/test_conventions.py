@@ -322,3 +322,32 @@ def test_every_image_with_marketdata_finds_the_store_at_the_market_images_path()
     images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY marketdata ", f.read_text(encoding="utf-8"), re.M)}
     assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.risk"} <= set(images)
     assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/marketdata"] for name in images}
+
+
+def test_every_image_with_the_portfolio_finds_the_record_at_one_path():
+    """The analyst image syncs the record and the risk image reads it: both at /data/portfolio (mounted from the host's home),
+    never in the home of a user created with --no-create-home."""
+    home = re.compile(r"^\s*(?:ENV\s+)?PORTFOLIO_HOME=(\S+)", re.M)
+    images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY portfolio ", f.read_text(encoding="utf-8"), re.M)}
+    assert {"Dockerfile.analyst", "Dockerfile.risk"} <= set(images)
+    assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/portfolio"] for name in images}
+
+
+OLD_RECORD = ("ledger/fills.csv", "ledger/book.csv", "trading_journal.csv", "seed.done", "shadow/fills.csv", "shadow/cash.csv")
+
+
+def _second_books(path: str, source: str) -> list[str]:
+    """Code that reads or writes the files of the record the portfolio replaced (one record: portfolio/, design §10)."""
+    return [f"{path}: names {name}" for name in OLD_RECORD if name in source]
+
+
+def test_one_record():
+    """The portfolio is the one record of fills, lots, cash and the journal: the old ledger and journal modules are gone, and no
+    code outside portfolio/ names their files."""
+    assert not (REPO / "app/analyst/journal.py").exists()
+    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata") for b in _second_books(path, source)] == []
+
+
+def test_one_record_catches_what_it_checks():
+    assert _second_books("app/x.py", 'open(root / "ledger/fills.csv")') == ["app/x.py: names ledger/fills.csv"]
+    assert _second_books("app/x.py", "from portfolio.api import open_portfolio") == []

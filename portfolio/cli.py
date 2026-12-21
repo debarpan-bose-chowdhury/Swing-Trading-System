@@ -18,7 +18,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.cli import FAILED, OK, Busy, Gate, Refused, exit_code, parser
-from app.fileio import read_json
 from portfolio import config
 from portfolio.services import inputs
 
@@ -98,47 +97,24 @@ def _log_file(home: Path, command: str, now: datetime) -> logging.Handler | None
 
 
 def _check(args, cfg: dict, env, now: datetime) -> int:
-    from portfolio.store.sqlite import check_home
+    from portfolio.api import check_inputs
 
-    today = now.date().isoformat()
-    check_home(Path(cfg["home"]))
-    inputs.read_seed(Path(cfg["seedFile"]), today=today)
-    inputs.read_cash_flows(Path(cfg["cashFlowsFile"]), {}, today)
-    from portfolio.adapters.marketdata import broker_secrets
-
-    _charges(cfg).total("BUY", 1.0)
-    try:
-        broker_secrets(env)
-    except ValueError as e:  # names the variables, never a value; check passes: only sync needs them
-        print(f"portfolio: note: {e}; sync will fail until they are set")
+    for note in check_inputs(now.date().isoformat(), env):
+        print(f"portfolio: note: {note}")
     print("portfolio: check ok")
     return OK
 
 
-def _charges(cfg: dict):  # noqa: ANN202 the adapter's AppCharges, imported here so check and sync share one validation
-    from portfolio.adapters.app_costs import AppCharges
-
-    costs = read_json(Path(cfg["costsFile"]))
-    if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
-        raise ValueError(f"{cfg['costsFile']}: no costs block")
-    return AppCharges(costs["costs"])
-
-
 def _sync(args, cfg: dict, env, now: datetime) -> int:
-    from portfolio.adapters.angelone import AngelOne
-    from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market, reading
-    from portfolio.services.sync import SyncReport, sync
-    from portfolio.store.sqlite import SqliteStore
+    from portfolio.api import run_sync
+    from portfolio.services.sync import SyncReport
 
-    charges = _charges(cfg)
-    broker = AngelOne(cfg, broker_secrets(env), log)
     report = SyncReport()
-    with reading(), open_market() as md, SqliteStore.open(Path(cfg["home"])) as store:
-        try:
-            sync(cfg, now, log, report, args, broker, StoreActions(md), store, charges)
-        finally:
-            for line in report.lines:
-                print(line)
+    try:
+        run_sync(now, log, report, force=args.force, env=env)
+    finally:
+        for line in report.lines:
+            print(line)
     if report.quiet:
         print("portfolio sync: nothing to do (not a trading day, or the day is already synced; --force syncs again)")
     print(f"portfolio sync: {report.status()}" + (f": {report.error}" if report.error else ""))

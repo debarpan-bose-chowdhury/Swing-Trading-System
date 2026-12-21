@@ -7,81 +7,16 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-import pandas as pd
-
 from app import fileio, stage
 from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
 from app.cli import Gate
 from app.shared import market
 from app.shared.clock import iso
-from app.shared.files import read_json_or_none, run_lock, safe_path
+from app.shared.files import run_lock, safe_path
 
 CONFIG_PATH = "app/config/analyst.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR")
-
-
-SERIES_SUFFIX = re.compile(r"-[A-Z]{2}$")  # Angel One trading symbols carry the series, e.g. TATASTEEL-EQ
-
-
-def tracked_symbol(tradingsymbol: str, known) -> str | None:
-    """The NSE symbol in known (known_symbols) for a broker trading symbol, None when it is not tracked."""
-    if tradingsymbol in known:
-        return tradingsymbol
-    stripped = SERIES_SUFFIX.sub("", tradingsymbol)
-    return stripped if stripped in known else None
-
-
-def seed_tickers(path: Path) -> set[str]:
-    """The non-blank, stripped tickers of the seed file (seed_positions.csv); a ValueError naming the file when it can't be read as one
-    (empty, unparsable, or no ticker column) or can't be read at all (open in Excel, say)."""
-    try:
-        frame = pd.read_csv(path, usecols=["ticker"], dtype=str, keep_default_na=False)
-    except ValueError as e:  # pandas' EmptyDataError and ParserError are ValueErrors too
-        raise ValueError(f"the seed file {path} can't be read (it needs a ticker column): {e}") from e
-    except OSError as e:
-        raise ValueError(f"the seed file {path} can't be read ({e.strerror or type(e).__name__})") from e
-    return {t for t in frame.ticker.str.strip() if t}
-
-
-def known_symbols(cfg: dict, md: market.MarketData, today: str, notes: list[str] | None = None) -> set[str]:
-    """The NSE symbols the Stock Analyst tracks on today, so a position the strategy took stays tracked after its stock leaves the
-    buckets (caps are stored daily, so a stock at a bucket's edge moves in and out):
-    - every stock in today's live cap buckets (all the metadata config's filter.capBuckets, from the newest market-cap snapshot on or
-      before today);
-    - every ticker in the Ledger's book and fills;
-    - every selected ticker of the kept targets files (status ok; signals prunes them to targetsRetentionWeeks, so the last two
-      years' picks by default), so a pick bought on the execution day is tracked though the ledger first records it on a day its stock
-      has left the buckets;
-    - every row of the seed file whose symbol the store holds on today, until the first ledger run is done (seed.done): a typo stays
-      untracked, so the ledger skips and names it rather than booking a trade that never happened.
-    The old Ticker Data registry held every symbol ever in a bucket file; a stock that left the buckets with no position, pick or seed
-    row is now untracked, and so is a holding that was never in them (a personal long-term one). capital.ignoreSymbols stays with the
-    callers. A seed file that can't be read raises a ValueError naming it; given notes (signals), it adds no rows and one warning line
-    to notes instead (the ledger's first run still refuses it)."""
-    rules = fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]
-    known = {s for symbols in market.bucket_symbols(md, rules, today).values() for s in symbols}
-    analyst = Path(cfg["paths"]["analyst"])
-    for name in ("book.csv", "fills.csv"):
-        path = analyst / "ledger" / name
-        if path.exists():
-            known.update(pd.read_csv(path, usecols=["ticker"], dtype=str, keep_default_na=False).ticker)
-    for path in (analyst / "targets").glob("targets_*.json"):
-        targets = read_json_or_none(path) or {}
-        if targets.get("status") == "ok":
-            known.update(p["ticker"] for b in targets["buckets"].values() for p in b["selected"])
-    seed = Path(cfg["paths"]["seed"])
-    if seed.exists() and not (analyst / "seed.done").exists():
-        try:
-            rows = seed_tickers(seed)
-        except ValueError as e:
-            if notes is None:
-                raise
-            notes.append(f"WARNING {e}; its rows are not tracked until it is fixed (the ledger's first run refuses it)")
-            rows = set()
-        if rows:
-            known.update(rows & set(md.as_of(today).instruments().symbol))
-    return known
 
 
 def load_config() -> dict:
