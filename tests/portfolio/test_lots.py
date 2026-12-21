@@ -69,3 +69,25 @@ def test_split_leftover_shares_go_to_oldest_lots():
     lots = deque([Lot("b1", 1, 90.0, 0.0, "2024-01-02", "FILL"), Lot("b2", 1, 90.0, 0.0, "2024-01-03", "FILL")])
     assert split(lots, 1.5) == pytest.approx(0.0)  # 3 shares in all: 1 + 1 floored, the third to the oldest lot
     assert [lot.qty for lot in lots] == [2, 1]
+
+
+def test_reverse_split_keeps_total_cost():
+    lots = deque([Lot("b1", 5, 100.0, 1.0, "2024-01-02", "FILL"), Lot("b2", 5, 200.0, 1.0, "2024-01-03", "FILL")])
+    assert split(lots, 0.1) == pytest.approx(0.0)
+    assert [(lot.lot_id, lot.qty, lot.acquired) for lot in lots] == [("b1", 1, "2024-01-02")]
+    assert lots[0].qty * lots[0].price == pytest.approx(1500.0) and lots[0].qty * lots[0].cps == pytest.approx(10.0)
+
+
+def test_bad_ratios_and_quantities_refused():
+    with pytest.raises(ValueError, match="split ratio"):
+        split(three(), -2.0)
+    with pytest.raises(ValueError, match="bonus ratio"):
+        bonus(three(), 0.5, "2024-07-01", "k")
+    with pytest.raises(ValueError, match="1 or more"):
+        reduce_fifo(three(), 0, "TCS", "s", 1.0, 0.0, "2024-06-03")
+
+
+def test_split_never_hands_out_more_than_the_holding():
+    lots = deque([Lot(f"b{i}", 1, 10.0, 0.0, "2024-01-02", "FILL") for i in range(3)])
+    split(lots, 3.0 - 5e-10)  # each lot rounds up to 3, but the holding (9 - 1.5e-9) floors to 8
+    assert [lot.qty for lot in lots] == [3, 3, 2]
