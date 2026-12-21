@@ -64,6 +64,7 @@ class Book:
         self.flows: list[tuple[str, float]] = []  # (day, external flow into the strategy part)
         self.income: list[tuple[str, str, str, float]] = []  # (day, part, ticker, dividend amount)
         self.intents: dict[str, Event] = {}
+        self.intent_left: dict[str, int] = {}  # intent key -> shares its strategy-part fills have not yet covered
         self.valuations: dict[str, Event] = {}  # day -> the day's Valued event
         self.corrected: set[str] = set()  # ESTIMATED sells corrected by a Correct event
         self.voided: set[str] = set()
@@ -93,8 +94,8 @@ class Book:
         return q + sum(int(e.get("qty")) * (1 if e.kind == "Buy" else -1) for e in self.pending if e.part == part and e.get("ticker") == ticker)
 
     def open_intents(self, day: str) -> list[Event]:
-        """Intents not voided whose window (execution date to expiry) has not passed by day."""
-        return [e for e in self.intents.values() if e.get("expires") >= day]
+        """Intents not voided, not fully filled, whose window (execution date to expiry) has not passed by day."""
+        return [e for e in self.intents.values() if e.get("expires") >= day and self.intent_left.get(e.key, 0) > 0]
 
     # --- writing -----------------------------------------------------------------------------------------------
     def apply(self, e: Event) -> list[str]:
@@ -172,7 +173,19 @@ class Book:
                     del positions[t]
         if part == "strategy":
             self.last_fill[(t, e.kind.upper())] = e.day
+            self._cover_intents(t, e.kind.upper(), qty, e.day)
         return flags
+
+    def _cover_intents(self, t: str, side: str, qty: int, day: str) -> None:
+        """A strategy-part fill covers the open intents of its ticker and side whose window holds its day, oldest first."""
+        for x in self.intents.values():
+            if qty <= 0:
+                return
+            left = self.intent_left.get(x.key, 0)
+            if left and x.get("ticker") == t and x.get("side") == side and x.get("executionDate") <= day <= x.get("expires"):
+                take = min(left, qty)
+                self.intent_left[x.key] = left - take
+                qty -= take
 
     def _dividend(self, e: Event) -> list[str]:
         t, flags = e.get("ticker"), []
@@ -285,6 +298,7 @@ class Book:
 
     def _intent(self, e: Event) -> list[str]:
         self.intents[e.key] = e
+        self.intent_left[e.key] = int(e.get("qty"))
         return []
 
     def _valued(self, e: Event) -> list[str]:
@@ -307,6 +321,7 @@ class Book:
         self.voided |= set(keys)
         for k in keys:
             self.intents.pop(k, None)
+            self.intent_left.pop(k, None)
         for day, v in list(self.valuations.items()):
             if v.key in keys:
                 del self.valuations[day]
@@ -354,7 +369,8 @@ class Book:
                 "positions": pos, "pieces": [vars(pc).copy() for pc in self.pieces],
                 "lastFill": [[t, s, d] for (t, s), d in sorted(self.last_fill.items())], "sellOpened": dict(self.sell_opened),
                 "flows": [list(f) for f in self.flows], "income": [list(i) for i in self.income],
-                "intents": [_event_dict(x) for x in self.intents.values()], "valuations": [_event_dict(x) for x in self.valuations.values()],
+                "intents": [_event_dict(x) for x in self.intents.values()],
+                "intentLeft": dict(self.intent_left), "valuations": [_event_dict(x) for x in self.valuations.values()],
                 "corrected": sorted(self.corrected), "voided": sorted(self.voided), "estimated": dict(self.estimated)}
 
     @classmethod
@@ -371,6 +387,7 @@ class Book:
         b.flows = [(d, a) for d, a in state["flows"]]
         b.income = [tuple(i) for i in state["income"]]
         b.intents = {x["key"]: Event(**x) for x in state["intents"]}
+        b.intent_left = dict(state["intentLeft"])
         b.valuations = {x["day"]: Event(**x) for x in state["valuations"]}
         b.corrected, b.voided = set(state["corrected"]), set(state["voided"])
         b.estimated = dict(state["estimated"])
