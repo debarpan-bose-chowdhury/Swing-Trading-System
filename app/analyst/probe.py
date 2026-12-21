@@ -1,7 +1,7 @@
 """Probe: log in to Angel One and list the field names (and value types, never values) each read endpoint returns.
 
 Run by hand before go-live and after any Angel One change: `python -m app.analyst.probe --check-broker`.
-It confirms the field names `broker.EXPECTED` and the Ledger parsers rely on. It writes nothing and sends no email.
+It confirms the field names `portfolio.adapters.angelone.EXPECTED` and the Ledger parsers rely on. It writes nothing and sends no email.
 """
 
 import logging
@@ -9,8 +9,8 @@ import sys
 
 from app import cli
 from app.analyst import secrets
-from app.analyst.broker import BROKER_SECRETS, EXPECTED, Broker, BrokerError, LoginFailed
 from app.analyst.common import check_stage, load_config
+from portfolio.adapters.angelone import BROKER_SECRETS, EXPECTED, AngelOne, BrokerError, LoginFailed
 
 
 def describe(rows) -> dict[str, set]:
@@ -22,7 +22,7 @@ def describe(rows) -> dict[str, set]:
     return out
 
 
-def probe(broker: Broker, out=print) -> int:
+def probe(broker: AngelOne, out=print) -> int:
     """Returns the number of problems found (endpoint failures and missing expected fields)."""
     problems = 0
     for name, fetch in (("holdings", broker.holdings), ("positions", broker.positions), ("tradebook", broker.tradebook), ("funds", broker.funds)):
@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     log = logging.getLogger("analyst.probe")
     try:
-        broker = Broker(load_config(), secrets.load(BROKER_SECRETS), log)
+        broker = AngelOne(load_config(), secrets.load(BROKER_SECRETS), log)
         broker.login()
     except (ValueError, LoginFailed) as e:
         print(f"probe: FAILED {e}", file=sys.stderr)

@@ -1,4 +1,5 @@
-"""Read-only Angel One SmartAPI client: login, holdings, positions, tradebook, funds. No order or GTT call exists here.
+"""Read-only Angel One SmartAPI client: login, holdings, positions, tradebook, funds. No order or GTT call exists here. And the
+pure readers of its replies: the day's NSE delivery fills (`tradebook_rows`) and the quantities held (`observed_positions`).
 
 A thin client over `requests` instead of the official SDK, which looks up the public IP over the network at import time,
 creates a `logs/` folder in the working directory and writes request headers (API key, bearer token) to its log on errors.
@@ -7,12 +8,15 @@ confirms them against the real account. Secrets, tokens and TOTP codes are never
 """
 
 import base64
+import hashlib
 import hmac
 import json
 import logging
 import random
+import re
 import struct
 import time
+from collections.abc import Container
 
 import requests
 
@@ -25,7 +29,7 @@ ROUTES = {
     "tradebook": ("GET", "/rest/secure/angelbroking/order/v1/getTradeBook"),
     "funds": ("GET", "/rest/secure/angelbroking/user/v1/getRMS"),
 }
-# Fields the Ledger relies on (SmartAPI documentation excerpts; UNVERIFIED until the probe has been run).
+# Fields the portfolio sync relies on (SmartAPI documentation excerpts; UNVERIFIED until the probe has been run).
 EXPECTED = {
     "holdings": ["tradingsymbol", "quantity", "t1quantity", "averageprice", "ltp", "product"],
     "positions": ["tradingsymbol", "producttype", "netqty"],
@@ -59,7 +63,7 @@ def totp(secret: str, now: float | None = None, digits: int = 6, step: int = 30)
     return str((struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF) % 10**digits).zfill(digits)
 
 
-class Broker:
+class AngelOne:
     def __init__(self, cfg: dict, secrets: dict, log: logging.Logger, session=None, sleep=time.sleep, clock=time.monotonic):
         self.c, self.secrets, self.log = cfg["broker"], secrets, log
         self.session, self.sleep, self.clock = session or requests.Session(), sleep, clock
@@ -164,3 +168,57 @@ class Broker:
 
     def funds(self) -> dict:
         return self._call("funds") or {}
+
+
+# --- reading the replies ---------------------------------------------------------------------------------------
+SERIES_SUFFIX = re.compile(r"-[A-Z]{2}$")  # Angel One trading symbols carry the series, e.g. TATASTEEL-EQ
+
+
+def nse_symbol(tradingsymbol: str, known: Container[str] = ()) -> str:
+    """The NSE symbol of a broker trading symbol: itself when known (a hyphenated symbol such as BAJAJ-AUTO), else with its
+    series suffix stripped (TATASTEEL-EQ -> TATASTEEL). known: the market data store's symbols."""
+    return tradingsymbol if tradingsymbol in known else SERIES_SUFFIX.sub("", tradingsymbol)
+
+
+def tradebook_rows(rows: list[dict], day: str, known: Container[str] = ()) -> list[dict]:
+    """The day's NSE DELIVERY tradebook rows as plain fills: key, day, ticker, broker_symbol, side, qty, price, fill_time,
+    order_id. ValueError naming the fields a reply lacks (run `python -m app.analyst.probe --check-broker`). The key is the
+    broker's fill id, or a hash of the order id, time, quantity and price when it has none, so a rerun finds the same fill."""
+    if rows and (missing := [f for f in EXPECTED["tradebook"] if f not in rows[0]]):
+        raise ValueError(f"tradebook field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
+    fills = []
+    for r in rows:
+        if str(r["exchange"]).upper() != "NSE" or str(r["producttype"]).upper() != "DELIVERY":
+            continue
+        qty, price, when = int(float(r["fillsize"])), float(r["fillprice"]), str(r["filltime"] or "")
+        fid = str(r["fillid"] or "") or hashlib.sha256(f"{r['orderid']}|{when}|{qty}|{price}".encode()).hexdigest()[:16]
+        fills.append({"key": f"FILL-{day}-{fid}", "day": day, "ticker": nse_symbol(str(r["tradingsymbol"]), known),
+                      "broker_symbol": str(r["tradingsymbol"]), "side": str(r["transactiontype"]).upper(), "qty": qty, "price": price,
+                      "fill_time": f"{day}T{when}+05:30" if len(when) == 8 else "", "order_id": str(r["orderid"] or "")})
+    return fills
+
+
+def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: list[str],
+                       known: Container[str] = ()) -> dict[str, tuple[int, float]]:
+    """ticker -> (quantity, average price) the broker reports, every NSE equity holding (both parts are recorded). Holdings
+    first; shares bought today that holdings do not show yet come from the DELIVERY position's net quantity. qty_fields: the
+    holdings fields that count (`quantity`, and `t1quantity` once the T+1 rule is confirmed on the account)."""
+    if holdings and (missing := [f for f in ["tradingsymbol", "averageprice", *qty_fields] if f not in holdings[0]]):
+        raise ValueError(f"holdings field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
+    out: dict[str, tuple[int, float]] = {}
+    for h in holdings:
+        if str(h.get("exchange", "NSE")).upper() != "NSE":
+            continue
+        t = nse_symbol(str(h["tradingsymbol"]), known)
+        qty = int(sum(float(h.get(f) or 0) for f in qty_fields))
+        if qty > 0:
+            q0, a0 = out.get(t, (0, 0.0))
+            out[t] = (q0 + qty, (q0 * a0 + qty * float(h["averageprice"])) / (q0 + qty))
+    for p in positions:
+        t = nse_symbol(str(p["tradingsymbol"]), known)
+        if t in out or str(p["producttype"]).upper() != "DELIVERY" or str(p.get("exchange", "NSE")).upper() != "NSE":
+            continue
+        qty = int(float(p["netqty"] or 0))
+        if qty > 0:
+            out[t] = (qty, float(p.get("avgnetprice") or p.get("averageprice") or 0))
+    return out

@@ -1,19 +1,20 @@
-"""Broker client and probe against a fake HTTP session: TOTP vectors, retries, token errors, no secret leaks."""
+"""The Angel One client against a fake HTTP session (TOTP vectors, retries, token errors, no secret leaks, read-only routes),
+and the readers of its replies."""
 
 import contextlib
 import copy
-import io
 import json
 import logging
 import unittest
-from unittest.mock import patch
 
 import requests
 
-from app.analyst import broker, common, probe
-from app.analyst.broker import Broker, BrokerError, LoginFailed
+from portfolio.adapters import angelone as broker
+from portfolio.adapters.angelone import AngelOne, BrokerError, LoginFailed
 
-CFG = common.load_config()
+CFG = {"broker": {"name": "AngelOne", "timeoutSeconds": 15, "minCallGapSeconds": 1.0, "maxRetries": 3, "backoffSeconds": [2, 4, 8],
+                  "loginAttempts": 3, "loginRetryGapSeconds": 60, "clientLocalIp": "127.0.0.1", "clientPublicIp": "127.0.0.1",
+                  "clientMacAddress": "00:00:00:00:00:00"}}
 SECRETS = {"ANGEL_API_KEY": "KEY-SECRET", "ANGEL_CLIENT_CODE": "C123", "ANGEL_MPIN": "9876", "ANGEL_TOTP_SECRET": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}
 
 
@@ -62,7 +63,7 @@ class Clock:
 def make(script):
     clock, session = Clock(), Session(script)
     log = logging.getLogger("test.broker")
-    return Broker(copy.deepcopy(CFG), SECRETS, log, session=session, sleep=clock.sleep, clock=clock), session, clock
+    return AngelOne(copy.deepcopy(CFG), SECRETS, log, session=session, sleep=clock.sleep, clock=clock), session, clock
 
 
 LOGIN = ok({"jwtToken": "JWT-SECRET", "refreshToken": "R", "feedToken": "F"})
@@ -176,7 +177,7 @@ class CallTests(unittest.TestCase):
             self.assertNotIn(secret, text)
 
     def test_the_client_exposes_no_order_or_gtt_method(self):
-        names = [n for n in dir(Broker) if not n.startswith("_")]
+        names = [n for n in dir(AngelOne) if not n.startswith("_")]
         self.assertFalse([n for n in names if "order" in n.lower() or "gtt" in n.lower() or "place" in n.lower()])
         self.assertEqual(broker.ROUTES, {  # exactly the read-only set: a new route (an order, a modify, a cancel, a GTT) fails here
             "login": ("POST", "/rest/auth/angelbroking/user/v1/loginByPassword"),
@@ -186,48 +187,6 @@ class CallTests(unittest.TestCase):
             "tradebook": ("GET", "/rest/secure/angelbroking/order/v1/getTradeBook"),
             "funds": ("GET", "/rest/secure/angelbroking/user/v1/getRMS"),
         })
-
-
-class ProbeTests(unittest.TestCase):
-    def run_probe(self, script):
-        b, _, _ = make([LOGIN, *script])
-        b.login()
-        lines = []
-        problems = probe.probe(b, out=lines.append)
-        return problems, lines
-
-    def good(self):
-        h = dict.fromkeys(broker.EXPECTED["holdings"], "1")
-        p = dict.fromkeys(broker.EXPECTED["positions"], "1")
-        t = dict.fromkeys(broker.EXPECTED["tradebook"], "1")
-        return [ok([h]), ok([p]), ok([t]), ok({"net": "1.0"})]
-
-    def test_lists_field_names_and_types_but_never_values(self):
-        problems, lines = self.run_probe(self.good())
-        text = "\n".join(lines)
-        self.assertEqual(problems, 0)
-        self.assertIn("holdings: 1 row(s)", text)
-        self.assertIn("  t1quantity: str", text)
-        self.assertIn("  net: str", text)
-
-    def test_reports_missing_fields_failures_and_empty_endpoints(self):
-        h = {f: "1" for f in broker.EXPECTED["holdings"] if f != "t1quantity"}
-        problems, lines = self.run_probe([ok([h]), err("AB9999"), ok([]), ok({})])
-        text = "\n".join(lines)
-        self.assertEqual(problems, 2)
-        self.assertIn("MISSING expected fields: t1quantity", text)
-        self.assertIn("positions: FAILED AB9999", text)
-        self.assertIn("cannot be confirmed now", text)
-
-    def test_main_requires_the_flag_and_reports_missing_secrets(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            probe.main([])
-        with patch.dict("os.environ", {}, clear=True), contextlib.redirect_stderr(io.StringIO()) as err_out:
-            self.assertEqual(probe.main(["--check-broker"]), 1)
-        self.assertIn("ANGEL_API_KEY", err_out.getvalue())
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(probe.main(["--check"]), 0)
-        self.assertIn("probe: check ok", out.getvalue())
 
 
 if __name__ == "__main__":

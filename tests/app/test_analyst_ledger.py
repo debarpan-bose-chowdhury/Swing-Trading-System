@@ -14,9 +14,9 @@ from unittest.mock import patch
 import pandas as pd
 
 from app.analyst import common, journal, ledger
-from app.analyst.broker import BrokerError, LoginFailed
 from app.analyst.common import Report
 from app.shared.clock import IST
+from portfolio.adapters.angelone import BrokerError, LoginFailed
 from tests.app.store_helpers import bars, make_store, weekdays
 
 LOG = logging.getLogger("test.ledger")
