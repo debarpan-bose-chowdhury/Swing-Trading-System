@@ -44,6 +44,9 @@ jobs:
           - suite: app
             sync: uv sync --frozen --no-build --no-install-project --no-install-local
             pytest: uv run --frozen --no-sync pytest tests/app
+          - suite: portfolio
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local
+            pytest: uv run --frozen --no-sync pytest tests/portfolio
           - suite: backtest
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
             pytest: uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/backtest

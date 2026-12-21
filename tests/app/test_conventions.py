@@ -145,10 +145,10 @@ def _raw_writes(path: str, source: str) -> list[str]:
 
 
 def test_raw_writes():
-    """app/, backtest/ and marketdata/ write only through app/fileio.py or marketdata's copy, marketdata/files.py (atomic,
+    """app/, backtest/, marketdata/ and portfolio/ write only through app/fileio.py or marketdata's copy, marketdata/files.py (atomic,
     retried, named in errors), apart from RAW_WRITERS (CONVENTIONS §3)."""
     found = []
-    for top in ("app", "backtest", "marketdata"):
+    for top in ("app", "backtest", "marketdata", "portfolio"):
         for f in sorted((REPO / top).rglob("*.py")):
             path = f.relative_to(REPO).as_posix()
             if path not in RAW_WRITERS and ".venv" not in f.parts:
@@ -207,12 +207,16 @@ def _layer_breaks(path: str, source: str) -> list[str]:
     if path == "app/cli.py":
         bad = {n for n in names if n.split(".")[0] not in sys.stdlib_module_names}
     elif top == "app":  # app imports none of the others, unless the Dockerfiles copy that package
-        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata"} - copied}
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata", "portfolio"} - copied}
     elif top == "backtest":
         bad = {n for n in names if n.split(".")[0] == "hpo"}
     elif top == "marketdata":  # at most app.cli and app.fileio
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"}
                or (n.split(".")[0] == "app" and n != "app" and n not in {"app.cli", "app.fileio"})}
+    elif top == "portfolio":  # at most app.cli and app.fileio, and the cost model in its adapter (tests/portfolio/test_boundary.py)
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"}
+               or (n.split(".")[0] == "app" and n != "app" and n not in {"app.cli", "app.fileio"}
+                   and not (path == "portfolio/adapters/app_costs.py" and n in {"app.analyst", "app.analyst.costs"}))}
     else:
         bad = set()
     return [f"{path}: imports {n}" for n in sorted(bad)]
@@ -220,16 +224,18 @@ def _layer_breaks(path: str, source: str) -> list[str]:
 
 def test_layers():
     """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ uses at most app.cli and app.fileio."""
-    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata") for b in _layer_breaks(path, source)] == []
+    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") for b in _layer_breaks(path, source)] == []
 
 
 def test_layers_catch_what_they_check():
     """Each layer rule fires on an import that breaks it, and a permitted import passes."""
     bad = [("app/x.py", "from backtest import run"), ("app/x.py", "import hpo.core"), ("backtest/x.py", "from hpo.core import files"),
-           ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.shared import market"), ("marketdata/x.py", "import backtest")]
+           ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.shared import market"), ("marketdata/x.py", "import backtest"),
+           ("portfolio/x.py", "from app.shared import market"), ("portfolio/x.py", "import backtest.run"), ("portfolio/x.py", "from app.analyst import costs")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
     good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
-            ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common")]
+            ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
+            ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/adapters/app_costs.py", "from app.analyst import costs")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
 
@@ -248,7 +254,7 @@ def _literal_exits(path: str, source: str) -> list[str]:
 
 def test_no_literal_exit():
     """Exit codes come from app/cli.py (CONVENTIONS §1): no sys.exit(<int>) or SystemExit(<int>) anywhere else."""
-    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata") if path != "app/cli.py"
+    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") if path != "app/cli.py"
             for e in _literal_exits(path, source)] == []
 
 
@@ -274,7 +280,7 @@ def _suppressions_without_reason(path: str, source: str) -> list[str]:
 
 def test_exceptions_have_reasons():
     """Every suppression gives its reason at the site: a `# noqa: <CODE> <reason>` comment, or a reason in an allowlist here."""
-    assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "tests")
+    assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "tests")
             for s in _suppressions_without_reason(path, source)] == []
     assert all(isinstance(reason, str) and reason.strip() for reason in RAW_WRITERS.values())
 
@@ -289,7 +295,7 @@ def test_exceptions_have_reasons_catch_what_they_check():
 def test_suites_use_netguard():
     """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
     suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")))
-    assert [s.name for s in suites] == ["app", "backtest", "hpo", "marketdata"]
+    assert [s.name for s in suites] == ["app", "backtest", "hpo", "marketdata", "portfolio"]
     for suite in suites:
         conftest = suite / "conftest.py"
         assert conftest.is_file(), suite
