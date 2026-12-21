@@ -8,11 +8,11 @@ import pandas as pd
 from app.analyst import costs
 from app.risk.common import FLOW_TYPES, read_table
 from app.shared.files import safe_path, write_csv
+from portfolio.core.valuation import JUMP, nav_row  # noqa: F401 - re-exported: the NAV and index rule lives in the portfolio core
 
 NAV_COLS = ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"]
 FLOW_COLS = ["date", "type", "amount_inr", "note"]
 CASH_FILL_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # SEED rows predate the ledger; SET rows are corporate actions
-JUMP = 0.15
 
 
 def read_flows(cfg: dict, today: str) -> pd.DataFrame:
@@ -75,12 +75,3 @@ def upsert_nav(path: Path, row: dict) -> None:
     df = df[df.date != row["date"]]
     out = pd.concat([df, pd.DataFrame([row], columns=NAV_COLS).astype(str)], ignore_index=True).sort_values("date")
     write_csv(out, path)
-
-
-def nav_row(asof: str, positions_value: float, cash: float, flow: float, prev: pd.Series | None) -> tuple[dict, bool]:
-    """(row without bench/regime/rung, NAV_JUMP): twr = previous twr x (nav - flow) / previous nav; 1.0 on the first row."""
-    nav = positions_value + cash
-    twr = 1.0 if prev is None or prev.nav <= 0 else float(prev.twr_index) * (nav - flow) / prev.nav
-    jump = prev is not None and prev.nav > 0 and flow == 0 and abs(nav / prev.nav - 1) > JUMP
-    return {"date": asof, "positions_value": round(positions_value, 2), "cash": round(cash, 2), "nav": round(nav, 2),
-            "flow": round(flow, 2), "twr_index": round(twr, 10)}, bool(jump)
