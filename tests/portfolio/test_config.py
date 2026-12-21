@@ -53,3 +53,13 @@ def test_broker_values_keep_their_type(tmp_path):
 
 def test_a_relative_home_resolves_against_the_repository():
     assert config.home({"home": "data/pf"}, env={}) == config.REPO / "data" / "pf"
+
+
+def test_a_named_file_outside_the_repo_the_home_and_the_overlay_folder_is_refused(tmp_path):
+    over = tmp_path / "conf" / "over.json"
+    over.parent.mkdir()
+    over.write_text(json.dumps({"seedFile": str(tmp_path / "elsewhere" / "seed.csv")}), encoding="utf-8")
+    with pytest.raises(ValueError, match="seedFile .* must be inside the repository, the record's home or the overlay file's folder"):
+        config.load_config(over, env={"PORTFOLIO_HOME": str(tmp_path / "home")})
+    over.write_text(json.dumps({"seedFile": str(over.parent / "seed.csv")}), encoding="utf-8")
+    assert config.load_config(over, env={"PORTFOLIO_HOME": str(tmp_path / "home")})["seedFile"].endswith("seed.csv")

@@ -63,7 +63,8 @@ setx PORTFOLIO_HOME D:\Portfolio
 | `mailFile` | `app/config/analyst.json` | The file whose `mail` block the sync's digest goes to (the app's digest settings) |
 | `broker` | Angel One settings | Timeouts, retries, call gap and client IP fields; never secrets |
 
-A relative path is read from the repository folder. Secrets are never in the settings: the `ANGEL_*` values come from the
+A relative path is read from the repository folder. A file the settings name must be inside the repository, the record's
+home or the folder of your `PORTFOLIO_CONFIG` file; anywhere else is refused by name. Secrets are never in the settings: the `ANGEL_*` values come from the
 environment or `marketdata/credentials.env`, the same account and file the market data module uses.
 
 ## 4. First sync on Beast

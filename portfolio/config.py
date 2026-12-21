@@ -68,7 +68,7 @@ def _check(cfg: dict, packaged: dict) -> None:
 
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> dict:
     """The packaged config, overlaid by the file at path, else the one PORTFOLIO_CONFIG names; each error names the file. The
-    file paths come back absolute (relative ones against the repository), and home resolved (home())."""
+    file paths come back absolute (relative ones against the repository) and confined (confined()), and home resolved (home())."""
     env = os.environ if env is None else env
     cfg = packaged = read_json(PACKAGED)
     extra = path if path is not None else env.get("PORTFOLIO_CONFIG")
@@ -79,11 +79,26 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
         _check(cfg, packaged)
     except ValueError as e:
         raise ValueError(f"{source}: {e}") from None
+    cfg["home"] = str(home(cfg, env))
+    roots = [REPO, Path(cfg["home"]), *([source.parent] if extra else [])]
     for key in FILES:
         p = Path(cfg[key]).expanduser()
-        cfg[key] = str(p if p.is_absolute() else REPO / p)
-    cfg["home"] = str(home(cfg, env))
+        cfg[key] = confined(p if p.is_absolute() else REPO / p, roots, f"{source}: config {key}")
     return cfg
+
+
+def confined(path: Path, roots: list[Path], what: str) -> str:
+    """path, its links resolved, when it lies in one of roots (the repository, the record's home, the overlay file's folder);
+    ValueError otherwise. A file the config names is read and its rows recorded, so it can't be just anywhere on the disk."""
+    real = os.path.realpath(path)
+    for root in roots:
+        base = os.path.realpath(root)
+        try:
+            if os.path.commonpath([base, real]) == base:
+                return real
+        except ValueError:  # Windows: another drive
+            continue
+    raise ValueError(f"{what} {path} must be inside the repository, the record's home or the overlay file's folder")
 
 
 def home(cfg: Mapping, env: Mapping[str, str] | None = None) -> Path:
