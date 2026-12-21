@@ -38,6 +38,7 @@ def test_a_live_writer_is_never_taken_over_and_an_old_one_is_named_with_its_age(
     """Before 20 Dec 2026 a lock older than staleAfterHours was taken over even from a live writer; now it is busy and the
     message names the age, as a run that may be stuck."""
     monkeypatch.setattr(lock_mod, "_boot_time", lambda: time.time() - 30 * 86400)
+    monkeypatch.setattr(lock_mod, "_started", lambda pid: time.time() - 30 * 86400)  # started before its lock was written
     plant(tmp_path, "424242", age_hours=7)
     with pytest.raises(Busy, match=r"held by process 424242, for 7.0 hours \(more than staleAfterHours 6\): check that process$"):
         with WriterLock(tmp_path, stale_after_hours=6.0, alive=lambda pid: True):
@@ -116,6 +117,21 @@ def test_refresh_checks_ownership_and_resets_age(tmp_path):
         plant(tmp_path, "424242")
         with pytest.raises(Busy, match="no longer this run's"):
             lock.refresh()
+
+
+def test_refresh_never_dates_the_lock_back_so_a_writers_own_lock_never_reads_as_a_reused_id(tmp_path, monkeypatch):
+    """Another run calls a live process that started after its lock was written a reused id; with the clock stepped back an
+    hour, a plain touch would date the writer's lock before the writer's own start."""
+    started = time.time() - 1
+    monkeypatch.setattr(lock_mod, "_started", lambda pid: started)
+    with WriterLock(tmp_path, stale_after_hours=6) as lock:
+        written = lock.path.stat().st_mtime
+        monkeypatch.setattr(lock_mod.time, "time", lambda: started - 3600)
+        lock.refresh()
+        assert lock.path.stat().st_mtime == written and not lock_mod._reused(os.getpid(), lock.path)
+        monkeypatch.setattr(lock_mod.time, "time", lambda: written + 60)
+        lock.refresh()
+        assert lock.path.stat().st_mtime == written + 60
 
 
 def test_refresh_is_busy_when_the_lock_goes_between_the_check_and_the_touch(tmp_path, monkeypatch):

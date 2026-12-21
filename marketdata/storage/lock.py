@@ -9,11 +9,15 @@ ended, that holds this process's id without this process holding it, or that hol
 machine last started (a crash between create and write, or a lock an older version left) is stale and is taken over, with a
 warning naming the old holder. A lock holding no process id written since the start is busy until removed by hand: a run may be
 writing it right now. The before-boot test reads the wall clock, which a time sync can step forward, so it never overrules a
-live process.
+live process. A live process that started after the lock was last written (more than two seconds after, for timestamp
+resolution) can't have written it: its id was reused (a power cut during an update, then a restart; on Windows ids are reused
+freely), so that lock is stale too, with a warning. The start time is Windows' creation time (GetProcessTimes), a stamp taken
+when the process started, so a clock step since can't move it; where it can't be read (not Windows, no access, the process is
+gone) a live process stays busy. A holder's own lock is never newer than its start, and refresh() never moves it back.
 A take-over runs under a guard file created exclusively (`<lock>.takeover`) that holds the taker's process id, and removes the
 lock only if it still holds the text judged stale, so two runs meeting one stale lock can't both end up holding it. A guard left
-behind is judged as a lock is: one whose process has ended, or holding no process id and written before the start, is removed
-with a warning; a live one, or one holding no process id written since the start, is busy.
+behind is judged as a lock is: one whose process has ended or whose process id was reused, or holding no process id and
+written before the start, is removed with a warning; a live one, or one holding no process id written since the start, is busy.
 What the lock file holds is only ever logged or raised as a checked int (a process id of at most ten digits), so a forged lock file
 can't forge log lines. Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills the process; Windows asks
 OpenProcess and GetExitCodeProcess instead.
@@ -38,6 +42,8 @@ STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 ERROR_ACCESS_DENIED = 5
 _BOOT_SLACK_SECONDS = 60  # a lock this close to the start time is not called older than it (clock jitter)
+_REUSE_SLACK_SECONDS = 2  # file and process times differ in resolution: a lock written this close to its holder's start is its own
+_FILETIME_AT_EPOCH = 116444736000000000  # 1970-01-01 in 100 ns steps since 1601-01-01
 _DIGITS = re.compile("[0-9]{1,10}")
 _MAX_PID = 2**31 - 1
 _NO_PID = "unknown (the file held no process id)"
@@ -129,7 +135,8 @@ class WriterLock:
         if not self.held():
             raise Busy(self._gone())
         try:
-            os.utime(self.path)
+            touched = max(time.time(), self.path.stat().st_mtime)  # never back: a clock stepped back must not date it before this run
+            os.utime(self.path, (touched, touched))
         except FileNotFoundError:  # removed between held() and the touch
             raise Busy(self._gone()) from None
 
@@ -191,7 +198,7 @@ def _acquire(path: Path, key: Path, stale_after_hours: float | None, alive: Call
         if holder is None:
             if not _before_boot(path):
                 raise Busy(f"{path} holds no process id; remove it if no run is going")
-        elif (key in _HELD) if holder == os.getpid() else _live(holder, alive):
+        elif (key in _HELD) if holder == os.getpid() else (_live(holder, alive) and not _reused(holder, path)):
             raise Busy(f"{path} is held by process {holder}{_age_note(path, stale_after_hours)}")
         _take_over(path, text, alive)
     raise Busy(f"{path} was taken by another run")
@@ -224,9 +231,9 @@ def _take_over(path: Path, text: str, alive: Callable[[int], bool] | None) -> No
 
 
 def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -> None:
-    """Remove a take-over guard that a crash or a killed run left: one whose process has ended, or holding no process id and
-    written before the last start. A live one is another run's take-over, and one holding no process id written since the start
-    may be one being written, so both are busy."""
+    """Remove a take-over guard that a crash or a killed run left: one whose process has ended or started after the guard was
+    written (a reused id), or holding no process id and written before the last start. A live one is another run's take-over,
+    and one holding no process id written since the start may be one being written, so both are busy."""
     # shortcut (as in app.fileio): read, then delete. Two runs that find the same dead guard at the same moment can both clear
     # it and both take the lock over; it needs a crash inside a take-over and then two runs starting together.
     try:
@@ -239,7 +246,8 @@ def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -
     if holder is None:
         if not _before_boot(guard):
             raise Busy(f"{path} is being taken over by another run; remove {guard} if no run is going")
-    elif holder != os.getpid() and _live(holder, alive):  # this process takes over only under _GUARD: a guard with its id is not its own
+    # this process takes over only under _GUARD: a guard with its id is not its own
+    elif holder != os.getpid() and _live(holder, alive) and not _reused(holder, guard):
         raise Busy(f"{path} is being taken over by process {holder}")
     guard.unlink(missing_ok=True)
     _log.warning("removed take-over guard %s of process %s", guard, _holder_named(text))
@@ -314,6 +322,48 @@ def _boot_time() -> float | None:
         kernel32.GetTickCount64.restype = ctypes.c_ulonglong
         return time.time() - kernel32.GetTickCount64() / 1000
     return None
+
+
+def _reused(pid: int, path: Path) -> bool:
+    """Whether the live process pid started after path was last written: it can't have written it, so its id was reused. False
+    when either time can't be read: a live process is then busy."""
+    started = _started(pid)
+    if started is None:
+        return False
+    try:
+        if started <= path.stat().st_mtime + _REUSE_SLACK_SECONDS:
+            return False
+    except OSError:
+        return False
+    _log.warning("process %s started after %s was last written: its process id was reused", pid, path)
+    return True
+
+
+def _started(pid: int) -> float | None:
+    """When process pid started, as a time.time() value, from the stamp Windows took then (GetProcessTimes), which a clock step
+    since doesn't move; None where it can't be read. Elsewhere None: Linux keeps a start in ticks since the boot, and the boot
+    time it is read against moves with every clock step, so a running holder's lock could read as older than it."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None  # gone, or not ours to query
+    try:
+        created, ended, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(ended), ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+        return ((created.dwHighDateTime << 32 | created.dwLowDateTime) - _FILETIME_AT_EPOCH) / 10_000_000
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _live(pid: int, alive: Callable[[int], bool] | None) -> bool:

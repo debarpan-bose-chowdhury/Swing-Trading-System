@@ -471,7 +471,7 @@ Double them on gap days. A minTradeNotionalInr of ₹20,000 is a starting value:
 
 ## Cross-cutting behaviour
 
-**Concurrency.** Ledger and Signals take app/data/analyst/.lock at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or holding no PID and written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Signals only checks whether market/.lock is held by a running process; it never takes or writes the Ticker Data lock. Every file write goes to a temp file and is atomically renamed.
+**Concurrency.** Ledger and Signals take app/data/analyst/.lock at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age, unless (on Windows) that process started after the lock was last written, so its PID was reused; one whose process has ended, or holding no PID and written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Signals only checks whether market/.lock is held by a running process; it never takes or writes the Ticker Data lock. Every file write goes to a temp file and is atomically renamed.
 
 **Idempotency.** Rerunning Ledger on the same day is safe: fills are de-duplicated by fill_key and journal rows by the book state. Signals is idempotent per rebalance date (see "Target list").
 
@@ -599,7 +599,7 @@ app/config/analyst.json holds every tunable, with the owner's values. The strate
 | Bucket file older than 7 days | Signals fails, no targets |
 | More than 10% of a bucket has no row on the rebalance date | Signals fails and retries hourly |
 | Holdings snapshot older than 3 days | Targets written with delta.available false |
-| Lock held by another stage | Exit 2 "busy"; a lock whose process has ended, or holding no PID and written before the last boot, is taken over and logged with its PID |
+| Lock held by another stage | Exit 2 "busy"; a lock whose process has ended or started after the lock was written (a reused PID), or holding no PID and written before the last boot, is taken over and logged with its PID |
 | Email send fails | Logged; run result unaffected |
 | Disk loss | The 30-day backup lives on the same disk, so fills, book and journal are lost. ⚠ Back up the host folder separately |
 

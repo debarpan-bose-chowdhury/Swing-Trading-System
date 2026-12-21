@@ -77,8 +77,9 @@ class RunLockTests(InTempDir):
         self.lock.write_text(str(os.getppid()))
         old = time.time() - 7 * 3600
         os.utime(self.lock, (old, old))
-        started = patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400)  # the machine has run for longer
-        with started, self.assertRaisesRegex(Busy, rf"held by process {os.getppid()}, for 7.0 hours \(more than staleAfterHours 6\)"):
+        booted = patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400)  # the machine has run for longer
+        started = patch("app.fileio._started", return_value=time.time() - 30 * 86400)  # the holder started before its lock
+        with booted, started, self.assertRaisesRegex(Busy, rf"held by process {os.getppid()}, for 7.0 hours \(more than staleAfterHours 6\)"):
             with files.run_lock(self.cfg, "analyst"):
                 pass
         self.lock.write_text(str(dead_pid()))

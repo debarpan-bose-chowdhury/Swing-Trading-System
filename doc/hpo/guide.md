@@ -442,6 +442,9 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
 - A lock left by a crash is taken over under a guard file (`<lock>.takeover`), and only if it is unchanged, so two runs
   started together after a crash can't both hold it: one exits 2. The take-over prints a warning naming the old process id.
   The guard holds its run's process id, and a guard left by a run that has ended is removed the same way, with a warning.
+  On Windows a lock or guard whose process id now belongs to a process that started after it was written (a power cut, then
+  a restart) is taken over the same way, with a warning saying the id was reused; elsewhere such a lock gives exit 2 naming
+  that process: delete the lock when no run is going.
   Only a guard holding no process id (a crash in the instant between creating it and writing the id) gives exit 2 with a
   message naming that file: delete it when no run is going.
 

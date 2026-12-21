@@ -314,7 +314,10 @@ or scripts.
 
 A lock is a file created exclusively that holds the owner's process id. A lock whose process is gone is taken over, under a
 guard file created exclusively (`<lock>.takeover`, holding the taker's process id) and only if it still holds the id judged
-stale, with a warning naming that id. A guard whose process is gone is removed the same way, with a warning. No `fcntl`, so it works on Windows. The study lock is taken once per command and fails at once (exit 2). The ledger lock is
+stale, with a warning naming that id. So is a lock whose live process started more than 2 s after the lock was last written:
+it can't have written it, so the id was reused after a restart (CONVENTIONS §3). The start is Windows' creation time, which
+a clock step can't move; where it can't be read (off Windows, no access) a live id stays busy. A guard whose process is gone,
+or was reused, is removed the same way, with a warning. No `fcntl`, so it works on Windows. The study lock is taken once per command and fails at once (exit 2). The ledger lock is
 taken for every read and add and waits up to 10 seconds.
 
 ### Recorded conditions (WAF: reliability)
@@ -410,6 +413,7 @@ plateau share at least 0.8. All four must pass.
 | The holdout is unpinned until the first backtest run (any `backtest.run`, not only an opening) pins it, so until then its start moves as the data grows. | After a data update an old study can't be resumed or re-reported; its last `report.json` stays. | Start a new study under a new name after a data update. |
 | The fingerprint's data hash names each stock by the symbol it holds now (`backtest/data.py`; kept, owner's decision). | An NSE rename after the holdout start changes the in-sample data hash, so `resume`, `gate` and `report` refuse a study begun before it. | Start a new study under a new name after a rename. |
 | A crash inside a lock take-over, between creating the guard file `<lock>.takeover` and writing its process id, leaves a guard holding no id. | That lock gives exit 2 until the guard is removed. | Delete the file the message names when no run is going. |
+| Off Windows the lock reads no process start time (CONVENTIONS §3). | A study lock whose process id a restart gave to another running process gives exit 2. | Delete the `.lock` the message names when no run is going. |
 | A guard left by a crash is cleared by reading it and then deleting it (app and hpo alike). | If two runs find the same dead guard at the same moment, both can take the lock over. It needs a crash inside a take-over, then two runs starting together. | Accepted: rare, and the next run sees one holder again. |
 | PBO uses the feasible search tries only; a study with few feasible tries has a weak PBO. | PBO may fail or be noisy for small studies. | Use enough tries (the examples use 120). |
 | The deflated Sharpe's N counts every distinct try for life, cost ablations included. | N only grows, so later studies face a harder bar. | Intended: counting more is the conservative side. |

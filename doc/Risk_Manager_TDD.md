@@ -577,7 +577,7 @@ One email per run through the same SMTP settings and credentials as the other sy
 
 ## Cross-cutting behaviour
 
-**Concurrency.** All three stages take `app/data/risk/.lock` at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or holding no PID and written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Run never takes the Analyst's or Ticker Data's lock; it only checks that `market/.lock` is not held by a running process. Every file write goes to a temp file and is atomically renamed.
+**Concurrency.** All three stages take `app/data/risk/.lock` at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age, unless (on Windows) that process started after the lock was last written, so its PID was reused; one whose process has ended, or holding no PID and written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Run never takes the Analyst's or Ticker Data's lock; it only checks that `market/.lock` is not held by a running process. Every file write goes to a temp file and is atomically renamed.
 
 **Idempotency.** Run is idempotent per asOf (see "Run gate"). Evaluate appends NAV rows keyed by date, so a rerun replaces the row for the same date rather than duplicating it. Surveillance is idempotent per date.
 
@@ -687,7 +687,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 | No cash_flows.csv OPENING row | Run fails fast naming the file |
 | ATR cannot be computed (fewer than 21 rows) | Upper clamp used, warning |
 | Held ticker in no bucket file and never seen in one | bucketFallback used, warning |
-| Stale lock | A lock whose process has ended, or holding no PID and written before the last boot, is taken over and logged with its PID; a live lock gives exit 2 "busy" |
+| Stale lock | A lock whose process has ended or started after the lock was written (a reused PID), or holding no PID and written before the last boot, is taken over and logged with its PID; a live lock gives exit 2 "busy" |
 | Evaluate fails | Logged and digested; signals and state are unaffected |
 | Email send fails | Logged; run result unaffected |
 | Ladder file corrupt or missing | Run fails, no signals; restore from `backup/` or delete to restart from the current NAV (deletion resets the peak, so use `restartFrom`) |

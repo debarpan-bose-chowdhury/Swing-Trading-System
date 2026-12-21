@@ -268,7 +268,7 @@ class RunStageTests(Env):
         lock.write_text(str(os.getppid()))
         old = time.time() - 7 * 3600
         os.utime(lock, (old, old))
-        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400):
+        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400), patch("app.fileio._started", return_value=time.time() - 30 * 86400):
             self.assertEqual(self.stage(lambda *a: None), 2)
         self.assertEqual(lock.read_text(), str(os.getppid()))
 

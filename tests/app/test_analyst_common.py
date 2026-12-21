@@ -222,7 +222,7 @@ class RunStageTests(unittest.TestCase):
         lock.write_text(str(os.getppid()))
         old = time.time() - 7 * 3600
         os.utime(lock, (old, old))
-        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400):
+        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400), patch("app.fileio._started", return_value=time.time() - 30 * 86400):
             code, _ = self.run_stage(lambda *a: None)
         self.assertEqual(code, 2)
         log = (self.root / "app/data/logs/analyst_signals_2026-10-02.log").read_text(encoding="utf-8")

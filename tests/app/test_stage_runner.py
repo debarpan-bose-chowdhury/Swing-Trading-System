@@ -220,7 +220,7 @@ class ReplayIsReadOnly(SignalsEnv):
     def test_a_live_run_still_waits_for_the_lock(self):
         old = time.time() - 3600
         os.utime(self.analyst / ".lock", (old, old))
-        with patch("app.fileio._boot_time", return_value=time.time() - 86400):
+        with patch("app.fileio._boot_time", return_value=time.time() - 86400), patch("app.fileio._started", return_value=time.time() - 30 * 86400):
             self.assertEqual(main("app.analyst.signals")[0], 2)
 
 
