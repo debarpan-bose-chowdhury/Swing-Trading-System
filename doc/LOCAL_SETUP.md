@@ -44,7 +44,7 @@ uv run pytest tests/app             # offline: NSE and the broker are faked (the
 uv run pytest tests/portfolio -q     # offline: the broker is faked
 uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q
 python -m portfolio check || echo "FAILED: portfolio"
-for m in app.analyst.signals app.analyst.ledger \
+for m in app.analyst.signals \
          app.risk.run app.risk.surveillance app.risk.evaluate; do
   python -m $m --check || echo "FAILED: $m"
 done
@@ -54,14 +54,14 @@ The same check loop in cmd (in a `.bat` file, write `%%m` for `%m`):
 
 ```bat
 python -m portfolio check || echo FAILED: portfolio
-for %m in (app.analyst.signals app.analyst.ledger app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
+for %m in (app.analyst.signals app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
 ```
 
-`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `app.analyst.ledger` and `portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.risk.run`: `cash_flows.csv`) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
+`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.risk.run`: `cash_flows.csv`) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
-Only needed for the portfolio sync (the Ledger), the broker probe and SmartAPI market data (`ANGEL_*`) and for digest emails (`SMTP_*`).
+Only needed for the portfolio sync, the broker probe and SmartAPI market data (`ANGEL_*`) and for digest emails (`SMTP_*`).
 
 ```bash
 cp .env.example .env     # .env is git-ignored
@@ -98,7 +98,7 @@ uv run --project marketdata python -m marketdata update     # daily, after 20:00
 uv run --project marketdata python -m marketdata status     # what is stored and why it is behind
 
 # Risk / analyst
-python -m app.analyst.ledger            # the portfolio sync (same as python -m portfolio sync); needs ANGEL_* (read-only broker client)
+python -m portfolio sync               # the daily broker sync; needs ANGEL_* (read-only broker client); scheduled by: python -m portfolio schedule --install
 python -m portfolio status              # the record: last sync, both parts, cash, whether it verifies
 python -m app.risk.surveillance         # daily, after the update
 python -m app.analyst.signals           # Fridays

@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from app.analyst import common, costs, ledger, signals
+from app.analyst import common, costs, signals
 from app.cli import Gate
 from app.shared import market
 from app.shared.clock import IST
@@ -179,17 +179,15 @@ class RunStageTests(unittest.TestCase):
         self.assertEqual(code, 0)
         send.assert_not_called()
 
-    def test_a_store_the_update_holds_is_a_gate_in_every_stage(self):
+    def test_a_store_the_update_holds_is_a_gate(self):
         """marketdata's Busy on a stage's first read exits 3 (retried) without a status or mail, never 1 (review I5)."""
         md = make_store(self.root, [bars("AAA", weekdays("2026-09-01", "2026-10-01"))], holidays=["2026-10-02"])
         self.addCleanup(md.close)
-        stages = (lambda c, now, log, report, a: ledger.run(c, now, log, report, a, broker=object(), md=md),
-                  lambda c, now, log, report, a: signals.run(c, now, log, report, argparse.Namespace(as_of=None, force=False), md))  # fmt: skip
-        for n, fn in enumerate(stages):
-            with self.subTest(n), patch.object(type(md), "calendar", side_effect=Busy("held")):
-                code, send = self.run_stage(fn)
-            self.assertEqual(code, 3)
-            send.assert_not_called()
+        stage = lambda c, now, log, report, a: signals.run(c, now, log, report, argparse.Namespace(as_of=None, force=False), md)  # noqa: E731 - the stage as run_stage takes it
+        with patch.object(type(md), "calendar", side_effect=Busy("held")):
+            code, send = self.run_stage(stage)
+        self.assertEqual(code, 3)
+        send.assert_not_called()
         self.assertFalse((self.root / "app/data/analyst/analyst_status.json").exists())
 
     def test_no_store_exits_1_with_one_line_naming_the_path_and_the_backfill(self):
@@ -203,7 +201,7 @@ class RunStageTests(unittest.TestCase):
         with patch.dict(os.environ, {"MARKETDATA_HOME": str(home)}), patch("app.stage.datetime") as dt, \
                 patch("app.shared.mailer.send") as send, contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:  # fmt: skip
             dt.now.return_value = NOW
-            common.run_stage("ledger", ledger.run, argv=[])
+            common.run_stage("signals", lambda c, now, log, report, a: market.open_market().calendar(), argv=[])
         line = f"no market data store at {home / 'marketdata.duckdb'}: run python -m marketdata backfill first"
         self.assertEqual(cm.exception.code, 1)
         self.assertIn(f"FATAL: {line}", send.call_args.args[2])

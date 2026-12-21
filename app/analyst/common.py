@@ -1,4 +1,4 @@
-"""Shared helpers for the Stock Analyst stages (signals, and later ledger/probe)."""
+"""Shared helpers for the Stock Analyst stages (signals and probe)."""
 
 import json
 import re

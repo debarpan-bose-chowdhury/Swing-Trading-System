@@ -215,3 +215,15 @@ def test_correct_only_an_estimated_sale():
 def test_pieces_know_their_part():
     b = fold(Book("p", 0.0), [fill("Buy", "A", 2, 10.0, part="own"), fill("Sell", "A", 2, 11.0, D2, part="own")])
     assert [pc.part for pc in b.pieces] == ["own"]
+
+
+def test_a_late_split_or_bonus_leaves_lots_bought_on_or_after_its_ex_date():
+    """An action that reaches the record after the ex-date's fills (the store a day behind) scales only the older lots."""
+    b = fold(Book("p", 100_000.0), [fill("Buy", "A", 10, 100.0, D1), fill("Buy", "A", 5, 20.0, D2),
+                                    ev("Split", D2, key="sp", ticker="A", ratio=5.0, source="STORE_ACTION")])
+    p = b.position("A")
+    assert [(lot.qty, lot.price, lot.acquired) for lot in p.lots] == [(50, 20.0, D1), (5, 20.0, D2)]
+    assert (p.qty, round(p.avg * p.qty, 6)) == (55, 1100.0)  # the holding's cost is unchanged
+    b = fold(Book("p", 100_000.0), [fill("Buy", "A", 10, 100.0, D1), fill("Buy", "A", 4, 50.0, D3),
+                                    ev("Bonus", D2, key="bn", ticker="A", ratio=2.0, source="STORE_ACTION")])
+    assert [(lot.qty, lot.acquired) for lot in b.position("A").lots] == [(10, D1), (10, D2), (4, D3)]  # bonus lot before the later buy

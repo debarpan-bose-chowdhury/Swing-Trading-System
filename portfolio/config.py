@@ -3,6 +3,7 @@ refused by its path, so a typo is never ignored), and the record's home. Relativ
 Secrets are never in config."""
 
 import os
+import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,7 +13,7 @@ from app.fileio import read_json
 PACKAGED = Path(__file__).with_name("config.json")
 REPO = Path(__file__).resolve().parents[1]
 FREE_KEYS = {"_comment"}
-FILES = ("seedFile", "cashFlowsFile", "costsFile")
+FILES = ("seedFile", "cashFlowsFile", "costsFile", "mailFile")
 NULLABLE = {"home"}
 
 
@@ -50,7 +51,7 @@ def _check(cfg: dict, packaged: dict) -> None:
             raise ValueError(f"config broker.{key} must be like {default!r} (a {type(default).__name__}{above}), got {cfg['broker'][key]!r}")
     if not all(isinstance(s, str) and s for s in cfg["ignoreSymbols"]):
         raise ValueError(f"config ignoreSymbols must list symbols, got {cfg['ignoreSymbols']!r}")
-    for key in ("snapshotRetentionDays", "backupRetentionDays"):
+    for key in ("snapshotRetentionDays", "backupRetentionDays", "actionGraceDays"):
         if not (isinstance(cfg[key], int) and not isinstance(cfg[key], bool) and cfg[key] >= 1):
             raise ValueError(f"config {key} must be a whole number of days, 1 or more, got {cfg[key]!r}")
     if not cfg["observedQtyFields"] or not all(isinstance(f, str) for f in cfg["observedQtyFields"]):
@@ -58,6 +59,9 @@ def _check(cfg: dict, packaged: dict) -> None:
     for key in FILES:
         if not isinstance(cfg[key], str) or not cfg[key]:
             raise ValueError(f"config {key} must be a file path")
+    at = cfg["syncAfter"]
+    if not (isinstance(at, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at)):
+        raise ValueError(f"config syncAfter must be HH:MM IST, got {at!r}")
     if cfg["home"] is not None and not isinstance(cfg["home"], str):
         raise ValueError(f"config home must be null or a folder, got {cfg['home']!r}")
 

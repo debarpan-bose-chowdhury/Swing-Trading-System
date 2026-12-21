@@ -23,9 +23,9 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Commands
 - Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop). Every `uv run` command here is the same in cmd and bash; run it from the repo root.
-- Daily order: `app.analyst.ledger` 16:30 (the portfolio sync) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.risk.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
+- Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.risk.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
 - Fridays: `app.analyst.signals` 21:30 -> `app.risk.run` 21:45 (daily) -> `app.risk.evaluate` 22:30 (daily)
-- Optional: `app.analyst.ledger` needs `ANGEL_*`; probes `app.analyst.probe --check-broker`, `app.risk.probe --check-nse` (diagnostic only: the lists come from the store)
+- Optional: probes `app.analyst.probe --check-broker`, `app.risk.probe --check-nse` (diagnostic only: the lists come from the store)
 - Replay: `app.analyst.signals --as-of YYYY-MM-DD` (read-only)
 
 ## Market data (sibling `marketdata/`, owns every price, action, list and calendar)
@@ -39,7 +39,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Portfolio (sibling `portfolio/`, the one record of fills, lots, cash, corporate actions, P&L, NAV and open orders)
 - Docs: `doc/portfolio/guide.md`, `doc/portfolio/architecture.md`, `doc/portfolio/adr/`. Part of the root project (no own install).
-- Commands: `uv run python -m portfolio sync [--force] | status [--json] | verify | export | check`. The 16:30 Ledger stage (`app.analyst.ledger`) runs the same sync with the digest email. Tests: `uv run pytest tests/portfolio`.
+- Commands: `uv run python -m portfolio sync [--force] [--scheduled] | schedule --install|--show|--remove [--at HH:MM] | status [--json] | verify | export | check`. `sync` needs `ANGEL_*` and mails its lines to `app/config/analyst.json`'s mail block; `--scheduled` reports busy, not ready and before `syncAfter` as 0. Tests: `uv run pytest tests/portfolio`.
 - `portfolio/core/` imports only the standard library (`tests/portfolio/test_boundary.py`); `app/`, `backtest/` and `hpo/` use `portfolio.api`, its adapters, `portfolio.sim` and the core only (`test_layers`); the live app meets it in `app.shared.record`.
 - The record is append-only: never edit `portfolio.sqlite` by hand (`verify` catches it and every write is refused until it verifies). `PORTFOLIO_HOME` must be outside OneDrive and outside the repo.
 - The broker client (`portfolio/adapters/angelone.py`) is read only: never add an order, GTT or portfolio-write route.

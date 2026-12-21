@@ -9,11 +9,20 @@ Quantities decide, over both parts together. A gap is one of:
   partial sale is not verified yet), else the last LTP, else the broker's average. It goes to the part routing gives a buy.
 - MISSED_SELL: a `Sell` ESTIMATED at the last known LTP (the book's average when none); from the strategy part first when an
   open SELL intent names the ticker, otherwise from the own part first. A later Correct event replaces the estimate.
-- ACTION_GAP: the gap looks like a corporate action: one with its ex-date since the last sync explains it (the broker has not
-  applied it yet), or the holding's value is unchanged within tolerance (the store does not have it). Nothing is booked, so
-  no trade, cash or P&L is invented; the ticker is returned as held back and the sync is partial until the broker or the
-  store catches up. A gap that stays is Deba's to fix (a Move or a correction, or the market data store).
-- UNPRICED: a missed buy with no positive price from any source: not booked, held back like an ACTION_GAP.
+- A split or bonus the broker and the store meet at different times (ADR 0009). The depository credits the new shares a day or
+  more after the ex-date, and the store can learn of an action a day or more late, so the two can disagree for a while:
+  - AWAITING_CREDIT: the record has applied a split or bonus of the last `grace_days` (its ex-date) that explains the gap and
+    Angel One has not credited it yet. Nothing is booked: the record is right and the broker is late.
+  - CREDIT_OVERDUE: the same gap, older than `grace_days`. Still nothing booked (the shares are owed, not sold); the ticker is
+    held back and the sync is partial, for Deba to ask Angel One.
+  - AWAITING_STORE: the broker shows a new quantity at the same holding value (within `tol`), and the store has no action
+    for it. Nothing is booked for `grace_days` from the first sync that saw it (the store usually catches up and its action
+    settles the gap).
+  - INFERRED_SPLIT: the store still has nothing after `grace_days`: a `Split` sourced BROKER_AVG is booked, dated the day the
+    gap was first seen, at the ratio the broker's quantity gives the shares held before that day. When the store's own split
+    or bonus for the ticker arrives later, the sync reverses this one and books the store's. When no ratio fits (the shares
+    bought since that day leave none), the gap is a trade: MISSED_BUY or MISSED_SELL below.
+- UNPRICED: a missed buy with no positive price from any source: not booked, held back.
 
 A split floors each part's lots separately, so a holding in both parts can be a share short of the broker after a split
 with a fraction (3 + 3 shares at 1.5 make 4 + 4, the broker 9): reconcile books that share as a missed buy.
@@ -21,6 +30,7 @@ with a fraction (3 + 3 shares at 1.5 make 4 + 4, the broker 9): reconcile books 
 
 import math
 from collections.abc import Callable, Mapping
+from datetime import date
 
 from portfolio.core.book import Book
 from portfolio.core.events import Event
@@ -28,6 +38,7 @@ from portfolio.core.routing import has_intent, route
 
 Bar = tuple[float, float, float]  # the day's low, high and close
 TOLERANCE = 0.01  # the holding's value at the broker within 1% of the book's: a corporate action, not a trade
+GRACE_DAYS = 10  # calendar days a split or bonus may take to reach the broker or the store (SEBI: credit within days of the record date)
 
 
 def _held(book: Book, ticker: str) -> tuple[int, float]:
@@ -68,25 +79,48 @@ def missed_buy_price(book_qty: int, book_avg: float, broker_qty: int, broker_avg
 
 def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, run_id: str,
               last_ltp: Callable[[str], float | None], day_bar: Callable[[str], Bar | None],
-              actions: Mapping[str, float], first_sync: bool, ignore: frozenset[str] = frozenset(),
-              tol: float = TOLERANCE) -> tuple[list[Event], list[str], set[str]]:
-    """(events that make book match observed, digest lines, tickers held back) for day. observed: ticker -> (qty, average
-    price) at the broker. actions: ticker -> ratio of a split or bonus with its ex-date since the last sync."""
+              actions: Mapping[str, tuple[float, str]], first_sync: bool, ignore: frozenset[str] = frozenset(),
+              tol: float = TOLERANCE, grace_days: int = GRACE_DAYS,
+              waiting_since: Mapping[str, str] | None = None) -> tuple[list[Event], list[str], set[str], dict[str, str]]:
+    """(events that make book match observed, digest lines, tickers held back, tickers awaiting the store -> the day the wait
+    started) for day. observed: ticker -> (qty, average price) at the broker. actions: ticker -> (ratio, ex-date) of the record's
+    newest split or bonus from the store (its age decides AWAITING_CREDIT or CREDIT_OVERDUE). waiting_since: the last sync's
+    awaiting map, so a store wait is counted from the first sync that saw the gap."""
     if book.pending:
         raise RuntimeError("reconcile after the session is closed: the book has pending fills")
-    events, lines, held_back = [], [], set()
+    events, lines, held_back, waiting = [], [], set(), {}
+    since_of = dict(waiting_since or {})
     tickers = {t for part in ("strategy", "own") for t in book.positions(part)} | {t for t, (q, _) in observed.items() if q > 0}
     for t in sorted(tickers):
         bq, ba = _held(book, t)
         oq, oa = observed.get(t, (0, 0.0))
         if oq == bq:
             continue
-        if explained(bq, oq, actions.get(t)) or _value_kept(bq, ba, oq, oa, tol):
-            why = "a corporate action since the last sync explains it" if explained(bq, oq, actions.get(t)) else \
-                "the holding's value is unchanged, so it looks like a corporate action the market data store does not have"
-            lines.append(f"ACTION_GAP {t}: book {bq}, broker {oq}: {why}; nothing booked until the broker or the store catches up")
-            held_back.add(t)
+        ratio, ex = actions.get(t, (None, None))
+        if explained(bq, oq, ratio):
+            if _days(ex, day) <= grace_days:
+                lines.append(f"AWAITING_CREDIT {t}: book {bq}, broker {oq}: the split or bonus of {ex} is in the record and Angel One "
+                             "has not credited it yet; nothing booked")
+            else:
+                held_back.add(t)
+                lines.append(f"CREDIT_OVERDUE {t}: book {bq}, broker {oq}: the split or bonus of {ex} is still not credited after "
+                             f"{grace_days} days; nothing booked; ask Angel One")
             continue
+        if _value_kept(bq, ba, oq, oa, tol):
+            since = since_of.get(t, day)
+            if _days(since, day) < grace_days:
+                waiting[t] = since
+                lines.append(f"AWAITING_STORE {t}: book {bq}, broker {oq} at the same holding value since {since}: a split or bonus "
+                             f"the market data store does not have yet; nothing booked for up to {grace_days} days")
+                continue
+            inferred = _inferred_split(book, t, bq, oq, since, run_id)
+            if inferred is not None:
+                events.append(inferred)
+                lines.append(f"INFERRED_SPLIT {t}: book {bq} -> broker {oq}: the store has no action after {grace_days} days, so a split "
+                             f"of {inferred.get('ratio'):g} from {since} is booked from Angel One's quantity; the store's own action "
+                             "replaces it when it arrives (a bonus issue then gets its zero-cost lot)")
+                continue
+            # no ratio explains it once the shares bought since are counted: the gap is a trade, booked below
         if oq > bq:
             unknown = first_sync and bq == 0
             if unknown:
@@ -117,4 +151,19 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
             left -= take
         lines.append(f"MISSED_SELL {t}: book {bq} -> broker {oq}, {bq - oq} share(s) booked at an estimated {price:.2f}; "
                      "correct it from the contract note (corrections.csv)")
-    return events, lines, held_back
+    return events, lines, held_back, waiting
+
+
+def _days(start: str, end: str) -> int:
+    return (date.fromisoformat(end) - date.fromisoformat(start)).days
+
+
+def _inferred_split(book: Book, t: str, bq: int, oq: int, since: str, run_id: str) -> Event | None:
+    """A Split dated since (the first day the gap was seen) on the shares held before it, at the ratio that turns them into what
+    the broker shows less the shares bought since; None when no such ratio exists (the gap is then a trade)."""
+    later = sum(lot.qty for part in ("strategy", "own") if (p := book.position(t, part)) for lot in p.lots if lot.acquired >= since)
+    before, after = bq - later, oq - later
+    if before <= 0 or after <= 0 or after == before:
+        return None
+    return Event(book.portfolio, "strategy", since, "Split", f"ACT-{t}-{since}-split-BROKER", {"ticker": t, "ratio": after / before},
+                 "BROKER_AVG", run_id)

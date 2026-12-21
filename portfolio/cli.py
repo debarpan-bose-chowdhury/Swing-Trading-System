@@ -1,7 +1,11 @@
 """python -m portfolio: the record's commands. Exit codes are the repo's (app.cli, CLAUDE.md): 0 done (a partial sync too: its
 lines say what is missing), 1 failed or refused (a broken record included), 2 busy (another writer holds the lock), 3 gate.
+sync --scheduled (the task's own) exits 0 for busy, gate and a time before syncAfter: the task's next trigger runs it again, and
+only a real failure (1) asks Task Scheduler for a restart. A sync that ran mails its lines to the mail block of mailFile (as the
+app's digests), and a failure only when it is not the same as the one before.
 
-    sync [--force]    the daily sync with Angel One (read-only broker client) and the market data store
+    sync [--force] [--scheduled]   the daily sync with Angel One (read-only broker client) and the market data store
+    schedule --install|--show|--remove [--at HH:MM]   the Windows Task Scheduler task that runs the sync at least once a day
     status [--json]   the last sync, the holdings of each part, cash, and whether the record verifies
     verify            walk the hash chain and replay every portfolio against its snapshots (exit 1 naming the first bad seq)
     export            rewrite the Excel copies in <home>/exports from the record
@@ -12,12 +16,14 @@ lines say what is missing), 1 failed or refused (a broken record included), 2 bu
 import argparse
 import json
 import logging
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.cli import FAILED, OK, Busy, Gate, Refused, exit_code, parser
+from app.fileio import read_json, write_text_atomic
 from portfolio import config
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -31,6 +37,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command")
     s = sub.add_parser("sync", help="the daily sync with the broker and the market data store")
     s.add_argument("--force", action="store_true", help="sync again a day already synced (adds nothing twice)")
+    s.add_argument("--scheduled", action="store_true", help="for the scheduled task: exit 0 when busy, not ready or before syncAfter")
+    sc = sub.add_parser("schedule", help="the Windows Task Scheduler task that runs the sync daily, at start-up and at log-on")
+    what = sc.add_mutually_exclusive_group(required=True)
+    for action in ("install", "show", "remove"):
+        what.add_argument(f"--{action}", action="store_const", const=action, dest="action")
+    sc.add_argument("--at", default="16:30", help="the daily start, HH:MM IST (default 16:30, after the close)")
     st = sub.add_parser("status", help="the last sync, holdings, cash and whether the record verifies")
     st.add_argument("--json", action="store_true", help="one JSON object instead of lines")
     sub.add_parser("verify", help="check the record's hash chain and snapshots")
@@ -62,8 +74,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return COMMANDS[command](args, cfg, env, now)
     except (Busy, Gate) as e:
         print(f"{'busy' if isinstance(e, Busy) else 'not ready'}: {e}", file=sys.stderr)
-        log.info("exit %d: %s", exit_code(e), e)
-        return exit_code(e)
+        code = OK if getattr(args, "scheduled", False) else exit_code(e)  # the scheduled task's next trigger tries again
+        log.info("exit %d: %s", code, e)
+        return code
     except Exception as e:  # one line on stderr; the traceback goes to the command's log (or after the line when it keeps none)
         plain = isinstance(e, (ValueError, OSError, Refused))
         print(f"error: {e}" if plain else f"error: {type(e).__name__}: {e}", file=sys.stderr)
@@ -108,16 +121,64 @@ def _sync(args, cfg: dict, env, now: datetime) -> int:
     from portfolio.api import run_sync
     from portfolio.services.sync import SyncReport
 
+    ist = now.astimezone(IST)
+    if args.scheduled and ist.strftime("%H:%M") < cfg["syncAfter"]:
+        print(f"portfolio sync: before {cfg['syncAfter']} IST the day's tradebook is not final; the evening's trigger syncs it")
+        return OK
     report = SyncReport()
     try:
         run_sync(now, log, report, force=args.force, env=env)
+    except (Busy, Gate):
+        raise
+    except Exception as e:  # the digest names it, then main reports it as every command does
+        report.error = str(e) or repr(e)
+        _mail(cfg, env, report, ist)
+        raise
     finally:
         for line in report.lines:
             print(line)
     if report.quiet:
         print("portfolio sync: nothing to do (not a trading day, or the day is already synced; --force syncs again)")
+    else:
+        _mail(cfg, env, report, ist)
     print(f"portfolio sync: {report.status()}" + (f": {report.error}" if report.error else ""))
     return FAILED if report.error else OK
+
+
+MAIL_STATE = "last_mail.json"  # in the home: a digest of the last mail that was sent
+
+
+def _mail(cfg: dict, env, report, now: datetime) -> None:
+    """The sync's lines to the mail block of cfg's mailFile, best effort (a failure here is logged, never the sync's result). A
+    mail with the same status and lines as the last one sent is not sent again: the task retries every 30 minutes, and a partial
+    or failed day would otherwise mail each time (market data's digest does the same)."""
+    import hashlib
+
+    from portfolio.adapters.marketdata import send_mail
+
+    state = Path(cfg["home"]) / MAIL_STATE
+    lines = [*report.lines, *([f"FATAL: {report.error}"] if report.error else [])]
+    digest = hashlib.sha256(json.dumps([now.date().isoformat(), report.status(), lines]).encode()).hexdigest()
+    try:
+        if state.is_file() and (read_json(state) or {}).get("digest") == digest:
+            log.info("the same status and lines as the last mail; not mailed again")
+            return
+        mail = (read_json(Path(cfg["mailFile"])) or {}).get("mail")
+        sent = send_mail(mail, f"[Portfolio] sync {report.status().upper()} {now.date().isoformat()}",
+                         "\n".join([f"Run date: {now.date().isoformat()}", *lines]), os.environ if env is None else env)
+        if sent:  # an unsent mail (not set, or SMTP down) leaves the state, so the next run tries again
+            state.parent.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(state, json.dumps({"digest": digest, "status": report.status(), "day": now.date().isoformat()}))
+    except (OSError, ValueError) as e:  # a mailFile that does not read, or a state file that can't be written
+        log.warning("the sync's mail was not sent: %r", e)
+
+
+def _schedule(args, cfg: dict, env, now: datetime) -> int:
+    from portfolio.adapters.marketdata import sync_task, sync_task_xml
+
+    env = os.environ if env is None else env
+    name, domain = env.get("USERNAME"), env.get("USERDOMAIN")
+    return sync_task(args.action, sync_task_xml(config.REPO, args.at, f"{domain}\\{name}" if name and domain else name or None))
 
 
 def _status(args, cfg: dict, env, now: datetime) -> int:
@@ -174,4 +235,4 @@ def _export(args, cfg: dict, env, now: datetime) -> int:
     return OK
 
 
-COMMANDS = {"check": _check, "sync": _sync, "status": _status, "verify": _verify, "export": _export}
+COMMANDS = {"check": _check, "sync": _sync, "status": _status, "verify": _verify, "export": _export, "schedule": _schedule}

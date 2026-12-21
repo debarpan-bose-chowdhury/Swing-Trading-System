@@ -58,6 +58,9 @@ setx PORTFOLIO_HOME D:\Portfolio
 | `ignoreSymbols` | [] | Tickers always routed to your own part |
 | `observedQtyFields` | ["quantity"] | Which holdings fields count as held shares |
 | `snapshotRetentionDays`, `backupRetentionDays` | 90, 30 | How long raw replies and backups are kept |
+| `actionGraceDays` | 10 | Calendar days a split or bonus may take to reach Angel One or the store before the sync acts (section 9) |
+| `syncAfter` | "15:45" | The scheduled sync does nothing before this time (IST): the day's tradebook is not final before the close |
+| `mailFile` | `app/config/analyst.json` | The file whose `mail` block the sync's digest goes to (the app's digest settings) |
 | `broker` | Angel One settings | Timeouts, retries, call gap and client IP fields; never secrets |
 
 A relative path is read from the repository folder. Secrets are never in the settings: the `ANGEL_*` values come from the
@@ -91,19 +94,35 @@ starts again with it.
    .venv\Scripts\python.exe -m portfolio verify
    ```
    `status` should show both parts with the quantities Angel One shows, and `verify` should say the record verifies.
+7. Schedule the daily sync (section 5) and, if the old Ledger task is still in Task Scheduler, delete it.
 
 ## 5. The daily sync
 
-The scheduled Ledger task (Mon to Fri 16:30 IST, hourly retry until 20:30) runs `python -m app.analyst.ledger`, which is the
-portfolio sync run as an analyst stage: same task, same retries, same digest email. You can also run it by hand:
+The sync schedules itself, as the market data update does (ADR 0010). Install the task once, in cmd opened as administrator
+in the repository folder:
+
+```
+.venv\Scripts\python.exe -m portfolio schedule --install
+.venv\Scripts\python.exe -m portfolio schedule --show
+```
+
+The task "Portfolio Sync" runs daily at 16:30 IST and every 30 minutes until 23:30, at start-up and at log-on; a start missed
+while the PC was off runs as soon as it is back. So the day is synced if the PC is on at any point that evening. `--at 17:00`
+moves the start; `schedule --remove` deletes the task. The old Ledger stage is gone: delete its task in Task Scheduler
+(`schtasks /Delete /TN "<its name>"`).
+
+The task runs `python -m portfolio sync --scheduled`, which exits 0 before `syncAfter` (15:45), on a non-trading day, on a day
+already synced, and when busy or not ready (the next trigger tries again), so Task Scheduler's result is 1 only for a real
+failure. After a sync that ran it mails its lines to the `mail` block of `mailFile`; a retry that ends with the same status and
+lines (a failure or a partial day that has not changed) is not mailed again. You can also run it by hand:
 
 ```
 .venv\Scripts\python.exe -m portfolio sync
 .venv\Scripts\python.exe -m portfolio sync --force
 ```
 
-A non-trading day, or a day already synced, does nothing (`--force` syncs again; nothing is added twice). The risk run waits
-for a good sync of its day: it is a gate (exit 3, retried) until the sync for that day is ok or partial.
+`--force` syncs a day again; nothing is added twice. The risk run waits for a good sync of its day: it is a gate (exit 3,
+retried) until the sync for that day is ok or partial.
 
 ## 6. Your input files
 
@@ -147,7 +166,11 @@ bad row when one fails.
 | `MISSED_BUY` | Angel One holds more than the record and no fill explains it; booked at the price implied by Angel One's average (the day's close when that is not usable) | Nothing, or a correction if the price is wrong |
 | `MISSED_SELL` | Angel One holds fewer; booked as an ESTIMATED sale at the last known price | Add the real price in `corrections.csv` |
 | `UNSEEDED` | First sync: a holding the seed file did not name, booked in your own part | Move it with `moves.csv` if it is the strategy's |
-| `ACTION_GAP` | The gap looks like a split or bonus that Angel One or the store has not caught up with; nothing booked | Wait a day; if it stays, look at the ticker |
+| `STORE_ACTION` | The store's split or bonus replaced a split the record had inferred from Angel One (INFERRED_SPLIT) | Nothing |
+| `AWAITING_CREDIT` | The record has a split or bonus Angel One has not credited yet (the depository takes a few days); nothing booked | Nothing; it settles when Angel One credits the shares |
+| `CREDIT_OVERDUE` | The same, still not credited after `actionGraceDays`; the ticker is held back and the sync is partial | Ask Angel One about the missing shares |
+| `AWAITING_STORE` | Angel One shows a new quantity at the same value (a split or bonus) and the store has no action for it yet; nothing booked | Nothing; the store usually catches up within days |
+| `INFERRED_SPLIT` | The store still had nothing after `actionGraceDays`, so a split at Angel One's ratio was booked (source BROKER_AVG); if the store later has the action, the sync replaces this one with it | Nothing; check the ratio if it looks odd |
 | `UNPRICED` | A missing buy with no usable price; nothing booked | Look at the ticker |
 | `SELL_WITHOUT_SIGNAL` | A sale with no open sell order, booked from the strategy part | Move it back with `moves.csv` if it was yours |
 | `FLAG ...` | A rule the book applied (a sale capped at what was held, a fraction of a share paid in cash) | Read the line |

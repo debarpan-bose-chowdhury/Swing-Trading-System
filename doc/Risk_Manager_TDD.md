@@ -609,6 +609,8 @@ One email per run through the same SMTP settings and credentials as the other sy
 
 app/config/risk.json holds every tunable. The values below are the ones you chose in the Q&A.
 
+Since 21 Dec 2026 `risk.json` no longer has the `capital` block (the cash-flow file is the portfolio's setting), `surveillance.sources`, `surveillance.runTime`, `surveillance.retryUntil`, `evaluator.riskFreeAsOf`, `signals.runTime` or `paths.upstreamStorage`: no code read them. The sample below is the original design.
+
 ```
 {
   "placeholders": false,

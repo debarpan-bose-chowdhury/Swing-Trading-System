@@ -14,8 +14,8 @@ typed into the cash-flow file. The market data store already holds raw prices wi
 ## Decision
 
 Each sync books the store's splits, bonus issues and dividends with ex-dates since the last sync for the held tickers, on
-each lot. The broker's holdings stay a cross-check: a gap that a recent action explains is held back as ACTION_GAP rather
-than booked as a missed buy or sell. The shadow gets the same actions.
+each lot. The broker's holdings stay a cross-check: a gap that a split or bonus explains is never booked as a missed buy or
+sell (ADR 0009 says how it settles). The shadow gets the same actions.
 
 ## Consequences
 

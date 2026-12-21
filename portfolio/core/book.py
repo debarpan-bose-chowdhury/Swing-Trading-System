@@ -190,21 +190,28 @@ class Book:
         t, flags = e.get("ticker"), []
         for part in ("strategy", "own"):
             p = self.position(t, part)
-            if p:
-                amount = p.qty * float(e.get("perShare"))
+            qty = sum(lot.qty for lot in p.lots if lot.acquired < e.day) if p else 0  # shares bought on the ex-date earn none
+            if qty:
+                amount = qty * float(e.get("perShare"))
                 self.income.append((e.day, part, t, amount))
                 if part == "strategy":
                     self._cash = cents(self._cash + amount)
         return flags
 
     def _scale(self, e: Event, fn) -> list[str]:
+        """A split or bonus on the lots bought before its ex-date: a lot bought on or after it is already in the new shares (the
+        action reached the record a day or more late, after that day's fills)."""
         t, flags = e.get("ticker"), []
         for part in ("strategy", "own"):
             p = self.position(t, part)
             if not p:
                 continue
+            before = deque(lot for lot in p.lots if lot.acquired < e.day)
+            if not before:
+                continue
             old = p.qty
-            fraction = fn(p, part)
+            fraction = fn(before, part)
+            p.lots = deque([*before, *(lot for lot in p.lots if lot.acquired >= e.day)])
             p.qty = sum(lot.qty for lot in p.lots)
             if p.qty:
                 p.avg = p.avg * old / p.qty
@@ -218,10 +225,10 @@ class Book:
         return flags
 
     def _split(self, e: Event) -> list[str]:
-        return self._scale(e, lambda p, part: lotmod.split(p.lots, float(e.get("ratio"))))
+        return self._scale(e, lambda lots, part: lotmod.split(lots, float(e.get("ratio"))))
 
     def _bonus(self, e: Event) -> list[str]:
-        return self._scale(e, lambda p, part: lotmod.bonus(p.lots, float(e.get("ratio")), e.day, f"{e.key}:{part}")[1])
+        return self._scale(e, lambda lots, part: lotmod.bonus(lots, float(e.get("ratio")), e.day, f"{e.key}:{part}")[1])
 
     def _cashflow(self, e: Event) -> list[str]:
         kind, amount = e.get("type"), float(e.get("amount"))

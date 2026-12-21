@@ -90,10 +90,13 @@ def _quote(path: str) -> str:
     return f'"{path}"' if " " in path and not path.startswith('"') else path
 
 
-def task_xml(python_cmd: list[str], repo: PurePath, at: str = "20:30", *, user: str | None = None) -> str:
+def task_xml(python_cmd: list[str], repo: PurePath, at: str = "20:30", *, user: str | None = None, command: list[str] = COMMAND,
+             repeat: dict[str, str] = REPEAT, about: str = "Market data daily update (python -m marketdata update)") -> str:
     """The task's XML (a str whose declaration says UTF-16, the encoding install writes it in). python_cmd: the argv that starts
-    Python in the marketdata environment (python_cmd()); the task appends -m marketdata update --scheduled and runs it in repo. at:
-    HH:MM IST of the daily trigger. user: the principal (DOMAIN\\user; None leaves it to schtasks, which registers the caller)."""
+    Python in the marketdata environment (python_cmd()); the task appends command (-m marketdata update --scheduled) and runs it in
+    repo. at: HH:MM IST of the daily trigger, repeated as repeat says. user: the principal (DOMAIN\\user; None leaves it to
+    schtasks, which registers the caller). command, repeat and about let another package's task (the portfolio's sync) share
+    this layout."""
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
         raise ValueError(f"at must be HH:MM (24-hour, IST), got {at!r}")
     if not python_cmd:
@@ -101,12 +104,14 @@ def task_xml(python_cmd: list[str], repo: PurePath, at: str = "20:30", *, user: 
     ET.register_namespace("", NS)
     task = ET.Element(f"{{{NS}}}Task", {"version": "1.2"})
     info = _sub(task, "RegistrationInfo")
-    what = f"at {at} IST and every 30 minutes for 3 hours, at start-up and at log-on; each run catches up"
-    _sub(info, "Description", f"Market data daily update (python -m marketdata update): {what}.")
+    h, _, m = repeat["Duration"].removeprefix("PT").removesuffix("M").partition("H")  # PT3H or PT6H30M
+    span = f"{h} hours" + (f" {m} minutes" if m and int(m) else "")
+    what = f"at {at} IST and every {repeat['Interval'].removeprefix('PT').removesuffix('M')} minutes for {span}, at start-up and at log-on"
+    _sub(info, "Description", f"{about}: {what}; each run catches up.")
     triggers = _sub(task, "Triggers")
     daily = _sub(triggers, "CalendarTrigger")
-    repeat = _sub(daily, "Repetition")  # first: the order Task Scheduler exports a CalendarTrigger in
-    for key, value in REPEAT.items():
+    repeat_, repeat = repeat, _sub(daily, "Repetition")  # first: the order Task Scheduler exports a CalendarTrigger in
+    for key, value in repeat_.items():
         _sub(repeat, key, value)
     _sub(daily, "StartBoundary", f"{FIRST_DAY.isoformat()}T{at}:00+05:30")
     _sub(daily, "Enabled", "true")
@@ -132,7 +137,7 @@ def task_xml(python_cmd: list[str], repo: PurePath, at: str = "20:30", *, user: 
         _sub(restart, key, value)
     exe = _sub(_sub(task, "Actions", Context="Author"), "Exec")
     _sub(exe, "Command", _quote(python_cmd[0]))
-    _sub(exe, "Arguments", subprocess.list2cmdline([*python_cmd[1:], *COMMAND]))
+    _sub(exe, "Arguments", subprocess.list2cmdline([*python_cmd[1:], *command]))
     _sub(exe, "WorkingDirectory", str(repo))
     ET.indent(task)
     return '<?xml version="1.0" encoding="UTF-16"?>\n' + ET.tostring(task, encoding="unicode") + "\n"
@@ -154,8 +159,8 @@ def _off_windows(what: str, xml: str | None = None) -> int:
     return FAILED
 
 
-def install(xml: str, runner: Runner | None = None, *, on_windows: bool | None = None) -> int:
-    """schtasks /Create /TN "MarketData Update" /XML <a UTF-16 copy of xml> /F (replaces a task of that name). 0 when created."""
+def install(xml: str, runner: Runner | None = None, *, on_windows: bool | None = None, task: str = TASK_NAME) -> int:
+    """schtasks /Create /TN <task> /XML <a UTF-16 copy of xml> /F (replaces a task of that name). 0 when created."""
     if not (windows() if on_windows is None else on_windows):
         return _off_windows("schedule --install", xml)
     runner = runner or run_schtasks
@@ -164,7 +169,7 @@ def install(xml: str, runner: Runner | None = None, *, on_windows: bool | None =
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(xml.encode("utf-16"))  # little-endian with its byte order mark on Windows
-        code = _report(runner(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(path), "/F"]))
+        code = _report(runner(["schtasks", "/Create", "/TN", task, "/XML", str(path), "/F"]))
     finally:
         path.unlink(missing_ok=True)
     if code:
@@ -172,15 +177,15 @@ def install(xml: str, runner: Runner | None = None, *, on_windows: bool | None =
     return code
 
 
-def show(runner: Runner | None = None, *, on_windows: bool | None = None, xml: str | None = None) -> int:
-    """schtasks /Query /TN "MarketData Update" /V /FO LIST. Off Windows: prints xml (the task install would create) and returns 1."""
+def show(runner: Runner | None = None, *, on_windows: bool | None = None, xml: str | None = None, task: str = TASK_NAME) -> int:
+    """schtasks /Query /TN <task> /V /FO LIST. Off Windows: prints xml (the task install would create) and returns 1."""
     if not (windows() if on_windows is None else on_windows):
         return _off_windows("schedule --show", xml)
-    return _report((runner or run_schtasks)(["schtasks", "/Query", "/TN", TASK_NAME, "/V", "/FO", "LIST"]))
+    return _report((runner or run_schtasks)(["schtasks", "/Query", "/TN", task, "/V", "/FO", "LIST"]))
 
 
-def remove(runner: Runner | None = None, *, on_windows: bool | None = None) -> int:
-    """schtasks /Delete /TN "MarketData Update" /F."""
+def remove(runner: Runner | None = None, *, on_windows: bool | None = None, task: str = TASK_NAME) -> int:
+    """schtasks /Delete /TN <task> /F."""
     if not (windows() if on_windows is None else on_windows):
         return _off_windows("schedule --remove")
-    return _report((runner or run_schtasks)(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"]))
+    return _report((runner or run_schtasks)(["schtasks", "/Delete", "/TN", task, "/F"]))

@@ -1,8 +1,9 @@
 # Stock Analyst — Technical Design Document
 
 Oct 1, 2026 · @Deba · Status: Signals implemented, Ledger and Probe pending (see "As-built decisions"). Since 21 Dec 2026 the
-Ledger, its book and the trading journal are the portfolio module's (D38, `doc/portfolio/`); the ledger and journal sections below
-are kept as history.
+Ledger, its book and the trading journal are the portfolio module's (D38, `doc/portfolio/`), and the Ledger stage is gone: the
+sync is `python -m portfolio sync`, run by the portfolio's own scheduled task (D39). The ledger and journal sections below are
+kept as history, and `analyst.json` no longer has the `ledger` and `broker` blocks they name.
 
 > **Note (2026-12-15): market data moved to `marketdata/`.** The Ticker Data System and the Metadata pipeline were replaced by
 > the market data module (`doc/marketdata/`). The Analyst now reads prices, the index, the instrument list, the live cap
@@ -20,7 +21,7 @@ The Analyst reads three sources and writes two outputs. It reads your Angel One 
 
 | Stage | Command | Trigger | Purpose |
 |---|---|---|---|
-| Ledger | python -m app.analyst.ledger | Task Scheduler, Mon to Fri 16:30 IST, hourly retry until 20:30 | The portfolio's daily sync with Angel One (D38, `doc/portfolio/guide.md`): fills, corporate actions and cash flows into the portfolio record, checked against the broker's holdings |
+| Ledger (removed, D39) | `python -m portfolio sync --scheduled` | The portfolio's own task: daily 16:30 IST, every 30 minutes until 23:30, at start-up and at log-on | The portfolio's daily sync with Angel One (`doc/portfolio/guide.md` section 5) |
 | Signals | python -m app.analyst.signals | Friday 21:30 IST, hourly retry until Sunday 22:00 | Check the market data store holds the rebalance date, compute the regime, select stocks per bucket, write the target list with KEEP, ADD and DROP against current holdings |
 | Probe | python -m app.analyst.probe --check-broker | Manual, before go-live and after any Angel One change | Log in and list the field names Angel One returns, so the parsers can be confirmed |
 
@@ -84,7 +85,8 @@ Raised while implementing against the built Ticker Data and Metadata systems and
 | D35 | Secrets | Environment variables only, supplied by `docker run --env-file` from a host file outside the mounted data and config folders (template: `.env.example`). `app/analyst/secrets.py` rejects missing or placeholder values and never logs them |
 | D36 | Broker client | **No SmartAPI SDK and no `pyotp`.** `portfolio/adapters/angelone.py` is a thin `requests` client for login, holdings, positions, tradebook and funds, with a stdlib RFC 6238 TOTP, so the image needs no new dependency. Reason, from the SDK 1.5.5 source: it makes a public-IP network call at import time (then overwrites the result with a hardcoded IP), creates `logs/` in the working directory (not writable in the container), writes request headers (API key, bearer token) to its log on errors, and imports `logzero`, which it does not declare. Endpoints and the `X-` headers follow the SDK source; the `X-ClientLocalIP/PublicIP/MACAddress` values are `broker.client*` in `analyst.json` (defaults are placeholders; set the host's real values if Angel One rejects them). The Angel One docs host was not reachable from the build environment, so the field names (`fillid`, `fillprice`, `fillsize`, `filltime`, `transactiontype`, `t1quantity`, `averageprice`, `ltp`, ...) come from documentation excerpts and are confirmed only by the probe |
 | D37 | Ledger as built | Per D28. Replay rules: BUY weights the average cost, `SET` (corporate action) replaces quantity and cost, SELL is capped at the book and journaled once per ticker, day and source. Reconciliation order: equal; within 1% of book cost -> CORP_ACTION; broker above book -> MISSED_BUY (BROKER_AVG; UNKNOWN on the seed run); broker below book or absent -> ESTIMATED sell at the last earlier holdings-snapshot `ltp` (fallback book cost). The seed run writes SEED buys from `seed_positions.csv` (deduplicated by key until holdings have been reconciled and `seed.done` is written). `ledger.observedQtyFields` (default `["quantity"]`) lists the holdings fields that make up the observed quantity: set `["quantity", "t1quantity"]` if the probe shows T+1 shares are reported separately. A parse error (unmapped tradebook field) fails the run and keeps the raw snapshot |
-| D38 | Portfolio module *(21 Dec 2026)* | Supersedes D15, D22, D28, D34's holdings source and D37. The portfolio record (`portfolio/`, an append-only SQLite event log outside the repo) owns fills, lots sold oldest first, cash, corporate actions from the market data store, the journal and every Angel One holding, in a strategy part and Deba's own part. `python -m app.analyst.ledger` runs its sync as an analyst stage (same task, status block and digest). Signals reads the strategy part, and the held tickers' prices are the market data store's closes. `ledger/fills.csv`, `book.csv`, `trading_journal.csv` and `seed.done` are no longer read or written. Docs: `doc/portfolio/guide.md`, `doc/portfolio/architecture.md`, `doc/portfolio/adr/` |
+| D38 | Portfolio module *(21 Dec 2026)* | Supersedes D15, D22, D28, D34's holdings source and D37. The portfolio record (`portfolio/`, an append-only SQLite event log outside the repo) owns fills, lots sold oldest first, cash, corporate actions from the market data store, the journal and every Angel One holding, in a strategy part and Deba's own part. The analyst's Ledger stage first ran its sync (removed by D39). Signals reads the strategy part, and the held tickers' prices are the market data store's closes. `ledger/fills.csv`, `book.csv`, `trading_journal.csv` and `seed.done` are no longer read or written. Docs: `doc/portfolio/guide.md`, `doc/portfolio/architecture.md`, `doc/portfolio/adr/` |
+| D39 | The sync schedules itself *(21 Dec 2026)* | Supersedes D38's Ledger stage, which is removed; `python -m portfolio schedule --install` installs the task "Portfolio Sync" (daily 16:30 IST, every 30 minutes until 23:30, at start-up and at log-on, missed starts run when the PC is back), which runs `python -m portfolio sync --scheduled` and mails its lines to this file's `mail` block. `analyst_status.json` has no ledger part. The `ledger` and `broker` blocks, `capital.ignoreSymbols`, `paths.seed`, `paths.upstreamStorage` and `signals.runTime` are removed from `analyst.json` (no code read them). Portfolio ADR 0010 |
 
 
 ## Architecture
@@ -100,7 +102,7 @@ The Analyst runs on the same Windows host as the other two pipelines, as separat
 | Property | Value |
 |---|---|
 | Language | Python 3.12+, package app/analyst/ |
-| Image | New Dockerfile.analyst, built by CI as swing-trading-analyst with role batch (smoke-run python -m app.analyst.ledger --check, weekly scan, never deployed). Adds smartapi-python, pyotp, pandas, numpy, pyarrow to the base |
+| Image | New Dockerfile.analyst, built by CI as swing-trading-analyst with role batch (smoke-run python -m app.analyst.signals --check, weekly scan, never deployed). Adds smartapi-python, pyotp, pandas, numpy, pyarrow to the base |
 | Trigger | One Task Scheduler entry per stage, each a docker run --rm with the same bind mounts as the other pipelines |
 | Volumes | C:\ProgramData\ticker-pipeline\data to /app/app/data, ...\config to /app/app/config (path still to confirm, as in the other TDDs) |
 | Config | app/config/analyst.json; one-off app/config/seed_positions.csv |
@@ -122,7 +124,7 @@ docker run --rm `
   -v C:\ProgramData\ticker-pipeline\config:/app/app/config `
   -e ANGEL_API_KEY -e ANGEL_CLIENT_CODE -e ANGEL_MPIN -e ANGEL_TOTP_SECRET `
   -e SMTP_USER -e SMTP_PASSWORD `
-  ghcr.io/debarpan-bose-chowdhury/swing-trading-analyst:latest python -m app.analyst.ledger
+  ghcr.io/debarpan-bose-chowdhury/swing-trading-analyst:latest python -m app.analyst.probe --check-broker
 ```
 
 ## Data layout and schemas
@@ -494,7 +496,7 @@ Double them on gap days. A minTradeNotionalInr of ₹20,000 is a starting value:
 
 | Stage | Digest contents |
 |---|---|
-| Ledger | The portfolio sync's lines (`doc/portfolio/guide.md` section 9): fetch result per endpoint, events recorded, MISSED_BUY, MISSED_SELL, UNSEEDED, ACTION_GAP, SELL_WITHOUT_SIGNAL, ESTIMATED sales awaiting a correction, missed trading days |
+| Portfolio sync (D39) | The portfolio sync's lines (`doc/portfolio/guide.md` section 9): fetch result per endpoint, events recorded, MISSED_BUY, MISSED_SELL, UNSEEDED, AWAITING_CREDIT, CREDIT_OVERDUE, AWAITING_STORE, INFERRED_SPLIT, SELL_WITHOUT_SIGNAL, ESTIMATED sales awaiting a correction, missed trading days |
 | Signals | Gate result, rebalance date, raw, active and pending regime, selected count per bucket, exclusion counts, KEEP, ADD and DROP counts, untracked list, stale-holdings warning, "no targets for week" if the window closes |
 
 **Status file.** app/data/analyst/analyst_status.json holds one block per stage:
@@ -513,6 +515,8 @@ Double them on gap days. A minTradeNotionalInr of ₹20,000 is a starting value:
 ## Configuration
 
 app/config/analyst.json holds every tunable, with the owner's values. The strategy and composition numbers below are **illustrative, not recommendations**; while `placeholders` is true, Signals refuses to run.
+
+Since 21 Dec 2026 (D39) the file has no `broker` or `ledger` block, `capital.ignoreSymbols`, `paths.seed`, `paths.upstreamStorage` or `signals.runTime`: the sample below is the original design.
 
 ```
 {

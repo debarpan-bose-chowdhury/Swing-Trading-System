@@ -4,10 +4,13 @@
   "seedFile": "app/config/seed_positions.csv",
   "cashFlowsFile": "app/config/cash_flows.csv",
   "costsFile": "app/config/analyst.json",
+  "mailFile": "app/config/analyst.json",
   "ignoreSymbols": [],
   "observedQtyFields": ["quantity"],
   "snapshotRetentionDays": 90,
   "backupRetentionDays": 30,
+  "actionGraceDays": 10,
+  "syncAfter": "15:45",
   "broker": {
     "timeoutSeconds": 15,
     "minCallGapSeconds": 1.0,

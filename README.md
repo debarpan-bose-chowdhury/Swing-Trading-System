@@ -69,16 +69,16 @@ the repo root as `uv run --project marketdata python -m marketdata <command>`:
 
 Design: `doc/Stock_Analyst_TDD.md` (read its "As-built decisions" first). It reads prices, market caps and the
 calendar from the market data store (through `app/shared/market.py`) and the portfolio record's strategy part, and writes `app/data/analyst/targets/targets_{rebalance_date}.json` for the
-Risk Manager. It places no orders. Stages: Ledger (the portfolio's daily broker sync), Signals (targets) and the broker Probe.
+Risk Manager. It places no orders. Stages: Signals (targets) and the broker Probe. The daily broker sync is the portfolio's own
+(`python -m portfolio sync`, scheduled by `python -m portfolio schedule --install`; `doc/portfolio/guide.md` section 5).
 
 | Stage | Command | When | What it does |
 |---|---|---|---|
 | Signals | `python -m app.analyst.signals` | Friday 21:30 IST, repeated hourly until Sunday 22:00 | Gate (the market data store holds the rebalance date's final session and no update is writing it, holidays stored for the year, `placeholders` false), regime from the `^NSEI` close (SMA50/SMA200/ROC63, weekly persistence, BEAR immediate), per-bucket selection (liquidity, full-window trend MA, momentum, BEAR composite ranking), delta against the portfolio record's strategy part (KEEP/ADD/DROP, omitted when the record has no good sync in the last 3 days), cost estimates, target file |
-| Ledger | `python -m app.analyst.ledger` | Mon-Fri 16:30 IST, hourly retry until 20:30 | The portfolio's daily sync (`python -m portfolio sync`, `doc/portfolio/guide.md`) with the digest email: records the day's NSE delivery fills, the market data store's corporate actions and your cash flows in the portfolio record, and checks them against Angel One's holdings. Skips non-trading days and a day already synced |
 | Probe | `python -m app.analyst.probe --check-broker` | Manual, before go-live and after any Angel One change | Logs in and prints the field names and value types (never values) each read endpoint returns, and flags missing expected fields |
 | Replay | `python -m app.analyst.signals --as-of 2026-09-25` | Manual | Read-only: prints the target JSON for that rebalance date and writes nothing (no log file, status, mail or lock; the log goes to stderr) |
 
-Every stage accepts `--check` (config and imports; Signals also refuses placeholders, Ledger runs `python -m portfolio check`). Exit codes and their operator actions: CLAUDE.md,
+Every stage accepts `--check` (config and imports; Signals also refuses placeholders). Exit codes and their operator actions: CLAUDE.md,
 [Exit codes](CLAUDE.md#exit-codes). A gate not met sends no email until the final Sunday attempt. A target file is never edited; a rerun for the
 same date is a no-op unless `--force`, which renames the old file `targets_{date}.superseded_{time}.json`.
 
@@ -105,15 +105,16 @@ docker run --rm `
 
 Both the analyst and risk containers read the market data store, so mount it at `/data/marketdata` as above: like the market
 image, both images set `MARKETDATA_HOME=/data/marketdata` (the `-e` only repeats it; a step still to try on Beast). Both also read
-the portfolio record, at `PORTFOLIO_HOME=/data/portfolio`: mount the host's record folder there. Signals only needs the SMTP variables; the Ledger and Probe also need the four `ANGEL_*` ones. A value still written as
+the portfolio record, at `PORTFOLIO_HOME=/data/portfolio`: mount the host's record folder there. Signals only needs the SMTP variables; the Probe also needs the four `ANGEL_*` ones. A value still written as
 `<set at deployment>` counts as unset. Task Scheduler triggers: Signals Friday 21:30 repeated every 60 minutes for 48.5
-hours; Ledger Monday-Friday 16:30 repeated every 60 minutes for 4 hours; neither starts a new instance while one runs.
+hours; it does not start a new instance while one runs.
 
-**Ledger go-live checklist:** create a SmartAPI key, fill the env-file, run the Probe and fix `EXPECTED` in
+**Portfolio sync go-live checklist:** create a SmartAPI key, fill the env-file, run the Probe and fix `EXPECTED` in
 `portfolio/adapters/angelone.py` / the readers if any field differs (and set the portfolio's `observedQtyFields` per what
-`t1quantity` means), then follow `doc/portfolio/guide.md` section 4 (seed file, OPENING cash, first sync) and schedule the
-Ledger. The tradebook only holds the current day, so a day the Ledger misses is recovered by the holdings check as an
-ESTIMATED sale you correct in `<home>\inputs\corrections.csv`.
+`t1quantity` means), then follow `doc/portfolio/guide.md` section 4 (seed file, OPENING cash, first sync) and install its
+task (`python -m portfolio schedule --install`: daily 16:30 and every 30 minutes until 23:30, at start-up and at log-on). The
+tradebook only holds the current day, so a day the PC is off all evening is recovered by the holdings check as an ESTIMATED
+sale you correct in `<home>\inputs\corrections.csv`.
 
 ### Risk Manager (daily and weekly signals)
 
@@ -177,7 +178,7 @@ docker run --rm `
 
 Task Scheduler triggers: Surveillance Mon-Fri 20:15 repeated every 60 minutes for 2 hours; Run Mon-Thu 21:45 repeated every 60
 minutes for 10.25 hours and Friday 21:45 for 58.25 hours; Evaluate Mon-Fri 22:30 repeated every 60 minutes until 08:00; none starts
-a new instance while one runs. Daily order: Ledger (the portfolio sync) 16:30, market data update 20:30 (then every 30 minutes until 23:30, at start-up
+a new instance while one runs. Daily order: portfolio sync 16:30 (then every 30 minutes until 23:30, at start-up and at log-on), market data update 20:30 (then every 30 minutes until 23:30, at start-up
 and at log-on, to catch up), Surveillance once the update has stored the day's lists (its 20:15 try waits; the 21:15 or 22:15 retry
 reports), (Fridays) Analyst Signals 21:30, Run 21:45, Evaluate 22:30. Every gate reads the store, so an update that runs late only
 delays them.
@@ -185,9 +186,8 @@ delays them.
 **Risk Manager go-live checklist:** fill `cash_flows.csv` with the OPENING row (and any later flows) before the first portfolio sync; calibrate `risk.json` (ATR%
 distribution per bucket, heat cap, name caps and minimum order against your capital); set `evaluator.riskFreeRatePct`, the tax rates
 (confirm with your CA) and the SMTP values; check with `python -m marketdata status` that the store holds the calendar and the
-surveillance lists; finish the Ledger go-live checklist; back up the host folder (the 30-day backups share its disk). Until the store
+surveillance lists; finish the portfolio sync go-live checklist; back up the host folder (the 30-day backups share its disk). Until the store
 holds the day's lists Surveillance waits (exit 3) and Run blocks every buy as `NO_SURVEILLANCE_DATA`; exits keep working.
-`risk.json`'s `surveillance.sources` is no longer read.
 
 ### Backtest (personal use, sibling `backtest/`)
 
@@ -252,7 +252,7 @@ retries.
 - `marketdata/`: market data module (its own `pyproject.toml`; `core/`, `providers/`, `storage/`, `services/`, `read/`, `api.py`, `cli.py`, `config.json`).
 - `app/shared/`: code the Analyst and the Risk Manager share (`market` reads the store, `record` reads and writes the portfolio record, `clock`, `files`, `http`, `mailer`, `runs`).
 - `portfolio/`: the portfolio record (`core/` pure model, `store/`, `adapters/` for Angel One, the market data store and the cost model, `services/` sync, inputs and exports, `api.py`, `sim.py`, `cli.py`, `config.json`).
-- `app/analyst/`: Stock Analyst (`ledger` (runs the portfolio sync), `probe`, `signals`, `regime`, `selector`, `costs`, `secrets`, shared `common`).
+- `app/analyst/`: Stock Analyst (`probe`, `signals`, `regime`, `selector`, `costs`, `secrets`, shared `common`).
 - `app/risk/`: Risk Manager (`surveillance`, `run`, `evaluate`, `probe`; `sizer`, `monitor`, `stops`, `ladder`, `nav`, `shadow`, `evaluator`, `tax`, `surveil`, shared `common`).
 - `app/config/`: `config.json` (the cap bucket rules), `analyst.json`, `risk.json`, and the portfolio's `seed_positions.csv` and `cash_flows.csv`.
 - `app/data/`: Analyst and Risk Manager output (`analyst/`, `risk/`, `logs/`); git-ignored. Market data lives in `MARKETDATA_HOME`, outside the repo.

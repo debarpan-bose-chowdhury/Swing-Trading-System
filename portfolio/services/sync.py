@@ -20,7 +20,7 @@ app's stage Report when the app's scheduled stage runs the sync and sends the di
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -85,6 +85,36 @@ def last_synced(store: EventStore, before: str | None = None) -> str | None:
     """The day of the newest sync run that recorded something (ok or partial), before the day `before` when given."""
     days = [d for r in store.runs(COMMAND) if r.status in ("ok", "partial") and (d := r.summary.get("day")) and (before is None or d < before)]
     return max(days) if days else None
+
+
+def first_reconciled_day(store: EventStore) -> str | None:
+    """The day of the first sync that reconciled with the broker: its holdings already showed every earlier corporate action."""
+    days = [r.summary.get("day") for r in store.runs(COMMAND) if r.status in ("ok", "partial") and r.summary.get("reconciled")]
+    return min(days) if days else None
+
+
+def awaiting_since(store: EventStore, before: str) -> dict[str, str]:
+    """The newest earlier sync's awaiting map (ticker -> the day its split or bonus wait started)."""
+    runs = [r for r in store.runs(COMMAND) if r.status in ("ok", "partial") and (r.summary.get("day") or "") < before]
+    return dict(runs[-1].summary.get("awaiting", {})) if runs else {}
+
+
+def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], since: str, today: str) -> list[Event]:
+    """The store's splits, bonus issues and dividends of the held tickers with ex-dates in (since, today], a key once (an
+    action the store learned late arrives on a later sync). A new split or bonus of a ticker whose split the record inferred
+    from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one first."""
+    out = []
+    for e in market.actions(held, since, today):
+        if e.key in stored:
+            continue
+        if e.kind in ("Split", "Bonus"):
+            guessed = [k for k, x in stored.items() if x.kind == "Split" and x.source == "BROKER_AVG" and x.get("ticker") == e.get("ticker")
+                       and x.day >= e.day and k not in book.voided]
+            if guessed:
+                out.append(Event(PORTFOLIO, "strategy", today, "Reverse", f"REV-{e.key}", {"keys": guessed, "reason": "the store's action"},
+                                 "STORE_ACTION"))
+        out.append(e)
+    return out
 
 
 def reconciled_before(store: EventStore) -> bool:
@@ -200,11 +230,20 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
 
 def _record(cfg, today, home, log, report, market, store, charges, fills, observed, known, run_id, record) -> None:
     lines = report.lines
-    book = replay.load(store, PORTFOLIO)
     stored = {e.key: e for _, e in store.events(PORTFOLIO)}
-    run = _Run(book, stored, run_id)
     first = not reconciled_before(store)
     prev = last_synced(store, before=today)
+    grace = cfg["actionGraceDays"]
+    actions: list[Event] = []
+    if not first:  # the first sync's seed and holdings already show every earlier action
+        book = replay.load(store, PORTFOLIO)
+        held = {t for part in ("strategy", "own") for t in book.positions(part)}
+        back = lambda d: (date.fromisoformat(d) - timedelta(days=grace)).isoformat()  # noqa: E731 - a short local date step
+        inferred = [x.day for x in stored.values() if x.kind == "Split" and x.source == "BROKER_AVG" and x.key not in book.voided]
+        window = max(first_reconciled_day(store), min(prev or today, back(today), *map(back, inferred)))  # an inferred split waits
+        actions = _store_actions(market, book, stored, held, window, today)
+    book = replay.load(store, PORTFOLIO, then=actions)  # a Reverse of an earlier inferred split replays the whole log
+    run = _Run(book, stored, run_id)
     inputs_dir = home / "inputs"
 
     def soft(name: str, read: Callable[[], list[Event]]) -> list[Event]:
@@ -230,12 +269,14 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
         raise ValueError(f"{path}: the OPENING row (the cash at the start of the record) is needed before the first sync")
     for e in new_flows:
         run.add(e)
-    if not first:
-        held = {t for part in ("strategy", "own") for t in book.positions(part)}
-        for e in market.actions(held, prev or today, today):
-            run.add(e)
-    after = prev or today
-    ratios = {e.get("ticker"): float(e.get("ratio")) for e in stored.values() if e.kind in ("Split", "Bonus") and after < e.day <= today}
+    for e in actions:
+        run.add(e)
+    if any(e.kind == "Reverse" for e in actions):
+        lines.append("STORE_ACTION " + ", ".join(e.get("ticker") for e in actions if e.kind in ("Split", "Bonus") and
+                                                  any(r.key == f"REV-{e.key}" for r in actions))
+                     + ": the store's split or bonus replaced the split inferred from Angel One")
+    ratios = {e.get("ticker"): (float(e.get("ratio")), e.day) for e in sorted([*stored.values(), *actions], key=lambda x: x.day)
+              if e.kind in ("Split", "Bonus") and e.source == "STORE_ACTION" and e.day <= today and e.key not in run.book.voided}  # newest per ticker
 
     ignore = frozenset(cfg["ignoreSymbols"])
     groups: dict[tuple[str, str], list[dict]] = {}
@@ -261,9 +302,11 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
     run.settle()
 
     held_back: set[str] = set()
+    awaiting: dict[str, str] = {}
     if observed is not None:
-        adj, adj_lines, held_back = reconcile(book, observed, today, run_id, last_known_ltp(home / "snapshots", known),
-                                              lambda t: market.day_bar(t, today), ratios, first, ignore)
+        adj, adj_lines, held_back, awaiting = reconcile(run.book, observed, today, run_id, last_known_ltp(home / "snapshots", known),
+                                                        lambda t: market.day_bar(t, today), ratios, first, ignore, grace_days=grace,
+                                                        waiting_since=awaiting_since(store, today))
         for e in adj:
             run.add(e)
         run.settle()
@@ -276,7 +319,8 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
         lines.append("Trading days with no sync (their fills were never fetched; reconcile books them): " + ", ".join(gaps))
 
     added = record(run.events, "partial" if report.partial else "ok",
-                   {"reconciled": observed is not None, "events": len(run.events), "heldBack": sorted(held_back), "missedDays": gaps},
+                   {"reconciled": observed is not None, "events": len(run.events), "heldBack": sorted(held_back), "awaiting": awaiting,
+                    "missedDays": gaps},
                    {"day": today, "state": book.snapshot()})
     try:
         exports.refresh(home, book, market, today, frozenset(k for k, e in run.stored.items() if e.kind == "WriteOff"))

@@ -1,15 +1,19 @@
-"""Reconciling the book with the broker's holdings, ported from the old ledger's cases (tests/app/test_analyst_ledger.py)."""
+"""Reconciling the book with the broker's holdings, ported from the old ledger's cases."""
 
 import pytest
 
 from portfolio.core.book import fold
+from portfolio.core.events import Event
 from portfolio.core.reconcile import missed_buy_price, reconcile
 from tests.portfolio.test_routing import D1, D2, book, buy, intent
 
 
-def run(b, observed, actions=None, ltp=None, bar=None, first=False, ignore=frozenset()):
-    events, lines, held_back = reconcile(b, observed, D2, "run-2", ltp or (lambda t: None), bar or (lambda t: None), actions or {}, first, ignore)
-    assert held_back == {line.split()[1].rstrip(":") for line in lines if line.startswith(("ACTION_GAP", "UNPRICED"))}
+def run(b, observed, actions=None, ltp=None, bar=None, first=False, ignore=frozenset(), since=None, day=D2):
+    actions = {t: (r, D2) if isinstance(r, float) else r for t, r in (actions or {}).items()}  # a bare ratio: ex-date today
+    events, lines, held_back, waiting = reconcile(b, observed, day, "run-2", ltp or (lambda t: None), bar or (lambda t: None), actions, first,
+                                                  ignore, grace_days=10, waiting_since=since)
+    assert held_back == {line.split()[1].rstrip(":") for line in lines if line.startswith(("CREDIT_OVERDUE", "UNPRICED"))}
+    assert set(waiting) == {line.split()[1].rstrip(":") for line in lines if line.startswith("AWAITING_STORE")}
     return events, lines
 
 
@@ -80,23 +84,23 @@ def test_quantities_compared_over_both_parts():
 
 def test_a_consolidation_the_broker_has_not_shown_is_an_action_gap_and_not_booked():
     events, lines = run(book(buy("A", 10)), {"A": (50, 20.0)}, actions={"A": 0.2})  # the book took a 5:1 consolidation; broker still 50
-    assert (events, lines[0].split()[0]) == ([], "ACTION_GAP")
+    assert (events, lines[0].split()[0]) == ([], "AWAITING_CREDIT")
 
 
 def test_a_split_with_a_fraction_paid_out_is_explained():
     events, lines = run(book(buy("A", 10)), {"A": (7, 140.0)}, actions={"A": 1.5})  # 7 at the broker became 10 in the book
-    assert (events, lines[0].split()[0]) == ([], "ACTION_GAP")
+    assert (events, lines[0].split()[0]) == ([], "AWAITING_CREDIT")
 
 
 def test_a_bonus_the_store_applied_but_the_broker_not_yet():
     events, lines = run(book(buy("A", 20)), {"A": (10, 100.0)}, actions={"A": 2.0})
-    assert (events, lines[0].split()[0]) == ([], "ACTION_GAP")
+    assert (events, lines[0].split()[0]) == ([], "AWAITING_CREDIT")
 
 
 def test_split_within_cost_tolerance_is_an_action_gap_without_a_trade():
     """The old ledger's CORP_ACTION case: the broker split 10 @ 100 into 20 @ 50 and the store has no action for it."""
     events, lines = run(book(buy("A", 10)), {"A": (20, 50.0)})
-    assert events == [] and lines[0].startswith("ACTION_GAP A") and "does not have" in lines[0]
+    assert events == [] and lines[0].startswith("AWAITING_STORE A") and "does not have" in lines[0]
 
 
 def test_gap_no_action_explains_is_a_trade():
@@ -139,3 +143,32 @@ def test_keys_are_stable_so_a_rerun_adds_nothing_twice():
     assert [e.key for e in a] == [e.key for e in b] == ["ADJ-2026-01-06-A-ESTIMATED-strategy-4"]
     c, _ = run(book(buy("A", 10)), {"A": (3, 100.0)})  # a forced rerun after holdings changed is a new fact
     assert [e.key for e in c] == ["ADJ-2026-01-06-A-ESTIMATED-strategy-3"]
+
+
+def test_a_split_still_not_credited_after_the_grace_days_is_overdue_and_held_back():
+    events, lines = run(book(buy("A", 20)), {"A": (10, 100.0)}, actions={"A": (2.0, "2025-12-20")})
+    assert events == [] and lines[0].startswith("CREDIT_OVERDUE A")
+
+
+def test_a_split_the_store_lacks_is_inferred_from_the_broker_after_the_grace_days():
+    """Seen first on D2 (the last sync's awaiting map; the 2 shares bought that day are new shares), still absent from the
+    store 14 days later: a split from D2 on the shares bought before it."""
+    later = Event("live", "strategy", D2, "Buy", "later", {"ticker": "A", "qty": 2, "price": 20.0, "charges": 0.0, "cashDelta": -40.0}, "FILL")
+    b = book(buy("A", 10), later)  # 2 shares bought after the split, at the new price
+    events, lines = run(b, {"A": (52, 20.0)}, since={"A": D2}, day="2026-01-20")
+    assert lines[0].startswith("INFERRED_SPLIT A") and [(e.kind, e.day, e.get("ratio"), e.source) for e in events] == \
+        [("Split", D2, 5.0, "BROKER_AVG")]
+    b.apply(events[0])
+    assert b.held("A") == 52
+
+
+def test_a_kept_value_gap_no_ratio_explains_is_a_trade_once_the_grace_is_over():
+    """Seen since D2 but the 10 shares bought on D2 leave no shares before it to split: after the grace it is a missed sale."""
+    later = Event("live", "strategy", D2, "Buy", "later", {"ticker": "A", "qty": 10, "price": 100.0, "charges": 0.0, "cashDelta": -1000.0}, "FILL")
+    events, lines = run(book(buy("A", 10), later), {"A": (10, 200.0)}, since={"A": D2}, day="2026-01-20")
+    assert lines[0].startswith("MISSED_SELL A") and [(e.kind, e.get("qty")) for e in events] == [("Sell", 10)]
+
+
+def test_a_split_the_store_lacks_waits_from_the_first_sync_that_saw_it():
+    _, lines = run(book(buy("A", 10)), {"A": (20, 50.0)}, since={"A": "2026-01-01"})
+    assert lines[0].startswith("AWAITING_STORE A") and "since 2026-01-01" in lines[0]

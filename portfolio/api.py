@@ -172,6 +172,11 @@ class _Lazy:
         return getattr(self._obj, name)
 
 
+def action_grace_days(env: Mapping[str, str] | None = None) -> int:
+    """The configured actionGraceDays: how long a split or bonus may take to reach the broker or the store (ADR 0009)."""
+    return int(config.load_config(env=env)["actionGraceDays"])
+
+
 def check_cash_flows(today: str) -> None:
     """Read the configured cash-flow file as the sync reads it (no record needed); ValueError naming what is wrong."""
     from portfolio.services import inputs

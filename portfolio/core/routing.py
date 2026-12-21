@@ -4,7 +4,7 @@
   or the strategy part already holds the ticker; otherwise to the own part.
 - A sell comes from the strategy part when an open SELL intent names the ticker; otherwise from the own part if it holds the
   ticker; otherwise from the strategy part, flagged SELL_WITHOUT_SIGNAL.
-- A symbol in ignore (capital.ignoreSymbols) always goes to the own part.
+- A symbol in ignore (the portfolio config's ignoreSymbols) always goes to the own part.
 
 A wrong guess is fixed with one row in moves.csv (a Move event), never by editing the record.
 """

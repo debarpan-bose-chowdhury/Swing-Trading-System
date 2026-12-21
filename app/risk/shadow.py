@@ -5,14 +5,14 @@ reverses that day's earlier fills first, so it is idempotent."""
 
 import hashlib
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from app.risk.common import CARRY_OVER_DAYS, Account, Context, is_date, read_json_or_none, risk_dir
 from app.risk.fills import fill_action
 from app.shared import record
 from portfolio.adapters.marketdata import StoreActions
-from portfolio.api import Event, RunRecord
+from portfolio.api import Event, RunRecord, action_grace_days
 
 COMMAND = "shadow"
 
@@ -30,10 +30,14 @@ def account(cfg: dict, book, cash: float) -> Account:
     return Account("shadow", r / "state", risk_dir(cfg) / "nav" / "nav_shadow.csv", r / "signals", book, cash)
 
 
+def start_day_of(rec) -> str | None:
+    return next((e.day for e in rec.events() if e.key == "OPEN"), None)
+
+
 def start_day() -> str | None:
     """The day the shadow portfolio was started (its OPEN cash flow), or None when the record holds no shadow yet."""
     with record.open_record(record.SHADOW) as rec:
-        return next((e.day for e in rec.events() if e.key == "OPEN"), None)
+        return start_day_of(rec)
 
 
 def seed(cfg: dict, actual: Account, asof: str) -> None:
@@ -73,8 +77,10 @@ def apply(ctx: Context, run_id: str) -> Account:
             events.append(Event(record.SHADOW, "strategy", asof, "Reverse", f"REV-SIM-{asof}-{tag}", {"keys": today}, "SIMULATED"))
         last = _last_day(rec)
         held_names = {t for part in ("strategy", "own") for t in book.positions(part)}
-        if last is not None and last < asof:
-            events += StoreActions(ctx.store, record.SHADOW).actions(held_names, last, asof)
+        if last is not None and last < asof:  # a window back, as the live sync: the store can learn of an action a day or more late
+            since = max(start_day_of(rec) or last, min(last, (date.fromisoformat(asof) - timedelta(days=action_grace_days())).isoformat()))
+            known = {e.key for e in rec.events()}
+            events += [e for e in StoreActions(ctx.store, record.SHADOW).actions(held_names, since, asof) if e.key not in known]
         book = rec.preview(events)
         done = record.fills_frame(rec, book)
         cash, held = book.cash, {t: p.qty for t, p in book.positions("strategy").items()}

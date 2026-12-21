@@ -29,7 +29,7 @@ portfolio/
     replay.py    load a book from the newest snapshot plus the events after it; as of a day; check a snapshot
   adapters/      the only modules that touch the outside
     angelone.py  the read-only Angel One client and its readers (tradebook rows, observed holdings, NSE symbols)
-    marketdata.py StoreActions: corporate actions, closes and the calendar from the market data store
+    marketdata.py StoreActions (corporate actions, closes, the calendar), and the sync task and mail through marketdata
     app_costs.py AppCharges: the app's one cost model, charged per (ticker, day, side) group
   services/
     sync.py      the daily broker sync
@@ -37,7 +37,7 @@ portfolio/
     exports.py   the Excel copies
   api.py         the public entry point (open_portfolio, run_sync, check_inputs, exists)
   sim.py         SimLedger: the backtest's ledger over the same core
-  cli.py         python -m portfolio sync | status | verify | export | check
+  cli.py         python -m portfolio sync [--scheduled] | schedule | status | verify | export | check
   config.py, config.json  settings and the PORTFOLIO_CONFIG overlay
 ```
 
@@ -94,20 +94,25 @@ that the lot quantities add up to the position after every session.
 
 ## 6. The daily sync
 
-`portfolio.services.sync.sync`, under the writer lock (called by `python -m portfolio sync` and by the analyst's Ledger
-stage, `app.analyst.ledger`, which keeps the scheduled task and the digest email):
+`portfolio.services.sync.sync`, under the writer lock, called by `python -m portfolio sync`. Its own Task Scheduler task
+(`python -m portfolio schedule`, ADR 0010) runs `sync --scheduled` daily from 16:30 IST every 30 minutes until 23:30, at
+start-up and at log-on, so a day is synced at least once if the PC is on that evening; the CLI mails the lines.
 
 1. Skip a non-trading day or a day already synced (unless forced).
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply.
 3. First sync: SEED buys from the seed file (no cash moves).
-4. Cash flows; the store's corporate actions since the last sync for the held tickers.
+4. Cash flows; the store's corporate actions for the held tickers over a window starting `actionGraceDays` before today (or
+   before an inferred split, or at the last sync if earlier), so an action the store learns late is still booked, once by its
+   key, each on the lots bought before its ex-date. A store split or bonus for a ticker with an inferred split dated on or
+   after its ex-date reverses that one first (ADR 0009).
 5. The day's NSE delivery fills, routed to a part (`core/routing.py`): a buy goes to the strategy part when an open buy
    order or a strategy holding names the ticker, else to your own part; a sale comes from the strategy part when an open
    sell order names it, else from your own part if it holds it, else from the strategy part, flagged. Charges per
    (ticker, day, side) group, split by value.
 6. Moves and corrections from the input files.
-7. Reconcile the book with Angel One's holdings by quantity (`core/reconcile.py`): MISSED_BUY, MISSED_SELL, UNSEEDED, and
-   ACTION_GAP or UNPRICED held back unbooked.
+7. Reconcile the book with Angel One's holdings by quantity (`core/reconcile.py`): MISSED_BUY, MISSED_SELL, UNSEEDED,
+   UNPRICED held back unbooked, and for a gap a split or bonus explains AWAITING_CREDIT, CREDIT_OVERDUE, AWAITING_STORE or,
+   after the grace, INFERRED_SPLIT (ADR 0009).
 8. Append everything with the run row and a snapshot; then exports, backup and housekeeping.
 
 The risk run's gate reads the newest sync run row: it waits until the sync for its day is ok or partial.
@@ -116,7 +121,7 @@ The risk run's gate reads the newest sync run row: it waits until the sync for i
 
 | Caller | Portfolio | Reads | Writes |
 |---|---|---|---|
-| Ledger stage, `python -m portfolio sync` | `live` | the book, open orders | fills, actions, flows, adjustments |
+| `python -m portfolio sync` (scheduled) | `live` | the book, open orders | fills, actions, flows, adjustments |
 | `app.risk.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents and the day's Valued |
 | `app.risk.shadow` | `shadow` | its book | its start, simulated fills and the store's actions |
 | `app.analyst.signals` | `live` | the strategy part | nothing |
@@ -131,7 +136,8 @@ The risk run's gate reads the newest sync run row: it waits until the sync for i
   environment or `credentials.env`, never logged or stored; the record lives outside the repository and OneDrive; input
   files parsed strictly; SQL only with bound parameters.
 - **Cost:** no new package or service; a file of a few MB.
-- **Operational excellence:** `status`, `verify`, `check`, named sync lines, the repository's exit codes, logs per command.
+- **Operational excellence:** `status`, `verify`, `check`, named sync lines, the repository's exit codes, logs per command, a
+  self-installed at-least-once schedule and a digest mail that names a failure once.
 - **Performance:** the fold is incremental; the backtest folds a book with no store and no hashing, and its golden numbers
   are unchanged.
 - **SOLID:** one job per module; a new broker or store is a new adapter behind a port; strategies depend on the read-only
@@ -141,8 +147,10 @@ The risk run's gate reads the newest sync run row: it waits until the sync for i
 
 - Dividends are credited on the ex-date at the gross amount; the bank pays later, net of TDS. Cash is not reconciled with
   the broker; an OTHER cash-flow row corrects it.
-- A gap that looks like a corporate action, or a missed buy with no price, is held back unbooked (ACTION_GAP, UNPRICED)
-  until the broker or the store catches up, rather than booked as a guess.
+- A missed buy with no price is held back unbooked (UNPRICED). A split or bonus the store never learns of is booked from
+  Angel One's quantities after `actionGraceDays` (INFERRED_SPLIT); its fraction-of-a-share cash is not known and not booked.
+- An action the store learns late is booked on the lots held at the sync, so a dividend on shares sold in between is missed
+  (ADR 0009); an OTHER cash-flow row fixes it.
 - Writing an event costs a read of the portfolio's keys (O(events)); fine at today's size of a few thousand events a year.
 - The shadow books cash per fill in paise, as the live record does.
 - Restoring a backup loses the fills since it; the next sync's holdings check books them as MISSED_BUY or MISSED_SELL.

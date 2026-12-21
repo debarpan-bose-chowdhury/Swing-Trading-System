@@ -3,9 +3,11 @@ status exit codes, all against a temporary home."""
 
 import json
 import socket
+from pathlib import Path
 
 import pytest
 
+import portfolio.adapters.angelone  # noqa: F401 - imported up front: its HTTP library opens a socket at import to probe IPv6, which is no network use
 from portfolio import cli
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
@@ -179,3 +181,109 @@ def test_missing_secrets_are_named_never_their_values(tmp_path, env, capsys, mon
         broker_secrets({"ANGEL_API_KEY": "KEY-SECRET-VALUE", "ANGEL_MPIN": "<set me>", "MARKETDATA_CREDENTIALS": str(tmp_path / "none.env")})
     text = str(err.value)
     assert "ANGEL_MPIN" in text and "ANGEL_CLIENT_CODE" in text and "ANGEL_API_KEY" not in text and "KEY-SECRET-VALUE" not in text
+
+
+EVENING = cli.datetime(2026, 12, 21, 16, 30, tzinfo=cli.IST)
+
+
+def test_scheduled_sync_before_sync_after_does_nothing(tmp_path, env, capsys, monkeypatch):
+    fake_adapters(monkeypatch)
+    noon = cli.datetime(2026, 12, 21, 12, 0, tzinfo=cli.IST)
+    assert cli.main(["sync", "--scheduled"], env=env, now=noon) == 0
+    assert "before 15:45" in capsys.readouterr().out
+    from portfolio.api import exists
+
+    assert not exists(tmp_path / "home")
+
+
+def test_scheduled_sync_busy_is_0_so_the_next_trigger_retries(tmp_path, env, capsys, monkeypatch):
+    from app.fileio import exclusive_lock
+    from portfolio.store.sqlite import LOCK
+
+    fake_adapters(monkeypatch)
+    with exclusive_lock(tmp_path / "home" / LOCK):
+        assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 0
+    assert capsys.readouterr().err.startswith("busy:")
+
+
+def mails(monkeypatch, delivered=True):
+    from portfolio.adapters import marketdata as mdad
+
+    sent = []
+    monkeypatch.setattr(mdad, "send_mail", lambda mail, subject, body, env: sent.append((subject, body)) or delivered)
+    return sent
+
+
+def test_a_sync_mails_its_digest_once_a_day(tmp_path, env, capsys, monkeypatch):
+    fake_adapters(monkeypatch)
+    sent = mails(monkeypatch)
+    assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 0
+    assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 0  # the day is synced: quiet, no second mail
+    assert [s for s, _ in sent] == ["[Portfolio] sync OK 2026-12-21"]
+    assert sent[0][1].startswith("Run date: 2026-12-21")
+
+
+def broker_failing(monkeypatch, method, error):
+    from portfolio.adapters import angelone
+
+    class Failing(Broker):
+        pass
+
+    def fail(self):
+        raise error
+
+    setattr(Failing, method, fail)
+    monkeypatch.setattr(angelone, "AngelOne", Failing)
+
+
+def test_a_failure_repeated_by_the_retries_is_mailed_once(tmp_path, env, capsys, monkeypatch):
+    from portfolio.adapters.angelone import LoginFailed
+
+    fake_adapters(monkeypatch)
+    broker_failing(monkeypatch, "login", LoginFailed("login refused after 3 attempts"))
+    sent = mails(monkeypatch)
+    for _ in range(3):
+        assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 1
+    assert len(sent) == 1 and "FAILED" in sent[0][0] and "login refused" in sent[0][1]
+    broker_failing(monkeypatch, "login", LoginFailed("a new error"))
+    assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 1
+    assert len(sent) == 2 and "a new error" in sent[1][1]
+
+
+def test_a_partial_day_is_mailed_once_and_an_unsent_mail_is_tried_again(tmp_path, env, capsys, monkeypatch):
+    from portfolio.adapters.angelone import BrokerError
+
+    fake_adapters(monkeypatch)
+    broker_failing(monkeypatch, "positions", BrokerError("AG8001", "positions"))
+    unsent = mails(monkeypatch, delivered=False)
+    assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 0
+    sent = mails(monkeypatch)
+    for _ in range(3):
+        assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 0
+    assert len(unsent) == 1 and len(sent) == 1 and "PARTIAL" in sent[0][0]
+
+
+def test_a_mail_file_that_does_not_read_never_fails_the_sync(tmp_path, env, capsys, monkeypatch):
+    config = Path(env["PORTFOLIO_CONFIG"])
+    over = json.loads(config.read_text(encoding="utf-8"))
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+    over["mailFile"] = str(tmp_path / "bad.json")
+    config.write_text(json.dumps(over), encoding="utf-8")
+    fake_adapters(monkeypatch)
+    assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 0
+
+
+def test_schedule_show_lays_out_the_at_least_once_task(env, capsys, monkeypatch):
+    from portfolio.adapters import marketdata as mdad
+
+    seen = []
+    monkeypatch.setattr(mdad, "sync_task", lambda action, xml: seen.append((action, xml)) or 0)
+    assert cli.main(["schedule", "--show", "--at", "17:00"], env={**env, "USERNAME": "deba", "USERDOMAIN": "BEAST"}) == 0
+    action, xml = seen[0]
+    assert action == "show"
+    for part in ("<Arguments>-m portfolio sync --scheduled</Arguments>", "T17:00:00", "<BootTrigger>", "<LogonTrigger>",
+                 "<StartWhenAvailable>true</StartWhenAvailable>", "<UserId>BEAST\\deba</UserId>", "<Interval>PT30M</Interval>"):
+        assert part in xml, part
+    assert cli.main(["schedule"], env=env) == 1  # one of --install, --show, --remove is needed
+    assert "<Duration>PT6H30M</Duration>" in xml  # from 17:00, retries until 23:30
+    assert cli.main(["schedule", "--show", "--at", "23:15"], env=env) == 1 and "start it by 23:00" in capsys.readouterr().err

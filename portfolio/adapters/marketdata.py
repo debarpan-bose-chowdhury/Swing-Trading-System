@@ -13,6 +13,7 @@ marketdata). Raw prices and raw share ratios, because the live record holds the 
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import date, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.cli import Gate
@@ -116,3 +117,46 @@ class StoreActions:
             return None
         r = bars.iloc[0]
         return float(r.low), float(r.high), float(r.close)
+
+
+TASK = "Portfolio Sync"
+SYNC_UNTIL = 23 * 60 + 30  # the last retry, 23:30 IST: the day's tradebook is gone at midnight
+
+
+def sync_repeat(at: str) -> dict[str, str]:
+    """Every 30 minutes from `at` (HH:MM IST) until 23:30; ValueError when `at` leaves no half hour before then."""
+    h, _, m = at.partition(":")
+    if not (h.isdigit() and m.isdigit() and len(m) == 2 and int(h) < 24 and int(m) < 60):
+        raise ValueError(f"--at must be HH:MM IST, got {at!r}")
+    left = SYNC_UNTIL - (int(h) * 60 + int(m))
+    if left < 30:
+        raise ValueError(f"--at {at}: the task retries until 23:30 IST, so start it by 23:00")
+    return {"Interval": "PT30M", "Duration": f"PT{left // 60}H{left % 60}M", "StopAtDurationEnd": "false"}
+
+
+def sync_task_xml(repo: Path, at: str, user: str | None) -> str:
+    """The Windows Task Scheduler task of the daily sync, laid out as market data's own (marketdata.services.schedule, its ADR
+    0004): daily at `at` IST and every 30 minutes until 23:30, at start-up and at log-on, missed starts run when the PC is back;
+    the action is the root environment's Python running `-m portfolio sync --scheduled` in repo."""
+    from marketdata.services import schedule
+
+    python = repo / ".venv" / ("Scripts/python.exe" if schedule.windows() else "bin/python")
+    return schedule.task_xml([str(python)], repo, at, user=user, command=["-m", "portfolio", "sync", "--scheduled"], repeat=sync_repeat(at),
+                             about="Portfolio daily sync with Angel One (python -m portfolio sync)")
+
+
+def sync_task(action: str, xml: str) -> int:
+    """install, show or remove the task (schtasks; off Windows it prints the XML and returns 1)."""
+    from marketdata.services import schedule
+
+    if action == "install":
+        return schedule.install(xml, task=TASK)
+    return schedule.show(xml=xml, task=TASK) if action == "show" else schedule.remove(task=TASK)
+
+
+def send_mail(mail: dict | None, subject: str, body: str, env: Mapping[str, str]) -> bool:
+    """The sync's digest through market data's mailer: SMTP with STARTTLS, credentials only from SMTP_USER and SMTP_PASSWORD,
+    best effort (a failed or unset send is logged, never fails the sync)."""
+    from marketdata.services import mailer
+
+    return mailer.send(mail, subject, body, env)

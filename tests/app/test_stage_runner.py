@@ -120,18 +120,9 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
             self.assertIn("OPENNING", err)
             self.assertEqual(main("app.risk.evaluate", "--check")[0], 0)  # the other risk stages do not read it
 
-    def test_ledger_check_reads_the_seed(self):
-        """The Ledger stage's --check is the portfolio's: its seed file read as the first sync reads it."""
-        seed = self.root / "app/config/seed_positions.csv"
-        self.assertEqual(main("app.analyst.ledger", "--check")[0], 0)
-        seed.write_text("ticker,qty,entry_date,entry_price\nAAA,ten,2026-01-01,100\n", encoding="utf-8")
-        code, _, err = main("app.analyst.ledger", "--check")
-        self.assertEqual(code, 1)
-        self.assertIn("seed_positions.csv: row 2: qty 'ten' is not a whole number", err)
-
     def test_check_writes_nothing(self):
         before = tree(self.root)
-        for module in ("app.analyst.signals", "app.analyst.ledger", "app.risk.run", "app.risk.evaluate", "app.risk.surveillance"):
+        for module in ("app.analyst.signals", "app.risk.run", "app.risk.evaluate", "app.risk.surveillance"):
             main(module, "--check")
         self.assertEqual(tree(self.root), before)
 

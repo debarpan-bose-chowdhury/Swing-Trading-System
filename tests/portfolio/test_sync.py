@@ -94,7 +94,8 @@ class Env:
     def __init__(self, tmp: Path):
         self.home = tmp / "home"
         self.cfg = {"home": str(self.home), "seedFile": str(tmp / "seed.csv"), "cashFlowsFile": str(tmp / "flows.csv"), "ignoreSymbols": [],
-                    "snapshotRetentionDays": 90, "backupRetentionDays": 30, "observedQtyFields": ["quantity"]}
+                    "snapshotRetentionDays": 90, "backupRetentionDays": 30, "observedQtyFields": ["quantity"],
+                    "actionGraceDays": 10}
         Path(self.cfg["cashFlowsFile"]).write_text("date,type,amount_inr,note\n2026-09-01,OPENING,300000,start\n", encoding="utf-8")
         self.market = FakeMarket()
         self.store = SqliteStore.open(self.home)
@@ -191,13 +192,63 @@ def test_store_dividend_applied_once(env):
     assert env.book().cash == round(cash + 20.0, 2)
 
 
-def test_split_the_broker_shows_late_is_held_back_not_traded(env):
+def split(day: str, ratio: float = 2.0, kind: str = "Split") -> Event:
+    return Event("live", "strategy", day, kind, f"ACT-AAA-{day}-{kind.lower()}", {"ticker": "AAA", "ratio": ratio}, "STORE_ACTION")
+
+
+def test_split_the_broker_credits_late_waits_without_a_trade(env):
     env.intent("AAA", "BUY", 10)
     env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
-    env.market.acts.append(Event("live", "strategy", TUE, "Split", f"ACT-AAA-{TUE}-split", {"ticker": "AAA", "ratio": 2.0}, "STORE_ACTION"))
-    r = env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))  # the broker has not split yet
-    assert r.status() == "partial" and any(line.startswith("ACTION_GAP AAA") for line in r.lines)
+    env.market.acts.append(split(TUE))
+    r = env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))  # the depository has not credited the new shares yet
+    assert r.status() == "ok" and any(line.startswith("AWAITING_CREDIT AAA") for line in r.lines)
     assert env.book().held("AAA") == 20 and not env.book().pieces
+    r = env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 20, 50.0)]))  # credited: nothing left to settle
+    assert r.status() == "ok" and not any(line.startswith(("AWAITING", "MISSED")) for line in r.lines)
+
+
+@pytest.mark.parametrize("kind", ["Split", "Bonus"])
+def test_a_credit_still_missing_after_the_grace_is_overdue_and_never_inferred(env, kind):
+    env.cfg["actionGraceDays"] = 1
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.market.acts.append(split(TUE, 2.0, kind))
+    first = [env.day(d, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)])) for d in (TUE, WED)]
+    assert all(r.status() == "ok" and any(line.startswith("AWAITING_CREDIT AAA") for line in r.lines) for r in first)
+    for d in ("2026-09-24", "2026-09-25", "2026-09-28"):
+        r = env.day(d, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))
+        assert r.status() == "partial" and any(line.startswith("CREDIT_OVERDUE AAA") for line in r.lines), d
+        assert not any(line.startswith(("INFERRED", "AWAITING", "MISSED")) for line in r.lines), d
+    assert env.book().held("AAA") == 20 and not env.book().pieces
+
+
+def test_a_split_the_store_learns_a_day_late_settles_on_the_next_sync(env):
+    """The store gets the ex-date's action after that day's sync; the next sync still asks for it (the action window) and it
+    scales only the shares bought before the ex-date."""
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.intent("AAA", "BUY", 4, TUE)
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 4, 50.0, "2")], holdings=[hold("AAA-EQ", 24, 50.0)]))
+    assert r.status() == "ok" and any(line.startswith("AWAITING_STORE AAA") for line in r.lines)
+    env.market.acts.append(split(TUE))  # the store catches up
+    r = env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 24, 50.0)]))
+    assert r.status() == "ok" and not any(line.startswith(("AWAITING", "MISSED", "INFERRED")) for line in r.lines)
+    assert [(lot.qty, lot.acquired) for lot in env.book().position("AAA").lots] == [(20, MON), (4, TUE)]
+
+
+def test_a_split_the_store_never_gets_is_inferred_then_replaced_by_the_stores_bonus(env):
+    env.cfg["actionGraceDays"] = 1
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    assert any(line.startswith("AWAITING_STORE AAA") for line in env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 20, 50.0)])).lines)
+    r = env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 20, 50.0)]))
+    assert any(line.startswith("INFERRED_SPLIT AAA") for line in r.lines) and env.book().held("AAA") == 20
+    env.market.acts.append(split(TUE, 2.0, "Bonus"))  # it was a 1:1 bonus, ex-date TUE
+    r = env.day("2026-09-24", FakeBroker(holdings=[hold("AAA-EQ", 20, 50.0)]))
+    assert any(line.startswith("STORE_ACTION AAA") for line in r.lines) and r.status() == "ok"
+    lots = env.book().position("AAA").lots
+    assert [(lot.qty, lot.price, lot.acquired) for lot in lots] == [(10, 100.0, MON), (10, 0.0, TUE)]  # the bonus lot costs nothing
+    assert env.store.verify().ok
 
 
 def test_changed_cash_flow_row_refused(env):
