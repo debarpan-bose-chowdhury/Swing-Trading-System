@@ -9,8 +9,6 @@ store; its book is rebuilt from the newest snapshot plus the events after it, an
 
 Callers use this module (and the adapters) only; Event and RunRecord are re-exported here so they need not reach into the
 store or the core.
-
-`store` lets a caller use its own store (MemoryStore for tests and the backtest); it is not closed here.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -31,13 +29,11 @@ __all__ = ["Book", "Event", "Portfolio", "PortfolioView", "Rounding", "RunRecord
 
 
 class Portfolio:
-    def __init__(self, name: str, store: EventStore, home: Path | None, readonly: bool, owned: bool,
-                 rounding: Rounding = Rounding.PER_FILL):
-        self.name, self.store, self.home, self.readonly, self._owned, self.rounding = name, store, home, readonly, owned, rounding
+    def __init__(self, name: str, store: EventStore, home: Path, readonly: bool, rounding: Rounding = Rounding.PER_FILL):
+        self.name, self.store, self.home, self.readonly, self.rounding = name, store, home, readonly, rounding
 
     def close(self) -> None:
-        if self._owned:
-            self.store.close()
+        self.store.close()
 
     def __enter__(self) -> "Portfolio":
         return self
@@ -74,10 +70,6 @@ class Portfolio:
     def record(self, events: Sequence[Event], run: RunRecord) -> list[Event]:
         """Append events (keys already recorded are skipped) with the run's row and a snapshot of the book after them, in one
         transaction, under the home's writer lock. Returns the events added."""
-        if self.readonly:
-            raise PermissionError(f"portfolio {self.name!r} is open read-only: open it with readonly=False to record")
-        if any(e.portfolio != self.name for e in events):
-            raise ValueError(f"every event must belong to portfolio {self.name!r}")
         return self.record_with(lambda _: events, run)
 
     def record_with(self, build: Callable[["Portfolio"], Sequence[Event]], run: RunRecord) -> list[Event]:
@@ -87,7 +79,7 @@ class Portfolio:
             raise PermissionError(f"portfolio {self.name!r} is open read-only: open it with readonly=False to record")
         from portfolio.store.sqlite import writer_lock
 
-        with writer_lock(self.home) if self.home is not None else nullcontext():
+        with writer_lock(self.home):
             events = list(build(self))
             if any(e.portfolio != self.name for e in events):
                 raise ValueError(f"every event must belong to portfolio {self.name!r}")
@@ -195,12 +187,10 @@ def exists(home: Path | None = None) -> bool:
     return (home / FILE).exists()
 
 
-def open_portfolio(name: str = "live", home: Path | None = None, readonly: bool = True, store: EventStore | None = None,
-                   rounding: Rounding = Rounding.PER_FILL) -> Portfolio:
-    """The portfolio name in the record at home (default: the configured home), or in store when given."""
-    if store is not None:
-        return Portfolio(name, store, None, readonly, False, rounding)
+def open_portfolio(name: str = "live", home: Path | None = None, readonly: bool = True, rounding: Rounding = Rounding.PER_FILL) -> Portfolio:
+    """The portfolio name in the record at home (default: the configured home); rounding applies to a portfolio with no snapshot
+    yet (a snapshot keeps its own)."""
     from portfolio.store.sqlite import SqliteStore  # here, so importing the API (the backtest does) loads no SQLite
 
     home = Path(home) if home is not None else Path(config.load_config()["home"])
-    return Portfolio(name, SqliteStore.open(home, readonly=readonly), home, readonly, True, rounding)
+    return Portfolio(name, SqliteStore.open(home, readonly=readonly), home, readonly, rounding)

@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import tempfile
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
@@ -15,7 +17,6 @@ from app.shared import record
 from app.shared.clock import IST
 from marketdata.errors import Busy
 from portfolio.api import Event, RunRecord, open_portfolio
-from portfolio.store.memory import MemoryStore
 from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
 from tests.app.store_helpers import status_sessions
 
@@ -567,9 +568,16 @@ class HousekeepingTests(RunEnv):
             self.assertTrue((backup / sub).exists(), sub)
 
 class RecordSignalTests(unittest.TestCase):
+    def live(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        p = open_portfolio("live", Path(tmp.name) / "home", readonly=False)
+        self.addCleanup(p.close)
+        return p
+
     def test_fills_as_of_a_day_leave_out_later_fills(self):
         """Review of Task 14, finding 2: the weekly job's turnover counts no fill dated after its day."""
-        p = open_portfolio("live", store=MemoryStore(), readonly=False)
+        p = self.live()
         buy = {"ticker": "A", "qty": 1, "price": 10.0, "charges": 0.0, "cashDelta": -10.0}
         p.record([Event("live", "strategy", d, "Buy", f"B-{d}", buy, "FILL") for d in (THURSDAY, "2026-09-28")], RunRecord("r", "sync", "t", "t", "ok", {}))
         self.assertEqual(list(record.fills_frame(p, p.book(FRIDAY), upto=FRIDAY).trade_date), [THURSDAY])
@@ -577,13 +585,12 @@ class RecordSignalTests(unittest.TestCase):
 
     def test_a_signal_naming_a_ticker_and_side_twice_is_refused(self):
         """Review finding 10: an Intent's key is the ticker and side, so a signal must name each pair once."""
-        p = open_portfolio("live", store=MemoryStore(), readonly=False)
+        p = self.live()
         sig = {"executionDate": "2026-09-28", "actions": [{"ticker": "A", "side": "BUY", "qty": 1}, {"ticker": "A", "side": "BUY", "qty": 2}]}
         nav_row = {"positions_value": 0.0, "nav": 1.0, "flow": 0.0, "twr_index": 1.0}
         with self.assertRaisesRegex(ValueError, "twice"):
             record.record_signal(p, FRIDAY, sig, nav_row, {}, "risk-x", 7, "t", "t")
         self.assertEqual(p.events(), [])
-
 
 
 if __name__ == "__main__":

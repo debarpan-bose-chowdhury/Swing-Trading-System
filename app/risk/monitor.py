@@ -12,8 +12,9 @@ import numpy as np
 import pandas as pd
 
 from app.risk import stops, surveil
-from app.risk.common import Account, Context, anniversary, is_date, min_order
+from app.risk.common import Account, Context, is_date, min_order
 from app.shared.clock import iso
+from portfolio.core.lots import anniversary
 
 PRIORITY = {"STOP": 1, "SURVEILLANCE": 2, "LADDER": 3, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4,
             "DROP_UNKNOWN_REGIME": 4, "DROP_DEFERRED_RELEASED": 4, "REBALANCE_TRIM": 5}

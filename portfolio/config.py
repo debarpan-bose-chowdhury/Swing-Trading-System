@@ -50,7 +50,7 @@ def _check(cfg: dict, packaged: dict) -> None:
             raise ValueError(f"config broker.{key} must be like {default!r} (a {type(default).__name__}{above}), got {cfg['broker'][key]!r}")
     if not all(isinstance(s, str) and s for s in cfg["ignoreSymbols"]):
         raise ValueError(f"config ignoreSymbols must list symbols, got {cfg['ignoreSymbols']!r}")
-    for key in ("snapshotRetentionDays", "backupRetentionDays", "carryOverDays"):
+    for key in ("snapshotRetentionDays", "backupRetentionDays"):
         if not (isinstance(cfg[key], int) and not isinstance(cfg[key], bool) and cfg[key] >= 1):
             raise ValueError(f"config {key} must be a whole number of days, 1 or more, got {cfg[key]!r}")
     if not cfg["observedQtyFields"] or not all(isinstance(f, str) for f in cfg["observedQtyFields"]):

@@ -17,7 +17,7 @@ def overlay(tmp_path: Path, body: dict) -> Path:
 def test_packaged_config_loads_with_absolute_files():
     cfg = config.load_config(env={})
     assert all(Path(cfg[k]).is_absolute() for k in config.FILES)
-    assert cfg["observedQtyFields"] == ["quantity"] and cfg["broker"]["name"] == "AngelOne"
+    assert cfg["observedQtyFields"] == ["quantity"] and cfg["broker"]["timeoutSeconds"] == 15
 
 
 def test_unknown_config_key_refused(tmp_path):

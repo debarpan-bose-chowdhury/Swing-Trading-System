@@ -7,7 +7,7 @@ import pandas as pd
 
 from app.risk.common import read_table
 from app.shared.files import write_csv
-from portfolio.core.valuation import JUMP, nav_row  # noqa: F401 - re-exported: the NAV and index rule lives in the portfolio core
+from portfolio.core.valuation import nav_row  # noqa: F401 - re-exported: the NAV and index rule lives in the portfolio core
 
 NAV_COLS = ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"]
 

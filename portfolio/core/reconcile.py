@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping
 
 from portfolio.core.book import Book
 from portfolio.core.events import Event
-from portfolio.core.routing import route
+from portfolio.core.routing import has_intent, route
 
 Bar = tuple[float, float, float]  # the day's low, high and close
 TOLERANCE = 0.01  # the holding's value at the broker within 1% of the book's: a corporate action, not a trade
@@ -107,7 +107,7 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
             continue
         left = bq - oq
         price = last_ltp(t) or ba
-        order = ("strategy", "own") if t not in ignore and _sell_intent(book, t, day) else ("own", "strategy")
+        order = ("strategy", "own") if t not in ignore and has_intent(book, "SELL", t, day) else ("own", "strategy")
         for part in order:
             take = min(left, book.held(t, part))
             if take <= 0:
@@ -118,7 +118,3 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
         lines.append(f"MISSED_SELL {t}: book {bq} -> broker {oq}, {bq - oq} share(s) booked at an estimated {price:.2f}; "
                      "correct it from the contract note (corrections.csv)")
     return events, lines, held_back
-
-
-def _sell_intent(book: Book, ticker: str, day: str) -> bool:
-    return any(e.part == "strategy" and e.get("side") == "SELL" and e.get("ticker") == ticker and e.get("executionDate") <= day for e in book.open_intents(day))

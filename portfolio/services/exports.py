@@ -18,7 +18,8 @@ from pathlib import Path
 
 from app.fileio import write_text_atomic
 from portfolio.core.book import Book
-from portfolio.core.view import PortfolioView
+from portfolio.core.view import PortfolioView, view_of
+from portfolio.services.inputs import read_notes
 
 HOLDING_COLS = ("part", "ticker", "qty", "avg_cost", "opened", "days_held", "close", "value", "unrealised_pnl", "unrealised_pct", "source", "priced")
 LOT_COLS = ("part", "ticker", "lot_id", "qty", "price", "charges_per_share", "acquired", "long_term_from", "unrealised_pnl")
@@ -101,3 +102,13 @@ def write_all(home: Path, book: Book, view: PortfolioView, notes: Mapping[str, M
              "journal.csv": _csv(JOURNAL_COLS, journal_rows(book, notes, writeoffs)), "nav.csv": _csv(NAV_COLS, nav_rows(book)),
              "cash.csv": _csv(CASH_COLS, cash_rows(book))}
     return [write_text_atomic(out / name, text) for name, text in files.items()]
+
+
+def refresh(home: Path, book: Book, market, today: str, writeoffs: frozenset[str] = frozenset()) -> list[Path]:  # noqa: ANN001 - market: adapters.marketdata.StoreActions
+    """write_all for the book on today: holdings at today's closes (else each one's last close), the NAV history up to today,
+    your notes from <home>/inputs/notes.csv. The sync and `python -m portfolio export` both call it."""
+    tickers = {t for part in ("strategy", "own") for t in book.positions(part)}
+    closes = market.closes(tickers, today)
+    last = {t: c for t in tickers - set(closes) if (c := market.close_on(t, today))}
+    navs = [{"twr_index": float(e.get("twrIndex"))} for day, e in sorted(book.valuations.items()) if day <= today]
+    return write_all(home, book, view_of(book, today, closes, navs, last), read_notes(Path(home) / "inputs" / "notes.csv"), writeoffs)

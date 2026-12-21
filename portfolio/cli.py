@@ -19,7 +19,6 @@ from pathlib import Path
 
 from app.cli import FAILED, OK, Busy, Gate, Refused, exit_code, parser
 from portfolio import config
-from portfolio.services import inputs
 
 IST = timezone(timedelta(hours=5, minutes=30))
 LOGGED = ("sync", "export")  # the commands that write: each keeps <home>/logs/portfolio_<command>_<IST date>.log
@@ -169,13 +168,8 @@ def _export(args, cfg: dict, env, now: datetime) -> int:
 
     today = now.date().isoformat()
     with writer_lock(Path(cfg["home"])), reading(), open_portfolio("live", Path(cfg["home"]), readonly=True) as p, open_market() as md:
-        book, market = p.book(), StoreActions(md)
-        tickers = {t for part in ("strategy", "own") for t in book.positions(part)}
-        closes = market.closes(tickers, today)
-        last = {t: c for t in tickers - set(closes) if (c := market.close_on(t, today))}
-        writeoffs = frozenset(e.key for _, e in p.store.events("live") if e.kind == "WriteOff")
-        paths = exports.write_all(Path(cfg["home"]), book, p.view(today, closes, last), inputs.read_notes(Path(cfg["home"]) / "inputs" / "notes.csv"),
-                                  writeoffs)
+        writeoffs = frozenset(e.key for e in p.events() if e.kind == "WriteOff")
+        paths = exports.refresh(Path(cfg["home"]), p.book(), StoreActions(md), today, writeoffs)
     print("written: " + ", ".join(str(x) for x in paths))
     return OK
 

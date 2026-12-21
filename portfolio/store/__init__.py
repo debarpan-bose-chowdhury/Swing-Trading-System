@@ -1,1 +1,1 @@
-"""Event stores: SQLite for the live and shadow record, memory for the backtest and tests."""
+"""The event store: SQLite for the live and shadow record (the backtest's SimLedger needs none)."""

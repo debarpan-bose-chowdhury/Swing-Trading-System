@@ -18,7 +18,6 @@ from app.cli import Gate
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import read_json_or_none, run_lock, safe_path, write_csv
-from portfolio.core.lots import anniversary  # noqa: F401 - re-exported: the one 12-month rule lives in the portfolio core
 
 CONFIG_PATH = "app/config/risk.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR", "Unknown")
@@ -31,7 +30,6 @@ RESTART_RUNG_OFFSET = 1  # ladder.restartRungOffset: a restart resumes this many
 CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
 TRADING_DAYS_PER_YEAR = 252  # evaluator.tradingDaysPerYear
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-FLOW_TYPES = ("OPENING", "DEPOSIT", "WITHDRAWAL", "DIVIDEND", "OTHER")
 TABLES = {  # state/*.csv layouts (all strings on disk): name -> (file, columns)
     "positions": ("positions.csv", ["ticker", "bucket", "track_start", "track_source", "last_seen"]),
     "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "release_after"]),

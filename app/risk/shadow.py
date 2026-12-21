@@ -14,12 +14,11 @@ from app.shared import record
 from portfolio.adapters.marketdata import StoreActions
 from portfolio.api import Event, RunRecord
 
-LOOKBACK_DAYS = CARRY_OVER_DAYS  # the shadow.carryOverDays default
 COMMAND = "shadow"
 
 
 def carry_over_days(cfg: dict) -> int:
-    return cfg.get("shadow", {}).get("carryOverDays", LOOKBACK_DAYS)
+    return cfg.get("shadow", {}).get("carryOverDays", CARRY_OVER_DAYS)
 
 
 def root(cfg: dict) -> Path:

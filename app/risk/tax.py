@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from app.risk.common import is_date
-from portfolio.core.lots import anniversary, holding_is_long  # noqa: F401 - holding_is_long re-exported for backtest.tax
+from portfolio.core.lots import anniversary, holding_is_long
 
 NOTE = ("Estimate only, not tax advice. Surcharge, loss carry-forward, indexation, business-income treatment and the renumbered "
         "sections of the Income-tax Act 2025 are not modelled.")

@@ -7,7 +7,6 @@ from app.fileio import exclusive_lock
 from portfolio.api import open_portfolio
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
-from portfolio.store.memory import MemoryStore
 from portfolio.store.sqlite import LOCK
 
 
@@ -39,17 +38,16 @@ def test_record_takes_the_writer_lock(tmp_path):
         p.record(events(), run(1))
 
 
-def test_events_of_another_portfolio_refused():
-    p = open_portfolio("shadow", store=MemoryStore(), readonly=False)
+def test_events_of_another_portfolio_refused(tmp_path):
+    p = open_portfolio("shadow", tmp_path / "home", readonly=False)
     with pytest.raises(ValueError, match="portfolio 'shadow'"):
         p.record(events("live"), run(1))
 
 
-def test_memory_store_and_last_sync():
-    store = MemoryStore()
-    p = open_portfolio("live", store=store, readonly=False)
+def test_last_sync(tmp_path):
+    p = open_portfolio("live", tmp_path / "home", readonly=False)
     assert p.last_sync() is None
-    store.append([], RunRecord("s1", "sync", "t", "t", "partial", {"day": "2026-09-02"}))
+    p.store.append([], RunRecord("s1", "sync", "t", "t", "partial", {"day": "2026-09-02"}))
     assert p.last_sync().status == "partial"
 
 
@@ -62,8 +60,8 @@ def test_reverse_of_an_event_recorded_earlier(tmp_path):
         assert p.store.verify().ok
 
 
-def test_a_key_recorded_with_other_values_refused():
-    p = open_portfolio("shadow", store=MemoryStore(), readonly=False)
+def test_a_key_recorded_with_other_values_refused(tmp_path):
+    p = open_portfolio("shadow", tmp_path / "home", readonly=False)
     p.record(events(), run(1))
     changed = Event("shadow", "strategy", "2026-09-02", "Buy", "B1", {"ticker": "A", "qty": 3, "price": 100.0, "charges": 1.0, "cashDelta": -301.0},
                     "SIMULATED")
@@ -71,8 +69,8 @@ def test_a_key_recorded_with_other_values_refused():
         p.record([changed], run(2))
 
 
-def test_book_upto_a_day_leaves_out_later_events():
-    p = open_portfolio("shadow", store=MemoryStore(), readonly=False)
+def test_book_upto_a_day_leaves_out_later_events(tmp_path):
+    p = open_portfolio("shadow", tmp_path / "home", readonly=False)
     p.record(events(), run(1))
     later = [Event("shadow", "strategy", "2026-09-05", "CashFlow", "D1", {"type": "DEPOSIT", "amount": 500.0}, "MANUAL"),
              Event("shadow", "strategy", "2026-09-05", "Reverse", "R1", {"keys": ["B1"]}, "SIMULATED"),
@@ -102,11 +100,10 @@ def test_record_with_builds_inside_the_lock_and_preview_records_nothing(tmp_path
 
 
 def test_record_with_refuses_another_portfolios_events_and_a_read_only_record(tmp_path):
-    p = open_portfolio("shadow", store=MemoryStore(), readonly=False)
-    with pytest.raises(ValueError, match="portfolio 'shadow'"):
-        p.record_with(lambda q: events("live"), run(1))
-    assert p.events() == []
     with open_portfolio("shadow", tmp_path / "home", readonly=False) as w:
+        with pytest.raises(ValueError, match="portfolio 'shadow'"):
+            w.record_with(lambda q: events("live"), run(1))
+        assert w.events() == []
         w.record(events()[:1], run(1))
     with open_portfolio("shadow", tmp_path / "home") as ro, pytest.raises(PermissionError, match="read-only"):
         ro.record_with(lambda q: pytest.fail("build ran"), run(2))
@@ -115,8 +112,7 @@ def test_record_with_refuses_another_portfolios_events_and_a_read_only_record(tm
 def test_book_upto_starts_from_the_snapshots_start_cash_and_rounding(tmp_path):
     from portfolio.core.money import Rounding
 
-    store = MemoryStore()
-    p = open_portfolio("shadow", store=store, readonly=False, rounding=Rounding.PER_SESSION)
+    p = open_portfolio("shadow", tmp_path / "home", readonly=False, rounding=Rounding.PER_SESSION)
     p.record(events(), run(1))
     assert p.book("2026-09-01").rounding == Rounding.PER_SESSION and p.book("2026-08-01").cash == 0.0
 

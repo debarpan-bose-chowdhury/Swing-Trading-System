@@ -132,7 +132,7 @@ def test_first_sync_seeds_records_fills_and_reconciles(env):
                         holdings=[hold("AAA-EQ", 10, 100.0), hold("BAJAJ-AUTO", 2, 8000.0), hold("BBB-EQ", 5, 50.4), hold("CCC-EQ", 7, 40.0)])
     r = env.day(MON, broker)
     b = env.book()
-    assert (r.status(), broker.logged_out, broker.calls) == ("ok", True, ["tradebook", "positions", "holdings", "funds"])
+    assert (r.status(), broker.logged_out, broker.calls) == ("ok", True, ["tradebook", "positions", "holdings"])
     assert {t: p.qty for t, p in b.positions("strategy").items()} == {"AAA": 10, "BBB": 5}
     assert {t: (p.qty, p.entry_source) for t, p in b.positions("own").items()} == {"BAJAJ-AUTO": (2, "SEED"), "CCC": (7, "UNKNOWN")}
     charges = AppCharges(COSTS).total("BUY", 3 * 50.0 + 2 * 51.0)
@@ -292,13 +292,15 @@ def test_missed_sell_then_correction_shows_in_the_journal(env):
     assert rows[1][rows[0].index("source")] == "ESTIMATED" and rows[1][rows[0].index("exit_price")] == "104.0000"
     cash = env.book().cash
     (env.home / "inputs").mkdir(exist_ok=True)
-    (env.home / "inputs" / "corrections.csv").write_text(f"trade_id,exit_price,exit_date\n{key},106,{TUE}\n", encoding="utf-8")
+    (env.home / "inputs" / "corrections.csv").write_text(f"trade_id,exit_price,exit_date\n{key},106,{MON}\n", encoding="utf-8")  # sold the day before
     (env.home / "inputs" / "notes.csv").write_text(f"trade_id,notes,reason,tags\n{key}#1,sold by hand,stop,manual\n", encoding="utf-8")
     env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 4, 100.0)]))
     rows = env.export("journal.csv")
     row = dict(zip(rows[0], rows[1], strict=True))
     assert (row["source"], row["exit_price"], row["notes"], row["tags"]) == ("CORRECTED", "106.0000", "sold by hand", "manual")
     assert env.book().cash == round(cash + 6 * 2.0, 2)
+    for day in (MON, TUE):  # the correction (dated its sync day) never meets a book that lacks the sale it fixes (final review)
+        assert replay.load_upto(env.store, "live", day).cash < cash + 1
 
 
 def test_exports_written_atomically_and_open_in_excel_dialect(env):

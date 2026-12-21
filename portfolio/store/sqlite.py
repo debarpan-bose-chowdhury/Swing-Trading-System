@@ -56,10 +56,10 @@ _SCHEMA = (
 LOCK = "writer.lock"
 
 
-def writer_lock(home: Path, wait: float = 0.0) -> AbstractContextManager[None]:
+def writer_lock(home: Path) -> AbstractContextManager[None]:
     """The one-writer lock of a home (app.fileio.exclusive_lock on <home>/writer.lock): every command that appends takes it,
     so two writers never interleave; app.cli.Busy (exit 2) while another holds it."""
-    return exclusive_lock(check_home(home) / LOCK, wait=wait)
+    return exclusive_lock(check_home(home) / LOCK)
 
 
 def check_home(home: Path) -> Path:
@@ -220,9 +220,6 @@ class SqliteStore:
         sql = "SELECT id, command, started, finished, status, summary FROM runs"
         rows = self._con.execute(sql + " WHERE command=? ORDER BY started, id", (command,)) if command else self._con.execute(sql + " ORDER BY started, id")
         return [RunRecord(i, c, s, f, st, json.loads(summary)) for i, c, s, f, st, summary in rows.fetchall()]
-
-    def portfolios(self) -> list[str]:
-        return [r[0] for r in self._con.execute("SELECT DISTINCT portfolio FROM events UNION SELECT portfolio FROM snapshots ORDER BY 1")]
 
     # --- checking ----------------------------------------------------------------------------------------------------
     def verify(self) -> VerifyResult:

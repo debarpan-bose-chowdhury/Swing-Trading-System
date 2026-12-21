@@ -85,7 +85,7 @@ def test_writeoff_rules():
 
 def test_own_part_has_no_cash():
     b = fold(Book("p", 500.0), [fill("Buy", "A", 10, 10.0, part="own"), fill("Sell", "A", 4, 12.0, D2, part="own")])
-    assert b.cash == 500.0 and b.cash_of("own") == 0.0 and b.position("A", "own").qty == 6 and b.position("A") is None
+    assert b.cash == 500.0 and b.position("A", "own").qty == 6 and b.position("A") is None
     assert ("A", "BUY") not in b.last_fill  # the strategy's skip rule never sees the own part
 
 

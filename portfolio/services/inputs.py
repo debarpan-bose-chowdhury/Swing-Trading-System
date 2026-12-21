@@ -161,8 +161,11 @@ def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None]
         price = close(r["ticker"], day)
         if not price:
             raise ValueError(f"{path}: row {n}: no close for {r['ticker']} on {day} in the market data store yet; it is read again next sync")
-        events.append(Event(PORTFOLIO, src, day, "Move", key, {"ticker": r["ticker"], "qty": qty, "to": to, "closeValue": qty * price}, "MANUAL"))
-    _kept(path, "MOVE", keys, imported, lambda e: f"{e.day} {e.get('ticker')} {e.get('qty')} to {e.get('to')}")
+        # dated the sync day (valued at the row day's close): the move can't land before shares it moves, and a book as of an
+        # earlier day (replay.load_upto) never meets it
+        events.append(Event(PORTFOLIO, src, today, "Move", key, {"ticker": r["ticker"], "qty": qty, "to": to, "closeValue": qty * price,
+                                                                  "valuedOn": day}, "MANUAL"))
+    _kept(path, "MOVE", keys, imported, lambda e: f"{e.get('valuedOn', e.day)} {e.get('ticker')} {e.get('qty')} to {e.get('to')}")
     return events
 
 
@@ -186,8 +189,9 @@ def read_corrections(path: Path, book: Book, imported: Mapping[str, Event], toda
         day = _day(path, n, "exit_date", r["exit_date"], today)
         pieces = [pc for pc in book.pieces if pc.sell_key == target]
         adjust = sum((price - pc.sell_price) * pc.qty for pc in pieces)
-        events.append(Event(PORTFOLIO, book.estimated[target], day, "Correct", key, {"target": target, "price": price, "day": day,
-                                                                                    "cashAdjust": adjust}, "MANUAL"))
+        # dated the sync day, after the ESTIMATED sale it fixes; the contract note's day is in the payload
+        events.append(Event(PORTFOLIO, book.estimated[target], today or day, "Correct", key, {"target": target, "price": price, "day": day,
+                                                                                               "cashAdjust": adjust}, "MANUAL"))
     _kept(path, "COR", keys, imported, lambda e: f"{e.get('target')} at {e.get('price')} on {e.get('day')}")
     return events
 

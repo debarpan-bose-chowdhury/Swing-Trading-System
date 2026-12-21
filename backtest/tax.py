@@ -13,8 +13,8 @@ from collections import defaultdict, deque
 
 import pandas as pd
 
-from app.risk.tax import fy, holding_is_long
-from portfolio.core.lots import Lot, reduce_fifo
+from app.risk.tax import fy
+from portfolio.core.lots import Lot, holding_is_long, reduce_fifo
 
 
 def row_at(schedule: list[dict], day: str) -> dict:

@@ -2,7 +2,7 @@
 is read-only. One run writes all its events, its run row and the book's snapshot in one transaction, so a crash adds nothing.
 
 1. Under the writer lock; a non-trading day or a day already synced is skipped (unless --force).
-2. Log in; fetch tradebook, positions, holdings and funds (a failed fetch does not stop the others); each raw reply is kept in
+2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); each raw reply is kept in
    <home>/snapshots/<kind>_<day>.json.
 3. First sync only: SEED buys from the seed file.
 4. Cash flows from cash_flows.csv; corporate actions from the market data store for the held tickers, ex-dates after the last
@@ -31,13 +31,12 @@ from portfolio.core.events import Event
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.reconcile import reconcile
 from portfolio.core.routing import route
-from portfolio.core.view import view_of
 from portfolio.services import exports, inputs
 from portfolio.store import replay
 from portfolio.store.sqlite import writer_lock
 
 PORTFOLIO = inputs.PORTFOLIO
-FETCH_ORDER = ("tradebook", "positions", "holdings", "funds")
+FETCH_ORDER = ("tradebook", "positions", "holdings")
 COMMAND = "sync"
 
 
@@ -279,13 +278,8 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
     added = record(run.events, "partial" if report.partial else "ok",
                    {"reconciled": observed is not None, "events": len(run.events), "heldBack": sorted(held_back), "missedDays": gaps},
                    {"day": today, "state": book.snapshot()})
-    tickers = {t for part in ("strategy", "own") for t in book.positions(part)}
-    closes = market.closes(tickers, today)
-    last = {t: c for t in tickers - set(closes) if (c := market.close_on(t, today))}
-    view = view_of(book, today, closes, [{"twr_index": float(e.get("twrIndex"))} for _, e in sorted(book.valuations.items())], last)
     try:
-        writeoffs = frozenset(k for k, e in run.stored.items() if e.kind == "WriteOff")
-        exports.write_all(home, book, view, inputs.read_notes(inputs_dir / "notes.csv"), writeoffs)
+        exports.refresh(home, book, market, today, frozenset(k for k, e in run.stored.items() if e.kind == "WriteOff"))
     except (OSError, ValueError) as e:  # a copy open in Excel: the record is written; the copies catch up on the next run
         log.warning("exports not written: %r", e)
         report.partial = True

@@ -10,11 +10,11 @@ A wrong guess is fixed with one row in moves.csv (a Move event), never by editin
 """
 
 from portfolio.core.book import Book
+from portfolio.core.events import SIDES
 
-SIDES = ("BUY", "SELL")
 
-
-def _intent(book: Book, side: str, ticker: str, day: str) -> bool:
+def has_intent(book: Book, side: str, ticker: str, day: str) -> bool:
+    """Whether an open strategy order of side names ticker and is due by day."""
     return any(e.part == "strategy" and e.get("side") == side and e.get("ticker") == ticker and e.get("executionDate") <= day
                for e in book.open_intents(day))
 
@@ -26,8 +26,8 @@ def route(side: str, ticker: str, day: str, book: Book, ignore: frozenset[str] =
     if ticker in ignore:
         return "own", []
     if side == "BUY":
-        return ("strategy" if _intent(book, "BUY", ticker, day) or book.held(ticker, "strategy") > 0 else "own"), []
-    if _intent(book, "SELL", ticker, day):
+        return ("strategy" if has_intent(book, "BUY", ticker, day) or book.held(ticker, "strategy") > 0 else "own"), []
+    if has_intent(book, "SELL", ticker, day):
         return "strategy", []
     if book.held(ticker, "own") > 0:
         return "own", []

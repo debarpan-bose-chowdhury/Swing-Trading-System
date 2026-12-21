@@ -26,7 +26,6 @@ portfolio/
     ports.py     EventStore and RunRecord
   store/
     sqlite.py    the live store: one file, hash chain, snapshots, backups, triggers against UPDATE and DELETE
-    memory.py    the in-memory store for the backtest and tests
     replay.py    load a book from the newest snapshot plus the events after it; as of a day; check a snapshot
   adapters/      the only modules that touch the outside
     angelone.py  the read-only Angel One client and its readers (tradebook rows, observed holdings, NSE symbols)
@@ -67,13 +66,13 @@ BROKER_AVG, ESTIMATED, UNKNOWN, STORE_ACTION, MANUAL, SIMULATED), a key unique w
 | `Move` | Lots move between parts, oldest first, with their dates and cost; an external flow of shares at the day's close |
 | `WriteOff` | A delisted holding sold at its last close less a haircut, no charges |
 | `Correct` | An ESTIMATED sale's price or day replaced; its pieces recomputed |
-| `Intent` | An open order a strategy wants; routes the next fills; expires `carryOverDays` after its execution date |
+| `Intent` | An open order a strategy wants; routes the next fills; expires after its execution date by the strategy's own carry-over (risk.json `shadow.carryOverDays`) |
 | `Reverse` | Earlier events stop counting (a forced rerun of a day reverses that day's Intents, Valued and simulated fills) |
 | `Valued` | The day's NAV row: closes, positions value, NAV, flow, TWR index |
 
 The book keeps, next to the lots, the running average cost and holding start exactly as the old ledgers computed them, so a
-strategy's stops, sizing and tax deferral behave as before; the lots serve tax and the journal. A test checks that the lot
-quantities add up to the position after every event.
+strategy's stops, sizing and tax deferral behave as before; the lots serve tax and the journal. A seeded random test checks
+that the lot quantities add up to the position after every session.
 
 ## 5. The store
 
@@ -99,7 +98,7 @@ quantities add up to the position after every event.
 stage, `app.analyst.ledger`, which keeps the scheduled task and the digest email):
 
 1. Skip a non-trading day or a day already synced (unless forced).
-2. Log in; fetch tradebook, positions, holdings and funds (a failed fetch does not stop the others); keep each raw reply.
+2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply.
 3. First sync: SEED buys from the seed file (no cash moves).
 4. Cash flows; the store's corporate actions since the last sync for the held tickers.
 5. The day's NSE delivery fills, routed to a part (`core/routing.py`): a buy goes to the strategy part when an open buy
@@ -122,7 +121,7 @@ The risk run's gate reads the newest sync run row: it waits until the sync for i
 | `app.risk.shadow` | `shadow` | its book | its start, simulated fills and the store's actions |
 | `app.analyst.signals` | `live` | the strategy part | nothing |
 | `app.risk.evaluate` | `live` | realised pieces, fills, the book | nothing |
-| the backtest (`portfolio.sim.SimLedger`) | a memory portfolio per run | its book | its fills, dividends, write-offs |
+| the backtest (`portfolio.sim.SimLedger`) | a book per run, with no store | its book | its fills, dividends, write-offs |
 
 ## 8. WAF and SOLID
 
@@ -133,8 +132,8 @@ The risk run's gate reads the newest sync run row: it waits until the sync for i
   files parsed strictly; SQL only with bound parameters.
 - **Cost:** no new package or service; a file of a few MB.
 - **Operational excellence:** `status`, `verify`, `check`, named sync lines, the repository's exit codes, logs per command.
-- **Performance:** the fold is incremental; the backtest uses the memory store with no hashing and its golden numbers are
-  unchanged.
+- **Performance:** the fold is incremental; the backtest folds a book with no store and no hashing, and its golden numbers
+  are unchanged.
 - **SOLID:** one job per module; a new broker or store is a new adapter behind a port; strategies depend on the read-only
   `PortfolioView`, not on the store.
 

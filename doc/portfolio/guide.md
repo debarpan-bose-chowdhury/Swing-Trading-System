@@ -1,8 +1,8 @@
 # Portfolio module: user guide
 
 The portfolio record is the one true account of what the Angel One account holds: every fill, lot, cash movement, corporate
-action, realised and unrealised P&L and the strategy's NAV, for the live account, the shadow portfolio and the backtest. Any
-strategy reads it to decide what to buy, sell or hold. This guide is for running it on Beast; how it is built is in
+action, realised and unrealised P&L and the strategy's NAV, for the live account, the shadow portfolio and the backtest. The
+strategy's holdings and cash come from it, and any strategy can read its read-only view to decide what to buy, sell or hold. This guide is for running it on Beast; how it is built is in
 [architecture.md](architecture.md), and why it is built that way in the [decision records](adr/).
 
 Contents: 1 What it does · 2 Where the record lives · 3 Settings · 4 First sync on Beast · 5 The daily sync · 6 Your input
@@ -58,7 +58,6 @@ setx PORTFOLIO_HOME D:\Portfolio
 | `ignoreSymbols` | [] | Tickers always routed to your own part |
 | `observedQtyFields` | ["quantity"] | Which holdings fields count as held shares |
 | `snapshotRetentionDays`, `backupRetentionDays` | 90, 30 | How long raw replies and backups are kept |
-| `carryOverDays` | 7 | How long an open order (an Intent) stays open after its execution date |
 | `broker` | Angel One settings | Timeouts, retries, call gap and client IP fields; never secrets |
 
 A relative path is read from the repository folder. Secrets are never in the settings: the `ANGEL_*` values come from the
@@ -167,7 +166,7 @@ A failed fetch makes the run partial, never half written: the next run catches u
 
 ## 11. For code that reads it
 
-Strategies get a read-only `PortfolioView` (holdings, lots, cash, NAV, open orders, your own part) through
+A strategy can read a read-only `PortfolioView` (holdings, lots, cash, NAV, open orders, your own part) through
 `app.strategy.base.View`. Other code uses `portfolio.api` only:
 
 ```python
@@ -178,8 +177,8 @@ with open_portfolio("live") as p:          # read-only by default
     view = p.view("2026-09-25", closes)
 ```
 
-`app.shared.record` is the live app's one meeting point with it. The backtest uses `portfolio.sim.SimLedger` over the same
-core with an in-memory store.
+`app.shared.record` is the live app's one meeting point with it. The backtest uses `portfolio.sim.SimLedger`, which folds the
+same core's book with no store.
 
 ## 12. Exit codes
 

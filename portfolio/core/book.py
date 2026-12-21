@@ -31,7 +31,6 @@ from portfolio.core.money import Rounding, cents
 
 ENTRY_SOURCE = {"FILL": "FILLS", "SIMULATED": "FILLS", "SEED": "SEED", "UNKNOWN": "UNKNOWN", "BROKER_AVG": "BROKER_AVG",
                 "ESTIMATED": "FILLS", "MANUAL": "FILLS", "STORE_ACTION": "FILLS"}
-TRADES = ("Buy", "Sell")
 SETTLED_KINDS = ("Dividend", "Split", "Bonus", "Move", "WriteOff", "Correct")
 # A reconciliation's fills (portfolio.core.reconcile) come after the day's real fills have settled, so they close the session
 # first, as a SETTLED kind does: the replay of the log then settles in the order the sync did.
@@ -80,9 +79,6 @@ class Book:
     @property
     def cash(self) -> float:
         return self._cash
-
-    def cash_of(self, part: str = "strategy") -> float:
-        return self._cash if part == "strategy" else 0.0
 
     def positions(self, part: str = "strategy") -> dict[str, Position]:
         return self.parts[part].positions

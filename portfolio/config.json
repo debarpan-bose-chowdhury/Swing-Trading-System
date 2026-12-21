@@ -8,9 +8,7 @@
   "observedQtyFields": ["quantity"],
   "snapshotRetentionDays": 90,
   "backupRetentionDays": 30,
-  "carryOverDays": 7,
   "broker": {
-    "name": "AngelOne",
     "timeoutSeconds": 15,
     "minCallGapSeconds": 1.0,
     "maxRetries": 3,

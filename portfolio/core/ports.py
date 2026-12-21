@@ -2,7 +2,7 @@
 broker or price source is a new adapter behind one of these, with no change to the core.
 
 EventStore keeps the record: the events of each portfolio in order, one run row per command and the book's snapshots. The
-live store is SQLite (portfolio.store.sqlite); the backtest and the tests use the memory store (portfolio.store.memory).
+store is SQLite (portfolio.store.sqlite); the backtest's SimLedger folds a Book with no store.
 """
 
 from collections.abc import Iterator, Mapping, Sequence

@@ -27,7 +27,6 @@ FILL_COLS = ["trade_date", "ticker", "bucket", "side", "qty", "price", "charges"
 
 class SimLedger:
     def __init__(self, cash: float, paise: bool):
-        self.paise = paise
         self.core = Book(PORTFOLIO, cash, Rounding.PER_FILL if paise else Rounding.PER_SESSION, refuse_oversell=True)
         self.fills: list[dict] = []  # trade_date, ticker, bucket, side, qty, price, charges (+ book_entry_date once settled)
         self.reasons: list[str] = []  # why each fill happened, aligned with fills
