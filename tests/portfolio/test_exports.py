@@ -47,3 +47,12 @@ def test_holdings_and_lots_rows():
     view = view_of(b, "2025-03-01", {"A": 131.0})
     assert [(r["ticker"], r["qty"], r["close"], r["value"]) for r in exports.holdings_rows(view)] == [("A", 5, "131.00", "655.00")]
     assert [(r["lot_id"], r["qty"], r["acquired"]) for r in exports.lot_rows(view, b)] == [("B2", 5, "2025-01-02")]
+
+
+def test_a_holding_valued_at_its_last_close_shows_that_close():
+    """Before the day's update has stored the day's bar, holdings.csv left `close` empty while `value` used the last close
+    (found by the end-to-end test): the close shown is the one the value uses, and `priced` says it is the last one."""
+    view = view_of(book(), "2025-03-01", {}, [], {"A": 128.0})
+    assert [(r["close"], r["value"], r["priced"]) for r in exports.holdings_rows(view)] == [("128.00", "640.00", "last")]
+    view = view_of(book(), "2025-03-01", {})
+    assert [(r["close"], r["priced"]) for r in exports.holdings_rows(view)] == [("", "cost")]

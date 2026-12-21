@@ -143,7 +143,8 @@ name, so add a new row instead. A bad number, date or column is refused naming t
 `<home>\exports\` is rewritten after each sync and by `python -m portfolio export`. They are copies: editing them changes
 nothing.
 
-- `holdings.csv`: one row per holding of both parts, with average cost, opened, days held, close, value and unrealised P&L.
+- `holdings.csv`: one row per holding of both parts, with average cost, opened, days held, close, value and unrealised P&L. Before
+  the market data update has stored the day (it runs at 20:30), `close` is the last known close and `priced` says `last`.
 - `lots.csv`: one row per open lot, with its own date and the day it becomes long term.
 - `journal.csv`: one row per sale and lot piece (P&L per lot, short or long term by that lot's date) with your notes.
 - `nav.csv`: the strategy's NAV rows. `cash.csv`: the strategy part's external flows and dividends.
@@ -159,6 +160,23 @@ nothing.
 `status` shows the last sync, both parts, cash, ESTIMATED sales awaiting a correction, and whether the record verifies.
 `verify` walks the hash chain over every event and replays each portfolio against its stored snapshots; it names the first
 bad row when one fails.
+
+### The end-to-end test
+
+`python -m tests.portfolio_e2e` plays the module as a person would, on this PC: the real commands, the real Angel One account
+(read-only) and the real market data store, with a test record of its own in `C:\PortfolioE2E` (never the live record). It
+writes its own seed slightly off from your real holdings to show an unseeded holding, a missed buy and a missed sale, then plays
+14 scenarios: the command line, the go-live sync, reruns, a correction, a move and notes, cash flows, the scheduled mode, two
+writers at once, a hand-edited record and its restore, settings a person gets wrong, a missing secret, what a strategy reads,
+and the logs. Run it on a trading day, when no market data update or fill is running:
+
+```
+.venv\Scripts\python.exe -m tests.portfolio_e2e
+.venv\Scripts\python.exe -m tests.portfolio_e2e --fresh
+```
+
+The report, `C:\PortfolioE2E\e2e-report\portfolio_e2e_<date>_<time>.md`, lists each fix it asks for, then every check. `--fresh`
+starts again in a test home it made before. Exit 0: every check passed; 1: it asks for a fix; 2: it could not start.
 
 ## 9. What the sync lines mean
 

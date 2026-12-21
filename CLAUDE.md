@@ -39,7 +39,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Portfolio (sibling `portfolio/`, the one record of fills, lots, cash, corporate actions, P&L, NAV and open orders)
 - Docs: `doc/portfolio/guide.md`, `doc/portfolio/architecture.md`, `doc/portfolio/adr/`. Part of the root project (no own install).
-- Commands: `uv run python -m portfolio sync [--force] [--scheduled] | schedule --install|--show|--remove [--at HH:MM] | status [--json] | verify | export | check`. `sync` needs `ANGEL_*` and mails its lines to `app/config/analyst.json`'s mail block; `--scheduled` reports busy, not ready and before `syncAfter` as 0. Tests: `uv run pytest tests/portfolio`.
+- Commands: `uv run python -m portfolio sync [--force] [--scheduled] | schedule --install|--show|--remove [--at HH:MM] | status [--json] | verify | export | check`. `sync` needs `ANGEL_*` and mails its lines to `app/config/analyst.json`'s mail block; `--scheduled` reports busy, not ready and before `syncAfter` as 0. Tests: `uv run pytest tests/portfolio`. End-to-end on Beast (real account, read-only; a test home of its own): `.venv\Scripts\python.exe -m tests.portfolio_e2e` (guide §8).
 - `portfolio/core/` imports only the standard library (`tests/portfolio/test_boundary.py`); `app/`, `backtest/` and `hpo/` use `portfolio.api`, its adapters, `portfolio.sim` and the core only (`test_layers`); the live app meets it in `app.shared.record`.
 - The record is append-only: never edit `portfolio.sqlite` by hand (`verify` catches it and every write is refused until it verifies). `PORTFOLIO_HOME` must be outside OneDrive and outside the repo.
 - The broker client (`portfolio/adapters/angelone.py`) is read only: never add an order, GTT or portfolio-write route.
