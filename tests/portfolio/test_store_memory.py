@@ -42,13 +42,29 @@ def test_snapshot_then_tail_equals_full_replay():
     assert s.verify().ok
 
 
-def test_snapshot_that_disagrees_with_the_log_detected():
+def test_snapshot_that_disagrees_with_the_log_refused():
     s = seeded()
     state = replay.load(s, "live").snapshot()
     state["positions"]["strategy"]["A"]["qty"] = 60
-    s.append([], run(3), {"day": "2026-01-06", "state": state})
+    with pytest.raises(ValueError, match="differs from a replay"):
+        s.append([buy("F4", "C", 1, 50.0, "2026-01-07")], run(3), {"day": "2026-01-06", "state": state})
+    assert ([e.key for _, e in s.events("live")], s.latest_snapshot("live"), len(s.runs())) == (["OPEN", "F1", "F2", "F3"], None, 2)
+    assert [e.key for e in s.append([buy("F4", "C", 1, 50.0, "2026-01-07")], run(3))] == ["F4"]
+
+
+def test_verify_replays_the_snapshots():
+    s = seeded()
+    s.append([], run(3), snap(s, "live", "2026-01-06"))
+    s._snapshots["live"][0][2]["cash"] = 0.0
     result = s.verify()
     assert (result.ok, result.bad_seq) == (False, 4)
+
+
+def test_same_key_with_other_values_refused():
+    s = seeded()
+    with pytest.raises(ValueError, match="already recorded with other values"):
+        s.append([buy("F1", "A", 10, 101.0)], run(3))
+    assert len(s.runs()) == 2
 
 
 def test_latest_snapshot_is_a_copy():

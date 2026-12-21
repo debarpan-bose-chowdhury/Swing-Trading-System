@@ -6,9 +6,10 @@ the events after it; verify replays the whole log from an empty book and compare
 
 import json
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 
 from portfolio.core.book import Book, fold
-from portfolio.core.events import Event
+from portfolio.core.events import Event, canonical
 from portfolio.core.money import Rounding
 from portfolio.core.ports import EventStore
 
@@ -20,13 +21,32 @@ def state_text(state: Mapping) -> str:
 
 def load(store: EventStore, portfolio: str, cash: float = 0.0, rounding: Rounding = Rounding.PER_FILL) -> Book:
     """The book of portfolio now: its newest snapshot plus the events after it, or the whole log from an empty book (cash and
-    rounding are used only when no snapshot exists). Keeps its log, so a later Reverse can rebuild."""
+    rounding are used only when no snapshot exists). Keeps its log, so a later Reverse can rebuild. A Reverse after the snapshot
+    that names an event from before it needs that event in the log, so then the whole log is replayed from an empty book."""
     found = store.latest_snapshot(portfolio)
-    if found is None:
-        return fold(Book(portfolio, cash, rounding, keep_log=True), (e for _, e in store.events(portfolio)))
-    seq, state = found
-    tail = [e for _, e in store.events(portfolio, seq)]
-    return fold(Book.restore(state, keep_log=True), tail)
+    if found is not None:
+        seq, state = found
+        tail = [e for _, e in store.events(portfolio, seq)]
+        if not _reaches_back(tail):
+            return fold(Book.restore(state, keep_log=True), tail)
+        cash, rounding = state["startCash"], Rounding(state["rounding"])
+    return fold(Book(portfolio, cash, rounding, keep_log=True), (e for _, e in store.events(portfolio)))
+
+
+def _reaches_back(tail: list[Event]) -> bool:
+    """Whether a Reverse in tail names a key that is not in tail (an event from before the snapshot)."""
+    keys = {e.key for e in tail}
+    return any(e.kind == "Reverse" and not set(e.get("keys")) <= keys for e in tail)
+
+
+def check_snapshot(store: EventStore, portfolio: str, state: Mapping) -> None:
+    """ValueError unless state equals the book a replay of portfolio's stored log gives (before the snapshot is stored), so a
+    snapshot that disagrees with the log is never written."""
+    replayed = json.loads(state_text(load(store, portfolio).snapshot()))
+    given = json.loads(state_text(state))
+    if replayed != given:
+        keys = sorted(k for k in set(replayed) | set(given) if replayed.get(k) != given.get(k))
+        raise ValueError(f"the snapshot of {portfolio!r} differs from a replay of its log ({', '.join(keys)}): nothing written")
 
 
 def first_mismatch(portfolio: str, events: Iterable[tuple[int, Event]], snapshots: list[tuple[int, dict]]) -> tuple[int, str] | None:
@@ -66,3 +86,11 @@ def _compare(book: Book, seq: int, stored: dict) -> tuple[int, str] | None:
         return None
     keys = sorted(k for k in set(replayed) | set(stored) if replayed.get(k) != stored.get(k))
     return seq, f"portfolio {book.portfolio!r}: the snapshot at seq {seq} differs from a replay of the log ({', '.join(keys)})"
+
+
+def same_or_refuse(stored: Event, e: Event) -> None:
+    """A key already stored is skipped only when it is the same fact (the run that wrote it aside): a broker that reuses a fill
+    id, or a cost model changed between a run and its rerun, is refused by name instead of being dropped without a word."""
+    if canonical(replace(stored, run_id="")) != canonical(replace(e, run_id="")):
+        raise ValueError(f"event {e.key!r} of {e.portfolio!r} is already recorded with other values: nothing written "
+                         f"(stored {canonical(replace(stored, run_id=''))}, new {canonical(replace(e, run_id=''))})")

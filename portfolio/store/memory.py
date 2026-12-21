@@ -14,7 +14,8 @@ from portfolio.store import replay
 class MemoryStore:
     def __init__(self):
         self._events: list[tuple[int, Event]] = []
-        self._keys: set[tuple[str, str]] = set()
+        self._keys: dict[tuple[str, str], Event] = {}
+        self._last: dict[str, int] = {}  # portfolio -> its last seq
         self._runs: list[RunRecord] = []
         self._snapshots: dict[str, list[tuple[int, str, dict]]] = {}  # portfolio -> [(seq, day, state)]
 
@@ -24,27 +25,36 @@ class MemoryStore:
             validate(e)
         if any(r.id == run.id for r in self._runs):
             raise ValueError(f"run {run.id!r} is already recorded")
-        state = None
-        if snapshot is not None:  # checked before anything is kept, so a bad snapshot writes nothing
-            state = replay.state_text(snapshot["state"])
+        if snapshot is not None:  # read before anything is kept, so a bad snapshot writes nothing
+            day, portfolio, state = snapshot["day"], snapshot["state"]["portfolio"], json.loads(replay.state_text(snapshot["state"]))
         seq = self._events[-1][0] if self._events else 0
-        added, rows, keys = [], [], set()
+        added, rows, new = [], [], {}
         for e in stamped:
             k = (e.portfolio, e.key)
-            if k in self._keys or k in keys:
+            known = self._keys.get(k) or new.get(k)
+            if known is not None:
+                replay.same_or_refuse(known, e)
                 continue
-            keys.add(k)
+            new[k] = e
             seq += 1
             rows.append((seq, e))
             added.append(e)
+        before = (len(self._events), dict(self._last))
         self._events.extend(rows)
-        self._keys |= keys
+        for s, e in rows:
+            self._last[e.portfolio] = s
+        if snapshot is not None:
+            try:
+                replay.check_snapshot(self, portfolio, state)
+            except ValueError:
+                del self._events[before[0]:]
+                self._last = before[1]
+                raise
+            last = self._last.get(portfolio, 0)
+            kept = [x for x in self._snapshots.get(portfolio, []) if x[0] != last]
+            self._snapshots[portfolio] = [*kept, (last, day, state)]
+        self._keys.update(new)
         self._runs.append(run)
-        if state is not None:
-            portfolio = snapshot["state"]["portfolio"]
-            last = max((s for s, e in self._events if e.portfolio == portfolio), default=0)
-            kept = [s for s in self._snapshots.get(portfolio, []) if s[0] != last]
-            self._snapshots[portfolio] = [*kept, (last, snapshot["day"], json.loads(state))]
         return added
 
     def events(self, portfolio: str, after_seq: int = 0) -> Iterator[tuple[int, Event]]:

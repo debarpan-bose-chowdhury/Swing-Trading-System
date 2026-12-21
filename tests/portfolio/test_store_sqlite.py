@@ -98,7 +98,7 @@ def test_events_round_trip_exactly(store):
 
 def test_no_update_or_delete_in_code():
     found = [f"{p.name}: {m.group(0)}" for p in PACKAGE.rglob("*.py")
-             for m in re.finditer(r"UPDATE\s+events|DELETE\s+FROM\s+events", p.read_text(encoding="utf-8"), re.IGNORECASE)]
+             for m in re.finditer(r"UPDATE\s+events|DELETE\s+FROM\s+events|REPLACE\s+INTO\s+events", p.read_text(encoding="utf-8"), re.IGNORECASE)]
     assert found == []
 
 
@@ -134,9 +134,16 @@ def test_tampered_row_refuses_writes(store):
     result = store.verify()
     assert (result.ok, result.bad_seq) == (False, 2)
     assert "seq 2" in str(result)
-    with pytest.raises(Refused, match="seq 2"):
-        store.append([buy("F9", "Z", 1, 1.0, "2026-01-08")], run(5))
+    with SqliteStore.open(store.path.parent) as next_run, pytest.raises(Refused, match="seq 2"):  # the next command's own connection
+        next_run.append([buy("F9", "Z", 1, 1.0, "2026-01-08")], run(5))
     assert "F9" not in [e.key for _, e in store.events("live")]
+
+
+def test_edit_of_the_last_walked_row_is_caught_on_the_same_connection(store):
+    seeded(store)
+    tamper(store, "UPDATE events SET payload=replace(payload, '\"qty\":4', '\"qty\":5') WHERE seq=4")
+    with pytest.raises(Refused, match="seq 4"):
+        store.append([buy("F9", "Z", 1, 1.0, "2026-01-08")], run(5))
 
 
 def test_deleted_row_detected(store):
@@ -164,19 +171,54 @@ def test_edited_snapshot_detected(store):
     assert not result.ok and "snapshot" in result.reason
 
 
-def test_snapshot_that_disagrees_with_the_log_detected(store):
+def test_snapshot_that_disagrees_with_the_log_refused(store):
     seeded(store)
     state = replay.load(store, "live").snapshot()
     state["cash"] += 1.0
-    store.append([], run(3), {"day": "2026-01-06", "state": state})
+    with pytest.raises(ValueError, match=r"differs from a replay of its log \(cash"):
+        store.append([buy("F4", "C", 1, 50.0, "2026-01-07")], run(3), {"day": "2026-01-06", "state": state})
+    assert ([e.key for _, e in store.events("live")], store.latest_snapshot("live"), len(store.runs())) == (["OPEN", "F1", "F2", "F3"], None, 2)
+    assert store.verify().ok
+    store.append([buy("F4", "C", 1, 50.0, "2026-01-07")], run(3))  # the record still takes writes
+
+
+def test_snapshot_edited_with_its_hash_rewritten_fails_the_replay(store):
+    seeded(store)
+    store.append([], run(3), snap(store, "live", "2026-01-06"))
+    con = raw(store)
+    seq, text = con.execute("SELECT seq, state FROM snapshots").fetchone()
+    edited = text.replace('"qty":6', '"qty":60')
+    event_hash = con.execute("SELECT hash FROM events WHERE seq=?", (seq,)).fetchone()[0]
+    con.execute("UPDATE snapshots SET state=?, hash=?", (edited, sqlite._snapshot_hash(event_hash, edited)))
+    con.close()
     result = store.verify()
     assert (result.ok, result.bad_seq) == (False, 4)
-    assert "cash" in result.reason
+    assert "differs from a replay" in result.reason
+
+
+def test_same_key_with_other_values_refused(store):
+    seeded(store)
+    with pytest.raises(ValueError, match="'F1' of 'live' is already recorded with other values"):
+        store.append([buy("F1", "A", 10, 101.0)], run(3))
+    with pytest.raises(ValueError, match="'F9' of 'live' is already recorded with other values"):
+        store.append([buy("F9", "A", 1, 1.0), buy("F9", "A", 2, 1.0)], run(3))
+    assert [e.key for _, e in store.events("live")] == ["OPEN", "F1", "F2", "F3"]
+
+
+def test_reverse_of_an_event_before_the_snapshot(store):
+    seeded(store)
+    store.append([], run(3), snap(store, "live", "2026-01-06"))
+    rev = Event("live", "strategy", "2026-01-07", "Reverse", "R1", {"keys": ["F2"]}, "MANUAL")
+    store.append([rev], run(4))
+    book = replay.load(store, "live")
+    assert book.position("B") is None
+    store.append([], run(5), snap(store, "live", "2026-01-07"))
+    assert store.verify().ok
 
 
 @pytest.mark.parametrize("where", ["repo", "onedrive"])
 def test_home_refused(tmp_path, where):
-    home = sqlite.REPO / "data" / "pf" if where == "repo" else tmp_path / "OneDrive - Personal" / "pf"
+    home = sqlite.REPO / "data" / "pf" if where == "repo" else tmp_path / "OneDrive - Tata Consultancy Services" / "pf"
     with pytest.raises(ValueError, match="repository" if where == "repo" else "OneDrive"):
         SqliteStore.open(home)
     assert not home.exists()

@@ -6,8 +6,12 @@ book's state after a run) and `meta` (schema version, and the chain's head so a 
 - One transaction per append: the events, the run row and the snapshot are written together or not at all.
 - Append-only: the code never updates or deletes an event (a test greps for it) and triggers refuse it in the database too.
 - Idempotent: an event whose key its portfolio already holds is skipped, so a rerun adds nothing twice.
-- Hash chain: hash = sha256(prev_hash + canonical(event)), genesis prev "0"*64. A row edited or deleted by hand fails verify,
-  and every append is refused (app.cli.Refused, exit 1) until verify passes again.
+- Hash chain: hash = sha256(prev_hash + canonical(event)), genesis prev "0"*64; a snapshot's hash covers its state and the
+  hash of the event at its seq. A row edited or deleted by hand fails verify, and every append is refused (app.cli.Refused,
+  exit 1) until verify passes again. A connection walks the whole chain on its first append and then only the rows after
+  the last one it walked (that row is checked unchanged), and every append checks its new snapshot against a replay; `verify`
+  walks everything and replays every portfolio against every snapshot. The chain is tamper evidence, not a lock: it does not cover written_at,
+  the runs table or someone who rewrites every hash after an edit.
 - WAL mode: one writer, many readers. The writer's run lock is the caller's (app.fileio.exclusive_lock); busy_timeout covers
   a reader's brief hold.
 """
@@ -74,6 +78,7 @@ def _now() -> str:
 class SqliteStore:
     def __init__(self, con: sqlite3.Connection, path: Path, readonly: bool):
         self._con, self.path, self.readonly = con, path, readonly
+        self._checked = (0, GENESIS)  # (seq, hash) of the newest row this connection has walked the chain to
 
     @classmethod
     def open(cls, home: Path, readonly: bool = False) -> "SqliteStore":
@@ -100,18 +105,21 @@ class SqliteStore:
         return store
 
     def _schema(self) -> None:
-        has_meta = self._con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
-        if not has_meta:
+        if not self._has_meta():
             if self.readonly:
                 raise ValueError(f"{self.path} has no portfolio schema")
             with self._tx():
-                for sql in _SCHEMA:
-                    self._con.execute(sql)
-                self._con.execute("INSERT INTO meta (name, value) VALUES ('schema', ?), ('head', ?)", (str(SCHEMA_VERSION), _head(0, GENESIS)))
+                if not self._has_meta():  # checked again under the write lock: two first opens at once make it once
+                    for sql in _SCHEMA:
+                        self._con.execute(sql)
+                    self._con.execute("INSERT INTO meta (name, value) VALUES ('schema', ?), ('head', ?)", (str(SCHEMA_VERSION), _head(0, GENESIS)))
             return
         row = self._con.execute("SELECT value FROM meta WHERE name='schema'").fetchone()
         if row is None or row[0] != str(SCHEMA_VERSION):
             raise ValueError(f"{self.path}: schema version {row[0] if row else 'missing'}, this code reads {SCHEMA_VERSION}")
+
+    def _has_meta(self) -> bool:
+        return self._con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone() is not None
 
     def close(self) -> None:
         self._con.close()
@@ -133,7 +141,7 @@ class SqliteStore:
         for e in stamped:
             validate(e)
         with self._tx():  # BEGIN IMMEDIATE: the check and the writes see one state
-            result = self.verify()
+            result = self._chain(*self._checked)[0]
             if not result.ok:
                 raise Refused(f"{result}; nothing written: run python -m portfolio verify")
             added = self._insert(stamped)
@@ -142,17 +150,25 @@ class SqliteStore:
             self._con.execute("INSERT INTO runs (id, command, started, finished, status, summary) VALUES (?, ?, ?, ?, ?, ?)",
                               (run.id, run.command, run.started, run.finished, run.status, json.dumps(dict(run.summary), sort_keys=True)))
             if snapshot is not None:
+                replay.check_snapshot(self, snapshot["state"]["portfolio"], snapshot["state"])
                 self._snapshot(snapshot)
+        self._checked = self._head_row()
         return added
 
     def _insert(self, events: list[Event]) -> list[Event]:
         seq, prev = self._head_row()
-        added, seen = [], set()
+        added, seen = [], {}
         written = _now()
         for e in events:
-            if (e.portfolio, e.key) in seen or self._con.execute("SELECT 1 FROM events WHERE portfolio=? AND key=?", (e.portfolio, e.key)).fetchone():
+            if (e.portfolio, e.key) in seen:
+                replay.same_or_refuse(seen[e.portfolio, e.key], e)
                 continue
-            seen.add((e.portfolio, e.key))
+            row = self._con.execute("SELECT portfolio, part, day, kind, key, payload, source, run_id FROM events WHERE portfolio=? AND key=?",
+                                    (e.portfolio, e.key)).fetchone()
+            if row:
+                replay.same_or_refuse(_event(row), e)
+                continue
+            seen[e.portfolio, e.key] = e
             seq += 1
             h = chain_hash(prev, e)
             self._con.execute(
@@ -200,16 +216,46 @@ class SqliteStore:
     # --- checking ----------------------------------------------------------------------------------------------------
     def verify(self) -> VerifyResult:
         """Walk the chain (each row's hash, its link to the row before, no gap in seq, the head in meta), check each snapshot's
-        hash, then replay each portfolio and compare it with its snapshots. Stops at the first fault."""
+        hash, then replay each portfolio and compare it with its snapshots. Stops at the first fault. Reads one consistent
+        state (a read transaction), so a writer committing meanwhile is never taken for a deleted row."""
+        own = not self._con.in_transaction
+        if own:
+            self._con.execute("BEGIN")
+        try:
+            result, snaps = self._chain()
+            if result.ok:
+                for portfolio, found in snaps.items():
+                    mismatch = replay.first_mismatch(portfolio, self.events(portfolio), [(seq, json.loads(text)) for seq, text in found])
+                    if mismatch:
+                        return VerifyResult(False, result.events, result.snapshots, *mismatch)
+            return result
+        finally:
+            if own:
+                self._con.execute("COMMIT")
+
+    def _chain(self, after: int = 0, after_hash: str = GENESIS) -> tuple[VerifyResult, dict[str, list[tuple[int, str]]]]:
+        """The chain and snapshot-hash checks of verify, without the replay, and the snapshot texts by portfolio, oldest first.
+        From a row already walked (after, after_hash), only the rows and snapshots after it are walked, once that row is seen
+        unchanged: an append walks the whole chain once per connection, not once per append."""
         n_events = self._con.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         n_snaps = self._con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
+        snaps: dict[str, list[tuple[int, str]]] = {}
 
-        def bad(seq: int, reason: str) -> VerifyResult:
-            return VerifyResult(False, n_events, n_snaps, seq, reason)
+        def bad(seq: int, reason: str):
+            return VerifyResult(False, n_events, n_snaps, seq, reason), snaps
 
-        prev, last, hashes = GENESIS, 0, {0: GENESIS}
+        if after:
+            row = self._con.execute("SELECT portfolio, part, day, kind, key, payload, source, run_id, prev_hash, hash FROM events WHERE seq=?",
+                                    (after,)).fetchone()
+            try:
+                same = row is not None and row[-1] == after_hash and chain_hash(row[-2], _event(row[:-2])) == after_hash
+            except (ValueError, TypeError, json.JSONDecodeError):
+                same = False
+            if not same:
+                return self._chain()  # the row walked before has changed: walk from the start to name the first bad seq
+        prev, last, hashes = after_hash, after, {after: after_hash, 0: GENESIS}
         for seq, *fields, prev_hash, h in self._con.execute(
-                "SELECT seq, portfolio, part, day, kind, key, payload, source, run_id, prev_hash, hash FROM events ORDER BY seq"):
+                "SELECT seq, portfolio, part, day, kind, key, payload, source, run_id, prev_hash, hash FROM events WHERE seq>? ORDER BY seq", (after,)):
             if seq != last + 1:
                 return bad(seq, f"seq {last + 1} is missing (a row was deleted)")
             if prev_hash != prev:
@@ -224,21 +270,22 @@ class SqliteStore:
         head = self._con.execute("SELECT value FROM meta WHERE name='head'").fetchone()
         if head is None or head[0] != _head(last, prev):
             return bad(0, f"the log ends at seq {last} but the record says {head[0] if head else 'nothing'} (the last rows were deleted)")
-        snaps: dict[str, list[tuple[int, dict]]] = {}
-        for portfolio, seq, text, h in self._con.execute("SELECT portfolio, seq, state, hash FROM snapshots ORDER BY portfolio, seq"):
-            if seq not in hashes or _snapshot_hash(hashes[seq], text) != h:
+        for portfolio, seq, text, h in self._con.execute("SELECT portfolio, seq, state, hash FROM snapshots WHERE seq>=? ORDER BY portfolio, seq",
+                                                         (after,)):
+            event_hash = hashes.get(seq) or self._event_hash(seq)
+            if event_hash is None or _snapshot_hash(event_hash, text) != h:
                 return bad(seq, f"the snapshot of {portfolio!r} at seq {seq} was changed or its event is gone")
-            snaps.setdefault(portfolio, []).append((seq, json.loads(text)))
-        for portfolio, found in snaps.items():
-            mismatch = replay.first_mismatch(portfolio, self.events(portfolio), found)
-            if mismatch:
-                return bad(*mismatch)
-        return VerifyResult(True, n_events, n_snaps)
+            snaps.setdefault(portfolio, []).append((seq, text))
+        return VerifyResult(True, n_events, n_snaps), snaps
+
+    def _event_hash(self, seq: int) -> str | None:
+        row = self._con.execute("SELECT hash FROM events WHERE seq=?", (seq,)).fetchone()
+        return row[0] if row else None
 
     # --- backup ------------------------------------------------------------------------------------------------------
     def backup(self, dest: Path) -> None:
         """A consistent copy of the file at dest (SQLite's online backup), written beside it then moved in place."""
-        dest = Path(dest)
+        dest = check_home(Path(dest).parent) / Path(dest).name
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".tmp")
         tmp.unlink(missing_ok=True)
@@ -269,4 +316,13 @@ class _Transaction:
         self._con.execute("BEGIN IMMEDIATE")
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        self._con.execute("ROLLBACK" if exc_type else "COMMIT")
+        if exc_type is None:
+            try:
+                self._con.execute("COMMIT")
+                return
+            except BaseException:
+                if self._con.in_transaction:
+                    self._con.execute("ROLLBACK")
+                raise
+        if self._con.in_transaction:  # SQLite may already have rolled back (disk full, I/O error): keep the real error
+            self._con.execute("ROLLBACK")
