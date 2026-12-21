@@ -70,6 +70,11 @@ def _frozen(v):
     return _plain(v)
 
 
+def thawed(v):  # noqa: ANN201 - any plain value
+    """The payload (or a part of it) as plain dicts and lists again."""
+    return _thawed(v)
+
+
 def _thawed(v):
     if isinstance(v, Mapping):
         return {k: _thawed(x) for k, x in v.items()}
