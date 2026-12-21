@@ -59,7 +59,7 @@ import pandas as pd
 
 from marketdata import config
 from marketdata.config import CalendarRef, SourceSet, orders
-from marketdata.core.adjust import implied_actions
+from marketdata.core.adjust import clash_text, first_per_kind, implied_actions
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import BAR_COLS, Action, Instrument
 from marketdata.core.ports import CorporateActions, DailyBars, IndexBars
@@ -447,15 +447,15 @@ def agreement(frames: Mapping[str, pd.DataFrame | None], price_tol: float, volum
 
 
 def _share_ratios(actions: Iterable[Action], symbols: set[str] | None = None, *, per_source: bool = True) -> dict[tuple[str, str], dict[str, float]]:
-    """(symbol, ex-date) -> source -> the product of that source's splits and bonuses on the day (an action repeated counts once);
-    without per_source the actions are one source's, keyed "". A source can give a split and a bonus on one ex-date (the NSE site's
-    AHCL 24 Apr 2026: split 5, bonus 2), and another the same event as one split (NSE files' 10, from prev_close): only their
-    products compare like with like."""
-    parts: dict[tuple[str, str], dict[str, set[tuple[str, float]]]] = {}
-    for a in actions:
-        if a.kind in ("split", "bonus") and (symbols is None or a.symbol in symbols):
-            parts.setdefault((a.symbol, a.ex_date), {}).setdefault(a.source if per_source else "", set()).add((a.kind, a.ratio))
-    return {key: {src: round(math.prod(r for _, r in got), 6) for src, got in by.items()} for key, by in parts.items()}
+    """(symbol, ex-date) -> source -> the product of that source's split and bonus on the day, each the first of its kind as the store
+    keeps it (core.adjust.first_per_kind: a repeat counts once, a second one of another ratio not at all); without per_source the
+    actions are one source's, keyed "". A source can give a split and a bonus on one ex-date (the NSE site's AHCL 24 Apr 2026: split
+    5, bonus 2), and another the same event as one split (NSE files' 10, from prev_close): only their products compare like with like."""
+    parts: dict[tuple[str, str], dict[str, list[float]]] = {}
+    shares = (a for a in actions if a.kind in ("split", "bonus") and (symbols is None or a.symbol in symbols))
+    for a in first_per_kind(shares, by_source=per_source)[0]:
+        parts.setdefault((a.symbol, a.ex_date), {}).setdefault(a.source if per_source else "", []).append(a.ratio)
+    return {key: {src: round(math.prod(got), 6) for src, got in by.items()} for key, by in parts.items()}
 
 
 def _splits(actions: Iterable[Action], symbols: set[str]) -> dict[tuple[str, str], float]:
@@ -464,7 +464,8 @@ def _splits(actions: Iterable[Action], symbols: set[str]) -> dict[tuple[str, str
 
 
 def _dividends(actions: Iterable[Action], symbols: set[str]) -> dict[tuple[str, str], float]:
-    return {(a.symbol, a.ex_date): a.amount for a in actions if a.kind == "dividend" and a.symbol in symbols}
+    """One source's dividends: (symbol, ex-date) -> the first one's amount, as the store keeps it (core.adjust.first_per_kind)."""
+    return {(a.symbol, a.ex_date): a.amount for a in first_per_kind(a for a in actions if a.kind == "dividend" and a.symbol in symbols)[0]}
 
 
 def _close(x: float, y: float, tol: float = ACTION_TOL) -> bool:
@@ -804,6 +805,8 @@ class _Study:
             with v.timing(name):
                 got = v.ask(name, "actions", lambda s=src, p=per_stock: s.actions(run["start"], run["end"], list(run["sample"]) if p else None))
             self.found[name] = [a for a in got or [] if run["start"] <= a.ex_date <= run["end"]]
+            for kept, other in first_per_kind(self.found[name])[1]:  # the store keeps the first and raises action_conflict
+                v.note(f"{name} actions: {clash_text(kept, other)}")
 
     def fetch_depth(self) -> None:
         self.phase("depth")

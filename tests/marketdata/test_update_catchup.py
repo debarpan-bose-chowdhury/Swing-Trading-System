@@ -188,18 +188,86 @@ def test_a_same_day_split_and_bonus_are_one_event_across_sources(tmp_path, cfg):
     assert ("S06", "split", "nse_files") not in kinds
 
 
-def test_a_first_source_replaces_a_stored_split_and_bonus_group_whole(tmp_path, cfg):
-    """The first source to answer may correct a stored action, but it replaced only the kinds it gave: NSE files' split 10, given
-    while the NSE site was down, replaced the stored split 5 and left the stored bonus 2, so the stock adjusted by 20."""
+def test_a_backup_source_never_replaces_the_primarys_stored_split_and_bonus_group(tmp_path, cfg):
+    """The first source to answer replaced a stored group whole, so NSE files' split 10, given while the NSE site was down, dropped the
+    site's stored split 5 and bonus 2 (a backup rewrote the primary). A batch now replaces a stored group only if its source ranks at
+    or above the group's source in the corporateActions order; the site's group stays, and its product is still 10, not 20."""
     day = "2026-12-09"
-    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    store, _, src = setup(tmp_path, ist("2026-12-14"))  # the packaged order: nse_site, then nse_files
     with store.hold(), write(store, "2026-12-07") as w:
         w.upsert_actions([Action("S05", day, "split", 5.0, None, "nse_site"), Action("S05", day, "bonus", 2.0, None, "nse_site")], "2026-12-07")
     src["nse_site"].fail = raiser(SourceError("nse_site", "HTTP 500", 500), "actions")
     src["nse_files"].actions = lambda start, end, symbols: [Action("S05", day, "split", 10.0, None, "nse_files")]
-    run_update(cfg, ist("2026-12-14"), src, store, env={})
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
     assert share_factor(store, "S05", day) == 10.0
-    assert {(a.kind, a.source) for a in store.actions(None, day, day) if a.symbol == "S05"} == {("split", "nse_files")}
+    assert {(a.kind, a.ratio, a.source) for a in store.actions(None, day, day) if a.symbol == "S05"} == {("split", 5.0, "nse_site"), ("bonus", 2.0, "nse_site")}
+    assert "dropped" not in r.summary
+
+
+def test_a_split_nse_files_found_ranks_as_nse_files_not_last(tmp_path, cfg):
+    """NSE files stores its splits under the names of how it found them (nse_prev_close, tape), which are not in the
+    corporateActions order and so ranked last: Yahoo, asked only while the whole-market and site sources were down, replaced the
+    group NSE files had stored. A source's action names (NseFiles.action_sources) now rank as the source itself."""
+    from marketdata.core.adjust import IMPLIED_SOURCE, TAPE_SOURCE
+    from marketdata.providers.nse_files import NseFiles
+
+    assert NseFiles.action_sources == (IMPLIED_SOURCE, TAPE_SOURCE)
+    day = "2026-12-09"
+    store, market, src = setup(tmp_path, ist("2026-12-14"))
+    with store.hold(), write(store, "2026-12-07") as w:
+        w.upsert_actions([Action("S05", day, "split", 2.0, None, TAPE_SOURCE)], "2026-12-07")
+    src["nse_files"].action_sources = (IMPLIED_SOURCE, TAPE_SOURCE)
+    src["yahoo"] = FakeYahoo(market, batch=50)
+    src["yahoo"].actions = lambda start, end, symbols: [Action("S05", day, "bonus", 2.0, None, "yahoo")] if "S05" in symbols else []
+    for name in ("nse_files", "nse_site"):
+        src[name].fail = raiser(SourceError(name, "HTTP 500", 500), "actions")
+    run_update(cfg, ist("2026-12-14"), src, store, env={}, sleep=lambda s: None)
+    assert {(a.kind, a.ratio, a.source) for a in store.actions(None, day, day) if a.symbol == "S05"} == {("split", 2.0, TAPE_SOURCE)}
+
+
+def test_a_source_ranked_at_or_above_replaces_a_stored_group_whole_and_keeps_its_first_seen(tmp_path, cfg):
+    """A replacing group's new members got this run's first_seen while the member it corrected kept the stored one, so a read as of a
+    day between saw half an event: S06's stored split 10 (first seen 12-08) became split 5 (12-08) and bonus 2 (12-14), and a read
+    as of 12-10 adjusted by 5. The new members now take the group's earliest first_seen. A stored member the group drops is named in
+    the run's notes (the drop was silent)."""
+    day = "2026-12-09"
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    with store.hold(), write(store, "2026-12-08") as w:
+        w.upsert_actions([Action("S05", day, "split", 2.0, None, "nse_files"), Action("S06", day, "split", 10.0, None, "nse_files")], "2026-12-08")
+        w.upsert_actions([Action("S07", day, "split", 3.0, None, "old_feed")], "2026-12-08")  # a source no longer in the order
+    src["nse_site"].actions = lambda start, end, symbols: [
+        Action("S05", day, "bonus", 2.0, None, "nse_site"),  # NSE files told the bonus 1:1 as a split 2
+        Action("S06", day, "split", 5.0, None, "nse_site"),
+        Action("S06", day, "bonus", 2.0, None, "nse_site"),
+    ]
+    src["nse_files"].actions = lambda start, end, symbols: [Action("S07", day, "split", 4.0, None, "nse_files")]
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    kinds = lambda sym: {(a.kind, a.ratio, a.source) for a in store.actions(None, day, day) if a.symbol == sym}
+    assert kinds("S05") == {("bonus", 2.0, "nse_site")}
+    assert kinds("S06") == {("split", 5.0, "nse_site"), ("bonus", 2.0, "nse_site")}
+    assert kinds("S07") == {("split", 4.0, "nse_files")}
+    early = [a for a in store.actions(None, day, day, as_of="2026-12-10") if a.symbol in ("S05", "S06")]
+    assert math.prod(a.ratio for a in early if a.symbol == "S06") == 10.0 and [a.kind for a in early if a.symbol == "S05"] == ["bonus"]
+    assert f"corporateActions: dropped S05 {day} split 2 from nse_files (nse_site gave the day's splits and bonuses)" in r.summary
+    assert r.summary.count("corporateActions: dropped") == 1
+
+
+def test_two_different_actions_of_one_kind_on_a_stock_day_keep_the_first_and_raise_an_issue(tmp_path, cfg):
+    """The store kept a source's first split of a stock-day and verify multiplied both, so the two read the same source differently;
+    and nothing said the source gave two. Both now keep the first, and the store raises an action_conflict issue."""
+    day = "2026-12-09"
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    src["nse_site"].actions = lambda start, end, symbols: [
+        Action("S05", day, "split", 2.0, None, "nse_site"),
+        Action("S05", day, "split", 5.0, None, "nse_site"),
+        Action("S06", day, "bonus", 2.0, None, "nse_site"),
+        Action("S06", day, "bonus", 2.0, None, "nse_site"),  # the same row twice is no conflict
+    ]
+    run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert share_factor(store, "S05", day) == 2.0 and share_factor(store, "S06", day) == 2.0
+    got = store.issues(kinds=["action_conflict"])
+    assert got[["symbol", "date", "source"]].values.tolist() == [["S05", day, "nse_site"]]
+    assert "split 2 kept, split 5 also given" in got.detail.iloc[0]
 
 
 def test_bad_index_bar_rejected_and_missing_index_day_logged(tmp_path, cfg):

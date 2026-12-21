@@ -481,6 +481,36 @@ def test_split_check_combines_a_same_day_split_and_bonus_per_source():
     assert "ratios yahoo 5, nse_files prev_close 10" in md and "ratios {" not in md
 
 
+def test_verify_keeps_a_sources_first_action_of_a_kind_on_a_stock_day_as_the_store_does(tmp_path):
+    """Verify multiplied every distinct (kind, ratio) of a source's stock-day, while the store keeps the first of each kind, so a
+    source giving split 2 and split 5 for one day read 10 in verify and 2 in the store. Verify now keeps the first of each kind, then
+    multiplies the split and the bonus, and notes the conflict."""
+    two = [Action("X", "2026-04-24", "split", 2.0, None, "yahoo"), Action("X", "2026-04-24", "split", 5.0, None, "yahoo"),
+           Action("X", "2026-04-24", "bonus", 1.5, None, "yahoo")]  # fmt: skip
+    raw = frame([("X", "2026-04-23", 300, 300, 300, 300, 1), ("X", "2026-04-24", 100, 100, 100, 100, 1)])
+    [row] = split_check(two, {"nse_files": raw})
+    assert row["ratios"] == {"yahoo": 3.0}
+    sample = {"X"}
+    got = cmp.actions_agreement({"yahoo": two}, {"yahoo": sample}, [], sample, sample)
+    assert got["sources"]["yahoo"]["splits"] == 1
+    divs = [Action("X", "2026-04-24", "dividend", None, 2.0, "yahoo"), Action("X", "2026-04-24", "dividend", None, 3.0, "yahoo"),
+            Action("Y", "2026-04-24", "dividend", None, 1.0, "yahoo")]  # fmt: skip
+    pair = cmp.actions_agreement({"yahoo": divs, "nse_site": [Action("X", "2026-04-24", "dividend", None, 2.0, "nse_site")]},
+                                 {"yahoo": {"X", "Y"}, "nse_site": {"X", "Y"}}, [], {"X", "Y"}, {"X", "Y"})  # fmt: skip
+    assert pair["pairs"]["nse_site vs yahoo"]["dividend_amount_differs"] == 0  # yahoo's first dividend, 2, as the store keeps
+    tagged = [Action("Z", "2026-04-24", "split", 2.0, None, "tape"), Action("Z", "2026-04-24", "split", 2.0, None, "nse_prev_close")]
+    assert cmp._splits(tagged, {"Z"}) == {("Z", "2026-04-24"): 2.0}  # one source's split, whatever name it carries, counts once
+
+    market = Market(ist(LAST), stocks=4)
+    reg = fakes(market)
+    sym, ex, _ = SPLIT
+    plain = reg["nse_site"].actions
+    reg["nse_site"].actions = lambda start, end, symbols: plain(start, end, symbols) + [
+        Action(sym, ex, "split", 2.0, None, "nse_site"), Action(sym, ex, "split", 5.0, None, "nse_site")]  # fmt: skip
+    _, res = go(tmp_path / "out", reg, ("nse_files", "nse_site"), calendar=market.calendar)
+    assert any(e == f"nse_site actions: {sym} {ex} split 2 kept, split 5 also given" for e in res["errors"])
+
+
 def test_actions_agreement_compares_a_combined_split_and_bonus():
     """_splits kept one of a same-day split and bonus, so nse_files' split 10 (from prev_close) against the NSE site's split 5 and
     bonus 2 counted as a ratio that differs. Each source's same-day splits and bonuses now multiply before sources are compared."""

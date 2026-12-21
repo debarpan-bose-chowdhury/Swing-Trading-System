@@ -159,6 +159,27 @@ def test_same_action_from_two_sources_stored_once_first_seen_earliest(store):
     assert got == [Action("AAA", "2020-01-10", "split", 5.0, None, "yahoo")]  # one row; source replaced, first_seen kept
 
 
+def test_drop_actions_counts_the_rows_it_deleted(store):
+    """drop_actions deleted silently, so a run couldn't say how many stored actions a replacing group took away."""
+    ids = seed(store)
+    with store.write(None, 2) as w:
+        two = [Action("AAA", "2020-01-10", "split", 5.0, None, "nse_site"), Action("AAA", "2020-01-10", "bonus", 2.0, None, "nse_site")]
+        w.upsert_actions(two, "2020-01-08")
+    with store.write(None, 3) as w:
+        gone = w.drop_actions([(ids["AAA"], "2020-01-10", "split"), (ids["AAA"], "2020-01-10", "split"), (ids["AAA"], "2020-01-11", "bonus")])
+        assert gone == 1 and w.drop_actions([]) == 0
+    assert [a.kind for a in store.actions([ids["AAA"]], None, None)] == ["bonus"]
+
+
+def test_action_frame_gives_first_seen_when_asked(store):
+    ids = seed(store)
+    with store.write(None, 2) as w:
+        w.upsert_actions([Action("AAA", "2020-01-10", "split", 5.0, None, "nse_site")], "2020-01-08")
+    assert list(store.action_frame(None, None, None).columns) == ["instrument_id", "ex_date", "kind", "ratio", "amount", "source"]
+    got = store.action_frame([ids["AAA"]], None, None, with_seen=True)
+    assert got[["kind", "first_seen"]].values.tolist() == [["split", "2020-01-08"]]
+
+
 def test_bars_as_of_and_window(store):
     ids = seed(store)
     days = weekdays("2020-01-01", 10)
