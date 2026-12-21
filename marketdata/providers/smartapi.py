@@ -46,7 +46,6 @@ LOGIN = ROOT + "/rest/auth/angelbroking/user/v1/loginByPassword"
 LOGOUT = ROOT + "/rest/secure/angelbroking/user/v1/logout"
 CANDLES = ROOT + "/rest/secure/angelbroking/historical/v1/getCandleData"
 SCRIP_MASTER = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-ENDPOINTS = (LOGIN, LOGOUT, CANDLES, SCRIP_MASTER)
 
 # Client headers as app/config/analyst.json's broker block sets them; SmartAPI wants them present, not true.
 HEADERS = {"Content-Type": "application/json", "Accept": "application/json", "X-UserType": "USER", "X-SourceID": "WEB",
