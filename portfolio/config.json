@@ -1,0 +1,24 @@
+{
+  "_comment": "The portfolio's settings. An overlay file named by PORTFOLIO_CONFIG may change any key; an unknown key is refused. home null: PORTFOLIO_HOME, else C:/Portfolio on Windows and ~/.portfolio elsewhere (never inside the repository or OneDrive). Secrets are never here: ANGEL_* come from the environment or marketdata/credentials.env.",
+  "home": null,
+  "seedFile": "app/config/seed_positions.csv",
+  "cashFlowsFile": "app/config/cash_flows.csv",
+  "costsFile": "app/config/analyst.json",
+  "ignoreSymbols": [],
+  "observedQtyFields": ["quantity"],
+  "snapshotRetentionDays": 90,
+  "backupRetentionDays": 30,
+  "carryOverDays": 7,
+  "broker": {
+    "name": "AngelOne",
+    "timeoutSeconds": 15,
+    "minCallGapSeconds": 1.0,
+    "maxRetries": 3,
+    "backoffSeconds": [2, 4, 8],
+    "loginAttempts": 3,
+    "loginRetryGapSeconds": 60,
+    "clientLocalIp": "127.0.0.1",
+    "clientPublicIp": "127.0.0.1",
+    "clientMacAddress": "00:00:00:00:00:00"
+  }
+}

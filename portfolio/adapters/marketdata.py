@@ -6,12 +6,38 @@ marketdata). Raw prices and raw share ratios, because the live record holds the 
   carries the ex-date's close (else the last one before it), at which a fraction of a share is paid in cash.
 - `closes`, `day_bar`: the day's close, and its (low, high, close), for valuation and for pricing a missed buy.
 - `is_trading_day`, `symbols`: the NSE calendar, and the stock symbols the store knows (to read a broker symbol).
+- `open_market`, `broker_secrets`: the store opened read-only as marketdata's own config says, and the Angel One secrets
+  (ANGEL_*) from the environment or marketdata/credentials.env: the same account and the same file market data uses.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
+from typing import TYPE_CHECKING
 
+from portfolio.adapters.angelone import BROKER_SECRETS
 from portfolio.core.events import Event
+
+if TYPE_CHECKING:
+    from marketdata.api import MarketData
+
+
+def open_market() -> "MarketData":
+    """The market data store (marketdata.api.MarketData), read-only; the caller closes it."""
+    from marketdata.api import MarketData  # here, so importing the portfolio does not load DuckDB
+
+    return MarketData.open()
+
+
+def broker_secrets(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """{name: value} of BROKER_SECRETS; ValueError naming each one missing or still a <placeholder> (values never shown)."""
+    from marketdata import config
+    from marketdata.credentials import unset
+
+    found = config.load_env(env)
+    missing = [n for n in BROKER_SECRETS if unset(found.get(n))]
+    if missing:
+        raise ValueError(f"missing or placeholder secrets: {', '.join(missing)} (set them in the environment or marketdata/credentials.env)")
+    return {n: found[n].strip() for n in BROKER_SECRETS}
 
 KINDS = {"split": "Split", "bonus": "Bonus", "dividend": "Dividend"}
 ORDER = {"Dividend": 0, "Split": 1, "Bonus": 2}

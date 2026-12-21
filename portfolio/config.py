@@ -1,0 +1,73 @@
+"""The portfolio's configuration: the packaged config.json, overlaid by the file PORTFOLIO_CONFIG names (an unknown key is
+refused by its path, so a typo is never ignored), and the record's home. Relative file paths resolve against the repository.
+Secrets are never in config."""
+
+import os
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+from app.fileio import read_json
+
+PACKAGED = Path(__file__).with_name("config.json")
+REPO = Path(__file__).resolve().parents[1]
+FREE_KEYS = {"_comment"}
+FILES = ("seedFile", "cashFlowsFile", "costsFile")
+NULLABLE = {"home"}
+
+
+def _overlay(base: dict, extra: dict, where: str) -> dict:
+    out = dict(base)
+    for key, value in extra.items():
+        path = f"{where}.{key}" if where else key
+        if key in FREE_KEYS:
+            continue
+        if key not in base:
+            raise ValueError(f"unknown config key {path!r} (known here: {', '.join(sorted(k for k in base if k not in FREE_KEYS))})")
+        out[key] = _overlay(base[key], value, path) if isinstance(base[key], dict) and isinstance(value, dict) else value
+    return out
+
+
+def _check(cfg: dict) -> None:
+    for key, kind in (("ignoreSymbols", list), ("observedQtyFields", list), ("broker", dict)):
+        if not isinstance(cfg[key], kind):
+            raise ValueError(f"config {key} must be a {kind.__name__}, got {cfg[key]!r}")
+    for key in ("snapshotRetentionDays", "backupRetentionDays", "carryOverDays"):
+        if not (isinstance(cfg[key], int) and not isinstance(cfg[key], bool) and cfg[key] >= 1):
+            raise ValueError(f"config {key} must be a whole number of days, 1 or more, got {cfg[key]!r}")
+    if not cfg["observedQtyFields"] or not all(isinstance(f, str) for f in cfg["observedQtyFields"]):
+        raise ValueError("config observedQtyFields must name the holdings fields that count, e.g. [\"quantity\"]")
+    for key in FILES:
+        if not isinstance(cfg[key], str) or not cfg[key]:
+            raise ValueError(f"config {key} must be a file path")
+    if cfg["home"] is not None and not isinstance(cfg["home"], str):
+        raise ValueError(f"config home must be null or a folder, got {cfg['home']!r}")
+
+
+def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> dict:
+    """The packaged config, overlaid by the file at path, else the one PORTFOLIO_CONFIG names; each error names the file. The
+    file paths come back absolute (relative ones against the repository), and home resolved (home())."""
+    env = os.environ if env is None else env
+    cfg = read_json(PACKAGED)
+    extra = path if path is not None else env.get("PORTFOLIO_CONFIG")
+    source = Path(extra) if extra else PACKAGED
+    try:
+        if extra:
+            cfg = _overlay(cfg, read_json(source), "")
+        _check(cfg)
+    except ValueError as e:
+        raise ValueError(f"{source}: {e}") from None
+    for key in FILES:
+        p = Path(cfg[key]).expanduser()
+        cfg[key] = str(p if p.is_absolute() else REPO / p)
+    cfg["home"] = str(home(cfg, env))
+    return cfg
+
+
+def home(cfg: Mapping, env: Mapping[str, str] | None = None) -> Path:
+    """The record's folder: PORTFOLIO_HOME, else config home, else C:/Portfolio on Windows and ~/.portfolio elsewhere."""
+    env = os.environ if env is None else env
+    chosen = env.get("PORTFOLIO_HOME") or cfg.get("home")
+    if chosen:
+        return Path(chosen).expanduser()
+    return Path("C:/Portfolio") if sys.platform == "win32" else Path.home() / ".portfolio"
