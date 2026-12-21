@@ -3,7 +3,9 @@
 The core does the book-keeping; this adapter keeps what only the engine needs beside it: the settled fills in the engine's
 layout (with each sell's book_entry_date), why each fill happened, the session's pending fills, the delisting warnings and the
 pandas book frame strategies read. paise=True books with Rounding.PER_FILL, paise=False with PER_SESSION (the old engine's
-compat profile). A SELL above what is held (pending fills included) is refused, as the old ledger refused it.
+compat profile). A SELL above what is held (pending fills included) is refused, as the old ledger refused it. Every fill, dividend
+and write-off is checked as a portfolio event, so a price, last close or quantity that is not above 0, or a day that is not an ISO
+date, raises ValueError (the old ledger would have booked it, e.g. turning cash into NaN).
 
 The day's order is: credit_dividends, delist, then the fills (apply ... close_session).
 """
@@ -82,12 +84,12 @@ class SimLedger:
         if not day:
             raise ValueError(f"a fill needs a date: {fill}")
         side, qty = fill["side"], int(fill["qty"])
+        f = {"trade_date": day, "ticker": fill["ticker"], "bucket": fill["bucket"], "side": side, "qty": qty, "price": fill["price"],
+             "charges": fill["charges"]}  # built first: a malformed fill changes nothing
         key = self._key()
         self.core.apply(Event(PORTFOLIO, "strategy", day, "Buy" if side == "BUY" else "Sell", key,
                               {"ticker": fill["ticker"], "qty": qty, "price": fill["price"], "charges": fill["charges"],
                                "cashDelta": fill["cash_delta"]}, "SIMULATED"))
-        f = {"trade_date": day, "ticker": fill["ticker"], "bucket": fill["bucket"], "side": side, "qty": qty, "price": fill["price"],
-             "charges": fill["charges"]}
         self._by_key[key] = f
         self.pending.append(f)
         self.fills.append(f)
