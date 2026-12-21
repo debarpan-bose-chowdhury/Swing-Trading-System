@@ -9,10 +9,15 @@ Book-keeping rules (the old backtest ledger's, kept bit for bit; tests/backtest/
 - a Buy or Sell moves cash by its cashDelta at once (PER_FILL then rounds cash to paise); its shares reach the positions when the
   session closes, BUYs before SELLs (`close_session`), which sets `last_fill` and returns cash before rounding;
 - `held` counts the session's pending fills;
-- a Sell above the holding is capped at settle, with an OVERSELL flag;
-- dividends and write-offs need no pending fill and round cash at once under both policies; a write-off settles at once;
+- a Sell above `held` raises at apply when refuse_oversell is set (the backtest, as the old ledger's apply); otherwise (live) it is
+  capped at settle, with an OVERSELL flag;
+- dividends, splits, bonus issues, moves, write-offs and corrections need settled positions: under PER_SESSION a pending fill makes
+  them raise (the old ledger's rule); under PER_FILL they close the session first (the live sync books a day's moves after its fills);
+- dividends and write-offs round cash at once under both policies; a write-off settles at once;
 - the own part holds no cash: its fills move shares only.
-Reverse voids earlier events; voiding a Buy or Sell rebuilds the book from its log (kept only when keep_log is set: live and shadow).
+Reverse voids earlier events. An intent or a valuation is simply dropped; any other kind rebuilds the book from its base
+(the start, or the snapshot it was restored from) and its log, kept only when keep_log is set (live and shadow). A reversal that
+leaves a later sale without shares is refused, and the book is left as it was.
 """
 
 from collections import deque
@@ -27,6 +32,8 @@ from portfolio.core.money import Rounding, cents
 ENTRY_SOURCE = {"FILL": "FILLS", "SIMULATED": "FILLS", "SEED": "SEED", "UNKNOWN": "UNKNOWN", "BROKER_AVG": "BROKER_AVG",
                 "ESTIMATED": "FILLS", "MANUAL": "FILLS", "STORE_ACTION": "FILLS"}
 TRADES = ("Buy", "Sell")
+SETTLED_KINDS = ("Dividend", "Split", "Bonus", "Move", "WriteOff", "Correct")
+LIGHT_KINDS = ("Intent", "Valued")  # dropped by a reversal without a rebuild
 
 
 @dataclass
@@ -44,8 +51,9 @@ class _Part:
 
 
 class Book:
-    def __init__(self, portfolio: str, cash: float = 0.0, rounding: Rounding = Rounding.PER_FILL, keep_log: bool = False):
-        self.portfolio, self.rounding, self.keep_log = portfolio, Rounding(rounding), keep_log
+    def __init__(self, portfolio: str, cash: float = 0.0, rounding: Rounding = Rounding.PER_FILL, keep_log: bool = False,
+                 refuse_oversell: bool = False):
+        self.portfolio, self.rounding, self.keep_log, self.refuse_oversell = portfolio, Rounding(rounding), keep_log, refuse_oversell
         self._cash = cents(cash)
         self._start_cash = self._cash
         self.parts = {"strategy": _Part(), "own": _Part()}
@@ -61,6 +69,8 @@ class Book:
         self.voided: set[str] = set()
         self.log: list[Event] = []
         self.flags: list[str] = []  # the last close_session's flags
+        self.estimated: dict[str, str] = {}  # key of an ESTIMATED sell -> its part (what a Correct may target)
+        self._base: dict | None = None  # the snapshot this book was restored from (None: it starts empty)
 
     # --- reading -----------------------------------------------------------------------------------------------
     @property
@@ -92,9 +102,18 @@ class Book:
         validate(e)
         if e.portfolio != self.portfolio:
             raise ValueError(f"event {e.key!r}: portfolio {e.portfolio!r} is not this book's {self.portfolio!r}")
+        if e.kind == "Reverse":
+            return self._reverse(e)
+        pre: list[str] = []
+        if e.kind in SETTLED_KINDS and self.pending:
+            if self.rounding is not Rounding.PER_FILL:
+                raise RuntimeError(f"event {e.key!r}: {e.kind} comes before the session's fills (close the session first)")
+            self.close_session()
+            pre = self.flags
+        flags = getattr(self, f"_{e.kind.lower()}")(e)
         if self.keep_log:
             self.log.append(e)
-        return getattr(self, f"_{e.kind.lower()}")(e)
+        return pre + flags
 
     def close_session(self) -> float:
         """Settle the session's fills into the positions (BUYs first, then SELLs, each in arrival order) and round cash.
@@ -119,7 +138,11 @@ class Book:
         self.pending.append(e)
         return []
 
-    _sell = _buy
+    def _sell(self, e: Event) -> list[str]:
+        held = self.held(e.get("ticker"), e.part)
+        if self.refuse_oversell and int(e.get("qty")) > held:
+            raise ValueError(f"SELL of {int(e.get('qty'))} {e.get('ticker')} exceeds the {held} held")
+        return self._buy(e)
 
     def _settle(self, e: Event) -> list[str]:
         t, part, qty, price = e.get("ticker"), e.part, int(e.get("qty")), float(e.get("price"))
@@ -135,25 +158,23 @@ class Book:
             p.lots.append(Lot(e.key, qty, price, float(e.get("charges")) / qty, e.day, e.source))
         else:
             self.sell_opened[e.key] = p.opened if p else ""
+            if e.source == "ESTIMATED":
+                self.estimated[e.key] = part
             if p is None:
-                return [f"OVERSELL:{t}"]
-            sold = min(qty, p.qty)
-            if qty > p.qty:
                 flags.append(f"OVERSELL:{t}")
-            self.pieces += lotmod.reduce_fifo(p.lots, sold, t, e.key, price, float(e.get("charges")) / qty, e.day)
-            p.qty -= sold
-            if p.qty <= 0:
-                del positions[t]
+            else:
+                sold = min(qty, p.qty)
+                if qty > p.qty:
+                    flags.append(f"OVERSELL:{t}")
+                self.pieces += lotmod.reduce_fifo(p.lots, sold, t, e.key, price, float(e.get("charges")) / qty, e.day, part)
+                p.qty -= sold
+                if p.qty <= 0:
+                    del positions[t]
         if part == "strategy":
             self.last_fill[(t, e.kind.upper())] = e.day
         return flags
 
-    def _no_pending(self, e: Event) -> None:
-        if self.pending:
-            raise RuntimeError(f"event {e.key!r}: {e.kind} comes before the session's fills (close the session first)")
-
     def _dividend(self, e: Event) -> list[str]:
-        self._no_pending(e)
         t, flags = e.get("ticker"), []
         for part in ("strategy", "own"):
             p = self.position(t, part)
@@ -165,7 +186,6 @@ class Book:
         return flags
 
     def _scale(self, e: Event, fn) -> list[str]:
-        self._no_pending(e)
         t, flags = e.get("ticker"), []
         for part in ("strategy", "own"):
             p = self.position(t, part)
@@ -200,7 +220,6 @@ class Book:
         return []
 
     def _move(self, e: Event) -> list[str]:
-        self._no_pending(e)
         t, qty, src, dst = e.get("ticker"), int(e.get("qty")), e.part, e.get("to")
         p = self.position(t, src)
         if p is None or p.qty < qty:
@@ -218,6 +237,8 @@ class Book:
         d = self.position(t, dst)
         if d is None:
             d = self.parts[dst].positions[t] = Position(0, 0.0, p.opened, p.entry_source)
+        elif p.opened != "UNKNOWN" and (d.opened == "UNKNOWN" or p.opened < d.opened):
+            d.opened = p.opened  # the holding now starts with the older shares
         d.avg = (d.qty * d.avg + qty * p.avg) / (d.qty + qty)
         d.qty += qty
         d.lots = deque(sorted([*d.lots, *moved], key=lambda lot: lot.acquired))
@@ -230,33 +251,34 @@ class Book:
 
     def _writeoff(self, e: Event) -> list[str]:
         """Delisting: the whole strategy holding is sold at the last close less the haircut, without charges, at once."""
-        self._no_pending(e)
-        t = e.get("ticker")
-        p = self.position(t)
+        t, part = e.get("ticker"), e.part
+        p = self.position(t, part)
         if p is None:
             return []
         price = round(float(e.get("lastClose")) * (1 - float(e.get("haircut"))), 4)
         self.sell_opened[e.key] = p.opened
-        self.pieces += lotmod.reduce_fifo(p.lots, p.qty, t, e.key, price, 0.0, e.day) if p.qty else []
+        self.pieces += lotmod.reduce_fifo(p.lots, p.qty, t, e.key, price, 0.0, e.day, part) if p.qty else []
         qty = p.qty
-        del self.parts["strategy"].positions[t]
-        self.last_fill[(t, "SELL")] = e.day
-        self._cash = cents(self._cash + qty * price)
+        del self.parts[part].positions[t]
+        if part == "strategy":
+            self.last_fill[(t, "SELL")] = e.day
+            self._cash = cents(self._cash + qty * price)
         return []
 
     def _correct(self, e: Event) -> list[str]:
         target = e.get("target")
+        if target not in self.estimated:
+            raise ValueError(f"event {e.key!r}: {target!r} is not an ESTIMATED sale of this portfolio")
+        part = self.estimated[target]
         hit = [i for i, pc in enumerate(self.pieces) if pc.sell_key == target]
-        if not hit:
-            raise ValueError(f"event {e.key!r}: no sale {target!r} to correct")
         for i in hit:
             pc = self.pieces[i]
             price = float(e.get("price") or pc.sell_price)
             day = e.get("day") or pc.sell_day
             pnl = (price - pc.buy_price) * pc.qty - (pc.buy_cps + pc.sell_cps) * pc.qty
             self.pieces[i] = Piece(pc.lot_id, pc.sell_key, pc.ticker, pc.qty, pc.buy_price, pc.buy_day, pc.buy_cps, price, day, pc.sell_cps,
-                                   pnl, lotmod.holding_is_long(pc.buy_day, day))
-        if e.part == "strategy":
+                                   pnl, lotmod.holding_is_long(pc.buy_day, day), pc.part)
+        if part == "strategy":
             self._cash = cents(self._cash + float(e.get("cashAdjust", 0.0)))
         self.corrected.add(target)
         return []
@@ -270,26 +292,55 @@ class Book:
         return []
 
     def _reverse(self, e: Event) -> list[str]:
-        keys = set(e.get("keys"))
-        trades = keys & {x.key for x in self.log if x.kind in TRADES} if self.keep_log else set()
-        if not self.keep_log and any(k not in self.intents and not any(v.key == k for v in self.valuations.values()) for k in keys):
-            raise ValueError(f"event {e.key!r}: this book keeps no log, so it can only void intents and valuations")
-        self.voided |= keys
+        keys = list(dict.fromkeys(e.get("keys")))
+        light = {x.key for x in self.intents.values()} | {v.key for v in self.valuations.values()}
+        logged = {x.key: x for x in self.log}
+        unknown = [k for k in keys if k not in light and k not in logged]
+        if unknown:
+            raise ValueError(f"event {e.key!r}: nothing to reverse under {unknown}" + ("" if self.keep_log else " (this book keeps no log)"))
+        heavy = [k for k in keys if k in logged and logged[k].kind not in LIGHT_KINDS]
+        if heavy:
+            rebuilt = self._rebuilt(self.voided | set(keys), e)
+            rebuilt.log.append(e)
+            self.__dict__.update(rebuilt.__dict__)
+            return []
+        self.voided |= set(keys)
         for k in keys:
             self.intents.pop(k, None)
         for day, v in list(self.valuations.items()):
             if v.key in keys:
                 del self.valuations[day]
-        if trades:
-            self._rebuild()
+        if self.keep_log:
+            self.log.append(e)
         return []
 
-    def _rebuild(self) -> None:
-        """Fold the log again without the voided events (a forced rerun voided a day's fills)."""
-        log, voided = self.log, self.voided
-        fresh = fold(Book(self.portfolio, self._start_cash, self.rounding, keep_log=True), [x for x in log if x.key not in voided])
-        fresh.log, fresh.voided = log, voided
-        self.__dict__.update(fresh.__dict__)
+    def _rebuilt(self, voided: set[str], reverse: Event) -> "Book":
+        """A new book folded from this one's base and log without the voided events; ValueError (naming the reversal and the sale)
+        when that leaves a later sale without shares. This book is not changed."""
+        base = Book.restore(self._base, keep_log=True) if self._base else Book(self.portfolio, self._start_cash, self.rounding, True,
+                                                                                    self.refuse_oversell)
+        base.refuse_oversell = self.refuse_oversell
+        day = None
+        for x in self.log:
+            if x.key in voided:
+                continue
+            if day is not None and x.day != day and base.pending:
+                base.close_session()
+                self._dependent(base, reverse)
+            day = x.day
+            if x.kind != "Reverse":
+                base.apply(x)
+        if base.pending:
+            base.close_session()
+            self._dependent(base, reverse)
+        base.voided, base._base, base.log = voided, self._base, list(self.log)  # the log keeps every event, voided ones too
+        return base
+
+    @staticmethod
+    def _dependent(book: "Book", reverse: Event) -> None:
+        over = [f for f in book.flags if f.startswith("OVERSELL:")]
+        if over:
+            raise ValueError(f"event {reverse.key!r}: reversing {list(reverse.get('keys'))} leaves a later sale without shares ({', '.join(over)})")
 
     # --- snapshot ----------------------------------------------------------------------------------------------
     def snapshot(self) -> dict:
@@ -304,10 +355,11 @@ class Book:
                 "lastFill": [[t, s, d] for (t, s), d in sorted(self.last_fill.items())], "sellOpened": dict(self.sell_opened),
                 "flows": [list(f) for f in self.flows], "income": [list(i) for i in self.income],
                 "intents": [_event_dict(x) for x in self.intents.values()], "valuations": [_event_dict(x) for x in self.valuations.values()],
-                "corrected": sorted(self.corrected), "voided": sorted(self.voided)}
+                "corrected": sorted(self.corrected), "voided": sorted(self.voided), "estimated": dict(self.estimated)}
 
     @classmethod
     def restore(cls, state: dict, keep_log: bool = False, log: Iterable[Event] = ()) -> "Book":
+        """The book of a snapshot; log is what was applied after it (a reversal rebuilds from the snapshot and that log)."""
         b = cls(state["portfolio"], state["startCash"], Rounding(state["rounding"]), keep_log)
         b._cash = state["cash"]
         for part, ps in state["positions"].items():
@@ -321,7 +373,9 @@ class Book:
         b.intents = {x["key"]: Event(**x) for x in state["intents"]}
         b.valuations = {x["day"]: Event(**x) for x in state["valuations"]}
         b.corrected, b.voided = set(state["corrected"]), set(state["voided"])
+        b.estimated = dict(state["estimated"])
         b.log = list(log)
+        b._base = state
         return b
 
 

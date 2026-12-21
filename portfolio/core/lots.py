@@ -36,6 +36,7 @@ class Piece:
     sell_cps: float
     pnl: float
     long: bool
+    part: str = "strategy"
 
 
 def anniversary(d: date) -> date:
@@ -51,7 +52,8 @@ def holding_is_long(entry: str, exit_: str) -> bool:
     return date.fromisoformat(exit_) > anniversary(date.fromisoformat(entry))
 
 
-def reduce_fifo(lots: deque[Lot], qty: int, ticker: str, sell_key: str, sell_price: float, sell_cps: float, sell_day: str) -> list[Piece]:
+def reduce_fifo(lots: deque[Lot], qty: int, ticker: str, sell_key: str, sell_price: float, sell_cps: float, sell_day: str,
+                part: str = "strategy") -> list[Piece]:
     """Take qty shares from the oldest lots (emptied lots leave the deque). ValueError for qty below 1 or above what the lots hold."""
     if qty < 1:
         raise ValueError(f"{ticker}: a sale needs a quantity of 1 or more, got {qty}")
@@ -63,7 +65,7 @@ def reduce_fifo(lots: deque[Lot], qty: int, ticker: str, sell_key: str, sell_pri
         take = min(left, lot.qty)
         pnl = (sell_price - lot.price) * take - (lot.cps + sell_cps) * take  # backtest/tax.py's expression, kept bit for bit
         out.append(Piece(lot.lot_id, sell_key, ticker, take, lot.price, lot.acquired, lot.cps, sell_price, sell_day, sell_cps, pnl,
-                         holding_is_long(lot.acquired, sell_day)))
+                         holding_is_long(lot.acquired, sell_day), part))
         lot.qty -= take
         left -= take
         if lot.qty == 0:

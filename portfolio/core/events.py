@@ -46,7 +46,7 @@ class Event:
         return self.payload.get(name, default)
 
 
-FLOAT_FIELDS = frozenset({"price", "charges", "cashDelta", "ratio", "perShare", "amount", "closeValue", "lastClose", "haircut",
+FLOAT_FIELDS = frozenset({"price", "charges", "cashDelta", "cashAdjust", "ratio", "perShare", "amount", "closeValue", "lastClose", "haircut",
                           "positionsValue", "nav", "flow", "twrIndex"})
 
 
@@ -154,6 +154,8 @@ def validate(e: Event) -> None:
         raise ValueError(f"{where}: expires: {e.get('expires')} is before the execution date {e.get('executionDate')}")
     if e.kind in ("Buy", "Sell") and (e.get("cashDelta") > 0 if e.kind == "Buy" else e.get("cashDelta") < 0):
         raise ValueError(f"{where}: cashDelta: a {e.kind} moves cash {'out (0 or less)' if e.kind == 'Buy' else 'in (0 or more)'}")
+    if e.kind == "Correct" and not _num(e.get("cashAdjust", 0.0)):
+        raise ValueError(f"{where}: cashAdjust: must be a number")
     if e.kind == "Correct" and e.get("price") is None and e.get("day") is None:
         raise ValueError(f"{where}: a correction names a new price, a new day or both")
     if e.kind == "Correct" and ((e.get("price") is not None and not _pos(e.get("price"))) or (e.get("day") is not None and not _iso(e.get("day")))):

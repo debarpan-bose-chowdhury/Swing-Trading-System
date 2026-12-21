@@ -61,11 +61,18 @@ def test_dividend_on_previous_close_qty():
     assert b.cash == -100.0 + 12.5 and b.income == [(D2, "strategy", "A", 12.5), (D2, "own", "A", 5.0)]
 
 
-def test_dividend_with_pending_fills_raises():
-    b = Book("p", 0.0)
+def test_dividend_with_pending_fills_raises_per_session():
+    b = Book("p", 0.0, Rounding.PER_SESSION)
     b.apply(fill("Buy", "A", 10, 10.0))
     with pytest.raises(RuntimeError, match="before the session's fills"):
         b.apply(ev("Dividend", ticker="A", perShare=1.0, source="STORE_ACTION"))
+
+
+def test_per_fill_settles_the_day_before_a_same_day_move():
+    b = Book("p", 0.0)
+    b.apply(fill("Buy", "A", 10, 10.0, part="own"))
+    b.apply(ev("Move", D1, part="own", ticker="A", qty=4, to="strategy", closeValue=40.0))
+    assert b.position("A").qty == 4 and b.position("A", "own").qty == 6 and b.pending == []
 
 
 def test_writeoff_rules():
@@ -155,3 +162,56 @@ def test_snapshot_restore_roundtrip():
     with pytest.raises(RuntimeError, match="between sessions"):
         b.apply(fill("Buy", "A", 1, 1.0, D3))
         b.snapshot()
+
+
+def test_oversell_refused_at_apply_when_asked():
+    b = fold(Book("p", 0.0, Rounding.PER_SESSION, refuse_oversell=True), [fill("Buy", "A", 5, 10.0)])
+    with pytest.raises(ValueError, match="SELL of 6 A exceeds the 5 held"):
+        b.apply(fill("Sell", "A", 6, 10.0, D2))
+    assert b.cash == -50.0 and b.pending == []
+
+
+def test_sell_without_position_still_sets_last_fill():
+    b = Book("p", 0.0)
+    b.apply(fill("Sell", "Z", 1, 10.0))
+    b.close_session()
+    assert b.flags == ["OVERSELL:Z"] and b.last_fill[("Z", "SELL")] == D1
+
+
+def test_reverse_of_a_cash_flow_rebuilds():
+    b = Book("p", 100.0, keep_log=True)
+    b.apply(ev("CashFlow", D1, key="dep", type="DEPOSIT", amount=50.0))
+    b.apply(ev("Reverse", D2, key="r", keys=["dep"], reason="typo"))
+    assert b.cash == 100.0 and b.flows == [] and [x.key for x in b.log] == ["dep", "r"]
+
+
+def test_reverse_unknown_key_refused():
+    with pytest.raises(ValueError, match="nothing to reverse"):
+        Book("p", 0.0, keep_log=True).apply(ev("Reverse", D1, key="r", keys=["nope"], reason="x"))
+
+
+def test_reverse_that_strands_a_later_sale_refused_and_book_unchanged():
+    b = fold(Book("p", 0.0, keep_log=True), [fill("Buy", "A", 10, 10.0, key="b1"), fill("Sell", "A", 10, 11.0, D2, key="s1")])
+    before = b.snapshot()
+    with pytest.raises(ValueError, match="leaves a later sale without shares"):
+        b.apply(ev("Reverse", D3, key="r", keys=["b1"], reason="x"))
+    assert b.snapshot() == before
+
+
+def test_reverse_after_restore_rebuilds_from_the_snapshot():
+    b = fold(Book("p", 0.0, keep_log=True), [fill("Buy", "A", 10, 10.0, key="b1")])
+    again = Book.restore(b.snapshot(), keep_log=True)
+    fold(again, [fill("Buy", "A", 5, 12.0, D2, key="b2")])
+    again.apply(ev("Reverse", D3, key="r", keys=["b2"], reason="rerun"))
+    assert again.position("A").qty == 10 and again.cash == -100.0
+
+
+def test_correct_only_an_estimated_sale():
+    b = fold(Book("p", 0.0), [fill("Buy", "A", 10, 10.0), fill("Sell", "A", 5, 9.0, D2, key="real")])
+    with pytest.raises(ValueError, match="not an ESTIMATED sale"):
+        b.apply(Event("p", "strategy", D3, "Correct", "fix", {"target": "real", "price": 11.0}, "MANUAL"))
+
+
+def test_pieces_know_their_part():
+    b = fold(Book("p", 0.0), [fill("Buy", "A", 2, 10.0, part="own"), fill("Sell", "A", 2, 11.0, D2, part="own")])
+    assert [pc.part for pc in b.pieces] == ["own"]
