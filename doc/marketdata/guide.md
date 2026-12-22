@@ -184,8 +184,10 @@ The scheduled task reports busy and behind to Task Scheduler as 0, because a res
 1. **`md status`**: the verdict, the last run and why it is behind or failed.
 2. **The run log**, `<home>\logs\marketdata_<command>_<YYYY-MM-DD>.log` (one file per command and IST day, e.g.
    `marketdata_update_2026-12-14.log`). `update`, `backfill`, `verify`, `import-tri` and `clear-refusal` append to theirs: a
-   "started" line, the progress, the summary, the real exit code (and "reported to Task Scheduler as 0" when that differs), and
-   the traceback of anything unexpected, which the console shows as one line. A config or credentials file that fails to load
+   "started" line, each step's start and end ("step dailyBars: started", "step dailyBars: done in 812 s"), a long pass's
+   count of items started at most once a minute ("dailyBars: 1200 of 4747 (2012-07-03)"), the summary, the real exit code
+   (and "reported to Task Scheduler as 0" when that differs), and the traceback of anything unexpected, which the console
+   shows as one line. A config or credentials file that fails to load
    is logged there too. `check`, `status` and `schedule` write no log: an unexpected error's traceback follows its one line on
    the console (as it does when a log can't be opened), so copy it from there. Older versions wrote
    one `marketdata.log`; it is no longer written and can be deleted.

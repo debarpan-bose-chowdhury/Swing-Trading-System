@@ -34,7 +34,7 @@ from marketdata.services import mailer, reference, steps, symbols
 from marketdata.services.actions import fetch_actions, store_actions
 from marketdata.services.daypass import day_pass
 from marketdata.services.history import FIRST_DAY, shift
-from marketdata.services.run import CallLog, Run, RunResult, StepFailed, busy
+from marketdata.services.run import CallLog, Progress, Run, RunResult, StepFailed, busy
 from marketdata.services.update import _aware, open_store, sources_for
 from marketdata.storage.duckdb_store import Store
 
@@ -203,9 +203,10 @@ def stock_pass(run: Run, start: str) -> None:
     segments = [(s, day_before(e)) for s, e in zip(bounds, cuts, strict=False)] + [(bounds[-1], stop)]
     router = run.router_for({"dailyBars": names})
     count = 0
-    for symbol in sorted(run.store.instruments("equity").symbol):
-        if symbol <= done:
-            continue
+    todo = [s for s in sorted(run.store.instruments("equity").symbol) if s > done]
+    progress = Progress(f"stockBars {', '.join(names)} {start} .. {stop}{f' (resumed after {done})' if done else ''}", len(todo))
+    for symbol in todo:
+        progress.tick(symbol)
         frames, rejections = [], []
         for s, e in segments:
             try:
@@ -233,7 +234,9 @@ def index_pass(run: Run, names: list[str], start: str) -> None:
     the step fails only when none did."""
     failed = []
     spans = chunks(start, run.newest)
+    progress = Progress("indexBars years", len(spans))
     for s, e in spans:
+        progress.tick(s[:4])
         try:
             steps.index_step(run, names, start=s, end=e)
         except StepFailed as exc:
@@ -267,7 +270,9 @@ def actions_pass(run: Run, start: str) -> None:
     failed = []
     for spans in passes if bulk else []:
         checked, found = [], 0
+        progress = Progress(f"corporateActions {', '.join(bulk)} years", len(spans))
         for s, e in spans:
+            progress.tick(s[:4])
             batches, rejections = fetch_actions(run, s, e, symbols, names=bulk, pad_from=s)
             with run.write(None, data=bool(batches)) as w:
                 run.log_rejections(w, rejections)
@@ -286,6 +291,7 @@ def actions_pass(run: Run, start: str) -> None:
     checked = (span[0], span[1]) if len(span) == 2 else None
     upto = min(day_before(checked[0]), through) if checked else through  # never keyed on the newest session, which moves daily
     if per and start <= upto:
+        log.info("corporateActions: %s for %d stocks, %s .. %s", ", ".join(per), len(symbols), start, upto)
         batches, rejections = fetch_actions(run, start, upto, symbols, names=per)
         stored = 0
         with run.write(None, data=bool(batches)) as w:
