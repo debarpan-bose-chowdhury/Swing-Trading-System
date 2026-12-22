@@ -134,7 +134,7 @@ class OverlayFiles(unittest.TestCase):
 
     def test_every_ablate_overlay_validates_and_stacks(self):
         files = sorted((CONFIGS / "ablate").glob("*.json"))
-        self.assertEqual({f.stem for f in files}, {"shipped", "no_ladder", "no_stops", "no_ladder_no_stops", "cash_in_bear", "no_heat_cap",
+        self.assertEqual({f.stem for f in files}, {"shipped", "no_drawdown", "no_stops", "no_drawdown_no_stops", "cash_in_bear", "no_heat_cap",
                                                    "half_slippage", "same_strategy_12_1"})
         base_risk, base_analyst = config.app_configs(cfg())
         base_account = config.load_account(cfg())

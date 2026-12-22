@@ -56,9 +56,7 @@ class ValidationTests(unittest.TestCase):
         self.bad(lambda c: c["composition"].update(LargeCap=0.9))
         self.bad(lambda c: c["composition"].update(Mystery=0.0))
 
-    def test_limits_regime_and_strategies(self):
-        self.bad(lambda c: c["limits"].update(maxPositionDrawdownPct=0))
-        self.bad(lambda c: c["limits"].update(maxPortfolioDrawdownPct=1.5))
+    def test_regime_and_strategies(self):
         self.bad(lambda c: c["regime"].update(persistenceWeeks=0))
         self.bad(lambda c: c["strategies"].pop("BEAR"))
         self.bad(lambda c: c["strategies"]["BULL"].pop("MidCap"))

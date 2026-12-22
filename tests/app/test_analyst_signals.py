@@ -141,7 +141,7 @@ class TargetsTests(Env):
         self.assertEqual((t["buckets"]["LargeCap"]["universeFile"], t["buckets"]["LargeCap"]["universeSymbols"]), (FRIDAY, ["LAX"]))
         self.assertEqual(t["buckets"]["LargeCap"]["selected"], [])  # composition weight 0: no selection
         self.assertEqual(t["composition"], {"LargeCap": 0, "MidCap": 0, "SmallCap": 1})
-        self.assertEqual(t["limits"], {"maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5})
+        self.assertNotIn("limits", t)  # analyst.json holds no drawdown limits: the account's drawdown rule is account.json's
         self.assertEqual(t["delta"], {"available": False, "drop": []})  # the Ledger has not run
         self.assertIsNone(small["selected"][0]["status"])
         self.assertGreater(small["selected"][0]["estRoundTripCostInr"], 0)

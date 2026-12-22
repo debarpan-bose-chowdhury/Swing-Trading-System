@@ -7,7 +7,8 @@ validate() works per section: `python -m backtest.run --check` validates every s
 
 Also here: apply_overlay (--overlay files, deep-merged in order), apply_set (--set edits of the strategy's configs), deep_merge,
 app_configs (the strategy's risk and analyst configs: its default values file with the overrides applied, app.strategy.configs),
-live_settings (what a run reads of app/config/live.json: the carry-over days and the evaluator), load_account (the account.json
+live_settings (what a run reads of app/config/live.json: the carry-over days and the evaluator), current_tax_row (live.json's
+tax.rates, which load() appends to tax.schedule as its last row: today's rates have one place, the live tax report's), load_account (the account.json
 every order of the run is reviewed against, `account`: a path inside the working directory or the repository; its values paths
 are not read by a backtest), config_hash (the hash in a run's manifest and file name, the account file's SHA-256 included),
 strategy_label, and the small readers carry_over_days, restart_after and bucket_names.
@@ -24,7 +25,7 @@ from pathlib import Path
 from app.analyst import common as analyst_common
 from app.fileio import read_json, read_json_inside
 from app.live import common as live_common
-from app.risk import shadow
+from app.live import shadow
 from app.shared.files import safe_path
 from app.strategy import configs as strategy_configs
 from app.strategy import registry
@@ -40,7 +41,7 @@ REPO_ROOT = os.path.realpath(Path(__file__).resolve().parents[1])
 OPTIONAL = {("strategy", "label"), *(("overrides", "analyst", "selector", k) for k in ("volAdjustDays", "keepRank", "rankers"))}
 OPEN = {("stress",)}  # blocks of named entries: an overlay may add a name
 # Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
-SECTIONS = ("window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "universe", "compute",
+SECTIONS = ("window", "capital", "fill", "tax", "drawdownRestart", "stress", "surv", "overrides", "prep", "universe", "compute",
             "strategy", "engine", "ledger", "execution", "evaluation", "account")
 RUN_SECTIONS = tuple(s for s in SECTIONS if s != "prep")
 
@@ -156,10 +157,10 @@ def _tax(cfg: dict) -> None:
         raise ValueError("tax.schedule: rates, exemption and cess must be numbers of 0 or more")
 
 
-def _ladder(cfg: dict) -> None:
-    ar = cfg.get("ladder", {}).get("autoRestart", {"enabled": False, "afterSessions": 1})
+def _drawdown_restart(cfg: dict) -> None:
+    ar = cfg.get("drawdownRestart", {"enabled": False, "afterSessions": 1})
     if not (isinstance(ar["enabled"], bool) and isinstance(ar["afterSessions"], int) and ar["afterSessions"] >= 1):
-        raise ValueError("ladder.autoRestart: enabled true/false and afterSessions an integer of 1 or more")
+        raise ValueError("drawdownRestart: enabled true/false and afterSessions an integer of 1 or more")
 
 
 def _account(cfg: dict) -> None:
@@ -218,7 +219,7 @@ def _compute(cfg: dict) -> None:
         raise ValueError(f"compute: workers an integer from 1 to {MAX_WORKERS}")
 
 
-_CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "ladder": _ladder, "stress": _stress,
+_CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "drawdownRestart": _drawdown_restart, "stress": _stress,
            "surv": _surv, "overrides": _overrides, "prep": _prep, "universe": _universe, "compute": _compute,
            "strategy": _strategy, "engine": _engine, "ledger": _ledger, "evaluation": _evaluation, "account": _account}
 
@@ -241,10 +242,19 @@ def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> 
 
 
 def load(path: str = CONFIG_PATH, sections=SECTIONS) -> dict:
-    """backtest.json, validated in `sections` (default all; () to validate later, once overlays are merged)."""
+    """backtest.json with today's tax rates appended to tax.schedule (current_tax_row), validated in `sections` (default all; () to
+    validate later, once overlays are merged)."""
     cfg = contain_paths(read_json(safe_path(path)))
+    cfg["tax"]["schedule"] = [*cfg["tax"]["schedule"], current_tax_row()]
     validate(cfg, sections)
     return cfg
+
+
+def current_tax_row(live_path: str | Path | None = None) -> dict:
+    """The tax schedule's last row: live.json's tax.rates (the rates in force since its `from` date, which the live tax report
+    uses), as a schedule row. live_path: live.json's path, default the working directory's app/config/live.json."""
+    rates = read_json(Path(live_path) if live_path is not None else safe_path(live_common.CONFIG_PATH))["tax"]["rates"]
+    return {k: rates[k] for k in ("from", "stcgPct", "ltcgPct", "ltcgExemptionInr", "cessPct")}
 
 
 def contain_paths(cfg: dict) -> dict:
@@ -278,7 +288,7 @@ def carry_over_days(cfg: dict) -> int:
 def restart_after(cfg: dict) -> int | None:
     """Sessions a drawdown cap locked at 0% waits before the simulated owner restarts it (loop.run's restart_after: the account's
     drawdown.restartFrom set to that session), None when the rule is off (the live behaviour: only a manual restartFrom lifts it)."""
-    ar = cfg.get("ladder", {}).get("autoRestart", {})
+    ar = cfg.get("drawdownRestart", {})
     return ar["afterSessions"] if ar.get("enabled") else None
 
 

@@ -5,9 +5,9 @@ import unittest
 import pandas as pd
 
 from app.analyst import costs
-from app.risk import nav
 from app.shared import record
-from tests.app.risk_helpers import Env
+from portfolio.core.valuation import nav_row
+from tests.app.live_helpers import Env
 
 
 class CashTests(Env):
@@ -48,23 +48,23 @@ class NavRowTests(Env):
         return pd.Series({"nav": nav_value, "twr_index": twr, "date": "2026-09-24"})
 
     def test_first_row_starts_the_index_at_one(self):
-        row, jump = nav.nav_row("2026-09-25", 400.0, 600.0, 0.0, None)
+        row, jump = nav_row("2026-09-25", 400.0, 600.0, 0.0, None)
         self.assertEqual((row["nav"], row["twr_index"], jump), (1000.0, 1.0, False))
 
     def test_deposit_and_withdrawal_do_not_move_the_index(self):
-        row, _ = nav.nav_row("2026-09-25", 500.0, 1500.0, 1000.0, self.prev(1000.0))  # NAV doubled by a deposit alone
+        row, _ = nav_row("2026-09-25", 500.0, 1500.0, 1000.0, self.prev(1000.0))  # NAV doubled by a deposit alone
         self.assertAlmostEqual(row["twr_index"], 1.0)
-        row, _ = nav.nav_row("2026-09-25", 300.0, 200.0, -500.0, self.prev(1000.0))  # NAV halved by a withdrawal alone
+        row, _ = nav_row("2026-09-25", 300.0, 200.0, -500.0, self.prev(1000.0))  # NAV halved by a withdrawal alone
         self.assertAlmostEqual(row["twr_index"], 1.0)
 
     def test_market_gain_moves_the_index(self):
-        row, _ = nav.nav_row("2026-09-25", 550.0, 550.0, 0.0, self.prev(1000.0, 1.0))
+        row, _ = nav_row("2026-09-25", 550.0, 550.0, 0.0, self.prev(1000.0, 1.0))
         self.assertAlmostEqual(row["twr_index"], 1.1)
 
     def test_nav_jump_warns_only_without_a_flow(self):
-        self.assertTrue(nav.nav_row("d", 800.0, 400.0, 0.0, self.prev(1000.0))[1])  # +20%
-        self.assertFalse(nav.nav_row("d", 800.0, 400.0, 200.0, self.prev(1000.0))[1])  # explained by a flow
-        self.assertFalse(nav.nav_row("d", 700.0, 400.0, 0.0, self.prev(1000.0))[1])  # +10%
+        self.assertTrue(nav_row("d", 800.0, 400.0, 0.0, self.prev(1000.0))[1])  # +20%
+        self.assertFalse(nav_row("d", 800.0, 400.0, 200.0, self.prev(1000.0))[1])  # explained by a flow
+        self.assertFalse(nav_row("d", 700.0, 400.0, 0.0, self.prev(1000.0))[1])  # +10%
 
 
 if __name__ == "__main__":

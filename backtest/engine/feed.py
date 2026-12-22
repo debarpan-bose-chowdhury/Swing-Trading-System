@@ -19,7 +19,7 @@ def _empty() -> pd.DataFrame:
 
 
 class AsOfStore:
-    """The two-tier Store that app.risk.common.history reads, as of one date: fresh = (asof - 400d, asof], archive = older."""
+    """The two-tier Store that app.strategy.context.history reads, as of one date: fresh = (asof - 400d, asof], archive = older."""
 
     def __init__(self, data: PitData, asof: str):
         self._data, self.asof = data, asof

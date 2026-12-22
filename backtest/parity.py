@@ -46,9 +46,8 @@ from app.analyst import regime, selector, signals
 from app.cli import Gate
 from app.fileio import read_json, write_text_atomic
 from app.live import common as live_common
-from app.risk.common import iso
 from app.shared import market
-from app.shared.clock import IST
+from app.shared.clock import IST, iso
 from app.strategy import configs as strategy_configs
 from app.strategy.live_rules import LiveRules
 from backtest import config

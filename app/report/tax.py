@@ -6,7 +6,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app.risk.common import is_date
+from app.shared.clock import is_date
 from portfolio.core.lots import anniversary, holding_is_long
 
 NOTE = ("Estimate only, not tax advice. Surcharge, loss carry-forward, indexation, business-income treatment and the renumbered "

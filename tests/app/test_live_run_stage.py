@@ -12,14 +12,13 @@ import pandas as pd
 
 from app.cli import Gate
 from app.live import run
-from app.risk import common
-from app.risk.common import Report
+from app.live.common import Report, write_status
 from app.shared import record
 from app.shared.clock import IST
 from marketdata.errors import Busy
 from portfolio.api import Event, RunRecord, open_portfolio
 from risk.store.sqlite import RiskStore
-from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
+from tests.app.live_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
 from tests.app.store_helpers import status_sessions
 
 SUNDAY_LATE = datetime(2026, 9, 27, 22, 30, tzinfo=IST)
@@ -395,7 +394,7 @@ class FinalAttemptTests(RunEnv):
         report.error = "boom"
         self.risk.mkdir(parents=True, exist_ok=True)
         (self.risk / "risk_status.json").write_text(json.dumps({"run": {"status": "ok", "lastGoodAsOf": "2026-09-24"}}))
-        common.write_status(self.cfg, report, NOW_FRI_LATE)
+        write_status(self.cfg, report, NOW_FRI_LATE)
         block = json.loads((self.risk / "risk_status.json").read_text())["run"]
         self.assertEqual((block["status"], block["lastGoodAsOf"]), ("failed", "2026-09-24"))
 
@@ -403,7 +402,7 @@ class FinalAttemptTests(RunEnv):
 class StatusAndOutputTests(RunEnv):
     def test_status_block_fields(self):
         report = self.ok()
-        common.write_status(self.cfg, report, NOW_FRI_LATE)
+        write_status(self.cfg, report, NOW_FRI_LATE)
         block = json.loads((self.risk / "risk_status.json").read_text())["run"]
         self.assertEqual(
             {k: block[k] for k in ("status", "asOf", "lastGoodAsOf", "signals", "weekly", "signalsFile")},

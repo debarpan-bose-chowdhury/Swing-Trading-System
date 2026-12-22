@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.cli import Gate
-from app.risk.common import iso
+from app.shared.clock import iso
 from backtest import data as bt_data
 from backtest import parity
 from marketdata.core.models import Action

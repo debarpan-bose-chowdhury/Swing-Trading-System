@@ -7,10 +7,10 @@ import unittest
 import pandas as pd
 
 from app.analyst import costs
-from app.risk import shadow
+from app.live import shadow
 from app.shared import record
 from marketdata.core.models import Action
-from tests.app.risk_helpers import FRIDAY, THURSDAY, Env
+from tests.app.live_helpers import FRIDAY, THURSDAY, Env
 
 
 def signal(asof, execution, actions):

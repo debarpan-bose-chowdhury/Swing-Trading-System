@@ -1,5 +1,5 @@
 """Sizer: risk-based targets, bucket budgets, funding limits and order, KEEP resizing, delta and DROP reasons. The caps and minimums
-are the risk manager's limits (View.limits(); risk_helpers.limits gives Deba's account.json figures); without them the sizer sizes
+are the risk manager's limits (View.limits(); live_helpers.limits gives Deba's account.json figures); without them the sizer sizes
 uncapped and with no minimum."""
 
 import unittest
@@ -10,8 +10,8 @@ from app.strategy.live_rules import exits as monitor
 from app.strategy.live_rules import sizing as sizer
 from app.strategy.live_rules.rules import regime_caps
 from marketdata.core.models import Action
-from tests.app.risk_helpers import FRIDAY as FRIDAY_DAY
-from tests.app.risk_helpers import Env, limits
+from tests.app.live_helpers import FRIDAY as FRIDAY_DAY
+from tests.app.live_helpers import Env, limits
 
 NAV = 700000.0
 COOL = pd.DataFrame(columns=["ticker", "trigger_date", "release_after"])

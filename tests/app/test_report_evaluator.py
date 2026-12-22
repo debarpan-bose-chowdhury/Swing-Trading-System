@@ -11,16 +11,15 @@ import numpy as np
 import pandas as pd
 
 from app.cli import Gate
+from app.live.common import Report, write_status
 from app.report import evaluate, evaluator, tax
-from app.risk import common
-from app.risk.common import Report
 from app.shared.clock import IST
 from app.shared.record import FILL_COLS, JOURNAL_COLS
 from marketdata.errors import Busy
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store import sqlite as pstore
-from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
+from tests.app.live_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
 
@@ -399,7 +398,7 @@ class EvaluateStageTests(JournalEnv):
 
     def test_rerun_for_the_same_asof_is_a_no_op_and_positions_are_not_duplicated(self):
         self.go()
-        common.write_status(self.cfg, self.go(force=True), self.now)
+        write_status(self.cfg, self.go(force=True), self.now)
         self.assertEqual(len(pd.read_csv(self.risk / "nav/positions_daily.csv")), 1)
         self.assertTrue(self.go().quiet)
 

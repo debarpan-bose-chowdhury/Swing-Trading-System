@@ -47,28 +47,15 @@ from app.analyst import common as analyst_common
 from app.analyst import regime as analyst_regime
 from app.analyst import signals as analyst_signals
 from app.cli import Gate
+from app.live import shadow, surveillance
 from app.live import signal as live_signal
-from app.live import surveillance
-from app.live.common import (
-    RETRY_MINUTES,
-    SESSION_FINAL,
-    WEEKDAYS,
-    Account,
-    Context,
-    Report,
-    load_state,
-    read_json_or_none,
-    risk_dir,
-    run_stage,
-    save_state,
-    trading_days_between,
-    write_json,
-)
-from app.risk import shadow
+from app.live.common import RETRY_MINUTES, SESSION_FINAL, WEEKDAYS, Report, risk_dir, run_stage
 from app.shared import market, record
 from app.shared.clock import IST, iso
-from app.shared.market import Calendar, MarketData
+from app.shared.files import read_json_or_none, write_json
+from app.shared.market import Calendar, MarketData, trading_days_between
 from app.strategy import configs, registry
+from app.strategy.context import Account, Context, load_state, save_state
 from app.strategy.live_rules import exits
 from app.strategy.live_rules.rules import decide, raw_stops
 from app.strategy.live_rules.strategy import LiveRules, buy_stop

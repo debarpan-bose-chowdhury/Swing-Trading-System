@@ -12,12 +12,11 @@ from unittest.mock import patch
 import pandas as pd
 
 from app.cli import Gate
-from app.live import surveillance
-from app.risk import common, probe
-from app.risk.common import Report
+from app.live import probe, surveillance
+from app.live.common import Report, write_status
 from app.shared.clock import IST
 from app.strategy.live_rules import surveil
-from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
+from tests.app.live_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
 ROWS = pd.DataFrame([("ASM", "XYZ", "2"), ("ASM", "ABC", "1"), ("GSM", "QRS", "3"), ("T2T", "LMN", "BE"), ("T2T", "ZZZ", "BZ"), ("BAND", "BND", "5"),
@@ -98,7 +97,7 @@ class StageTests(Env):
         report = Report("surveillance")
         surveillance.run(self.cfg, now or self.now, LOG, report, argparse.Namespace(force=force), self.md)
         if not report.quiet:
-            common.write_status(self.cfg, report, now or self.now)
+            write_status(self.cfg, report, now or self.now)
         return report
 
     def test_reports_the_days_counts_from_the_store_and_downloads_nothing(self):

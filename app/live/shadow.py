@@ -1,5 +1,5 @@
 """Shadow portfolio: follows every signal exactly, as the portfolio `shadow` in the record. Its fills (previous signals at the
-next raw Open plus slippage and charges, app.risk.fills) are SIMULATED Buy and Sell events; it gets the market data store's
+next raw Open plus slippage and charges, app.shared.fills) are SIMULATED Buy and Sell events; it gets the market data store's
 dividends, splits and bonus issues like the live record, so the live-against-shadow comparison stays fair. A rerun of a day
 reverses that day's earlier fills first, so it is idempotent."""
 
@@ -8,9 +8,12 @@ import uuid
 from datetime import date, timedelta
 from pathlib import Path
 
-from app.risk.common import CARRY_OVER_DAYS, Account, Context, is_date, read_json_or_none, risk_dir
-from app.risk.fills import fill_action
+from app.live.common import CARRY_OVER_DAYS, risk_dir
 from app.shared import record
+from app.shared.clock import is_date
+from app.shared.files import read_json_or_none
+from app.shared.fills import fill_action
+from app.strategy.context import Account, Context
 from portfolio.adapters.marketdata import StoreActions
 from portfolio.api import Event, RunRecord, action_grace_days
 

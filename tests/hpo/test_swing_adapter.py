@@ -102,10 +102,10 @@ def test_try_key_is_canonical():
 
 
 def test_the_try_key_of_a_hand_run_design_sees_its_account():
-    """The ablations that only swap the account (no_heat_cap, no_ladder) are designs of their own."""
+    """The ablations that only swap the account (no_heat_cap, no_drawdown) are designs of their own."""
     plain = swing.overlay_try_key("live_rules", [])
     assert swing.overlay_try_key("live_rules", ["backtest/config/ablate/no_heat_cap.json"]) != plain
-    assert swing.overlay_try_key("live_rules", ["backtest/config/ablate/no_ladder.json"]) != plain
+    assert swing.overlay_try_key("live_rules", ["backtest/config/ablate/no_drawdown.json"]) != plain
 
 
 

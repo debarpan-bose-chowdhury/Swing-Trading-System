@@ -20,12 +20,12 @@ import pandas as pd
 
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector
-from app.risk.common import TABLES, Account, Context, no_limits
 from app.shared.market import rebalance_dates
 from app.shared.record import NAV_COLS
 from app.strategy import configs
 from app.strategy import values as strategy_values
 from app.strategy.base import Decision, Order, View
+from app.strategy.context import TABLES, Account, Context, no_limits
 from app.strategy.live_rules import rules, tunables
 from app.strategy.tunable import LinearConstraint, TunableParam, read_value, unowned, write_paths
 

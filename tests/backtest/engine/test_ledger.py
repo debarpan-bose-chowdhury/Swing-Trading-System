@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import common
-from app.risk import fills
+from app.shared import fills
 from backtest import dividends
 from backtest.engine.feed import Feed
 from backtest.pit import PitData

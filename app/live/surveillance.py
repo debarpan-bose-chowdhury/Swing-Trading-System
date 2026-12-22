@@ -8,9 +8,10 @@ from datetime import datetime
 import pandas as pd
 
 from app.cli import Gate
-from app.live.common import Report, read_json_or_none, risk_dir, run_stage
+from app.live.common import Report, risk_dir, run_stage
 from app.shared import market
 from app.shared.clock import iso
+from app.shared.files import read_json_or_none
 from app.shared.market import Calendar, MarketData
 from app.strategy.live_rules import surveil
 

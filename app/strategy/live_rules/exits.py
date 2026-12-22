@@ -12,8 +12,8 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from app.risk.common import Account, Context, is_date
-from app.shared.clock import iso
+from app.shared.clock import is_date, iso
+from app.strategy.context import Account, Context
 from app.strategy.live_rules import stops, surveil
 
 PRIORITY = {"STOP": 1, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4, "DROP_UNKNOWN_REGIME": 4,

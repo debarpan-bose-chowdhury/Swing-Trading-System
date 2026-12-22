@@ -75,7 +75,7 @@ def definitions(rf: float, days: int) -> dict[str, str]:
     """What each metric that needs it means, in words (the report carries them next to the numbers)."""
     tv = "from TradingView docs: monthly returns, 2% annual risk-free"
     return {
-        "sharpe": f"daily returns x sqrt({days}), risk-free {rf:.2%} a year from the config (risk.json evaluator.riskFreeRatePct)",
+        "sharpe": f"daily returns x sqrt({days}), risk-free {rf:.2%} a year from the config (live.json evaluator.riskFreeRatePct)",
         "sortino": f"daily returns x sqrt({days}), downside deviation, risk-free {rf:.2%} a year from the config",
         "sharpeTV": f"{tv}; not annualised",
         "sortinoTV": f"{tv}; not annualised",
@@ -614,7 +614,7 @@ def _warnings_labels(rep: dict) -> str:
              f'<span class="t">{e(k["meaning"])}</span>'] for k in kinds]
     labels = "".join(f"<li>{e(x)}</li>" for x in rep["labels"])
     dl = rep["delisted"]
-    extra = (f"<p>Restarts of a flat-locked ladder: {len(rep['restarts'])}. Names written off after their series ended: {len(dl)}"
+    extra = (f"<p>Restarts of a drawdown cap locked at 0%: {len(rep['restarts'])}. Names written off after their series ended: {len(dl)}"
              + (f" ({e(', '.join(str(d.get('ticker')) for d in dl[:20]))}{' ...' if len(dl) > 20 else ''})" if dl else "") + ".</p>")
     table = _table(["Warning", "Times (per item per session)", "Distinct items", "Examples", "What it means"], rows) if rows else \
         "<p>No warnings.</p>"

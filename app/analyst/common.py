@@ -88,10 +88,7 @@ def _num(v, minimum: float = 0) -> bool:
 
 
 def validate_base(cfg: dict) -> None:
-    """analyst.json's own settings (limits, signal retries, costs): ValueError naming the first violation."""
-    for k, v in cfg["limits"].items():
-        if not (_num(v) and 0 < v <= 1):
-            raise ValueError(f"limits.{k} must be greater than 0 and at most 1")
+    """analyst.json's own settings (signal retries, costs): ValueError naming the first violation."""
     sig = cfg["signals"]
     if not (_int(sig["retryEveryMinutes"], 1) and _int(sig["maxHoldingsSnapshotAgeDays"], 0) and _int(sig["targetsRetentionWeeks"], 1)):
         raise ValueError("signals: retryEveryMinutes >= 1, maxHoldingsSnapshotAgeDays >= 0, targetsRetentionWeeks >= 1 must be integers")

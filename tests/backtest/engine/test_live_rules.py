@@ -15,10 +15,10 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import regime
-from app.live import run as risk_run
-from app.risk import nav
-from app.risk.common import TABLES, Account
+from app.live import run as live_run
 from app.shared.clock import IST
+from app.shared.record import NAV_COLS
+from app.strategy.context import TABLES, Account
 from app.strategy.live_rules import LiveRules, rules
 from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
@@ -290,12 +290,12 @@ class ThroughFiles(Engine):
         self.kept_navs: list[dict] = []
 
         def decide(ctx, pf, st, navs, flows, bench, regimes, run_id, untracked):
-            kept = pd.DataFrame(self.kept_navs, columns=nav.NAV_COLS)
+            kept = pd.DataFrame(self.kept_navs, columns=NAV_COLS)
             ref = Account(pf.name, folder / "state", kept, folder / "signals", pf.book, pf.cash)
-            on_disk = risk_run.load_state(ref.state)
+            on_disk = live_run.load_state(ref.state)
             sessions.append((ctx.asof, st, navs, on_disk, kept))
             out = real(ctx, ref, on_disk, kept, flows, bench, regimes, run_id, untracked)
-            risk_run.commit(ref, out, out["signal"], datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
+            live_run.commit(ref, out, out["signal"], datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
             self.kept_navs = [r for r in self.kept_navs if r["date"] != ctx.asof] + [out["nav_row"]]
             return out
 
@@ -325,8 +325,8 @@ class ThroughFiles(Engine):
             self.assert_same_state(st, on_disk, asof)
             # the values must agree; the record's history has its own dtypes (all float, an Int64 rung)
             pd.testing.assert_frame_equal(navs, navs_on_disk, check_dtype=False, obj=f"{asof} nav")
-        self.assert_same_state(fast.state, risk_run.load_state(folder / "state"), "after the last session")
-        pd.testing.assert_frame_equal(fast._navs(), pd.DataFrame(self.kept_navs, columns=nav.NAV_COLS), check_dtype=False,
+        self.assert_same_state(fast.state, live_run.load_state(folder / "state"), "after the last session")
+        pd.testing.assert_frame_equal(fast._navs(), pd.DataFrame(self.kept_navs, columns=NAV_COLS), check_dtype=False,
                                       obj="nav after the last session")
         self.assertEqual(sorted(p.name for p in (folder / "signals").glob("signals_*.json")), [f"signals_{s['asOf']}.json" for s in r_slow.signals])
         return sessions, r_fast

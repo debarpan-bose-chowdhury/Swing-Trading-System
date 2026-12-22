@@ -1,5 +1,5 @@
 {
-  "_note": "Ablation: no_ladder.json and no_stops.json together.",
+  "_note": "Ablation: no_drawdown.json and no_stops.json together.",
   "account": "backtest/config/accounts/no_drawdown_no_heat_cap.json",
   "overrides": {
     "risk": {

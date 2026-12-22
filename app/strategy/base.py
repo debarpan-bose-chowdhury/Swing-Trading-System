@@ -52,7 +52,7 @@ class LimitsLike(Protocol):
 
 
 class StoreLike(Protocol):
-    """The two storage tiers app.risk.common.history reads: the live Store, or the backtest's as-of view of it."""
+    """The two storage tiers app.strategy.context.history reads: the live Store, or the backtest's as-of view of it."""
 
     def read_fresh(self, key: str) -> pd.DataFrame:
         """Recent rows of one key."""

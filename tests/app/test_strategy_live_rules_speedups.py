@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from app.analyst import regime
-from app.risk import nav
+from app.shared.record import NAV_COLS
 from app.strategy.live_rules import LiveRules
 from tests.app.strategy_helpers import live_configs
 
@@ -20,8 +20,8 @@ RISK, ANALYST = live_configs()
 # --- the code before the speed-ups, copied unchanged --------------------------------------------------------------
 def ref_navs(nav_rows: list[dict]) -> pd.DataFrame:
     if nav_rows:
-        return pd.DataFrame(nav_rows, columns=nav.NAV_COLS)
-    return pd.DataFrame({c: pd.Series(dtype=float) for c in nav.NAV_COLS}).astype({"date": str, "active_regime": str})
+        return pd.DataFrame(nav_rows, columns=NAV_COLS)
+    return pd.DataFrame({c: pd.Series(dtype=float) for c in NAV_COLS}).astype({"date": str, "active_regime": str})
 
 
 def ref_window(self, adj: pd.DataFrame, value: pd.DataFrame, names) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -97,7 +97,7 @@ class NavFrameEqualsReference(unittest.TestCase):
     def test_odd_cells_fall_back_to_pandas_inference(self):
         rng = np.random.default_rng(37)
         for _ in range(150):
-            col = str(rng.choice(nav.NAV_COLS))
+            col = str(rng.choice(NAV_COLS))
             rows = []
             for i in range(int(rng.integers(1, 12))):
                 r = {c: (f"2020-01-{i:05d}" if c == "date" else value_of(rng, str(rng.choice(kinds)))) for c, kinds in COMMON.items()}

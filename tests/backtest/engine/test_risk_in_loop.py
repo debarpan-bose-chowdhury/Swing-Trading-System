@@ -346,7 +346,7 @@ class DrawdownComparison(Engine):
     """backtest/config/accounts/compare_drawdown (the Beast comparison, guide §5): each of the four accounts runs, and each gives its
     own NAV path, on a world whose stocks move with the index at three times its moves (beta 3: its fall on days 450-600 is a
     deep drawdown and its realised volatility is over 20% a year), so every rule binds (steps' rungs, the cushion, the 20%
-    volatility cap). The simulated owner restarts a 0% lock after 60 sessions (backtest.json's ladder.autoRestart, 126, is
+    volatility cap). The simulated owner restarts a 0% lock after 60 sessions (backtest.json's drawdownRestart, 126, is
     shorter here to fit the world)."""
 
     def setUp(self):

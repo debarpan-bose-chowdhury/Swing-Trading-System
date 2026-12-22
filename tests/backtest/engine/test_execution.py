@@ -8,7 +8,7 @@ import unittest
 import pandas as pd
 
 from app.analyst import common, costs
-from app.risk import fills
+from app.shared import fills
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap, execute
 
 COSTS = common.load_base()["costs"]

@@ -112,7 +112,7 @@ def test_a_bad_series_is_refused(twr):
         replay_drawdown(cushion(), twr, set())
 
 
-# --- steps (app/risk/ladder.step without the regime and NAV-above-minimum conditions) --------------------------------
+# --- steps (the old live ladder's step without the regime and NAV-above-minimum conditions) -------------------------
 def test_steps_round_float_noise_to_six_decimals():
     assert at(steps(), ("2026-09-01", 1.0), ("2026-09-02", 1 - 0.14999999999999997)).rung == 2  # exactly the 15% level
     assert at(steps(), ("2026-09-01", 1.0), ("2026-09-02", 1 - 0.09999999999999997)).rung == 1

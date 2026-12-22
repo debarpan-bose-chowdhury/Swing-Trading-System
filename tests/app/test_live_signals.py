@@ -5,8 +5,8 @@ review's limits will."""
 import json
 import unittest
 
-from app.risk import common
-from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env
+from app.live.common import write_status
+from tests.app.live_helpers import FRIDAY, NOW, THURSDAY, Env
 
 MONDAY = "2026-09-28"
 
@@ -126,7 +126,7 @@ class LifecycleTests(SignalEnv):
         return now
 
     def finish(self, report, now):
-        common.write_status(self.cfg, report, now)
+        write_status(self.cfg, report, now)
         return report
 
     def test_a_week_of_runs(self):

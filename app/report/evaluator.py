@@ -7,10 +7,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app.live.common import TRADING_DAYS_PER_YEAR
 from app.report.tax import TRUSTED, fy
-from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json_or_none, read_table
 from app.shared import record
 from app.shared.clock import iso
+from app.shared.files import read_json_or_none, read_table
+from app.shared.market import add_trading_days
 
 TRADED_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # the fill kinds (app.shared.record.fills_frame) that moved money; a seed predates the record
 

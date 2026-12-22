@@ -1,6 +1,5 @@
 {
   "placeholders": false,
-  "limits": { "maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5 },
   "signals": {
     "retryEveryMinutes": 60,
     "retryUntil": "Sun 22:00",

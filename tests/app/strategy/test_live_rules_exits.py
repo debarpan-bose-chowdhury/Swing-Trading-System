@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from app.strategy.live_rules import exits as monitor
-from tests.app.risk_helpers import FRIDAY, THURSDAY, Env, limits
+from tests.app.live_helpers import FRIDAY, THURSDAY, Env, limits
 
 
 def rising(n, lo=150.0, hi=250.0):

@@ -21,15 +21,16 @@ import pandas as pd
 from app.analyst import common as analyst_common
 from app.analyst import costs
 from app.live import common as live_common
-from app.live import run as risk_run
-from app.live import surveillance as risk_surveillance
-from app.risk.common import Account, Context, Report
+from app.live import run as live_run
+from app.live import surveillance as live_surveillance
+from app.live.common import Report
 from app.shared import market, record
 from app.shared.clock import IST
 from app.shared.files import read_json_or_none
 from app.shared.market import COLS
 from app.strategy import configs, registry
 from app.strategy import values as strategy_values
+from app.strategy.context import Account, Context
 from app.strategy.live_rules import LiveRules
 from marketdata.api import MarketData
 from marketdata.core.models import Action
@@ -310,7 +311,7 @@ class Env(unittest.TestCase):
         buckets = {b: {"strategy": {"top_n": top_n, "lookback": 126, "stock_trend_ma": ma} if strategy else None,
                        "selected": [{"ticker": t, "rank": i, "price": 250.0, "trendMa": 240.0} for i, t in enumerate(selected.get(b, []), 1)]} for b in comp}
         t = {"schemaVersion": schema, "status": status, "rebalanceDate": day, "regime": {"raw": regime[0], "active": regime[1]},
-             "composition": comp, "buckets": buckets, "limits": {"maxPositionDrawdownPct": 0.17}}
+             "composition": comp, "buckets": buckets}
         self._follow.discard(day)
         if account is ACCEPTED:
             self._follow.add(day)
@@ -363,8 +364,8 @@ class Env(unittest.TestCase):
         asof = asof or self.asof
         md = self.md
         cal = market.calendar(md)
-        ctx = Context(self.cfg, asof, cal, md, LOG, risk_run.bucket_symbols(md, self.cfg, asof), last_good=last_good, targets=targets,
-                      surv=risk_surveillance.load(md, self.cfg, cal, asof), rebalance=targets is not None if rebalance is None else rebalance,
+        ctx = Context(self.cfg, asof, cal, md, LOG, live_run.bucket_symbols(md, self.cfg, asof), last_good=last_good, targets=targets,
+                      surv=live_surveillance.load(md, self.cfg, cal, asof), rebalance=targets is not None if rebalance is None else rebalance,
                       reader=market.history, limits=lambda: lim)
         return ctx
 
@@ -385,7 +386,7 @@ class Env(unittest.TestCase):
             self.account(values={live: self.cfg_values()}, **{k: v for k, v in self._doc.items() if k in ACCOUNT})
         self.mark_nav_history()
         report = Report("run")
-        risk_run.run(self.cfg, now, LOG, report, argparse.Namespace(force=force, check=False), self.md)
+        live_run.run(self.cfg, now, LOG, report, argparse.Namespace(force=force, check=False), self.md)
         return report
 
     def mark_nav_history(self):

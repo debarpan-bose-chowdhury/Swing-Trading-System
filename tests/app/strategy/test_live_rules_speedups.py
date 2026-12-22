@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.risk import common
 from app.shared.market import COLS
+from app.strategy import context
 from app.strategy.live_rules import stops
 from tests.app.strategy.test_live_rules_stops_numpy import as_production, series
 
@@ -66,7 +66,7 @@ def outcome(fn, *args):
 class HistoryEqualsReference(unittest.TestCase):
     def assert_same(self, store: Tiers, since: str, asof: str) -> None:
         want, want_err = outcome(ref_history, store, "X", since, asof)
-        got, got_err = outcome(common.history, store, "X", since, asof)
+        got, got_err = outcome(context.history, store, "X", since, asof)
         self.assertEqual(got_err, want_err)
         if want_err is None:
             pd.testing.assert_frame_equal(got, want, check_exact=True, check_index_type=True)
@@ -128,9 +128,9 @@ class HistoryEqualsReference(unittest.TestCase):
 
     def test_a_non_text_asof_or_column_takes_the_general_path(self):
         full = bars(np.random.default_rng(5), 20)
-        self.assertTrue(common._ascending_through(full.Date, "2030-01-01"))
-        self.assertFalse(common._ascending_through(full.Date, pd.Timestamp("2030-01-01")))
-        self.assertFalse(common._ascending_through(full.Date.astype("category"), "2030-01-01"))
+        self.assertTrue(context._ascending_through(full.Date, "2030-01-01"))
+        self.assertFalse(context._ascending_through(full.Date, pd.Timestamp("2030-01-01")))
+        self.assertFalse(context._ascending_through(full.Date.astype("category"), "2030-01-01"))
         for dates in (full.Date.iloc[:0].astype(float), full.Date.iloc[:1].astype("category")):
             self.assert_same(Tiers(full.iloc[:len(dates)].assign(Date=dates), pd.DataFrame(columns=COLS)), "1990-01-01", "2030-01-01")
 

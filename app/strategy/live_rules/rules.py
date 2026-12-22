@@ -11,8 +11,9 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from app.analyst import costs
-from app.risk.common import Account, Context, add_trading_days
 from app.shared.clock import IST, iso
+from app.shared.market import add_trading_days
+from app.strategy.context import Account, Context
 from app.strategy.live_rules import exits, sizing, tax_deferral
 from portfolio.core.valuation import flow_between, nav_row
 

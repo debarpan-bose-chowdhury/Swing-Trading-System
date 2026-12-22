@@ -5,8 +5,8 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from app.risk.common import Context, is_date
-from app.shared.clock import iso
+from app.shared.clock import is_date, iso
+from app.strategy.context import Context
 from app.strategy.live_rules.exits import add
 from portfolio.core.lots import anniversary
 

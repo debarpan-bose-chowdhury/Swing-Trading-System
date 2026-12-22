@@ -1,44 +1,72 @@
-"""The live stage's plumbing: app/config/live.json (gate, shadow, evaluator, signals, surveillance fetch retries, tax rates, the risk
-folder and where analyst.json is) loaded and checked, and the stage runners of app.live and app.report.
+"""The live stage's plumbing: app/config/live.json (gate, shadow, evaluator, signals, surveillance fetch retries, today's tax rates,
+which are also the backtest's last tax schedule row, the risk folder and where analyst.json is) loaded and checked, and the stage
+runners of app.live and app.report.
 
 Every setting has one place: the strategy's settings are its accepted values file (risk.api), the account's limits account.json,
 and what the live stage shares with the Analyst (its data and log folders, the metadata config, the run lock's staleness, the
 mail block and the placeholders flag) analyst.json's, read from there into the loaded config; live.json holds none of them.
-Until the risk plan's cleanup moves them, the helpers the strategy shares with the live stage (Context, Account, the state
-tables, the status file, Report) stay in app.risk.common and are re-exported here, so the live stage and the reports import
-them from one place."""
+Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and the stages' timing constants.
+What the strategy shares with the live stage (Context, Account, its state tables) is app.strategy.context's."""
 
 import re
+from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
 from app import fileio, stage
 from app.analyst import common as analyst_common
 from app.cli import Gate
-from app.risk.common import (  # noqa: F401 - re-exported: shared with the strategy until the cleanup moves them
-    CARRY_OVER_DAYS,
-    RETRY_MINUTES,
-    SESSION_FINAL,
-    TRADING_DAYS_PER_YEAR,
-    WEEKDAYS,
-    Account,
-    Context,
-    Report,
-    is_date,
-    load_state,
-    read_json_or_none,
-    risk_dir,
-    save_state,
-    trading_days_between,
-    write_json,
-    write_status,
-)
 from app.shared import market
-from app.shared.files import run_lock, safe_path
+from app.shared.clock import is_date, iso
+from app.shared.files import read_json_or_none, run_lock, safe_path, write_json
 
 CONFIG_PATH = "app/config/live.json"
 PATHS = ("risk", "analystConfig")
 SHARED_PATHS = ("analyst", "metadataConfig", "logs")  # analyst.json's paths the live stage reads too
+SESSION_FINAL = "20:00"  # a session is final after this IST time (the market data store's final cut-off)
+RETRY_MINUTES = 60
+# Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
+CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
+TRADING_DAYS_PER_YEAR = 252  # evaluator.tradingDaysPerYear
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def risk_dir(cfg: dict) -> Path:
+    """The live stage's folder (live.json paths.risk): signals, the strategy's state, the shadow and paper portfolios, the status file."""
+    return Path(cfg["paths"]["risk"])
+
+
+@dataclass
+class Report:
+    """What one run did; its `block` becomes this stage's entry in risk_status.json and the digest email."""
+
+    stage: str
+    block: dict = field(default_factory=dict)
+    lines: list = field(default_factory=list)  # digest lines
+    keep: tuple = ()  # block keys carried over from the previous status when this run did not set them (lastGoodAsOf)
+    partial: bool = False
+    error: str | None = None
+    quiet: bool = False  # nothing to persist or send
+
+    def status(self) -> str:
+        return "failed" if self.error else "partial" if self.partial else "ok"
+
+    def digest(self, now: datetime) -> tuple[str, str]:
+        lines = [f"Run date: {iso(now.date())}", *self.lines]
+        if self.error:
+            lines.append(f"FATAL: {self.error}")
+        return f"[Risk] {self.stage} {self.status().upper()} {iso(now.date())}", "\n".join(lines)
+
+
+def write_status(cfg: dict, report: Report, now: datetime) -> None:
+    path = risk_dir(cfg) / "risk_status.json"
+    data = read_json_or_none(path) or {}
+    block = {"status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"), **report.block}
+    for k in report.keep:
+        block.setdefault(k, data.get(report.stage, {}).get(k))
+    data[report.stage] = block
+    write_json(path, data)
 
 
 def _num(v, lo: float = 0, hi: float | None = None) -> bool:
@@ -95,8 +123,9 @@ def validate(cfg: dict, stage: str) -> None:
     sv = cfg["surveillance"]
     if not (_int(sv["maxRetries"], 0) and isinstance(sv["backoffSeconds"], list) and all(_num(v) for v in sv["backoffSeconds"])):
         raise ValueError("surveillance: maxRetries an integer >= 0 and backoffSeconds a list of numbers >= 0 (the list fetch's retries)")
-    if not all(_num(v) for k, v in cfg["tax"]["rates"].items() if k != "asOf"):
-        raise ValueError("tax.rates must be numbers of 0 or more")
+    rates = cfg["tax"]["rates"]
+    if not (all(_num(v) for k, v in rates.items() if k not in ("from", "asOf")) and is_date(rates.get("from"))):
+        raise ValueError("tax.rates: the rates numbers of 0 or more and from the ISO date they took effect (the backtest's last schedule row)")
     if not _num(cfg["lock"]["staleAfterHours"], 0):
         raise ValueError("lock.staleAfterHours must be a number of 0 or more")
 

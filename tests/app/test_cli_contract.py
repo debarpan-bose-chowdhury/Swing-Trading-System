@@ -22,8 +22,8 @@ def world(tmp_path, monkeypatch):
 
 
 def test_every_stage_and_probe_is_covered():
-    assert {"app.analyst.signals", "app.live.run", "app.live.surveillance", "app.report.evaluate", "app.analyst.probe", "app.risk.probe",
-            "app.risk.run"} <= set(COMMANDS)
+    assert {"app.analyst.signals", "app.live.run", "app.live.surveillance", "app.report.evaluate", "app.analyst.probe",
+            "app.live.probe"} <= set(COMMANDS)
 
 
 @pytest.mark.parametrize("module", COMMANDS)
@@ -42,7 +42,7 @@ def test_an_unknown_flag_exits_1_and_writes_nothing(module, world):
     assert tree(world) == before
 
 
-@pytest.mark.parametrize(("module", "flag"), [("app.live.run", "--chek"), ("app.risk.run", "--chek"), ("app.live.surveillance", "--chek"),
+@pytest.mark.parametrize(("module", "flag"), [("app.live.run", "--chek"), ("app.live.surveillance", "--chek"),
                                                 ("app.analyst.signals", "--check=yes")])
 def test_a_mistyped_check_runs_nothing(module, flag, world, monkeypatch):
     """A mistyped --check used to run the live stage (network, lock, writes); now it is a usage error before any socket exists."""
@@ -61,9 +61,9 @@ def test_a_mistyped_check_runs_nothing(module, flag, world, monkeypatch):
     assert tree(world) == before
 
 
-def test_risk_probe_check_alone_is_a_usage_error(world):
-    """app.risk.probe needs --check-nse: --check alone exits 1 (it used to exit argparse's 2, which means busy)."""
-    code, _, err = run("app.risk.probe", "--check")
+def test_live_probe_check_alone_is_a_usage_error(world):
+    """app.live.probe needs --check-nse: --check alone exits 1 (it used to exit argparse's 2, which means busy)."""
+    code, _, err = run("app.live.probe", "--check")
     assert code == cli.FAILED
     assert "--check-nse" in err
 

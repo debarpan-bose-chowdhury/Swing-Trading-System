@@ -6,7 +6,7 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from app.risk.common import history
+from app.strategy.context import history
 from app.strategy.live_rules import stops
 from backtest.engine.feed import Feed
 from backtest.pit import PitData

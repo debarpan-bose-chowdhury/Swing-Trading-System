@@ -68,7 +68,7 @@ def series(rng: np.random.Generator, n: int, nan: tuple[str, ...] = ()) -> pd.Da
 
 
 def as_production(df: pd.DataFrame) -> pd.DataFrame:
-    """The frame the way app.risk.common.history builds it: concat onto the empty pd.DataFrame(columns=COLS) that
+    """The frame the way app.strategy.context.history builds it: concat onto the empty pd.DataFrame(columns=COLS) that
     read_fresh/read_archive return, which leaves every column object dtype."""
     out = pd.concat([pd.DataFrame(columns=COLS), df.assign(Ticker="X")[COLS]], ignore_index=True)
     assert all(out[c].dtype == object for c in ("High", "Low", "Close", "AdjClose")), out.dtypes

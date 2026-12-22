@@ -161,7 +161,6 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
         "capital": {"cashInr": cash, "investedCostInr": round(invested, 2), "investedMarketValueInr": round(market_value, 2),
                     "navInr": round(cash + market_value, 2) if cash is not None else None, "holdingsAsOf": holdings["asOf"] if holdings else None},
         "composition": cfg["composition"],
-        "limits": cfg["limits"],
         "buckets": buckets,
         "delta": {"available": available, "drop": drops},
         "untracked": holdings["untracked"] if holdings else [],

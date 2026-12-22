@@ -1,109 +1,26 @@
-"""Shared helpers of the live stage and the strategy: status file, price history, state files, the Context and Account. The
-configs are elsewhere: a strategy's in app.strategy.configs, the live stage's (app/config/live.json) in app.live.common."""
+"""What a strategy run knows about the world (Context) and the account it decides for (Account), the strategy's state tables, and
+the price reader of a two-tier store (the backtest's). Shared by the live stage (app.live), the shadow and paper portfolios and the
+backtest; the configs are elsewhere: a strategy's in app.strategy.configs, the live stage's (app/config/live.json) in app.live.common."""
 
-import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
 import pandas as pd
 import pyarrow.compute as pc
 
-from app import fileio
 from app.shared import market
 from app.shared.clock import iso
-from app.shared.files import read_json_or_none, safe_path, write_csv
+from app.shared.files import read_table, write_csv
 
-SESSION_FINAL = "20:00"  # a session is final after this IST time (the market data store's final cut-off)
-RETRY_MINUTES = 60
-# Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
-CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
-TRADING_DAYS_PER_YEAR = 252  # evaluator.tradingDaysPerYear
-WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 TABLES = {  # state/*.csv layouts (all strings on disk): name -> (file, columns)
     "positions": ("positions.csv", ["ticker", "bucket", "track_start", "track_source", "last_seen"]),
     "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "release_after"]),
     "deferred": ("deferred_drops.csv", ["ticker", "drop_date", "anniversary", "entry_date"]),
 }
-
-
-def write_json(path: Path, obj) -> None:
-    fileio.write_text_atomic(safe_path(path), json.dumps(obj, indent=2))
-
-
-def is_date(v) -> bool:
-    try:
-        date.fromisoformat(str(v))
-        return True
-    except ValueError:
-        return False
-
-
-# --- run lock, status, logging -----------------------------------------------------------------------------------
-def risk_dir(cfg: dict) -> Path:
-    return Path(cfg["paths"]["risk"])
-
-
-@dataclass
-class Report:
-    """What one run did; its `block` becomes this stage's entry in risk_status.json and the digest email."""
-
-    stage: str
-    block: dict = field(default_factory=dict)
-    lines: list = field(default_factory=list)  # digest lines
-    keep: tuple = ()  # block keys carried over from the previous status when this run did not set them (lastGoodAsOf)
-    partial: bool = False
-    error: str | None = None
-    quiet: bool = False  # nothing to persist or send
-
-    def status(self) -> str:
-        return "failed" if self.error else "partial" if self.partial else "ok"
-
-    def digest(self, now: datetime) -> tuple[str, str]:
-        lines = [f"Run date: {iso(now.date())}", *self.lines]
-        if self.error:
-            lines.append(f"FATAL: {self.error}")
-        return f"[Risk] {self.stage} {self.status().upper()} {iso(now.date())}", "\n".join(lines)
-
-
-def write_status(cfg: dict, report: Report, now: datetime) -> None:
-    path = risk_dir(cfg) / "risk_status.json"
-    data = read_json_or_none(path) or {}
-    block = {"status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"), **report.block}
-    for k in report.keep:
-        block.setdefault(k, data.get(report.stage, {}).get(k))
-    data[report.stage] = block
-    write_json(path, data)
-
-
-# --- dates and trading days --------------------------------------------------------------------------------------
-def next_trading_day(cal: market.Calendar, day: date) -> date:
-    day += timedelta(days=1)
-    while not cal.is_trading_day(day):
-        day += timedelta(days=1)
-    return day
-
-
-def add_trading_days(cal: market.Calendar, day: date, n: int) -> date:
-    for _ in range(n):
-        day = next_trading_day(cal, day)
-    return day
-
-
-def trading_days_between(cal: market.Calendar, a: str, b: str) -> int:
-    """Trading days in (a, b]."""
-    return len(cal.days(date.fromisoformat(a) + timedelta(days=1), date.fromisoformat(b))) if a < b else 0
-
-
-# --- tables and price history ------------------------------------------------------------------------------------
-def read_table(path: Path, cols: list[str]) -> pd.DataFrame:
-    if not path.exists():
-        return pd.DataFrame(columns=cols, dtype=str)
-    df = pd.read_csv(path, dtype=str, keep_default_na=False)
-    return df.reindex(columns=cols, fill_value="")
 
 
 class Tiers(Protocol):
@@ -190,8 +107,8 @@ class Context:
 
 @dataclass
 class Account:
-    """The actual or the shadow strategy account: where the risk run keeps its state, and the book and cash it reads from the
-    portfolio record (the strategy part) for the day."""
+    """The actual or the shadow strategy account: where the live run keeps the strategy's state, and the book and cash it reads
+    from the portfolio record (the strategy part) for the day."""
 
     name: str
     state: Path
@@ -202,7 +119,7 @@ class Account:
 
 
 def load_state(folder: Path) -> dict:
-    """The strategy's state tables (the drawdown ladder's state is gone: the risk manager replays its cap from the NAV history)."""
+    """The strategy's state tables (the drawdown cap keeps no state: the risk manager replays it from the NAV history)."""
     return {name: read_table(folder / file, cols) for name, (file, cols) in TABLES.items()}
 
 

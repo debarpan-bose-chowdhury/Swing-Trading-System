@@ -1,7 +1,7 @@
 """Probe (manual): fetch the candidate NSE list pages and print the file locations and column names found, never cookies.
 
 A diagnostic: the lists the Risk Manager uses now come from the market data store (marketdata's nse_site source), so run
-`python -m app.risk.probe --check-nse` when that source's lists look wrong, to see what NSE's pages serve today.
+`python -m app.live.probe --check-nse` when that source's lists look wrong, to see what NSE's pages serve today.
 """
 
 import csv
@@ -46,7 +46,7 @@ def describe(name: str, payload: bytes) -> list[str]:
 
 
 def run(argv: list[str]) -> int:
-    parser = cli.parser("app.risk.probe")
+    parser = cli.parser("app.live.probe")
     parser.add_argument("--check-nse", action="store_true", required=True)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--url", action="append", default=[], help="an extra page or file to describe (repeatable)")

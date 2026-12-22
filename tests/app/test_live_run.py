@@ -17,7 +17,7 @@ from app.strategy.live_rules import LiveRules
 from risk import api as risk_api
 from risk.errors import Refused
 from risk.store.sqlite import RiskStore
-from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env
+from tests.app.live_helpers import FRIDAY, LOG, NOW, THURSDAY, Env
 
 
 class LiveEnv(Env):

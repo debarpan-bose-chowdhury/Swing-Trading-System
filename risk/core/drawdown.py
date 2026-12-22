@@ -89,10 +89,10 @@ class Stepper:
                 self._locked, self._since = True, day
 
     def _steps(self, day: str, value: float, rebalance: bool) -> None:
-        """app/risk/ladder.step without the regime and NAV-above-minimum conditions: a step down at once (skipping rungs); a step
-        up of rungsPerWeek on a rebalance day once reRiskAfterWeeks ISO weeks have passed since the last rung change (down, up or
-        restart), never above the drawdown's floor rung; the last rung locks flat until a restartFrom after the lock, which
-        resets the peak to that day's index and resumes on the second-last rung."""
+        """The old live ladder's step (before the risk manager) without the regime and NAV-above-minimum conditions: a step down
+        at once (skipping rungs); a step up of rungsPerWeek on a rebalance day once reRiskAfterWeeks ISO weeks have passed since
+        the last rung change (down, up or restart), never above the drawdown's floor rung; the last rung locks flat until a
+        restartFrom after the lock, which resets the peak to that day's index and resumes on the second-last rung."""
         levels = self.rule.levels
         top = len(levels)
         if _restarts(self.rule, self._locked, self._since, day):

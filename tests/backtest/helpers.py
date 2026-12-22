@@ -74,6 +74,7 @@ def repo_config() -> dict:
     with today's names: the synthetic trees have no point-in-time layer, and the shipped default is the point-in-time universe."""
     from backtest import config
     cfg = json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8"))
+    cfg["tax"]["schedule"].append(config.current_tax_row(REPO / "app/config/live.json"))  # as config.load() does
     cfg["universe"]["mode"] = "today"
     cfg["account"] = str(REPO / cfg["account"])  # the tests run in a temp working directory
     config.validate(cfg)
@@ -82,7 +83,7 @@ def repo_config() -> dict:
 
 class PitStore:
     """The engine's store before backtest.engine.feed.AsOfStore, kept as the oracle it is checked against: a drop-in for the Store
-    that app.risk.common.history reads, whose fresh tier is the whole history up to `asof` and whose archive is always empty."""
+    that app.strategy.context.history reads, whose fresh tier is the whole history up to `asof` and whose archive is always empty."""
 
     def __init__(self, data: pit.PitData):
         self.data, self.asof = data, None

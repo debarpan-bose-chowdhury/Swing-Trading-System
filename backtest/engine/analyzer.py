@@ -3,10 +3,10 @@
 Conventions (one place, so the report, the verdict and xcheck agree):
 - Return figures reuse app.report.evaluator.perf, the maths of the old backtest report and of the live weekly stats, on the daily
   returns of the NAV (index = ISO dates). Hence: cagr = (1 + total) ** (days / number of daily returns) - 1; rf is an annual
-  rate as a fraction (risk.json evaluator.riskFreeRatePct, e.g. 0.055 for 5.5%), taken as rf / days per day; Sharpe =
+  rate as a fraction (live.json evaluator.riskFreeRatePct, e.g. 0.055 for 5.5%), taken as rf / days per day; Sharpe =
   mean(daily return - rf / days) / std(daily return, ddof=1) x sqrt(days); Sortino divides by the downside deviation of the
   daily excess return (sqrt of the mean of min(0, excess) ** 2 over all days) instead; days = trading days per year
-  (risk.json evaluator.tradingDaysPerYear, 252). Every float is rounded to 6 decimals (evaluator.num), as the old report.
+  (live.json evaluator.tradingDaysPerYear, 252). Every float is rounded to 6 decimals (evaluator.num), as the old report.
 - maxDrawdown comes from evaluator.perf (kept for agreement with the old report). perf compounds the daily returns, so the
   first point of its curve is the NAV after the first daily return (the second NAV), and the running peak starts there, not at
   the starting NAV: a drop on the first day from the starting NAV is missed (NAV 100, 95, 97 gives maxDrawdown 0, not -5%).

@@ -13,7 +13,7 @@ from marketdata.core.calendar import Calendar
 from tests.backtest.helpers import bars, weekdays
 
 REPO = Path(__file__).resolve().parents[2]
-SCHEDULE = json.loads((REPO / "backtest/config/backtest.json").read_text())["tax"]["schedule"]
+SCHEDULE = [*json.loads((REPO / "backtest/config/backtest.json").read_text())["tax"]["schedule"], config.current_tax_row(REPO / "app/config/live.json")]
 
 
 def fill(date, ticker, side, qty, price, charges, entry=""):

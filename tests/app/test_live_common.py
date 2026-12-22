@@ -15,18 +15,17 @@ from unittest.mock import patch
 from app import stage as stage_module
 from app.cli import Gate
 from app.live import common as live_common
-from app.live import run as risk_run
+from app.live import run as live_run
 from app.live import surveillance
+from app.live.common import Report
 from app.report import evaluate
-from app.risk import common
-from app.risk.common import Report
 from app.shared import market
 from app.shared.clock import IST
-from app.strategy import configs
+from app.strategy import configs, context
 from app.strategy.live_rules import LiveRules
 from marketdata.errors import Busy
 from portfolio.core.lots import anniversary
-from tests.app.risk_helpers import Env
+from tests.app.live_helpers import Env
 from tests.pids import dead_pid
 
 LIVE = json.loads(Path("app/config/live.json").read_text(encoding="utf-8"))  # read before the tests change the working directory
@@ -228,7 +227,7 @@ class RunStageTests(Env):
     def test_a_store_the_update_holds_is_a_gate_in_every_stage(self):
         """marketdata's Busy on a stage's first read exits 3 (retried) without a status or mail, never 1 (review I5)."""
         md = self.md
-        for fn in (surveillance.run, risk_run.run, evaluate.run):
+        for fn in (surveillance.run, live_run.run, evaluate.run):
             with self.subTest(fn.__module__), patch.object(type(md), "calendar", side_effect=Busy("held")):
                 self.assertEqual(self.stage(lambda cfg, now, log, report, args, fn=fn: fn(cfg, now, log, report, args, md=md)), 3)
         self.assertEqual((self.mails, (self.risk / "risk_status.json").exists()), ([], False))
@@ -292,27 +291,27 @@ class RunStageTests(Env):
         for stage in ("surveillance", "run", "evaluate"):
             r = Report(stage)
             r.block["x"] = stage
-            common.write_status(self.cfg, r, datetime(2026, 9, 25, 21, 45, tzinfo=IST))
+            live_common.write_status(self.cfg, r, datetime(2026, 9, 25, 21, 45, tzinfo=IST))
         self.assertEqual(set(self.status()), {"surveillance", "run", "evaluate"})
 
     def test_the_state_holds_no_ladder(self):
         """The drawdown cap is the risk manager's, replayed from the NAV history: no ladder state is read or written."""
         (self.risk / "state").mkdir(parents=True)
         (self.risk / "state/ladder_state.json").write_text("{broken")
-        st = common.load_state(self.risk / "state")
-        self.assertEqual(set(st), set(common.TABLES))
-        common.save_state(self.risk / "state", st)
+        st = context.load_state(self.risk / "state")
+        self.assertEqual(set(st), set(context.TABLES))
+        context.save_state(self.risk / "state", st)
         self.assertEqual((self.risk / "state/ladder_state.json").read_text(), "{broken")
 
 
 class DateHelperTests(Env):
     def test_trading_day_arithmetic(self):
         cal = self.context().cal
-        self.assertEqual(common.next_trading_day(cal, date(2026, 10, 1)), date(2026, 10, 5))  # 2 Oct holiday, then the weekend
-        self.assertEqual(common.add_trading_days(cal, date(2026, 9, 24), 10), date(2026, 10, 9))
-        self.assertEqual(common.trading_days_between(cal, "2026-09-21", "2026-09-25"), 4)
-        self.assertEqual(common.trading_days_between(cal, "2026-09-25", "2026-09-25"), 0)
-        self.assertEqual(common.trading_days_between(cal, "2026-09-26", "2026-09-25"), 0)
+        self.assertEqual(market.next_trading_day(cal, date(2026, 10, 1)), date(2026, 10, 5))  # 2 Oct holiday, then the weekend
+        self.assertEqual(market.add_trading_days(cal, date(2026, 9, 24), 10), date(2026, 10, 9))
+        self.assertEqual(market.trading_days_between(cal, "2026-09-21", "2026-09-25"), 4)
+        self.assertEqual(market.trading_days_between(cal, "2026-09-25", "2026-09-25"), 0)
+        self.assertEqual(market.trading_days_between(cal, "2026-09-26", "2026-09-25"), 0)
 
     def test_anniversary(self):
         self.assertEqual(anniversary(date(2025, 10, 10)), date(2026, 10, 10))

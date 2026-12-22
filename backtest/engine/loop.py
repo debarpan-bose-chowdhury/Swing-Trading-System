@@ -37,7 +37,7 @@ from functools import partial
 import pandas as pd
 
 from app.live.signal import risk_figures
-from app.risk import nav
+from app.shared.record import NAV_COLS
 from app.strategy.base import Order, Strategy
 from backtest.engine import risk_facts
 from backtest.engine.broker import Broker, Pending
@@ -277,7 +277,7 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessi
                                  "qty_out": v.qty_out, "reason": v.reason} for v in review.verdicts]
         if progress and (n % step == 0 or n == len(sessions)):
             progress(n, len(sessions), asof)
-    result.nav = pd.DataFrame(rows, columns=nav.NAV_COLS)
+    result.nav = pd.DataFrame(rows, columns=NAV_COLS)
     result.fills = pd.DataFrame(ledger.fills, columns=FILL_COLS)
     result.reasons = list(ledger.reasons)
     return result

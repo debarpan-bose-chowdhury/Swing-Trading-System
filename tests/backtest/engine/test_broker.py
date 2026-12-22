@@ -1,5 +1,5 @@
 """The engine's broker: with every model off it fills as the old engine's fills.execute did (its output stored in old_core.json) and
-as the live shadow portfolio's app.risk.shadow.apply does; with the volume cap or a circuit lock the rest spills to later sessions
+as the live shadow portfolio's app.live.shadow.apply does; with the volume cap or a circuit lock the rest spills to later sessions
 as a remainder that a new order replaces, so a STOP re-issued daily never oversells."""
 
 import json
@@ -14,11 +14,11 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import common, costs
-from app.risk import shadow
-from app.risk.common import Account, Context
+from app.live import shadow
 from app.shared import record
 from app.shared.market import COLS
 from app.strategy.base import Order
+from app.strategy.context import Account, Context
 from backtest import pit
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
@@ -140,7 +140,7 @@ class CostParity(unittest.TestCase):
 
 
 class ShadowParity(unittest.TestCase):
-    """Models off, the broker and ledger equal the live shadow portfolio (app.risk.shadow.apply on its files) day by day, on scripted
+    """Models off, the broker and ledger equal the live shadow portfolio (app.live.shadow.apply on its files) day by day, on scripted
     signals: fills, book, cash and warnings."""
 
     BUCKETS = {"LargeCap": ["L1", "L2"], "MidCap": ["M1", "M2"], "SmallCap": ["S1", "S2", "S3"]}
