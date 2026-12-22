@@ -15,6 +15,7 @@ SCHEMA_VERSION = 1
 TRADING_STATES = ("active", "sellsOnly", "halted")
 BUCKETS = ("LargeCap", "MidCap", "SmallCap")
 EXIT_LISTS = ("GSM", "T2T")
+PRICE_BANDS_PCT = (2, 5, 10, 20)
 MAX_LEVELS = 6
 TOP_KEYS = ("version", "live", "paper", "tradingState", "capitalCapInr", "drawdown", "volatilityCap", "maxInvestedPct", "heatCapPct",
             "cashBufferPct", "minOrder", "maxOrderInr", "maxOrdersPerDay", "nameCapPct", "liquidity", "surveillance", "doNotTrade")
@@ -28,6 +29,7 @@ PIN = re.compile(r"(\d+)\.(\d+)\.(\d+|x)")
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9&-]*")
 
 FRACTION = "must be a fraction in (0, 1], e.g. 0.10 for 10%"
 OPEN_FRACTION = "must be a fraction in (0, 1), e.g. 0.30 for 30%"
@@ -104,7 +106,7 @@ def pin_matches(pin: str, version: str) -> bool:
 def parse_account(text: str) -> Account:
     """The Account in account.json's text; raises AccountError listing every bad key path."""
     try:
-        doc = json.loads(text, object_pairs_hook=_Obj, parse_constant=_bad_constant, parse_float=_finite)
+        doc = json.loads(text, object_pairs_hook=_Obj, parse_constant=_bad_constant, parse_float=_float, parse_int=_int)
     except _NotANumber as exc:
         raise AccountError([f"account: not valid JSON ({exc})"]) from None
     except json.JSONDecodeError as exc:
@@ -112,6 +114,7 @@ def parse_account(text: str) -> Account:
     if not isinstance(doc, dict):
         raise AccountError(["account: must be a JSON object"])
     check = _Checker()
+    check.too_large(doc, "")
     account = check.account(doc)
     if check.problems:
         raise AccountError(check.problems)
@@ -129,17 +132,28 @@ class _Obj(dict):
 
 
 class _NotANumber(ValueError):
-    """NaN, Infinity or an overflowing number in the file."""
+    """NaN or Infinity in the file."""
+
+
+class _TooLarge:
+    """A number in the file beyond what a float holds (e.g. 1e400); refused by its key path, and no other check sees it as a number."""
 
 
 def _bad_constant(name: str) -> None:
     raise _NotANumber(f"{name} is not a number")
 
 
-def _finite(text: str) -> float:
+def _float(text: str) -> float | _TooLarge:
     value = float(text)
-    if not math.isfinite(value):
-        raise _NotANumber(f"{text} is not a finite number")
+    return value if math.isfinite(value) else _TooLarge()
+
+
+def _int(text: str) -> int | _TooLarge:
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError:
+        return _TooLarge()
     return value
 
 
@@ -166,8 +180,7 @@ def _is_day(value: object) -> bool:
 
 
 def _is_values_path(value: object) -> bool:
-    return (isinstance(value, str) and value.endswith(".json") and not value.startswith(("/", "\\")) and not re.match(r"[A-Za-z]:", value)
-            and ".." not in re.split(r"[\\/]", value))
+    return isinstance(value, str) and value.startswith("values/") and value.endswith(".json") and ".." not in re.split(r"[\\/]", value)
 
 
 class _Checker:
@@ -175,9 +188,24 @@ class _Checker:
 
     def __init__(self) -> None:
         self.problems: list[str] = []
+        self.huge: set[str] = set()
 
     def bad(self, path: str, reason: str) -> None:
-        self.problems.append(f"{path}: {reason}")
+        """One problem at path; none for a path already refused as a number too large."""
+        if path not in self.huge:
+            self.problems.append(f"{path}: {reason}")
+
+    def too_large(self, doc: object, path: str) -> None:
+        """Refuses every number too large for a float, at any depth, before the other checks run."""
+        if isinstance(doc, _TooLarge):
+            self.bad(path, "number too large")
+            self.huge.add(path)
+        elif isinstance(doc, dict):
+            for key, value in doc.items():
+                self.too_large(value, _join(path, key))
+        elif isinstance(doc, list):
+            for i, value in enumerate(doc):
+                self.too_large(value, f"{path}[{i}]")
 
     def obj(self, doc: object, path: str, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict | None:
         """doc as an object with every required key, no unknown key and no key twice; missing keys are reported, not returned."""
@@ -202,7 +230,7 @@ class _Checker:
         if not _is_num(value):
             self.bad(_join(path, key), "must be a number or null" if nullable else "must be a number")
         elif not 0 < value <= 1:
-            self.bad(_join(path, key), FRACTION)
+            self.bad(_join(path, key), f"{FRACTION}, or null" if nullable else FRACTION)
         else:
             return float(value)
         return None
@@ -298,7 +326,7 @@ class _Checker:
         if "pin" in obj and not (isinstance(pin, str) and PIN.fullmatch(pin)):
             self.bad(_join(path, "pin"), "must be x.y.z or x.y.x (e.g. 1.0.x)")
         if "values" in obj and not _is_values_path(values):
-            self.bad(_join(path, "values"), "must be a .json path inside RISK_HOME (relative, no ..)")
+            self.bad(_join(path, "values"), "must be a .json path under values/ inside RISK_HOME (relative, no ..)")
         since = self.day(obj, "since", path)
         capital = None
         if paper:
@@ -411,14 +439,15 @@ class _Checker:
         return None if None in values.values() else MappingProxyType(values)
 
     def surveillance(self, doc: object) -> tuple[float, tuple[str, ...], int] | None:
-        """The entry block's price band (percent), the lists that force an exit and how old a list may be."""
+        """The entry block's NSE price band (2, 5, 10 or 20 percent), the lists that force an exit and how old a list may be."""
         path = "surveillance"
         obj = self.obj(doc, path, ("blockEntryBandPct", "exitOn", "maxListAgeDays"))
         if obj is None:
             return None
         band = obj.get("blockEntryBandPct")
-        if "blockEntryBandPct" in obj and not (_is_num(band) and 0 < band <= 100):
-            self.bad(_join(path, "blockEntryBandPct"), "must be a price band in percent, > 0 and <= 100 (e.g. 5)")
+        if "blockEntryBandPct" in obj and not (_is_num(band) and band in PRICE_BANDS_PCT):
+            bands = ", ".join(map(str, PRICE_BANDS_PCT))
+            self.bad(_join(path, "blockEntryBandPct"), f"must be one of {bands} (percent, not a fraction)")
             band = None
         exit_on = None
         if "exitOn" in obj:
@@ -429,7 +458,7 @@ class _Checker:
         return float(band), exit_on, age
 
     def symbols(self, doc: object, path: str, allowed: tuple[str, ...] = ()) -> tuple[str, ...] | None:
-        """A list of distinct names (symbols, or list names from allowed)."""
+        """A list of distinct names: NSE symbols in capitals (M&M, BAJAJ-AUTO), or list names from allowed."""
         if not isinstance(doc, list):
             self.bad(path, "must be a list of " + ("list names" if allowed else "symbols"))
             return None
@@ -438,8 +467,8 @@ class _Checker:
         for i, item in enumerate(doc):
             if allowed and item not in allowed:
                 self.bad(f"{path}[{i}]", "must be one of " + ", ".join(f'"{a}"' for a in allowed))
-            elif not (isinstance(item, str) and item and item == item.strip()):
-                self.bad(f"{path}[{i}]", "must be a non-empty symbol")
+            elif not allowed and not (isinstance(item, str) and SYMBOL.fullmatch(item)):
+                self.bad(f"{path}[{i}]", "must be an NSE symbol in capitals")
             elif item in seen:
                 self.bad(path, f"{item} listed twice")
             else:

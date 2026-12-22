@@ -157,8 +157,9 @@ def test_nested_percentages_are_refused_by_path():
     doc["liquidity"]["maxParticipationPct"]["SmallCap"] = 0
     doc["minOrder"]["newPctOfNav"] = 3
     doc["volatilityCap"]["targetPct"] = 20
-    assert sorted(refused(doc)) == sorted(f"{p}: must be a fraction in (0, 1], e.g. 0.10 for 10%" for p in (
-        "nameCapPct.MidCap", "liquidity.maxParticipationPct.SmallCap", "minOrder.newPctOfNav", "volatilityCap.targetPct"))
+    assert sorted(refused(doc)) == sorted([*(f"{p}: must be a fraction in (0, 1], e.g. 0.10 for 10%" for p in (
+        "nameCapPct.MidCap", "liquidity.maxParticipationPct.SmallCap", "minOrder.newPctOfNav")),
+        "volatilityCap.targetPct: must be a fraction in (0, 1], e.g. 0.10 for 10%, or null"])
 
 
 def test_buckets_must_be_exactly_the_three():
@@ -181,7 +182,7 @@ def test_rupee_figures_and_counts_must_be_positive():
         "minOrder.newInr: must be > 0",
         "liquidity.advDays: must be >= 1",
         "surveillance.maxListAgeDays: must be >= 0",
-        "surveillance.blockEntryBandPct: must be a price band in percent, > 0 and <= 100 (e.g. 5)",
+        "surveillance.blockEntryBandPct: must be one of 2, 5, 10, 20 (percent, not a fraction)",
         "volatilityCap.windowDays: must be >= 2",
     ])
 
@@ -191,7 +192,7 @@ def test_surveillance_lists_and_do_not_trade():
     doc["surveillance"]["exitOn"] = ["GSM", "ESM"]
     assert sorted(refused(doc)) == sorted([
         "doNotTrade: YESBANK listed twice",
-        "doNotTrade[2]: must be a non-empty symbol",
+        "doNotTrade[2]: must be an NSE symbol in capitals",
         'surveillance.exitOn[1]: must be one of "GSM", "T2T"',
     ])
 
@@ -264,13 +265,13 @@ def test_strategy_refs_are_checked():
              {"strategy": "simple", "pin": "0.3.x", "values": "values/simple.txt"}]
     assert sorted(refused(body(live=live, paper=paper))) == sorted([
         "live.pin: must be x.y.z or x.y.x (e.g. 1.0.x)",
-        "live.values: must be a .json path inside RISK_HOME (relative, no ..)",
+        "live.values: must be a .json path under values/ inside RISK_HOME (relative, no ..)",
         "live.startCapitalInr: not allowed on live (its capital is the account's NAV)",
         "live.since: missing",
         "paper[0].strategy: must be a strategy name (letters, digits, _)",
-        "paper[0].values: must be a .json path inside RISK_HOME (relative, no ..)",
+        "paper[0].values: must be a .json path under values/ inside RISK_HOME (relative, no ..)",
         "paper[0].startCapitalInr: must be > 0",
-        "paper[1].values: must be a .json path inside RISK_HOME (relative, no ..)",
+        "paper[1].values: must be a .json path under values/ inside RISK_HOME (relative, no ..)",
         "paper[1].startCapitalInr: missing",
     ])
 
@@ -298,3 +299,83 @@ def test_every_problem_is_in_one_error():
 ])
 def test_pin_matches(pin, version, ok):
     assert pin_matches(pin, version) is ok
+
+
+@pytest.mark.parametrize("symbol", ["yesbank", "YES BANK", " RCOM", "-RCOM", "RCOM.NS", "RÉLIANCE", 5, None])
+def test_do_not_trade_takes_nse_symbols_in_capitals(symbol):
+    assert refused(body(doNotTrade=["YESBANK", symbol])) == ["doNotTrade[1]: must be an NSE symbol in capitals"]
+
+
+def test_do_not_trade_accepts_symbols_with_ampersand_hyphen_and_digits():
+    acc = parse_account(json.dumps(body(doNotTrade=["M&M", "BAJAJ-AUTO", "3MINDIA", "L&TFH"])))
+    assert acc.do_not_trade == ("M&M", "BAJAJ-AUTO", "3MINDIA", "L&TFH")
+
+
+def test_a_number_too_large_is_refused_by_path_at_every_depth():
+    huge = "1" + "0" * 400
+    text = json.dumps(body(capitalCapInr=0, maxOrdersPerDay=0, doNotTrade=["HUGE"]))
+    for key in ("capitalCapInr", "maxOrdersPerDay"):
+        text = text.replace(f'"{key}": 0', f'"{key}": {huge}')
+    text = text.replace('"newInr": 25000', f'"newInr": {huge}').replace('"advDays": 20', f'"advDays": -{huge}')
+    text = text.replace('"HUGE"', huge).replace('"version": 1', f'"version": {huge}')
+    text = text.replace('"heatCapPct": 0.12', '"heatCapPct": 1e400').replace('"maxDrawdownPct": 0.3', f'"maxDrawdownPct": {huge}.5')
+    assert sorted(refused(text)) == sorted(f"{p}: number too large" for p in (
+        "capitalCapInr", "maxOrdersPerDay", "minOrder.newInr", "liquidity.advDays", "doNotTrade[0]", "version", "heatCapPct",
+        "drawdown.maxDrawdownPct"))
+
+
+def test_a_huge_number_in_a_list_or_for_an_object_is_reported_once():
+    huge = "1" + "0" * 400
+    text = json.dumps(body(paper=["P"], live="L")).replace('"P"', huge).replace('"L"', huge)
+    assert sorted(refused(text)) == ["live: number too large", "paper[0]: number too large"]
+
+
+@pytest.mark.parametrize("band", [0, 0.05, 3, 100, 5.5])
+def test_the_entry_block_band_is_an_nse_price_band_in_percent(band):
+    doc = body()
+    doc["surveillance"]["blockEntryBandPct"] = band
+    assert refused(doc) == ["surveillance.blockEntryBandPct: must be one of 2, 5, 10, 20 (percent, not a fraction)"]
+
+
+@pytest.mark.parametrize("band", [2, 5, 10, 20, 10.0])
+def test_every_nse_price_band_is_accepted(band):
+    doc = body()
+    doc["surveillance"]["blockEntryBandPct"] = band
+    assert parse_account(json.dumps(doc)).surveillance_block_entry_band_pct == band
+
+
+@pytest.mark.parametrize("path", ["live_rules.json", "other/live_rules.json", "valuesx/live_rules.json", "values\\live_rules.json",
+                                  "./values/live_rules.json"])
+def test_values_files_live_under_values(path):
+    doc = body()
+    doc["live"]["values"] = path
+    assert refused(doc) == ["live.values: must be a .json path under values/ inside RISK_HOME (relative, no ..)"]
+
+
+def test_values_under_values_must_still_stay_inside():
+    doc = body()
+    doc["live"]["values"] = "values/../../secret.json"
+    doc["paper"][0]["values"] = "values/simple.txt"
+    assert sorted(refused(doc)) == ["live.values: must be a .json path under values/ inside RISK_HOME (relative, no ..)",
+                                    "paper[0].values: must be a .json path under values/ inside RISK_HOME (relative, no ..)"]
+
+
+def test_nullable_fields_say_or_null():
+    doc = body(capitalCapInr="x", maxOrderInr=0, maxOrdersPerDay="x",
+               drawdown={"kind": "cushion", "maxDrawdownPct": 0.3, "multiplier": 3.33, "restartFrom": 5})
+    doc["volatilityCap"]["targetPct"] = 1.5
+    doc["live"]["since"] = "x"
+    doc["paper"][0]["since"] = "2026-13-01"
+    assert sorted(refused(doc)) == sorted([
+        "capitalCapInr: must be a number or null",
+        "maxOrderInr: must be > 0 or null",
+        "maxOrdersPerDay: must be a whole number or null",
+        "drawdown.restartFrom: must be a date YYYY-MM-DD or null",
+        "volatilityCap.targetPct: must be a fraction in (0, 1], e.g. 0.10 for 10%, or null",
+        "live.since: must be a date YYYY-MM-DD or null",
+        "paper[0].since: must be a date YYYY-MM-DD or null",
+    ])
+    doc = body(capitalCapInr=-1, maxOrdersPerDay=0)
+    doc["volatilityCap"]["targetPct"] = "high"
+    assert sorted(refused(doc)) == ["capitalCapInr: must be > 0 or null", "maxOrdersPerDay: must be >= 1 or null",
+                                    "volatilityCap.targetPct: must be a number or null"]
