@@ -263,9 +263,10 @@ class LiveRules:
             self.restarts.append(asof)
         ctx = Context(cfg, asof, view.cal, view.store, LOG, view.members(), last_good=self._last_good, surv=view.surveillance,
                       rebalance=rebalance, targets=T)
-        pf = Account("backtest", NO_PATH, NO_PATH, NO_PATH, view.book(), view.cash)
-        out = risk_run.decide(ctx, pf, dict(self.state), self._navs(), None, view.bench_close(), regimes, f"backtest-{asof}", [])
-        # what save_state / upsert_nav and the next load would give back: tables as text, '' for missing
+        navs = self._navs()
+        pf = Account("backtest", NO_PATH, navs, NO_PATH, view.book(), view.cash)
+        out = risk_run.decide(ctx, pf, dict(self.state), navs, None, view.bench_close(), regimes, f"backtest-{asof}", [])
+        # what save_state and the next load would give back: tables as text, '' for missing
         self.state = {name: out["state"][name].fillna("").astype(str) for name in TABLES} | {"ladder": out["state"]["ladder"]}
         lad = self.state["ladder"]
         if lad and lad.get("flatLocked") and lad.get("flatLockedSince") == asof:

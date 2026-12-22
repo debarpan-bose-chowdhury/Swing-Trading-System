@@ -14,7 +14,12 @@ Book-keeping rules (the old backtest ledger's, kept bit for bit; tests/backtest/
 - dividends, splits, bonus issues, moves, write-offs and corrections need settled positions: under PER_SESSION a pending fill makes
   them raise (the old ledger's rule); under PER_FILL they close the session first (the live sync books a day's moves after its fills);
 - dividends and write-offs round cash at once under both policies; a write-off settles at once;
-- the own part holds no cash: its fills move shares only.
+- the own part holds no cash: its fills move shares only;
+- a contract or an intraday trade (portfolio.core.instruments) may go short: a sale beyond what is held opens a short position
+  (quantity below 0, its lots the sales that opened it) and a buy closes it oldest sale first, each piece marked short; a
+  delivery share never goes short (an OVERSELL flag, as before). A reversal that leaves a later contract or intraday sale with
+  nothing held opens a short instead of being refused. A Correct reprices the pieces of an ESTIMATED trade and any lot it
+  still holds open.
 Reverse voids earlier events. An intent or a valuation is simply dropped; any other kind rebuilds the book from its base
 (the start, or the snapshot it was restored from) and its log, kept only when keep_log is set (live and shadow). A reversal that
 leaves a later sale without shares is refused, and the book is left as it was.
@@ -26,11 +31,12 @@ from dataclasses import dataclass, field
 
 from portfolio.core import lots as lotmod
 from portfolio.core.events import Event, thawed, validate
+from portfolio.core.instruments import can_short, is_derivative
 from portfolio.core.lots import Lot, Piece
 from portfolio.core.money import Rounding, cents
 
 ENTRY_SOURCE = {"FILL": "FILLS", "SIMULATED": "FILLS", "SEED": "SEED", "UNKNOWN": "UNKNOWN", "BROKER_AVG": "BROKER_AVG",
-                "ESTIMATED": "FILLS", "MANUAL": "FILLS", "STORE_ACTION": "FILLS"}
+                "ESTIMATED": "FILLS", "MANUAL": "FILLS", "STORE_ACTION": "FILLS", "CONVERTED": "FILLS"}
 SETTLED_KINDS = ("Dividend", "Split", "Bonus", "Move", "WriteOff", "Correct")
 # A reconciliation's fills (portfolio.core.reconcile) come after the day's real fills have settled, so they close the session
 # first, as a SETTLED kind does: the replay of the log then settles in the order the sync did.
@@ -72,7 +78,8 @@ class Book:
         self.voided: set[str] = set()
         self.log: list[Event] = []
         self.flags: list[str] = []  # the last close_session's flags
-        self.estimated: dict[str, str] = {}  # key of an ESTIMATED sell -> its part (what a Correct may target)
+        self.estimated: dict[str, str] = {}  # key of an ESTIMATED trade -> its part (what a Correct may target)
+        self.strategies: list[tuple[str, str, str | None]] = []  # (day, strategy, version) each time the strategy part's strategy changed
         self._base: dict | None = None  # the snapshot this book was restored from (None: it starts empty)
 
     # --- reading -----------------------------------------------------------------------------------------------
@@ -93,8 +100,27 @@ class Book:
         return q + sum(int(e.get("qty")) * (1 if e.kind == "Buy" else -1) for e in self.pending if e.part == part and e.get("ticker") == ticker)
 
     def open_intents(self, day: str) -> list[Event]:
-        """Intents not voided, not fully filled, whose window (execution date to expiry) has not passed by day."""
-        return [e for e in self.intents.values() if e.get("expires") >= day and self.intent_left.get(e.key, 0) > 0]
+        """Intents not voided, not fully filled, whose window (execution date to expiry) has not passed by day. A BUY intent
+        is open from its signal day until a newer listing of its ticker (one whose signal day is on or before day) replaces it."""
+        newest = {}
+        for e in self.intents.values():
+            if e.get("side") == "BUY" and e.day <= day and (e.get("ticker") not in newest or (e.day, e.key) > newest[e.get("ticker")]):
+                newest[e.get("ticker")] = (e.day, e.key)
+        return [e for e in self.intents.values() if e.get("expires") >= day and self.intent_left.get(e.key, 0) > 0
+                and (e.get("side") != "BUY" or newest.get(e.get("ticker"), (None, None))[1] == e.key)]
+
+    def buy_intent(self, ticker: str, day: str) -> Event | None:
+        """The strategy's BUY intent that governs ticker on day: the newest (by signal day) whose execution date is on or before
+        day. Each signal day lists the whole buy, so an older listing is replaced, never added to."""
+        found = [e for e in self.intents.values() if e.part == "strategy" and e.get("side") == "BUY" and e.get("ticker") == ticker
+                 and e.get("executionDate") <= day]
+        return max(found, key=lambda e: (e.day, e.key)) if found else None
+
+    def dropped_on(self, intent: Event) -> str | None:
+        """The first signal day (a day with a valuation) after the intent's own whose list no longer names its ticker, or None. A
+        later listing would be a newer intent, so the first signal day after the governing one is the day it left the list."""
+        later = sorted(d for d in self.valuations if d > intent.day)
+        return later[0] if later else None
 
     # --- writing -----------------------------------------------------------------------------------------------
     def apply(self, e: Event) -> list[str]:
@@ -148,14 +174,42 @@ class Book:
         t, part, qty, price = e.get("ticker"), e.part, int(e.get("qty")), float(e.get("price"))
         positions, flags = self.parts[part].positions, []
         p = positions.get(t)
-        if e.kind == "Buy":
+        cps = float(e.get("charges")) / qty
+        if e.kind == "Buy" and p is not None and p.qty < 0:  # a buy closes a short, oldest sale first; any rest opens a long
+            covered = min(qty, -p.qty)
+            if e.source == "ESTIMATED":
+                self.estimated[e.key] = part
+            self.pieces += lotmod.cover_fifo(p.lots, covered, t, e.key, price, cps, e.day, part)
+            p.qty += covered
+            if p.qty == 0:
+                del positions[t]
+            if qty > covered:
+                positions[t] = Position(qty - covered, price, e.day, ENTRY_SOURCE[e.source],
+                                        deque([Lot(e.key, qty - covered, price, cps, e.day, e.source)]))
+        elif e.kind == "Buy":
+            if e.source == "ESTIMATED":  # a contract's gap or expiry: corrected from the contract note
+                self.estimated[e.key] = part
             if p is None:
                 p = positions[t] = Position(0, 0.0, "UNKNOWN" if e.source == "UNKNOWN" else e.day, ENTRY_SOURCE[e.source])
             elif e.source == "BROKER_AVG":
                 p.entry_source = "BROKER_AVG"
             p.avg = (p.qty * p.avg + qty * price) / (p.qty + qty)
             p.qty += qty
-            p.lots.append(Lot(e.key, qty, price, float(e.get("charges")) / qty, e.day, e.source))
+            p.lots.append(Lot(e.key, qty, price, cps, e.day, e.source))
+        elif can_short(t) and (p is None or p.qty <= 0 or qty > p.qty):  # a contract or an intraday trade: the rest goes short
+            self.sell_opened[e.key] = p.opened if p and p.qty > 0 else e.day
+            if e.source == "ESTIMATED":
+                self.estimated[e.key] = part
+            short = qty
+            if p is not None and p.qty > 0:
+                self.pieces += lotmod.reduce_fifo(p.lots, p.qty, t, e.key, price, cps, e.day, part)
+                short -= p.qty
+                p = None
+            if p is None:
+                p = positions[t] = Position(0, 0.0, e.day, ENTRY_SOURCE[e.source])
+            p.avg = (-p.qty * p.avg + short * price) / (-p.qty + short)
+            p.qty -= short
+            p.lots.append(Lot(e.key, short, price, cps, e.day, e.source))
         else:
             self.sell_opened[e.key] = p.opened if p else ""
             if e.source == "ESTIMATED":
@@ -166,7 +220,7 @@ class Book:
                 sold = min(qty, p.qty)
                 if qty > p.qty:
                     flags.append(f"OVERSELL:{t}")
-                self.pieces += lotmod.reduce_fifo(p.lots, sold, t, e.key, price, float(e.get("charges")) / qty, e.day, part)
+                self.pieces += lotmod.reduce_fifo(p.lots, sold, t, e.key, price, cps, e.day, part)
                 p.qty -= sold
                 if p.qty <= 0:
                     del positions[t]
@@ -176,7 +230,13 @@ class Book:
         return flags
 
     def _cover_intents(self, t: str, side: str, qty: int, day: str) -> None:
-        """A strategy-part fill covers the open intents of its ticker and side whose window holds its day, oldest first."""
+        """A strategy-part fill covers the open intents of its ticker and side whose window holds its day, oldest first; a buy
+        covers only the governing intent (buy_intent), since a newer listing replaces the older ones."""
+        if side == "BUY":
+            x = self.buy_intent(t, day)
+            if x is not None and day <= x.get("expires"):
+                self.intent_left[x.key] = max(0, self.intent_left.get(x.key, 0) - qty)
+            return
         for x in self.intents.values():
             if qty <= 0:
                 return
@@ -287,20 +347,43 @@ class Book:
     def _correct(self, e: Event) -> list[str]:
         target = e.get("target")
         if target not in self.estimated:
-            raise ValueError(f"event {e.key!r}: {target!r} is not an ESTIMATED sale of this portfolio")
+            raise ValueError(f"event {e.key!r}: {target!r} is not an ESTIMATED trade of this portfolio")
         part = self.estimated[target]
+        given = e.get("price")
+        if given == 0 and not any(is_derivative(pc.ticker) for pc in self.pieces if pc.sell_key == target) and not any(
+                lot.lot_id == target for t, p in self.positions(part).items() if is_derivative(t) for lot in p.lots):
+            raise ValueError(f"event {e.key!r}: a price of 0 is for a contract only")
+        for p in self.positions(part).values():  # an estimated trade still open (a long or a short it opened) gets the real price
+            if given is not None and any(lot.lot_id == target for lot in p.lots):
+                for lot in p.lots:
+                    if lot.lot_id == target:
+                        lot.price = float(given)
+                p.avg = sum(lot.price * lot.qty for lot in p.lots) / sum(lot.qty for lot in p.lots)
         hit = [i for i, pc in enumerate(self.pieces) if pc.sell_key == target]
         for i in hit:
             pc = self.pieces[i]
-            price = float(e.get("price") or pc.sell_price)
+            if pc.short:  # the estimate was the buy that closed a short (a contract's expiry): its price and day change
+                price, day = float(pc.buy_price if given is None else given), e.get("day") or pc.buy_day
+                self.pieces[i] = Piece(pc.lot_id, pc.sell_key, pc.ticker, pc.qty, price, day, pc.buy_cps, pc.sell_price, pc.sell_day,
+                                       pc.sell_cps, lotmod.piece_pnl(pc.qty, price, pc.buy_cps, pc.sell_price, pc.sell_cps), False, pc.part, True)
+                continue
+            price = float(pc.sell_price if given is None else given)
             day = e.get("day") or pc.sell_day
-            pnl = (price - pc.buy_price) * pc.qty - (pc.buy_cps + pc.sell_cps) * pc.qty
             self.pieces[i] = Piece(pc.lot_id, pc.sell_key, pc.ticker, pc.qty, pc.buy_price, pc.buy_day, pc.buy_cps, price, day, pc.sell_cps,
-                                   pnl, lotmod.holding_is_long(pc.buy_day, day), pc.part)
+                                   lotmod.piece_pnl(pc.qty, pc.buy_price, pc.buy_cps, price, pc.sell_cps), lotmod.holding_is_long(pc.buy_day, day),
+                                   pc.part)
         if part == "strategy":
             self._cash = cents(self._cash + float(e.get("cashAdjust", 0.0)))
         self.corrected.add(target)
         return []
+
+    def _golive(self, e: Event) -> list[str]:
+        self.strategies.append((e.day, str(e.get("strategy")), e.get("version")))
+        return []
+
+    def live_strategy(self) -> tuple[str, str, str | None] | None:
+        """(since, strategy, version) of the strategy that runs the strategy part now, or None before any go-live."""
+        return self.strategies[-1] if self.strategies else None
 
     def _intent(self, e: Event) -> list[str]:
         self.intents[e.key] = e
@@ -377,7 +460,8 @@ class Book:
                 "flows": [list(f) for f in self.flows], "income": [list(i) for i in self.income],
                 "intents": [_event_dict(x) for x in self.intents.values()],
                 "intentLeft": dict(self.intent_left), "valuations": [_event_dict(x) for x in self.valuations.values()],
-                "corrected": sorted(self.corrected), "voided": sorted(self.voided), "estimated": dict(self.estimated)}
+                "corrected": sorted(self.corrected), "voided": sorted(self.voided), "estimated": dict(self.estimated),
+                "strategies": [list(s) for s in self.strategies]}
 
     @classmethod
     def restore(cls, state: dict, keep_log: bool = False, log: Iterable[Event] = ()) -> "Book":
@@ -397,6 +481,7 @@ class Book:
         b.valuations = {x["day"]: Event(**x) for x in state["valuations"]}
         b.corrected, b.voided = set(state["corrected"]), set(state["voided"])
         b.estimated = dict(state["estimated"])
+        b.strategies = [tuple(s) for s in state.get("strategies", [])]  # snapshots from before go-live dates were recorded have none
         b.log = list(log)
         b._base = state
         return b

@@ -24,6 +24,7 @@ from app.cli import Gate
 from app.risk import common as risk_common
 from app.shared import market
 from app.stage import IST
+from portfolio.api import Busy as RecordBusy
 from tests.app.test_analyst_signals import FRIDAY
 from tests.app.test_analyst_signals import Env as SignalsEnv
 from tests.pids import dead_pid
@@ -194,6 +195,22 @@ class GatesExit3(ShippedConfig):
             send.assert_not_called()
             self.assertFalse((self.root / "app/data" / folder / status).exists())
             self.assertFalse((self.root / "app/data" / folder / ".lock").exists())
+
+
+class TheRecordsLockIsBusy(ShippedConfig):
+    """The portfolio is its own package now, with its own Busy: a stage whose work finds the record's writer lock held still
+    exits 2 (busy) with no digest, as when it found its own lock held."""
+
+    def test_the_records_busy_exits_2_without_a_digest(self):
+        def busy(*a):
+            raise RecordBusy("the portfolio record is busy")
+
+        for common, stage in ((analyst_common, "signals"), (risk_common, "run")):
+            with self.subTest(stage), patch("app.shared.mailer.send") as send, contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaises(SystemExit) as cm:  # fmt: skip
+                common.run_stage(stage, busy, [])
+            self.assertEqual(cm.exception.code, 2)
+            send.assert_not_called()
 
 
 class ReplayIsReadOnly(SignalsEnv):

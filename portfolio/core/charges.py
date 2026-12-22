@@ -1,0 +1,97 @@
+"""Angel One's charges as the portfolio's charge model. NSE delivery comes from the rates in the costs block of the file the
+config's costsFile names (app/config/analyst.json: the strategy's own model, one place for those rates); every other segment
+(BSE delivery, intraday, futures and options, currency, commodities) from the portfolio config's segmentCosts, Angel One's
+published rates, which add only what differs and take brokerage, SEBI, GST and DP from the costs block.
+The NSE delivery formula is a copy of app.analyst.costs (the portfolio
+imports nothing from app/, ADR 0011); tests/app/test_conventions.py checks that both give the same charges.
+
+Angel One charges per order and scrip, not per fill: a sale filled in three tradebook rows pays one brokerage minimum and one
+DP charge. So the charges of a (ticker, day, side) group come from the model on the group's whole value, as the old
+risk run's own cash used to, and are split across its rows in proportion to value, the last row taking the remainder so the
+rows add up to the group's charge exactly.
+"""
+
+from collections.abc import Mapping, Sequence
+
+
+def _side(c: Mapping, n: float, buy: bool) -> float:
+    """Exchange charges for one executed order of notional n, plus GST (DP is added by the caller)."""
+    b = c["brokerage"]
+    brokerage = max(min(b["flatInr"], b["pct"] * n), b["minInr"])
+    exchange = n * (c["nseTxnPct"] + c["sebiPct"] + c["ipftPct"])
+    return brokerage + exchange + c["gstPct"] * (brokerage + exchange) + n * c["sttPct"] + (n * c["stampBuyPct"] if buy else 0.0)
+
+
+def buy_charges(c: Mapping, n: float) -> float:
+    return _side(c, n, True)
+
+
+def sell_charges(c: Mapping, n: float) -> float:
+    """Sell side including the DP charge (one sell per scrip per day)."""
+    return _side(c, n, False) + c["dpSellInr"] * (1 + c["dpGstPct"])
+
+
+def segment_charges(c: Mapping, rates: Mapping, side: str, n: float, orders: int, exchange: str) -> float:
+    """Charges of a side of `orders` executed orders worth n in total, in a segment other than NSE delivery (the portfolio
+    config's segmentCosts, Angel One's published rates). rates: that segment's block. Brokerage is the costsFile's model
+    (`brokerage: equity`: the lower of flatInr and pct of n, at least minInr, an order) or flatInr an order (`brokerage: flat`);
+    exchange charges at the exchange's rate (txnPct by exchange; NSE equity at the costsFile's nseTxnPct); STT or CTT per side;
+    stamp duty on buys; SEBI fees (the costsFile's sebiPct) and IPFT; GST on brokerage, exchange charges, SEBI and IPFT; DP on a delivery sale."""
+    b = c["brokerage"]
+    if rates["brokerage"] == "equity":
+        per = n / orders if orders else 0.0
+        brokerage = orders * max(min(b["flatInr"], b["pct"] * per), b["minInr"])
+    else:
+        brokerage = orders * b["flatInr"]
+    txn = rates["txnPct"][exchange] if exchange in rates["txnPct"] else c["nseTxnPct"]  # NSE equity: the costs block's own rate
+    fees = n * (txn + c["sebiPct"] + rates.get("ipftPct", 0.0))
+    stt = n * rates.get("sttBuyPct" if side == "BUY" else "sttSellPct", 0.0)
+    stamp = n * rates.get("stampBuyPct", 0.0) if side == "BUY" else 0.0
+    dp = c["dpSellInr"] * (1 + c["dpGstPct"]) if side == "SELL" and rates.get("dpOnSell") else 0.0
+    return brokerage + fees + c["gstPct"] * (brokerage + fees) + stt + stamp + dp
+
+
+class Charges:
+    def __init__(self, cost_cfg: Mapping, segments: Mapping | None = None):
+        """cost_cfg: the "costs" block of the costsFile (NSE delivery, the strategy's own model). segments: the portfolio config's
+        segmentCosts (every other segment and exchange; None: NSE delivery only)."""
+        self.c = cost_cfg
+        self.segments = segments or {}
+
+    def total(self, side: str, value: float) -> float:
+        if side == "BUY":
+            return buy_charges(self.c, value)
+        if side == "SELL":
+            return sell_charges(self.c, value)
+        raise ValueError(f"side {side!r}: expected BUY or SELL")
+
+    def group_total(self, side: str, rows: Sequence[Mapping]) -> float:
+        """The charges of one (ticker, day, side) group: NSE delivery (or no segment named) from the costsFile's model on the
+        group's whole value, as the strategy's own sizing charges it; any other segment or exchange from segmentCosts, an order
+        (each distinct order id) at a time."""
+        if side not in ("BUY", "SELL"):
+            raise ValueError(f"side {side!r}: expected BUY or SELL")
+        whole = sum(int(r["qty"]) * float(r["price"]) for r in rows)
+        segment, exchange = str(rows[0].get("segment") or "DELIVERY"), str(rows[0].get("exchange") or "NSE")
+        if segment == "DELIVERY" and exchange == "NSE":
+            return self.total(side, whole)
+        rates = self.segments.get(segment)
+        equity_nse = exchange == "NSE" and segment in ("DELIVERY", "INTRADAY")
+        if rates is None or not (exchange in rates.get("txnPct", {}) or equity_nse):
+            raise ValueError(f"no charges for segment {segment} on {exchange}: add it to the portfolio config's segmentCosts")
+        if segment == "DELIVERY":  # the same model on another exchange: only the exchange charge differs
+            c = {**self.c, "nseTxnPct": rates["txnPct"][exchange]}
+            return buy_charges(c, whole) if side == "BUY" else sell_charges(c, whole)
+        orders = len({str(r.get("order_id") or i) for i, r in enumerate(rows)})
+        return segment_charges(self.c, rates, side, whole, orders, exchange)
+
+    def group(self, side: str, rows: Sequence[Mapping]) -> list[float]:
+        """The charges of each row (qty, price, and segment, exchange, order_id when not NSE delivery) of one (ticker, day, side)
+        group, in order."""
+        values = [int(r["qty"]) * float(r["price"]) for r in rows]
+        if not values:
+            return []
+        whole = sum(values)
+        total = self.group_total(side, rows)
+        shares = [total * v / whole for v in values[:-1]] if whole > 0 else [0.0] * (len(values) - 1)
+        return [*shares, total - sum(shares)]

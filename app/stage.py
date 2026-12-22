@@ -17,6 +17,7 @@ from pathlib import Path
 
 from app import fileio
 from app.cli import FAILED, Busy, Gate, exit_code, parser
+from portfolio.api import Busy as RecordBusy  # the standalone portfolio's own Busy (ADR portfolio-0011)
 
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
 FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -135,8 +136,8 @@ def run_stage(component: Component, stage: str, run: Callable, argv: list[str] |
             except Gate as g:
                 log.warning("gate not met: %s", g)
                 sys.exit(exit_code(g))
-            except Busy:  # a lock the stage's work takes (the portfolio record's writer lock, say): busy, like the stage's own
-                raise
+            except (Busy, RecordBusy) as busy:  # a lock the stage's work takes (the portfolio record's writer lock): busy, like its own
+                raise Busy(str(busy)) from None
             except Exception as e:
                 log.exception("%s failed: %s", stage, str(e) or repr(e))
                 if report is None or reading:

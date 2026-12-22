@@ -1,9 +1,10 @@
-"""app/fileio.py, hpo/core (files.py, and the lock in store.py) and marketdata (files.py, and the writer lock in storage/lock.py)
-are three copies of one behaviour (ADR hpo-0007 keeps hpo/core free of repo code, ADR marketdata-0005 keeps marketdata
-standalone): the same cases run against each. The write, JSON and lock cases run against all three, the reused-process-id
+"""app/fileio.py, hpo/core (files.py, and the lock in store.py), marketdata (files.py, and the writer lock in storage/lock.py)
+and portfolio/files.py are four copies of one behaviour (ADR hpo-0007 keeps hpo/core free of repo code, ADR marketdata-0005
+keeps marketdata standalone, ADR portfolio-0011 the portfolio): the same cases run against each. The write, JSON and lock cases
+run against all four, the reused-process-id
 rule among them (a live process that started after its lock or take-over guard was written is not its holder; the start-time
 probe, _started, is patched as _running is).
-App and marketdata, not hpo.core: a lock or a take-over guard holding no process id and written before the machine last started
+App, marketdata and portfolio, not hpo.core: a lock or a take-over guard holding no process id and written before the machine last started
 is stale (a live process id is busy even so), and a live lock older than staleAfterHours is named with its age.
 App-only, and tested on app.fileio alone: lock_held, an old-format lock taken over is named by its text (marketdata logs only
 checked fields, tests/marketdata/test_lock.py), read_json names the file, and a write the destination still refuses reads
@@ -30,21 +31,26 @@ from hpo.core import store as hpo_store
 from marketdata import errors as marketdata_errors
 from marketdata import files as marketdata_files
 from marketdata.storage import lock as marketdata_lock
+from portfolio import errors as portfolio_errors
+from portfolio import files as portfolio_files
 from tests.pids import dead_pid
 
 LOCKS = [
     pytest.param(SimpleNamespace(locks=fileio, Busy=cli.Busy), id="app.fileio"),
     pytest.param(SimpleNamespace(locks=hpo_store, Busy=hpo_store.Busy), id="hpo.core"),
     pytest.param(SimpleNamespace(locks=marketdata_lock, Busy=marketdata_errors.Busy), id="marketdata.lock"),
+    pytest.param(SimpleNamespace(locks=portfolio_files, Busy=portfolio_errors.Busy), id="portfolio.files"),
 ]
 BOOT_LOCKS = [  # the copies with the before-boot rule and the staleAfterHours wording
     pytest.param(SimpleNamespace(locks=fileio, Busy=cli.Busy), id="app.fileio"),
     pytest.param(SimpleNamespace(locks=marketdata_lock, Busy=marketdata_errors.Busy), id="marketdata.lock"),
+    pytest.param(SimpleNamespace(locks=portfolio_files, Busy=portfolio_errors.Busy), id="portfolio.files"),
 ]
 WRITERS = [
     pytest.param(fileio, id="app.fileio"),
     pytest.param(hpo_files, id="hpo.core"),
     pytest.param(marketdata_files, id="marketdata.files"),
+    pytest.param(portfolio_files, id="portfolio.files"),
 ]
 
 

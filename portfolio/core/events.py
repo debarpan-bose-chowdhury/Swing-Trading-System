@@ -14,10 +14,12 @@ from datetime import date
 from types import MappingProxyType
 from typing import Literal
 
-Kind = Literal["Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued"]
-KINDS = ("Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued")
+from portfolio.core.instruments import is_derivative
+
+Kind = Literal["Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued", "GoLive"]
+KINDS = ("Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued", "GoLive")
 PARTS = ("strategy", "own")
-SOURCES = ("FILL", "SEED", "BROKER_AVG", "ESTIMATED", "UNKNOWN", "STORE_ACTION", "MANUAL", "SIMULATED")
+SOURCES = ("FILL", "SEED", "BROKER_AVG", "ESTIMATED", "UNKNOWN", "STORE_ACTION", "MANUAL", "SIMULATED", "CONVERTED")
 FLOW_TYPES = ("OPENING", "DEPOSIT", "WITHDRAWAL", "OTHER")
 SIDES = ("BUY", "SELL")
 
@@ -108,7 +110,8 @@ def _text(v) -> bool:
 
 # kind -> {field: (check, what it must be)}; fields not listed are allowed (optional extras such as time, bucket, reason)
 _FIELDS = {
-    "Buy": {"ticker": (_text, "a symbol"), "qty": (_count, "a whole number above 0"), "price": (_pos, "a number above 0"),
+    "Buy": {"ticker": (_text, "a symbol"), "qty": (_count, "a whole number above 0"),
+            "price": (lambda v: _num(v) and v >= 0, "a number above 0"),  # 0 only for a contract (checked in validate)
             "charges": (lambda v: _num(v) and v >= 0, "a number of 0 or more"), "cashDelta": (_num, "a number")},
     "Split": {"ticker": (_text, "a symbol"), "ratio": (lambda v: _pos(v) and v != 1, "a number above 0, not 1")},
     "Bonus": {"ticker": (_text, "a symbol"), "ratio": (lambda v: _num(v) and v > 1, "a number above 1")},
@@ -121,6 +124,7 @@ _FIELDS = {
     "Correct": {"target": (_text, "the key of an ESTIMATED sell")},
     "Intent": {"ticker": (_text, "a symbol"), "side": (lambda v: v in SIDES, f"one of {SIDES}"), "qty": (_count, "a whole number above 0"),
                "executionDate": (_iso, "an ISO date"), "expires": (_iso, "an ISO date")},
+    "GoLive": {"strategy": (_text, "the strategy's name"), "version": (lambda v: v is None or _text(v), "a version or null")},
     "Reverse": {"keys": (lambda v: isinstance(v, (list, tuple)) and bool(v) and all(_text(k) for k in v), "a list of event keys")},
     "Valued": {"closes": (lambda v: isinstance(v, Mapping) and all(_text(k) and _pos(x) for k, x in v.items()), "ticker -> close above 0"),
                "positionsValue": (_num, "a number"), "nav": (_num, "a number"), "flow": (_num, "a number"), "twrIndex": (_num, "a number")},
@@ -146,6 +150,8 @@ def validate(e: Event) -> None:
     for name, (check, what) in _FIELDS[e.kind].items():
         if not check(e.get(name)):
             raise ValueError(f"{where}: {name}: must be {what}, got {e.get(name)!r}")
+    if e.kind in ("Buy", "Sell") and e.get("price") == 0 and not is_derivative(e.get("ticker")):  # an option can expire worthless
+        raise ValueError(f"{where}: price: must be a number above 0, got 0")
     if e.kind == "CashFlow" and e.part != "strategy":
         raise ValueError(f"{where}: part: cash flows belong to the strategy part (the own part holds no cash)")
     if e.kind == "Move" and e.get("to") == e.part:
@@ -158,8 +164,9 @@ def validate(e: Event) -> None:
         raise ValueError(f"{where}: cashAdjust: must be a number")
     if e.kind == "Correct" and e.get("price") is None and e.get("day") is None:
         raise ValueError(f"{where}: a correction names a new price, a new day or both")
-    if e.kind == "Correct" and ((e.get("price") is not None and not _pos(e.get("price"))) or (e.get("day") is not None and not _iso(e.get("day")))):
-        raise ValueError(f"{where}: price must be a number above 0 and day an ISO date")
+    if e.kind == "Correct" and ((e.get("price") is not None and not (_num(e.get("price")) and e.get("price") >= 0))
+                                or (e.get("day") is not None and not _iso(e.get("day")))):
+        raise ValueError(f"{where}: price must be a number above 0 (0 only for a contract) and day an ISO date")
 
 
 def canonical(e: Event) -> str:

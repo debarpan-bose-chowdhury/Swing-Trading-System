@@ -16,6 +16,9 @@ from app.risk.common import Report
 from app.shared.clock import IST
 from app.shared.record import FILL_COLS, JOURNAL_COLS
 from marketdata.errors import Busy
+from portfolio.core.events import Event
+from portfolio.core.ports import RunRecord
+from portfolio.store import sqlite as pstore
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
@@ -342,10 +345,10 @@ class EvaluateStageTests(JournalEnv):
         self.nav_history()
 
     def nav_history(self, n=70):
-        """Pad the NAV files with earlier days so the statistics have something to chew on."""
+        """Pad the record's NAV histories with earlier days so the statistics have something to chew on."""
+        (self.risk / "nav").mkdir(parents=True, exist_ok=True)
         for name in ("actual", "shadow"):
             path = self.risk / "nav" / f"nav_{name}.csv"
-            last = pd.read_csv(path)
             days = [d.date().isoformat() for d in pd.bdate_range(end="2026-09-24", periods=n)]
             rng = np.random.default_rng(7)
             twr = np.cumprod(1 + rng.normal(0.001, 0.01, n))
@@ -362,7 +365,8 @@ class EvaluateStageTests(JournalEnv):
                     "rung": 0,
                 }
             )
-            pd.concat([old, last], ignore_index=True).to_csv(path, index=False)
+            old.to_csv(path, index=False)
+        self.mark_nav_history()  # the rows become the record's Valued events
 
     def go(self, now=None, force=False):
         report = Report("evaluate")
@@ -438,9 +442,10 @@ class EvaluateStageTests(JournalEnv):
         self.assertIn("the market data update is still writing the store", report.error)
 
     def test_a_missing_nav_row_fails_the_evaluation(self):
-        path = self.risk / "nav/nav_shadow.csv"
-        df = pd.read_csv(path)
-        df[df.date != FRIDAY].to_csv(path, index=False)
+        with pstore.SqliteStore.open(self.home) as store:
+            key = next(e.key for _, e in store.events("shadow") if e.kind == "Valued" and e.day == FRIDAY)
+            store.append([Event("shadow", "strategy", FRIDAY, "Reverse", "REV-test", {"keys": [key]}, "MANUAL")],
+                         RunRecord("test-reverse", "risk", FRIDAY, FRIDAY, "ok", {"day": FRIDAY}))
         report = self.go()
         self.assertEqual(report.status(), "failed")
         self.assertIn("missing in: shadow", report.error)

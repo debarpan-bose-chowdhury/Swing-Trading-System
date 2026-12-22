@@ -28,7 +28,8 @@ class LotView:
 class Holding:
     """One holding at the day's close. avg_cost, value and unrealised are as the broker shows them: the running average without
     charges; each lot's unrealised counts its buy charges (what a sale today would realise before sell charges). priced says
-    where the price came from: close, last (the last known close) or cost (no price known: valued at the average cost)."""
+    where the price came from: close, last (the last known close), broker (Angel One's last price, for what the store does not
+    hold) or cost (no price known: valued at the average cost). A short (qty below 0) has a value below 0."""
 
     ticker: str
     part: str
@@ -58,19 +59,24 @@ class OpenOrder:
     reason: str
 
 
-def _lot(lot: Lot, close: float | None) -> LotView:
+def _lot(lot: Lot, close: float | None, short: bool = False) -> LotView:
+    """A short lot (a sale that opened a short) gains as the price falls."""
     end = anniversary(date.fromisoformat(lot.acquired))
-    unrealised = lot.qty * (close - lot.price - lot.cps) if close is not None else None
+    unrealised = None if close is None else lot.qty * (lot.price - close - lot.cps) if short else lot.qty * (close - lot.price - lot.cps)
     return LotView(lot.qty, lot.price, lot.cps, lot.acquired, date.fromordinal(end.toordinal() + 1).isoformat(), unrealised)
 
 
-def _holding(t: str, part: str, p: Position, asof: str, close: float | None, last: float | None) -> Holding:
-    price, priced = (close, "close") if close is not None else (last, "last") if last is not None else (p.avg, "cost")
+def _holding(t: str, part: str, p: Position, asof: str, close: float | None, last: float | None, broker: float | None = None) -> Holding:
+    """A short position (qty below 0) is valued below 0 and gains as the price falls."""
+    price, priced = ((close, "close") if close is not None else (last, "last") if last is not None
+                     else (broker, "broker") if broker is not None else (p.avg, "cost"))
     value = p.qty * price
     cost = p.qty * p.avg
     days = (date.fromisoformat(asof) - date.fromisoformat(p.opened)).days if p.opened != "UNKNOWN" else None
-    return Holding(t, part, p.qty, p.avg, p.opened, days, tuple(_lot(lot, close if close is not None else last) for lot in p.lots),
-                   close, value, value - cost, (price / p.avg - 1) if p.avg else None, p.entry_source, priced)
+    pct = None if not p.avg else (1 - price / p.avg) if p.qty < 0 else (price / p.avg - 1)
+    marked = close if close is not None else last if last is not None else broker
+    return Holding(t, part, p.qty, p.avg, p.opened, days, tuple(_lot(lot, marked, p.qty < 0) for lot in p.lots),
+                   close, value, value - cost, pct, p.entry_source, priced)
 
 
 @dataclass(frozen=True)
@@ -136,17 +142,18 @@ class PortfolioView:
 
 
 def view_of(book: Book, asof: str, closes: Mapping[str, float], valuations: Sequence[Mapping] = (),
-            last: Mapping[str, float] | None = None) -> PortfolioView:
+            last: Mapping[str, float] | None = None, broker: Mapping[str, float] | None = None) -> PortfolioView:
     """The view of book on asof at closes (ticker -> close); a holding without a close is valued at last (ticker -> its last known
-    close), else at its average cost. valuations: the strategy's NAV rows so far (each with twr_index), for the index and its peak.
+    close), else at broker (ticker -> Angel One's last price: a stock the store does not have, such as one listed only on BSE, or
+    a contract), else at its average cost. valuations: the strategy's NAV rows so far (each with twr_index), for the index and its peak.
     RuntimeError while the book has unsettled fills (cash moved, positions not yet)."""
     if book.pending:
         raise RuntimeError("view_of between sessions only: the book has unsettled fills")
-    last = last or {}
-    held = {t: _holding(t, "strategy", p, asof, closes.get(t), last.get(t)) for t, p in sorted(book.positions("strategy").items())}
-    own = {t: _holding(t, "own", p, asof, closes.get(t), last.get(t)) for t, p in sorted(book.positions("own").items())}
+    last, broker = last or {}, broker or {}
+    held = {t: _holding(t, "strategy", p, asof, closes.get(t), last.get(t), broker.get(t)) for t, p in sorted(book.positions("strategy").items())}
+    own = {t: _holding(t, "own", p, asof, closes.get(t), last.get(t), broker.get(t)) for t, p in sorted(book.positions("own").items())}
     twr = [float(v["twr_index"]) for v in valuations]
-    realised = tuple((pc.sell_day, pc.part, pc.pnl, (pc.buy_cps + pc.sell_cps) * pc.qty) for pc in book.pieces)
+    realised = tuple((pc.closed_day, pc.part, pc.pnl, (pc.buy_cps + pc.sell_cps) * pc.qty) for pc in book.pieces)
     orders = tuple(OpenOrder(e.key, e.get("ticker"), e.get("side"), book.intent_left[e.key], e.get("executionDate"), e.get("expires"),
                              str(e.get("reason", ""))) for e in book.open_intents(asof) if e.part == "strategy")
     return PortfolioView(asof, book.cash, MappingProxyType(held), MappingProxyType(own), twr[-1] if twr else None, max(twr) if twr else None,

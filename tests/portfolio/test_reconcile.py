@@ -5,13 +5,13 @@ import pytest
 from portfolio.core.book import fold
 from portfolio.core.events import Event
 from portfolio.core.reconcile import missed_buy_price, reconcile
-from tests.portfolio.test_routing import D1, D2, book, buy, intent
+from tests.portfolio.test_routing import D1, D2, book, buy, intent, next_day
 
 
 def run(b, observed, actions=None, ltp=None, bar=None, first=False, ignore=frozenset(), since=None, day=D2):
     actions = {t: (r, D2) if isinstance(r, float) else r for t, r in (actions or {}).items()}  # a bare ratio: ex-date today
     events, lines, held_back, waiting = reconcile(b, observed, day, "run-2", ltp or (lambda t: None), bar or (lambda t: None), actions, first,
-                                                  ignore, grace_days=10, waiting_since=since)
+                                                  ignore, grace_days=10, waiting_since=since, next_day=next_day)
     assert held_back == {line.split()[1].rstrip(":") for line in lines if line.startswith(("CREDIT_OVERDUE", "UNPRICED"))}
     assert set(waiting) == {line.split()[1].rstrip(":") for line in lines if line.startswith("AWAITING_STORE")}
     return events, lines
@@ -34,7 +34,7 @@ def test_holdings_missing_from_the_seed_file_enter_the_book_as_unknown():
 
 
 def test_missed_buy_takes_the_broker_average_and_keeps_the_entry_date():
-    b = book(buy("A", 10))  # 10 @ 100 on D1
+    b = book(buy("A", 10), intent("A", "BUY", qty=5))  # 10 @ 100 on D1; the signal asks for 5 more
     events, lines = run(b, {"A": (15, 108.0)})
     assert kinds(events) == [("strategy", "Buy", "BROKER_AVG", "A", 5, (15 * 108.0 - 10 * 100.0) / 5)]
     assert lines[0].startswith("MISSED_BUY A")
@@ -172,3 +172,9 @@ def test_a_kept_value_gap_no_ratio_explains_is_a_trade_once_the_grace_is_over():
 def test_a_split_the_store_lacks_waits_from_the_first_sync_that_saw_it():
     _, lines = run(book(buy("A", 10)), {"A": (20, 50.0)}, since={"A": "2026-01-01"})
     assert lines[0].startswith("AWAITING_STORE A") and "since 2026-01-01" in lines[0]
+
+
+def test_a_missed_buy_above_the_signals_quantity_is_split_with_the_own_part():
+    events, lines = run(book(intent("N", "BUY", qty=3)), {"N": (5, 50.0)})
+    assert [(e.part, e.get("qty")) for e in events] == [("strategy", 3), ("own", 2)]
+    assert "3 in the strategy part and 2 in the own part" in lines[0]

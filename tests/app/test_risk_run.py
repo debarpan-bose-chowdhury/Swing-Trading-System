@@ -49,11 +49,13 @@ class GateTests(RunEnv):
         report = self.ok()
         self.assertEqual(report.block["signals"], 2)
         for f in ("signals/signals_2026-09-25.json", "state/positions.csv", "state/cooldown.csv", "state/deferred_drops.csv", "state/ladder_state.json",
-                  "nav/nav_actual.csv", "nav/nav_shadow.csv", "shadow/signals/signals_2026-09-25.json",
+                  "shadow/signals/signals_2026-09-25.json",
                   "shadow/state/ladder_state.json", "backup/2026-09-25/state/ladder_state.json"):
             self.assertTrue((self.risk / f).exists(), f)
         with record.open_record(record.SHADOW) as shadow_record:
             self.assertEqual(shadow_record.book().cash, 700000.0)  # the shadow starts as a copy of the actual account
+        self.assertEqual((len(self.nav_rows()), len(self.nav_rows("shadow"))), (1, 1))  # the NAV history is the record's
+        self.assertFalse((self.risk / "nav/nav_actual.csv").exists())
 
     def test_run_records_intents_and_valuation(self):
         self.ok()
@@ -75,14 +77,20 @@ class GateTests(RunEnv):
         self.assertEqual(sorted(e.get("ticker") for e in book.intents.values()), [a["ticker"] for a in self.signals()["actions"]])
         self.assertEqual(len(book.valuations), 1)
 
-    def test_risk_run_refuses_an_old_nav_history_on_the_first_run(self):
+    def test_an_old_nav_file_is_not_read_on_the_first_run(self):
         (self.risk / "nav").mkdir(parents=True)
         (self.risk / "nav/nav_actual.csv").write_text("date,positions_value,cash,nav,flow,twr_index,bench_close,active_regime,rung\n"
                                                      "2026-09-24,0,1,1,0,1.2,1,BULL,0\n", encoding="utf-8")
         report = Report("run")
-        with self.assertRaisesRegex(ValueError, "nav_actual.csv"):
-            run.run(self.cfg, NOW, LOG, report, argparse.Namespace(force=False, check=False), self.md)
-        self.assertFalse((self.risk / "signals").exists())
+        run.run(self.cfg, NOW, LOG, report, argparse.Namespace(force=False, check=False), self.md)
+        self.assertEqual(self.signals()["nav"]["twrIndex"], 1.0)  # the record's history starts fresh, not at the old file's 1.2
+
+    def test_an_old_ladder_state_without_a_nav_row_in_the_record_is_refused(self):
+        """Review of the NAV move: with the old NAV file gone, an old ladder state (peak, rung, flat lock) is what would carry over."""
+        (self.risk / "state").mkdir(parents=True)
+        (self.risk / "state/ladder_state.json").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ladder_state.json"):
+            run.run(self.cfg, NOW, LOG, Report("run"), argparse.Namespace(force=False, check=False), self.md)
 
     def test_a_shadow_start_whose_run_then_failed_is_not_started_again(self):
         """Review of the record move, finding 1: the shadow is started once, from the record, whatever the state file says."""
@@ -98,9 +106,6 @@ class GateTests(RunEnv):
         """Finding 3: an empty shadow in the record does not continue the old shadow's NAV history or state."""
         self.ok()
         with patch.object(run.shadow, "start_day", return_value=None):
-            with self.assertRaisesRegex(ValueError, "nav_shadow.csv"):
-                self.run_risk(force=True)
-            (self.risk / "nav/nav_shadow.csv").unlink()
             with self.assertRaisesRegex(ValueError, "ladder_state.json"):
                 self.run_risk(force=True)
             (self.risk / "shadow/state/ladder_state.json").unlink()
@@ -333,8 +338,7 @@ class IdempotenceTests(RunEnv):
     def test_a_forced_rerun_does_not_duplicate_nav_rows_or_shadow_fills(self):
         self.ok()
         self.run_risk(force=True)
-        self.assertEqual(len(pd.read_csv(self.risk / "nav/nav_actual.csv")), 1)
-        self.assertEqual(len(pd.read_csv(self.risk / "nav/nav_shadow.csv")), 1)
+        self.assertEqual((len(self.nav_rows()), len(self.nav_rows("shadow"))), (1, 1))
 
     def test_a_failed_signal_file_does_not_block_a_rerun(self):
         folder = self.risk / "signals"
@@ -442,7 +446,7 @@ class StatusAndOutputTests(RunEnv):
 
     def test_nav_row_is_complete(self):
         self.ok()
-        row = pd.read_csv(self.risk / "nav/nav_actual.csv").iloc[0]
+        row = self.nav_rows().iloc[0]
         self.assertEqual(list(row.index), ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"])
         self.assertEqual((row.nav, row.twr_index, row.bench_close, row.active_regime, row.rung), (700000.0, 1.0, 20000.0, "BULL", 0))
 
@@ -561,10 +565,10 @@ class HousekeepingTests(RunEnv):
         self.assertTrue(any("Backup/purge failed" in line for line in report.lines))
         self.assertTrue((self.risk / "signals/signals_2026-09-25.json").exists())
 
-    def test_backup_copies_state_nav_and_shadow(self):
+    def test_backup_copies_state_and_shadow(self):
         self.ok()
         backup = self.risk / "backup" / "2026-09-25"
-        for sub in ("state/ladder_state.json", "nav/nav_actual.csv", "shadow/state/ladder_state.json"):
+        for sub in ("state/ladder_state.json", "shadow/state/ladder_state.json"):
             self.assertTrue((backup / sub).exists(), sub)
 
 class RecordSignalTests(unittest.TestCase):

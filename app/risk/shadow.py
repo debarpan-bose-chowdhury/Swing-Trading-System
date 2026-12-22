@@ -25,9 +25,9 @@ def root(cfg: dict) -> Path:
     return risk_dir(cfg) / "shadow"
 
 
-def account(cfg: dict, book, cash: float) -> Account:
+def account(cfg: dict, book, cash: float, navs) -> Account:
     r = root(cfg)
-    return Account("shadow", r / "state", risk_dir(cfg) / "nav" / "nav_shadow.csv", r / "signals", book, cash)
+    return Account("shadow", r / "state", navs, r / "signals", book, cash)
 
 
 def start_day_of(rec) -> str | None:
@@ -114,4 +114,5 @@ def apply(ctx: Context, run_id: str) -> Account:
     with record.open_record(record.SHADOW, readonly=False) as rec:
         rec.record_with(build, RunRecord(f"{run_id}-shadow", COMMAND, asof, asof, "ok", summary))
         book = rec.book()
-    return account(cfg, record.book_frame(book), book.cash)
+        navs = record.nav_history(rec.book(upto=asof))
+    return account(cfg, record.book_frame(book), book.cash, navs)

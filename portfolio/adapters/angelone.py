@@ -1,5 +1,6 @@
 """Read-only Angel One SmartAPI client: login, holdings, positions, tradebook, funds. No order or GTT call exists here. And the
-pure readers of its replies: the day's NSE delivery fills (`tradebook_rows`) and the quantities held (`observed_positions`).
+pure readers of its replies: the day's fills of every instrument (`tradebook_rows`), the delivery shares held on NSE and BSE
+(`observed_positions`), the open contracts (`observed_contracts`) and Angel One's last prices (`last_prices`).
 
 A thin client over `requests` instead of the official SDK, which looks up the public IP over the network at import time,
 creates a `logs/` folder in the working directory and writes request headers (API key, bearer token) to its log on errors.
@@ -19,6 +20,8 @@ import time
 from collections.abc import Container
 
 import requests
+
+from portfolio.core import instruments
 
 ROOT = "https://apiconnect.angelone.in"
 ROUTES = {
@@ -180,36 +183,61 @@ def nse_symbol(tradingsymbol: str, known: Container[str]) -> str:
     return tradingsymbol if tradingsymbol in known else SERIES_SUFFIX.sub("", tradingsymbol)
 
 
+def ticker_of(row: dict, known: Container[str]) -> tuple[str, str, bool]:
+    """(record ticker, exchange, delivery) of a tradebook or positions row (portfolio.core.instruments): a delivery share on NSE or
+    BSE is its NSE symbol, an intraday trade INTRADAY:<symbol>, a contract <exchange>:<tradingsymbol>."""
+    exchange, symbol = str(row.get("exchange") or "NSE").upper(), str(row["tradingsymbol"])
+    if exchange in instruments.DERIVATIVE_EXCHANGES:
+        return instruments.contract(exchange, symbol), exchange, False
+    share = nse_symbol(symbol, known)
+    delivery = str(row.get("producttype") or "DELIVERY").upper() not in instruments.INTRADAY_PRODUCTS
+    return (share if delivery else instruments.intraday(share)), exchange, delivery
+
+
 def tradebook_rows(rows: list[dict], day: str, known: Container[str]) -> list[dict]:
-    """The day's NSE DELIVERY tradebook rows as plain fills: key, day, ticker, broker_symbol, side, qty, price, fill_time,
-    order_id. ValueError naming the fields a reply lacks (run `python -m app.analyst.probe --check-broker`). The key is the
-    broker's fill id (`FILL-<day>-<fillid>`; the record starts fresh, so not the old ledger's fill_key), or the first 16 hex of
-    a hash of the order id, time, quantity and price when it has none, so a rerun finds the same fill. Two fills with no id and
-    the same order, time, quantity and price get one key and the second is skipped; reconcile then books the shares."""
+    """The day's tradebook rows, every instrument, as plain fills: key, day, ticker, broker_symbol, side, qty, price, fill_time,
+    order_id, exchange, segment (the charges segment) and, for a contract, expiry. ValueError naming the fields a reply lacks (run
+    `python -m portfolio check` and the probe). The key is the broker's fill id (`FILL-<day>-<fillid>`), or the first 16 hex of a
+    hash of the order id, time, quantity and price when it has none, so a rerun finds the same fill. Two fills with no id and the
+    same order, time, quantity and price get one key and the second is skipped; reconcile then books the shares. A row of an
+    exchange this reader does not know is left out (named by the sync's digest through `unknown_exchanges`)."""
     if rows and (missing := [f for f in EXPECTED["tradebook"] if f not in rows[0]]):
         raise ValueError(f"tradebook field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
     fills = []
     for r in rows:
-        if str(r["exchange"]).upper() != "NSE" or str(r["producttype"]).upper() != "DELIVERY":
+        exchange = str(r["exchange"]).upper()
+        if exchange not in (*instruments.EQUITY_EXCHANGES, *instruments.DERIVATIVE_EXCHANGES):
             continue
+        ticker, exchange, delivery = ticker_of(r, known)
         qty, price, when = int(float(r["fillsize"])), float(r["fillprice"]), str(r["filltime"] or "")
         fid = str(r["fillid"] or "") or hashlib.sha256(f"{r['orderid']}|{when}|{qty}|{price}".encode()).hexdigest()[:16]
-        fills.append({"key": f"FILL-{day}-{fid}", "day": day, "ticker": nse_symbol(str(r["tradingsymbol"]), known),
-                      "broker_symbol": str(r["tradingsymbol"]), "side": str(r["transactiontype"]).upper(), "qty": qty, "price": price,
-                      "fill_time": f"{day}T{when}+05:30" if len(when) == 8 else "", "order_id": str(r["orderid"] or "")})
+        symbol = str(r["tradingsymbol"])
+        fill = {"key": f"FILL-{day}-{fid}", "day": day, "ticker": ticker, "broker_symbol": symbol, "side": str(r["transactiontype"]).upper(),
+                "qty": qty, "price": price, "fill_time": f"{day}T{when}+05:30" if len(when) == 8 else "", "order_id": str(r["orderid"] or ""),
+                "exchange": exchange, "segment": instruments.segment(exchange, str(r.get("instrumenttype") or ""), symbol, delivery)}
+        if instruments.is_derivative(ticker):
+            fill["expiry"] = instruments.expiry(r.get("expirydate"), symbol)
+        fills.append(fill)
     return fills
+
+
+def unknown_exchanges(rows: list[dict]) -> list[str]:
+    """The exchanges of tradebook rows tradebook_rows leaves out."""
+    known = (*instruments.EQUITY_EXCHANGES, *instruments.DERIVATIVE_EXCHANGES)
+    return sorted({str(r.get("exchange")).upper() for r in rows if str(r.get("exchange")).upper() not in known})
 
 
 def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: list[str],
                        known: Container[str]) -> dict[str, tuple[int, float]]:
-    """ticker -> (quantity, average price) the broker reports, every NSE equity holding (both parts are recorded). Holdings
-    first; shares bought today that holdings do not show yet come from the DELIVERY position's net quantity. qty_fields: the
-    holdings fields that count (`quantity`, and `t1quantity` once the T+1 rule is confirmed on the account)."""
+    """ticker -> (quantity, average price) of the delivery shares the broker reports, NSE and BSE together (the same shares in the
+    demat; both parts are recorded). Holdings first; shares bought today that holdings do not show yet come from the DELIVERY
+    position's net quantity, NSE and BSE added. qty_fields: the holdings fields that count (`quantity`, and `t1quantity` once
+    the T+1 rule is confirmed on the account)."""
     if holdings and (missing := [f for f in ["tradingsymbol", "averageprice", *qty_fields] if f not in holdings[0]]):
         raise ValueError(f"holdings field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
     out: dict[str, tuple[int, float]] = {}
     for h in holdings:
-        if str(h.get("exchange", "NSE")).upper() != "NSE":
+        if str(h.get("exchange") or "NSE").upper() not in instruments.EQUITY_EXCHANGES:
             continue
         t = nse_symbol(str(h["tradingsymbol"]), known)
         qty = int(sum(float(h.get(f) or 0) for f in qty_fields))
@@ -218,11 +246,56 @@ def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: 
             out[t] = (q0 + qty, (q0 * a0 + qty * float(h["averageprice"])) / (q0 + qty))
     if positions and (missing := [f for f in EXPECTED["positions"] if f not in positions[0]]):
         raise ValueError(f"positions field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
+    net: dict[str, int] = {}
+    bought: dict[str, tuple[int, float]] = {}
     for p in positions:
+        if str(p.get("exchange") or "NSE").upper() not in instruments.EQUITY_EXCHANGES:
+            continue
+        if str(p["producttype"]).upper() not in instruments.DELIVERY_PRODUCTS:
+            continue
         t = nse_symbol(str(p["tradingsymbol"]), known)
-        if t in out or str(p["producttype"]).upper() != "DELIVERY" or str(p.get("exchange", "NSE")).upper() != "NSE":
+        if t in out:
             continue
         qty = int(float(p["netqty"] or 0))
+        net[t] = net.get(t, 0) + qty  # bought on NSE and sold on BSE today nets to what is left, signs and all
         if qty > 0:
-            out[t] = (qty, float(p.get("avgnetprice") or p.get("averageprice") or 0))
+            q0, a0 = bought.get(t, (0, 0.0))
+            price = float(p.get("avgnetprice") or p.get("averageprice") or 0)
+            bought[t] = (q0 + qty, (q0 * a0 + qty * price) / (q0 + qty))
+    return {**out, **{t: (q, bought[t][1]) for t, q in net.items() if q > 0 and t in bought}}
+
+
+def observed_contracts(positions: list[dict]) -> dict[str, tuple[int, str]]:
+    """<exchange>:<tradingsymbol> -> (net quantity, expiry) of every derivative position the broker reports, short ones below 0.
+    A contract squared off today is in the reply at 0."""
+    out: dict[str, tuple[int, str]] = {}
+    for p in positions:
+        exchange = str(p.get("exchange") or "").upper()
+        if exchange not in instruments.DERIVATIVE_EXCHANGES:
+            continue
+        t, symbol = instruments.contract(exchange, str(p["tradingsymbol"])), str(p["tradingsymbol"])
+        q0, _ = out.get(t, (0, ""))
+        out[t] = (q0 + int(float(p["netqty"] or 0)), instruments.expiry(p.get("expirydate"), symbol))
+    return out
+
+
+def last_prices(replies: list[list[dict]], known: Container[str]) -> dict[str, float]:
+    """ticker -> Angel One's last price from holdings and positions replies (newest first: the first price of a ticker wins):
+    a share by its NSE symbol, a contract by <exchange>:<tradingsymbol>. A price of 0 counts for a contract (an option worth
+    nothing) and is skipped for a share (no price)."""
+    out: dict[str, float] = {}
+    for rows in replies:
+        for row in rows:
+            if not row.get("tradingsymbol") or row.get("ltp") in (None, ""):
+                continue
+            try:
+                price = float(row["ltp"])
+            except (TypeError, ValueError):
+                continue
+            exchange = str(row.get("exchange") or "NSE").upper()
+            if price < 0 or (price == 0 and exchange not in instruments.DERIVATIVE_EXCHANGES):
+                continue
+            name = (instruments.contract(exchange, str(row["tradingsymbol"])) if exchange in instruments.DERIVATIVE_EXCHANGES
+                    else nse_symbol(str(row["tradingsymbol"]), known))
+            out.setdefault(name, price)
     return out

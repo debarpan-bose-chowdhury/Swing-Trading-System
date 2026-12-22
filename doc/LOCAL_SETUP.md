@@ -34,6 +34,7 @@ cd Swing-Trading-System
 ```bash
 uv sync --python 3.12              # creates .venv from uv.lock, test tools included (3.12 or later)
 uv sync --project marketdata       # the market data module's own environment
+uv sync --project portfolio        # the portfolio's own environment (its scheduled task runs this one's python)
 source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix every command below with `uv run`
 ```
 
@@ -41,9 +42,9 @@ source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix 
 
 ```bash
 uv run pytest tests/app             # offline: NSE and the broker are faked (the same in cmd)
-uv run pytest tests/portfolio -q     # offline: the broker is faked
+uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio -q   # offline: the broker is faked
 uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q
-python -m portfolio check || echo "FAILED: portfolio"
+uv run --project portfolio python -m portfolio check || echo "FAILED: portfolio"
 for m in app.analyst.signals \
          app.risk.run app.risk.surveillance app.risk.evaluate; do
   python -m $m --check || echo "FAILED: $m"
@@ -81,7 +82,7 @@ must be outside OneDrive and outside the repo (`doc/portfolio/guide.md` section 
 
 ## 6. Configure (`app/config/`)
 
-1. `analyst.json`: the committed file holds the owner's values. Set `capital.floatingCapitalInr` to your own capital and check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
+1. `analyst.json`: the committed file holds the owner's values. Check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
 2. `risk.json`: check the limits against your capital (minimum order, name caps, heat cap). Its `surveillance.sources` is no longer read: the lists come from the market data store.
 3. `cash_flows.csv`: header-only; add an `OPENING` row before the first portfolio sync. Header: `date,type,amount_inr,note`.
 4. `seed_positions.csv`: add existing holdings if any, with `part` `own` on the ones that are not the strategy's (`doc/portfolio/guide.md` section 4).

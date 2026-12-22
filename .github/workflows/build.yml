@@ -29,6 +29,7 @@ jobs:
           uv lock --check --project backtest
           uv lock --check --project hpo
           uv lock --check --project marketdata
+          uv lock --check --project portfolio
       - name: Ruff
         run: |
           uv sync --frozen --no-build --no-install-project --no-install-local
@@ -45,8 +46,8 @@ jobs:
             sync: uv sync --frozen --no-build --no-install-project --no-install-local
             pytest: uv run --frozen --no-sync pytest tests/app
           - suite: portfolio
-            sync: uv sync --frozen --no-build --no-install-project --no-install-local
-            pytest: uv run --frozen --no-sync pytest tests/portfolio
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project portfolio
+            pytest: uv run --frozen --no-sync --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio
           - suite: backtest
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
             pytest: uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/backtest

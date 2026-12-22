@@ -1,4 +1,5 @@
 """Make the book's quantities match the broker's holdings (design §6.5, sync step 7). Pure: returns events and digest lines.
+`reconcile` covers the delivery shares; `reconcile_contracts` and `close_expired` (at the end) the contracts (ADR 0012).
 
 Call it after the day's fills and the store's corporate actions are applied and the session is closed (pending fills refused).
 Quantities decide, over both parts together. A gap is one of:
@@ -6,7 +7,9 @@ Quantities decide, over both parts together. A gap is one of:
   (the cost of shares bought long ago, not today's price).
 - MISSED_BUY: a `Buy` BROKER_AVG at the price implied by the broker's average, `(broker_qty * broker_avg - book_qty * book_avg)
   / extra`, or the day's close when that is not positive or lies outside the day's low-high (how Angel One averages after a
-  partial sale is not verified yet), else the last LTP, else the broker's average. It goes to the part routing gives a buy.
+  partial sale is not verified yet), else the last LTP, else the broker's average. It is split as a buy fill is
+  (routing.split_buy) on the sync's day: the trade's own day is unknown, so shares bought while the stock was listed but
+  found days later may land in the own part (moves.csv moves them).
 - MISSED_SELL: a `Sell` ESTIMATED at the last known LTP (the book's average when none); from the strategy part first when an
   open SELL intent names the ticker, otherwise from the own part first. A later Correct event replaces the estimate.
 - A split or bonus the broker and the store meet at different times (ADR 0009). The depository credits the new shares a day or
@@ -34,7 +37,8 @@ from datetime import date
 
 from portfolio.core.book import Book
 from portfolio.core.events import Event
-from portfolio.core.routing import has_intent, route
+from portfolio.core.instruments import expired, is_delivery, is_derivative, is_option
+from portfolio.core.routing import NextDay, has_intent, split_buy
 
 Bar = tuple[float, float, float]  # the day's low, high and close
 TOLERANCE = 0.01  # the holding's value at the broker within 1% of the book's: a corporate action, not a trade
@@ -81,17 +85,19 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
               last_ltp: Callable[[str], float | None], day_bar: Callable[[str], Bar | None],
               actions: Mapping[str, tuple[float, str]], first_sync: bool, ignore: frozenset[str] = frozenset(),
               tol: float = TOLERANCE, grace_days: int = GRACE_DAYS,
-              waiting_since: Mapping[str, str] | None = None) -> tuple[list[Event], list[str], set[str], dict[str, str]]:
+              waiting_since: Mapping[str, str] | None = None, next_day: NextDay | None = None
+              ) -> tuple[list[Event], list[str], set[str], dict[str, str]]:
     """(events that make book match observed, digest lines, tickers held back, tickers awaiting the store -> the day the wait
     started) for day. observed: ticker -> (qty, average price) at the broker. actions: ticker -> (ratio, ex-date) of the record's
     newest split or bonus from the store (its age decides AWAITING_CREDIT or CREDIT_OVERDUE). waiting_since: the last sync's
-    awaiting map, so a store wait is counted from the first sync that saw the gap."""
+    awaiting map, so a store wait is counted from the first sync that saw the gap. next_day: the trading day after a day (routes a
+    missed buy as a fill is routed; None: a missed buy goes to the own part)."""
     if book.pending:
         raise RuntimeError("reconcile after the session is closed: the book has pending fills")
     events, lines, held_back, waiting = [], [], set(), {}
     since_of = dict(waiting_since or {})
     tickers = {t for part in ("strategy", "own") for t in book.positions(part)} | {t for t, (q, _) in observed.items() if q > 0}
-    for t in sorted(tickers):
+    for t in sorted(t for t in tickers if is_delivery(t)):  # contracts: reconcile_contracts; intraday: squared off or converted the same day
         bq, ba = _held(book, t)
         oq, oa = observed.get(t, (0, 0.0))
         if oq == bq:
@@ -132,12 +138,13 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
                 held_back.add(t)
                 continue
             extra = oq - bq
-            part = "own" if unknown else route("BUY", t, day, book, ignore)[0]
+            parts = [("own", extra)] if unknown or next_day is None else split_buy(book, t, day, extra, next_day, ignore)
             source = "UNKNOWN" if unknown else "BROKER_AVG"
-            events.append(Event(book.portfolio, part, day, "Buy", f"ADJ-{day}-{t}-{source}-{part}-{oq}", {"ticker": t, "qty": extra,
-                                "price": price, "charges": 0.0, "cashDelta": -extra * price}, source, run_id))
-            lines.append(f"{'UNSEEDED' if unknown else 'MISSED_BUY'} {t}: book {bq} -> broker {oq}, {extra} share(s) at {price:.2f} "
-                         f"in the {part} part")
+            for part, n in parts:
+                events.append(Event(book.portfolio, part, day, "Buy", f"ADJ-{day}-{t}-{source}-{part}-{oq}", {"ticker": t, "qty": n,
+                                    "price": price, "charges": 0.0, "cashDelta": -n * price}, source, run_id))
+            where = " and ".join(f"{n} in the {part} part" for part, n in parts)
+            lines.append(f"{'UNSEEDED' if unknown else 'MISSED_BUY'} {t}: book {bq} -> broker {oq}, {extra} share(s) at {price:.2f}, {where}")
             continue
         left = bq - oq
         price = last_ltp(t) or ba
@@ -167,3 +174,58 @@ def _inferred_split(book: Book, t: str, bq: int, oq: int, since: str, run_id: st
         return None
     return Event(book.portfolio, "strategy", since, "Split", f"ACT-{t}-{since}-split-BROKER", {"ticker": t, "ratio": after / before},
                  "BROKER_AVG", run_id)
+
+
+def reconcile_contracts(book: Book, observed: Mapping[str, tuple[int, str]], expiry_of: Mapping[str, str], day: str, run_id: str,
+                        price_of: Callable[[str], float | None]) -> tuple[list[Event], list[str]]:
+    """(events, digest lines) that make the book's open contracts match the broker's net positions (observed: contract ->
+    (net qty, expiry), short below 0). Contracts are the own part's only. A contract that has expired by day is left out
+    (close_expired closes it). A gap is booked ESTIMATED at Angel One's last price (the position's average cost when none is
+    known) for a correction from the contract note: a sale when the book holds more, a buy when it holds less (a sale can open
+    a short, a buy can close one)."""
+    if book.pending:
+        raise RuntimeError("reconcile after the session is closed: the book has pending fills")
+    events, lines = [], []
+    tickers = {t for t in book.positions("own") if is_derivative(t)} | {t for t, (q, _) in observed.items() if q}
+    for t in sorted(tickers):
+        oq, ex = observed.get(t, (0, ""))
+        if expired(ex or expiry_of.get(t, ""), day, t):
+            continue
+        bq = book.held(t, "own")
+        if oq == bq:
+            continue
+        p = book.position(t, "own")
+        price = price_of(t)
+        price = price if price is not None else (p.avg if p else None)
+        if price is None:
+            lines.append(f"CONTRACT_UNPRICED {t}: book {bq}, broker {oq}: no price known; nothing booked")
+            continue
+        qty, kind = abs(oq - bq), "Buy" if oq > bq else "Sell"
+        events.append(Event(book.portfolio, "own", day, kind, f"ADJ-{day}-{t}-ESTIMATED-{oq}", {"ticker": t, "qty": qty, "price": price,
+                            "charges": 0.0, "cashDelta": -qty * price if kind == "Buy" else qty * price, "expiry": expiry_of.get(t) or ex},
+                            "ESTIMATED", run_id))
+        lines.append(f"CONTRACT_GAP {t}: book {bq} -> broker {oq}: a {kind.lower()} of {qty} booked at an estimated {price:.2f}; correct "
+                     "it from the contract note (corrections.csv)")
+    return events, lines
+
+
+def close_expired(book: Book, expiry_of: Mapping[str, str], day: str, run_id: str,
+                  price_of: Callable[[str], float | None]) -> tuple[list[Event], list[str]]:
+    """(events, digest lines) that close every contract the book still holds that has expired by day (instruments.expired): a
+    long one sold, a short one bought back, ESTIMATED at Angel One's last price, for a correction from the contract note. With
+    no price, an option closes at 0 (out of the money it expires worthless) and a future at its average cost (no gain or loss
+    until corrected). A stock future or option settled by delivery brings shares the delivery reconcile then finds."""
+    events, lines = [], []
+    for t, p in sorted(book.positions("own").items()):
+        if not is_derivative(t) or not expired(expiry_of.get(t, ""), day, t) or p.qty == 0:
+            continue
+        price = price_of(t)
+        if price is None:  # an option shows none once worthless; a future settles near its last price, so without one its cost
+            price = 0.0 if is_option(t) else p.avg
+        qty, kind = abs(p.qty), "Sell" if p.qty > 0 else "Buy"
+        events.append(Event(book.portfolio, "own", day, kind, f"EXP-{t}-{expiry_of[t]}", {"ticker": t, "qty": qty, "price": price,
+                            "charges": 0.0, "cashDelta": qty * price if kind == "Sell" else -qty * price, "expiry": expiry_of[t]},
+                            "ESTIMATED", run_id))
+        lines.append(f"EXPIRED {t}: {'long' if p.qty > 0 else 'short'} {qty} closed at its expiry ({expiry_of[t]}) at an estimated "
+                     f"{price:.2f}; correct it from the contract note (corrections.csv)")
+    return events, lines

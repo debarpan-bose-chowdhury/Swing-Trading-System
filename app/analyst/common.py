@@ -58,8 +58,6 @@ def validate(cfg: dict) -> None:
                 raise ValueError(f"strategies.{regime}.{bucket}: top_n >= 0, lookback >= 1 and stock_trend_ma >= 0 (0 = no trend test) must be integers")
     if cfg["rebalance"]["schedule"] not in ("weekly", "monthly") or cfg["rebalance"]["execution"] != "monday_open":
         raise ValueError("rebalance: schedule weekly or monthly (the last weekly date of each month), execution monday_open")
-    if not _num(cfg["capital"]["floatingCapitalInr"]):
-        raise ValueError("capital.floatingCapitalInr must be a number of 0 or more")
     sel = cfg["selector"]
     if sel["maxStaleTradingDays"] != 0:
         raise ValueError("selector.maxStaleTradingDays: only 0 is supported (a ticker needs a row on the rebalance date)")

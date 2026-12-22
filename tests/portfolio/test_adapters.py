@@ -5,12 +5,12 @@ import math
 import pandas as pd
 import pytest
 
-from app.analyst import costs
-from app.analyst.common import load_config
-from portfolio.adapters.angelone import nse_symbol, observed_positions, tradebook_rows
-from portfolio.adapters.app_costs import AppCharges
+from portfolio.adapters.angelone import nse_symbol, observed_contracts, observed_positions, tradebook_rows, unknown_exchanges
 from portfolio.adapters.marketdata import StoreActions
+from portfolio.core import charges as costs
+from portfolio.core.charges import Charges
 from portfolio.core.events import validate
+from tests.portfolio.costs_fixture import COSTS
 
 DAY = "2026-08-03"
 
@@ -26,11 +26,21 @@ def test_series_suffix_matching_handles_hyphenated_symbols():
     assert nse_symbol("BAJAJ-AUTO-EQ", {"BAJAJ-AUTO"}) == "BAJAJ-AUTO"
 
 
-def test_tradebook_keeps_nse_delivery_fills_only():
-    rows = [tb("AAA-EQ", "BUY", 5, 100.0, "F1"), tb("BBB-EQ", "SELL", 2, 50.0, "F2", product="INTRADAY"), tb("CCC-EQ", "BUY", 1, 9.0, "F3", exchange="BSE")]
-    fills = tradebook_rows(rows, DAY, ())
-    assert [(f["key"], f["ticker"], f["side"], f["qty"], f["price"], f["fill_time"]) for f in fills] == [
-        ("FILL-2026-08-03-F1", "AAA", "BUY", 5, 100.0, "2026-08-03T10:15:00+05:30")]
+def test_tradebook_keeps_every_instrument_apart():
+    """Review point 2: BSE delivery shares are the NSE stock's; intraday trades and contracts get tickers of their own."""
+    rows = [tb("AAA-EQ", "BUY", 5, 100.0, "F1"), tb("BBB-EQ", "SELL", 2, 50.0, "F2", product="INTRADAY"),
+            tb("AAA", "BUY", 1, 99.0, "F3", exchange="BSE"),
+            {**tb("NIFTY30DEC2623000CE", "SELL", 75, 120.5, "F4", product="CARRYFORWARD", exchange="NFO"), "instrumenttype": "OPTIDX",
+             "expirydate": "30DEC2026"},
+            tb("XYZ", "BUY", 1, 1.0, "F5", exchange="NCDEXX")]
+    fills = tradebook_rows(rows, DAY, {"AAA"})
+    assert [(f["key"], f["ticker"], f["side"], f["qty"], f["exchange"], f["segment"], f.get("expiry")) for f in fills] == [
+        ("FILL-2026-08-03-F1", "AAA", "BUY", 5, "NSE", "DELIVERY", None),
+        ("FILL-2026-08-03-F2", "INTRADAY:BBB", "SELL", 2, "NSE", "INTRADAY", None),
+        ("FILL-2026-08-03-F3", "AAA", "BUY", 1, "BSE", "DELIVERY", None),
+        ("FILL-2026-08-03-F4", "NFO:NIFTY30DEC2623000CE", "SELL", 75, "NFO", "OPT", "2026-12-30")]
+    assert fills[0]["fill_time"] == "2026-08-03T10:15:00+05:30"
+    assert unknown_exchanges(rows) == ["NCDEXX"]
 
 
 def test_fill_key_falls_back_to_a_hash_and_is_stable():
@@ -50,9 +60,10 @@ def hold(symbol: str, qty: int, avg: float, t1: int = 0, exchange: str = "NSE") 
             "product": "DELIVERY"}
 
 
-def test_every_nse_holding_is_observed():
-    got = observed_positions([hold("AAA-EQ", 10, 100.0), hold("ZZZ-EQ", 3, 7.0), hold("BSEONLY", 4, 1.0, exchange="BSE")], [], ["quantity"], ())
-    assert got == {"AAA": (10, 100.0), "ZZZ": (3, 7.0)}
+def test_every_nse_and_bse_holding_is_observed():
+    got = observed_positions([hold("AAA-EQ", 10, 100.0), hold("ZZZ-EQ", 3, 7.0), hold("BSEONLY", 4, 1.0, exchange="BSE"),
+                              hold("FUND", 1, 1.0, exchange="NFO")], [], ["quantity"], ())
+    assert got == {"AAA": (10, 100.0), "ZZZ": (3, 7.0), "BSEONLY": (4, 1.0)}
 
 
 def test_positions_cover_shares_bought_today_that_holdings_do_not_show_yet():
@@ -67,9 +78,9 @@ def test_observed_quantity_fields_are_configurable_for_the_t1_rule():
 
 
 def test_group_charges_split_by_value():
-    cfg = load_config()["costs"]
+    cfg = COSTS
     rows = [{"qty": 10, "price": 100.0}, {"qty": 5, "price": 100.0}, {"qty": 5, "price": 104.0}]
-    shares = AppCharges(cfg).group("SELL", rows)
+    shares = Charges(cfg).group("SELL", rows)
     whole = costs.sell_charges(cfg, 2020.0)
     assert math.isclose(sum(shares), whole, abs_tol=1e-12) and shares[-1] == whole - shares[0] - shares[1]
     assert math.isclose(shares[0] / shares[1], 2.0)  # proportional to value
@@ -77,9 +88,9 @@ def test_group_charges_split_by_value():
 
 
 def test_group_charges_of_one_row_and_of_none():
-    cfg = load_config()["costs"]
-    assert AppCharges(cfg).group("BUY", [{"qty": 3, "price": 10.0}]) == [costs.buy_charges(cfg, 30.0)]
-    assert AppCharges(cfg).group("BUY", []) == []
+    cfg = COSTS
+    assert Charges(cfg).group("BUY", [{"qty": 3, "price": 10.0}]) == [costs.buy_charges(cfg, 30.0)]
+    assert Charges(cfg).group("BUY", []) == []
 
 
 def test_positions_missing_a_field_fail_naming_it():
@@ -87,14 +98,17 @@ def test_positions_missing_a_field_fail_naming_it():
         observed_positions([], [{"tradingsymbol": "A-EQ", "producttype": "DELIVERY"}], ["quantity"], ())
 
 
-def test_positions_on_another_exchange_are_ignored():
-    pos = [{"tradingsymbol": "BBB", "producttype": "DELIVERY", "netqty": "3", "avgnetprice": "50", "exchange": "BSE"}]
-    assert observed_positions([], pos, ["quantity"], ()) == {}
+def test_delivery_positions_on_nse_and_bse_add_up_and_contracts_are_apart():
+    pos = [{"tradingsymbol": "BBB", "producttype": "DELIVERY", "netqty": "3", "avgnetprice": "50", "exchange": "BSE"},
+           {"tradingsymbol": "BBB-EQ", "producttype": "DELIVERY", "netqty": "1", "avgnetprice": "54", "exchange": "NSE"},
+           {"tradingsymbol": "NIFTY30DEC26FUT", "producttype": "CARRYFORWARD", "netqty": "-75", "exchange": "NFO", "expirydate": "30DEC2026"}]
+    assert observed_positions([], pos, ["quantity"], ()) == {"BBB": (4, 51.0)}
+    assert observed_contracts(pos) == {"NFO:NIFTY30DEC26FUT": (-75, "2026-12-30")}
 
 
 def test_group_charges_refuse_a_bad_side():
     with pytest.raises(ValueError, match="side"):
-        AppCharges(load_config()["costs"]).group("SET", [{"qty": 1, "price": 1.0}])
+        Charges(COSTS).group("SET", [{"qty": 1, "price": 1.0}])
 
 
 class FakeMarketData:

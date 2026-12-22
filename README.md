@@ -85,8 +85,8 @@ same date is a no-op unless `--force`, which renames the old file `targets_{date
 
 Configuration: `app/config/analyst.json`. The `limits` block in the target file is informational: the Risk Manager ignores it and takes
 its limits from `risk.json`. While `"placeholders"` is `true` Signals refuses to run. The committed file holds the
-owner's values, so before the first live run confirm the strategy values, composition and floating capital
-(`capital.floatingCapitalInr`) against your own.
+owner's values, so before the first live run confirm the strategy values and composition against your own. Capital
+is the portfolio record's NAV (its cash flows and holdings); there is no typed-in capital figure.
 `app/config/seed_positions.csv` (header only) is read by the portfolio's first sync.
 
 **Secrets** (Angel One and SMTP) are environment variables, never files in the repo, data or config folders. (The market data

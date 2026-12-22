@@ -22,10 +22,11 @@ from portfolio.core.events import Event
 from portfolio.core.money import Rounding
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.view import PortfolioView, view_of
+from portfolio.errors import Busy, Gate, Refused  # noqa: F401 - public: what the API raises (exit 2, 3, 1)
 from portfolio.store import replay
 
-__all__ = ["Book", "Event", "Portfolio", "PortfolioView", "Rounding", "RunRecord", "charges", "check_cash_flows", "check_inputs", "exists",
-           "open_portfolio", "run_sync"]
+__all__ = ["Book", "Busy", "Event", "Gate", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord", "charges",
+           "check_cash_flows", "check_inputs", "exists", "open_portfolio", "run_sync"]
 
 
 class Portfolio:
@@ -91,6 +92,24 @@ class Portfolio:
             snapshot = {"day": day, "state": book.snapshot()} if day else None
             return self.store.append(events, run, snapshot)
 
+    def go_live(self, strategy: str, version: str | None, day: str, run: RunRecord) -> bool:
+        """Record that strategy (at version) runs this portfolio's strategy part from day on, when it is not the one recorded
+        already (ADR 0013). The caller reads it from account.json as accepted; the record keeps each change with its date, so
+        every result can be told apart by the strategy that made it. Returns whether a change was recorded."""
+        def build(p: "Portfolio") -> list[Event]:
+            now = p.book().live_strategy()
+            if now is not None and (now[1], now[2]) == (strategy, version):
+                return []
+            return [Event(self.name, "strategy", day, "GoLive", f"GOLIVE-{day}-{strategy}-{version or 'any'}",
+                          {"strategy": strategy, "version": version}, "MANUAL")]
+
+        return bool(self.record_with(build, run))
+
+    def live_strategy(self) -> dict | None:
+        """{strategy, version, since} of the strategy that runs the strategy part now, or None before the first go-live."""
+        now = self.book().live_strategy()
+        return None if now is None else {"strategy": now[1], "version": now[2], "since": now[0]}
+
     def last_sync(self) -> RunRecord | None:
         """The newest sync run row (ok, partial or failed), or None: the risk gate's input."""
         runs = self.store.runs("sync")
@@ -111,22 +130,23 @@ class Portfolio:
         return max(good) if good else None
 
 
-def charges(cfg: Mapping | None = None):  # noqa: ANN201 - adapters.app_costs.AppCharges, imported lazily (the API loads no cost model until asked)
-    """The cost model of the configured costsFile as the sync charges fills; ValueError when it has no costs block."""
-    from app.fileio import read_json
-    from portfolio.adapters.app_costs import AppCharges
+def charges(cfg: Mapping | None = None):  # noqa: ANN201 - core.charges.Charges, imported lazily (the API loads no cost model until asked)
+    """The cost model the sync charges fills with: NSE delivery from the configured costsFile, every other segment from the
+    config's segmentCosts; ValueError when the costsFile has no costs block."""
+    from portfolio.core.charges import Charges
+    from portfolio.files import read_json
 
     cfg = cfg if cfg is not None else config.load_config()
     costs = read_json(Path(cfg["costsFile"]))
     if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
         raise ValueError(f"{cfg['costsFile']}: no costs block")
-    return AppCharges(costs["costs"])
+    return Charges(costs["costs"], cfg["segmentCosts"])
 
 
 def check_inputs(today: str, env: Mapping[str, str] | None = None) -> list[str]:
     """What a sync will read, read now with no network and no writes: the config, the home, the seed and cash-flow files and the
     cost model. A problem is a ValueError naming it; the returned notes name what only a sync needs (the broker secrets, by name)."""
-    from portfolio.adapters.marketdata import broker_secrets
+    from portfolio.credentials import broker_secrets
     from portfolio.services import inputs
     from portfolio.store.sqlite import check_home
 
@@ -149,7 +169,8 @@ def run_sync(now, log, report, force: bool = False, env: Mapping[str, str] | Non
     from argparse import Namespace
 
     from portfolio.adapters.angelone import AngelOne
-    from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market, reading
+    from portfolio.adapters.marketdata import StoreActions, open_market, reading
+    from portfolio.credentials import broker_secrets
     from portfolio.services.sync import sync
     from portfolio.store.sqlite import SqliteStore
 

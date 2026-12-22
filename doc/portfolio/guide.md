@@ -11,8 +11,12 @@ it · 12 Exit codes
 
 ## 1. What it does
 
-- Every evening the sync logs in to Angel One with the read-only client, records the day's NSE delivery fills, the market
-  data store's splits, bonus issues and dividends, and your cash flows, and checks the result against Angel One's holdings.
+- Every evening the sync logs in to Angel One with the read-only client, records the day's fills of every instrument
+  (delivery shares on NSE and BSE, intraday trades, futures and options, currency and commodities), the market data store's
+  splits, bonus issues and dividends, and your cash flows, and checks the result against Angel One's holdings and positions.
+- Shares bought on BSE are the same stock as on NSE. Intraday trades (`INTRADAY:<symbol>`) and contracts
+  (`NFO:NIFTY30DEC2623000CE`) are always your own part's, can be sold short, and close at expiry at Angel One's last price
+  as an estimate you can correct (ADR 0012).
 - Every holding is recorded, in one of two parts: the **strategy** part (the strategy's book, cash, NAV and decisions) and
   your **own** part (valued and shown, never sold or sized by a strategy, and holding no cash).
 - Every buy is a lot with its own date and price; a sale uses the oldest lots first (the demat rule). Strategies still see
@@ -54,7 +58,8 @@ setx PORTFOLIO_HOME D:\Portfolio
 | `home` | null | The record's folder (section 2) |
 | `seedFile` | `app/config/seed_positions.csv` | Holdings you had before the record started; read on the first sync only |
 | `cashFlowsFile` | `app/config/cash_flows.csv` | Opening cash, deposits and withdrawals |
-| `costsFile` | `app/config/analyst.json` | The cost model (its `costs` block) the charges come from |
+| `costsFile` | `app/config/analyst.json` | The cost model (its `costs` block) NSE delivery charges come from, and the brokerage, SEBI, GST and DP every segment uses |
+| `segmentCosts` | Angel One's rates of 22 Dec 2026 | What differs for BSE delivery, intraday, futures, options, currency and commodities: exchange charge by exchange, STT or CTT, stamp duty, IPFT, and brokerage `equity` (the costs block's percentage model) or `flat` (₹20 an order). Update `asOf` when you change them |
 | `ignoreSymbols` | [] | Tickers always routed to your own part |
 | `observedQtyFields` | ["quantity"] | Which holdings fields count as held shares |
 | `snapshotRetentionDays`, `backupRetentionDays` | 90, 30 | How long raw replies and backups are kept |
@@ -65,34 +70,38 @@ setx PORTFOLIO_HOME D:\Portfolio
 
 A relative path is read from the repository folder. A file the settings name must be inside the repository, the record's
 home or the folder of your `PORTFOLIO_CONFIG` file; anywhere else is refused by name. Secrets are never in the settings: the `ANGEL_*` values come from the
-environment or `marketdata/credentials.env`, the same account and file the market data module uses.
+environment or the market data module's credentials file (the one `MARKETDATA_CREDENTIALS` names, else
+`marketdata/credentials.env`): the same account and the same file.
 
 ## 4. First sync on Beast
 
 The record starts fresh: nothing is imported from the old `app/data/analyst/ledger` files, and the risk run's own history
 starts again with it.
 
-1. Pull the branch and update the environment, in the repository folder:
+1. Pull the branch and update the environments, in the repository folder (the portfolio has its own, ADR 0011; the app's
+   still imports it):
    ```
    git pull
    uv sync --frozen
+   uv sync --frozen --project portfolio
    ```
 2. Fill `app/config/seed_positions.csv` with what you held before today (`ticker,qty,entry_date,entry_price`, from contract
    notes) and add a `part` column with `own` on the rows that are yours and not the strategy's (default `strategy`). A holding
    left out comes in as UNSEEDED in your own part at Angel One's average price; move it later if it is the strategy's
    (section 6).
 3. Put one `OPENING` row in `app/config/cash_flows.csv`: the strategy's cash on the first day.
-4. If an old risk history exists, move it out of the risk folder (the risk run refuses to continue it on the new record):
-   `app\data\risk\nav\nav_actual.csv`, `nav_shadow.csv` and the folders `app\data\risk\state` and `app\data\risk\shadow`.
+4. If an old risk history exists, move the folders `app\data\risk\state` and `app\data\risk\shadow` out of the risk folder (the
+   risk run refuses to continue their ladder state on the new record). Old `nav_actual.csv` and `nav_shadow.csv` files are no
+   longer read: the NAV history is the record's.
 5. Check the inputs (no network, no writes):
    ```
-   .venv\Scripts\python.exe -m portfolio check
+   portfolio\.venv\Scripts\python.exe -m portfolio check
    ```
 6. Run the first sync, then read the record back:
    ```
-   .venv\Scripts\python.exe -m portfolio sync
-   .venv\Scripts\python.exe -m portfolio status
-   .venv\Scripts\python.exe -m portfolio verify
+   portfolio\.venv\Scripts\python.exe -m portfolio sync
+   portfolio\.venv\Scripts\python.exe -m portfolio status
+   portfolio\.venv\Scripts\python.exe -m portfolio verify
    ```
    `status` should show both parts with the quantities Angel One shows, and `verify` should say the record verifies.
 7. Schedule the daily sync (section 5) and, if the old Ledger task is still in Task Scheduler, delete it.
@@ -103,8 +112,8 @@ The sync schedules itself, as the market data update does (ADR 0010). Install th
 in the repository folder:
 
 ```
-.venv\Scripts\python.exe -m portfolio schedule --install
-.venv\Scripts\python.exe -m portfolio schedule --show
+portfolio\.venv\Scripts\python.exe -m portfolio schedule --install
+portfolio\.venv\Scripts\python.exe -m portfolio schedule --show
 ```
 
 The task "Portfolio Sync" runs daily at 16:30 IST and every 30 minutes until 23:30, at start-up and at log-on; a start missed
@@ -112,14 +121,19 @@ while the PC was off runs as soon as it is back. So the day is synced if the PC 
 moves the start; `schedule --remove` deletes the task. The old Ledger stage is gone: delete its task in Task Scheduler
 (`schtasks /Delete /TN "<its name>"`).
 
+The task runs the portfolio's own environment, `portfolio\.venv` (ADR 0011), so make it first with
+`uv sync --frozen --project portfolio`; `schedule --install` refuses until it exists. A task you installed before this change
+still runs the repository's `.venv` and keeps working, but install it again once `portfolio\.venv` exists so it runs the
+portfolio's own.
+
 The task runs `python -m portfolio sync --scheduled`, which exits 0 before `syncAfter` (15:45), on a non-trading day, on a day
 already synced, and when busy or not ready (the next trigger tries again), so Task Scheduler's result is 1 only for a real
 failure. After a sync that ran it mails its lines to the `mail` block of `mailFile`; a retry that ends with the same status and
 lines (a failure or a partial day that has not changed) is not mailed again. You can also run it by hand:
 
 ```
-.venv\Scripts\python.exe -m portfolio sync
-.venv\Scripts\python.exe -m portfolio sync --force
+portfolio\.venv\Scripts\python.exe -m portfolio sync
+portfolio\.venv\Scripts\python.exe -m portfolio sync --force
 ```
 
 `--force` syncs a day again; nothing is added twice. The risk run waits for a good sync of its day: it is a gate (exit 3,
@@ -135,7 +149,7 @@ name, so add a new row instead. A bad number, date or column is refused naming t
 | `app/config/cash_flows.csv` | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store |
 | `app/config/seed_positions.csv` | ticker, qty, entry_date, entry_price, part | First sync only |
 | `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves |
-| `<home>\inputs\corrections.csv` | trade_id, exit_price, exit_date | Fixes an ESTIMATED sale with the real price and date (trade_id as `journal.csv` shows it) |
+| `<home>\inputs\corrections.csv` | trade_id, exit_price, exit_date | Fixes an ESTIMATED trade with the real price and date (trade_id as `journal.csv` shows it; for a short closed at expiry, the buy-back price) |
 | `<home>\inputs\notes.csv` | trade_id, notes, reason, tags | Your notes, shown in `journal.csv`; they change nothing in the record |
 
 ## 7. The Excel copies
@@ -152,9 +166,9 @@ nothing.
 ## 8. Check it
 
 ```
-.venv\Scripts\python.exe -m portfolio status
-.venv\Scripts\python.exe -m portfolio status --json
-.venv\Scripts\python.exe -m portfolio verify
+portfolio\.venv\Scripts\python.exe -m portfolio status
+portfolio\.venv\Scripts\python.exe -m portfolio status --json
+portfolio\.venv\Scripts\python.exe -m portfolio verify
 ```
 
 `status` shows the last sync, both parts, cash, ESTIMATED sales awaiting a correction, and whether the record verifies.
@@ -164,19 +178,35 @@ bad row when one fails.
 ### The end-to-end test
 
 `python -m tests.portfolio_e2e` plays the module as a person would, on this PC: the real commands, the real Angel One account
-(read-only) and the real market data store, with a test record of its own in `C:\PortfolioE2E` (never the live record). It
-writes its own seed slightly off from your real holdings to show an unseeded holding, a missed buy and a missed sale, then plays
-14 scenarios: the command line, the go-live sync, reruns, a correction, a move and notes, cash flows, the scheduled mode, two
-writers at once, a hand-edited record and its restore, settings a person gets wrong, a missing secret, what a strategy reads,
-and the logs. Run it on a trading day, when no market data update or fill is running:
+(read-only: the client has no order route) and the real market data store, in a test folder of its own, `C:\PortfolioE2E`
+(never the live record). It keeps two test records there:
+
+- `live-test`: a record on the real store, its seed written slightly off from your real holdings so an unseeded holding, a
+  missed buy and a missed sale show. Scenarios 1 to 14: the command line, the go-live sync, reruns, a correction, a move and
+  notes, cash flows, the scheduled mode, two writers at once, a hand-edited record and its restore, settings a person gets
+  wrong, a missing secret, what a strategy reads, and the logs.
+- `corp-test`: a record on a small copy of the store (`corp-market`), where a holiday, a dividend, a split and a bonus are added
+  to some of your holdings (none of them real, so Angel One never credits them) and the store is made busy, then empty.
+  Scenarios 15 to 21.
+
+On each of the next two or three trading days, `--continue` carries both records on: the daily sync and the daily task (23,
+24), and how the added actions settle (22): credits that wait and then turn overdue, a split inferred from Angel One and
+replaced when the store learns it was a bonus. Run it on a trading day after the market closes, when no market data fill or
+update is running:
 
 ```
 .venv\Scripts\python.exe -m tests.portfolio_e2e
+.venv\Scripts\python.exe -m tests.portfolio_e2e --continue
 .venv\Scripts\python.exe -m tests.portfolio_e2e --fresh
 ```
 
-The report, `C:\PortfolioE2E\e2e-report\portfolio_e2e_<date>_<time>.md`, lists each fix it asks for, then every check. `--fresh`
-starts again in a test home it made before. Exit 0: every check passed; 1: it asks for a fix; 2: it could not start.
+The end-to-end runner uses the repository's environment (`.venv`, which holds the portfolio and its test helpers), not the
+task's `portfolio\.venv`; the portfolio's code and packages are the same in both.
+
+Each run writes `C:\PortfolioE2E\e2e-report\portfolio_e2e_<date>_<time>.md`: each defect numbered (DEF-01, ...) with its
+severity, the steps to repeat it, what was expected, what was seen and the fix it needs, then every check. `--fresh` empties a
+test folder the runner made before and starts day 1 again. Exit 0: every check passed; 1: it found a defect; 2: it could not
+start.
 
 ## 9. What the sync lines mean
 
@@ -192,6 +222,14 @@ starts again in a test home it made before. Exit 0: every check passed; 1: it as
 | `INFERRED_SPLIT` | The store still had nothing after `actionGraceDays`, so a split at Angel One's ratio was booked (source BROKER_AVG); if the store later has the action, the sync replaces this one with it | Nothing; check the ratio if it looks odd |
 | `UNPRICED` | A missing buy with no usable price; nothing booked | Look at the ticker |
 | `SELL_WITHOUT_SIGNAL` | A sale with no open sell order, booked from the strategy part | Move it back with `moves.csv` if it was yours |
+| `EXPIRED` | A contract reached its expiry; closed at Angel One's last price (0 if none) as an ESTIMATED trade | Add the settlement price in `corrections.csv` |
+| `CONTRACT_GAP` | Angel One's net position in a contract differs from the record; booked as an ESTIMATED trade at the last price | Add the real price in `corrections.csv` |
+| `CONTRACT_UNPRICED` | A contract gap with no known price; nothing booked | Look at the contract |
+| `INTRADAY_SHORT_OPEN` | Shares sold intraday and not bought back by the day's end | Check with Angel One |
+| `EVENING SESSION open` | You hold a currency or commodity contract, or traded one today, and its exchange is still open; the run is partial and the task runs again | Nothing |
+| `CHECK_UNITS` | A currency or commodity fill, recorded with its quantity as units | Check the contract note once; tell Claude if it counts lots |
+| `BSE_SYMBOL` | A BSE delivery fill under a symbol the store does not know; recorded on its own, valued at Angel One's price | Tell Claude if it is an NSE stock under another name |
+| `TRADES NOT RECORDED` | Fills on an exchange the sync does not know; the run is partial | Tell Claude, and book them by hand until then |
 | `FLAG ...` | A rule the book applied (a sale capped at what was held, a fraction of a share paid in cash) | Read the line |
 
 A failed fetch makes the run partial, never half written: the next run catches up.
@@ -204,6 +242,8 @@ A failed fetch makes the run partial, never half written: the next run catches u
   With nothing running, copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
   next sync's holdings check brings back what changed since that backup as MISSED_BUY or MISSED_SELL lines (Angel One's
   tradebook shows only the day's own fills).
+- **`FAILED: tradebook` or `FAILED: holdings` in the digest:** the run is partial and skips the holdings check. The scheduled
+  retry, or `python -m portfolio sync` later the same day, fetches it again and books the day's fills once.
 - **A wrong part:** add a row to `moves.csv`. **A wrong estimated price:** add a row to `corrections.csv`.
 
 ## 11. For code that reads it
@@ -218,6 +258,10 @@ with open_portfolio("live") as p:          # read-only by default
     book = p.book(upto="2026-09-25")      # the record as of that day
     view = p.view("2026-09-25", closes)
 ```
+
+The live run records which strategy runs the live portfolio, and from when, with `p.go_live(strategy, version, day, run)`
+(ADR 0013): only a change is recorded. `p.live_strategy()` and `python -m portfolio status` show it; each paper strategy's
+portfolio keeps its own.
 
 `app.shared.record` is the live app's one meeting point with it. The backtest uses `portfolio.sim.SimLedger`, which folds the
 same core's book with no store.

@@ -20,6 +20,7 @@ portfolio/
     book.py      Book: the state of one portfolio; fold(events) moves it; snapshot()/restore()
     money.py     Rounding: PER_FILL (live, shadow) or PER_SESSION (the backtest's compat mode)
     valuation.py positions value, NAV row, external flow, time-weighted index, NAV jump
+    charges.py   Charges: Angel One's delivery charges per (ticker, day, side) group (a copy of the app's formula)
     view.py      PortfolioView, the read-only snapshot a strategy gets
     routing.py   which part a broker fill belongs to
     reconcile.py the book against the broker's quantities -> adjustment events
@@ -29,27 +30,33 @@ portfolio/
     replay.py    load a book from the newest snapshot plus the events after it; as of a day; check a snapshot
   adapters/      the only modules that touch the outside
     angelone.py  the read-only Angel One client and its readers (tradebook rows, observed holdings, NSE symbols)
-    marketdata.py StoreActions (corporate actions, closes, the calendar), and the sync task and mail through marketdata
-    app_costs.py AppCharges: the app's one cost model, charged per (ticker, day, side) group
+    marketdata.py StoreActions (corporate actions, closes, the calendar) through marketdata.api only
   services/
     sync.py      the daily broker sync
     inputs.py    your input files (cash flows, seed, moves, corrections, notes)
     exports.py   the Excel copies
+    schedule.py  the "Portfolio Sync" Windows task (its own copy of market data's layout)
+    mailer.py    the sync's digest by mail
   api.py         the public entry point (open_portfolio, run_sync, check_inputs, exists)
   sim.py         SimLedger: the backtest's ledger over the same core
   cli.py         python -m portfolio sync [--scheduled] | schedule | status | verify | export | check
+  errors.py      exit codes, Busy, Gate, Refused, the parser (a copy of app/cli.py)
+  files.py       atomic writer, strict JSON reader, the writer lock (a copy of app/fileio.py)
+  credentials.py the Angel One secrets: environment, then the one credentials file
+  pyproject.toml, uv.lock  its own environment (ADR 0011); Dockerfile.portfolio at the root builds its image
   config.py, config.json  settings and the PORTFOLIO_CONFIG overlay
 ```
 
 ## 3. Boundaries
 
 - `portfolio/core` imports only the standard library (`tests/portfolio/test_boundary.py`).
-- The rest of `portfolio/` imports the standard library, pandas and requests, `app.cli` and `app.fileio`; the cost model
-  only in `adapters/app_costs.py`, and `marketdata` only in `adapters/marketdata.py`.
+- The rest of `portfolio/` imports the standard library, pandas and requests, and `marketdata.api` only in
+  `adapters/marketdata.py`; nothing from `app/` (ADR 0011). Its copies of app's exit codes, writer and lock, and charge
+  formula are checked against the originals (`tests/hpo/test_fileio_contract.py`, `tests/app/test_conventions.py`).
 - `app/`, `backtest/` and `hpo/` reach the portfolio through `portfolio.api`, its adapters, `portfolio.sim` and the pure
   core, never its store, services or config (`tests/app/test_conventions.py`, `test_layers`). In the live app,
   `app.shared.record` is the one module that turns the record into the frames the risk run and the evaluator read.
-- No new package: SQLite is in the standard library.
+- No new package: SQLite is in the standard library. Its own environment pins the root lock's versions.
 
 ## 4. The events
 
@@ -102,17 +109,26 @@ start-up and at log-on, so a day is synced at least once if the PC is on that ev
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply.
 3. First sync: SEED buys from the seed file (no cash moves).
 4. Cash flows; the store's corporate actions for the held tickers over a window starting `actionGraceDays` before today (or
-   before an inferred split, or at the last sync if earlier), so an action the store learns late is still booked, once by its
-   key, each on the lots bought before its ex-date. A store split or bonus for a ticker with an inferred split dated on or
-   after its ex-date reverses that one first (ADR 0009).
-5. The day's NSE delivery fills, routed to a part (`core/routing.py`): a buy goes to the strategy part when an open buy
-   order or a strategy holding names the ticker, else to your own part; a sale comes from the strategy part when an open
-   sell order names it, else from your own part if it holds it, else from the strategy part, flagged. Charges per
-   (ticker, day, side) group, split by value.
+   before an inferred split, or at the last sync if earlier), never before the day before the first reconciled sync, so an action the
+   store learns late is still booked, once by its key, each on the lots bought before its ex-date. The first sync books the
+   seeded tickers' actions with the go-live day as their ex-date: the seeded holdings do not show them yet. A store split or
+   bonus for a ticker with an inferred split dated on or after its ex-date reverses that one first (ADR 0009).
+5. The day's fills of every instrument (ADR 0012, `core/instruments.py`). Delivery shares, NSE and BSE together, are routed to a part
+   (`core/routing.py`): a buy is the strategy part's while the stock is on
+   its buy list and for 1 trading day after the signal that drops it, up to the quantity the newest listing asks for; shares above that,
+   and any buy with no listing, are your own part's (a fill split in two keeps its key for the strategy share and adds
+   `-OWN` for the rest). A sale comes from the strategy part when an open sell order names it, else from your own part if it
+   holds it, else from the strategy part, flagged. Intraday trades (`INTRADAY:<symbol>`) and contracts
+   (`<exchange>:<tradingsymbol>`) go to your own part and may go short; an intraday buy left open was converted to delivery
+   and joins your own part's shares. Charges per (ticker, day, side) group at the segment's rates, split by value. A missed
+   buy found by reconcile is routed the same way.
 6. Moves and corrections from the input files.
-7. Reconcile the book with Angel One's holdings by quantity (`core/reconcile.py`): MISSED_BUY, MISSED_SELL, UNSEEDED,
+7. Contracts that have expired are closed at Angel One's last price, ESTIMATED (`close_expired`); open contracts are
+   reconciled with the net positions (`reconcile_contracts`, CONTRACT_GAP). Reconcile the delivery shares with Angel One's
+   holdings by quantity (`core/reconcile.py`): MISSED_BUY, MISSED_SELL, UNSEEDED,
    UNPRICED held back unbooked, and for a gap a split or bonus explains AWAITING_CREDIT, CREDIT_OVERDUE, AWAITING_STORE or,
-   after the grace, INFERRED_SPLIT (ADR 0009).
+   after the grace, INFERRED_SPLIT (ADR 0009). Skipped when the holdings or the tradebook did not come (the run is partial):
+   without the day's fills, today's trades would look missed, and the retry that fetches them would book them twice.
 8. Append everything with the run row and a snapshot; then exports, backup and housekeeping.
 
 The risk run's gate reads the newest sync run row: it waits until the sync for its day is ok or partial.

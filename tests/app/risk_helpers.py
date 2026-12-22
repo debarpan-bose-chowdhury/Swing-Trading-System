@@ -20,7 +20,7 @@ from app.analyst import costs
 from app.risk import run as risk_run
 from app.risk import surveillance as risk_surveillance
 from app.risk.common import Account, Context, Report, load_config
-from app.shared import market
+from app.shared import market, record
 from app.shared.clock import IST
 from app.shared.files import read_json_or_none
 from app.shared.market import COLS
@@ -248,7 +248,7 @@ class Env(unittest.TestCase):
     def portfolio(self, book=None, cash=700000.0) -> Account:
         df = pd.DataFrame(self._book_rows, columns=BOOK_COLS[:5]) if book is None else book
         df = df.astype({"qty": "int64", "avg_price": "float64"})
-        return Account("actual", self.risk / "state", self.risk / "nav" / "nav_actual.csv", self.risk / "signals", df, cash)
+        return Account("actual", self.risk / "state", pd.DataFrame(columns=record.NAV_COLS), self.risk / "signals", df, cash)
 
     def run_risk(self, now=NOW, force=False):
         self.mark_nav_history()
@@ -257,21 +257,28 @@ class Env(unittest.TestCase):
         return report
 
     def mark_nav_history(self):
-        """A NAV history the test wrote itself counts as the record's own: one Valued event from its last row (the run refuses an
-        old history the record has no NAV row for)."""
-        path = self.risk / "nav" / "nav_actual.csv"
-        if not path.exists():
-            return
-        rows = pd.read_csv(path, dtype=str)
-        if rows.empty:
-            return
-        with pstore.SqliteStore.open(self.home) as store:
-            if any(e.kind == "Valued" for _, e in store.events("live")):
-                return
-            last = rows.iloc[-1]
-            e = Event("live", "strategy", last.date, "Valued", f"VAL-{last.date}-test", {"closes": {}, "positionsValue": float(last.positions_value),
-                      "nav": float(last.nav), "flow": float(last.flow), "twrIndex": float(last.twr_index)}, "MANUAL")
-            store.append([e], RunRecord(f"test-nav-{last.date}", "risk", last.date, last.date, "ok", {"day": last.date}))
+        """A NAV history a test wrote as the old file (nav_actual.csv, nav_shadow.csv) becomes the record's own: a Valued event
+        per row, and the file goes (the run reads the record's history only)."""
+        for name, file in (("live", "nav_actual.csv"), ("shadow", "nav_shadow.csv")):
+            path = self.risk / "nav" / file
+            if not path.exists():
+                continue
+            rows = pd.read_csv(path, dtype=str)
+            with pstore.SqliteStore.open(self.home) as store:
+                have = {e.day for _, e in store.events(name) if e.kind == "Valued"}
+                events = [Event(name, "strategy", r.date, "Valued", f"VAL-{r.date}-test", {
+                    "closes": {}, "positionsValue": float(r.positions_value), "nav": float(r.nav), "flow": float(r.flow),
+                    "twrIndex": float(r.twr_index), "cash": float(r.cash), "benchClose": float(r.bench_close),
+                    "activeRegime": str(r.active_regime), "rung": int(float(r.rung))}, "MANUAL") for r in rows.itertuples() if r.date not in have]
+                if events:
+                    store.append(events, RunRecord(f"test-nav-{name}-{events[-1].day}", "risk", events[-1].day, events[-1].day, "ok",
+                                                   {"day": events[-1].day}))
+            path.unlink()
+
+    def nav_rows(self, name="live") -> pd.DataFrame:
+        """The record's NAV history of the live or the shadow portfolio."""
+        with record.open_record(name) as r:
+            return record.nav_history(r.book())
 
     def signals(self, day=None):
         return read_json_or_none(self.risk / "signals" / f"signals_{day or self.asof}.json")

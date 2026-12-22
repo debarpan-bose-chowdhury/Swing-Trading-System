@@ -3,25 +3,24 @@
 import argparse
 import json
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from app.analyst.common import load_config
-from app.cli import Busy
-from app.fileio import exclusive_lock
 from portfolio.adapters.angelone import BrokerError, LoginFailed
-from portfolio.adapters.app_costs import AppCharges
+from portfolio.core.charges import Charges
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
+from portfolio.errors import Busy
+from portfolio.files import exclusive_lock
 from portfolio.services import sync as sync_mod
 from portfolio.services.sync import SyncReport, sync
 from portfolio.store import replay
 from portfolio.store.sqlite import LOCK, SqliteStore
+from tests.portfolio.costs_fixture import COSTS
 
 LOG = logging.getLogger("test.sync")
-COSTS = load_config()["costs"]
 MON, TUE, WED = "2026-09-21", "2026-09-22", "2026-09-23"
 IST = datetime.fromisoformat("2026-09-21T16:30:00+05:30").tzinfo
 
@@ -75,6 +74,12 @@ class FakeMarket:
     def symbols(self):
         return frozenset({"AAA", "BBB", "CCC", "BAJAJ-AUTO"})
 
+    def next_trading_day(self, day):
+        d = date.fromisoformat(day) + timedelta(days=1)
+        while not self.is_trading_day(d.isoformat()):
+            d += timedelta(days=1)
+        return d.isoformat()
+
     def actions(self, tickers, after, upto):
         return [e for e in self.acts if e.get("ticker") in set(tickers) and after < e.day <= upto]
 
@@ -102,7 +107,7 @@ class Env:
 
     def day(self, day: str, broker: FakeBroker, force: bool = False) -> SyncReport:
         report = SyncReport()
-        sync(self.cfg, at(day), LOG, report, argparse.Namespace(force=force), broker, self.market, self.store, AppCharges(COSTS))
+        sync(self.cfg, at(day), LOG, report, argparse.Namespace(force=force), broker, self.market, self.store, Charges(COSTS))
         return report
 
     def book(self):
@@ -136,7 +141,7 @@ def test_first_sync_seeds_records_fills_and_reconciles(env):
     assert (r.status(), broker.logged_out, broker.calls) == ("ok", True, ["tradebook", "positions", "holdings"])
     assert {t: p.qty for t, p in b.positions("strategy").items()} == {"AAA": 10, "BBB": 5}
     assert {t: (p.qty, p.entry_source) for t, p in b.positions("own").items()} == {"BAJAJ-AUTO": (2, "SEED"), "CCC": (7, "UNKNOWN")}
-    charges = AppCharges(COSTS).total("BUY", 3 * 50.0 + 2 * 51.0)
+    charges = Charges(COSTS).total("BUY", 3 * 50.0 + 2 * 51.0)
     assert b.cash == round(300000 - 252.0 - charges, 2)  # one charge for the two fills of one order; seeds move no cash
     assert any(line.startswith("UNSEEDED CCC") for line in r.lines)
     assert (env.home / "snapshots" / f"holdings_{MON}.json").exists() and (env.home / "backups" / f"portfolio_{MON}.sqlite").exists()
@@ -194,6 +199,23 @@ def test_store_dividend_applied_once(env):
 
 def split(day: str, ratio: float = 2.0, kind: str = "Split") -> Event:
     return Event("live", "strategy", day, kind, f"ACT-AAA-{day}-{kind.lower()}", {"ticker": "AAA", "ratio": ratio}, "STORE_ACTION")
+
+
+def test_a_split_on_the_go_live_day_is_booked_on_the_seed(env):
+    """An action with the first sync's own day as its ex-date was skipped (the seed was taken as showing it), so a split the
+    depository had not credited yet left the record a split behind (found by the end-to-end test)."""
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price\nAAA,10,2026-08-01,100\n", encoding="utf-8")
+    env.market.acts.append(split(MON))
+    r = env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))
+    assert env.book().held("AAA") == 20 and any(line.startswith("AWAITING_CREDIT AAA") for line in r.lines)
+
+
+def test_an_action_on_the_go_live_day_the_store_learns_later_is_still_booked(env):
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price\nAAA,10,2026-08-01,100\n", encoding="utf-8")
+    env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.market.acts.append(split(MON))  # the store learns of it after the first sync
+    r = env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]), force=True)
+    assert env.book().held("AAA") == 20 and any(line.startswith("AWAITING_CREDIT AAA") for line in r.lines)
 
 
 def test_split_the_broker_credits_late_waits_without_a_trade(env):
@@ -289,7 +311,7 @@ def test_failed_tradebook_is_partial_and_the_next_run_reconciles_by_difference(e
     assert r.status() == "partial"
     env.market.closes_by[("AAA", WED)] = 108.0
     r = env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 14, 102.0)]))  # Tuesday's 4 shares were never fetched
-    assert any(line.startswith("MISSED_BUY AAA") for line in r.lines) and env.book().held("AAA") == 14
+    assert any(line.startswith("MISSED_BUY AAA") for line in r.lines) and (env.book().held("AAA"), env.book().held("AAA", "own")) == (10, 4)
 
 
 def test_a_sale_and_a_missed_buy_of_one_ticker_on_one_day_replay_alike(env):
@@ -297,7 +319,8 @@ def test_a_sale_and_a_missed_buy_of_one_ticker_on_one_day_replay_alike(env):
     env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
     env.market.closes_by[("AAA", TUE)] = 104.0
     env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 104.0, "2")], holdings=[hold("AAA-EQ", 10, 104.0)]))
-    assert env.book().held("AAA") == 10 and env.store.verify().ok
+    # the 4 shares bought back are above the signal's 10 (all filled on Monday): Deba's part
+    assert (env.book().held("AAA"), env.book().held("AAA", "own")) == (6, 4) and env.store.verify().ok
 
 
 def test_missed_trading_days_are_listed(env):
@@ -392,3 +415,53 @@ def test_sell_without_signal_is_named(env):
     r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 110.0, "2")], holdings=[hold("AAA-EQ", 6, 100.0)]))
     assert any(line.startswith("SELL_WITHOUT_SIGNAL AAA") for line in r.lines)
     assert env.book().held("AAA") == 6 and json.loads((env.home / "snapshots" / f"tradebook_{TUE}.json").read_text())["rows"]
+
+
+def test_a_failed_tradebook_skips_reconciliation_so_a_retry_books_the_days_fills_once(env):
+    env.intent("AAA", "BUY", 14)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    r = env.day(TUE, FakeBroker(fail={"tradebook"}, holdings=[hold("AAA-EQ", 14, 100.6)]))
+    assert r.status() == "partial" and env.book().held("AAA") == 10 and not any(line.startswith("MISSED") for line in r.lines)
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 4, 102.0, "2")], holdings=[hold("AAA-EQ", 14, 100.6)]))  # the retry
+    assert r.status() == "ok" and env.book().held("AAA") == 14 and not any(line.startswith("MISSED") for line in r.lines)
+
+
+def test_a_go_live_day_split_of_an_unseeded_holding_is_inferred_not_left_owed(env):
+    env.cfg["actionGraceDays"] = 2
+    """A holding the seed left out is first booked on the go-live day itself, so a split with that ex-date scales nothing; it
+    must not make reconcile wait for a credit it cannot explain (the review found it owed and held back for ever)."""
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price\nBBB,5,2026-08-01,100\n", encoding="utf-8")
+    env.market.acts.append(split(MON))
+    env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0), hold("BBB-EQ", 5, 100.0)]))
+    env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0), hold("BBB-EQ", 5, 100.0)]))
+    lines = []
+    for day in (WED, "2026-09-24", "2026-09-25", "2026-09-28"):
+        lines += env.day(day, FakeBroker(holdings=[hold("AAA-EQ", 20, 50.0), hold("BBB-EQ", 5, 100.0)])).lines
+    assert env.book().held("AAA", "own") == 20 and not any(line.startswith("CREDIT_OVERDUE") for line in lines)
+
+
+def test_a_buy_above_the_signal_is_split_and_a_rerun_books_it_once(env):
+    env.intent("AAA", "BUY", 6)
+    broker = FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)])
+    env.day(MON, broker)
+    b = env.book()
+    assert (b.held("AAA"), b.held("AAA", "own")) == (6, 4)
+    total = Charges(COSTS).group("BUY", [{"qty": 10, "price": 100.0}])[0]
+    assert round(sum(float(e.get("charges")) for _, e in env.store.events("live") if e.kind == "Buy"), 2) == round(total, 2)
+    env.day(MON, broker, force=True)
+    assert (env.book().held("AAA"), env.book().held("AAA", "own")) == (6, 4)
+
+
+def test_a_later_day_with_a_fill_still_books_a_new_tickers_gap_as_a_missed_buy(env):
+    """The review found the first-sync flag overwritten by a fill's charge, so a later gap read as UNSEEDED at no start date."""
+    env.day(MON, FakeBroker())
+    env.market.closes_by[("BBB", TUE)] = 50.0
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 3, 100.0, "1")], holdings=[hold("AAA-EQ", 3, 100.0), hold("BBB-EQ", 4, 50.0)]))
+    assert any(line.startswith("MISSED_BUY BBB") for line in r.lines) and not any(line.startswith("UNSEEDED") for line in r.lines)
+
+
+def test_a_rerun_refuses_a_fill_the_broker_now_reports_differently(env):
+    env.intent("AAA", "BUY", 6)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    with pytest.raises(ValueError, match="already recorded with other values"):
+        env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 101.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]), force=True)

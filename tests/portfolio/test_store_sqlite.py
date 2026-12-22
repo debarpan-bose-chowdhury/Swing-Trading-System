@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from app.cli import Refused
 from portfolio.core.book import Book, fold
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
+from portfolio.errors import Refused
 from portfolio.store import replay, sqlite
 from portfolio.store.sqlite import SqliteStore
 

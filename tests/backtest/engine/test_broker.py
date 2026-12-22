@@ -188,7 +188,7 @@ class ShadowParity(unittest.TestCase):
 
     def test_day_by_day_against_shadow_apply(self):
         ledger, broker, feed = SimLedger(100000.0, paise=True), Broker(shadow.CARRY_OVER_DAYS, OFF), Feed(self.data)  # the record books per fill, in paise
-        shadow.seed(self.cfg, Account("actual", Path("s"), Path("n"), Path("g"), ledger.book(), 100000.0), self.days[0])
+        shadow.seed(self.cfg, Account("actual", Path("s"), pd.DataFrame(), Path("g"), ledger.book(), 100000.0), self.days[0])
         sig_dir = shadow.root(self.cfg) / "signals"
         sig_dir.mkdir(parents=True)
         seen, prev = {"fills": 0, "NO_OPEN": 0, "SHORTFALL": 0}, None

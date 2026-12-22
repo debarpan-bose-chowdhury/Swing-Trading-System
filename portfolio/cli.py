@@ -1,4 +1,4 @@
-"""python -m portfolio: the record's commands. Exit codes are the repo's (app.cli, CLAUDE.md): 0 done (a partial sync too: its
+"""python -m portfolio: the record's commands. Exit codes are the repo's (portfolio.errors, a copy of app.cli; CLAUDE.md): 0 done (a partial sync too: its
 lines say what is missing), 1 failed or refused (a broken record included), 2 busy (another writer holds the lock), 3 gate.
 sync --scheduled (the task's own) exits 0 for busy, gate and a time before syncAfter: the task's next trigger runs it again, and
 only a real failure (1) asks Task Scheduler for a restart. A sync that ran mails its lines to the mail block of mailFile (as the
@@ -22,9 +22,9 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.cli import FAILED, OK, Busy, Gate, Refused, exit_code, parser
-from app.fileio import read_json, write_text_atomic
 from portfolio import config
+from portfolio.errors import FAILED, OK, Busy, Gate, Refused, exit_code, parser
+from portfolio.files import read_json, write_text_atomic
 
 IST = timezone(timedelta(hours=5, minutes=30))
 LOGGED = ("sync", "export")  # the commands that write: each keeps <home>/logs/portfolio_<command>_<IST date>.log
@@ -154,7 +154,7 @@ def _mail(cfg: dict, env, report, now: datetime) -> None:
     or failed day would otherwise mail each time (market data's digest does the same)."""
     import hashlib
 
-    from portfolio.adapters.marketdata import send_mail
+    from portfolio.services.mailer import send as send_mail
 
     state = Path(cfg["home"]) / MAIL_STATE
     lines = [*report.lines, *([f"FATAL: {report.error}"] if report.error else [])]
@@ -174,11 +174,19 @@ def _mail(cfg: dict, env, report, now: datetime) -> None:
 
 
 def _schedule(args, cfg: dict, env, now: datetime) -> int:
-    from portfolio.adapters.marketdata import sync_task, sync_task_xml
+    from portfolio.services import schedule
 
     env = os.environ if env is None else env
     name, domain = env.get("USERNAME"), env.get("USERDOMAIN")
-    return sync_task(args.action, sync_task_xml(config.REPO, args.at, f"{domain}\\{name}" if name and domain else name or None))
+    python = schedule.python_cmd(config.REPO)
+    xml = schedule.task_xml(python, config.REPO, args.at, user=f"{domain}\\{name}" if name and domain else name or None)
+    if args.action == "install":
+        if schedule.windows() and not Path(python[0]).is_file():  # a task whose Python is missing never starts, and nothing says so
+            print(f"{python[0]} does not exist: run `uv sync --frozen --project portfolio` first, then install the task again",
+                  file=sys.stderr)
+            return FAILED
+        return schedule.install(xml)
+    return schedule.show(xml=xml) if args.action == "show" else schedule.remove()
 
 
 def _status(args, cfg: dict, env, now: datetime) -> int:
@@ -199,13 +207,17 @@ def _status(args, cfg: dict, env, now: datetime) -> int:
                                                       "heldBack": last.summary.get("heldBack", [])},
                "cash": book.cash, "strategy": {t: q.qty for t, q in sorted(book.positions("strategy").items())},
                "own": {t: q.qty for t, q in sorted(book.positions("own").items())},
-               "estimatedSales": sorted(k for k in book.estimated if k not in book.corrected)}
+               "estimatedSales": sorted(k for k in book.estimated if k not in book.corrected),
+               "liveStrategy": None if (live := book.live_strategy()) is None else {"strategy": live[1], "version": live[2], "since": live[0]}}
     if args.json:
         print(json.dumps(out, indent=2))
     else:
         ls = out["lastSync"]
         print(f"record {out['home']}: {out['verify']}")
         print("last sync: " + ("none yet" if ls is None else f"{ls['day']} {ls['status']} (finished {ls['finished']})"))
+        ls_ = out["liveStrategy"]
+        print("live strategy: " + ("none recorded yet" if ls_ is None else
+                                   f"{ls_['strategy']}{' ' + ls_['version'] if ls_['version'] else ''} since {ls_['since']}"))
         print(f"cash {out['cash']:.2f}; strategy {len(out['strategy'])} holding(s), own {len(out['own'])}")
         if out["estimatedSales"]:
             print("ESTIMATED sales awaiting correction: " + ", ".join(out["estimatedSales"]))
@@ -225,12 +237,15 @@ def _export(args, cfg: dict, env, now: datetime) -> int:
     from portfolio.adapters.marketdata import StoreActions, open_market, reading
     from portfolio.api import open_portfolio
     from portfolio.services import exports
+    from portfolio.services.sync import last_known_prices
     from portfolio.store.sqlite import writer_lock
 
     today = now.date().isoformat()
     with writer_lock(Path(cfg["home"])), reading(), open_portfolio("live", Path(cfg["home"]), readonly=True) as p, open_market() as md:
         writeoffs = frozenset(e.key for e in p.events() if e.kind == "WriteOff")
-        paths = exports.refresh(Path(cfg["home"]), p.book(), StoreActions(md), today, writeoffs)
+        market = StoreActions(md)
+        prices = last_known_prices(Path(cfg["home"]) / "snapshots", market.symbols())  # what the store does not hold: Angel One's price
+        paths = exports.refresh(Path(cfg["home"]), p.book(), market, today, writeoffs, prices)
     print("written: " + ", ".join(str(x) for x in paths))
     return OK
 

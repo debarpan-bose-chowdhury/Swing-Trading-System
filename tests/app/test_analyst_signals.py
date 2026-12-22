@@ -169,7 +169,7 @@ class TargetsTests(Env):
         cap = t["capital"]
         invested = (cap["investedCostInr"], cap["investedMarketValueInr"], cap["holdingsAsOf"])
         self.assertEqual(invested, (3000 + 1000 + 2000, 10 * fast + 1000 + 500, "2026-09-25"))
-        self.assertEqual(cap["totalInr"], cap["floatingInr"] + cap["investedCostInr"])
+        self.assertEqual(cap["navInr"], round(cap["cashInr"] + cap["investedMarketValueInr"], 2))  # the record's NAV, no typed-in capital
         self.assertEqual(t["untracked"], ["ABCD"])
 
     def test_held_ticker_in_no_bucket_is_dropped_as_not_selected_with_null_bucket(self):

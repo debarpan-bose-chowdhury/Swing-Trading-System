@@ -203,8 +203,8 @@ class ShadowRunTests(Env):
         self.assertEqual(state["shadowStartDate"], THURSDAY)
         sig = json.loads((self.risk / "shadow/signals/signals_2026-09-24.json").read_text())
         self.assertEqual([(a["ticker"], a["reason"]) for a in sig["actions"]], [("XYZ", "STOP")])  # the shadow stops out too
-        row = pd.read_csv(self.risk / "nav/nav_shadow.csv").iloc[0]
-        self.assertEqual((row.nav, row.twr_index), (pd.read_csv(self.risk / "nav/nav_actual.csv").nav[0], 1.0))
+        row = self.nav_rows("shadow").iloc[0]
+        self.assertEqual((row.nav, row.twr_index), (self.nav_rows().nav[0], 1.0))
 
     def test_the_stop_signal_fills_at_the_next_open(self):
         self.run_risk(self.now)
@@ -235,7 +235,7 @@ class ShadowRunTests(Env):
         self.cfg["shadow"]["enabled"] = False
         self.assertEqual(self.run_risk(self.now).status(), "ok")
         self.assertFalse((self.risk / "shadow").exists())
-        self.assertFalse((self.risk / "nav/nav_shadow.csv").exists())
+        self.assertTrue(self.nav_rows("shadow").empty)
 
     def test_shadow_warnings_go_to_the_digest_not_the_actual_signal_file(self):
         self.run_risk(self.now)

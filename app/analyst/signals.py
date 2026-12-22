@@ -53,7 +53,7 @@ def load_holdings(cfg: dict, now: datetime, md: MarketData) -> dict:
     available false while the record has no good sync, or its newest is older than maxHoldingsSnapshotAgeDays."""
     empty = pd.DataFrame(columns=["ticker", "qty", "avg_price"])
     if not record.has_record():
-        return {"book": empty, "ltp": {}, "asOf": None, "available": False, "untracked": []}
+        return {"book": empty, "ltp": {}, "asOf": None, "available": False, "untracked": [], "cash": None}
     with record.open_record(record.LIVE) as live:
         book = live.book()
         good = record.sync_status(live)[1]
@@ -63,7 +63,7 @@ def load_holdings(cfg: dict, now: datetime, md: MarketData) -> dict:
     ltp = {t: c for t in frame.ticker if (c := market_view.close_on(t, today))}
     limit = cfg["signals"]["maxHoldingsSnapshotAgeDays"]
     fresh = good is not None and (now.date() - date.fromisoformat(good)).days <= limit
-    return {"book": frame, "ltp": ltp, "asOf": good, "available": fresh, "untracked": record.own_tickers(book)}
+    return {"book": frame, "ltp": ltp, "asOf": good, "available": fresh, "untracked": record.own_tickers(book), "cash": round(book.cash, 2)}
 
 
 def stored_universes(cfg: dict, rebalance: str) -> dict[str, tuple[str | None, list[str]]]:
@@ -146,7 +146,7 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
 
     invested = float((book.qty * book.avg_price).sum()) if holdings else 0.0
     market_value = float(sum(r.qty * ltp(t) for t, r in held.items())) if holdings else 0.0
-    floating = float(cfg["capital"]["floatingCapitalInr"])
+    cash = holdings.get("cash") if holdings else None  # the strategy part's cash in the portfolio record
     targets = {
         "schemaVersion": SCHEMA_VERSION,
         "runId": f"signals-{now.isoformat(timespec='seconds')}",
@@ -158,8 +158,8 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
         "regime": {"index": cfg["regime"]["index"], "raw": history_row.raw_regime, "active": active,
                    "pending": history_row.pending_regime, "pendingRemainingDays": int(history_row.pending_remaining_days),
                    "persistenceWeeks": cfg["regime"]["persistenceWeeks"]},
-        "capital": {"floatingInr": floating, "investedCostInr": round(invested, 2), "investedMarketValueInr": round(market_value, 2),
-                    "totalInr": round(floating + invested, 2), "holdingsAsOf": holdings["asOf"] if holdings else None},
+        "capital": {"cashInr": cash, "investedCostInr": round(invested, 2), "investedMarketValueInr": round(market_value, 2),
+                    "navInr": round(cash + market_value, 2) if cash is not None else None, "holdingsAsOf": holdings["asOf"] if holdings else None},
         "composition": cfg["composition"],
         "limits": cfg["limits"],
         "buckets": buckets,

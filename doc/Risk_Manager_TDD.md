@@ -167,9 +167,7 @@ app/data/risk/
 │   └── ladder_state.json
 ├── signals/signals_{asOf}.json              # the output
 ├── nav/
-│   ├── nav_actual.csv                       # one row per asOf, kept
-│   ├── nav_shadow.csv                       # kept
-│   └── positions_daily.csv                  # per-position daily P/L, kept
+│   └── positions_daily.csv                  # per-position daily P/L, kept (the NAV history is the record's Valued events)
 ├── shadow/
 │   ├── book.csv   cash.csv   fills.csv      # simulated, kept
 │   ├── state/{positions,cooldown,deferred_drops}.csv, ladder_state.json
@@ -224,7 +222,8 @@ Rows are removed once the ticker has been re-selected and passed, or after 52 we
 
 `rung` is 0 (fully allowed) to 4 (flat). `peakIndex` and `baselineIndex` are on the time-weighted NAV index (see "NAV and cash").
 
-**nav/nav_actual.csv and nav/nav_shadow.csv**
+**The NAV history: the portfolio record's Valued events** (one per asOf in the `live` and `shadow` portfolios, read back by
+`app.shared.record.nav_history` in these columns; `nav/nav_actual.csv` and `nav/nav_shadow.csv` are no longer written or read)
 
 | Column | Type | Rule |
 |---|---|---|
@@ -544,7 +543,7 @@ Reporting only. A failed Evaluate never blocks Run. Evaluate reads state and sig
 
 ### Daily
 
-Appends one row to `nav/nav_actual.csv` and `nav/nav_shadow.csv` (Run has already computed the actual row, so Evaluate adds the shadow row and the benchmark and regime columns, and verifies that both rows exist), and appends per-position rows to `nav/positions_daily.csv`.
+Checks that the record holds the asOf NAV row (a Valued event) of the live portfolio, and of the shadow when it is on (Run wrote both, with the benchmark and regime columns), and appends per-position rows to `nav/positions_daily.csv`.
 
 ### Weekly statistics (Friday), `reports/stats_{date}.json`
 
@@ -799,7 +798,7 @@ Points the design left open or contradicted itself on, settled during the build 
 - The final retry is the last attempt in the hour before 08:00 on the next morning (Monday after a Friday). Targets are awaited until `gate.targetsWaitUntil` of the asOf week.
 - Statistics: trade and rule figures are computed once since inception; the windows (inception, trailing 252, each financial year, each calendar year) carry the return, risk, benchmark, bear and regime figures. Stats are written when asOf falls on `evaluator.statsDay`.
 - Backups are dated by the run date.
-- *(21 Dec 2026, portfolio module, ADRs `doc/portfolio/adr/`)* The book, cash, flows and Deba's own holdings come from the portfolio record's `live` portfolio as of asOf (`app.shared.record`); the gate waits for a portfolio sync of asOf that is ok or partial (`gate.maxLedgerLagTradingDays` still sets the lag). Run records the day's actions as Intents and its NAV row as a Valued event before it writes the signal file; a forced rerun reverses that day's earlier ones. The shadow is the record's `shadow` portfolio: its fills are SIMULATED events, it gets the store's dividends and corporate actions, and its cash is kept in paise per fill. `nav_actual.csv` and the shadow's state from before the record are refused on the first run. DIVIDEND cash-flow rows are refused (dividends come from the store), and `capital.cashFlowsFile` is no longer read (the portfolio's `cashFlowsFile` is). `fills.csv`, `book.csv` and `cash.csv` under `shadow/` are no longer written.
+- *(21 Dec 2026, portfolio module, ADRs `doc/portfolio/adr/`)* The book, cash, flows and Deba's own holdings come from the portfolio record's `live` portfolio as of asOf (`app.shared.record`); the gate waits for a portfolio sync of asOf that is ok or partial (`gate.maxLedgerLagTradingDays` still sets the lag). Run records the day's actions as Intents and its NAV row as a Valued event before it writes the signal file; a forced rerun reverses that day's earlier ones. The shadow is the record's `shadow` portfolio: its fills are SIMULATED events, it gets the store's dividends and corporate actions, and its cash is kept in paise per fill. The shadow's state from before the record is refused on the first run. *(22 Dec 2026, PR 37 review)* The NAV history is the record's Valued events only, for the live and the shadow portfolios (the shadow's day is recorded as the live one is, with its Intents); `nav_actual.csv` and `nav_shadow.csv` are no longer written or read. DIVIDEND cash-flow rows are refused (dividends come from the store), and `capital.cashFlowsFile` is no longer read (the portfolio's `cashFlowsFile` is). `fills.csv`, `book.csv` and `cash.csv` under `shadow/` are no longer written.
 
 ## Sources
 
