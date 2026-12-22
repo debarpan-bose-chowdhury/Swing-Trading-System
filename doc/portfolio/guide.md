@@ -164,19 +164,32 @@ bad row when one fails.
 ### The end-to-end test
 
 `python -m tests.portfolio_e2e` plays the module as a person would, on this PC: the real commands, the real Angel One account
-(read-only) and the real market data store, with a test record of its own in `C:\PortfolioE2E` (never the live record). It
-writes its own seed slightly off from your real holdings to show an unseeded holding, a missed buy and a missed sale, then plays
-14 scenarios: the command line, the go-live sync, reruns, a correction, a move and notes, cash flows, the scheduled mode, two
-writers at once, a hand-edited record and its restore, settings a person gets wrong, a missing secret, what a strategy reads,
-and the logs. Run it on a trading day, when no market data update or fill is running:
+(read-only: the client has no order route) and the real market data store, in a test folder of its own, `C:\PortfolioE2E`
+(never the live record). It keeps two test records there:
+
+- `live-test`: a record on the real store, its seed written slightly off from your real holdings so an unseeded holding, a
+  missed buy and a missed sale show. Scenarios 1 to 14: the command line, the go-live sync, reruns, a correction, a move and
+  notes, cash flows, the scheduled mode, two writers at once, a hand-edited record and its restore, settings a person gets
+  wrong, a missing secret, what a strategy reads, and the logs.
+- `corp-test`: a record on a small copy of the store (`corp-market`), where a holiday, a dividend, a split and a bonus are added
+  to some of your holdings (none of them real, so Angel One never credits them) and the store is made busy, then empty.
+  Scenarios 15 to 21.
+
+On each of the next two or three trading days, `--continue` carries both records on: the daily sync and the daily task (23,
+24), and how the added actions settle (22): credits that wait and then turn overdue, a split inferred from Angel One and
+replaced when the store learns it was a bonus. Run it on a trading day after the market closes, when no market data fill or
+update is running:
 
 ```
 .venv\Scripts\python.exe -m tests.portfolio_e2e
+.venv\Scripts\python.exe -m tests.portfolio_e2e --continue
 .venv\Scripts\python.exe -m tests.portfolio_e2e --fresh
 ```
 
-The report, `C:\PortfolioE2E\e2e-report\portfolio_e2e_<date>_<time>.md`, lists each fix it asks for, then every check. `--fresh`
-starts again in a test home it made before. Exit 0: every check passed; 1: it asks for a fix; 2: it could not start.
+Each run writes `C:\PortfolioE2E\e2e-report\portfolio_e2e_<date>_<time>.md`: each defect numbered (DEF-01, ...) with its
+severity, the steps to repeat it, what was expected, what was seen and the fix it needs, then every check. `--fresh` empties a
+test folder the runner made before and starts day 1 again. Exit 0: every check passed; 1: it found a defect; 2: it could not
+start.
 
 ## 9. What the sync lines mean
 
@@ -204,6 +217,8 @@ A failed fetch makes the run partial, never half written: the next run catches u
   With nothing running, copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
   next sync's holdings check brings back what changed since that backup as MISSED_BUY or MISSED_SELL lines (Angel One's
   tradebook shows only the day's own fills).
+- **`FAILED: tradebook` or `FAILED: holdings` in the digest:** the run is partial and skips the holdings check. The scheduled
+  retry, or `python -m portfolio sync` later the same day, fetches it again and books the day's fills once.
 - **A wrong part:** add a row to `moves.csv`. **A wrong estimated price:** add a row to `corrections.csv`.
 
 ## 11. For code that reads it

@@ -21,15 +21,27 @@ class Account:
     """What the real account and the store show before the test starts: the holdings by NSE symbol, today's closes, and
     whether today is a trading day."""
 
-    def __init__(self, holdings: dict[str, tuple[int, float]], trading_day: bool, closes: dict[str, float], actions: list[str]):
+    def __init__(self, holdings: dict[str, tuple[int, float]], trading_day: bool, closes: dict[str, float], actions: list[str],
+                 bought_today: dict[str, int] | None = None, trading_days: list[str] | None = None, fill_price: dict[str, float] | None = None):
         self.holdings, self.trading_day, self.closes, self.actions = holdings, trading_day, closes, actions
+        self.bought_today = bought_today or {}  # net NSE delivery shares bought today (sold: negative), from the tradebook
+        self.trading_days = trading_days or []  # the store calendar's trading days over the last few weeks and the next one
+        self.fill_price = fill_price or {}  # a price of today's fills per ticker (to seed a holding sold out today)
+
+    def before_today(self) -> dict[str, tuple[int, float]]:
+        """The holdings as they stood before today's fills: what a seed names (the sync books today's fills itself)."""
+        out = {t: (q - self.bought_today.get(t, 0), avg) for t, (q, avg) in self.holdings.items()}
+        for t, n in self.bought_today.items():
+            if t not in out and n < 0:
+                out[t] = (-n, self.fill_price.get(t, 0.0))
+        return {t: v for t, v in out.items() if v[0] > 0 and v[1] > 0}
 
 
 def read_account(bench: Bench) -> tuple[Account, tuple[str, ...]]:
     """Log in to Angel One read-only once, as the sync does, and read the holdings and positions; read the store's calendar,
     closes and recent actions. Returns the account and the secret values (kept in memory only, to mask and to look for)."""
     from portfolio import config
-    from portfolio.adapters.angelone import AngelOne, observed_positions
+    from portfolio.adapters.angelone import AngelOne, observed_positions, tradebook_rows
     from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market
 
     env = {**os.environ, **bench.env}
@@ -43,10 +55,17 @@ def read_account(bench: Bench) -> tuple[Account, tuple[str, ...]]:
         client = AngelOne(cfg, secrets, log)
         client.login()
         try:
-            holdings, positions = client.holdings(), client.positions()
+            holdings, positions, trades = client.holdings(), client.positions(), client.tradebook()
         finally:
             client.logout()
         observed = observed_positions(holdings, positions, cfg["observedQtyFields"], known)
+        bought: dict[str, int] = {}
+        price: dict[str, float] = {}
+        for f in tradebook_rows(trades, today, known):
+            bought[f["ticker"]] = bought.get(f["ticker"], 0) + (f["qty"] if f["side"] == "BUY" else -f["qty"])
+            price[f["ticker"]] = f["price"]
+        span = [(date.fromisoformat(today) + timedelta(days=d)).isoformat() for d in range(-40, 8)]
+        trading_days = [d for d in span if market.is_trading_day(d)]
         last_day = today
         closes = {}
         for back in range(0, 10):
@@ -58,7 +77,7 @@ def read_account(bench: Bench) -> tuple[Account, tuple[str, ...]]:
         start = (date.fromisoformat(today) - timedelta(days=60)).isoformat()
         actions = [f"{e.kind} {e.get('ticker')} {e.day}" for e in market.actions(observed, start, today)]
     log.info("closes from %s", last_day)
-    return Account(observed, trading, closes, actions), tuple(secrets.values())
+    return Account(observed, trading, closes, actions, {t: n for t, n in bought.items() if n}, trading_days, price), tuple(secrets.values())
 
 
 def gap(qty: int) -> int:
@@ -70,9 +89,10 @@ class Plan:
     """The test seed: every holding but one, two of them off by a few shares."""
 
     def __init__(self, acct: Account):
-        names = sorted(acct.holdings)
+        base = acct.before_today()
+        names = sorted(base)
         self.unseeded = names[-1] if len(names) >= 3 else None
-        small = sorted((n for n in names if n != self.unseeded and acct.holdings[n][0] >= 2), key=lambda n: acct.holdings[n][0])
+        small = sorted((n for n in names if n != self.unseeded and base[n][0] >= 2), key=lambda n: base[n][0])
         self.short = small[0] if small else None  # seeded short: a missed buy
         self.over = small[1] if len(small) > 1 else None  # seeded over: a missed sale
         seeded = [n for n in names if n != self.unseeded]
@@ -80,7 +100,7 @@ class Plan:
         self.entry = (now_ist().date() - timedelta(days=200)).isoformat()
         self.rows = []
         for n in seeded:
-            q, avg = acct.holdings[n]
+            q, avg = base[n]
             if n == self.short:
                 q -= gap(q)
             elif n == self.over:
@@ -90,6 +110,28 @@ class Plan:
 
 def lines_of(text: str, word: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith(word)]
+
+
+WAITS = ("AWAITING_CREDIT", "AWAITING_STORE", "CREDIT_OVERDUE")
+
+
+def waiting(out: str) -> set[str]:
+    """The tickers a sync left waiting on a split or bonus: the record and Angel One rightly differ there for a few days."""
+    return {line.split()[1].rstrip(":,") for line in lines_of(out, WAITS) if len(line.split()) > 1}
+
+
+def compare_with_broker(nb: Notebook, st: dict, acct: Account, out: str, expected: str, severity: str = "high") -> None:
+    """The two parts together against Angel One's holdings, leaving out the tickers the sync says wait on a corporate action."""
+    held: dict[str, int] = {}
+    for part in ("strategy", "own"):
+        for t, q in (st.get(part) or {}).items():
+            held[t] = held.get(t, 0) + q
+    broker = {t: q for t, (q, _) in acct.holdings.items()}
+    wait = waiting(out)
+    if wait:
+        nb.note("waiting on a corporate action, so left out of the comparison: " + ", ".join(sorted(wait)))
+    off = {t: (held.get(t, 0), broker.get(t, 0)) for t in sorted(set(held) | set(broker)) if held.get(t, 0) != broker.get(t, 0) and t not in wait}
+    nb.expect(not off, expected, off, "reconcile should leave every quantity equal to the broker's", severity=severity)
 
 
 # --- the scenarios ---------------------------------------------------------------------------------------------------------
@@ -125,14 +167,7 @@ def go_live(b: Bench, nb: Notebook, acct: Account, plan: Plan) -> str:
     nb.expect("portfolio sync: ok" in out or "portfolio sync: partial" in out, "the sync ends with its status line", out[-400:])
     st = b.status()
     nb.expect(st.get("verified") is True, "status says the record verifies", st)
-    held = dict.fromkeys(acct.holdings, 0)
-    for part in ("strategy", "own"):
-        for t, q in (st.get(part) or {}).items():
-            held[t] = held.get(t, 0) + q
-    broker = {t: q for t, (q, _) in acct.holdings.items()}
-    nb.expect(held == broker, "after the sync the two parts together hold exactly what Angel One holds",
-              {t: (held.get(t), broker.get(t)) for t in sorted(set(held) | set(broker)) if held.get(t) != broker.get(t)},
-              "reconcile should leave every quantity equal to the broker's")
+    compare_with_broker(nb, st, acct, out, "after the sync the two parts together hold exactly what Angel One holds")
     if plan.unseeded:
         nb.expect(any(plan.unseeded in line for line in lines_of(out, "UNSEEDED")), f"{plan.unseeded}, left out of the seed, is reported UNSEEDED",
                   lines_of(out, "UNSEEDED"))
@@ -383,8 +418,8 @@ def secrets_missing(b: Bench, nb: Notebook) -> None:
     nb.expect(code == 0 and "ANGEL_MPIN" in (out + err), "check still passes and names ANGEL_MPIN as missing", f"exit {code}: {out}{err}")
     code, out, err = b.run("sync", "--force", env=env, drop=drop)
     nb.expect(code == 1 and "ANGEL_MPIN" in (out + err), "the sync exits 1 naming ANGEL_MPIN", f"exit {code}: {out[-300:]}{err[-300:]}")
-    shown = [s for s in nb.secrets if s and len(s) >= 4 and s in (out + err)]
-    nb.expect(not shown, "no secret value is printed", f"{len(shown)} value(s) printed", "never print a secret value")
+    shown = nb.leaks(out + err)
+    nb.expect(not shown, "no secret value is printed", f"{shown} value(s) printed", "never print a secret value")
 
 
 def strategy_view(b: Bench, nb: Notebook, acct: Account) -> None:
@@ -417,11 +452,11 @@ def logs_and_secrets(b: Bench, nb: Notebook, acct: Account) -> None:
     text = b.log_text()
     nb.step("read every log in <home>/logs")
     nb.expect(bool(text), "the logs are there", len(text))
-    shown = [s for s in nb.secrets if s and len(s) >= 4 and s in text]
-    nb.expect(not shown, "no secret value is in any log", f"{len(shown)} value(s) found", "never log a secret value")
+    shown = nb.leaks(text)
+    nb.expect(not shown, "no secret value is in any log", f"{shown} value(s) found", "never log a secret value")
     raw = "".join(p.read_text(encoding="utf-8", errors="replace") for p in (b.home / "snapshots").glob("*.json"))
-    shown = [s for s in nb.secrets if s and len(s) >= 4 and s in raw]
-    nb.expect(not shown, "no secret value is in the raw replies kept", f"{len(shown)} value(s) found")
+    shown = nb.leaks(raw)
+    nb.expect(not shown, "no secret value is in the raw replies kept", f"{shown} value(s) found")
     nb.expect("jwtToken" not in raw and "Bearer" not in text, "no session token is kept in a file")
     nb.step("corporate actions the store has for these holdings (last 60 days)")
     if acct.actions:
