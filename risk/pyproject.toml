@@ -7,17 +7,24 @@ name = "swing-trading-risk"
 version = "0.1.0"
 description = "Risk manager for the Swing-Trading-System: reviews every order of every strategy against the owner's accepted account.json (personal use)"
 requires-python = ">=3.12"
-# None yet: risk/core, the store and the command line need only the standard library. The adapters (portfolio record, market
-# data store) add what they import.
-dependencies = []
+# risk/core, the store and the command line need only the standard library. The adapters import portfolio.api and
+# marketdata.api, so this env carries exactly the portfolio env's dependencies (portfolio/pyproject.toml: what those two need).
+dependencies = ["duckdb>=2,<3", "pandas>=3.0", "numpy", "pyarrow>=20", "requests>=2.31", "yfinance>=1.7"]
 
 [dependency-groups]
 dev = ["pytest", "pytest-cov"]
+
+[tool.uv]
+# Same versions as the root uv.lock and portfolio/uv.lock: this env reads the record and the store the other envs write (duckdb
+# above all: the file format).
+constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1", "requests==2.34.2", "yfinance==1.7.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["../tests/risk"]
 pythonpath = [".."]
 addopts = "--strict-markers"
+# the root project's marker: tests/risk/test_adapters.py reuses the market data suite's store builder, whose module marks tests slow
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
 
 [tool.setuptools]
 packages = []

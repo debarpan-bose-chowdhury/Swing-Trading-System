@@ -25,10 +25,10 @@ testpaths = ["tests/app"]
 pythonpath = ["."]
 
 [tool.coverage.run]
-source = ["app", "portfolio"]
+source = ["app", "portfolio", "risk"]
 
 [tool.setuptools.packages.find]
-include = ["app*", "marketdata*", "portfolio*"]
+include = ["app*", "marketdata*", "portfolio*", "risk*"]
 
 [tool.ruff]
 line-length = 160
