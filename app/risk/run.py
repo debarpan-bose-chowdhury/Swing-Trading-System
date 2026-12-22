@@ -115,7 +115,8 @@ def adv_cap_qty(ctx: Context, p: dict) -> float:
 
 def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[tuple[str, float]] | None, bench: float, regimes: tuple,
            run_id: str, untracked: list[str]) -> dict:
-    """Everything one portfolio produces for asOf, without reading or writing its files: {signal, nav_row, state, ...}.
+    """Everything one portfolio produces for asOf, without reading or writing its files: {signal, nav_row, state, stops}; stops is
+    each held ticker's stop in raw price (close x AdjClose stop / AdjClose), for those that have one.
 
     st is the portfolio's state (load_state), navs its NAV history (the record's, pf.navs), flows its external cash flows (day, signed
     amount), untracked Deba's own holdings (the record's own part: shown, never sized or sold).
@@ -189,7 +190,9 @@ def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[
         "untracked": untracked,
         "warnings": list(ctx.warnings),
     }
-    return {"signal": signal, "nav_row": row, "state": {"positions": positions, "cooldown": cool, "deferred": deferred, "ladder": ls}}
+    stops = {p["ticker"]: p["close"] * p["stop"] / p["adj"] for p in held if p["stop"] is not None and p["adj"] > 0}  # raw price
+    return {"signal": signal, "nav_row": row, "state": {"positions": positions, "cooldown": cool, "deferred": deferred, "ladder": ls},
+            "stops": stops}
 
 
 def commit(pf: Account, out: dict, now: datetime) -> Path:

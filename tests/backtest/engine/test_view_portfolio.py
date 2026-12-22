@@ -19,9 +19,10 @@ class Recorder:
     name, version = "recorder", "1"
 
     def __init__(self, look: bool = True):
-        self.seen, self.look = [], look
+        self.seen, self.look, self.limits = [], look, []
 
     def on_session(self, view):
+        self.limits.append(view.limits())
         pv = view.portfolio() if self.look else None
         self.seen.append((view.asof, pv, view.book(), view.cash))
         orders = [Order("L1", "LargeCap", "BUY", 10, "TEST")] if len(self.seen) in (1, 3) else []
@@ -47,6 +48,7 @@ class ViewPortfolio(Engine):
         self.assertEqual(pv.cash, ledger.cash)
         self.assertLess(abs(pv.cash - cash), 0.005)  # View.cash is the same figure before rounding to paise
         self.assertEqual(strategy.seen[0][1].holdings(), {})
+        self.assertEqual(set(strategy.limits), {None})  # no risk manager's limits in the loop yet
 
     def test_open_orders_are_the_brokers_queue(self):
         feed, cal = Feed(self.data), self.md.calendar()

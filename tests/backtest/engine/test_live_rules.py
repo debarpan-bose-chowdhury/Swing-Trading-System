@@ -243,6 +243,32 @@ class Sessions(Engine):
         self.assertTrue(any(s["weekly"]["included"] for s in r.signals))
         self.assertGreaterEqual(len({s["ladder"]["rung"] for s in r.signals}) + len({s["regime"]["active"] for s in r.signals}), 3)
 
+    def test_stops_for_every_held_ticker_and_on_every_buy(self):
+        """Decision.stops holds every held ticker with a stop, in raw price (close x adjusted stop / adjusted close); every BUY
+        carries a stop: the entry stop for a new name, the held stop for a top-up; sells carry none."""
+        lr, r, _ = self.run_rules()
+        buys = 0
+        for dec, sig in zip(lr.decisions, r.signals, strict=True):
+            with self.subTest(sig["asOf"]):
+                with_stop = {p["ticker"]: p for p in sig["positions"] if p["stopPrice"] is not None}
+                self.assertEqual(set(dec.stops), set(with_stop))
+                for t, p in with_stop.items():  # stopDistancePct is (adj - stop) / adj, rounded to 4 places
+                    self.assertAlmostEqual(dec.stops[t], p["closeInr"] * (1 - p["stopDistancePct"]), delta=p["closeInr"] * 1e-4)
+                for o, a in zip(dec.orders, sig["actions"], strict=True):
+                    if o.side == "SELL":
+                        self.assertIsNone(o.stop)
+                        continue
+                    buys += 1
+                    self.assertIsNotNone(o.stop)
+                    self.assertGreater(o.stop, 0)
+                    self.assertLess(o.stop, a["refPriceInr"])
+                    if a["kind"] == "ENTRY":
+                        self.assertEqual(o.stop, a["detail"]["stopPriceAtEntry"])
+                    else:
+                        self.assertEqual(o.stop, dec.stops[o.ticker])
+        self.assertGreater(buys, 5)  # not vacuous
+        self.assertTrue(any(dec.stops for dec in lr.decisions))
+
     def tighten_ladder(self) -> None:
         self.risk["ladder"]["levels"] = [{"drawdownPct": d, "maxInvestedPct": m} for d, m in ((0.004, 0.75), (0.008, 0.5), (0.012, 0.25), (0.016, 0.0))]
         risk_common.validate(self.risk, "run")

@@ -50,7 +50,7 @@ class Simple(LiveRules):
     """live_rules on the simple design's config; refuses a config without the design's fixed settings."""
 
     name = "simple"
-    version = "1"
+    version = "0.3.0"  # STRATEGY_KEYS: live_rules' (the same rules on other values)
 
     def __init__(self, risk_cfg: dict, analyst_cfg: dict, restart_after: int | None, single_path: bool = True):
         self.check_fixed(risk_cfg, analyst_cfg)

@@ -60,7 +60,12 @@ class LiveRules:
     simulated owner's restart of a flat-locked ladder in sessions (None = never, the live behaviour)."""
 
     name = "live_rules"
-    version = "1"
+    version = "1.0.0"
+    # the settings this strategy owns (its values file, app.strategy.values), as (config, dotted path)
+    STRATEGY_KEYS: tuple[tuple[str, str], ...] = (
+        ("risk", "stops"), ("risk", "sizing.riskPerPositionPct"), ("risk", "sizing.noTradeBand"), ("risk", "cooldown"),
+        ("risk", "exposure"), ("risk", "tax.deferral"),
+        ("analyst", "strategies"), ("analyst", "selector"), ("analyst", "regime"), ("analyst", "composition"), ("analyst", "rebalance"))
 
     def __init__(self, risk_cfg: dict, analyst_cfg: dict, restart_after: int | None, single_path: bool = True):
         self.risk, self.cfg, self.restart_after, self.single_path = risk_cfg, analyst_cfg, restart_after, single_path
@@ -273,6 +278,18 @@ class LiveRules:
             self._lock = (asof, self._sessions)
         self._add_nav(out["nav_row"])
         self._last_good = asof
-        sig = out["signal"]
-        orders = [Order(a["ticker"], a["bucket"], a["side"], int(a["qty"]), a["reason"], a["priority"]) for a in sig["actions"]]
-        return Decision(orders, out["nav_row"], list(sig["warnings"]), sig)
+        sig, stops = out["signal"], out["stops"]
+        orders = [Order(a["ticker"], a["bucket"], a["side"], int(a["qty"]), a["reason"], a["priority"], _buy_stop(a, stops))
+                  for a in sig["actions"]]
+        return Decision(orders, out["nav_row"], list(sig["warnings"]), sig, stops)
+
+
+def _buy_stop(action: dict, stops: dict[str, float]) -> float | None:
+    """A buy's raw-price stop: the sizer's entry stop for a new name, the held stop for a top-up (else the sizer's stop width
+    below the reference price); None for a sell."""
+    if action["side"] != "BUY":
+        return None
+    d = action["detail"]
+    if "stopPriceAtEntry" in d:
+        return d["stopPriceAtEntry"]
+    return stops.get(action["ticker"], action["refPriceInr"] * (1 - d["stopWidthPct"]))

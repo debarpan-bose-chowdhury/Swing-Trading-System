@@ -338,7 +338,7 @@ class Cli(Runner):
                                   "packages", "start", "end", "wallSeconds"})
         self.assertEqual(set(m["packages"]), {"numpy", "pandas", "pyarrow"})
         self.assertEqual((m["strategy"], m["strategyClass"], m["strategyVersion"], m["engineVersion"]),
-                         ("live_rules", "live_rules", "1", runner.ENGINE_VERSION))  # no strategy.label: the label is the name
+                         ("live_rules", "live_rules", "1.0.0", runner.ENGINE_VERSION))  # no strategy.label: the label is the name
         self.assertTrue(path.name.startswith(f"run_live_rules_{self.days[400]}_{self.days[559]}_"))
         self.assertEqual((m["start"], m["end"]), (self.days[400], self.days[559]))
         self.assertEqual(len(m["configHash"]), 16)
@@ -356,7 +356,7 @@ class Cli(Runner):
         self.assertTrue(r["headline"].startswith("Verdict: windows: "))
         page = path.with_suffix(".html").read_text(encoding="utf-8")
         self.assertIn(f"<title>{runner.report.e(r['headline'])}</title>", page)
-        self.assertIn('<p class="sub">live_rules (version 1) · ', page)  # the label heads the line under the verdict
+        self.assertIn('<p class="sub">live_rules (version 1.0.0) · ', page)  # the label heads the line under the verdict
         self.assertIn(f"run: wrote {path.with_suffix('.html')}", out)
         self.assertEqual(r["holdout"], "not opened")
         self.assertEqual(r["verdict"]["holdout"], "not opened")
@@ -641,7 +641,7 @@ class StrategyLabel(Runner):
         r = json.loads(path.read_text())
         self.assertEqual((r["manifest"]["strategy"], r["manifest"]["strategyClass"]), ("simple", "live_rules"))
         self.assertIn("opened 1 time(s) so far for strategy 'simple'", r["labels"][0])
-        self.assertIn('<p class="sub">simple (live_rules, version 1) · ', path.with_suffix(".html").read_text(encoding="utf-8"))
+        self.assertIn('<p class="sub">simple (live_rules, version 1.0.0) · ', path.with_suffix(".html").read_text(encoding="utf-8"))
         self.assertIn("run: simple ", out)
         self.tri()  # an opening needs the TRI
         before = self.hfile.read_bytes()

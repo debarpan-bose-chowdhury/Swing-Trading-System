@@ -18,6 +18,7 @@ from app.cli import Gate
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import read_json_or_none, run_lock, safe_path, write_csv
+from app.strategy.values import merge_part
 
 CONFIG_PATH = "app/config/risk.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR", "Unknown")
@@ -59,8 +60,12 @@ def _int(v, minimum: int) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= minimum
 
 
-def load_config(stage: str = "run") -> dict:
+def load_config(stage: str = "run", values: dict | None = None) -> dict:
+    """risk.json with the risk part of a strategy's values file inserted (app.strategy.values.merge_part: a key in both raises),
+    validated for the stage."""
     cfg = fileio.read_json(safe_path(CONFIG_PATH))
+    if values:
+        cfg = merge_part(cfg, values, "risk")
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     validate(cfg, stage)
     return cfg

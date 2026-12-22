@@ -217,7 +217,7 @@ class SimpleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Simple(risk, analyst, None)
         built = Simple(*overlaid("simple.json"), None)
-        self.assertEqual((built.name, built.version), ("simple", "1"))
+        self.assertEqual((built.name, built.version), ("simple", "0.3.0"))
         self.assertIsInstance(built, LiveRules)
 
 

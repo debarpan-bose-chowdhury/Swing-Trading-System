@@ -14,13 +14,18 @@ from app.cli import Gate
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import run_lock, safe_path
+from app.strategy.values import merge_part
 
 CONFIG_PATH = "app/config/analyst.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR")
 
 
-def load_config() -> dict:
+def load_config(values: dict | None = None) -> dict:
+    """analyst.json with the analyst part of a strategy's values file inserted (app.strategy.values.merge_part: a key in both
+    raises), validated."""
     cfg = fileio.read_json(safe_path(CONFIG_PATH))
+    if values:
+        cfg = merge_part(cfg, values, "analyst")
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     validate(cfg)
     return cfg

@@ -1,6 +1,7 @@
 """Strategy interface shared by the backtest engine and the live run: a strategy sees one session and returns a decision."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 import pandas as pd
@@ -11,7 +12,8 @@ from portfolio.core.view import PortfolioView
 
 @dataclass(frozen=True)
 class Order:
-    """One order a strategy wants placed: ticker, sizing bucket, side, whole-share quantity, why, and priority (lower first)."""
+    """One order a strategy wants placed: ticker, sizing bucket, side, whole-share quantity, why, priority (lower first), and
+    its stop in raw price (rupees, the Close basis; None when the strategy has none, which the risk manager refuses on a buy)."""
 
     ticker: str
     bucket: str
@@ -19,16 +21,34 @@ class Order:
     qty: int
     reason: str
     priority: int = 9
+    stop: float | None = None
 
 
 @dataclass
 class Decision:
-    """What a strategy returns for one session: its orders, the NAV row it records, warnings, and an optional signal record."""
+    """What a strategy returns for one session: its orders, the NAV row it records, warnings, an optional signal record, and
+    the raw-price stop of every held ticker that has one (the risk manager's heat)."""
 
     orders: list[Order]
     nav_row: dict
     warnings: list[str]
     signal: dict | None = None
+    stops: dict[str, float] = field(default_factory=dict)
+
+
+class LimitsLike(Protocol):
+    """The room the risk manager leaves a portfolio before any strategy order (risk.core.manager.LimitsView; a strategy never
+    imports risk, so it reads these fields only). Amounts in rupees; base_inr is min(NAV, capitalCapInr)."""
+
+    base_inr: float
+    invested_cap_pct: float
+    name_cap_inr: Mapping[str, float]
+    heat_room_inr: float
+    cash_room_inr: float
+    min_new_inr: float
+    min_adjust_inr: float
+    blocked: frozenset[str]
+    trading_state: str
 
 
 class StoreLike(Protocol):
@@ -81,6 +101,10 @@ class View(Protocol):
         """The portfolio core's read-only view of the session (portfolio.core.view): holdings with lots, unrealised P&L and days
         held, cash (rounded to paise), realised P&L and fees, exposure by bucket, open orders, Deba's own holdings apart. In a
         backtest its twr_index and drawdown are None (the NAV rows are the strategy's own)."""
+        ...
+
+    def limits(self) -> LimitsLike | None:
+        """The risk manager's room for this portfolio today; None where none is wired yet (a strategy must cope)."""
         ...
 
 

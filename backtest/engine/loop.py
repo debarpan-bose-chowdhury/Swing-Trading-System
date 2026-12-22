@@ -47,11 +47,12 @@ class Result:
 
 class View:
     """The strategy's read-only view of one session (app.strategy.base.View): the feed's as-of data, the ledger's book and the
-    session's cash, the broker's open orders, and portfolio(), the portfolio core's view of the session (built only when called).
+    session's cash, the broker's open orders, portfolio(), the portfolio core's view of the session (built only when called), and
+    limits(), None until the risk manager is wired in.
     Data reads are the as-of view's slices; nothing is copied here."""
 
     __slots__ = ("asof", "rebalance", "store", "cash", "cal", "surveillance", "members", "panels", "bench_close", "index_closes",
-                 "book", "open_orders", "portfolio")
+                 "book", "open_orders", "portfolio", "limits")
 
     def __init__(self, a: AsOf, cash: float, cal: Calendar, surveillance: dict, book: Callable[[], pd.DataFrame],
                  open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] | None = None):
@@ -60,6 +61,12 @@ class View:
         self.rebalance = cal.live_rebalance_date(d) == d
         self.members, self.panels, self.bench_close, self.index_closes = a.members, a.panels, a.bench_close, a.index_closes
         self.book, self.open_orders, self.portfolio = book, open_orders, portfolio or _no_portfolio
+        self.limits = _no_limits
+
+
+def _no_limits() -> None:
+    """No risk manager's limits in the loop yet."""
+    return None
 
 
 def _no_portfolio() -> PortfolioView:

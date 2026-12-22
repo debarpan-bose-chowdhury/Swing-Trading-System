@@ -27,7 +27,7 @@ class RegistryTest(unittest.TestCase):
         risk, analyst = risk_common.load_config("run"), analyst_common.load_config()
         built = registry.strategy_for({"strategy": {"name": "live_rules", "restartAfter": 126}, "risk": risk, "analyst": analyst})
         self.assertIsInstance(built, LiveRules)
-        self.assertEqual((built.name, built.version), ("live_rules", "1"))
+        self.assertEqual((built.name, built.version), ("live_rules", "1.0.0"))
         self.assertIs(built.risk, risk)
         self.assertIs(built.cfg, analyst)
         self.assertEqual((built.restart_after, built.single_path), (126, True))
@@ -46,7 +46,7 @@ class RegistryTest(unittest.TestCase):
         risk, analyst = overlaid("simple.json")
         built = registry.strategy_for({"strategy": {"name": "simple", "restartAfter": 126}, "risk": risk, "analyst": analyst})
         self.assertIs(type(built), Simple)
-        self.assertEqual((built.name, built.version, built.restart_after, built.single_path), ("simple", "1", 126, True))
+        self.assertEqual((built.name, built.version, built.restart_after, built.single_path), ("simple", "0.3.0", 126, True))
         self.assertIs(built.risk, risk)
         live_risk, live_analyst = risk_common.load_config("run"), analyst_common.load_config()
         with self.assertRaises(ValueError):
