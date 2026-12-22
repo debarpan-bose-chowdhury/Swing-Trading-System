@@ -18,6 +18,7 @@ import zipfile
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pandas as pd
 
@@ -95,11 +96,14 @@ class NseSite:
 
     # --- MarketCaps ----------------------------------------------------------------------------------------------
     def caps(self, day: str) -> pd.DataFrame:
-        """CAP_COLS from the mcap file in the "Bhavcopy (PR)(zip)" the daily-reports API names. A zip whose PRddmmyy name is for
-        another day (not downloaded: on Beast, 22 Dec 2026, the reports still named the day before's zip at 21:17 IST and its download
-        timed out), an mcap file for another day, or a 404 for the zip, is NotPublished before 22:00 IST on a trading day, else a
-        SourceError. An mcap file name without a date, or a zip that can't be read, is a SourceError."""
-        url = self._pr_url(self._json(DAILY_REPORTS))
+        """CAP_COLS from the mcap file in the "Bhavcopy (PR)(zip)" the daily-reports API lists for `day` (its tradingDate), fetched
+        from the archive host every other NSE file comes from. A zip whose PRddmmyy name is for another day (not downloaded), an
+        mcap file for another day, or a 404 for the zip, is NotPublished before 22:00 IST on a trading day, else a SourceError. An mcap
+        file name without a date, or a zip that can't be read, is a SourceError.
+
+        On Beast (22 Dec 2026) the answer listed PreviousDay (21 Dec) before CurrentDay (22 Dec), and its filePath named the
+        nsearchives.nseindia.in host, where both days' zips timed out."""
+        url = self._pr_url(self._json(DAILY_REPORTS), day)
         named = re.search(r"PR(\d{2})(\d{2})(\d{2})\.zip$", url, re.IGNORECASE)
         if named and (got := f"20{named.group(3)}-{named.group(2)}-{named.group(1)}") != day:
             raise not_published(SourceError(self.name, f"the reports' PR zip is for {got}, not {day}"), day, self.calendar, self._now)
@@ -135,15 +139,26 @@ class NseSite:
             raise SourceError(self.name, f"{day}: mcap file has no usable symbol / market cap rows")
         return pd.DataFrame({"symbol": list(caps), "date": [day] * len(caps), "market_cap": list(caps.values())})[list(CAP_COLS)]
 
-    def _pr_url(self, data: list | dict) -> str:
-        items = data if isinstance(data, list) else [i for v in data.values() if isinstance(v, list) for i in v]
-        for item in items:
-            if isinstance(item, dict) and "bhavcopy (pr)(zip)" in str(item.get("displayName", "")).lower():
-                path, file = item.get("filePath"), item.get("fileActlName")
-                if not path or not file:
-                    raise SourceError(self.name, "Bhavcopy (PR)(zip) entry lacks filePath/fileActlName")
-                return f"{path.rstrip('/')}/{file}"
-        raise SourceError(self.name, "Bhavcopy (PR)(zip) entry not found in daily reports")
+    def _pr_url(self, data: list | dict, day: str) -> str:
+        """The archive address of the "Bhavcopy (PR)(zip)" entry whose tradingDate is `day`; without one, CurrentDay's (else the first
+        listed), whose name caps() then checks. The listed host is replaced by ARCHIVE when it is another NSE host."""
+        if isinstance(data, list):
+            lists = [data]
+        else:  # CurrentDay first: the answer can list PreviousDay ahead of it
+            lists = [data[k] for k in sorted(data, key=lambda k: k != "CurrentDay") if isinstance(data[k], list)]
+        entries = [i for v in lists for i in v if isinstance(i, dict) and "bhavcopy (pr)(zip)" in str(i.get("displayName", "")).lower()]
+        if not entries:
+            raise SourceError(self.name, "Bhavcopy (PR)(zip) entry not found in daily reports")
+        item = next((i for i in entries if _trading_date(i.get("tradingDate")) == day), entries[0])
+        path, file = item.get("filePath"), item.get("fileActlName")
+        if not path or not file:
+            raise SourceError(self.name, "Bhavcopy (PR)(zip) entry lacks filePath/fileActlName")
+        url = f"{path.rstrip('/')}/{file}"
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if parts.scheme == "https" and host != urlsplit(ARCHIVE).hostname and host.startswith("nsearchives.nseindia."):
+            url = ARCHIVE + parts.path
+        return url
 
     # --- Holidays ------------------------------------------------------------------------------------------------
     def holidays(self, year: int) -> dict[str, str]:
@@ -370,6 +385,14 @@ def _find_all(text: str, word: str) -> Iterator[int]:
     while i >= 0:
         yield i
         i = text.find(word, i + len(word))
+
+
+def _trading_date(text: object) -> str | None:
+    """ISO date of a daily-reports tradingDate such as "22-Dec-2026", else None."""
+    try:
+        return datetime.strptime(str(text), "%d-%b-%Y").date().isoformat()
+    except ValueError:
+        return None
 
 
 def _mcap_member(payload: bytes) -> tuple[str, bytes]:
