@@ -8,12 +8,11 @@ import pandas as pd
 from app.risk import nav
 from app.risk import run as risk_run
 from app.risk.common import TABLES
-from app.strategy.live_rules import ladder
 from tests.app.risk_helpers import FRIDAY, THURSDAY, Env
 
 
 def empty_state() -> dict:
-    return {name: pd.DataFrame(columns=cols, dtype=str) for name, (_, cols) in TABLES.items()} | {"ladder": None}
+    return {name: pd.DataFrame(columns=cols, dtype=str) for name, (_, cols) in TABLES.items()}
 
 
 def empty_nav() -> pd.DataFrame:
@@ -50,12 +49,11 @@ class DecideInputsTests(Env):
         self.assertEqual(out["signal"]["asOf"], FRIDAY)
         self.assertEqual(list(self.empty.iterdir()), [])
 
-    def test_decide_uses_the_ladder_state_and_nav_history_passed_in(self):
-        st = empty_state()
-        st["ladder"] = ladder.new_state(THURSDAY, 1.0) | {"peakIndex": 1.25}
-        navs = pd.DataFrame([{"date": THURSDAY, "positions_value": 0.0, "cash": 700000.0, "nav": 700000.0, "flow": 0.0, "twr_index": 1.0,
-                              "bench_close": 20000.0, "active_regime": "BULL", "rung": 0}], columns=nav.NAV_COLS)
-        out = self.decide(st, navs, [])
-        self.assertEqual(out["signal"]["nav"]["peakIndex"], 1.25)
-        self.assertEqual(out["nav_row"]["twr_index"], 1.0)
+    def test_decide_uses_the_nav_history_passed_in(self):
+        navs = pd.DataFrame([{"date": THURSDAY, "positions_value": 0.0, "cash": 650000.0, "nav": 650000.0, "flow": 0.0, "twr_index": 1.25,
+                              "bench_close": 20000.0, "active_regime": "BULL", "rung": None}], columns=nav.NAV_COLS)
+        out = self.decide(empty_state(), navs, [])
+        self.assertAlmostEqual(out["nav_row"]["twr_index"], 1.25 * 700000.0 / 650000.0)  # today's NAV on the history's last row
+        self.assertIsNone(out["signal"]["nav"]["peakIndex"])  # the drawdown cap and its peak are the risk manager's
+        self.assertIsNone(out["signal"]["ladder"])
         self.assertEqual(out["signal"]["untracked"], [])

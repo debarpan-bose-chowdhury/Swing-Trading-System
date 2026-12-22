@@ -1,0 +1,164 @@
+"""The risk manager between the strategy and the broker (backtest/engine/loop.py): a buy over the name cap is trimmed to it, a held
+name on a surveillance exit list is sold by the risk manager and fills at the next open, a halted account fills nothing (the loop's
+and backtest.run's --account), View.limits() is the room before the session's orders, and the simulated owner restarts a drawdown
+cap locked at 0%."""
+
+import copy
+import json
+import shutil
+from pathlib import Path
+
+from app.strategy.base import Decision, Order
+from backtest import config, surv_proxy
+from backtest import run as runner
+from tests.backtest.helpers import ACCOUNT_DOC, CAPITAL, REPO, Engine, account
+
+
+class Scripted:
+    """A strategy that proposes the given orders on the sessions it names (by index) and keeps what it saw."""
+
+    name, version = "scripted", "1"
+
+    def __init__(self, plan: dict[int, list[Order]]):
+        self.plan, self.n, self.limits, self.views = plan, 0, [], []
+
+    def on_session(self, view):
+        self.limits.append(view.limits())
+        self.views.append((view.asof, view.cash, len(view.book())))
+        orders = self.plan.get(self.n, [])
+        self.n += 1
+        return Decision(orders, {"date": view.asof, "cash": view.cash}, [])
+
+
+class RiskInLoop(Engine):
+    def close(self, ticker: str, day: str) -> float:
+        df = self.data.series[ticker]
+        return float(df[df.Date == day].Close.iloc[0])
+
+    def test_a_buy_of_half_the_nav_is_trimmed_to_the_name_cap(self):
+        first = self.start
+        price = self.close("L1", first)
+        qty = int(0.5 * CAPITAL / price)
+        strategy = Scripted({0: [Order("L1", "LargeCap", "BUY", qty, "ENTRY", 6, round(price * 0.9, 2))]})
+        r, ledger = self.new(strategy=strategy, end=self.days[self.days.index(first) + 3], keep_signals=True)
+        cap = 0.10 * CAPITAL  # LargeCap name cap of the default account
+        (fill,) = r.fills.itertuples()
+        self.assertEqual(fill.ticker, "L1")
+        self.assertEqual(fill.qty, int(cap / price))
+        self.assertLessEqual(fill.qty * price, cap)
+        (v,) = [v for v in r.verdicts if v["ticker"] == "L1"]
+        self.assertEqual((v["status"], v["rule"], v["qty_in"], v["qty_out"]), ("TRIMMED", "NAME_CAP", qty, int(cap / price)))
+        self.assertEqual(r.warnings["TRIMMED:NAME_CAP"], 1)
+        self.assertEqual(int(ledger.book().set_index("ticker").qty["L1"]), int(cap / price))
+
+    def test_a_buy_without_a_stop_is_refused_and_the_run_goes_on(self):
+        strategy = Scripted({0: [Order("L1", "LargeCap", "BUY", 10, "ENTRY")], 1: [Order("L2", "LargeCap", "BUY", -3, "ENTRY", 6, 1.0)]})
+        r, _ = self.new(strategy=strategy, end=self.days[self.days.index(self.start) + 3], keep_signals=True)
+        self.assertEqual(len(r.fills), 0)
+        self.assertEqual([(v["ticker"], v["status"], v["rule"]) for v in r.verdicts], [("L1", "REFUSED", "NO_STOP"), ("L2", "REFUSED", "BAD_ORDER")])
+        self.assertEqual((r.warnings["REFUSED:NO_STOP"], r.warnings["REFUSED:BAD_ORDER"]), (1, 1))
+
+    def test_a_held_name_on_a_surveillance_exit_list_is_sold_at_the_next_open(self):
+        i = self.days.index(self.start)
+        price = self.close("L1", self.start)
+        qty = int(0.06 * CAPITAL / price)  # above the minimum order, inside the name and heat caps
+        strategy = Scripted({0: [Order("L1", "LargeCap", "BUY", qty, "ENTRY", 6, round(price * 0.5, 2))]})
+        flagged = self.days[i + 5]
+
+        def lists(asof):
+            s = surv_proxy.no_surveillance(asof)
+            if asof >= flagged:
+                s["data"]["t2t"] = ["L1"]
+            return s
+
+        r, ledger = self.new(strategy=strategy, end=self.days[i + 8], surveillance=lists, keep_signals=True)
+        buys, sells = r.fills[r.fills.side == "BUY"], r.fills[r.fills.side == "SELL"]
+        self.assertEqual(list(buys.trade_date), [self.days[i + 1]])
+        self.assertEqual(list(zip(sells.ticker, sells.trade_date, sells.qty, strict=True)), [("L1", self.days[i + 6], qty)])  # the next open
+        self.assertEqual(r.reasons[list(r.fills.side).index("SELL")], "RISK_SURVEILLANCE")
+        self.assertTrue(any(v["status"] == "RISK_SELL" and v["asof"] == flagged for v in r.verdicts))
+        self.assertEqual(r.warnings["RISK_SELL:RISK_SURVEILLANCE"], 1)
+        self.assertTrue(ledger.book().empty)
+
+    def test_a_halted_account_fills_nothing(self):
+        r, ledger = self.new(acct=account(tradingState="halted"), keep_signals=True)
+        self.assertEqual(len(r.fills), 0)
+        self.assertTrue(r.verdicts)  # live_rules still proposes: every order is refused
+        self.assertEqual({(v["status"], v["rule"]) for v in r.verdicts}, {("REFUSED", "TRADING_STATE")})
+        self.assertEqual(ledger.cash, CAPITAL)
+        active, _ = self.new()
+        self.assertGreater(len(active.fills), 10)  # not vacuous: the same run trades when active
+
+    def test_view_limits_is_the_room_before_the_sessions_orders(self):
+        i = self.days.index(self.start)
+        price = self.close("L1", self.start)
+        qty = int(0.06 * CAPITAL / price)
+        strategy = Scripted({0: [Order("L1", "LargeCap", "BUY", qty, "ENTRY", 6, round(price * 0.9, 2))]})
+        self.new(strategy=strategy, end=self.days[i + 2])
+        first, second = strategy.limits[0], strategy.limits[1]
+        self.assertEqual((first.base_inr, first.invested_cap_pct, first.trading_state), (CAPITAL, 1.0, "active"))
+        self.assertEqual(dict(first.name_cap_inr), {"LargeCap": 0.10 * CAPITAL, "MidCap": 0.08 * CAPITAL, "SmallCap": 0.06 * CAPITAL})
+        self.assertAlmostEqual(first.cash_room_inr, CAPITAL - 0.02 * CAPITAL)
+        self.assertEqual((first.min_new_inr, first.min_adjust_inr), (min(25000, 0.03 * CAPITAL), min(10000, 0.015 * CAPITAL)))
+        self.assertAlmostEqual(first.heat_room_inr, 0.12 * CAPITAL)
+        # the next session holds L1 without a stop yet (the previous decision named none): all of it counts as heat
+        held = qty * self.close("L1", self.days[i + 1])
+        self.assertAlmostEqual(second.heat_room_inr, 0.12 * second.base_inr - held, delta=1e-6)
+
+    def test_the_simulated_owner_restarts_a_locked_cushion(self):
+        tight = account(drawdown={"kind": "cushion", "maxDrawdownPct": 0.01, "multiplier": 100.0, "restartFrom": None})
+        end = self.days[850]
+        locked, _ = self.new(acct=tight, end=end, keep_signals=True)
+        restarted, _ = self.new(acct=tight, end=end, restart_after=20, keep_signals=True)
+        lock_days = [s["asOf"] for s in locked.signals if s["ladder"]["flatLocked"]]
+        self.assertTrue(lock_days, "the tight cushion must lock in this world")
+        self.assertEqual(locked.restarts, [])
+        after = locked.fills[locked.fills.trade_date > lock_days[0]]
+        self.assertTrue((after.side == "SELL").all())  # locked at 0%: only sells
+        self.assertTrue(restarted.restarts)
+        first = self.days.index(restarted.restarts[0])
+        since = next(s["asOf"] for s in restarted.signals if s["ladder"]["flatLocked"])
+        self.assertGreaterEqual(first - self.days.index(since), 20)
+        self.assertIs(next(s for s in restarted.signals if s["asOf"] == restarted.restarts[0])["ladder"]["flatLocked"], False)
+
+    def test_signals_carry_the_risk_managers_figures(self):
+        r, _ = self.new(keep_signals=True)
+        s = r.signals[-1]
+        self.assertEqual(set(s["ladder"]), {"rung", "maxInvestedPct", "reRiskEligible", "flatLocked"})
+        self.assertIsNone(s["ladder"]["rung"])  # cushion has no rungs
+        self.assertEqual((s["exposure"]["heatCapPct"], s["exposure"]["ladderCap"]), (0.12, s["ladder"]["maxInvestedPct"]))
+        self.assertIsNotNone(s["nav"]["drawdownPct"])
+        self.assertTrue(r.nav.rung.isna().all())
+
+
+class AccountOption(Engine):
+    """--account FILE replaces backtest.json's account; its SHA-256 goes into the config hash."""
+
+    def test_account_option_and_hash(self):
+        shutil.copytree(REPO / "backtest/config", "backtest/config")  # backtest.json at its path from the repo root
+        Path("acct").mkdir()
+        halted = Path("acct/halted.json")
+        halted.write_text(json.dumps({**copy.deepcopy(ACCOUNT_DOC), "tradingState": "halted"}), encoding="utf-8")
+        cfg = runner.load_config(account=str(halted))
+        self.assertEqual(cfg["account"], str(halted))
+        acct, sha = config.load_account(cfg)
+        self.assertEqual(acct.trading_state, "halted")
+        default = runner.load_config()
+        self.assertEqual(default["account"], "backtest/config/accounts/default.json")
+        _, default_sha = config.load_account(default)
+        self.assertNotEqual(sha, default_sha)
+        risk, analyst = {"a": 1}, {"b": 2}
+        self.assertNotEqual(config.config_hash(cfg, risk, analyst, sha), config.config_hash(cfg, risk, analyst, default_sha))
+
+    def test_a_bad_account_file_is_refused_naming_the_key(self):
+        Path("acct").mkdir()
+        bad = Path("acct/bad.json")
+        bad.write_text(json.dumps({**copy.deepcopy(ACCOUNT_DOC), "heatCap": 0.1}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "(?s)acct/bad.json.*unknown key: heatCap"):
+            config.load_account({"account": str(bad)})
+        half = Path("acct/half.json")
+        half.write_text('{"version": 1, "live":', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "not valid JSON"):
+            config.load_account({"account": str(half)})
+        with self.assertRaisesRegex(ValueError, "outside"):
+            config.load_account({"account": "/etc/passwd.json"})

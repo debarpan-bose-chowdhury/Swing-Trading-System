@@ -53,8 +53,8 @@ class SplitMergeTests(unittest.TestCase):
                 split = values.split(risk, analyst, cls)
                 base_risk, base_analyst = values.remove(risk, analyst, cls)
                 self.assertNotIn("stops", base_risk)
-                self.assertNotIn("riskPerPositionPct", base_risk["sizing"])
-                self.assertIn("nameCapPct", base_risk["sizing"])  # an account setting stays
+                self.assertNotIn("sizing", base_risk)  # every sizing key left is the strategy's (the account limits are account.json's)
+                self.assertIn("surveillance", base_risk)  # a live-stage setting stays (the account limits are account.json's)
                 self.assertEqual(set(base_risk["tax"]), {"rates"})  # tax rates are not the strategy's
                 self.assertEqual(values.merge(base_risk, base_analyst, split), (risk, analyst))
 
@@ -64,8 +64,8 @@ class SplitMergeTests(unittest.TestCase):
             got_risk, got_analyst = values.merge(risk, analyst, empty)
             self.assertEqual((got_risk, got_analyst), (risk, analyst))
             self.assertIsNot(got_risk, risk)
-            got_risk["sizing"]["cashBufferPct"] = 0.5
-            self.assertNotEqual(risk["sizing"]["cashBufferPct"], 0.5)
+            got_risk["sizing"]["riskPerPositionPct"] = 0.5
+            self.assertNotEqual(risk["sizing"]["riskPerPositionPct"], 0.5)
 
     def test_a_key_in_both_the_base_and_the_values_raises_naming_it(self):
         risk, analyst = live_configs()

@@ -5,8 +5,10 @@ validate() works per section: `python -m backtest.run --check` validates every s
 `<file>: <key>: unknown key` (unknown_key).
 
 Also here: apply_overlay (--overlay files, deep-merged in order), apply_set (--set edits of the live configs), deep_merge,
-app_configs (the live risk and analyst configs with the overrides applied), config_hash (the hash in a run's manifest and file
-name), strategy_label, and the small readers carry_over_days, restart_after and bucket_names.
+app_configs (the live risk and analyst configs with the overrides applied), load_account (the account.json every order of the run is
+reviewed against, `account`: a path inside the working directory or the repository; its values paths are not read by a backtest),
+config_hash (the hash in a run's manifest and file name, the account file's SHA-256 included), strategy_label, and the small
+readers carry_over_days, restart_after and bucket_names.
 """
 
 import copy
@@ -22,6 +24,7 @@ from app.fileio import read_json, read_json_inside
 from app.risk import common as risk_common
 from app.risk import shadow
 from app.shared.files import safe_path
+from risk.core.account import Account, AccountError, parse_account
 
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
 
@@ -34,7 +37,7 @@ OPTIONAL = {("strategy", "label"), *(("overrides", "analyst", "selector", k) for
 OPEN = {("stress",)}  # blocks of named entries: an overlay may add a name
 # Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
 SECTIONS = ("window", "capital", "fill", "tax", "ladder", "stress", "surv", "overrides", "prep", "universe", "compute",
-            "strategy", "engine", "ledger", "execution", "evaluation")
+            "strategy", "engine", "ledger", "execution", "evaluation", "account")
 RUN_SECTIONS = tuple(s for s in SECTIONS if s != "prep")
 
 
@@ -155,6 +158,12 @@ def _ladder(cfg: dict) -> None:
         raise ValueError("ladder.autoRestart: enabled true/false and afterSessions an integer of 1 or more")
 
 
+def _account(cfg: dict) -> None:
+    path = cfg.get("account")
+    if not (isinstance(path, str) and path.endswith(".json")):
+        raise ValueError(f"account: the path of an account.json (e.g. backtest/config/accounts/default.json), got {path!r}")
+
+
 def _stress(cfg: dict) -> None:
     for name, spans in cfg["stress"].items():
         if not spans or not all(len(s) == 2 and _is_date(s[0]) and _is_date(s[1]) and s[0] <= s[1] for s in spans):
@@ -207,7 +216,7 @@ def _compute(cfg: dict) -> None:
 
 _CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "ladder": _ladder, "stress": _stress,
            "surv": _surv, "overrides": _overrides, "prep": _prep, "universe": _universe, "compute": _compute,
-           "strategy": _strategy, "engine": _engine, "ledger": _ledger, "evaluation": _evaluation}
+           "strategy": _strategy, "engine": _engine, "ledger": _ledger, "evaluation": _evaluation, "account": _account}
 
 
 def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> None:
@@ -256,7 +265,8 @@ def carry_over_days(cfg: dict, risk: dict) -> int:
 
 
 def restart_after(cfg: dict) -> int | None:
-    """Sessions a flat-locked ladder waits before the simulated owner restarts it, None when the rule is off (the live behaviour)."""
+    """Sessions a drawdown cap locked at 0% waits before the simulated owner restarts it (loop.run's restart_after: the account's
+    drawdown.restartFrom set to that session), None when the rule is off (the live behaviour: only a manual restartFrom lifts it)."""
     ar = cfg.get("ladder", {}).get("autoRestart", {})
     return ar["afterSessions"] if ar.get("enabled") else None
 
@@ -283,14 +293,40 @@ def app_configs(cfg: dict) -> tuple[dict, dict]:
     return risk, analyst
 
 
-def config_hash(cfg: dict, risk: dict, analyst: dict) -> str:
-    """The first 16 hex digits of a SHA-256 over the whole backtest config and the risk and analyst configs as the run used them.
+def load_account(cfg: dict) -> tuple[Account, str]:
+    """(the parsed account.json at cfg["account"], the SHA-256 of its bytes). The file must resolve inside the working directory or
+    the repository; a Notepad BOM is read; a bad file is refused naming it and every faulty key (risk.core.account), never read as
+    defaults."""
+    path = cfg["account"]
+    full = os.path.realpath(path)
+    here = os.path.realpath(os.getcwd())
+    if not (full.startswith(here + os.sep) or full.startswith(REPO_ROOT + os.sep)):
+        raise ValueError(f"account: {path}: outside the working directory and the repository")
+    try:
+        with open(full, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"account: {path}: no such file") from None
+    except OSError as error:
+        raise OSError(f"account: {path}: can't be read ({error.strerror or error})") from None
+    try:
+        return parse_account(raw.decode("utf-8-sig")), hashlib.sha256(raw).hexdigest()
+    except UnicodeDecodeError as error:
+        raise ValueError(f"account: {path}: not UTF-8 text ({error.reason})") from None
+    except AccountError as error:
+        raise ValueError(f"account: {path}: {error}") from None
+
+
+def config_hash(cfg: dict, risk: dict, analyst: dict, account_sha256: str) -> str:
+    """The first 16 hex digits of a SHA-256 over the whole backtest config, the risk and analyst configs as the run used them and
+    the account file's SHA-256 (so an edit of the account file is another run, though its path stays the same).
 
     Only the risk and analyst configs' own `paths` blocks are left out. Everything in the backtest config is hashed, including
     keys that do not change a result: its `paths` block, `evaluation.holdoutFile` and any overlay's `_note` text, so two runs
     that differ only there get different hashes."""
     blob = json.dumps({"backtest": cfg, "risk": {k: v for k, v in risk.items() if k != "paths"},
-                       "analyst": {k: v for k, v in analyst.items() if k != "paths"}}, sort_keys=True, default=str)
+                       "analyst": {k: v for k, v in analyst.items() if k != "paths"}, "account": account_sha256}, sort_keys=True,
+                      default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 

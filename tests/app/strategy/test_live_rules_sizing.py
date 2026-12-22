@@ -1,22 +1,24 @@
-"""Sizer: risk-based targets, bucket budgets, funding limits and order, KEEP resizing, delta and DROP reasons."""
+"""Sizer: risk-based targets, bucket budgets, funding limits and order, KEEP resizing, delta and DROP reasons. The caps and minimums
+are the risk manager's limits (View.limits(); risk_helpers.limits gives Deba's account.json figures); without them the sizer sizes
+uncapped and with no minimum."""
 
 import unittest
-from unittest.mock import ANY
 
 import pandas as pd
 
 from app.strategy.live_rules import exits as monitor
-from app.strategy.live_rules import ladder
 from app.strategy.live_rules import sizing as sizer
+from app.strategy.live_rules.rules import regime_caps
 from marketdata.core.models import Action
-from tests.app.risk_helpers import FRIDAY, Env
+from tests.app.risk_helpers import FRIDAY as FRIDAY_DAY
+from tests.app.risk_helpers import Env, limits
 
 NAV = 700000.0
 COOL = pd.DataFrame(columns=["ticker", "trigger_date", "release_after"])
 
 
-def tgt(ticker="ABC", n=42000.0, close=250.0, s=0.18, adv_cap=1e12, bucket="SmallCap", rank=1, limited="NAME_CAP"):
-    return {"ticker": ticker, "bucket": bucket, "rank": rank, "close": close, "adj": close, "s": s, "n": n, "limitedBy": limited, "advCap": adv_cap}
+def tgt(ticker="ABC", n=42000.0, close=250.0, s=0.18, bucket="SmallCap", rank=1, limited="NAME_CAP"):
+    return {"ticker": ticker, "bucket": bucket, "rank": rank, "close": close, "adj": close, "s": s, "n": n, "limitedBy": limited}
 
 
 def pos(ticker="XYZ", qty=100, close=250.0, stop=205.0, bucket="SmallCap"):
@@ -31,10 +33,10 @@ class TargetTests(Env):
         self.buckets(SmallCap=["ABC", "DEF"], MidCap=["MID"], LargeCap=[])
         for t in ("ABC", "DEF", "MID"):
             self.price(t)
-        self.caps = ladder.caps(self.cfg, "BULL", 0)
+        self.caps = regime_caps(self.cfg, "BULL")
 
-    def build(self, selected, **kw):
-        return sizer.targets(self.context(targets=self.targets(selected, **kw)), NAV, self.caps)
+    def build(self, selected, lim=None, **kw):
+        return sizer.targets(self.context(targets=self.targets(selected, **kw), lim=lim or limits(NAV)), NAV, self.caps)
 
     def test_worked_example_168_shares(self):
         x, = self.build({"SmallCap": ["ABC"]})
@@ -58,10 +60,22 @@ class TargetTests(Env):
         xs = self.build({"SmallCap": ["ABC", "DEF"]})  # weight 1, top_n 2
         self.assertAlmostEqual(sum(x["n"] for x in xs) / NAV, 0.12)  # 88% stays in cash
 
-    def test_final_exposure_cap_shrinks_the_budget(self):
-        caps = ladder.caps(self.cfg, "BULL", 3)  # 25% invested
-        xs = sizer.targets(self.context(targets=self.targets({"SmallCap": ["ABC", "DEF", "MID"]}, top_n=3)), NAV, caps)
-        self.assertLessEqual(sum(x["n"] for x in xs), NAV * 0.25 + 1e-6)
+    def test_the_risk_managers_invested_cap_shrinks_the_budget(self):
+        xs = self.build({"SmallCap": ["ABC", "DEF", "MID"]}, lim=limits(NAV, invested=0.10), top_n=3)  # 10% invested
+        self.assertAlmostEqual(sum(x["n"] for x in xs), NAV * 0.10)
+        self.assertEqual({x["limitedBy"] for x in xs}, {"BUCKET_BUDGET"})
+
+    def test_the_regime_cap_shrinks_the_budget(self):
+        caps = {**self.caps, "finalCap": 0.10}
+        xs = sizer.targets(self.context(targets=self.targets({"SmallCap": ["ABC", "DEF", "MID"]}, top_n=3), lim=limits(NAV)), NAV, caps)
+        self.assertAlmostEqual(sum(x["n"] for x in xs), NAV * 0.10)
+
+    def test_without_limits_the_risk_target_is_uncapped(self):
+        ctx = self.context(targets=self.targets({"SmallCap": ["ABC"]}))
+        x, = sizer.targets(ctx, NAV, self.caps)
+        self.assertAlmostEqual(x["n"], 0.0125 * NAV / 0.18)  # 8,750 / 0.18 = 48,611, no name cap
+        self.assertEqual(x["limitedBy"], "RISK_TARGET")
+        self.assertFalse([w for w in ctx.warnings if w.startswith("MIN_ORDER_ABOVE_NAME_CAP")])
 
     def test_funding_order_is_bucket_weight_then_rank(self):
         xs = self.build({"SmallCap": ["DEF", "ABC"], "MidCap": ["MID"]}, comp={"LargeCap": 0, "MidCap": 0.6, "SmallCap": 0.4})
@@ -69,7 +83,7 @@ class TargetTests(Env):
 
     def test_names_without_a_row_on_asof_are_skipped_with_a_warning(self):
         self.price("ABC", days=self.days[:-1])
-        ctx = self.context(targets=self.targets({"SmallCap": ["ABC", "DEF"]}))
+        ctx = self.context(targets=self.targets({"SmallCap": ["ABC", "DEF"]}), lim=limits(NAV))
         xs = sizer.targets(ctx, NAV, self.caps)
         self.assertEqual([x["ticker"] for x in xs], ["DEF"])
         self.assertIn("NO_ROW:ABC", ctx.warnings)
@@ -81,19 +95,20 @@ class TargetTests(Env):
 
 
     def test_a_minimum_above_a_name_cap_is_warned(self):
-        self.cfg["sizing"].update(minNewOrderPct=None)  # Rs 25,000 against a 6% small cap name cap of Rs 18,000 at Rs 3 lakh
-        ctx = self.context(targets=self.targets({"SmallCap": ["ABC"]}))
+        # a rupee-only minimum of Rs 25,000 against a 6% small cap name cap of Rs 18,000 at Rs 3 lakh
+        ctx = self.context(targets=self.targets({"SmallCap": ["ABC"]}), lim=limits(300000.0, min_new=25000.0))
         sizer.targets(ctx, 300000.0, self.caps)
         self.assertIn("MIN_ORDER_ABOVE_NAME_CAP:SmallCap", ctx.warnings)
 
     def test_the_shipped_minimum_is_not_warned(self):
-        ctx = self.context(targets=self.targets({"SmallCap": ["ABC"]}))
+        ctx = self.context(targets=self.targets({"SmallCap": ["ABC"]}), lim=limits(300000.0))
         sizer.targets(ctx, 300000.0, self.caps)
         self.assertNotIn("MIN_ORDER_ABOVE_NAME_CAP:SmallCap", ctx.warnings)
 
 
 class StuckInCashTests(Env):
-    """The Beast run of 13 Dec 2026: all cash from April 2013 at NAV Rs 2,49,356, drawdown 16.9% (ladder rung 2, 50% cap), no buy for 11 years."""
+    """The Beast run of 13 Dec 2026: all cash from April 2013 at NAV Rs 2,49,356, drawdown 16.9% (a 50% invested cap), no buy for 11
+    years."""
 
     NAV = 249356.0
 
@@ -102,21 +117,19 @@ class StuckInCashTests(Env):
         self.surveillance()
         self.buckets(LargeCap=["BIG"], MidCap=[], SmallCap=[])
         self.price("BIG")
-        self.caps = ladder.caps(self.cfg, "BULL", 2)
+        self.caps = regime_caps(self.cfg, "BULL")
 
-    def entries(self):
-        ctx = self.context(targets=self.targets({"LargeCap": ["BIG"]}, comp={"LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2}))
+    def entries(self, lim):
+        ctx = self.context(targets=self.targets({"LargeCap": ["BIG"]}, comp={"LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2}), lim=lim)
         tgts = sizer.targets(ctx, self.NAV, self.caps)
-        actions, blocked, _ = sizer.buys(ctx, [], {}, COOL, tgts, {}, self.NAV, self.NAV, self.caps)
-        return actions, blocked
+        return sizer.buys(ctx, [], {}, COOL, tgts, {}, self.NAV, self.NAV, self.caps)
 
     def test_the_fixed_rupee_minimum_blocked_every_buy(self):
-        self.cfg["sizing"].update(minNewOrderPct=None, minAdjustmentPct=None)
-        actions, blocked = self.entries()
+        actions, blocked = self.entries(limits(self.NAV, invested=0.5, min_new=25000.0, min_adjust=10000.0))
         self.assertEqual((actions, [b["reason"] for b in blocked]), ([], ["BELOW_MIN_NOTIONAL"]))  # 10% name cap = Rs 24,936 < Rs 25,000
 
     def test_the_shipped_minimum_lets_the_all_cash_book_buy(self):
-        actions, blocked = self.entries()
+        actions, blocked = self.entries(limits(self.NAV, invested=0.5))
         self.assertEqual(([a["ticker"] for a in actions], blocked), (["BIG"], []))
         self.assertLessEqual(actions[0]["notionalInr"], 0.10 * self.NAV)
 
@@ -134,85 +147,88 @@ class DropReasonTests(Env):
 
 
 class FundingTests(Env):
-    """sizer.buys with hand-built inputs: every limit, its reason code and the order."""
+    """sizer.buys with hand-built inputs: every limit, its reason code and the order. The cash, heat and invested room and the
+    minimum orders are the risk manager's limits (Deba's account.json figures for the NAV and cash unless a test sets them)."""
 
     def setUp(self):
         super().setUp()
         self.surveillance()
-        self.ctx = self.context()
-        self.caps = ladder.caps(self.cfg, "BULL", 0)
+        self.lim = limits(NAV)
+        self.ctx = self.context(lim=self.lim)
+        self.caps = regime_caps(self.cfg, "BULL")
 
-    def buys(self, tgts, held=(), sells=None, topups=None, cash=NAV, nav=NAV, caps=None, cool=COOL):
-        if self.ctx.store is not self.md:  # a test priced a ticker after setUp: the store was rebuilt
-            self.ctx = self.context()
+    def buys(self, tgts, held=(), sells=None, topups=None, cash=NAV, nav=NAV, caps=None, cool=COOL, lim=None):
+        lim = lim or limits(nav, cash)
+        self.ctx = self.context(lim=lim) if self.ctx.store is not self.md or lim != self.lim else self.ctx
+        self.lim = lim
         return sizer.buys(self.ctx, list(held), sells or {}, cool, tgts, topups or {}, nav, cash, caps or self.caps)
 
     def blocked(self, tgts, **kw):
-        _, blocked, _ = self.buys(tgts, **kw)
+        _, blocked = self.buys(tgts, **kw)
         return [(b["ticker"], b["intent"], b["reason"]) for b in blocked]
 
     def test_entry_quantity_notional_and_detail(self):
-        (a,), blocked, fin = self.buys([tgt()])
+        (a,), blocked = self.buys([tgt()])
         self.assertEqual((a["side"], a["kind"], a["qty"], a["notionalInr"], a["reason"], blocked), ("BUY", "ENTRY", 168, 42000.0, "ENTRY", []))
         self.assertEqual(
             (a["detail"]["limitedBy"], a["detail"]["stopWidthPct"], a["detail"]["stopPriceAtEntry"], a["detail"]["rank"]), ("NAME_CAP", 0.18, 205.0, 1)
         )
-        self.assertAlmostEqual(fin["heatPct"], 0.0108)
 
     def test_quantity_is_rounded_down(self):
-        (a,), _, _ = self.buys([tgt(n=42100.0)])
+        (a,), _ = self.buys([tgt(n=42100.0)])
         self.assertEqual(a["qty"], 168)
 
     def test_zero_quantity(self):
         self.assertEqual(self.blocked([tgt(close=100000.0)]), [("ABC", "ENTRY", "ZERO_QTY")])
 
     def test_below_minimum_notional(self):
-        self.cfg["sizing"].update(minNewOrderPct=None)  # the rupee floor alone
-        self.assertEqual(self.blocked([tgt(n=21000.0)]), [("ABC", "ENTRY", "BELOW_MIN_NOTIONAL")])
-        self.assertEqual(len(self.buys([tgt(n=25000.0)])[0]), 1)  # exactly the minimum is fine
+        lim = limits(NAV, min_new=25000.0)  # the rupee floor alone
+        self.assertEqual(self.blocked([tgt(n=21000.0)], lim=lim), [("ABC", "ENTRY", "BELOW_MIN_NOTIONAL")])
+        self.assertEqual(len(self.buys([tgt(n=25000.0)], lim=lim)[0]), 1)  # exactly the minimum is fine
 
-    def test_minimum_is_capped_at_a_share_of_nav(self):
-        self.cfg["sizing"].update(minNewOrderPct=0.03, minAdjustmentPct=0.015)  # 3% of 7 lakh = 21,000, below the 25,000 rupee floor
+    def test_minimum_is_the_risk_managers(self):
+        # 3% of 7 lakh = 21,000, below the 25,000 rupee floor: the lower of the two
         self.assertEqual(len(self.buys([tgt(n=21000.0)])[0]), 1)
         self.assertEqual(self.blocked([tgt(n=20000.0)]), [("ABC", "ENTRY", "BELOW_MIN_NOTIONAL")])
 
-    def test_adv_cap_limits_then_blocks(self):
-        (a,), _, _ = self.buys([tgt(adv_cap=35000.0)])
-        self.assertEqual((a["qty"], a["detail"]["limitedBy"]), (140, "ADV_CAP"))
-        self.assertEqual(self.blocked([tgt(adv_cap=20000.0)]), [("ABC", "ENTRY", "ADV_CAP")])
-
-    def test_cash_limit_reserves_the_buffer(self):
+    def test_cash_limit_is_the_risk_managers_cash_room(self):
         # buffer 2% of 700,000 = 14,000: 50,000 cash leaves 36,000 for the first name, nothing worth buying for the second
-        (a,), blocked, _ = self.buys([tgt(), tgt("DEF", rank=2)], cash=50000.0)
+        (a,), blocked = self.buys([tgt(), tgt("DEF", rank=2)], cash=50000.0)
         self.assertEqual((a["ticker"], a["qty"], a["detail"]["limitedBy"]), ("ABC", 143, "INSUFFICIENT_CASH"))
         self.assertEqual([(b["ticker"], b["reason"]) for b in blocked], [("DEF", "INSUFFICIENT_CASH")])
 
-    def test_sale_proceeds_fund_buys_when_enabled(self):
+    def test_sale_proceeds_fund_buys(self):
         held = [pos("XYZ", qty=2000, close=250.0)]
         sells = {"XYZ": {"qty": 2000, "reason": "STOP", "kind": "EXIT", "detail": {}, "priority": 1}}
         self.assertEqual(len(self.buys([tgt()], held=held, sells=sells, cash=10000.0)[0]), 1)
-        self.cfg["sizing"]["countSaleProceeds"] = False
-        self.assertEqual(self.blocked([tgt()], held=held, sells=sells, cash=10000.0), [("ABC", "ENTRY", "INSUFFICIENT_CASH")])
 
     def test_exposure_cap_room(self):
         held = [pos("XYZ", qty=2600, close=250.0, stop=240.0)]  # 650,000 invested of a 700,000 NAV, cap 100% -> 50,000 room
-        (a,), _, _ = self.buys([tgt()], held=held, cash=50000.0 + 14000.0)
+        (a,), _ = self.buys([tgt()], held=held, cash=50000.0 + 14000.0)
         self.assertEqual(a["qty"], 168)
-        caps = ladder.caps(self.cfg, "BULL", 1)  # 75% cap = 525,000 < 650,000 invested: no room
-        self.assertEqual(self.blocked([tgt()], held=held, caps=caps), [("ABC", "ENTRY", "EXPOSURE_CAP")])
-        caps = {**self.caps, "finalCap": 0.95}  # room 15,000
+        lim = limits(NAV, invested=0.75)  # the risk manager's 75% cap = 525,000 < 650,000 invested: no room
+        self.assertEqual(self.blocked([tgt()], held=held, lim=lim), [("ABC", "ENTRY", "EXPOSURE_CAP")])
+        caps = {**self.caps, "finalCap": 0.95}  # the regime cap: room 15,000
         self.assertEqual(self.blocked([tgt()], held=held, caps=caps), [("ABC", "ENTRY", "EXPOSURE_CAP")])  # below the minimum order
 
     def test_heat_cap_scales_then_blocks(self):
-        self.cfg["heat"]["capPct"] = 0.02  # 14,000: first name 7,560, 6,440 left for the second
-        (a, b), _, fin = self.buys([tgt(), tgt("DEF", rank=2)])
+        lim = limits(NAV, heat_used=0.12 * NAV - 14000.0)  # 14,000 of room: first name 7,560, 6,440 left for the second
+        (a, b), _ = self.buys([tgt(), tgt("DEF", rank=2)], lim=lim)
         self.assertEqual((b["qty"], b["detail"]["limitedBy"]), (143, "HEAT_CAP"))
-        self.cfg["heat"]["capPct"] = 0.011
-        self.assertEqual(self.blocked([tgt(), tgt("DEF", rank=2)]), [("DEF", "ENTRY", "HEAT_CAP")])
+        lim = limits(NAV, heat_used=0.12 * NAV - 7700.0)
+        self.assertEqual(self.blocked([tgt(), tgt("DEF", rank=2)], lim=lim), [("DEF", "ENTRY", "HEAT_CAP")])
 
-    def test_existing_heat_uses_the_distance_to_the_ratcheted_stop(self):
-        held = [pos("XYZ", qty=1000, close=250.0, stop=100.0)]  # 250,000 x 60% = 150,000 of heat: far above 12% x NAV
-        self.assertEqual(self.blocked([tgt()], held=held), [("ABC", "ENTRY", "HEAT_CAP")])
+    def test_heat_room_counts_what_the_strategys_sales_free(self):
+        held = [pos("XYZ", qty=1000, close=250.0, stop=100.0)]  # 150,000 of heat: the risk manager leaves no room
+        lim = limits(NAV, heat_used=150000.0)
+        self.assertEqual(self.blocked([tgt()], held=held, lim=lim), [("ABC", "ENTRY", "HEAT_CAP")])
+        sells = {"XYZ": {"qty": 1000, "reason": "STOP", "kind": "EXIT", "detail": {}, "priority": 1}}
+        self.assertEqual(len(self.buys([tgt()], held=held, sells=sells, lim=lim)[0]), 1)  # the sale frees its 150,000
+
+    def test_without_limits_only_target_cash_and_the_regime_cap_bind(self):
+        ctx = self.context()  # no risk manager: no heat cap, no buffer, no minimum order
+        (a,), blocked = sizer.buys(ctx, [], {}, COOL, [tgt(n=2500.0)], {}, NAV, 2400.0, self.caps)
+        self.assertEqual((a["qty"], a["detail"]["limitedBy"], blocked), (9, "INSUFFICIENT_CASH", []))
 
     def test_cooldown_blocks_until_released_and_above_the_stop_close(self):
         self.price("ABC", closes=[240.0 if d == "2026-09-10" else 250.0 for d in self.days])
@@ -239,36 +255,30 @@ class FundingTests(Env):
 
     def test_cooldown_does_not_apply_to_a_topup(self):
         cool = pd.DataFrame([{"ticker": "XYZ", "trigger_date": "2026-09-10", "release_after": "2026-12-31"}])
-        (a,), _, _ = self.buys([tgt("XYZ", n=60000.0)], held=[pos("XYZ", qty=40, close=250.0)], topups={"XYZ": 50000.0}, cool=cool)
+        (a,), _ = self.buys([tgt("XYZ", n=60000.0)], held=[pos("XYZ", qty=40, close=250.0)], topups={"XYZ": 50000.0}, cool=cool)
         self.assertEqual(a["kind"], "TOPUP")
 
-    def test_surveillance_blocks_entries_and_topups(self):
-        self.surveillance(gsm=["GSM1"], t2t=["T2T1"], asm={"ASM1": 1}, bands={"BND1": 5.0, "BND2": 20.0})
-        self.ctx = self.context()
-        tg = [tgt(t, rank=i) for i, t in enumerate(["GSM1", "T2T1", "ASM1", "BND1", "BND2", "OK1"], 1)]
-        got = {t: r for t, _, r in self.blocked(tg)}
-        self.assertEqual(got, {"GSM1": "SURVEILLANCE", "T2T1": "SURVEILLANCE", "ASM1": "SURVEILLANCE", "BND1": "SURVEILLANCE"})
-        _, blocked, _ = self.buys([tgt("GSM1", n=60000.0)], held=[pos("GSM1", qty=40)], topups={"GSM1": 50000.0})
-        self.assertEqual([(b["intent"], b["reason"]) for b in blocked], [("TOPUP", "SURVEILLANCE")])
-
-    def test_missing_or_stale_list_blocks_every_buy(self):
-        self.no_surveillance(FRIDAY)
-        self.ctx = self.context()
-        self.assertEqual(self.blocked([tgt()]), [("ABC", "ENTRY", "NO_SURVEILLANCE_DATA")])
-        _, blocked, _ = self.buys([tgt("XYZ", n=60000.0)], held=[pos("XYZ", qty=40)], topups={"XYZ": 50000.0})
-        self.assertEqual(blocked[0]["reason"], "NO_SURVEILLANCE_DATA")
+    def test_surveillance_lists_block_nothing_here(self):
+        """Entry blocks are the risk manager's (account.json surveillance): the strategy proposes, the review refuses."""
+        self.surveillance(gsm=["GSM1"], t2t=["T2T1"], asm={"ASM1": 1}, bands={"BND1": 5.0})
+        self.ctx = self.context(lim=self.lim)
+        tg = [tgt(t, n=30000.0, rank=i) for i, t in enumerate(["GSM1", "T2T1", "ASM1", "BND1"], 1)]
+        self.assertEqual(self.blocked(tg), [])
+        self.no_surveillance(FRIDAY_DAY)
+        self.ctx = self.context(lim=self.lim)
+        self.assertEqual(self.blocked([tgt()]), [])
 
     def test_a_ticker_being_sold_gets_no_buy(self):
         held = [pos("ABC", qty=100)]
         sells = {"ABC": {"qty": 100, "reason": "STOP", "kind": "EXIT", "detail": {}, "priority": 1}}
-        self.assertEqual(self.buys([tgt("ABC", n=60000.0)], held=held, sells=sells, topups={"ABC": 50000.0}), ([], [], ANY))
+        self.assertEqual(self.buys([tgt("ABC", n=60000.0)], held=held, sells=sells, topups={"ABC": 50000.0}), ([], []))
 
     def test_a_held_name_inside_the_band_gets_no_buy(self):
-        a, b, _ = self.buys([tgt("XYZ")], held=[pos("XYZ", qty=100)])
+        a, b = self.buys([tgt("XYZ")], held=[pos("XYZ", qty=100)])
         self.assertEqual((a, b), ([], []))
 
     def test_funding_is_first_come_first_served_in_the_given_order(self):
-        (a,), blocked, _ = self.buys([tgt("MID", bucket="MidCap"), tgt("ABC", rank=2)], cash=70000.0)  # 56,000 available after the buffer
+        (a,), blocked = self.buys([tgt("MID", bucket="MidCap"), tgt("ABC", rank=2)], cash=70000.0)  # 56,000 available after the buffer
         self.assertEqual((a["ticker"], a["qty"]), ("MID", 168))
         self.assertEqual([b["ticker"] for b in blocked], ["ABC"])
 
@@ -280,11 +290,12 @@ class ResizeTests(Env):
         super().setUp()
         self.buckets(MidCap=["MID"])
         self.price("MID")
-        self.caps = ladder.caps(self.cfg, "BULL", 0)
+        self.caps = regime_caps(self.cfg, "BULL")
+        self.lim = limits(NAV)
 
     def resize(self, qty, nav=NAV):
         self.book([("MID", qty, 250.0, "2026-01-05")])
-        ctx = self.context(targets=self.targets({"MidCap": ["MID"]}, comp={"LargeCap": 0, "MidCap": 1, "SmallCap": 0}))
+        ctx = self.context(targets=self.targets({"MidCap": ["MID"]}, comp={"LargeCap": 0, "MidCap": 1, "SmallCap": 0}), lim=self.lim)
         st = {"deferred": pd.DataFrame(columns=["ticker", "drop_date", "anniversary", "entry_date"])}
         held, _ = monitor.holdings(
             ctx,
@@ -333,13 +344,13 @@ class ResizeTests(Env):
         self.assertEqual((dict(cands), round(topups["MID"])), ({}, 36000))
 
     def test_gap_below_the_minimum_adjustment_is_ignored(self):
-        self.cfg["sizing"].update(minAdjustmentInr=30000, minAdjustmentPct=None)  # the rupee floor alone
+        self.lim = limits(NAV, min_adjust=30000.0)  # the risk manager's minimum adjustment
         _, cands, topups = self.resize(297)  # trade value 18,250 < 30,000
         self.assertEqual((dict(cands), topups), ({}, {}))
 
     def test_a_ticker_already_selling_is_not_resized(self):
         self.book([("MID", 297, 250.0, "2026-01-05")])
-        ctx = self.context(targets=self.targets({"MidCap": ["MID"]}, comp={"LargeCap": 0, "MidCap": 1, "SmallCap": 0}))
+        ctx = self.context(targets=self.targets({"MidCap": ["MID"]}, comp={"LargeCap": 0, "MidCap": 1, "SmallCap": 0}), lim=self.lim)
         st = {"deferred": pd.DataFrame(columns=["ticker", "drop_date", "anniversary", "entry_date"])}
         held, _ = monitor.holdings(
             ctx,

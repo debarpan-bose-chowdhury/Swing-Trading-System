@@ -128,7 +128,7 @@ def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, 
                             {"closes": priced, "positionsValue": float(nav_row["positions_value"]), "nav": float(nav_row["nav"]),
                              "flow": float(nav_row["flow"]), "twrIndex": float(nav_row["twr_index"]), "cash": float(nav_row["cash"]),
                              "benchClose": float(nav_row["bench_close"]), "activeRegime": str(nav_row["active_regime"]),
-                             "rung": int(nav_row["rung"])}, "MANUAL", run_id))
+                             "rung": None if nav_row.get("rung") is None else int(nav_row["rung"])}, "MANUAL", run_id))
         return events
 
     return record.record_with(build, RunRecord(run_id, "risk", started, finished, "ok", {"day": asof, "actions": len(pairs)}))

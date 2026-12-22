@@ -1,16 +1,14 @@
-"""Risk Monitor end to end: stops, late breaches, surveillance exits, exposure-cap reduction, ladder, deferral, state files."""
+"""live_rules' exits end to end: stops, late breaches, surveillance warnings, regime-cap reduction, deferral, state files. Surveillance
+exits and the drawdown cap are the risk manager's sells (tests/risk)."""
 
-import contextlib
 import json
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
-from app.risk import run as risk_run
 from app.strategy.live_rules import exits as monitor
-from tests.app.risk_helpers import FRIDAY, THURSDAY, Env
+from tests.app.risk_helpers import FRIDAY, THURSDAY, Env, limits
 
 
 def rising(n, lo=150.0, hi=250.0):
@@ -32,23 +30,13 @@ class MonitorEnv(Env):
         self.px(ticker, [base] * (n - 1) + [base if last is None else last], **kw)
 
     def go(self, **kw):
-        # a ladder state the test wrote (ladder_state()) stands for one the record's earlier runs left, not the old history the run
-        # refuses (that guard: test_risk_run's test_an_old_ladder_state_without_a_nav_row_in_the_record_is_refused)
-        with patch.object(risk_run, "stale_state", return_value=[]) if getattr(self, "seeded_ladder", False) else contextlib.nullcontext():
-            report = self.run_risk(self.now, **kw)
+        report = self.run_risk(self.now, **kw)
         self.assertEqual(report.status(), "ok", report.error)
         return self.signals()
 
     def last_good(self, day):
         self.risk.mkdir(parents=True, exist_ok=True)
         (self.risk / "risk_status.json").write_text(json.dumps({"run": {"status": "ok", "lastGoodAsOf": day}}))
-
-    def ladder_state(self, rung=0, peak=1.0, locked=False, since=None):
-        self.seeded_ladder = True
-        (self.risk / "state").mkdir(parents=True, exist_ok=True)
-        (self.risk / "state/ladder_state.json").write_text(json.dumps({
-            "rung": rung, "peakIndex": peak, "peakDate": "2026-09-01", "baselineIndex": 1.0, "flatLocked": locked, "flatLockedSince": since,
-            "lastRestartFrom": None, "lastReRiskWeek": None, "shadowStartDate": None}))
 
     def table(self, name, folder="state"):
         return pd.read_csv(self.risk / folder / f"{name}.csv", dtype=str, keep_default_na=False)
@@ -177,30 +165,25 @@ class StopTests(MonitorEnv):
         self.assertEqual(stops, {"MID": 300 * (1 - 0.14), "LRG": 300 - 3.5 * 9})  # MidCap: 10.5% is below its 14% floor; LargeCap: inside 10%-18%
 
 
-class SurveillanceExitTests(MonitorEnv):
+class SurveillanceWarningTests(MonitorEnv):
+    """The lists only warn here: a held name on GSM or T2T is the risk manager's forced sell, a banded or listed name its entry block."""
+
     def setUp(self):
         super().setUp()
         for t in ("XYZ", "ABC", "DEF"):
             self.flat(t, 300.0)
         self.book([("XYZ", 10, 280.0, "2026-01-05"), ("ABC", 10, 280.0, "2026-01-05"), ("DEF", 10, 280.0, "2026-01-05")])
 
-    def test_gsm_and_trade_for_trade_force_exits(self):
+    def test_gsm_and_trade_for_trade_are_no_strategy_exit(self):
         self.surveillance(day=THURSDAY, gsm=["XYZ"], t2t=["ABC"])
-        acts = self.go()["actions"]
-        self.assertEqual({a["ticker"]: (a["reason"], a["detail"]["list"], a["priority"], a["kind"]) for a in acts},
-                         {"XYZ": ("SURVEILLANCE", "GSM", 2, "EXIT"), "ABC": ("SURVEILLANCE", "T2T", 2, "EXIT")})
+        self.assertEqual(self.go()["actions"], [])
 
-    def test_asm_and_tight_bands_on_held_names_only_warn(self):
+    def test_asm_on_a_held_name_only_warns(self):
         self.surveillance(day=THURSDAY, asm={"XYZ": 2}, bands={"ABC": 5.0})
         sig = self.go()
         self.assertEqual(sig["actions"], [])
-        self.assertTrue({"ASM:XYZ", "TIGHT_BAND:ABC"} <= set(sig["warnings"]))
-
-    def test_stale_list_up_to_3_trading_days_still_forces_exits(self):
-        self.no_surveillance(THURSDAY)
-        self.surveillance(day="2026-09-21", gsm=["XYZ"])  # Mon, Thu is 3 trading days later
-        a, = self.go()["actions"]
-        self.assertEqual(a["ticker"], "XYZ")
+        self.assertIn("ASM:XYZ", sig["warnings"])
+        self.assertFalse([w for w in sig["warnings"] if w.startswith("TIGHT_BAND")])  # a band is the risk manager's entry block
 
     def test_a_list_older_than_3_trading_days_is_ignored(self):
         self.no_surveillance(THURSDAY)
@@ -209,11 +192,11 @@ class SurveillanceExitTests(MonitorEnv):
         self.assertEqual(sig["actions"], [])
         self.assertEqual(sig["surveillance"]["status"], "stale")
 
-    def test_stop_outranks_surveillance(self):
+    def test_a_stop_on_a_listed_name_is_the_strategys_exit(self):
         self.flat("XYZ", 300.0, last=245.0)
         self.surveillance(day=THURSDAY, gsm=["XYZ"])
         a = self.go()["actions"][0]
-        self.assertEqual((a["ticker"], a["reason"], a["detail"]["alsoTriggered"]), ("XYZ", "STOP", ["SURVEILLANCE"]))
+        self.assertEqual((a["ticker"], a["reason"], a["detail"]["alsoTriggered"]), ("XYZ", "STOP", []))
 
     def test_lower_circuit_likely_when_the_day_return_reaches_the_band(self):
         n = len(self.days_to(THURSDAY))
@@ -226,7 +209,7 @@ class SurveillanceExitTests(MonitorEnv):
 
 
 class CapReductionTests(MonitorEnv):
-    """Final cap = min(regime cap, ladder cap); sell highest risk first until the invested value fits."""
+    """The strategy's regime cap; sell highest risk first until the invested value fits (the drawdown cap is the risk manager's)."""
 
     def hold(self, **qty):
         for t in qty:
@@ -248,20 +231,17 @@ class CapReductionTests(MonitorEnv):
         self.assertNotIn("XYZ", acts)
         self.assertEqual(acts["DEF"]["priority"], 3)
 
-    def test_ladder_reason_when_the_ladder_cap_binds(self):
-        self.hold(DEF=1200)  # 300k
-        self.bear(0.5)
-        self.ladder_state(rung=3)
-        a, = self.go()["actions"]  # ladder rung 3 = 25% of 700k = 175k
-        self.assertEqual((a["reason"], a["kind"], a["qty"]), ("LADDER", "TRIM", 500))  # (300k - 175k) / 250
-        self.assertEqual(a["detail"]["rung"], 3)
-
     def test_residual_below_the_minimum_adjustment_is_not_traded(self):
-        self.hold(DEF=1200)  # 300k
-        self.bear(300000 / 700000 - 0.005)  # excess 3,500 < Rs 10,000
-        sig = self.go()
-        self.assertEqual(sig["actions"], [])
-        self.assertTrue(any(w.startswith("CAP_NOT_REACHED") for w in sig["warnings"]))
+        mk = {"ticker": "DEF", "bucket": "SmallCap", "qty": 1200, "value": 300000.0, "close": 250.0, "adj": 250.0, "stop": 200.0, "has_row": True}
+        caps = {"finalCap": 300000 / 700000 - 0.005, "reason": "REGIME_CAP"}  # excess 3,500
+        ctx = self.context(lim=limits(700000.0))  # the risk manager's minimum adjustment: Rs 10,000
+        cands = monitor.new_cands()
+        monitor.reduce_to_cap(ctx, [mk], caps, 700000.0, cands, {})
+        self.assertEqual(dict(cands), {})
+        self.assertTrue(any(w.startswith("CAP_NOT_REACHED") for w in ctx.warnings))
+        ctx = self.context()  # no limits: no minimum, so the 14 shares are trimmed
+        monitor.reduce_to_cap(ctx, [mk], caps, 700000.0, cands, {})
+        self.assertEqual([c["qty"] for c in cands["DEF"]], [14])
 
     def test_a_position_already_selling_is_not_counted_or_reduced_again(self):
         self.hold(XYZ=400, ABC=800)
@@ -286,48 +266,12 @@ class CapReductionTests(MonitorEnv):
         monitor.reduce_to_cap(ctx, held, {"finalCap": 0.0, "reason": "LADDER"}, 700000.0, monitor.new_cands(), {})
         self.assertIn("CAP_NOT_REACHED:100000", ctx.warnings)
 
-    def test_flat_ladder_sells_everything(self):
-        self.hold(XYZ=400, ABC=800)
-        self.ladder_state(rung=4, locked=True, since="2026-09-10")
-        sig = self.go()
-        self.assertEqual({a["ticker"]: (a["kind"], a["reason"]) for a in sig["actions"]}, {"XYZ": ("EXIT", "LADDER"), "ABC": ("EXIT", "LADDER")})
-        self.assertTrue(sig["ladder"]["flatLocked"])
 
-
-class LadderRunTests(MonitorEnv):
-    def test_drawdown_on_the_time_weighted_index_steps_the_ladder_and_cuts_exposure(self):
-        self.flat("DEF", 250.0)
-        self.flows([("2026-01-01", "OPENING", 100000)])
-        self.book([("DEF", 2400, 250.0, "2026-01-05")])  # 600k + 100k = 700k NAV
-        self.ladder_state()
-        nav_dir = self.risk / "nav"
-        nav_dir.mkdir(parents=True)
-        pd.DataFrame(
-            [
-                {
-                    "date": "2026-09-23",
-                    "positions_value": 700000,
-                    "cash": 100000,
-                    "nav": 800000,
-                    "flow": 0,
-                    "twr_index": 1.0,
-                    "bench_close": 20000,
-                    "active_regime": "BULL",
-                    "rung": 0,
-                }
-            ]
-        ).to_csv(nav_dir / "nav_actual.csv", index=False)  # NAV fell 12.5%: rung 1 = 75%
-        sig = self.go()
-        self.assertEqual((sig["nav"]["drawdownPct"], sig["ladder"]["rung"], sig["exposure"]["ladderCap"]), (0.125, 1, 0.75))
-        a, = sig["actions"]
-        self.assertEqual((a["reason"], a["kind"], a["qty"], a["detail"]["rung"]), ("LADDER", "TRIM", 300, 1))  # (600k - 525k) / 250
-        self.assertEqual(json.loads((self.risk / "state/ladder_state.json").read_text())["rung"], 1)
-
+class NavRunTests(MonitorEnv):
     def test_a_deposit_is_not_a_gain_and_a_withdrawal_is_not_a_loss(self):
         self.flat("DEF", 250.0)
         self.flows([("2026-01-01", "OPENING", 0), ("2026-09-24", "DEPOSIT", 100000)])
         self.book([("DEF", 400, 250.0, "2026-01-05")])  # NAV 200k after the deposit
-        self.ladder_state()
         nav_dir = self.risk / "nav"
         nav_dir.mkdir(parents=True)
         pd.DataFrame(
@@ -346,7 +290,7 @@ class LadderRunTests(MonitorEnv):
             ]
         ).to_csv(nav_dir / "nav_actual.csv", index=False)
         sig = self.go()
-        self.assertEqual((sig["nav"]["twrIndex"], sig["nav"]["drawdownPct"]), (1.0, 0.0))
+        self.assertEqual(sig["nav"]["twrIndex"], 1.0)
         self.assertNotIn("NAV_JUMP", sig["warnings"])
 
 
@@ -431,11 +375,6 @@ class DeferralTests(MonitorEnv):
         self.assertEqual(len(self.table("deferred_drops")), 1)
         sig = self.friday(selected={"SmallCap": ["XYZ"]})
         self.assertEqual((sig["holds"], len(self.table("deferred_drops"))), ([], 0))
-
-    def test_surveillance_exit_overrides_the_deferral(self):
-        self.surveillance(gsm=["XYZ"])
-        a, = self.friday()["actions"]
-        self.assertEqual((a["reason"], a["detail"]["alsoTriggered"]), ("SURVEILLANCE", ["DROP_NOT_SELECTED"]))
 
     def test_cap_reduction_overrides_the_deferral(self):
         self.regimes([(FRIDAY, "BEAR", "BEAR")])

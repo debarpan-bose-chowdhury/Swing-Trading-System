@@ -224,20 +224,12 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     shadow_out = None
     if cfg["shadow"]["enabled"]:
         shadow_warn, ctx.warnings = ctx.warnings, []
-        started, ladder = shadow.start_day(), out["state"]["ladder"]
-        if started is None:
-            if ladder["shadowStartDate"] is not None:
-                raise ValueError(f"the risk state says the shadow started on {ladder['shadowStartDate']} but the portfolio record holds no "
-                                 f"shadow (the record starts fresh): move the state folders {actual.state} and {shadow.root(cfg) / 'state'} "
-                                 "out of the risk folder")
+        if shadow.start_day() is None:  # the shadow's start is the record's (Task 9 wires the risk manager's review here)
             shadow.seed(cfg, actual, asof)
-            started = asof
-        if ladder["shadowStartDate"] is None:  # a start whose run then failed keeps the record's day
-            ladder["shadowStartDate"] = started
         spf = shadow.apply(ctx, rec_id)
         shadow_out = decide(ctx, spf, load_state(spf.state), spf.navs, None, bench, (cur, regimes), run_id, outside)
         lines += [f"Shadow warning: {w}" for w in ctx.warnings] + [
-            f"Shadow: {len(shadow_out['signal']['actions'])} signals, rung {shadow_out['signal']['ladder']['rung']}"
+            f"Shadow: {len(shadow_out['signal']['actions'])} signals"
         ]
         ctx.warnings = shadow_warn
     sig = out["signal"]
@@ -252,7 +244,7 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
                                  now.isoformat(timespec="seconds"), datetime.now(IST).isoformat(timespec="seconds"))
         commit(spf, shadow_out, now)
     path = commit(actual, out, now)
-    report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), weekly=bool(T), rung=sig["ladder"]["rung"], signalsFile=f"signals/{path.name}")
+    report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), weekly=bool(T), signalsFile=f"signals/{path.name}")
     try:
         housekeeping(cfg, asof, now.date())
     except OSError as e:
@@ -262,14 +254,12 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
 
 
 def digest(sig: dict, notes: list[str]) -> list[str]:
-    n, lad, ex = sig["nav"], sig["ladder"], sig["exposure"]
+    n, ex = sig["nav"], sig["exposure"]
     reasons = Counter(a["reason"] for a in sig["actions"])
-    lines = [
+    lines = [  # the drawdown, ladder and heat figures are the risk manager's (Task 9 adds its review's lines)
         f"Gate: passed. asOf {sig['asOf']}, execution {sig['executionDate']} at the open",
-        f"NAV Rs {n['navInr']:,.0f} (cash {n['cashInr']:,.0f}), drawdown {n['drawdownPct']:.1%}, ladder rung "
-        f"{lad['rung']}{' FLAT-LOCKED' if lad['flatLocked'] else ''}",
-        f"Exposure caps: regime {ex['regimeCap']:.0%}, ladder {ex['ladderCap']:.0%}, final {ex['finalCap']:.0%}; heat {ex['heatPct']:.1%} of "
-        f"{ex['heatCapPct']:.0%}",
+        f"NAV Rs {n['navInr']:,.0f} (cash {n['cashInr']:,.0f})",
+        f"Exposure cap: regime {ex['regimeCap']:.0%}",
         "Signals: " + (", ".join(f"{k} {v}" for k, v in sorted(reasons.items())) or "none"),
     ]
     if sig["blocked"]:

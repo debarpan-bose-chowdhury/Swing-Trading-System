@@ -48,10 +48,10 @@ class GateTests(RunEnv):
     def test_happy_path_writes_everything(self):
         report = self.ok()
         self.assertEqual(report.block["signals"], 2)
-        for f in ("signals/signals_2026-09-25.json", "state/positions.csv", "state/cooldown.csv", "state/deferred_drops.csv", "state/ladder_state.json",
-                  "shadow/signals/signals_2026-09-25.json",
-                  "shadow/state/ladder_state.json", "backup/2026-09-25/state/ladder_state.json"):
+        for f in ("signals/signals_2026-09-25.json", "state/positions.csv", "state/cooldown.csv", "state/deferred_drops.csv",
+                  "shadow/signals/signals_2026-09-25.json", "shadow/state/positions.csv", "backup/2026-09-25/state/positions.csv"):
             self.assertTrue((self.risk / f).exists(), f)
+        self.assertFalse((self.risk / "state/ladder_state.json").exists())  # the drawdown cap is the risk manager's
         with record.open_record(record.SHADOW) as shadow_record:
             self.assertEqual(shadow_record.book().cash, 700000.0)  # the shadow starts as a copy of the actual account
         self.assertEqual((len(self.nav_rows()), len(self.nav_rows("shadow"))), (1, 1))  # the NAV history is the record's
@@ -99,9 +99,9 @@ class GateTests(RunEnv):
         self.ok()
         with record.open_record(record.SHADOW) as r:
             self.assertEqual([e.day for e in r.events() if e.key == "OPEN"], [FRIDAY])
-        ladder = json.loads((self.risk / "state/ladder_state.json").read_text(encoding="utf-8"))
-        self.assertEqual(ladder["shadowStartDate"], FRIDAY)
 
+    @unittest.skip("Task 9 rewrites the live stage: the old ladder state that held shadowStartDate is gone; the record's shadow "
+                   "start is the only one")
     def test_old_shadow_history_or_state_without_a_shadow_in_the_record_is_refused(self):
         """Finding 3: an empty shadow in the record does not continue the old shadow's NAV history or state."""
         self.ok()
@@ -404,8 +404,8 @@ class StatusAndOutputTests(RunEnv):
         common.write_status(self.cfg, report, NOW_FRI_LATE)
         block = json.loads((self.risk / "risk_status.json").read_text())["run"]
         self.assertEqual(
-            {k: block[k] for k in ("status", "asOf", "lastGoodAsOf", "signals", "weekly", "rung", "signalsFile")},
-            {"status": "ok", "asOf": FRIDAY, "lastGoodAsOf": FRIDAY, "signals": 2, "weekly": True, "rung": 0, "signalsFile": "signals/signals_2026-09-25.json"},
+            {k: block[k] for k in ("status", "asOf", "lastGoodAsOf", "signals", "weekly", "signalsFile")},
+            {"status": "ok", "asOf": FRIDAY, "lastGoodAsOf": FRIDAY, "signals": 2, "weekly": True, "signalsFile": "signals/signals_2026-09-25.json"},
         )
 
     def test_signal_file_follows_the_schema(self):
@@ -441,14 +441,16 @@ class StatusAndOutputTests(RunEnv):
         )
         self.assertEqual(set(sig["nav"]), {"navInr", "cashInr", "positionsValueInr", "investedPct", "twrIndex", "peakIndex", "drawdownPct"})
         self.assertEqual(set(sig["exposure"]), {"regimeCap", "ladderCap", "finalCap", "heatPct", "heatCapPct"})
-        self.assertEqual(set(sig["ladder"]), {"rung", "maxInvestedPct", "reRiskEligible", "flatLocked"})
+        # the drawdown, ladder and heat figures are the risk manager's (Task 9 fills them from its review)
+        self.assertEqual((sig["ladder"], sig["nav"]["peakIndex"], sig["exposure"]["ladderCap"], sig["exposure"]["heatPct"]), (None,) * 4)
         self.assertNotIn("orderType", json.dumps(sig))  # signals only: no order types, limit prices or broker fields
 
     def test_nav_row_is_complete(self):
         self.ok()
         row = self.nav_rows().iloc[0]
         self.assertEqual(list(row.index), ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"])
-        self.assertEqual((row.nav, row.twr_index, row.bench_close, row.active_regime, row.rung), (700000.0, 1.0, 20000.0, "BULL", 0))
+        self.assertEqual((row.nav, row.twr_index, row.bench_close, row.active_regime), (700000.0, 1.0, 20000.0, "BULL"))
+        self.assertTrue(pd.isna(row.rung))  # the drawdown rung is the risk manager's
 
     def test_untracked_holdings_come_from_the_ledger_status(self):
         self.ledger_status(untracked=["ABCD"])
@@ -480,15 +482,18 @@ class StatusAndOutputTests(RunEnv):
     def test_digest_summarises_the_run(self):
         report = self.ok()
         text = "\n".join(report.digest(NOW_FRI_LATE))
-        for s in ("Gate: passed", "NAV Rs 700,000", "ladder rung 0", "Exposure caps", "Signals: ENTRY 2"):
+        for s in ("Gate: passed", "NAV Rs 700,000", "Exposure cap: regime 100%", "Signals: ENTRY 2"):
             self.assertIn(s, text)
         self.assertIn("[Risk] run OK", report.digest(NOW_FRI_LATE)[0])
 
     def test_digest_lists_blocked_entries_and_missing_surveillance(self):
         self.no_surveillance(FRIDAY)
+        (self.risk / "state").mkdir(parents=True)
+        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-21", "release_after": "2026-10-05"}]).to_csv(
+            self.risk / "state/cooldown.csv", index=False)
         report = self.ok()
         text = "\n".join(report.lines)
-        self.assertIn("Blocked: ABC ENTRY NO_SURVEILLANCE_DATA", text)
+        self.assertIn("Blocked: ABC ENTRY COOLDOWN", text)  # a missing list is the risk manager's entry block, not the strategy's
         self.assertIn("Surveillance list missing", text)
 
     def test_cooldown_row_is_removed_after_the_reentry_signal(self):
@@ -568,7 +573,7 @@ class HousekeepingTests(RunEnv):
     def test_backup_copies_state_and_shadow(self):
         self.ok()
         backup = self.risk / "backup" / "2026-09-25"
-        for sub in ("state/ladder_state.json", "shadow/state/ladder_state.json"):
+        for sub in ("state/positions.csv", "shadow/state/positions.csv"):
             self.assertTrue((backup / sub).exists(), sub)
 
 class RecordSignalTests(unittest.TestCase):

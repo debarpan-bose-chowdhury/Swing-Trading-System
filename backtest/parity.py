@@ -74,7 +74,7 @@ class Backtest:
 
     def __init__(self, data: PitData, acfg: dict, cal: Calendar):
         self.data, self.feed, self.cal = data, Feed(data), cal
-        self.rules = LiveRules({"buckets": list(data.buckets)}, acfg, None, single_path=False)  # targets() reads only the buckets
+        self.rules = LiveRules({"buckets": list(data.buckets)}, acfg, single_path=False)  # targets() reads only the buckets
         close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
         h = regime.regime_history(close, acfg["regime"]["persistenceWeeks"], regime.windows_of(acfg), **regime.shape_of(acfg))
         h = h[[self.cal.live_rebalance_date(date.fromisoformat(d)) == date.fromisoformat(d) for d in h.date]]

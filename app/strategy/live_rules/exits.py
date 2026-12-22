@@ -1,4 +1,5 @@
-"""live_rules' exits: stop engine over the held positions, surveillance exits, exposure-cap reduction (deferred DROPs: tax_deferral).
+"""live_rules' exits: stop engine over the held positions, regime-cap reduction (deferred DROPs: tax_deferral). Surveillance exits
+and the drawdown cap are the risk manager's sells; the surveillance lists here only raise warnings.
 
 `cands` is the shared collection of SELL candidates, {ticker: [{"reason", "qty", "detail"}]}; `resolve` turns it into
 one SELL per ticker (highest-priority reason, the rest in alsoTriggered).
@@ -11,12 +12,12 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from app.risk.common import Account, Context, is_date, min_order
+from app.risk.common import Account, Context, is_date
 from app.shared.clock import iso
 from app.strategy.live_rules import stops, surveil
 
-PRIORITY = {"STOP": 1, "SURVEILLANCE": 2, "LADDER": 3, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4,
-            "DROP_UNKNOWN_REGIME": 4, "DROP_DEFERRED_RELEASED": 4, "REBALANCE_TRIM": 5}
+PRIORITY = {"STOP": 1, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4, "DROP_UNKNOWN_REGIME": 4,
+            "DROP_DEFERRED_RELEASED": 4, "REBALANCE_TRIM": 5}
 BUY_PRIORITY = 6
 
 
@@ -65,17 +66,15 @@ def add(cands: dict, ticker: str, reason: str, qty: int, detail: dict | None = N
 
 
 def exits(ctx: Context, held: list[dict], caps: dict, nav: float, cands: dict, info: dict) -> None:
-    """STOP, SURVEILLANCE and exposure-cap SELL candidates; surveillance and circuit warnings."""
-    cfg, s = ctx.cfg, (ctx.surv or {}).get("exits")
+    """STOP and regime-cap SELL candidates; ASM and circuit warnings."""
+    s = (ctx.surv or {}).get("exits")
     for p in held:
         if not p["has_row"]:
             continue
         t = p["ticker"]
         if p["breach"]:
             add(cands, t, "STOP", p["qty"], p["breach"])
-        if flag := surveil.exit_flag(s, t, cfg):
-            add(cands, t, "SURVEILLANCE", p["qty"], {"list": flag})
-        for w in surveil.warn_flags(s, t, cfg):
+        for w in surveil.warn_flags(s, t):
             ctx.warn(w)
         b = surveil.band(s, t)
         if b is not None and p["prev_close"] and p["close"] / p["prev_close"] - 1 <= -(b - 0.1) / 100:
@@ -84,7 +83,8 @@ def exits(ctx: Context, held: list[dict], caps: dict, nav: float, cands: dict, i
 
 
 def reduce_to_cap(ctx: Context, held: list[dict], caps: dict, nav: float, cands: dict, info: dict) -> None:
-    """Sell, highest risk first, until invested value is within the final cap (whole names, then a trim of the last)."""
+    """Sell, highest risk first, until invested value is within the regime cap (whole names, then a trim of the last when it
+    reaches the risk manager's adjustment minimum; any trim without one)."""
     qty = {p["ticker"]: p["qty"] for p in held}
     sold = {t for t, cs in cands.items() if any(c["qty"] >= qty[t] for c in cs)}
     excess = sum(p["value"] for p in held if p["ticker"] not in sold) - caps["finalCap"] * nav
@@ -100,13 +100,25 @@ def reduce_to_cap(ctx: Context, held: list[dict], caps: dict, nav: float, cands:
             excess -= p["value"]
             continue
         trim = math.ceil(excess / p["close"])
-        if trim * p["close"] >= min_order(ctx.cfg["sizing"], nav, "Adjustment"):
+        if trim * p["close"] >= min_adjust(ctx):
             add(cands, p["ticker"], reason, min(trim, p["qty"]), info)
         else:
             ctx.warn(f"CAP_NOT_REACHED:{excess:.0f}")
         return
     if excess > 1e-6:
         ctx.warn(f"CAP_NOT_REACHED:{excess:.0f}")
+
+
+def min_adjust(ctx: Context) -> float:
+    """The risk manager's minimum adjustment in rupees (View.limits()); 0 without limits."""
+    lim = ctx.limits()
+    return 0.0 if lim is None else lim.min_adjust_inr
+
+
+def min_new(ctx: Context) -> float:
+    """The risk manager's minimum new order in rupees (View.limits()); 0 without limits."""
+    lim = ctx.limits()
+    return 0.0 if lim is None else lim.min_new_inr
 
 
 def resolve(cands: dict, held: dict) -> dict:

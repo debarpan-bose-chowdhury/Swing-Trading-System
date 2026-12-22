@@ -1,10 +1,15 @@
-"""Signals end to end: resizing, DROP reasons, one SELL per ticker, liquidity, and a Thursday-to-Monday lifecycle."""
+"""Signals end to end: resizing, DROP reasons, one SELL per ticker, liquidity, and a Thursday-to-Monday lifecycle. The live stage
+is not wired to the risk manager yet (Task 9): here its Context carries Deba's account limits for the Rs 7 lakh book, as the
+review's limits will."""
 
 import json
 import unittest
+from functools import partial
+from unittest.mock import patch
 
 from app.risk import common
-from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env
+from app.risk import run as risk_run
+from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env, limits
 
 MONDAY = "2026-09-28"
 
@@ -14,6 +19,10 @@ class SignalEnv(Env):
         super().setUp()
         self.surveillance()
         self.buckets(SmallCap=["XYZ", "ABC"], MidCap=["MID"], LargeCap=[])
+        lim = limits(700000.0)
+        wired = patch.object(risk_run, "Context", partial(common.Context, limits=lambda: lim))
+        wired.start()
+        self.addCleanup(wired.stop)
 
     def go(self, now=NOW, **kw):
         report = self.run_risk(now, **kw)
@@ -81,25 +90,28 @@ class DropTests(SignalEnv):
         self.surveillance(gsm=["XYZ"])
         self.targets({"SmallCap": ["ABC"]})
         acts = self.go()["actions"]
-        self.assertEqual([(a["ticker"], a["reason"], a["priority"]) for a in acts], [("MID", "STOP", 1), ("XYZ", "SURVEILLANCE", 2), ("ABC", "ENTRY", 6)])
+        # XYZ on GSM is the risk manager's forced sell, made before every strategy order; the strategy drops it as not selected
+        self.assertEqual([(a["ticker"], a["reason"], a["priority"]) for a in acts], [("MID", "STOP", 1), ("XYZ", "DROP_NOT_SELECTED", 4), ("ABC", "ENTRY", 6)])
         self.assertEqual(len({a["ticker"] for a in acts if a["side"] == "SELL"}), 2)  # one SELL per ticker
 
 
 class LiquidityTests(SignalEnv):
-    def test_a_sell_larger_than_the_adv_cap_warns_but_is_never_capped(self):
+    """ADV participation is the risk manager's check (account.json liquidity): the strategy neither caps nor warns."""
+
+    def test_a_sell_larger_than_the_adv_cap_is_never_capped(self):
         self.price("XYZ", closes=[300.0] * 399 + [200.0], volume=1000)  # ADV ~Rs 3 lakh: cap 0.5% = Rs 1,500
         self.book([("XYZ", 40, 250.0, "2026-06-01")])
         self.targets({})
         sig = self.go()
         a, = sig["actions"]
         self.assertEqual((a["reason"], a["qty"]), ("STOP", 40))
-        self.assertIn("LIQUIDITY:XYZ", sig["warnings"])
+        self.assertNotIn("LIQUIDITY:XYZ", sig["warnings"])
 
-    def test_adv_cap_limits_a_buy(self):
-        self.price("ABC", volume=28000)  # ADV Rs 7 million: cap 0.5% = 35,000 -> 140 shares
+    def test_a_buy_is_sized_without_the_adv_cap(self):
+        self.price("ABC", volume=28000)  # ADV Rs 7 million: the account's cap 0.5% = 35,000, the review trims to 140 shares
         self.targets({"SmallCap": ["ABC"]})
         a, = self.go()["actions"]
-        self.assertEqual((a["qty"], a["detail"]["limitedBy"]), (140, "ADV_CAP"))
+        self.assertEqual((a["qty"], a["detail"]["limitedBy"]), (168, "NAME_CAP"))
 
 
 class LifecycleTests(SignalEnv):

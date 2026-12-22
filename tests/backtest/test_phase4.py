@@ -7,13 +7,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.risk import common as risk_common
-from app.strategy.live_rules import surveil
 from backtest import config, dividends, pit, surv_proxy, tax
+from backtest.engine import risk_facts
 from tests.backtest.helpers import bars, weekdays
 
 REPO = Path(__file__).resolve().parents[2]
-RISK_CFG = risk_common.load_config("run")
 SCHEDULE = json.loads((REPO / "backtest/config/backtest.json").read_text())["tax"]["schedule"]
 
 
@@ -96,13 +94,16 @@ class SurvProxyTests(unittest.TestCase):
         self.assertEqual(t2t, ["THIN"])
         self.assertEqual(proxy.flagged(self.days[20])[0], [])  # not enough hits yet
 
-    def test_output_works_with_the_apps_surveillance_rules(self):
+    def test_output_works_with_the_risk_managers_surveillance_rules(self):
+        """The proxy's dict as the review reads it (backtest.engine.risk_facts): ASM blocks entries, T2T is an exit list."""
         s = surv_proxy.Proxy(self.data, self.p)(self.days[50])
         self.assertTrue(s["entries"])
-        self.assertTrue(surveil.entry_block(s["data"], "LOCK", RISK_CFG))
-        self.assertFalse(surveil.entry_block(s["data"], "CALM", RISK_CFG))
-        self.assertEqual(surveil.exit_flag(s["exits"], "THIN", RISK_CFG), "T2T")
-        self.assertIsNone(surveil.exit_flag(s["exits"], "CALM", RISK_CFG))
+        lists = risk_facts.surveillance(s, self.days[50])
+        self.assertEqual(lists.age_days, 0)
+        self.assertIn("LOCK", lists.entry_blocked)
+        self.assertNotIn("CALM", lists.entry_blocked)
+        self.assertIn("THIN", lists.exit_lists["T2T"])
+        self.assertNotIn("CALM", lists.exit_lists["T2T"] | lists.exit_lists["GSM"])
 
     def test_off_means_not_modelled(self):
         self.assertIs(surv_proxy.surveillance_for(self.data, {"surv": {"proxy": False}}), surv_proxy.no_surveillance)

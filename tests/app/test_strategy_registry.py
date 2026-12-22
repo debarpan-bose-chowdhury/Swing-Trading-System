@@ -25,14 +25,14 @@ class RegistryTest(unittest.TestCase):
         from app.strategy.live_rules import LiveRules
 
         risk, analyst = risk_common.load_config("run"), analyst_common.load_config()
-        built = registry.strategy_for({"strategy": {"name": "live_rules", "restartAfter": 126}, "risk": risk, "analyst": analyst})
+        built = registry.strategy_for({"strategy": {"name": "live_rules"}, "risk": risk, "analyst": analyst})
         self.assertIsInstance(built, LiveRules)
         self.assertEqual((built.name, built.version), ("live_rules", "1.0.0"))
         self.assertIs(built.risk, risk)
         self.assertIs(built.cfg, analyst)
-        self.assertEqual((built.restart_after, built.single_path), (126, True))
+        self.assertTrue(built.single_path)
         compat = registry.strategy_for({"strategy": {"name": "live_rules", "singlePath": False}, "risk": risk, "analyst": analyst})
-        self.assertEqual((compat.restart_after, compat.single_path), (None, False))
+        self.assertFalse(compat.single_path)
 
     def test_registry_simple(self):
         from app.strategy.live_rules import LiveRules
@@ -44,9 +44,9 @@ class RegistryTest(unittest.TestCase):
         self.assertIs(registry.strategy_class("live_rules"), LiveRules)
         self.assertEqual(registry.CLASSES, {"live_rules": LiveRules, "simple": Simple})
         risk, analyst = overlaid("simple.json")
-        built = registry.strategy_for({"strategy": {"name": "simple", "restartAfter": 126}, "risk": risk, "analyst": analyst})
+        built = registry.strategy_for({"strategy": {"name": "simple"}, "risk": risk, "analyst": analyst})
         self.assertIs(type(built), Simple)
-        self.assertEqual((built.name, built.version, built.restart_after, built.single_path), ("simple", "0.3.0", 126, True))
+        self.assertEqual((built.name, built.version, built.single_path), ("simple", "0.3.0", True))
         self.assertIs(built.risk, risk)
         live_risk, live_analyst = risk_common.load_config("run"), analyst_common.load_config()
         with self.assertRaises(ValueError):

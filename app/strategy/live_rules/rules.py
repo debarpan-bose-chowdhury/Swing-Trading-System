@@ -1,5 +1,10 @@
-"""live_rules' daily decision for one portfolio: NAV, the drawdown ladder, exits, the weekly sizing on rebalance days and the
-signal file's contents. Reads and writes no file: the live stage (app.risk.run) and the backtest (LiveRules) pass the state in."""
+"""live_rules' daily decision for one portfolio: NAV, exits under the regime cap, the weekly sizing on rebalance days and the
+signal file's contents. Reads and writes no file: the live stage (app.risk.run) and the backtest (LiveRules) pass the state in.
+
+The account's limits (drawdown cap, heat, cash buffer, liquidity, surveillance, name caps and minimum orders) are the risk
+manager's: it reviews these orders. Sizing reads its room from ctx.limits() (View.limits()) where it needs a cap or a minimum to
+size a target, and sizes uncapped with no minimum when there is none. The signal's ladder, drawdown and heat figures are the
+risk manager's too: null here, filled by whoever runs the review."""
 
 from datetime import date, datetime, timedelta
 
@@ -8,16 +13,16 @@ import pandas as pd
 from app.analyst import costs
 from app.risk.common import Account, Context, add_trading_days
 from app.shared.clock import IST, iso
-from app.strategy.live_rules import exits, ladder, sizing, tax_deferral
+from app.strategy.live_rules import exits, sizing, tax_deferral
 from portfolio.core.valuation import flow_between, nav_row
 
 SCHEMA_VERSION = 1
 
 
-def adv_cap_qty(ctx: Context, p: dict) -> float:
-    df = ctx.hist(p["ticker"])
-    adv = float((df.Close * df.Volume).tail(ctx.cfg["liquidity"]["advDays"]).median())
-    return ctx.cfg["liquidity"]["maxParticipationPct"][p["bucket"]] * adv
+def regime_caps(cfg: dict, active: str) -> dict:
+    """The strategy's own exposure cap: exposure.regimeCap of the active regime (1.0 for one it does not name)."""
+    regime = cfg["exposure"]["regimeCap"].get(active, 1.0)
+    return {"regimeCap": regime, "finalCap": regime, "reason": "REGIME_CAP"}
 
 
 def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[tuple[str, float]] | None, bench: float, regimes: tuple,
@@ -38,12 +43,9 @@ def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[
     if jump:
         ctx.warn("NAV_JUMP")
     value, twr = row["nav"], row["twr_index"]
-    cur, history_regimes = regimes
-    ls = st["ladder"] or ladder.new_state(asof, twr)
-    ls, lad = ladder.step(ls, twr, asof, cfg, ctx.rebalance, history_regimes[-cfg["ladder"]["reRisk"]["consecutiveWeeks"]:], list(prior.twr_index))
-    caps = ladder.caps(cfg, cur["active"], lad["rung"])
-    detail = ({"drawdownPct": lad["drawdownPct"], "rung": lad["rung"], "finalCap": caps["finalCap"]} if caps["reason"] == "LADDER"
-              else {"regime": cur["active"], "finalCap": caps["finalCap"]})
+    cur = regimes[0]
+    caps = regime_caps(cfg, cur["active"])
+    detail = {"regime": cur["active"], "finalCap": caps["finalCap"]}
 
     cands = exits.new_cands()
     exits.exits(ctx, held, caps, value, cands, detail)
@@ -55,14 +57,12 @@ def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[
     else:
         holds, deferred = tax_deferral.deferrals(ctx, held, st, cands, None)
     sells = exits.resolve(cands, by)
-    buys, blocked, fin = sizing.buys(ctx, held, sells, st["cooldown"], tgts, topups, value, pf.cash, caps)
+    buys, blocked = sizing.buys(ctx, held, sells, st["cooldown"], tgts, topups, value, pf.cash, caps)
 
     c, actions = cfg["costs"], []
     for t, s in sells.items():
         p = by[t]
         n = s["qty"] * p["close"]
-        if n > adv_cap_qty(ctx, p) > 0:
-            ctx.warn(f"LIQUIDITY:{t}")
         actions.append({"ticker": t, "bucket": p["bucket"], "side": "SELL", "kind": s["kind"], "qty": s["qty"], "refPriceInr": round(p["close"], 2),
                         "notionalInr": round(n, 2), "reason": s["reason"], "estChargesInr": round(costs.sell_charges(c, n), 2),
                         "priority": s["priority"], "detail": s["detail"]})
@@ -75,7 +75,7 @@ def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[
            for a in actions if a["reason"] == "STOP" and a["ticker"] not in set(cool.ticker)]
     cool = pd.concat([cool, pd.DataFrame(new, columns=cool.columns).astype(str)], ignore_index=True) if new else cool
 
-    row |= {"bench_close": bench, "active_regime": cur["active"], "rung": lad["rung"]}
+    row |= {"bench_close": bench, "active_regime": cur["active"], "rung": None}
     surv = ctx.surv
     signal = {
         "schemaVersion": SCHEMA_VERSION, "runId": run_id, "generatedAt": datetime.now(IST).isoformat(timespec="seconds"), "status": "ok",
@@ -84,10 +84,9 @@ def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[
         "regime": cur,
         "nav": {"navInr": value, "cashInr": row["cash"], "positionsValueInr": row["positions_value"],
                 "investedPct": round(row["positions_value"] / value, 4) if value else 0.0, "twrIndex": twr,
-                "peakIndex": ls["peakIndex"], "drawdownPct": lad["drawdownPct"]},
-        "ladder": {k: lad[k] for k in ("rung", "maxInvestedPct", "reRiskEligible", "flatLocked")},
-        "exposure": {"regimeCap": caps["regimeCap"], "ladderCap": caps["ladderCap"], "finalCap": caps["finalCap"],
-                     "heatPct": round(fin["heatPct"], 4), "heatCapPct": cfg["heat"]["capPct"]},
+                "peakIndex": None, "drawdownPct": None},
+        "ladder": None,
+        "exposure": {"regimeCap": caps["regimeCap"], "ladderCap": None, "finalCap": caps["finalCap"], "heatPct": None, "heatCapPct": None},
         "surveillance": {"status": surv["status"], "asOf": surv["asOf"]},
         "actions": actions, "holds": holds, "blocked": blocked,
         "positions": [{"ticker": p["ticker"], "bucket": p["bucket"], "qty": p["qty"], "avgCostInr": round(p["avg"], 2), "closeInr": round(p["close"], 2),
@@ -98,5 +97,4 @@ def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[
         "warnings": list(ctx.warnings),
     }
     stops = {p["ticker"]: p["close"] * p["stop"] / p["adj"] for p in held if p["stop"] is not None and p["adj"] > 0}  # raw price
-    return {"signal": signal, "nav_row": row, "state": {"positions": positions, "cooldown": cool, "deferred": deferred, "ladder": ls},
-            "stops": stops}
+    return {"signal": signal, "nav_row": row, "state": {"positions": positions, "cooldown": cool, "deferred": deferred}, "stops": stops}

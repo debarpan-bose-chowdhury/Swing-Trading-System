@@ -26,8 +26,6 @@ SESSION_FINAL = "20:00"  # a session is final after this IST time (the market da
 RETRY_MINUTES = 60
 # Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
 NO_TRADE_FLOOR_PCT = 0.025  # sizing.noTradeBand.floorPct: the no-trade band never goes below this share of NAV
-RUNGS_PER_WEEK = 1  # ladder.reRisk.rungsPerWeek
-RESTART_RUNG_OFFSET = 1  # ladder.restartRungOffset: a restart resumes this many rungs below flat
 CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
 TRADING_DAYS_PER_YEAR = 252  # evaluator.tradingDaysPerYear
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -72,7 +70,8 @@ def load_config(stage: str = "run", values: dict | None = None) -> dict:
 
 
 def validate(cfg: dict, stage: str) -> None:
-    """Config rules from the TDD ("Validation at load"). Raises ValueError naming the first violation.
+    """Config rules from the TDD ("Validation at load"). Raises ValueError naming the first violation. The account's limits (name
+    caps, cash buffer, minimum orders, heat, drawdown, liquidity, surveillance rules) are account.json's, checked by risk.core.account.
 
     Adds cfg["buckets"] (cap buckets, highest first) and cfg["costs"] (the Analyst's cost model, read-only).
     """
@@ -84,17 +83,11 @@ def validate(cfg: dict, stage: str) -> None:
     if stage == "run" and cfg["placeholders"]:
         raise ValueError("risk.json still has placeholders: true; replace the example values and set it to false")
     sz = cfg["sizing"]
-    pcts = [sz["riskPerPositionPct"], sz["cashBufferPct"], sz["noTradeBand"]["relative"], sz["noTradeBand"]["absolutePct"], *sz["nameCapPct"].values()]
-    if not all(_num(p, 0, 1, open_lo=True) for p in pcts) or not (
-        _num(sz["minNewOrderInr"], 0, open_lo=True) and _num(sz["minAdjustmentInr"], 0, open_lo=True)
-    ):
-        raise ValueError("sizing: percentages must be in (0, 1] and minNewOrderInr / minAdjustmentInr greater than 0")
-    if not all(sz.get(k) is None or _num(sz[k], 0, 1, open_lo=True) for k in ("minNewOrderPct", "minAdjustmentPct")):
-        raise ValueError("sizing.minNewOrderPct / minAdjustmentPct must be in (0, 1] when set")
+    pcts = [sz["riskPerPositionPct"], sz["noTradeBand"]["relative"], sz["noTradeBand"]["absolutePct"]]
+    if not all(_num(p, 0, 1, open_lo=True) for p in pcts):
+        raise ValueError("sizing: riskPerPositionPct and noTradeBand percentages must be in (0, 1]")
     if not _num(sz["noTradeBand"].get("floorPct", NO_TRADE_FLOOR_PCT), 0, 1):
         raise ValueError("sizing.noTradeBand.floorPct must be in [0, 1]")
-    if not set(analyst["composition"]) <= set(sz["nameCapPct"]):
-        raise ValueError("sizing.nameCapPct needs an entry for every bucket in the Analyst's composition")
     st = cfg["stops"]
     if not (_int(st["atrPeriod"], 2) and _num(st["atrMultiplier"], 0, open_lo=True) and st["bucketFallback"] in buckets):
         raise ValueError("stops: atrPeriod an integer of 2 or more, atrMultiplier > 0, bucketFallback a bucket name")
@@ -102,30 +95,12 @@ def validate(cfg: dict, stage: str) -> None:
         raise ValueError("stops.atrMethod and stops.priceBasis: only sma and AdjClose are implemented (changing them has no effect)")
     if set(st["clampPct"]) != set(buckets) or not all(0 < lo < hi < 1 for lo, hi in st["clampPct"].values()):
         raise ValueError("stops.clampPct needs one [lo, hi] per bucket with 0 < lo < hi < 1")
-    lv = cfg["ladder"]["levels"]
-    draws, invested = [x["drawdownPct"] for x in lv], [x["maxInvestedPct"] for x in lv]
-    if not (1 <= len(lv) <= 6 and draws == sorted(set(draws)) and invested == sorted(invested, reverse=True)
-            and all(_num(d, 0, 1, open_lo=True) for d in draws) and all(_num(i, 0, 1) for i in invested) and all(i > 0 for i in invested[:-1])):
-        raise ValueError("ladder.levels: 1 to 6 levels, drawdownPct ascending, maxInvestedPct descending (only the last may be 0)")
-    rr, restart = cfg["ladder"]["reRisk"], cfg["ladder"]["restartFrom"]
-    if not (set(rr["regimes"]) <= set(REGIMES) and _int(rr["consecutiveWeeks"], 1) and _int(rr["navAboveMinOfPreviousDays"], 1)):
-        raise ValueError("ladder.reRisk: known regimes, consecutiveWeeks and navAboveMinOfPreviousDays integers of 1 or more")
-    if not (
-        _int(rr.get("rungsPerWeek", RUNGS_PER_WEEK), 1) and _int(offset := cfg["ladder"].get("restartRungOffset", RESTART_RUNG_OFFSET), 1) and offset <= len(lv)
-    ):
-        raise ValueError("ladder: reRisk.rungsPerWeek an integer of 1 or more, restartRungOffset an integer from 1 to the number of levels")
-    if restart is not None and not is_date(restart):
-        raise ValueError("ladder.restartFrom must be null or an ISO date")
     caps = cfg["exposure"]["regimeCap"]
     if not set(caps) <= set(REGIMES) or not all(_num(v, 0, 1) for v in caps.values()):
         raise ValueError(f"exposure.regimeCap: only {REGIMES} with values in [0, 1]")
-    liq = cfg["liquidity"]
-    if not (_num(cfg["heat"]["capPct"], 0, 1, open_lo=True) and _int(liq["advDays"], 1) and set(liq["maxParticipationPct"]) >= set(buckets)
-            and all(_num(v, 0, 1, open_lo=True) for v in liq["maxParticipationPct"].values())):
-        raise ValueError("heat.capPct and liquidity.maxParticipationPct values must be in (0, 1], one per bucket; advDays >= 1")
     sv = cfg["surveillance"]
-    if not (_int(sv["staleExitDays"], 0) and set(sv["exitOn"]) <= {"GSM", "T2T"} and _num(sv["blockEntryBandPct"])):
-        raise ValueError("surveillance: staleExitDays integer >= 0, exitOn within GSM/T2T, blockEntryBandPct a number")
+    if not (_int(sv["maxRetries"], 0) and isinstance(sv["backoffSeconds"], list) and all(_num(v) for v in sv["backoffSeconds"])):
+        raise ValueError("surveillance: maxRetries an integer >= 0 and backoffSeconds a list of numbers >= 0 (the list fetch's retries)")
     tax = cfg["tax"]
     if not (all(_num(v) for k, v in tax["rates"].items() if k != "asOf") and _int(tax["deferral"]["windowDays"], 1) and _int(tax["deferral"]["trendDays"], 1)):
         raise ValueError("tax: rates must be numbers of 0 or more and deferral.windowDays and trendDays integers of 1 or more")
@@ -258,6 +233,11 @@ def _ascending_through(dates: pd.Series, asof: str) -> bool:
         return False
 
 
+def no_limits() -> None:
+    """No risk manager's limits (a run without one wired in): a strategy sizes uncapped and with no minimum."""
+    return None
+
+
 @dataclass
 class Context:
     """Everything one Run knows about the world at asOf (shared by the actual and the shadow portfolio)."""
@@ -277,6 +257,7 @@ class Context:
     cache: dict = field(default_factory=dict)
     reader: Callable[[Any, str, str, str], pd.DataFrame] = history  # (store, ticker, since, asof) -> rows in COLS
     record: Any = None  # the live portfolio record (portfolio.api.Portfolio), read-only; None before its first sync
+    limits: Callable[[], Any] = no_limits  # the risk manager's room: View.limits (app.strategy.base.LimitsLike) or no_limits
 
     def warn(self, text: str) -> None:
         if text not in self.warnings:
@@ -314,25 +295,10 @@ class Account:
 
 
 def load_state(folder: Path) -> dict:
-    st = {name: read_table(folder / file, cols) for name, (file, cols) in TABLES.items()}
-    raw = folder / "ladder_state.json"
-    if raw.exists():
-        ladder = read_json_or_none(raw)
-        if ladder is None:
-            raise ValueError(f"{raw} is corrupt; restore it from backup/ or delete it and use ladder.restartFrom")
-        st["ladder"] = ladder
-    else:
-        st["ladder"] = None
-    return st
+    """The strategy's state tables (the drawdown ladder's state is gone: the risk manager replays its cap from the NAV history)."""
+    return {name: read_table(folder / file, cols) for name, (file, cols) in TABLES.items()}
 
 
 def save_state(folder: Path, st: dict) -> None:
     for name, (file, _) in TABLES.items():
         write_csv(st[name], folder / file)
-    write_json(folder / "ladder_state.json", st["ladder"])
-
-
-def min_order(sz: dict, nav: float, kind: str) -> float:
-    """Smallest order worth placing: min{kind}Inr, capped at min{kind}Pct of NAV when that key is set (kind: NewOrder or Adjustment)."""
-    inr, pct = sz[f"min{kind}Inr"], sz.get(f"min{kind}Pct")
-    return inr if pct is None else min(inr, pct * nav)

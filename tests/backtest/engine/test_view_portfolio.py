@@ -12,7 +12,13 @@ from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
 from portfolio.sim import SimLedger
-from tests.backtest.helpers import CAPITAL, Engine
+from tests.backtest.helpers import CAPITAL, LOOSE_MIN, Engine, account
+
+
+class ViewEnv(Engine):
+    def setUp(self):
+        super().setUp()
+        self.account = account(minOrder=LOOSE_MIN)  # ten shares are an order
 
 
 class Recorder:
@@ -25,16 +31,17 @@ class Recorder:
         self.limits.append(view.limits())
         pv = view.portfolio() if self.look else None
         self.seen.append((view.asof, pv, view.book(), view.cash))
-        orders = [Order("L1", "LargeCap", "BUY", 10, "TEST")] if len(self.seen) in (1, 3) else []
+        orders = [Order("L1", "LargeCap", "BUY", 10, "TEST", 6, 1.0)] if len(self.seen) in (1, 3) else []
         return Decision(orders, {"date": view.asof, "cash": view.cash}, [])
 
 
-class ViewPortfolio(Engine):
+class ViewPortfolio(ViewEnv):
     def test_strategy_sees_holdings_and_lots(self):
         feed, cal = Feed(self.data), self.md.calendar()
         ledger, strategy = SimLedger(CAPITAL, paise=True), Recorder()
         sessions = clock.sessions(cal, feed, self.start, self.days[410], compat=False)
-        loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal)
+        loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal,
+                 **self.loop_kw())
         day, pv, book, cash = strategy.seen[-1]
         h = pv.holdings()["L1"]
         self.assertEqual((h.qty, len(h.lots)), (20, 2))  # two buys, two lots
@@ -48,13 +55,14 @@ class ViewPortfolio(Engine):
         self.assertEqual(pv.cash, ledger.cash)
         self.assertLess(abs(pv.cash - cash), 0.005)  # View.cash is the same figure before rounding to paise
         self.assertEqual(strategy.seen[0][1].holdings(), {})
-        self.assertEqual(set(strategy.limits), {None})  # no risk manager's limits in the loop yet
+        self.assertTrue(all(lim.trading_state == "active" for lim in strategy.limits))  # the risk manager's room, every session
 
     def test_open_orders_are_the_brokers_queue(self):
         feed, cal = Feed(self.data), self.md.calendar()
         ledger, strategy = SimLedger(CAPITAL, paise=True), Recorder()
         sessions = clock.sessions(cal, feed, self.start, self.days[405], compat=False)
-        loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal)
+        loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal,
+                 **self.loop_kw())
         self.assertEqual(strategy.seen[0][1].open_orders(), [])  # nothing queued before the first decision
         orders = loop.portfolio_view(ledger, feed, sessions[-1], lambda: [Order("L2", "LargeCap", "SELL", 3, "STOP")])().open_orders()
         self.assertEqual([(o.ticker, o.side, o.qty, o.reason) for o in orders], [("L2", "SELL", 3, "STOP")])
@@ -65,7 +73,7 @@ class ViewPortfolio(Engine):
         runs = []
         for look in (False, True):
             r = loop.run(feed, Recorder(look), Broker(5, Models(self.risk["costs"])), SimLedger(CAPITAL, paise=True), sessions, None,
-                         surv_proxy.no_surveillance, cal)
+                         surv_proxy.no_surveillance, cal, **self.loop_kw())
             runs.append(r)
         pd.testing.assert_frame_equal(runs[0].nav, runs[1].nav)
         pd.testing.assert_frame_equal(runs[0].fills, runs[1].fills)
@@ -79,7 +87,7 @@ class ViewPortfolio(Engine):
         strategy = Recorder()
         sessions = clock.sessions(cal, feed, self.start, self.days[406], compat=False)
         loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), SimLedger(CAPITAL, paise=True), sessions, None,
-                 surv_proxy.no_surveillance, cal)
+                 surv_proxy.no_surveillance, cal, **self.loop_kw())
         day, pv, _, _ = next(s for s in strategy.seen if s[0] == self.days[404])
         h = pv.holdings()["L1"]
         self.assertEqual((h.priced, h.close, h.value), ("last", None, h.qty * feed.prev_close("L1", day)))

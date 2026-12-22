@@ -249,8 +249,8 @@ def _layer_breaks(path: str, source: str) -> list[str]:
         bad = {n for n in names if n.split(".")[0] not in sys.stdlib_module_names}
     elif top == "app":  # app imports none of the others, unless the Dockerfiles copy that package
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata", "portfolio"} - copied}
-    elif top == "backtest":
-        bad = {n for n in names if n.split(".")[0] == "hpo"}
+    elif top == "backtest":  # the risk manager through its pure core only (risk.adapters and risk.api read the live record and store)
+        bad = {n for n in names if n.split(".")[0] == "hpo" or (n.split(".")[0] == "risk" and n != "risk" and not _within(n, ("risk.core",)))}
     elif top == "marketdata":  # at most app.cli and app.fileio
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"} or (n.split(".")[0] == "app" and not _within(n, ("app.cli", "app.fileio")))}
     elif top in ("portfolio", "risk"):  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
@@ -265,7 +265,8 @@ def _layer_breaks(path: str, source: str) -> list[str]:
 
 
 def test_layers():
-    """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ uses at most app.cli and app.fileio;
+    """Imports go one way, hpo -> backtest -> app; backtest reaches the risk manager through risk.core only; app/cli.py is stdlib
+    only; marketdata/ uses at most app.cli and app.fileio;
     portfolio/ nothing from app, backtest or hpo and marketdata only through marketdata.api (its own rules are in
     tests/portfolio/test_boundary.py); the
     others reach the portfolio through portfolio.api, its adapters, its simulator and its pure core, never its store, services or
@@ -283,14 +284,16 @@ def test_layers_catch_what_they_check():
            ("app/x.py", "from portfolio.store import replay"), ("app/x.py", "from portfolio import config"),
            ("backtest/x.py", "import portfolio.services.sync"), ("risk/x.py", "from app.cli import Busy"), ("risk/x.py", "import backtest"),
            ("risk/x.py", "from hpo.core import files"), ("risk/x.py", "from portfolio.store.sqlite import SqliteStore"),
-           ("risk/x.py", "from marketdata.storage import lock")]
+           ("risk/x.py", "from marketdata.storage import lock"), ("backtest/x.py", "from risk import api"),
+           ("backtest/x.py", "import risk.adapters.portfolio")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
     good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
             ("portfolio/x.py", "from portfolio.errors import Busy"), ("portfolio/x.py", "from marketdata.api import Busy, MarketData"),
             ("marketdata/x.py", "from app.fileio import write_text_atomic"),
             ("app/x.py", "from portfolio.api import Event, open_portfolio"), ("backtest/x.py", "from portfolio.core.lots import Lot"),
-            ("risk/x.py", "from risk.errors import Refused"), ("risk/x.py", "from portfolio.api import open_portfolio")]
+            ("risk/x.py", "from risk.errors import Refused"), ("risk/x.py", "from portfolio.api import open_portfolio"),
+            ("backtest/x.py", "from risk.core.manager import review")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
 

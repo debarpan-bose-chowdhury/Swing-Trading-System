@@ -68,22 +68,20 @@ class ShippedConfigTests(unittest.TestCase):
 
     def test_the_shipped_defaults_match_the_tdd(self):
         c = json.loads(Path("app/config/risk.json").read_text())
-        self.assertEqual((c["sizing"]["riskPerPositionPct"], c["sizing"]["nameCapPct"], c["stops"]["atrMultiplier"], c["heat"]["capPct"]),
-                         (0.0125, {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}, 3.5, 0.12))
-        self.assertEqual([(lv["drawdownPct"], lv["maxInvestedPct"]) for lv in c["ladder"]["levels"]], [(0.10, 0.75), (0.15, 0.5), (0.20, 0.25), (0.25, 0.0)])
+        self.assertEqual((c["sizing"]["riskPerPositionPct"], c["stops"]["atrMultiplier"]), (0.0125, 3.5))
         self.assertEqual(set(c["exposure"]["regimeCap"].values()), {1.0})
         self.assertEqual(c["tax"]["deferral"]["trendDays"], 150)  # the 150-day trend test the strategy used before the Risk Manager owned it
         self.assertFalse(c["placeholders"])
         self.assertEqual(c["stops"]["clampPct"], {"LargeCap": [0.10, 0.18], "MidCap": [0.14, 0.22], "SmallCap": [0.18, 0.28]})
 
-    def test_the_shipped_minimum_order_never_exceeds_a_name_cap(self):
-        """Stuck in cash: with a fixed Rs 25,000 minimum, every name cap was below it under Rs 2.5 lakh of NAV, so no buy could pass.
-        The minimum is now the lower of the rupee floor and a share of NAV, and that share is below every bucket's name cap."""
-        sz = json.loads(Path("app/config/risk.json").read_text())["sizing"]
-        self.assertEqual((sz["minNewOrderInr"], sz["minAdjustmentInr"], sz["minNewOrderPct"], sz["minAdjustmentPct"]), (25000, 10000, 0.03, 0.015))
-        self.assertLess(sz["minNewOrderPct"], min(sz["nameCapPct"].values()))
-        for nav in (100000, 249356, 300000, 1000000):
-            self.assertTrue(all(common.min_order(sz, nav, "NewOrder") < cap * nav for cap in sz["nameCapPct"].values()), nav)
+    def test_the_account_limits_are_not_in_risk_json(self):
+        """Name caps, cash buffer, minimum orders, heat, the drawdown ladder, liquidity and the surveillance rules are account.json's
+        (risk.core.account): each setting lives in one place."""
+        c = json.loads(Path("app/config/risk.json").read_text())
+        self.assertFalse({"heat", "ladder", "liquidity"} & set(c))
+        self.assertFalse({"nameCapPct", "cashBufferPct", "minNewOrderInr", "minAdjustmentInr", "minNewOrderPct", "minAdjustmentPct",
+                          "countSaleProceeds"} & set(c["sizing"]))
+        self.assertEqual(set(c["surveillance"]), {"maxRetries", "backoffSeconds"})  # the list fetch's retries only
 
 
 class ValidationTests(Env):
@@ -104,11 +102,7 @@ class ValidationTests(Env):
 
     def test_sizing(self):
         self.bad(lambda c: c["sizing"].update(riskPerPositionPct=0), "sizing")
-        self.bad(lambda c: c["sizing"].update(cashBufferPct=1.5), "sizing")
-        self.bad(lambda c: c["sizing"].update(minNewOrderInr=0), "sizing")
-        self.bad(lambda c: c["sizing"].update(minAdjustmentPct=1.5), "sizing")
-        self.bad(lambda c: c["sizing"]["nameCapPct"].update(SmallCap=0), "sizing")
-        self.bad(lambda c: c["sizing"]["nameCapPct"].pop("SmallCap"), "nameCapPct needs an entry")  # a bucket of the Analyst's composition
+        self.bad(lambda c: c["sizing"]["noTradeBand"].update(relative=1.5), "sizing")
 
     def test_stops(self):
         self.bad(lambda c: c["stops"].update(atrPeriod=1), "atrPeriod")
@@ -118,51 +112,22 @@ class ValidationTests(Env):
         self.bad(lambda c: c["stops"]["clampPct"].update(SmallCap=[0.1, 1.0]), "clampPct")
         self.bad(lambda c: c["stops"]["clampPct"].pop("MidCap"), "clampPct")
 
-    def test_ladder(self):
-        self.bad(lambda c: c["ladder"].update(levels=[]), "ladder.levels")
-        self.bad(
-            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.2, "maxInvestedPct": 0.5}, {"drawdownPct": 0.1, "maxInvestedPct": 0.2}]), "ladder.levels"
-        )  # not ascending
-        self.bad(
-            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.2}, {"drawdownPct": 0.2, "maxInvestedPct": 0.5}]), "ladder.levels"
-        )  # not descending
-        self.bad(
-            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1 * i, "maxInvestedPct": 0.9 - 0.1 * i} for i in range(1, 8)]), "ladder.levels"
-        )  # 7 levels
-        self.bad(
-            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.0}, {"drawdownPct": 0.2, "maxInvestedPct": 0.0}]), "ladder.levels"
-        )  # only the last may be 0
-        self.bad(lambda c: c["ladder"].update(restartFrom="soon"), "restartFrom")
-        self.bad(lambda c: c["ladder"]["reRisk"].update(consecutiveWeeks=0), "reRisk")
-        cfg = copy.deepcopy(self.cfg)
-        cfg["ladder"]["restartFrom"] = "2026-10-05"
-        common.validate(cfg, "run")
-
     def test_exposed_numbers_are_range_checked_and_default_to_the_old_values(self):
         c = self.cfg
-        self.assertEqual((c["sizing"]["noTradeBand"]["floorPct"], c["ladder"]["reRisk"]["rungsPerWeek"], c["ladder"]["restartRungOffset"]), (0.025, 1, 1))
+        self.assertEqual(c["sizing"]["noTradeBand"]["floorPct"], 0.025)
         self.assertEqual((c["shadow"]["carryOverDays"], c["evaluator"]["tradingDaysPerYear"]), (7, 252))
         self.bad(lambda c: c["sizing"]["noTradeBand"].update(floorPct=1.5), "floorPct")
         self.bad(lambda c: c["sizing"]["noTradeBand"].update(floorPct="x"), "floorPct")
-        self.bad(lambda c: c["ladder"]["reRisk"].update(rungsPerWeek=0), "rungsPerWeek")
-        self.bad(lambda c: c["ladder"].update(restartRungOffset=0), "restartRungOffset")
-        self.bad(lambda c: c["ladder"].update(restartRungOffset=5), "restartRungOffset")  # four levels
         self.bad(lambda c: c["shadow"].update(carryOverDays=-1), "carryOverDays")
         self.bad(lambda c: c["evaluator"].update(tradingDaysPerYear=0), "tradingDaysPerYear")
-        cfg = copy.deepcopy(self.cfg)
-        cfg["ladder"]["restartRungOffset"] = 4
-        common.validate(cfg, "run")
 
     def test_dead_stop_keys_must_hold_the_only_implemented_values(self):
         self.bad(lambda c: c["stops"].update(atrMethod="ema"), "atrMethod")
         self.bad(lambda c: c["stops"].update(priceBasis="Close"), "priceBasis")
 
-    def test_exposure_heat_and_liquidity(self):
+    def test_exposure(self):
         self.bad(lambda c: c["exposure"]["regimeCap"].update(SIDEWAYS=1.0), "exposure.regimeCap")
         self.bad(lambda c: c["exposure"]["regimeCap"].update(BULL=1.5), "exposure.regimeCap")
-        self.bad(lambda c: c["heat"].update(capPct=0), "heat")
-        self.bad(lambda c: c["liquidity"]["maxParticipationPct"].update(SmallCap=2), "liquidity")
-        self.bad(lambda c: c["liquidity"].update(advDays=0), "liquidity")
 
     def test_the_config_has_no_surveillance_sources(self):
         """The lists come from the market data store, so the stage downloads nothing and the config names no source."""
@@ -170,9 +135,9 @@ class ValidationTests(Env):
         for stage in ("run", "evaluate", "surveillance"):
             common.validate(copy.deepcopy(self.cfg), stage)
 
-    def test_surveillance_rules(self):
-        self.bad(lambda c: c["surveillance"].update(staleExitDays=-1), "staleExitDays")
-        self.bad(lambda c: c["surveillance"].update(exitOn=["ASM"]), "exitOn")
+    def test_surveillance_fetch_retries(self):
+        self.bad(lambda c: c["surveillance"].update(maxRetries=-1), "maxRetries")
+        self.bad(lambda c: c["surveillance"].update(backoffSeconds=[2, -1]), "backoffSeconds")
 
     def test_tax(self):
         self.bad(lambda c: c["tax"]["rates"].update(stcgPct=-0.1), "tax")
@@ -308,11 +273,14 @@ class RunStageTests(Env):
             common.write_status(self.cfg, r, datetime(2026, 9, 25, 21, 45, tzinfo=IST))
         self.assertEqual(set(self.status()), {"surveillance", "run", "evaluate"})
 
-    def test_corrupt_ladder_state_fails_the_run(self):
+    def test_the_state_holds_no_ladder(self):
+        """The drawdown cap is the risk manager's, replayed from the NAV history: no ladder state is read or written."""
         (self.risk / "state").mkdir(parents=True)
         (self.risk / "state/ladder_state.json").write_text("{broken")
-        with self.assertRaisesRegex(ValueError, "corrupt"):
-            common.load_state(self.risk / "state")
+        st = common.load_state(self.risk / "state")
+        self.assertEqual(set(st), set(common.TABLES))
+        common.save_state(self.risk / "state", st)
+        self.assertEqual((self.risk / "state/ladder_state.json").read_text(), "{broken")
 
 
 class DateHelperTests(Env):

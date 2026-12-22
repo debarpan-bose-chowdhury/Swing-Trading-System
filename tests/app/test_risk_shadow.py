@@ -199,8 +199,8 @@ class ShadowRunTests(Env):
 
     def test_first_run_starts_the_shadow_from_the_actual_book_and_records_the_date(self):
         self.assertEqual(self.run_risk(self.now).status(), "ok")
-        state = json.loads((self.risk / "state/ladder_state.json").read_text())
-        self.assertEqual(state["shadowStartDate"], THURSDAY)
+        with record.open_record(record.SHADOW) as r:
+            self.assertEqual([e.day for e in r.events() if e.key == "OPEN"], [THURSDAY])  # the shadow's start is the record's
         sig = json.loads((self.risk / "shadow/signals/signals_2026-09-24.json").read_text())
         self.assertEqual([(a["ticker"], a["reason"]) for a in sig["actions"]], [("XYZ", "STOP")])  # the shadow stops out too
         row = self.nav_rows("shadow").iloc[0]
@@ -226,10 +226,10 @@ class ShadowRunTests(Env):
         self.assertEqual(len(pd.read_csv(self.risk / "shadow/state/cooldown.csv")), 1)  # its own cooldown
         self.assertEqual(pd.read_csv(self.risk / "shadow/state/cooldown.csv").ticker[0], "XYZ")
 
-    def test_shadow_has_its_own_ladder(self):
+    def test_shadow_has_its_own_state(self):
         self.run_risk(self.now)
-        self.assertTrue((self.risk / "shadow/state/ladder_state.json").exists())
-        self.assertNotEqual(self.risk / "shadow/state/ladder_state.json", self.risk / "state/ladder_state.json")
+        self.assertTrue((self.risk / "shadow/state/positions.csv").exists())
+        self.assertFalse((self.risk / "shadow/state/ladder_state.json").exists())  # the drawdown cap is the risk manager's
 
     def test_shadow_can_be_disabled(self):
         self.cfg["shadow"]["enabled"] = False

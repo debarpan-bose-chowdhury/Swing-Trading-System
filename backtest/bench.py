@@ -33,7 +33,7 @@ from app import cli
 from app.shared.market import COLS
 from backtest import config, pit, surv_proxy
 from backtest.dividends import Dividends
-from backtest.engine import clock, loop
+from backtest.engine import clock, loop, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.feed import Feed
 from marketdata.core.calendar import Calendar
@@ -187,9 +187,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"world: {len(data.series)} tickers, {len(data.index)} index rows, {sum(map(len, divs.by_date.values()))} dividends, "
               f"built in {time.perf_counter() - t0:.1f}s; run {sessions[0]} .. {sessions[-1]} = {len(sessions)} sessions", flush=True)
         strategy = runner.build_strategy(cfg, risk, analyst)
-        broker = Broker(config.carry_over_days(cfg, risk), runner.execution_models(cfg, risk), risk["liquidity"]["advDays"])
+        account, _ = config.load_account(cfg)
+        broker = Broker(config.carry_over_days(cfg, risk), runner.execution_models(cfg, risk), account.liquidity_adv_days)
         ledger = SimLedger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"])
-        kw = {"delist_grace": cfg["ledger"]["delistGraceSessions"], "haircut": cfg["ledger"]["writeOffShare"]}
+        kw = {"delist_grace": cfg["ledger"]["delistGraceSessions"], "haircut": cfg["ledger"]["writeOffShare"], "account": account,
+              "charges": risk_facts.Charges(risk["costs"]), "restart_after": config.restart_after(cfg)}
         warm, timed = [], sessions
         if a.start_at:
             k = bisect.bisect_left(sessions, a.start_at)

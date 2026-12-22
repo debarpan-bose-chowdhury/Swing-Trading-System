@@ -137,6 +137,7 @@ class OverlayFiles(unittest.TestCase):
         self.assertEqual({f.stem for f in files}, {"shipped", "no_ladder", "no_stops", "no_ladder_no_stops", "cash_in_bear", "no_heat_cap",
                                                    "half_slippage", "same_strategy_12_1"})
         base_risk, base_analyst = config.app_configs(cfg())
+        base_account = config.load_account(cfg())
         for f in files:
             with self.subTest(f.stem):
                 over = json.loads(f.read_text(encoding="utf-8"))
@@ -145,8 +146,9 @@ class OverlayFiles(unittest.TestCase):
                 risk, analyst = config.app_configs(stacked)  # the live configs with the overrides applied, validated by the app
                 ov = over.get("overrides", {})
                 self.assertTrue(_subset(ov.get("risk", {}), risk) and _subset(ov.get("analyst", {}), analyst))
+                account = config.load_account(stacked)  # an ablation of an account limit runs on an account copy
                 if f.stem != "shipped":
-                    self.assertNotEqual((risk, analyst), (base_risk, base_analyst))
+                    self.assertNotEqual((risk, analyst, account[1]), (base_risk, base_analyst, base_account[1]))
                 layer = run.load_config([str(CONFIGS / "simple.json"), str(f)])  # stacks after another design too
                 config.validate(layer)
                 config.app_configs(layer)
@@ -157,25 +159,32 @@ class OverlayFiles(unittest.TestCase):
 
 
     def test_every_shipped_overlay_loads(self):
-        """No shipped overlay sets a key the config does not have (the unknown-key refusal, D-4)."""
-        files = [f for f in sorted(CONFIGS.rglob("*.json")) if f.name != "backtest.json"]
+        """No shipped overlay sets a key the config does not have (the unknown-key refusal, D-4); backtest/config/accounts holds
+        account.json copies, not overlays, and each parses."""
+        files = [f for f in sorted(CONFIGS.rglob("*.json")) if f.name != "backtest.json" and f.parent.name != "accounts"]
         self.assertGreater(len(files), 15)
         for f in files:
             with self.subTest(f.relative_to(CONFIGS).as_posix()):
                 config.validate(run.load_config([str(f)]))
+        accounts = sorted((CONFIGS / "accounts").glob("*.json"))
+        self.assertIn("default.json", [f.name for f in accounts])
+        for f in accounts:
+            with self.subTest(f.name):
+                config.load_account({"account": str(f)})
 
 
 class SetTests(unittest.TestCase):
     def test_set_edits_a_live_key_in_memory(self):
         base = cfg()
         base["overrides"]["risk"] = {}
-        bt = config.apply_set(base, ["risk.sizing.minNewOrderInr=3000", "risk.sizing.minAdjustmentInr=1500", "analyst.selector.momentumSkipDays=5",
+        bt = config.apply_set(base, ["risk.sizing.riskPerPositionPct=0.02", "risk.cooldown.stopTradingDays=5", "analyst.selector.momentumSkipDays=5",
                                      "analyst.regime.index=NIFTY"])
-        self.assertEqual(bt["overrides"]["risk"], {"sizing": {"minNewOrderInr": 3000, "minAdjustmentInr": 1500}})
+        self.assertEqual(bt["overrides"]["risk"], {"sizing": {"riskPerPositionPct": 0.02}, "cooldown": {"stopTradingDays": 5}})
         self.assertEqual(bt["overrides"]["analyst"]["selector"], {"momentumSkipDays": 5})
         self.assertEqual(bt["overrides"]["analyst"]["regime"], {"index": "NIFTY"})  # not JSON: kept as text
         self.assertEqual(base["overrides"]["risk"], {})  # the input is not changed
-        for bad in ("sizing.minNewOrderInr=3000", "risk.sizing.minNewOrderInr=", "risk=1"):
+        for bad in ("sizing.riskPerPositionPct=0.02", "risk.sizing.riskPerPositionPct=", "risk=1",
+                    "risk.sizing.minNewOrderInr=3000", "risk.heat.capPct=1"):  # an account limit is account.json's, not a --set
             with self.assertRaises(ValueError, msg=bad):
                 config.apply_set(base, [bad])
 

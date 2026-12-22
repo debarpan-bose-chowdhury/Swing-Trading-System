@@ -8,7 +8,7 @@ from datetime import datetime
 import pandas as pd
 
 from app.cli import Gate
-from app.risk.common import Report, read_json_or_none, risk_dir, run_stage, trading_days_between
+from app.risk.common import Report, read_json_or_none, risk_dir, run_stage
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.market import Calendar, MarketData
@@ -25,9 +25,10 @@ def lists(rows: pd.DataFrame, day: str) -> dict:
 
 
 def load(md: MarketData, cfg: dict, cal: Calendar, asof: str) -> dict:
-    """The newest stored lists on or before asof. entries: usable for new buys (dated asof); exits: the lists when at most
-    staleExitDays trading days old, else None; gaps: days on or before asof whose lists NSE no longer serves (the store keeps the last
-    known lists, so those days count as stale)."""
+    """The newest stored lists on or before asof. entries: dated asof; exits: the lists when dated asof, else None (live_rules reads
+    them for its warnings only: entry blocks and exits are the risk manager's, which judges the lists' age by account.json
+    surveillance.maxListAgeDays); gaps: days on or before asof whose lists NSE no longer serves (the store keeps the last known lists,
+    so those days count as stale)."""
     view = md.as_of(asof)
     gaps = sorted(g.split(" ", 1)[1] for g in view.status().gaps if g.startswith("surveillance ") and g.split(" ", 1)[1] <= asof)
     rows = view.surveillance()
@@ -35,9 +36,8 @@ def load(md: MarketData, cfg: dict, cal: Calendar, asof: str) -> dict:
         return {"data": None, "status": "missing", "asOf": None, "entries": False, "exits": None, "gaps": gaps}
     day = rows.date.max()  # a stored day holds all four lists, so a list with older rows was empty that day
     data = lists(rows[rows.date == day], day)
-    fresh = trading_days_between(cal, day, asof) <= cfg["surveillance"]["staleExitDays"]
     entries = day == asof
-    return {"data": data, "status": "ok" if entries else "stale", "asOf": day, "entries": entries, "exits": data if fresh else None,
+    return {"data": data, "status": "ok" if entries else "stale", "asOf": day, "entries": entries, "exits": data if entries else None,
             "gaps": gaps}
 
 

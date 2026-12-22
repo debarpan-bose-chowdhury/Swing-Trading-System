@@ -77,7 +77,7 @@ def outcome(fn, *args):
 
 class NavFrameEqualsReference(unittest.TestCase):
     def check(self, rows: list[dict]) -> None:
-        lr = LiveRules(RISK, ANALYST, None)
+        lr = LiveRules(RISK, ANALYST)
         pd.testing.assert_frame_equal(lr._navs(), ref_navs([]), check_exact=True)
         for r in rows:
             lr._add_nav(r)
@@ -128,7 +128,7 @@ class WindowEqualsReference(unittest.TestCase):
             longer = pd.concat([value.iloc[:1].set_axis(value.index[:1] - pd.Timedelta(days=30)), value])
             duplicated = (adj.iloc[np.r_[0, 0:n]], value.iloc[np.r_[0, 0:n]])  # a repeated date
             for single in (True, False):
-                lr = LiveRules(RISK, ANALYST, None, single)
+                lr = LiveRules(RISK, ANALYST, single)
                 for name, (x, v) in {"same": (adj, value), "shifted": (adj, shifted), "longer": (adj.reindex(longer.index), longer),
                                      "duplicated": duplicated}.items():
                     with self.subTest(n=n, k=k, single=single, panels=name):
@@ -171,7 +171,7 @@ class RegimeHistoryEqualsReference(unittest.TestCase):
         kept, regimes = 0, set()
         for _ in range(6):
             close = closes(rng, int(rng.integers(260, 900)))
-            lr = LiveRules(RISK, ANALYST, None)
+            lr = LiveRules(RISK, ANALYST)
             ends = np.cumsum(rng.integers(1, 9, size=len(close)))
             ends = [int(e) for e in ends[ends <= len(close)]]
             ends += [int(rng.integers(1, len(close) + 1)) for _ in range(5)]  # out of order: back in time, then forward again
@@ -189,7 +189,7 @@ class RegimeHistoryEqualsReference(unittest.TestCase):
 
     def test_an_unsorted_index_is_computed_afresh(self):
         close = closes(np.random.default_rng(71), 400)
-        lr = LiveRules(RISK, ANALYST, None)
+        lr = LiveRules(RISK, ANALYST)
         lr._regime_history(close.iloc[:300])
         shuffled = close.iloc[::-1]
         want = regime.regime_history(shuffled, ANALYST["regime"]["persistenceWeeks"], regime.windows_of(ANALYST), **regime.shape_of(ANALYST))

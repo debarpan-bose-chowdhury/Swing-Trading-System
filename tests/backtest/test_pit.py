@@ -74,7 +74,7 @@ class PitModeEngine(Engine):
     def targets(self, data: pit.PitData, single_path: bool):
         """date -> the default strategy's targets on `data` (LiveRules.targets with the parts of a View it reads)."""
         feed, cal = Feed(data), self.md.calendar()
-        rules = LiveRules({"buckets": list(data.buckets)}, self.cfg, None, single_path)
+        rules = LiveRules({"buckets": list(data.buckets)}, self.cfg, single_path)
 
         def build(d: str) -> dict | None:
             a = feed.at(d)

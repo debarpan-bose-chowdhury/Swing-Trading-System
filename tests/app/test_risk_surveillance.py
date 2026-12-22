@@ -38,33 +38,17 @@ class ListTests(unittest.TestCase):
 
 
 class RuleTests(Env):
+    """live_rules' warnings on a held name; entry blocks and exits are the risk manager's (tests/risk/test_checks.py, test_forced.py)."""
+
     def setUp(self):
         super().setUp()
         self.s = surveillance.lists(ROWS, self.asof)
 
-    def test_entry_blocks(self):
-        for t in ("XYZ", "ABC", "QRS", "LMN", "BND"):  # ASM stage 2, ASM stage 1, GSM, T2T, band 5%
-            self.assertTrue(surveil.entry_block(self.s, t, self.cfg), t)
-        self.assertFalse(surveil.entry_block(self.s, "WIDE", self.cfg))
-        self.assertFalse(surveil.entry_block(self.s, "FINE", self.cfg))
-        self.assertFalse(surveil.entry_block(surveillance.lists(pd.DataFrame([("ASM", "ZERO", "0")], columns=ROWS.columns), self.asof), "ZERO",
-                                             self.cfg))  # an ASM row without a readable stage stores 0: not a block  # fmt: skip
-
-    def test_exits_only_on_gsm_or_t2t(self):
-        self.assertEqual(surveil.exit_flag(self.s, "QRS", self.cfg), "GSM")
-        self.assertEqual(surveil.exit_flag(self.s, "LMN", self.cfg), "T2T")
-        for t in ("XYZ", "ABC", "BND", "FINE"):  # ASM and tight bands only warn
-            self.assertIsNone(surveil.exit_flag(self.s, t, self.cfg), t)
-        self.assertIsNone(surveil.exit_flag(None, "QRS", self.cfg))
-
-    def test_exit_on_follows_config(self):
-        self.cfg["surveillance"]["exitOn"] = ["GSM"]
-        self.assertIsNone(surveil.exit_flag(self.s, "LMN", self.cfg))
-
     def test_warnings_for_held_names(self):
-        self.assertEqual(surveil.warn_flags(self.s, "XYZ", self.cfg), ["ASM:XYZ"])
-        self.assertEqual(surveil.warn_flags(self.s, "BND", self.cfg), ["TIGHT_BAND:BND"])
-        self.assertEqual(surveil.warn_flags(None, "XYZ", self.cfg), [])
+        self.assertEqual(surveil.warn_flags(self.s, "XYZ"), ["ASM:XYZ"])
+        self.assertEqual(surveil.warn_flags(self.s, "BND"), [])  # a tight band blocks entries in the risk manager; no warning here
+        self.assertEqual(surveil.warn_flags(None, "XYZ"), [])
+        self.assertEqual(surveil.band(self.s, "BND"), 5.0)
 
 
 class LoadTests(Env):
@@ -81,23 +65,19 @@ class LoadTests(Env):
         s = self.load()
         self.assertEqual((s["status"], s["entries"], s["exits"]), ("missing", False, None))
 
-    def test_lists_up_to_3_trading_days_old_still_serve_exits_but_not_entries(self):
-        self.surveillance(day="2026-09-22")  # Tue; asOf Fri = 3 trading days later
+    def test_older_lists_are_stale_and_serve_no_warnings(self):
+        """A list's age is the risk manager's to judge (account.json surveillance.maxListAgeDays); the strategy warns on today's only."""
+        self.surveillance(day="2026-09-22")  # Tue; asOf Fri
         s = self.load()
-        self.assertEqual((s["status"], s["entries"], s["asOf"]), ("stale", False, "2026-09-22"))
-        self.assertIsNotNone(s["exits"])
+        self.assertEqual((s["status"], s["entries"], s["asOf"], s["exits"]), ("stale", False, "2026-09-22", None))
 
-    def test_lists_older_than_3_trading_days_are_not_used_for_exits(self):
-        self.surveillance(day="2026-09-21")  # Mon: 4 trading days
-        self.assertIsNone(self.load()["exits"])
-
-    def test_a_gap_on_asof_blocks_entries_and_the_last_known_lists_serve_exits(self):
+    def test_a_gap_on_asof_is_stale_and_names_the_gaps(self):
         self.surveillance(day=THURSDAY, gsm=["QRS"])
         self.surv_gaps = ["2026-09-23", FRIDAY]  # NSE no longer serves Friday's lists
         self.changed()
         s = self.load()
         self.assertEqual((s["status"], s["entries"], s["asOf"], s["gaps"]), ("stale", False, THURSDAY, ["2026-09-23", FRIDAY]))
-        self.assertEqual(s["exits"]["gsm"], {"QRS": 1})
+        self.assertEqual(s["data"]["gsm"], {"QRS": 1})
 
     def test_only_the_newest_days_rows_count_and_later_days_are_ignored(self):
         self.surveillance(day="2026-09-22", gsm=["OLDGSM"], t2t=["OLDT2T"])

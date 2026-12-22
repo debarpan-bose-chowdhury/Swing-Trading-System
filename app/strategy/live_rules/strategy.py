@@ -55,8 +55,9 @@ def _column(values: list, kinds: set[str]):
 
 
 class LiveRules:
-    """The default strategy. risk_cfg / analyst_cfg are the live configs (backtest overrides applied); restart_after is the
-    simulated owner's restart of a flat-locked ladder in sessions (None = never, the live behaviour)."""
+    """The default strategy. risk_cfg / analyst_cfg are the live configs (backtest overrides applied): the strategy's own rules
+    (stops, risk per position, no-trade band, cooldown, regime caps, tax deferral, selection); the account's limits are the risk
+    manager's, read through View.limits()."""
 
     name = "live_rules"
     version = "1.0.0"
@@ -66,16 +67,13 @@ class LiveRules:
         ("risk", "exposure"), ("risk", "tax.deferral"),
         ("analyst", "strategies"), ("analyst", "selector"), ("analyst", "regime"), ("analyst", "composition"), ("analyst", "rebalance"))
 
-    def __init__(self, risk_cfg: dict, analyst_cfg: dict, restart_after: int | None, single_path: bool = True):
-        self.risk, self.cfg, self.restart_after, self.single_path = risk_cfg, analyst_cfg, restart_after, single_path
+    def __init__(self, risk_cfg: dict, analyst_cfg: dict, single_path: bool = True):
+        self.risk, self.cfg, self.single_path = risk_cfg, analyst_cfg, single_path
         self.rows = selector.rows_needed(analyst_cfg)
-        self.state = {name: pd.DataFrame(columns=cols, dtype=str) for name, (_, cols) in TABLES.items()} | {"ladder": None}
+        self.state = {name: pd.DataFrame(columns=cols, dtype=str) for name, (_, cols) in TABLES.items()}
         self.nav_rows: list[dict] = []
         self._nav_cols: dict[str, list] = {c: [] for c in NAV_COLS}  # nav_rows by column
         self._nav_kinds: dict[str, set[str]] = {c: set() for c in NAV_COLS}  # the _kind of every value in each column
-        self.restarts: list[str] = []  # sessions on which the simulated owner restarted a flat-locked ladder
-        self._sessions = 0  # on_session calls so far
-        self._lock: tuple[str, int] | None = None  # (flatLockedSince, the session number of that day)
         self._last_good: str | None = None
         self._hist_key, self._hist, self._active = None, pd.DataFrame(columns=regime.HISTORY_COLS), []
         self._regime_cache = None  # _regime_history's kept weeks: (closes they cover, those closes, their dates, rows, state after)
@@ -228,16 +226,6 @@ class LiveRules:
                 "composition": cfg["composition"], "buckets": buckets}
 
     # --- one session -------------------------------------------------------------------------------------------------
-    def _restart_due(self, history: list[str]) -> bool:
-        """A flat-locked ladder, at least restart_after sessions since the lock, and the regime recovered (ladder.reRisk)."""
-        lad = self.state["ladder"]
-        if not lad or not lad.get("flatLocked") or not lad.get("flatLockedSince"):
-            return False
-        if self._lock is None or self._lock[0] != lad["flatLockedSince"] or self._sessions - self._lock[1] < self.restart_after:
-            return False
-        rr = self.risk["ladder"]["reRisk"]
-        return len(history) >= rr["consecutiveWeeks"] and all(r in rr["regimes"] for r in history[-rr["consecutiveWeeks"]:])
-
     def _add_nav(self, row: dict) -> None:
         self.nav_rows.append(row)
         for c in NAV_COLS:
@@ -257,24 +245,16 @@ class LiveRules:
     def on_session(self, view: View) -> Decision:
         asof = view.asof
         d = date.fromisoformat(asof)
-        self._sessions += 1
         rebalance = bool(view.rebalance) and view.cal.scheduled(d, self.cfg["rebalance"]["schedule"])
         T = self.targets(view) if rebalance else None
         regimes = self.regimes(view)
-        cfg = self.risk
-        if self.restart_after is not None and self._restart_due(regimes[1]):
-            cfg = {**cfg, "ladder": {**cfg["ladder"], "restartFrom": asof}}
-            self.restarts.append(asof)
-        ctx = Context(cfg, asof, view.cal, view.store, LOG, view.members(), last_good=self._last_good, surv=view.surveillance,
-                      rebalance=rebalance, targets=T)
+        ctx = Context(self.risk, asof, view.cal, view.store, LOG, view.members(), last_good=self._last_good, surv=view.surveillance,
+                      rebalance=rebalance, targets=T, limits=getattr(view, "limits", risk_common.no_limits))
         navs = self._navs()
         pf = Account("backtest", NO_PATH, navs, NO_PATH, view.book(), view.cash)
         out = rules.decide(ctx, pf, dict(self.state), navs, None, view.bench_close(), regimes, f"backtest-{asof}", [])
         # what save_state and the next load would give back: tables as text, '' for missing
-        self.state = {name: out["state"][name].fillna("").astype(str) for name in TABLES} | {"ladder": out["state"]["ladder"]}
-        lad = self.state["ladder"]
-        if lad and lad.get("flatLocked") and lad.get("flatLockedSince") == asof:
-            self._lock = (asof, self._sessions)
+        self.state = {name: out["state"][name].fillna("").astype(str) for name in TABLES}
         self._add_nav(out["nav_row"])
         self._last_good = asof
         sig, stops = out["signal"], out["stops"]

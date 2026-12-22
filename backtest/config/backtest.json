@@ -3,6 +3,7 @@
   "capital": { "inr": 300000 },
   "fill": { "carryOverDays": null },
   "strategy": { "name": "live_rules", "singlePath": true },
+  "account": "backtest/config/accounts/default.json",
   "engine": { "compat": false },
   "ledger": { "paise": true, "delistGraceSessions": 5, "writeOffShare": 0.0 },
   "execution": { "slippage": { "model": "fixed", "k": null }, "volumeCapPct": null, "circuitBandPct": null },

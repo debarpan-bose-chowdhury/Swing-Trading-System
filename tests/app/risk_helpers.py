@@ -9,6 +9,8 @@ import logging
 import os
 import tempfile
 import unittest
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -40,6 +42,31 @@ NOW = datetime(2026, 9, 25, 21, 45, tzinfo=IST)
 BOOK_COLS = ["ticker", "qty", "avg_price", "entry_date", "entry_source", "last_reconciled"]
 CAPS = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap in each of config.json's buckets
 FILLER = "ZZFILLER"  # a stock priced on the index's days when a test prices none: a store without stock bars is never fresh
+NAME_CAP_PCT = {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}  # Deba's account.json nameCapPct
+
+
+@dataclass(frozen=True)
+class Limits:
+    """A stand-in for the risk manager's LimitsView (app.strategy.base.LimitsLike), in rupees."""
+
+    base_inr: float
+    invested_cap_pct: float = 1.0
+    name_cap_inr: Mapping[str, float] = field(default_factory=dict)
+    heat_room_inr: float = float("inf")
+    cash_room_inr: float = float("inf")
+    min_new_inr: float = 0.0
+    min_adjust_inr: float = 0.0
+    blocked: frozenset[str] = frozenset()
+    trading_state: str = "active"
+
+
+def limits(nav: float, cash: float | None = None, *, invested: float = 1.0, heat_used: float = 0.0, min_new: float | None = None,
+           min_adjust: float | None = None) -> Limits:
+    """The limits of Deba's account.json for an untouched book of nav (cash defaults to nav): name caps 10/8/6%, heat 12%, cash
+    buffer 2%, minimum orders the lower of Rs 25,000 / 10,000 and 3% / 1.5% of NAV; heat_used is the book's heat already in use."""
+    cash = nav if cash is None else cash
+    return Limits(nav, invested, {b: p * nav for b, p in NAME_CAP_PCT.items()}, 0.12 * nav - heat_used, cash - 0.02 * nav,
+                  min(25000.0, 0.03 * nav) if min_new is None else min_new, min(10000.0, 0.015 * nav) if min_adjust is None else min_adjust)
 
 
 def bars(ticker: str, days, closes=None, rng: float = 9.0, base: float = 250.0, volume: float = 1e7, adj=None, opens=None) -> pd.DataFrame:
@@ -236,13 +263,14 @@ class Env(unittest.TestCase):
     def days_to(self, asof):
         return [d for d in self.days if d <= asof]
 
-    def context(self, asof=None, targets=None, last_good=None, rebalance=None) -> Context:
+    def context(self, asof=None, targets=None, last_good=None, rebalance=None, lim: Limits | None = None) -> Context:
+        """The Context of a run on asof; lim: the risk manager's limits the strategy reads (None: no risk manager wired in)."""
         asof = asof or self.asof
         md = self.md
         cal = market.calendar(md)
         ctx = Context(self.cfg, asof, cal, md, LOG, risk_run.bucket_symbols(md, self.cfg, asof), last_good=last_good, targets=targets,
                       surv=risk_surveillance.load(md, self.cfg, cal, asof), rebalance=targets is not None if rebalance is None else rebalance,
-                      reader=market.history)
+                      reader=market.history, limits=lambda: lim)
         return ctx
 
     def portfolio(self, book=None, cash=700000.0) -> Account:

@@ -32,7 +32,7 @@ from app.shared.market import COLS, INDEX_NAMES
 from app.strategy.live_rules import LiveRules
 from backtest import data as bt_data
 from backtest import pit, surv_proxy
-from backtest.engine import clock, loop
+from backtest.engine import clock, loop, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
@@ -43,6 +43,7 @@ from marketdata.core.models import BAR_COLS, Action, Instrument
 from marketdata.storage import migrations
 from marketdata.storage.duckdb_store import Store as MarketStore
 from portfolio.sim import SimLedger
+from risk.core.account import Account, parse_account
 
 REPO = Path(__file__).resolve().parents[2]
 APP_CFG = common.load_config()  # read before the tests change the working directory
@@ -55,6 +56,16 @@ CAPITAL = 700000.0
 END = object()  # Engine.new: run to self.end (None runs to the data's last session)
 LISTED = "2000-01-01"  # every stock Market writes is listed then (older than the live filter's minInceptionDays)
 CAP_FLOOR = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap inside each live bucket of app/config/config.json
+ACCOUNT_FILE = REPO / "backtest/config/accounts/default.json"  # the backtest's default account (Deba's numbers)
+ACCOUNT_DOC = json.loads(ACCOUNT_FILE.read_text(encoding="utf-8"))
+
+
+def account(**changes) -> Account:
+    """The default backtest account with top-level keys replaced (camelCase, as in the file)."""
+    return parse_account(json.dumps({**copy.deepcopy(ACCOUNT_DOC), **changes}))
+
+
+LOOSE_MIN = {"newInr": 1, "adjustInr": 1, "newPctOfNav": 0.000001, "adjustPctOfNav": 0.000001}  # a minimum order of one rupee
 
 
 def repo_config() -> dict:
@@ -63,6 +74,7 @@ def repo_config() -> dict:
     from backtest import config
     cfg = json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8"))
     cfg["universe"]["mode"] = "today"
+    cfg["account"] = str(REPO / cfg["account"])  # the tests run in a temp working directory
     config.validate(cfg)
     return cfg
 
@@ -344,16 +356,23 @@ class Engine(World):
         self.risk["paths"].update(risk="data/risk", analystConfig="config/analyst.json", metadataConfig="config/config.json",
                                   calendar="config/cal.json", indices="config/indices.json")
         risk_common.validate(self.risk, "run")
+        self.account = account()
         self.start, self.end = self.days[400], self.days[560]  # the rising market turns down inside this window
 
+    def loop_kw(self, acct: Account | None = None) -> dict:
+        """loop.run's risk manager arguments: the case's account (or acct) and the analyst cost model."""
+        return {"account": acct or self.account, "charges": risk_facts.Charges(self.risk["costs"])}
+
     def new(self, data: pit.PitData | None = None, *, single_path: bool = False, end=END, divs=None, haircut: float = 0.0,
-            grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None) -> tuple[loop.Result, SimLedger]:
+            grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None, surveillance=None,
+            acct: Account | None = None) -> tuple[loop.Result, SimLedger]:
         data = data or self.data
         feed, cal = Feed(data), self.md.calendar()
         ledger = SimLedger(CAPITAL, paise=False)
         broker = Broker(shadow.carry_over_days(self.risk), Models(self.risk["costs"]))
-        strategy = strategy or LiveRules(self.risk, self.cfg, restart_after, single_path)
+        strategy = strategy or LiveRules(self.risk, self.cfg, single_path)
         sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end, compat=True)
-        r = loop.run(feed, strategy, broker, ledger, sessions, divs, surv_proxy.no_surveillance, cal, delist_grace=grace, haircut=haircut,
-                     keep_signals=keep_signals)
+        r = loop.run(feed, strategy, broker, ledger, sessions, divs, surveillance or surv_proxy.no_surveillance, cal,
+                     account=acct or self.account, charges=risk_facts.Charges(self.risk["costs"]), delist_grace=grace, haircut=haircut,
+                     restart_after=restart_after, keep_signals=keep_signals)
         return r, ledger

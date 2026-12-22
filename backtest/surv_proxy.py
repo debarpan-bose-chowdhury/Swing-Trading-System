@@ -5,7 +5,7 @@ Two flags per ticker and day, on the stored (split-adjusted) series:
   asm  - repeated circuit-like days: >= minHits days in the last `window` with |close-to-close move| >= movePct and a
          high-low range <= rangePct (the price barely traded away from where it locked). Blocks new buys and warns.
   t2t  - thin trading: the median daily traded value (close x volume) over `window` days is below minValueInr. As in live, a
-         held name on the T2T list is exited (risk.json surveillance.exitOn).
+         held name on the T2T list is sold by the risk manager (account.json surveillance.exitOn).
 GSM is not proxied: it is a regulatory judgement with no price signature.
 Every threshold ships unset (null). The proxy runs only once they are filled, and every report labels it a PROVISIONAL proxy.
 

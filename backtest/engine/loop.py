@@ -1,4 +1,5 @@
-"""The engine's day loop: wires the feed, ledger and broker to a Strategy, one session at a time.
+"""The engine's day loop: wires the feed, ledger and broker to a Strategy, one session at a time, with the risk manager (risk.core)
+between the strategy and the broker.
 
 Each session, in this order:
 1. dividends: the ledger credits the session's cash dividends on the positions of the previous close;
@@ -6,14 +7,19 @@ Each session, in this order:
    name without a row on the session stays, with a DELIST_GRACE:<ticker> warning;
 3. fill: the broker fills the queued orders at the session's open, then the ledger closes the session (positions settle; the
    returned cash is the figure the strategy sees, unrounded in compat as the old engine passed it);
-4. strategy: on_session with the session's View;
-5. submit: the decision's orders go to the broker for its signal's executionDate (the next session when there is no signal);
-6. record: NAV row, warnings (each distinct warning counted once per session; BENCH_GAP:<date> on a session whose index close the
-   clock carried forward), optional signal.
+4. owner restart: with restart_after, a drawdown cap locked at 0% for that many sessions is restarted that day (the account's
+   drawdown.restartFrom set to the session, as the owner would after `python -m risk accept`);
+5. strategy: on_session with the session's View; View.limits() is the risk manager's room before any order (risk.core.manager.limits
+   on the session's facts, risk_facts.py), built only when the strategy asks;
+6. review: the decision's orders go to risk.core.manager.review with the session's facts (holdings with the decision's stops); the
+   approved and trimmed orders and the risk manager's own sells go to the broker for the signal's executionDate (the next session
+   when there is no signal), never the strategy's orders as proposed;
+7. record: NAV row (its rung the drawdown cap's), warnings (each distinct warning counted once per session; the strategy's, the
+   review's, BENCH_GAP:<date> on a session whose index close the clock carried forward, and per verdict REFUSED:<rule>,
+   TRIMMED:<rule> or RISK_SELL:<reason> counted once per order), optional signal (its ladder and exposure figures the review's)
+   and verdicts.
 
-With compat components (SimLedger paise=False, delist_grace=0, every execution model off, compat sessions, LiveRules) a run equals
-the old engine (backtest/replay.py, removed after the parity run on Beast) exactly: tests/backtest/engine/test_golden.py compares it
-with that engine's stored output, tests/backtest/engine/golden.json.
+tests/backtest/engine/golden.json holds this loop's runs on the synthetic world (re-baselined when the risk manager joined it).
 """
 
 import math
@@ -21,16 +27,24 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import partial
 
 import pandas as pd
 
 from app.risk import nav
-from app.strategy.base import Order, Strategy
+from app.strategy.base import Decision, Order, Strategy
+from backtest.engine import risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.feed import AsOf, Feed
 from marketdata.core.calendar import Calendar
 from portfolio.core.view import OpenOrder, PortfolioView
 from portfolio.sim import FILL_COLS, SimLedger
+from risk.core import manager
+from risk.core.account import Account
+from risk.core.checks import FALLBACK_BUCKET
+from risk.core.drawdown import CapState
+from risk.core.manager import LimitsView, Review
+from risk.core.ports import ChargeModel, Facts, ProposedOrder, Surveillance
 
 
 @dataclass
@@ -41,31 +55,34 @@ class Result:
     warnings: Counter = field(default_factory=Counter)  # warning -> number of sessions it was raised in
     dividends: list[dict] = field(default_factory=list)  # the ledger's dividend credits
     delisted: list[dict] = field(default_factory=list)  # the ledger's write-offs (fill + lastClose, haircut)
-    restarts: list[str] = field(default_factory=list)  # sessions on which the strategy's simulated owner restarted the ladder
+    restarts: list[str] = field(default_factory=list)  # sessions on which the simulated owner restarted a drawdown cap locked at 0%
     signals: list[dict] = field(default_factory=list)  # the decisions' signals, with keep_signals
+    # with keep_signals, every verdict of the review: asof, ticker, side, status, rule, qty_in, qty_out, reason
+    verdicts: list[dict] = field(default_factory=list)
 
 
 class View:
     """The strategy's read-only view of one session (app.strategy.base.View): the feed's as-of data, the ledger's book and the
     session's cash, the broker's open orders, portfolio(), the portfolio core's view of the session (built only when called), and
-    limits(), None until the risk manager is wired in.
+    limits(), the risk manager's room before any order (built only when called; None when the View was built without one).
     Data reads are the as-of view's slices; nothing is copied here."""
 
     __slots__ = ("asof", "rebalance", "store", "cash", "cal", "surveillance", "members", "panels", "bench_close", "index_closes",
                  "book", "open_orders", "portfolio", "limits")
 
     def __init__(self, a: AsOf, cash: float, cal: Calendar, surveillance: dict, book: Callable[[], pd.DataFrame],
-                 open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] | None = None):
+                 open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] | None = None,
+                 limits: Callable[[], LimitsView | None] | None = None):
         d = date.fromisoformat(a.asof)
         self.asof, self.store, self.cash, self.cal, self.surveillance = a.asof, a.store, cash, cal, surveillance
         self.rebalance = cal.live_rebalance_date(d) == d
         self.members, self.panels, self.bench_close, self.index_closes = a.members, a.panels, a.bench_close, a.index_closes
         self.book, self.open_orders, self.portfolio = book, open_orders, portfolio or _no_portfolio
-        self.limits = _no_limits
+        self.limits = limits or _no_limits
 
 
 def _no_limits() -> None:
-    """No risk manager's limits in the loop yet."""
+    """A View built without the risk manager's limits."""
     return None
 
 
@@ -91,40 +108,135 @@ def portfolio_view(ledger: SimLedger, feed: Feed, asof: str, open_orders: Callab
     return build
 
 
+class Guard:
+    """The risk manager in the loop: the account (its drawdown restarted by the simulated owner), the charge model, the run's own
+    NAV series and the drawdown cap seen last."""
+
+    def __init__(self, account: Account, charges: ChargeModel, restart_after: int | None):
+        self.account, self.charges, self.restart_after = account, charges, restart_after
+        self.series = risk_facts.Series()
+        self.cap: CapState | None = None
+        self.bucket: dict[str, str] = {}  # the last review's buckets by ticker
+        self.lock: tuple[str, int] | None = None  # (the lock's day, the session number it was first seen on)
+
+    def restart(self, asof: str, n: int) -> bool:
+        """Restart a drawdown cap locked at 0% for restart_after sessions, from asof (the account's drawdown.restartFrom)."""
+        if self.restart_after is None or self.cap is None or not self.cap.locked:
+            return False
+        if self.lock is None or self.lock[0] != self.cap.locked_since:
+            self.lock = (self.cap.locked_since, n - 1)  # first seen in the previous session's review
+        if n - self.lock[1] < self.restart_after:
+            return False
+        self.account = replace(self.account, drawdown=replace(self.account.drawdown, restart_from=asof))
+        return True
+
+    def facts(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, stops: dict[str, float],
+              proposed=()) -> Facts:
+        return risk_facts.facts(feed, book, members, surv, stops, proposed, self.account.liquidity_adv_days, self.charges)
+
+    def limits(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, stops: dict[str, float]) -> LimitsView:
+        """The room before the session's orders, with the previous decision's stops (today's are not known yet)."""
+        return manager.limits(self.account, self.facts(feed, book, members, surv, stops))
+
+    def review(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, decision: Decision) -> Review:
+        """The decision's orders reviewed with its own stops on the holdings; keeps the drawdown cap for the next restart check."""
+        facts = self.facts(feed, book, members, surv, decision.stops, (o.ticker for o in decision.orders))
+        review = manager.review(self.account, _proposal(decision.orders), facts)
+        self.cap = review.limits.drawdown
+        self.bucket = dict(facts.bucket)
+        return review
+
+
+def _proposal(orders: list[Order]) -> list[ProposedOrder]:
+    return [ProposedOrder(o.ticker, o.side, o.qty, o.reason, o.priority, o.stop) for o in orders]
+
+
+def _orders(review: Review, decision: Decision, bucket: dict[str, str]) -> list[Order]:
+    """The review's orders as the broker takes them: each with the strategy's bucket for its ticker, else the store's (SmallCap for a
+    name in none, as the review sized it)."""
+    own = {o.ticker: o.bucket for o in decision.orders}
+    return [Order(o.ticker, own.get(o.ticker) or bucket.get(o.ticker, FALLBACK_BUCKET), o.side, o.qty, o.reason, o.priority, o.stop)
+            for o in review.orders]
+
+
+def _signal(sig: dict, review: Review, account: Account) -> dict:
+    """The decision's signal with the figures the risk manager now owns: ladder (the drawdown cap: rung for steps, None for cushion;
+    maxInvestedPct the cap; reRiskEligible None; flatLocked a cap locked at 0%), nav.peakIndex and drawdownPct, and exposure's
+    ladderCap, finalCap (the lower of the strategy's regime cap and the invested cap) and heat (after the risk manager's sells,
+    before the strategy's orders, as a share of the sizing base)."""
+    lim, dd = review.limits, review.limits.drawdown
+    heat = account.heat_cap_pct * lim.base_inr - lim.heat_room_inr
+    exposure = sig.get("exposure") or {}
+    regime = exposure.get("regimeCap", 1.0)
+    return {**sig, "ladder": {"rung": dd.rung, "maxInvestedPct": dd.cap, "reRiskEligible": None, "flatLocked": dd.locked},
+            "nav": {**(sig.get("nav") or {}), "peakIndex": dd.peak, "drawdownPct": dd.drawdown_pct},
+            "exposure": {**exposure, "ladderCap": dd.cap, "finalCap": min(regime, lim.invested_cap_pct),
+                         "heatPct": round(heat / lim.base_inr, 4) if lim.base_inr > 0 else 0.0, "heatCapPct": account.heat_cap_pct}}
+
+
 def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
-        delist_grace: int = 5, haircut: float = 0.0, progress=None, keep_signals: bool = False) -> Result:
+        account: Account, charges: ChargeModel, delist_grace: int = 5, haircut: float = 0.0, restart_after: int | None = None,
+        progress=None, keep_signals: bool = False) -> Result:
     """Simulate `sessions` (ascending ISO dates, from clock.sessions) and return what happened.
 
-    dividends: backtest.dividends.Dividends or None. surveillance: callable(asof) -> the surveillance dict the strategy sees.
-    delist_grace / haircut: SimLedger.delist's grace (in sessions; compat 0) and write-off haircut. progress: optional
-    callable(done, total, asof), called about once per percent of the sessions and on the last one.
+    dividends: backtest.dividends.Dividends or None. surveillance: callable(asof) -> the surveillance dict the strategy sees (and the
+    review reads). account: the parsed account.json every order is reviewed against; charges: the cost model the review prices
+    orders with (risk_facts.Charges). delist_grace / haircut: SimLedger.delist's grace (in sessions; compat 0) and write-off
+    haircut. restart_after: sessions a drawdown cap locked at 0% waits before the simulated owner restarts it (None: never, the live
+    behaviour). progress: optional callable(done, total, asof), called about once per percent of the sessions and on the last one.
     """
     result = Result(pd.DataFrame(), pd.DataFrame())
+    guard = Guard(account, charges, restart_after)
     rows: list[dict] = []
     step = max(1, len(sessions) // 100)
+    stops: dict[str, float] = {}  # the previous decision's stops: the limits before today's decision
     for n, asof in enumerate(sessions, 1):
         if dividends is not None:
             result.dividends += ledger.credit_dividends(dividends, asof)
         result.delisted += ledger.delist(asof, feed, delist_grace, haircut, sessions)
         fill_warnings = broker.fill(asof, feed, ledger)
         cash = ledger.close_session()
-        decision = strategy.on_session(View(feed.at(asof), cash, cal, surveillance(asof), ledger.book, broker.open_orders,
-                                            portfolio_view(ledger, feed, asof, broker.open_orders)))
+        if guard.restart(asof, n):
+            result.restarts.append(asof)
+        a, surv = feed.at(asof), surveillance(asof)
+        book = risk_facts.session(feed, ledger, asof, cash, guard.series, cal)
+        surv_facts, members = risk_facts.surveillance(surv, asof), a.members()
+        limits = _once(partial(guard.limits, feed, book, members, surv_facts, stops))
+        decision = strategy.on_session(View(a, cash, cal, surv, ledger.book, broker.open_orders,
+                                            portfolio_view(ledger, feed, asof, broker.open_orders), limits))
+        stops = dict(decision.stops)
+        review = guard.review(feed, book, members, surv_facts, decision)
+        guard.series.record(book)
         sig = decision.signal
         if sig is not None:
             execution_date = sig["executionDate"]
         else:
             execution_date = sessions[n] if n < len(sessions) else cal.execution_date(date.fromisoformat(asof)).isoformat()
-        broker.submit(asof, execution_date, decision.orders)
-        rows.append(decision.nav_row)
+        broker.submit(asof, execution_date, _orders(review, decision, guard.bucket))
+        rows.append({**decision.nav_row, "rung": review.limits.drawdown.rung})
         gap = {f"BENCH_GAP:{asof}"} if asof in feed.carried else set()  # the index had no row: the previous close was carried
-        result.warnings.update(set(fill_warnings) | set(decision.warnings) | set(ledger.warnings) | gap)
-        if keep_signals and sig is not None:
-            result.signals.append(sig)
+        result.warnings.update(set(fill_warnings) | set(decision.warnings) | set(ledger.warnings) | set(review.warnings) | gap)
+        result.warnings.update(f"{v.status}:{v.rule}" for v in review.verdicts if v.status != "APPROVED")
+        if keep_signals:
+            if sig is not None:
+                result.signals.append(_signal(sig, review, guard.account))
+            result.verdicts += [{"asof": asof, "ticker": v.ticker, "side": v.side, "status": v.status, "rule": v.rule, "qty_in": v.qty_in,
+                                 "qty_out": v.qty_out, "reason": v.reason} for v in review.verdicts]
         if progress and (n % step == 0 or n == len(sessions)):
             progress(n, len(sessions), asof)
     result.nav = pd.DataFrame(rows, columns=nav.NAV_COLS)
     result.fills = pd.DataFrame(ledger.fills, columns=FILL_COLS)
     result.reasons = list(ledger.reasons)
-    result.restarts = list(getattr(strategy, "restarts", []))
     return result
+
+
+def _once[T](build: Callable[[], T]) -> Callable[[], T]:
+    """build, called at most once (the strategy may ask for its limits more than once a session)."""
+    done: list[T] = []
+
+    def get() -> T:
+        if not done:
+            done.append(build())
+        return done[0]
+
+    return get
