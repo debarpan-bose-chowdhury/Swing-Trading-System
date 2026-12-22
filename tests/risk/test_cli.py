@@ -5,10 +5,12 @@ import io
 import json
 import sqlite3
 import sys
+from datetime import datetime
 
 import pytest
 
 from risk import cli
+from risk.home import current_files
 from risk.store.sqlite import FILE, RiskStore
 from tests.cli_run import tree
 from tests.risk.homes import edit_account, make_home
@@ -227,3 +229,26 @@ def test_show_limits_refuses_an_unknown_portfolio_or_nothing_accepted(home, env,
 def test_no_command_is_a_usage_error(env, capsys):
     assert cli.main([], env=env) == 1
     assert "usage:" in capsys.readouterr().err
+
+
+def test_accept_is_refused_when_another_accept_lands_while_the_owner_reads_the_diff(home, env, monkeypatch, capsys):
+    """The yes was to the diff against nothing accepted; a version recorded meanwhile makes that diff stale: nothing recorded."""
+
+    class SomeoneElseAccepts(io.StringIO):
+        def readline(self, *args):
+            with RiskStore.open(home, readonly=False) as store:
+                store.accept(*current_files(home), datetime(2026, 12, 22, 9, 0), expected_version=None)
+            return "yes\n"
+
+    monkeypatch.setattr(sys, "stdin", SomeoneElseAccepts())
+    assert cli.main(["accept"], env=env) == 1
+    assert "accepted version 1 was recorded since" in capsys.readouterr().err
+    assert versions(home) == 1
+
+
+def test_a_store_file_sqlite_cannot_read_is_exit_1_naming_it(home, env, capsys):
+    (home / FILE).write_bytes(b"not a database" * 100)
+    for argv in (["status"], ["verify"], ["check"], ["show-limits"]):
+        assert cli.main(argv, env=env) == 1, argv
+        err = capsys.readouterr().err
+        assert f"{home / FILE}: sqlite cannot open it (file is not a database)" in err and "Traceback" not in err, argv

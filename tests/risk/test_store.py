@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from risk import home as home_module
 from risk.core.account import Account, AccountError
 from risk.errors import Refused, exit_code
-from risk.home import NotAccepted, current_files, files_hash, require_accepted, resolve_home
+from risk.home import Accepted, NotAccepted, current_files, files_hash, require_accepted, resolve_home
 from risk.store import sqlite as sqlite_store
 from risk.store.sqlite import FILE, RiskStore
 from tests.risk.homes import edit_account, make_home
@@ -140,7 +141,8 @@ def test_the_hash_covers_the_account_and_each_values_path_and_text():
 def accept_current(home: Path, now: datetime = NOW):
     text, values = current_files(home)
     with RiskStore.open(home, readonly=False) as store:
-        return store.accept(text, values, now)
+        last = store.accepted()
+        return store.accept(text, values, now, expected_version=last.version_no if last else None)
 
 
 def test_a_new_home_has_nothing_accepted(tmp_path):
@@ -185,17 +187,53 @@ def test_accepting_the_same_files_again_adds_no_version(tmp_path):
 def test_accept_refuses_an_account_that_does_not_parse(tmp_path):
     home = make_home(tmp_path)
     with RiskStore.open(home, readonly=False) as store, pytest.raises(AccountError):
-        store.accept('{"version": 1}', {}, NOW)
+        store.accept('{"version": 1}', {}, NOW, expected_version=None)
     with RiskStore.open(home) as store:
         assert store.accepted() is None
 
+
+def test_accept_refuses_values_that_are_not_exactly_the_files_the_account_names(tmp_path):
+    home = make_home(tmp_path)
+    text, values = current_files(home)
+    with RiskStore.open(home, readonly=False) as store:
+        with pytest.raises(Refused, match=r"missing values/simple\.json"):
+            store.accept(text, {"values/live_rules.json": values["values/live_rules.json"]}, NOW, expected_version=None)
+        with pytest.raises(Refused, match=r"not named by account\.json: values/other\.json"):
+            store.accept(text, {**values, "values/other.json": "{}"}, NOW, expected_version=None)
+        assert store.accepted() is None
+
+
+@pytest.mark.parametrize("bad", ["[1]", "{", '{"a": 1, "a": 2}', '{"a": NaN}'])
+def test_accept_refuses_a_values_text_that_is_not_one_json_object(tmp_path, bad):
+    home = make_home(tmp_path)
+    text, values = current_files(home)
+    with RiskStore.open(home, readonly=False) as store:
+        with pytest.raises(Refused, match=r"values/simple\.json"):
+            store.accept(text, {**values, "values/simple.json": bad}, NOW, expected_version=None)
+        assert store.accepted() is None
+
+
+def test_accept_refuses_when_another_version_was_accepted_since_the_caller_looked(tmp_path):
+    """The owner saw a diff against version N; if someone accepted N+1 meanwhile, their yes was to another change."""
+    home = make_home(tmp_path)
+    text, values = current_files(home)
+    with RiskStore.open(home, readonly=False) as store:
+        assert store.accept(text, values, NOW, expected_version=None).version_no == 1
+        with pytest.raises(Refused, match="accepted version 1 was recorded since"):
+            store.accept(text, values, NOW, expected_version=None)  # the caller showed a diff against nothing accepted
+        edit_account(home, heatCapPct=0.10)
+        changed, changed_values = current_files(home)
+        with pytest.raises(Refused, match="accepted version 1 was recorded since .* version 0"):
+            store.accept(changed, changed_values, NOW, expected_version=0)
+        assert store.accept(changed, changed_values, NOW, expected_version=1).version_no == 2
+        assert store.accepted().version_no == 2
 
 def test_a_read_only_store_refuses_writes(tmp_path):
     home = make_home(tmp_path)
     accept_current(home)
     with RiskStore.open(home) as store:
         with pytest.raises(Refused, match="read-only"):
-            store.accept(*current_files(home), NOW)
+            store.accept(*current_files(home), NOW, expected_version=1)
         with pytest.raises(Refused, match="read-only"):
             store.record_review("live", "2026-12-22", "r1", "{}")
 
@@ -224,6 +262,19 @@ def untriggered(home: Path) -> sqlite3.Connection:
     return con
 
 
+def tamper(home: Path, *statements: str | tuple[str, tuple]) -> None:
+    """Runs statements on the file with the triggers dropped and then put back as they were, as a careful hand edit would."""
+    con = sqlite3.connect(home / FILE, isolation_level=None)
+    triggers = [sql for (sql,) in con.execute("SELECT sql FROM sqlite_master WHERE type='trigger'").fetchall()]
+    for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+        con.execute(f"DROP TRIGGER {name}")
+    for st in statements:
+        con.execute(*((st,) if isinstance(st, str) else st))
+    for sql in triggers:
+        con.execute(sql)
+    con.close()
+
+
 def test_the_database_itself_refuses_an_edit(tmp_path):
     home = make_home(tmp_path)
     accept_current(home)
@@ -238,9 +289,7 @@ def test_the_database_itself_refuses_an_edit(tmp_path):
 def test_verify_catches_an_edited_accepted_row(tmp_path):
     home = make_home(tmp_path)
     accept_current(home)
-    con = untriggered(home)
-    con.execute("UPDATE accepted SET account_text = replace(account_text, '0.12', '0.50')")
-    con.close()
+    tamper(home, "UPDATE accepted SET account_text = replace(account_text, '0.12', '0.50')")
     with RiskStore.open(home) as store:
         problems = store.verify()
     assert problems and "accepted version 1" in problems[0]
@@ -251,9 +300,7 @@ def test_verify_catches_an_edited_review_row(tmp_path):
     with RiskStore.open(home, readonly=False) as store:
         store.record_review("live", "2026-12-22", "r1", '{"orders": []}')
         store.record_review("live", "2026-12-23", "r2", '{"orders": []}')
-    con = untriggered(home)
-    con.execute("UPDATE reviews SET review_json = '{\"orders\": [1]}' WHERE seq = 1")
-    con.close()
+    tamper(home, "UPDATE reviews SET review_json = '{\"orders\": [1]}' WHERE seq = 1")
     with RiskStore.open(home) as store:
         problems = store.verify()
     assert problems and "review 1" in problems[0]
@@ -264,9 +311,7 @@ def test_verify_catches_a_deleted_last_version(tmp_path):
     accept_current(home)
     edit_account(home, heatCapPct=0.10)
     accept_current(home)
-    con = untriggered(home)
-    con.execute("DELETE FROM accepted WHERE version_no = 2")  # the older limits would quietly be back in force
-    con.close()
+    tamper(home, "DELETE FROM accepted WHERE version_no = 2")  # the older limits would quietly be back in force
     with RiskStore.open(home) as store:
         assert any("accepted" in p and "last row" in p for p in store.verify())
 
@@ -279,10 +324,8 @@ def test_verify_catches_a_files_hash_rewritten_with_its_row_hash(tmp_path):
     row = {"version_no": 1, "sha256": fake, "account_text": v.account_text, "values_json": json.dumps(dict(v.values), sort_keys=True),
            "accepted_at": v.accepted_at}
     row_hash = sqlite_store._row_hash(sqlite_store.GENESIS, row)
-    con = untriggered(home)
-    con.execute("UPDATE accepted SET sha256 = ?, row_hash = ?", (fake, row_hash))
-    con.execute("INSERT INTO heads (tbl, row_no, row_hash) VALUES ('accepted', 1, ?)", (row_hash,))
-    con.close()
+    tamper(home, ("UPDATE accepted SET sha256 = ?, row_hash = ?", (fake, row_hash)),
+           ("UPDATE heads SET row_hash = ? WHERE tbl = 'accepted'", (row_hash,)))
     with RiskStore.open(home) as store:
         assert store.verify() == ["accepted version 1: the files hash does not match its texts"]
 
@@ -290,11 +333,55 @@ def test_verify_catches_a_files_hash_rewritten_with_its_row_hash(tmp_path):
 def test_a_store_that_does_not_verify_refuses_every_write(tmp_path):
     home = make_home(tmp_path)
     accept_current(home)
-    con = untriggered(home)
-    con.execute("UPDATE accepted SET accepted_at = 'x'")
-    con.close()
+    tamper(home, "UPDATE accepted SET accepted_at = 'x'")
     with RiskStore.open(home, readonly=False) as store, pytest.raises(Refused, match="python -m risk verify"):
         store.record_review("live", "2026-12-22", "r1", "{}")
+
+
+@pytest.mark.parametrize("table", ["accepted", "reviews", "heads", "schema_version"])
+def test_verify_reports_a_missing_trigger(tmp_path, table):
+    home = make_home(tmp_path)
+    accept_current(home)
+    con = sqlite3.connect(home / FILE, isolation_level=None)
+    con.execute(f"DROP TRIGGER {table}_no_delete")
+    con.close()
+    with RiskStore.open(home) as store:
+        assert store.verify() == [f"trigger {table}_no_delete is missing: the file was edited by hand"]
+    with RiskStore.open(home, readonly=False) as store, pytest.raises(Refused, match="is missing"):
+        store.record_review("live", "2026-12-22", "r1", "{}")
+
+
+def test_verify_reports_a_trigger_replaced_by_one_that_lets_edits_through(tmp_path):
+    home = make_home(tmp_path)
+    accept_current(home)
+    con = sqlite3.connect(home / FILE, isolation_level=None)
+    con.execute("DROP TRIGGER accepted_no_update")
+    con.execute("CREATE TRIGGER accepted_no_update BEFORE UPDATE ON accepted BEGIN SELECT 1; END")
+    con.close()
+    with RiskStore.open(home) as store:
+        assert store.verify() == ["trigger accepted_no_update is not the one the schema creates: the file was edited by hand"]
+
+
+def test_verify_reports_a_gap_in_the_heads(tmp_path):
+    home = make_home(tmp_path)
+    with RiskStore.open(home, readonly=False) as store:
+        for day in ("2026-12-22", "2026-12-23", "2026-12-24"):
+            store.record_review("live", day, "r1", "{}")
+    tamper(home, "DELETE FROM heads WHERE seq = 2")
+    with RiskStore.open(home) as store:
+        problems = store.verify()
+    assert "heads: expected head 2, found 3: a head was deleted" in problems
+    assert "heads: reviews row 3 follows row 1: a head was deleted" in problems
+
+
+def test_verify_reports_a_head_that_does_not_match_its_row(tmp_path):
+    home = make_home(tmp_path)
+    with RiskStore.open(home, readonly=False) as store:
+        store.record_review("live", "2026-12-22", "r1", "{}")
+        store.record_review("live", "2026-12-23", "r1", "{}")
+    tamper(home, "UPDATE heads SET row_hash = 'x' WHERE seq = 1")
+    with RiskStore.open(home) as store:
+        assert store.verify() == ["heads: head 1 (reviews row 1) does not match the row's hash"]
 
 
 def test_a_store_of_another_schema_version_is_refused(tmp_path):
@@ -308,22 +395,78 @@ def test_a_store_of_another_schema_version_is_refused(tmp_path):
         RiskStore.open(home)
 
 
-def test_the_store_code_never_updates_or_deletes():
-    """Append-only (rule 6): no UPDATE, DELETE, REPLACE or DROP statement anywhere in risk/store; triggers refuse them in the file too."""
+def test_the_risk_code_never_updates_or_deletes():
+    """Append-only (rule 6): no UPDATE, DELETE, REPLACE or DROP statement in any .py file under risk/; triggers refuse them in
+    the file too."""
     statement = re.compile(r"\b(UPDATE\s+\w+\s+SET|DELETE\s+FROM|INSERT\s+OR\s+REPLACE|REPLACE\s+INTO|DROP\s+\w+)\b", re.I)
-    found = [f"{f.name}: {m.group(0)}" for f in sorted((REPO / "risk" / "store").rglob("*.py"))
-             for m in statement.finditer(f.read_text(encoding="utf-8"))]
+    files = [f for f in sorted((REPO / "risk").rglob("*.py")) if ".venv" not in f.parts]
+    assert REPO / "risk" / "cli.py" in files and REPO / "risk" / "store" / "sqlite.py" in files
+    found = [f"{f.relative_to(REPO).as_posix()}: {m.group(0)}" for f in files for m in statement.finditer(f.read_text(encoding="utf-8"))]
     assert found == []
+
+
+def test_a_store_file_sqlite_cannot_read_is_refused_naming_it(tmp_path):
+    home = make_home(tmp_path)
+    (home / FILE).write_bytes(b"not a database, just bytes" * 100)
+    for readonly in (True, False):
+        with pytest.raises(Refused, match=r"risk\.sqlite: sqlite cannot open it \(file is not a database\)") as err:
+            RiskStore.open(home, readonly=readonly)
+        assert str(home / FILE) in str(err.value) and exit_code(err.value) == 1
+    with pytest.raises(NotAccepted, match="file is not a database"):
+        require_accepted(home)
+
+
+def test_a_locked_store_is_refused_naming_it(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    accept_current(home)
+    monkeypatch.setattr(sqlite_store, "_BUSY_MS", 0)
+    holder = sqlite3.connect(home / FILE, isolation_level=None)
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(Refused, match=r"risk\.sqlite: sqlite cannot open it \(database is locked\)"):
+            RiskStore.open(home)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
 
 
 # --- require_accepted ---------------------------------------------------------------------------------------------------------------
 
 
-def test_require_accepted_gives_the_accepted_account(tmp_path):
+def test_require_accepted_hands_back_the_accepted_version(tmp_path):
+    home = make_home(tmp_path)
+    version = accept_current(home)
+    accepted = require_accepted(home)
+    assert isinstance(accepted, Accepted) and isinstance(accepted.account, Account) and accepted.account.heat_cap_pct == 0.12
+    assert (accepted.version_no, accepted.sha256, accepted.accepted_at) == (1, version.sha256, NOW.isoformat())
+    assert accepted.values == {"values/live_rules.json": {"stopAtrMult": 2.0}, "values/simple.json": {"lookbackDays": 252}}
+    with pytest.raises(TypeError):
+        accepted.values["values/simple.json"] = {}  # type: ignore[index]
+
+
+def test_a_values_file_edited_after_the_check_does_not_change_what_was_handed_back(tmp_path):
     home = make_home(tmp_path)
     accept_current(home)
-    account = require_accepted(home)
-    assert isinstance(account, Account) and account.heat_cap_pct == 0.12
+    accepted = require_accepted(home)
+    (home / "values" / "simple.json").write_text(json.dumps({"lookbackDays": 5}), encoding="utf-8")
+    assert accepted.values["values/simple.json"] == {"lookbackDays": 252}
+    with pytest.raises(NotAccepted, match=r"values/simple\.json changed"):
+        require_accepted(home)
+
+
+def test_a_values_file_edited_during_the_check_is_not_handed_back(tmp_path, monkeypatch):
+    """The values come from the accepted texts, not from a read of the files after the hashes were compared."""
+    home = make_home(tmp_path)
+    accept_current(home)
+    read = home_module.current_files
+
+    def read_then_edit(h):
+        files = read(h)
+        (home / "values" / "simple.json").write_text(json.dumps({"lookbackDays": 5}), encoding="utf-8")
+        return files
+
+    monkeypatch.setattr(home_module, "current_files", read_then_edit)
+    assert require_accepted(home).values["values/simple.json"] == {"lookbackDays": 252}
 
 
 def test_nothing_accepted_yet_is_not_accepted(tmp_path):
@@ -363,8 +506,6 @@ def test_a_broken_or_missing_file_after_accept_is_not_accepted(tmp_path):
 def test_a_tampered_store_is_not_accepted(tmp_path):
     home = make_home(tmp_path)
     accept_current(home)
-    con = untriggered(home)
-    con.execute("UPDATE accepted SET accepted_at = 'x'")
-    con.close()
+    tamper(home, "UPDATE accepted SET accepted_at = 'x'")
     with pytest.raises(NotAccepted, match="python -m risk verify"):
         require_accepted(home)

@@ -2,16 +2,21 @@
 
 Tables: `schema_version` (one row), `accepted` (every accepted account.json with the values files it named, numbered from 1),
 `reviews` (one row per portfolio, session and run: the review as JSON) and `heads` (after every write, the table's newest row
-number and hash, so a deleted last row is caught too).
+number and hash, numbered from 1, so a deleted last row is caught too).
 
-- Append-only: the code only inserts (tests/risk/test_store.py greps this file for anything else) and triggers refuse an update
-  or a delete in the database too.
+- Append-only: no code under risk/ updates or deletes (tests/risk/test_store.py greps every .py file for it) and triggers refuse
+  an update or a delete in the database too.
 - Hash chain per table: row_hash = sha256(prev_hash + canonical(row)), the first row's prev_hash "0"*64; canonical(row) is the
-  row's other columns as compact JSON. An accepted row's sha256 is files_hash() of its own texts, checked again by verify. A row
-  edited or deleted by hand fails verify, and every write is refused (Refused, exit 1) until it verifies again. The chain is
-  tamper evidence, not a lock: someone who rewrites every hash after an edit is not caught.
+  row's other columns as compact JSON. An accepted row's sha256 is files_hash() of its own texts. verify() reports a row that
+  does not match its hash or link, a gap in a table's numbers or in the heads, a head that does not match its row, and a missing
+  or changed trigger; every write is refused (Refused, exit 1) until the file verifies again.
+- What this proves: tamper evidence inside this one file, against a hand edit or a deleted row. It is not proof against someone
+  who rewrites the file whole (every hash, head and trigger recomputed): that file verifies. The outside anchor is the live
+  signal file, which carries the accepted version number and its sha256 (Task 9), so a rewritten record no longer matches the
+  signal files already written.
 - One writer at a time: each write is one BEGIN IMMEDIATE transaction (the check and the insert see one state); readers open
-  the file read-only (mode=ro), which creates nothing.
+  the file read-only (mode=ro), which creates nothing. A file sqlite cannot open (not a database, locked past the busy timeout,
+  a hot journal a read-only open cannot roll back) is Refused naming the file and sqlite's message.
 """
 
 import hashlib
@@ -25,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 
-from risk.core.account import parse_account
+from risk.core.account import parse_account, parse_values
 from risk.errors import Refused
 
 FILE = "risk.sqlite"
@@ -43,9 +48,10 @@ _SCHEMA = (
     "CREATE TABLE reviews (seq INTEGER PRIMARY KEY, portfolio TEXT NOT NULL, asof TEXT NOT NULL, run_id TEXT NOT NULL,"
     " review_json TEXT NOT NULL, prev_hash TEXT NOT NULL, row_hash TEXT NOT NULL, UNIQUE (portfolio, asof, run_id))",
     "CREATE TABLE heads (seq INTEGER PRIMARY KEY, tbl TEXT NOT NULL, row_no INTEGER NOT NULL, row_hash TEXT NOT NULL)",
-    *(f"CREATE TRIGGER {t}_no_update BEFORE UPDATE ON {t} BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END" for t in _TABLES),
-    *(f"CREATE TRIGGER {t}_no_delete BEFORE DELETE ON {t} BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END" for t in _TABLES),
+    *(f"CREATE TRIGGER {t}_no_{op} BEFORE {op.upper()} ON {t} BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"
+      for op in ("update", "delete") for t in _TABLES),
 )
+_TRIGGERS = {sql.split()[2]: sql for sql in _SCHEMA if sql.startswith("CREATE TRIGGER")}  # name -> the SQL the file must hold
 _ONEDRIVE = re.compile(r"onedrive( - .*)?", re.I)
 
 
@@ -112,19 +118,26 @@ class RiskStore:
         Refused for a home check_home refuses or a file of another schema version."""
         home = check_home(home)
         path = home / FILE
-        if readonly:
-            if not path.is_file():
-                raise Refused(f"no risk record at {path}: nothing accepted yet, run python -m risk accept")
-            con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None)
-        else:
+        if readonly and not path.is_file():
+            raise Refused(f"no risk record at {path}: nothing accepted yet, run python -m risk accept")
+        if not readonly:
             home.mkdir(parents=True, exist_ok=True)
-            con = sqlite3.connect(path, isolation_level=None)
-        con.execute(f"PRAGMA busy_timeout={_BUSY_MS}")
-        store = cls(con, path, readonly)
+        con = None
         try:
+            if readonly:
+                con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None)
+            else:
+                con = sqlite3.connect(path, isolation_level=None)
+            con.execute(f"PRAGMA busy_timeout={_BUSY_MS}")
+            store = cls(con, path, readonly)
             store._schema()
+        except sqlite3.Error as exc:
+            if con is not None:
+                con.close()
+            raise Refused(f"{path}: sqlite cannot open it ({exc}); nothing read or written: run python -m risk verify once it opens") from None
         except BaseException:
-            con.close()
+            if con is not None:
+                con.close()
             raise
         return store
 
@@ -164,18 +177,46 @@ class RiskStore:
 
     def verify(self) -> list[str]:
         """The record's problems, one line each (none when it verifies): a row whose hash or link does not match, version numbers
-        that do not run 1, 2, 3, an accepted row whose files hash is not its texts', and a table whose last row is not the last
-        head written (a row deleted from the end)."""
+        that do not run 1, 2, 3, an accepted row whose files hash is not its texts', a table whose last row is not the last head
+        written (a row deleted from the end), a gap in the heads or in one table's heads, a head that does not match its row, and
+        a trigger missing or not the one the schema creates."""
         problems: list[str] = []
-        last = {"accepted": self._walk_accepted(problems), "reviews": self._walk_reviews(problems)}
-        for table, (row_no, row_hash) in last.items():
-            head = self._con.execute("SELECT row_no, row_hash FROM heads WHERE tbl=? ORDER BY seq DESC LIMIT 1", (table,)).fetchone()
-            if (head or (0, GENESIS)) != (row_no, row_hash):
-                problems.append(f"{table}: the last row is {row_no}, the last write recorded {head[0] if head else 0}: rows were deleted or added by hand")
+        rows = {"accepted": self._walk_accepted(problems), "reviews": self._walk_reviews(problems)}
+        self._check_heads(rows, problems)
+        self._check_triggers(problems)
         return problems
 
-    def _walk_accepted(self, problems: list[str]) -> tuple[int, str]:
-        prev, expected = GENESIS, 1
+    def _check_heads(self, rows: Mapping[str, dict[int, str]], problems: list[str]) -> None:
+        last_head: dict[str, tuple[int, str]] = {}
+        expected = 1
+        for seq, table, row_no, row_hash in self._con.execute("SELECT seq, tbl, row_no, row_hash FROM heads ORDER BY seq"):
+            if seq != expected:
+                problems.append(f"heads: expected head {expected}, found {seq}: a head was deleted")
+            before = last_head.get(table, (0, GENESIS))[0]
+            if table in rows and row_no != before + 1:
+                problems.append(f"heads: {table} row {row_no} follows row {before}: a head was deleted")
+            if table not in rows:
+                problems.append(f"heads: head {seq} names no table of the record ({table})")
+            elif row_no in rows[table] and rows[table][row_no] != row_hash:
+                problems.append(f"heads: head {seq} ({table} row {row_no}) does not match the row's hash")
+            last_head[table] = (row_no, row_hash)
+            expected = seq + 1
+        for table, chain in rows.items():
+            last_row = max(chain, default=0)
+            row_no, row_hash = last_head.get(table, (0, GENESIS))
+            if (row_no, row_hash) != (last_row, chain.get(last_row, GENESIS)):
+                problems.append(f"{table}: the last row is {last_row}, the last write recorded {row_no}: rows were deleted or added by hand")
+
+    def _check_triggers(self, problems: list[str]) -> None:
+        found = dict(self._con.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger'").fetchall())
+        for name, sql in _TRIGGERS.items():
+            if name not in found:
+                problems.append(f"trigger {name} is missing: the file was edited by hand")
+            elif found[name] != sql:
+                problems.append(f"trigger {name} is not the one the schema creates: the file was edited by hand")
+
+    def _walk_accepted(self, problems: list[str]) -> dict[int, str]:
+        prev, expected, chain = GENESIS, 1, {}
         for row in self._con.execute("SELECT version_no, sha256, account_text, values_json, accepted_at, prev_hash, row_hash"
                                      " FROM accepted ORDER BY version_no"):
             no, sha, text, values_json, at, prev_hash, row_hash = row
@@ -190,29 +231,47 @@ class RiskStore:
                         problems.append(f"{where}: the files hash does not match its texts")
                 except (ValueError, TypeError, AttributeError):
                     problems.append(f"{where}: its values do not read")
-            prev, expected = row_hash, no + 1
-        return expected - 1, prev
+            prev, expected, chain[no] = row_hash, no + 1, row_hash
+        return chain
 
-    def _walk_reviews(self, problems: list[str]) -> tuple[int, str]:
-        prev, last = GENESIS, 0
+    def _walk_reviews(self, problems: list[str]) -> dict[int, str]:
+        prev, last, chain = GENESIS, 0, {}
         for seq, portfolio, asof, run_id, review_json, prev_hash, row_hash in self._con.execute(
                 "SELECT seq, portfolio, asof, run_id, review_json, prev_hash, row_hash FROM reviews ORDER BY seq"):
             if seq != last + 1:
                 problems.append(f"review {seq}: expected review {last + 1}: a review was deleted")
             if prev_hash != prev or row_hash != _row_hash(prev_hash, _review_row(seq, portfolio, asof, run_id, review_json)):
                 problems.append(f"review {seq} ({portfolio} {asof}): the row does not match its hash: edited by hand")
-            prev, last = row_hash, seq
-        return last, prev
+            prev, last, chain[seq] = row_hash, seq, row_hash
+        return chain
 
     # --- writing ---------------------------------------------------------------------------------------------------------
-    def accept(self, account_text: str, values_texts: Mapping[str, str], now: datetime) -> AcceptedVersion:
+    def accept(self, account_text: str, values_texts: Mapping[str, str], now: datetime, *, expected_version: int | None) -> AcceptedVersion:
         """Records account_text and its values files as the next accepted version, or returns the last one when its files are the
-        same. Raises AccountError when account_text does not parse (nothing recorded), Refused when read-only or not verifying."""
-        parse_account(account_text)
+        same. expected_version is the last version the caller showed the owner the change against (None: nothing accepted).
+        Raises AccountError when account_text does not parse; Refused when values_texts are not exactly the values files the
+        account names or one is not one JSON object, when another version was accepted since expected_version, or when the store
+        is read-only or does not verify. Nothing is recorded when it raises."""
+        account = parse_account(account_text)
         values = dict(values_texts)
+        named = set(account.values_files)
+        missing, extra = sorted(named - set(values)), sorted(set(values) - named)
+        if missing or extra:
+            parts = ([f"missing {', '.join(missing)}"] if missing else []) + ([f"not named by account.json: {', '.join(extra)}"] if extra else [])
+            raise Refused(f"accept: the values files are not the ones account.json names ({'; '.join(parts)}); nothing recorded")
+        for path in sorted(values):
+            try:
+                parse_values(values[path], path)
+            except ValueError as exc:
+                raise Refused(f"accept: {exc}; nothing recorded") from None
         sha = files_hash(account_text, values)
         with self._writing():
             last = self.accepted()
+            last_no = last.version_no if last else None
+            if last_no != expected_version:
+                now_in = f"accepted version {last_no} was recorded since" if last_no else "nothing is accepted, yet"
+                raise Refused(f"accept: {now_in} the change was shown against version {expected_version or 0}; nothing recorded:"
+                              " run python -m risk accept again to see the change")
             if last is not None and last.sha256 == sha:
                 return last
             no, prev = (last.version_no, self._last_hash("accepted")) if last else (0, GENESIS)

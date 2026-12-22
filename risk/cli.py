@@ -21,9 +21,9 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from risk.core.account import Account, AccountError, StrategyRef, parse_account
+from risk.core.account import Account, AccountError, StrategyRef
 from risk.errors import FAILED, OK, Refused, exit_code, parser
-from risk.home import ACCOUNT, NotAccepted, changed_files, current_files, files_hash, resolve_home
+from risk.home import ACCOUNT, Accepted, NotAccepted, changed_files, current_files, files_hash, last_accepted, resolve_home
 from risk.store.sqlite import REPO, AcceptedVersion, RiskStore
 
 PROMPT = "Type yes to accept: "
@@ -89,7 +89,7 @@ def cmd_accept(args: argparse.Namespace, home: Path, now: datetime) -> int:
         print("not accepted: nothing recorded", file=sys.stderr)
         return FAILED
     with RiskStore.open(home, readonly=False) as store:
-        version = store.accept(text, values, now)
+        version = store.accept(text, values, now, expected_version=last.version_no if last else None)  # the diff shown
     print(f"accepted version {version.version_no} (sha256 {version.sha256[:12]}): the next run uses it")
     return OK
 
@@ -103,8 +103,8 @@ def _diff(old: str, new: str, name: str, label: str) -> list[str]:
 
 
 def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
-    last, problems = _accepted(home), _problems(home)
-    account = parse_account(last.account_text) if last else None
+    last, problems = last_accepted(home), _problems(home)
+    account = last.account if last else None
     try:
         match = last is not None and last.sha256 == files_hash(*current_files(home))
     except (AccountError, Refused):
@@ -172,10 +172,10 @@ def cmd_check(args: argparse.Namespace, home: Path, now: datetime) -> int:
 
 
 def cmd_show_limits(args: argparse.Namespace, home: Path, now: datetime) -> int:
-    last = _accepted(home)
+    last = last_accepted(home)
     if last is None:
         raise NotAccepted("nothing accepted yet: run python -m risk accept")
-    a = parse_account(last.account_text)
+    a = last.account
     names = [LIVE, *(p.strategy for p in a.paper)]
     if args.portfolio not in names:
         raise Refused(f"show-limits: no portfolio {args.portfolio!r} in accepted version {last.version_no}: one of {', '.join(names)}")
@@ -184,7 +184,7 @@ def cmd_show_limits(args: argparse.Namespace, home: Path, now: datetime) -> int:
     return OK
 
 
-def limit_lines(a: Account, ref: StrategyRef, name: str, last: AcceptedVersion) -> list[str]:
+def limit_lines(a: Account, ref: StrategyRef, name: str, last: Accepted) -> list[str]:
     """The account's static limits for one portfolio, one per line (percentages of NAV and rupee figures as accepted)."""
     lines = [f"accepted version {last.version_no} ({last.accepted_at})"]
     if name == LIVE:

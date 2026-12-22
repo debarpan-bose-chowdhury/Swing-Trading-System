@@ -94,6 +94,11 @@ class Account:
     surveillance_max_list_age_days: int
     do_not_trade: tuple[str, ...]
 
+    @property
+    def values_files(self) -> tuple[str, ...]:
+        """Every values file the account names (live, then paper), each once, as paths relative to RISK_HOME."""
+        return tuple(dict.fromkeys(ref.values for ref in (self.live, *self.paper)))
+
 
 def pin_matches(pin: str, version: str) -> bool:
     """True when a strategy's x.y.z version satisfies the pin: "A.B.x" matches any A.B.*, "A.B.C" only itself."""
@@ -120,6 +125,26 @@ def parse_account(text: str) -> Account:
         raise AccountError(check.problems)
     assert account is not None
     return account
+
+
+def parse_values(text: str, name: str) -> dict:
+    """A values file's text as one JSON object; ValueError naming the file when it is not valid JSON, holds a key twice or NaN or
+    Infinity, or is not one object."""
+    try:
+        doc = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_bad_constant)
+    except ValueError as exc:
+        raise ValueError(f"{name}: not valid JSON ({exc})") from None
+    if not isinstance(doc, dict):
+        raise ValueError(f"{name}: must be one JSON object")
+    return doc
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
+    keys = [k for k, _ in pairs]
+    twice = sorted({k for k in keys if keys.count(k) > 1})
+    if twice:
+        raise ValueError(f"duplicate key {twice[0]!r}")
+    return dict(pairs)
 
 
 class _Obj(dict):
