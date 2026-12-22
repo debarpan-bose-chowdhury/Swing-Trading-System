@@ -47,8 +47,8 @@ from portfolio.sim import FILL_COLS, SimLedger
 from risk.core import manager
 from risk.core.account import Account
 from risk.core.checks import FALLBACK_BUCKET
-from risk.core.drawdown import CapState
-from risk.core.manager import LimitsView, Review
+from risk.core.drawdown import CapState, Stepper, volatility_cap
+from risk.core.manager import Caps, LimitsView, Review
 from risk.core.ports import ChargeModel, Facts, ProposedOrder, Surveillance
 
 
@@ -117,7 +117,9 @@ def portfolio_view(ledger: SimLedger, feed: Feed, asof: str, open_orders: Callab
 
 class Guard:
     """The risk manager in the loop: the account (its drawdown restarted by the simulated owner), the charge model, the run's own
-    NAV series and the drawdown cap seen last."""
+    NAV series and the drawdown cap seen last. The caps come from a drawdown Stepper kept across the run (one new day a session,
+    where the live run replays the whole series: the same code, risk.core.drawdown) and are worked out once a session; a new
+    restartFrom starts a fresh Stepper over the whole series, as a replay under the new rule would."""
 
     def __init__(self, account: Account, charges: ChargeModel, restart_after: int | None):
         self.account, self.charges, self.restart_after = account, charges, restart_after
@@ -125,6 +127,9 @@ class Guard:
         self.cap: CapState | None = None
         self.bucket: dict[str, str] = {}  # the last review's buckets by ticker
         self.lock: tuple[str, int] | None = None  # (the lock's day, the session number it was first seen on)
+        self._stepper: Stepper | None = None
+        self._stepped = 0  # the days of the series the stepper has seen
+        self._caps: tuple[str, Caps] | None = None  # (session, its caps) under the stepper's rule
 
     def restart(self, asof: str, n: int) -> bool:
         """Restart a drawdown cap locked at 0% for restart_after sessions, from asof (the account's drawdown.restartFrom)."""
@@ -137,19 +142,33 @@ class Guard:
         self.account = replace(self.account, drawdown=replace(self.account.drawdown, restart_from=asof))
         return True
 
+    def caps(self, book: risk_facts.Session) -> Caps:
+        """The session's drawdown and volatility caps (manager.caps of its facts), stepping only the days not seen yet."""
+        rule = self.account.drawdown
+        if self._stepper is None or self._stepper.rule != rule:
+            self._stepper, self._stepped, self._caps = Stepper(rule), 0, None
+        if self._caps is None or self._caps[0] != book.asof:
+            for day, value in book.twr[self._stepped:]:
+                self._stepper.step(day, value, day in book.rebalance_days)
+            self._stepped = len(book.twr)
+            window = self.account.vol_window_days
+            vol = volatility_cap(self.account.vol_target_pct, window, book.twr[-(window + 1):])
+            self._caps = (book.asof, Caps(self._stepper.state(), vol))
+        return self._caps[1]
+
     def facts(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, stops: dict[str, float],
               proposed=()) -> Facts:
         return risk_facts.facts(feed, book, members, surv, stops, proposed, self.account.liquidity_adv_days, self.charges)
 
     def limits(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, stops: dict[str, float]) -> LimitsView:
         """The room before the session's orders, with the previous decision's stops (today's are not known yet)."""
-        return manager.limits(self.account, self.facts(feed, book, members, surv, stops))
+        return manager.limits(self.account, self.facts(feed, book, members, surv, stops), self.caps(book))
 
     def review(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, proposal: list[ProposedOrder],
                stops: dict[str, float]) -> Review:
         """The proposal reviewed with the decision's stops on the holdings; keeps the drawdown cap for the next restart check."""
         facts = self.facts(feed, book, members, surv, stops, (o.ticker for o in proposal))
-        review = manager.review(self.account, proposal, facts)
+        review = manager.review(self.account, proposal, facts, self.caps(book))
         self.cap = review.limits.drawdown
         self.bucket = dict(facts.bucket)
         return review

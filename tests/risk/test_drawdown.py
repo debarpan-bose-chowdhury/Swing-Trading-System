@@ -1,12 +1,13 @@
 """Drawdown and volatility caps: cushion values and floor lock, steps ladder replay, manual restart, the stuck-in-cash regression."""
 
 import math
+import random
 from datetime import date, timedelta
 
 import pytest
 
 from risk.core.account import Drawdown
-from risk.core.drawdown import CapState, replay_drawdown, volatility_cap
+from risk.core.drawdown import CapState, Stepper, replay_drawdown, volatility_cap
 
 LEVELS = ((0.10, 0.75), (0.15, 0.50), (0.20, 0.25), (0.25, 0.0))
 
@@ -251,3 +252,94 @@ def test_volatility_cap_uses_only_the_last_window():
     wild = alternating(30, 2.0, start="2025-12-01")[:-1]
     scaled = [(d, v * calm[0][1] / wild[-1][1] * 0.999) for d, v in wild]  # a different first return, then the calm window
     assert volatility_cap(0.15, 60, scaled + calm) == pytest.approx(0.5, abs=1e-9)
+
+
+# --- Stepper: the same cap a day at a time (the backtest) as a replay of the whole series (the live run) -----------------
+def walk(seed, n=160, start="2019-12-30"):
+    """A random TWR series over n weekdays with crashes and recoveries (daily moves up to about 6%), and its Fridays."""
+    rng, day, level, out = random.Random(seed), date.fromisoformat(start), 1.0, []
+    while len(out) < n:
+        if day.weekday() < 5:
+            level *= math.exp(rng.gauss(0.0005, 0.02) + (rng.random() < 0.02) * rng.uniform(-0.12, 0.10))
+            out.append((day.isoformat(), level))
+        day += timedelta(days=1)
+    return out, {d for d, _ in out if date.fromisoformat(d).weekday() == 4}
+
+
+def rules(twr, seed):
+    """Cushion and steps rules of several shapes, each with no restart and with a restartFrom inside the series."""
+    rng = random.Random(seed)
+    restart = twr[rng.randrange(len(twr) // 3, len(twr))][0]
+    out = []
+    for r in (None, restart):
+        out += [cushion(restart=r), cushion(restart=r, multiplier=1.5), Drawdown("cushion", 0.15, 5.0, (), None, None, r)]
+        out += [Drawdown("steps", None, None, LEVELS, weeks, rungs, r) for weeks in (0, 1, 2) for rungs in (1, 2)]
+        out += [Drawdown("steps", None, None, ((0.05, 0.6), (0.12, 0.3)), 1, 1, r)]  # no 0% rung: never locks
+    return out
+
+
+def stepped(rule, twr, rebalance):
+    """The Stepper's state after every day of twr."""
+    stepper, out = Stepper(rule), []
+    for day, value in twr:
+        stepper.step(day, value, day in rebalance)
+        out.append(stepper.state())
+    return out
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_the_stepper_matches_a_replay_of_every_prefix(seed):
+    twr, fridays = walk(seed)
+    for rule in rules(twr, seed):
+        states = stepped(rule, twr, fridays)
+        for k in range(len(twr)):
+            assert states[k] == replay_drawdown(rule, twr[:k + 1], fridays), (seed, rule, twr[k][0])
+        assert Stepper(rule).state() == replay_drawdown(rule, [], fridays)
+
+
+def test_the_random_series_reach_locks_restarts_and_step_ups():
+    """The prefix test above is only worth something if its series exercise the lock, the restart and the re-risk."""
+    seen = {"cushion lock": False, "cushion restart": False, "steps lock": False, "steps restart": False, "step up": False}
+    for seed in range(12):
+        twr, fridays = walk(seed)
+        for rule in rules(twr, seed):
+            states = stepped(rule, twr, fridays)
+            locked = any(s.locked for s in states)
+            restarted = any(a.locked and not b.locked for a, b in zip(states, states[1:], strict=False))
+            seen[f"{rule.kind} lock"] |= locked
+            seen[f"{rule.kind} restart"] |= restarted
+            if rule.kind == "steps":
+                seen["step up"] |= any(not b.locked and b.rung < a.rung for a, b in zip(states, states[1:], strict=False))
+    assert all(seen.values()), seen
+
+
+def test_a_new_rule_on_a_fresh_stepper_matches_a_replay_under_it():
+    """The backtest's owner restart: a restartFrom set to today on a locked cap; a fresh Stepper stepped over the whole series
+    under the new rule is the replay under it, and steps on from there as a replay does."""
+    twr, fridays = walk(9)  # locks by day 49 (cushion) and 27 (steps)
+    for rule in (cushion(), steps()):
+        states = stepped(rule, twr, fridays)
+        k = next(i for i, s in enumerate(states) if s.locked) + 20
+        new = Drawdown(*(getattr(rule, f) for f in ("kind", "max_drawdown_pct", "multiplier", "levels", "re_risk_after_weeks",
+                                                    "rungs_per_week")), twr[k][0])
+        fresh = stepped(new, twr[:k + 1], fridays)[-1]
+        assert fresh == replay_drawdown(new, twr[:k + 1], fridays)
+        assert not fresh.locked
+
+
+def test_the_stepper_refuses_a_bad_day_as_a_replay_does():
+    stepper = Stepper(cushion())
+    stepper.step("2026-01-01", 1.0, False)
+    for day, value in (("2026-01-01", 1.0), ("2025-12-31", 1.0), ("2026-01-02", 0.0), ("2026-01-02", math.nan), ("01-02-2026", 1.0)):
+        with pytest.raises(ValueError):
+            stepper.step(day, value, False)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_volatility_cap_of_the_last_window_matches_the_whole_series(seed):
+    """The backtest hands volatility_cap only the last window + 1 days (its Stepper already checked the series)."""
+    twr, _ = walk(seed, n=120)
+    for window in (2, 5, 20, 60):
+        for target in (None, 0.05, 0.15, 0.40):
+            for k in range(len(twr)):
+                assert volatility_cap(target, window, twr[max(0, k - window):k + 1]) == volatility_cap(target, window, twr[:k + 1])

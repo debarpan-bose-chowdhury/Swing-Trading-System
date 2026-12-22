@@ -2,7 +2,8 @@
 
 import pytest
 
-from risk.core.manager import LimitsView, Review, Verdict, limits, review
+from risk.core.drawdown import CapState
+from risk.core.manager import Caps, LimitsView, Review, Verdict, caps, limits, review
 from risk.core.ports import ProposedOrder
 from tests.risk.factory import Rate, account, buy, facts, held, sell, surveillance
 
@@ -112,3 +113,19 @@ def test_a_nav_or_cash_that_is_not_a_finite_number_is_an_adapter_fault(field, va
         review(account(), [buy("AAA", 300)], f)
     with pytest.raises(ValueError, match=field):
         limits(account(), f)
+
+
+def test_caps_handed_in_are_used_and_equal_caps_gives_the_same_review():
+    """A caller that keeps its own drawdown Stepper (the backtest) hands in the session's caps; the review is the one it would
+    replay, and the caps handed in are the ones it uses."""
+    acct = account(volatilityCap={"targetPct": 0.15, "windowDays": 2})
+    twr = [("2026-12-17", 1.0), ("2026-12-18", 0.80), ("2026-12-21", 0.85), ("2026-12-22", 0.78)]
+    f = facts(holdings=[held("BBB", 5000), held("DDD", 200)], twr=twr, surv=GSM_DDD)
+    proposal = [buy("AAA", 300), sell("BBB", 100)]
+    c = caps(acct, f)
+    assert c.drawdown.cap < 1.0 and c.vol < 1.0
+    assert review(acct, proposal, f, c) == review(acct, proposal, f)
+    assert limits(acct, f, c) == limits(acct, f)
+    flat = Caps(CapState(0.0, 0.3, 1.0, True, "2026-12-18", None, "DRAWDOWN"), 1.0)
+    assert review(acct, proposal, f, flat).limits.invested_cap_pct == 0.0
+    assert limits(acct, f, flat).drawdown == flat.drawdown

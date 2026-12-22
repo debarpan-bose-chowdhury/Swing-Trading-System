@@ -1,5 +1,6 @@
 """Drawdown and volatility caps on the time-weighted NAV index. The drawdown state is rebuilt from the whole series on every run
-(no state file): cushion (the default) or steps, both with a floor lock that only a manual restartFrom date lifts."""
+(no state file): cushion (the default) or steps, both with a floor lock that only a manual restartFrom date lifts. Stepper is the
+rule one day at a time; replay_drawdown runs a fresh one over the series, and the backtest keeps one and adds a day a session."""
 
 import math
 import statistics
@@ -30,10 +31,82 @@ class CapState:
 
 def replay_drawdown(rule: Drawdown, twr: Sequence[tuple[str, float]], rebalance_days: set[str]) -> CapState:
     """The drawdown cap after the last day of twr ((ISO date, index value), ascending). An empty or one-day series is 100%."""
-    _check_series(twr)
-    if rule.kind == "cushion":
-        return _cushion(rule, twr)
-    return _steps(rule, twr, rebalance_days)
+    stepper = Stepper(rule)
+    for day, value in twr:
+        stepper.step(day, value, day in rebalance_days)
+    return stepper.state()
+
+
+class Stepper:
+    """The drawdown cap built one day at a time: step adds the series' next (day, value), state is the cap after the last day
+    stepped. replay_drawdown is a fresh Stepper over the whole series, so a caller that keeps one and steps each new day (the
+    backtest, one day a session) gets what a replay of the series so far gives. The rule is fixed: a caller whose rule changes
+    (a new restartFrom) starts a new Stepper and steps the series again."""
+
+    def __init__(self, rule: Drawdown) -> None:
+        self.rule = rule
+        if rule.kind == "cushion":
+            self._max_dd, self._m = _need(rule.max_drawdown_pct, "maxDrawdownPct"), _need(rule.multiplier, "multiplier")
+        else:
+            if not rule.levels:
+                raise ValueError("steps drawdown rule needs at least one level")
+            self._weeks, self._per_week = _need(rule.re_risk_after_weeks, "reRiskAfterWeeks"), _need(rule.rungs_per_week, "rungsPerWeek")
+        self._last = ""  # the last day stepped
+        self._peak, self._dd, self._cap, self._locked, self._since = 0.0, 0.0, 1.0, False, None
+        self._rung, self._changed = 0, None  # steps only: the rung and the day it last changed
+
+    def step(self, day: str, value: float, rebalance: bool) -> None:
+        """Add the series' next day (strictly after the last one); rebalance says whether it is a rebalance day (steps re-risk
+        only on one)."""
+        _check_point(day, value, self._last)
+        self._last = day
+        if self.rule.kind == "cushion":
+            self._cushion(day, value)
+        else:
+            self._steps(day, value, rebalance)
+
+    def state(self) -> CapState:
+        """The cap after the last day stepped (100% before any)."""
+        if self.rule.kind == "cushion":
+            cap = 0.0 if self._locked else self._cap
+            return CapState(cap, self._dd, self._peak, self._locked, self._since, None, _reason(cap))
+        cap = self.rule.levels[self._rung - 1][1] if self._rung else 1.0
+        return CapState(cap, self._dd, self._peak, self._locked, self._since, self._rung, _reason(cap))
+
+    def _cushion(self, day: str, value: float) -> None:
+        """cap = clamp(m x (twr - (1 - maxDD) x peak) / twr, 0, 1), written as m x (maxDD - dd) / (1 - dd) on the rounded drawdown
+        so the lock and the cap agree at the floor; a cap of 0 locks until a restartFrom after the lock. At the peak (no
+        drawdown) the cap is 1.0 whatever m is: with m x maxDD just under 1 (3.33 x 0.30 = 0.999) the formula would keep 0.1% in
+        cash at every new high and name DRAWDOWN as the binding reason."""
+        if _restarts(self.rule, self._locked, self._since, day):
+            self._peak, self._locked, self._since = value, False, None
+        self._peak = max(self._peak, value)
+        dd = self._dd = _drawdown(self._peak, value)
+        if not self._locked:
+            max_dd, m = self._max_dd, self._m
+            self._cap = 1.0 if dd == 0 else 0.0 if dd >= max_dd else round(min(1.0, max(0.0, m * (max_dd - dd) / (1 - dd))), DECIMALS)
+            if self._cap == 0.0:
+                self._locked, self._since = True, day
+
+    def _steps(self, day: str, value: float, rebalance: bool) -> None:
+        """app/risk/ladder.step without the regime and NAV-above-minimum conditions: a step down at once (skipping rungs); a step
+        up of rungsPerWeek on a rebalance day once reRiskAfterWeeks ISO weeks have passed since the last rung change (down, up or
+        restart), never above the drawdown's floor rung; the last rung locks flat until a restartFrom after the lock, which
+        resets the peak to that day's index and resumes on the second-last rung."""
+        levels = self.rule.levels
+        top = len(levels)
+        if _restarts(self.rule, self._locked, self._since, day):
+            self._peak, self._rung, self._locked, self._since, self._changed = value, top - 1, False, None, day
+        self._peak = max(self._peak, value)
+        dd = self._dd = _drawdown(self._peak, value)
+        floor = max((i for i, (level_dd, _) in enumerate(levels, 1) if dd >= level_dd), default=0)
+        if floor > self._rung:
+            self._rung, self._changed = floor, day
+        if (rebalance and not self._locked and floor < self._rung < top
+                and _weeks_between(self._changed, day) >= self._weeks):
+            self._rung, self._changed = max(floor, self._rung - self._per_week), day
+        if self._rung == top and not self._locked:
+            self._locked, self._since = True, day
 
 
 def volatility_cap(target_pct: float | None, window_days: int, twr: Sequence[tuple[str, float]]) -> float:
@@ -49,53 +122,6 @@ def volatility_cap(target_pct: float | None, window_days: int, twr: Sequence[tup
     returns = [math.log(b / a) for a, b in pairwise(values)]
     realised = statistics.stdev(returns) * math.sqrt(TRADING_DAYS_PER_YEAR)
     return 1.0 if realised <= 0 else min(1.0, target_pct / realised)
-
-
-def _cushion(rule: Drawdown, twr: Sequence[tuple[str, float]]) -> CapState:
-    """cap = clamp(m x (twr - (1 - maxDD) x peak) / twr, 0, 1), written as m x (maxDD - dd) / (1 - dd) on the rounded drawdown so
-    the lock and the cap agree at the floor; a cap of 0 locks until a restartFrom after the lock. At the peak (no drawdown) the
-    cap is 1.0 whatever m is: with m x maxDD just under 1 (3.33 x 0.30 = 0.999) the formula would keep 0.1% in cash at every
-    new high and name DRAWDOWN as the binding reason."""
-    max_dd, m = _need(rule.max_drawdown_pct, "maxDrawdownPct"), _need(rule.multiplier, "multiplier")
-    peak, dd, cap, locked, since = 0.0, 0.0, 1.0, False, None
-    for day, value in twr:
-        if _restarts(rule, locked, since, day):
-            peak, locked, since = value, False, None
-        peak = max(peak, value)
-        dd = _drawdown(peak, value)
-        if not locked:
-            cap = 1.0 if dd == 0 else 0.0 if dd >= max_dd else round(min(1.0, max(0.0, m * (max_dd - dd) / (1 - dd))), DECIMALS)
-            if cap == 0.0:
-                locked, since = True, day
-    cap = 0.0 if locked else cap
-    return CapState(cap, dd, peak, locked, since, None, _reason(cap))
-
-
-def _steps(rule: Drawdown, twr: Sequence[tuple[str, float]], rebalance_days: set[str]) -> CapState:
-    """app/risk/ladder.step without the regime and NAV-above-minimum conditions: a step down at once (skipping rungs); a step up
-    of rungsPerWeek on a rebalance day once reRiskAfterWeeks ISO weeks have passed since the last rung change (down, up or
-    restart), never above the drawdown's floor rung; the last rung locks flat until a restartFrom after the lock, which resets
-    the peak to that day's index and resumes on the second-last rung."""
-    levels = rule.levels
-    if not levels:
-        raise ValueError("steps drawdown rule needs at least one level")
-    weeks, per_week = _need(rule.re_risk_after_weeks, "reRiskAfterWeeks"), _need(rule.rungs_per_week, "rungsPerWeek")
-    top = len(levels)
-    peak, dd, rung, locked, since, changed = 0.0, 0.0, 0, False, None, None
-    for day, value in twr:
-        if _restarts(rule, locked, since, day):
-            peak, rung, locked, since, changed = value, top - 1, False, None, day
-        peak = max(peak, value)
-        dd = _drawdown(peak, value)
-        floor = max((i for i, (level_dd, _) in enumerate(levels, 1) if dd >= level_dd), default=0)
-        if floor > rung:
-            rung, changed = floor, day
-        if day in rebalance_days and not locked and floor < rung < top and _weeks_between(changed, day) >= weeks:
-            rung, changed = max(floor, rung - per_week), day
-        if rung == top and not locked:
-            locked, since = True, day
-    cap = levels[rung - 1][1] if rung else 1.0
-    return CapState(cap, dd, peak, locked, since, rung, _reason(cap))
 
 
 def _restarts(rule: Drawdown, locked: bool, since: str | None, day: str) -> bool:
@@ -130,13 +156,18 @@ def _check_series(twr: Sequence[tuple[str, float]]) -> None:
     """Dates are ISO days in strictly ascending order; values are finite and positive (an index cannot reach zero)."""
     previous = ""
     for day, value in twr:
-        if not (isinstance(day, str) and len(day) == 10 and _is_day(day)):
-            raise ValueError(f"twr date {day!r} is not an ISO date (YYYY-MM-DD)")
-        if day <= previous:
-            raise ValueError(f"twr dates must be strictly ascending: {day} after {previous}")
-        if not (math.isfinite(value) and value > 0):
-            raise ValueError(f"twr value on {day} must be finite and positive, got {value!r}")
+        _check_point(day, value, previous)
         previous = day
+
+
+def _check_point(day: str, value: float, previous: str) -> None:
+    """One point of the series after previous ("" for the first)."""
+    if not (isinstance(day, str) and len(day) == 10 and _is_day(day)):
+        raise ValueError(f"twr date {day!r} is not an ISO date (YYYY-MM-DD)")
+    if day <= previous:
+        raise ValueError(f"twr dates must be strictly ascending: {day} after {previous}")
+    if not (math.isfinite(value) and value > 0):
+        raise ValueError(f"twr value on {day} must be finite and positive, got {value!r}")
 
 
 def _is_day(text: str) -> bool:

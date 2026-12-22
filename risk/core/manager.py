@@ -33,6 +33,15 @@ class Verdict:
 
 
 @dataclass(frozen=True)
+class Caps:
+    """The drawdown cap and the volatility cap of one session: caps() replays them from the facts' TWR series; a caller that
+    steps the series itself (the backtest's Guard, with drawdown.Stepper) hands in the same figures."""
+
+    drawdown: CapState
+    vol: float
+
+
+@dataclass(frozen=True)
 class LimitsView:
     """The room left for one portfolio after the risk sells and before any strategy order (what View.limits() gives a
     strategy): base is min(NAV, capitalCapInr); caps in rupees are shares of it."""
@@ -61,20 +70,27 @@ class Review:
     warnings: tuple[str, ...]
 
 
-def limits(account: Account, facts: Facts) -> LimitsView:
-    """The room left after today's risk sells with no strategy order yet (none applied when halted)."""
-    state, reason, drawdown, vol = _start(account, facts)
+def caps(account: Account, facts: Facts) -> Caps:
+    """The session's caps from the whole TWR series: the drawdown rule replayed and the volatility cap of its last window."""
+    return Caps(replay_drawdown(account.drawdown, facts.twr, set(facts.rebalance_days)),
+                volatility_cap(account.vol_target_pct, account.vol_window_days, facts.twr))
+
+
+def limits(account: Account, facts: Facts, session_caps: Caps | None = None) -> LimitsView:
+    """The room left after today's risk sells with no strategy order yet (none applied when halted). session_caps: the caps of
+    facts' series when the caller already has them (else caps(account, facts))."""
+    state, reason, drawdown, vol = _start(account, facts, session_caps)
     if account.trading_state != "halted":
         for s in forced_sells(state, reason):
             state.sell(s.ticker, s.qty)
     return _view(state, drawdown, vol)
 
 
-def review(account: Account, proposal: Sequence[ProposedOrder], facts: Facts) -> Review:
+def review(account: Account, proposal: Sequence[ProposedOrder], facts: Facts, session_caps: Caps | None = None) -> Review:
     """Every order of proposal approved, trimmed or refused, plus the risk manager's own sells. The cap cut counts the strategy
     sells that will be approved (none when halted); where a risk sell and a strategy sell meet on one ticker, the larger is made:
-    the strategy's when it is at least the risk sell's quantity (no risk sell then), else the risk sell."""
-    state, reason, drawdown, vol = _start(account, facts)
+    the strategy's when it is at least the risk sell's quantity (no risk sell then), else the risk sell. session_caps: as limits."""
+    state, reason, drawdown, vol = _start(account, facts, session_caps)
     halted = account.trading_state == "halted"
     repeats = _repeats(proposal)
     planned = {} if halted else _planned_sells(proposal, repeats, state)
@@ -115,13 +131,13 @@ def review(account: Account, proposal: Sequence[ProposedOrder], facts: Facts) ->
     return Review(tuple(orders), tuple(verdicts), view, tuple(state.warnings))
 
 
-def _start(account: Account, facts: Facts) -> tuple[State, str, CapState, float]:
+def _start(account: Account, facts: Facts, session_caps: Caps | None) -> tuple[State, str, CapState, float]:
     """The opening state, the cap cut's reason and the caps. The invested cap is min(maxInvestedPct, drawdown cap, volatility
     cap); the reason names the one that binds, ties going to drawdown, then volatility, and RISK_INVESTED_CAP when neither is
     below 100%. The cut measures invested against that cap x NAV; capitalCapInr is the base for buys only, so a NAV grown past
     it never forces a sale."""
-    drawdown = replay_drawdown(account.drawdown, facts.twr, set(facts.rebalance_days))
-    vol = volatility_cap(account.vol_target_pct, account.vol_window_days, facts.twr)
+    c = caps(account, facts) if session_caps is None else session_caps
+    drawdown, vol = c.drawdown, c.vol
     cap_pct = min(account.max_invested_pct, drawdown.cap, vol)
     if drawdown.cap == cap_pct < 1.0:
         reason = "RISK_DRAWDOWN"

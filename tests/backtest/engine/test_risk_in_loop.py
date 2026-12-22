@@ -128,6 +128,27 @@ class RiskInLoop(Engine):
         self.assertGreaterEqual(first - self.days.index(since), 20)
         self.assertIs(next(s for s in restarted.signals if s["asOf"] == restarted.restarts[0])["ladder"]["flatLocked"], False)
 
+    def test_the_guards_stepped_caps_are_the_replayed_ones_across_owner_restarts(self):
+        """The Guard steps the drawdown one day a session (and a fresh Stepper after an owner restart): each session's caps are
+        what manager.caps replays from the whole series under the account of that session, both kinds, with the volatility cap on."""
+        real, seen = loop.manager.review, []
+
+        def review(acct, proposal, facts, session_caps=None):
+            self.assertEqual(session_caps, loop.manager.caps(acct, facts), facts.asof)
+            seen.append(session_caps)
+            return real(acct, proposal, facts, session_caps)
+
+        vol = {"targetPct": 0.02, "windowDays": 20}
+        rules = ({"kind": "cushion", "maxDrawdownPct": 0.01, "multiplier": 100.0, "restartFrom": None},
+                 {"kind": "steps", "levels": [{"drawdownPct": 0.005, "maxInvestedPct": 0.5}, {"drawdownPct": 0.01, "maxInvestedPct": 0.0}],
+                  "reRiskAfterWeeks": 1, "rungsPerWeek": 1, "restartFrom": None})
+        for rule in rules:
+            seen.clear()
+            with mock.patch.object(loop.manager, "review", review):
+                r, _ = self.new(acct=account(drawdown=rule, volatilityCap=vol), end=self.days[self.days.index(self.start) + 250], restart_after=5)
+            self.assertGreaterEqual(len(r.restarts), 2, rule["kind"])
+            self.assertTrue(any(c.vol < 1.0 for c in seen) and any(c.drawdown.locked for c in seen), rule["kind"])
+
     def test_signals_carry_the_risk_managers_figures(self):
         r, _ = self.new(keep_signals=True)
         s = r.signals[-1]
