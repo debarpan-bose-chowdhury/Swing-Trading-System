@@ -41,12 +41,22 @@ def load_config(values: dict) -> dict:
 def stage_config(stage: str) -> dict:
     """A stage's config. signals builds the live targets, so it reads analyst.json with the live strategy's values as accepted
     in RISK_HOME (risk.api.accepted: refused, naming what to do, when RISK_HOME is unset or the files are not the accepted
-    version; live_values checks the pin and the file's shape). Any other stage (the probe) reads analyst.json alone."""
+    version; live_values checks the pin and the file's shape), with `account`: the accepted version {version, sha256} it was
+    built from, which signals records in the targets file (the live run warns when the version it runs under differs). Any other
+    stage (the probe) reads analyst.json alone."""
     if stage != "signals":
         return load_base()
     from risk import api as risk_api  # here: only the stage that builds the live targets reads RISK_HOME
 
-    return load_config(live_values(risk_api.accepted())[1])
+    accepted = risk_api.accepted()
+    cfg = load_config(live_values(accepted)[1])
+    cfg["account"] = account_of(accepted)
+    return cfg
+
+
+def account_of(accepted) -> dict:
+    """{version, sha256} of an accepted account version (risk.api.accepted()): what a targets file and a signal file record."""
+    return {"version": accepted.version_no, "sha256": accepted.sha256}
 
 
 def live_values(accepted) -> tuple[type, dict]:

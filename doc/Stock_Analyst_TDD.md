@@ -421,7 +421,8 @@ Holdings come from the portfolio record's strategy part (D38). If its latest goo
     ]
   },
   "untracked": ["ABCD"],
-  "costModel": { "asOf": "2026-09-30", "minTradeNotionalInr": 20000 }
+  "costModel": { "asOf": "2026-09-30", "minTradeNotionalInr": 20000 },
+  "account": { "version": 2, "sha256": "4f1c...e9" }
 }
 ```
 
@@ -432,6 +433,13 @@ The values above are illustrative.
 **Universe.** universe counts the bucket's symbols, universeFile is the date of the bucket file they came from (null for a bucket not selected from that has no usable file) and universeSymbols lists them, sorted, so a replay can rebuild the universe after the Cleaner deletes the file. The two keys came without a schema version change: the Risk Manager and the backtest's parity read neither.
 
 **Capital.** investedCostInr is the cost basis of tracked holdings (D21). cashInr is the strategy part's cash in the portfolio record and navInr its NAV (cash plus the holdings' market value); both are null while there is no portfolio record, and come from the record as it stands otherwise (holdingsAsOf says how fresh it is). The keys floatingInr and totalInr became cashInr and navInr without a schema version change: nothing reads them. The NAV is the only capital figure: `capital.floatingCapitalInr` was removed (22 Dec 2026, PR 37 review). Nothing sizes from this block; the Risk Manager sizes from the record's NAV.
+
+**Account.** account is the risk manager's accepted account version the file was built from (`python -m risk accept`'s version
+number and the SHA-256 of its files; the live values the selection used are that version's). It came without a schema version
+change. The live run compares it with the version it runs under: on a difference (an accept between the two runs, or a file
+without the key) it does not stop, because its risk sells must still go out; the signal warns TARGETS_FROM_OLDER_ACCOUNT and the
+mail names both versions and the commands that rebuild the targets (`python -m app.analyst.signals --force`) and rerun the day
+(`python -m app.live.run --force`).
 
 ### Consumer rules
 

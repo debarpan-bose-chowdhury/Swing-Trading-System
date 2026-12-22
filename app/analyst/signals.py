@@ -266,6 +266,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         log.info("%s is not a %s rebalance date; regime history updated, no targets", rebalance, cfg["rebalance"]["schedule"])
         report.quiet = True
         return
+    targets["account"] = cfg.get("account")  # the accepted account version it was built from (None outside the stage)
     path = write_targets(cfg, targets, now, args.force)
     report.block["targetsFile"] = f"targets/{path.name}"
     log.info("wrote %s", path)

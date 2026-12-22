@@ -173,6 +173,39 @@ class Review(LiveEnv):
         self.assertEqual(len(list(intents)), len(sig["actions"]))
         self.assertIn(("XYZ", "SELL", 10, "RISK_SURVEILLANCE"), [(e.get("ticker"), e.get("side"), e.get("qty"), e.get("reason")) for e in intents])
 
+    def test_targets_from_the_accepted_account_version_are_not_warned(self):
+        self.ok()
+        self.assertEqual(json.loads((self.analyst / "targets" / f"targets_{FRIDAY}.json").read_text())["account"], self.accepted_account())
+        self.assertNotIn(run.OLDER_TARGETS, self.signals()["warnings"])
+
+    def test_targets_from_an_older_account_version_are_warned_and_the_risk_sells_still_go_out(self):
+        """An accept between the Analyst's run and the live run: the targets record version 1, the run is under version 2. The
+        run does not stop (its risk sells must go out): the signal warns and the mail names both versions and the commands."""
+        self.t2t_holding()
+        built = self.accepted_account()
+        self.targets({"SmallCap": ["ABC", "XYZ"]}, account=built)  # the Analyst's file, built under version 1
+        self.account(nameCapPct={"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.05})  # the owner accepts version 2 after it
+        now = self.accepted_account()
+        self.assertEqual((built["version"], now["version"]), (1, 2))
+        report = self.ok()
+        sig = self.signals()
+        self.assertIn(run.OLDER_TARGETS, sig["warnings"])
+        self.assertEqual(sig["account"], now)  # the review is the accepted version's
+        self.assertEqual(sig["riskSells"], [{"ticker": "XYZ", "qty": 10, "reason": "RISK_SURVEILLANCE"}])
+        _, body = report.digest(NOW)
+        line = next(x for x in body.splitlines() if x.startswith(f"{run.OLDER_TARGETS}:"))
+        self.assertIn(f"account version 1 ({built['sha256'][:12]})", line)
+        self.assertIn(f"version 2 ({now['sha256'][:12]}) is accepted now", line)
+        self.assertIn("python -m app.analyst.signals --force", line)
+        self.assertIn("python -m app.live.run --force", line)
+
+    def test_targets_that_record_no_account_version_are_warned(self):
+        """A targets file from before the version was recorded (or written outside the signals stage) counts as another version."""
+        self.targets({"SmallCap": ["ABC", "DEF"]}, account=None)
+        report = self.ok()
+        self.assertIn(run.OLDER_TARGETS, self.signals()["warnings"])
+        self.assertIn("an account version it does not record", report.digest(NOW)[1])
+
     def test_the_review_is_stored_in_the_risk_home(self):
         self.ok()
         (portfolio, day, stored), *_ = self.reviews()

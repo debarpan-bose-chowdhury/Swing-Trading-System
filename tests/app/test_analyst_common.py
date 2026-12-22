@@ -21,6 +21,7 @@ from app.shared.clock import IST
 from app.strategy import configs
 from app.strategy.live_rules import LiveRules
 from marketdata.errors import Busy
+from risk import api as risk_api
 from tests.app.store_helpers import bars, make_store, weekdays
 from tests.app.strategy_helpers import accept_live, live_configs
 from tests.pids import dead_pid
@@ -182,6 +183,9 @@ class RunStageTests(unittest.TestCase):
         code, _ = self.run_stage(lambda c, *a: seen.update(c), [])
         self.assertEqual(code, 0)
         self.assertEqual(seen["strategies"]["BULL"]["LargeCap"]["top_n"], 5)
+        now = risk_api.accepted(self.risk_home)
+        self.assertEqual(seen["account"], {"version": now.version_no, "sha256": now.sha256})  # recorded in the targets file
+        self.assertEqual(now.version_no, 2)
         self.assertNotIn("strategies", json.loads(Path("app/config/analyst.json").read_text(encoding="utf-8")))
 
     def test_signals_refuses_values_not_accepted_or_without_risk_home(self):

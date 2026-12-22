@@ -18,6 +18,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+from app.analyst import common as analyst_common
 from app.analyst import costs
 from app.live import common as live_common
 from app.live import run as risk_run
@@ -35,10 +36,12 @@ from marketdata.core.models import Action
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store import sqlite as pstore
+from risk import api as risk_api
 from risk.store.sqlite import RiskStore
 from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
+ACCEPTED = object()  # Env.targets: the file records the account version accepted now, and after each later accept
 # read before the tests change the working directory: live_rules' risk config (its default values with the buckets and costs) with
 # the live stage's config over it, so one cfg serves the strategy's Context and the live run
 def _deep(base: dict, over: dict) -> dict:
@@ -122,6 +125,7 @@ class Env(unittest.TestCase):
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
         self.cfg = copy.deepcopy(CFG)
+        self._follow: set[str] = set()  # targets days that record the accepted account (restamp_targets)
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
             "risk": "data/risk", "analyst": "data/analyst", "metadataConfig": "config/config.json", "analystConfig": "config/analyst.json",
             "logs": "data/logs"}.items()}
@@ -183,6 +187,7 @@ class Env(unittest.TestCase):
                 last = store.accepted()
                 store.accept((self.risk_home / "account.json").read_text(encoding="utf-8"), texts, datetime.now(IST),
                              expected_version=None if last is None else last.version_no)
+            self.restamp_targets()
         return doc
 
     # --- the market data store ---
@@ -295,18 +300,39 @@ class Env(unittest.TestCase):
         self._fill_rows = list(rows)
         self.write_record()
 
-    def targets(self, selected=None, regime=("BULL", "BULL"), comp=None, day=FRIDAY, top_n=2, ma=150, status="ok", schema=1, strategy=True):
-        """selected: {bucket: [tickers]}; the Analyst's target-file shape (only the fields the Risk Manager reads)."""
+    def targets(self, selected=None, regime=("BULL", "BULL"), comp=None, day=FRIDAY, top_n=2, ma=150, status="ok", schema=1, strategy=True,
+                account=ACCEPTED):
+        """selected: {bucket: [tickers]}; the Analyst's target-file shape (only the fields the Risk Manager reads). account: the
+        accepted account version {version, sha256} the file records; by default the one accepted now and after every later accept
+        (as the Analyst's run after the owner's accept would build it), None for a file that records none."""
         comp = comp or {"LargeCap": 0, "MidCap": 0, "SmallCap": 1}
         selected = selected or {}
         buckets = {b: {"strategy": {"top_n": top_n, "lookback": 126, "stock_trend_ma": ma} if strategy else None,
                        "selected": [{"ticker": t, "rank": i, "price": 250.0, "trendMa": 240.0} for i, t in enumerate(selected.get(b, []), 1)]} for b in comp}
         t = {"schemaVersion": schema, "status": status, "rebalanceDate": day, "regime": {"raw": regime[0], "active": regime[1]},
              "composition": comp, "buckets": buckets, "limits": {"maxPositionDrawdownPct": 0.17}}
+        self._follow.discard(day)
+        if account is ACCEPTED:
+            self._follow.add(day)
+            account = self.accepted_account()
+        if account is not None:
+            t["account"] = account
         folder = self.analyst / "targets"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"targets_{day}.json").write_text(json.dumps(t))
         return t
+
+    def accepted_account(self) -> dict:
+        """{version, sha256} of the account version accepted in RISK_HOME now (what the Analyst's signals records)."""
+        return analyst_common.account_of(risk_api.accepted(self.risk_home))
+
+    def restamp_targets(self) -> None:
+        """The targets files that follow the accepted account (targets' default) record the version accepted now."""
+        for day in self._follow:
+            path = self.analyst / "targets" / f"targets_{day}.json"
+            if path.exists():
+                t = json.loads(path.read_text())
+                path.write_text(json.dumps(t | {"account": self.accepted_account()}))
 
     def surveillance(self, day=FRIDAY, gsm=(), t2t=(), asm=None, bands=None):
         """The day's lists in the store, as marketdata's update stores them (GSM stage 1, T2T series BE)."""

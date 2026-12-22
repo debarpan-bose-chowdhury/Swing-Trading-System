@@ -123,6 +123,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--overlay FILE` | Deep-merge a partial `backtest.json` over the config; repeatable, merged in order (a later file wins). |
 | `--set KEY=VALUE` | Edit one key of the live risk or analyst config in memory, after the overlays; repeatable. |
 | `--strategy NAME` | The strategy to run (default `strategy.name`). When it changes the class away from the config's `strategy.name`, the run's label is NAME, not an overlay's `strategy.label`. |
+| `--account FILE` | Review every order against this account.json instead of `backtest.json`'s `account` (`backtest/config/accounts/default.json`); its SHA-256 is in the run's manifest and config hash. |
 | `--start D`, `--end D` | First and last simulated day (ISO dates). Default start: `window.start`, else the first known regime. Default end: the day before the holdout start. |
 | `--open-holdout` | Run through the end of the data and score the holdout (recorded, see section 6). |
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
@@ -190,6 +191,44 @@ An argument with a wildcard (`*` or `?`) is refused (cmd passes it on unexpanded
 does not exist is refused by name. `--overlay` takes files only. Two cases may not share a file name. `--compare` never opens the holdout and does not take `--losses`. If a case makes no
 fills, the table says so: the live sizing minimums may stop every order at the backtest's capital; re-run with lower
 minimums (`--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500`).
+
+
+### 5.1 Drawdown rule comparison
+
+`--compare` runs overlays under one account, so the drawdown rules are compared with one run per account file. The four files in
+`backtest/config/accounts/compare_drawdown/` are `default.json` with only `drawdown` (and, in `cushion_vol20`, `volatilityCap`) changed; a test keeps them so:
+
+| File | Drawdown rule |
+|---|---|
+| `none.json` | a cushion that never binds (99% / 100, as `no_drawdown.json`) |
+| `steps.json` | steps: 10/15/20/25% drawdown -> 75/50/25/0% invested, a rung back up per week after 2 weeks |
+| `cushion.json` | the default cushion: max drawdown 30%, multiplier 3.33 |
+| `cushion_vol20.json` | the cushion plus the volatility cap: 20% a year over 60 days |
+
+On Beast, from the repo folder (cmd), one after the other or in four windows:
+
+```
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/none.json
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/steps.json
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/cushion.json
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/cushion_vol20.json
+```
+
+Each prints its summary line (post-tax CAGR, max drawdown, excess over the benchmark, windows won) and writes its own
+`run_*.json` and `.html` (the account's SHA-256 is in the config hash, so the four never share a name). The table of the four
+newest runs, each named by its account file:
+
+```
+uv run --project backtest python -c "import json,glob,os; [print(r['manifest']['account']['path'], r['metrics']['postTax']['cagr'], r['metrics']['postTax']['maxDrawdown'], r['metrics']['postTax']['sharpe'], len(r['restarts']), len(r['fills'])) for r in (json.load(open(f, encoding='utf-8')) for f in sorted(glob.glob('backtest/data/runs/run_*.json'), key=os.path.getmtime)[-4:])]"
+```
+
+Columns: account, post-tax CAGR, max drawdown, Sharpe, owner restarts, fills. Each report's HTML says how often the simulated owner
+restarted a 0% lock. That restart is `backtest.json`'s `ladder.autoRestart` (on, after 126 sessions), not a live rule: live, only
+your own `restartFrom` lifts a lock. `none` never locks, so it is not affected; `steps` locks at 25% and the cushion at 30%, and
+each restart takes the peak afresh, so a later fall is measured from the new peak. With the restart off (an overlay with
+`{"ladder": {"autoRestart": {"enabled": false}}}`) a locked run stays in cash to the end, which shows the cost of never restarting
+but makes the locking rules look worse than an owner who acts would be. Compare the four with the same setting, and check the
+restart count before reading the CAGR. Pick the numbers on the runs to the holdout start; never open the holdout for this.
 
 ## 6. The holdout
 
@@ -372,7 +411,7 @@ path) that the live `risk.json` or `analyst.json` does not have, apart from the 
 | | `holdoutFile` | `"backtest/holdout.json"` | Where the holdout start and openings are kept. |
 | `tax` | `schedule` | 3 dated rows (2008-04-01, 2018-04-01, 2024-07-23) | STCG, LTCG, LTCG exemption and cess by sale date. |
 | | `confirmed` | `true` | Reports call the schedule a draft while false. |
-| `ladder` | `autoRestart.enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a flat-locked ladder after that many sessions and a BULL/TREND recovery (not the live rule; labelled). |
+| `ladder` | `autoRestart.enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a drawdown cap locked at 0% after that many sessions (the account's `restartFrom` set to that day; not the live rule; labelled). See 5.1. |
 | `stress` | named spans | 2008 crisis, 2013 taper and 2015-16, 2020 COVID, 2022 hikes and 2024 election | Spans reported in the stress table. |
 | `surv` | `proxy`, `circuit`, `thin` | `false`, thresholds `null` | The surveillance proxy (section 2.5). |
 | `overrides` | `risk`, `analyst` | `{}` | In-memory edits of `app/config/risk.json` and `analyst.json` (`app/config` is never written). Costs: `overrides.analyst.costs`. |

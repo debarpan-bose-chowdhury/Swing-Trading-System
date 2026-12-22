@@ -1,7 +1,8 @@
 """The risk manager between the strategy and the broker (backtest/engine/loop.py): a buy over the name cap is trimmed to it, a held
 name on a surveillance exit list is sold by the risk manager and fills at the next open, a halted account fills nothing (the loop's
 and backtest.run's --account), View.limits() is the room before the session's orders, and the simulated owner restarts a drawdown
-cap locked at 0%. Every order still queued after a session's fill is reviewed again with the new orders (PendingOrders).
+cap locked at 0%. Every order still queued after a session's fill is reviewed again with the new orders (PendingOrders). The
+four drawdown comparison accounts (backtest/config/accounts/compare_drawdown) each run and give their own NAV path.
 """
 
 import copy
@@ -16,12 +17,13 @@ import numpy as np
 
 from app.strategy.base import Decision, Order
 from backtest import config, surv_proxy
+from backtest import data as bt_data
 from backtest import run as runner
 from backtest.engine import loop, risk_facts
 from backtest.engine.execution import Models, VolumeCap
 from risk.core.drawdown import replay_drawdown, volatility_cap
 from risk.core.manager import Caps
-from tests.backtest.helpers import ACCOUNT_DOC, CAPITAL, REPO, Engine, account
+from tests.backtest.helpers import ACCOUNT_DOC, BUCKETS, CAPITAL, REPO, Engine, account, bt_config
 
 
 class Scripted:
@@ -314,3 +316,69 @@ class AccountOption(Engine):
             config.load_account({"account": str(half)})
         with self.assertRaisesRegex(ValueError, "outside"):
             config.load_account({"account": "/etc/passwd.json"})
+
+
+class Holder:
+    """A strategy that keeps every liquid name of the world at its bucket's name cap of NAV, topped up on every rebalance day with a
+    stop 8% under the price (the heat cap leaves that room), so what it holds is the drawdown rule's alone: the risk manager trims
+    the buys to its caps and sells down to them."""
+
+    name, version = "holder", "1"
+    WEIGHT = {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}  # default.json's nameCapPct
+
+    def __init__(self, closes: dict[str, dict[str, float]]):
+        self.closes = closes
+
+    def on_session(self, view):
+        orders, pv = [], view.portfolio()
+        if view.rebalance:
+            held = {t: h.qty for t, h in pv.holdings().items()}
+            for bucket, names in BUCKETS.items():
+                for t in names:
+                    price = self.closes[t].get(view.asof)
+                    want = int(self.WEIGHT[bucket] * pv.nav / price) - held.get(t, 0) if price and t != "L4" else 0  # L4 is illiquid
+                    if want > 0:
+                        orders.append(Order(t, bucket, "BUY", want, "ENTRY", 6, round(price * 0.92, 2)))
+        return Decision(orders, {"date": view.asof, "positions_value": pv.positions_value, "cash": pv.cash, "nav": pv.nav}, [])
+
+
+class DrawdownComparison(Engine):
+    """backtest/config/accounts/compare_drawdown (the Beast comparison, guide §5): each of the four accounts runs, and each gives its
+    own NAV path, on a world whose stocks move with the index at three times its moves (beta 3: its fall on days 450-600 is a
+    deep drawdown and its realised volatility is over 20% a year), so every rule binds (steps' rungs, the cushion, the 20%
+    volatility cap). The simulated owner restarts a 0% lock after 60 sessions (backtest.json's ladder.autoRestart, 126, is
+    shorter here to fit the world)."""
+
+    def setUp(self):
+        super().setUp()
+        index = self.frames["^NSEI"].set_index("Date").Close
+        common = (index / index.iloc[0]) ** 3  # every stock moves with the market at three times its moves (beta 3)
+        out = []
+        for t, df in self.frames.items():
+            f = df.Date.map(common).to_numpy() if t != "^NSEI" else 1.0
+            out.append(df.assign(**{c: (df[c] * f).round(2) for c in ("Open", "High", "Low", "Close", "AdjClose")}))
+        self.md = self.market.write(out).open()
+        self.data = bt_data.load_pit(self.md, bt_config("config"), None)
+        self.start = self.days[300]
+        self.closes = {t: dict(zip(df.Date, df.Close, strict=True)) for df in out for t in [df.Ticker.iloc[0]]}
+
+    def test_the_four_accounts_run_and_give_different_nav_paths(self):
+        folder = REPO / "backtest/config/accounts/compare_drawdown"
+        navs, restarts = {}, {}
+        for name in ("none", "steps", "cushion", "cushion_vol20"):
+            acct, _ = config.load_account({"account": str(folder / f"{name}.json")})
+            r, _ = self.new(acct=acct, strategy=Holder(self.closes), end=None, restart_after=60)
+            navs[name], restarts[name] = tuple(r.nav.nav.round(2)), r.restarts
+            self.assertTrue(np.isfinite(navs[name]).all(), name)
+        self.assertEqual({len(v) for v in navs.values()}, {600})
+        self.assertEqual(len(set(navs.values())), 4, "each drawdown rule gives its own NAV path")
+
+        def worst(name):
+            v = np.array(navs[name])
+            return float((1 - v / np.maximum.accumulate(v)).max())
+
+        self.assertEqual(restarts["none"], [])  # never binds: nothing locks, nothing to restart
+        self.assertGreater(worst("none"), 0.6)
+        for name in ("steps", "cushion", "cushion_vol20"):
+            self.assertLess(worst(name), worst("none"), name)
+            self.assertTrue(restarts[name], f"{name} locks at 0% and the simulated owner restarts it")

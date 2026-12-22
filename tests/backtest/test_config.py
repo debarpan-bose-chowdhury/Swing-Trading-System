@@ -161,15 +161,16 @@ class OverlayFiles(unittest.TestCase):
     def test_every_shipped_overlay_loads(self):
         """No shipped overlay sets a key the config does not have (the unknown-key refusal, D-4); backtest/config/accounts holds
         account.json copies, not overlays, and each parses."""
-        files = [f for f in sorted(CONFIGS.rglob("*.json")) if f.name != "backtest.json" and f.parent.name != "accounts"]
+        accounts_dir = CONFIGS / "accounts"
+        files = [f for f in sorted(CONFIGS.rglob("*.json")) if f.name != "backtest.json" and not f.is_relative_to(accounts_dir)]
         self.assertGreater(len(files), 15)
         for f in files:
             with self.subTest(f.relative_to(CONFIGS).as_posix()):
                 config.validate(run.load_config([str(f)]))
-        accounts = sorted((CONFIGS / "accounts").glob("*.json"))
+        accounts = sorted(accounts_dir.rglob("*.json"))
         self.assertIn("default.json", [f.name for f in accounts])
         for f in accounts:
-            with self.subTest(f.name):
+            with self.subTest(f.relative_to(accounts_dir).as_posix()):
                 config.load_account({"account": str(f)})
 
     def test_ablation_accounts_differ_from_the_default_only_where_meant(self):
@@ -185,6 +186,31 @@ class OverlayFiles(unittest.TestCase):
         for name, changes in meant.items():
             with self.subTest(name):
                 self.assertEqual(json.loads((folder / name).read_text(encoding="utf-8")), config.deep_merge(default, changes))
+
+    def test_drawdown_comparison_accounts_differ_from_the_default_only_in_their_rule(self):
+        """backtest/config/accounts/compare_drawdown (the Beast comparison that picks the drawdown numbers, guide §5): none never
+        binds (as no_drawdown), steps is Deba's draft ladder (10/15/20/25% drawdown -> 75/50/25/0% invested, a rung back up every
+        week after two weeks), cushion is the default rule itself, cushion_vol20 adds the volatility cap at 20% over 60 days. Each
+        is default.json with only those keys replaced (steps replaces the whole drawdown block: the cushion keys are unknown there)."""
+        folder = CONFIGS / "accounts"
+        default = json.loads((folder / "default.json").read_text(encoding="utf-8"))
+        steps = {"kind": "steps", "levels": [{"drawdownPct": dd, "maxInvestedPct": inv} for dd, inv in
+                                             ((0.10, 0.75), (0.15, 0.50), (0.20, 0.25), (0.25, 0.0))],
+                 "reRiskAfterWeeks": 2, "rungsPerWeek": 1, "restartFrom": None}
+        meant = {"none.json": config.deep_merge(default, {"drawdown": {"maxDrawdownPct": 0.99, "multiplier": 100.0}}),
+                 "steps.json": {**copy.deepcopy(default), "drawdown": steps},
+                 "cushion.json": default,
+                 "cushion_vol20.json": config.deep_merge(default, {"volatilityCap": {"targetPct": 0.20, "windowDays": 60}})}
+        self.assertEqual(default["drawdown"], {"kind": "cushion", "maxDrawdownPct": 0.30, "multiplier": 3.33, "restartFrom": None})
+        self.assertIsNone(default["volatilityCap"]["targetPct"])  # the vol cap is off in every file but cushion_vol20
+        compare = folder / "compare_drawdown"
+        self.assertEqual({f.name for f in compare.glob("*.json")}, set(meant))
+        self.assertEqual(json.loads((compare / "none.json").read_text(encoding="utf-8")),
+                         json.loads((folder / "no_drawdown.json").read_text(encoding="utf-8")))
+        for name, expected in meant.items():
+            with self.subTest(name):
+                self.assertEqual(json.loads((compare / name).read_text(encoding="utf-8")), expected)
+                config.load_account({"account": str(compare / name)})
 
 
 class SetTests(unittest.TestCase):

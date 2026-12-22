@@ -5,7 +5,10 @@
    is written. Every strategy it runs (live, then each paper entry) is built from the registry by name and must be a LiveRules
    subclass; its x.y.z version must match the entry's pin (exit 1 naming both) and its settings are the accepted values file
    merged into the base configs (app.strategy.values).
-2. The gate (data ready, the portfolio sync, the week's targets), as before.
+2. The gate (data ready, the portfolio sync, the week's targets), as before. Targets built under another accepted account version
+   than the run's (an accept between the Analyst's run and this one; their `account` {version, sha256}, none in a file from before
+   it was recorded) do not stop the run, whose risk sells must still go out: the signal warns TARGETS_FROM_OLDER_ACCOUNT and the
+   mail names both versions and the commands that rebuild the targets and rerun the day.
 3. The live portfolio: live_rules' decide (NAV, exits, sizing on rebalance days) with View.limits() the risk manager's room on the
    day's facts (risk.api.facts_for, holdings with the day's stops); its orders reviewed on the same facts (risk.api.review); the
    signal file (schema 2: the review's orders as actions, risk sells with RISK_* reasons even where the strategy bought or held,
@@ -76,6 +79,7 @@ from risk.errors import Refused
 
 DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 NOT_ACCEPTED = "ACCOUNT_NOT_ACCEPTED"
+OLDER_TARGETS = "TARGETS_FROM_OLDER_ACCOUNT"
 NAV_TOLERANCE_INR = 0.01  # the record's Valued NAV and the review's facts.nav: one figure, rounded to paise
 PAPER = "paper"
 
@@ -137,6 +141,19 @@ def check_gate(cfg: dict, md: MarketData, cal: Calendar, asof: str, now: datetim
             raise Gate(f"targets_{asof}.json is not ready")
         notes.append(f"no targets for week of {asof}; exits only")
     return T, notes
+
+
+def targets_account_line(targets: dict, accepted: risk_api.Accepted, asof: str) -> str | None:
+    """The mail line when the targets file was built under another accepted account version than the run's (its `account`
+    {version, sha256}; a file without one counts as another), else None. The run goes on: the review is the accepted version's."""
+    now, built = analyst_common.account_of(accepted), targets.get("account")
+    if built == now:
+        return None
+    then = (f"account version {built.get('version')} ({str(built.get('sha256'))[:12]})" if isinstance(built, dict)
+            else "an account version it does not record")
+    return (f"{OLDER_TARGETS}: targets_{asof}.json was built under {then}, but version {now['version']} ({now['sha256'][:12]}) is "
+            "accepted now; the run went on with those targets under the accepted limits. To trade on targets from the accepted "
+            "values, rebuild them with `python -m app.analyst.signals --force` and rerun the day with `python -m app.live.run --force`")
 
 
 # --- the account's strategies ------------------------------------------------------------------------------------
@@ -240,7 +257,7 @@ def run_day(cfg: dict, md: MarketData, plan: Plan, ctx: Context, pf: Account, fl
     proposal = [risk_api.ProposedOrder(a["ticker"], a["side"], int(a["qty"]), a["reason"], a["priority"], buy_stop(a, out["stops"]))
                 for a in out["signal"]["actions"]]
     review = risk_api.review(account, proposal, facts)
-    sig = live_signal.reviewed(out["signal"], review, account, facts, {"version": accepted.version_no, "sha256": accepted.sha256})
+    sig = live_signal.reviewed(out["signal"], review, account, facts, analyst_common.account_of(accepted))
     if differ := stops_differ(stops, out["stops"]):
         ctx.log.warning("%s: decide's stops differ from the stops the review's facts used for %s", plan.portfolio, ", ".join(differ))
         sig["warnings"].append("STOPS_DIFFER:" + ",".join(differ))
@@ -487,6 +504,9 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
             raise
         report.error = f"no signals for {asof}: {g}"
         return
+    if T is not None and (line := targets_account_line(T, accepted, asof)):
+        ctx.warn(OLDER_TARGETS)
+        notes.append(line)
     flows = record.flows(live_book)
     actual = Account("actual", risk / "state", record.nav_history(live_book), risk / "signals", book, live_book.cash)
     regimes = regime_now(cfg, asof, T)

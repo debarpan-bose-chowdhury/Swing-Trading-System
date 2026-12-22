@@ -150,6 +150,17 @@ class TargetsTests(Env):
         self.assertEqual((report.block["selectedCount"], report.block["targetsFile"]), (2, f"targets/targets_{FRIDAY}.json"))
         self.assertTrue(any("holdings unavailable" in line for line in report.lines))
 
+    def test_the_target_file_records_the_accepted_account_version_it_was_built_from(self):
+        """The signals stage's config carries the accepted account {version, sha256} (common.stage_config); the file records it,
+        so the live run can warn when it runs under another version. Outside the stage (no account in the config) it is null."""
+        account = {"version": 3, "sha256": "ab" * 32}
+        self.cfg["account"] = account
+        self.run_signals()
+        self.assertEqual(self.targets()["account"], account)
+        del self.cfg["account"]
+        self.run_signals(force=True)
+        self.assertIsNone(self.targets()["account"])
+
     def test_delta_keep_add_drop_capital_and_costs(self):
         self.ledger([("FAST", 10, 300.0), ("OLDHOLD", 20, 50.0), ("LAX", 5, 400.0)], untracked=["ABCD"])
         self.stored("LAX", self.days[-5:], 0.0)  # LAX closes at 100 on Friday; OLDHOLD has no bar, so its cost stands in
