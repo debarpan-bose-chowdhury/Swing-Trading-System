@@ -292,11 +292,9 @@ class DateHelperTests(Env):
         self.assertEqual(common.trading_days_between(cal, "2026-09-25", "2026-09-25"), 0)
         self.assertEqual(common.trading_days_between(cal, "2026-09-26", "2026-09-25"), 0)
 
-    def test_anniversary_and_iso_week(self):
+    def test_anniversary(self):
         self.assertEqual(anniversary(date(2025, 10, 10)), date(2026, 10, 10))
         self.assertEqual(anniversary(date(2024, 2, 29)), date(2025, 2, 28))
-        self.assertEqual(common.iso_week("2026-09-25"), "2026-W39")
-        self.assertEqual(common.iso_week("2026-01-01"), "2026-W01")
 
 
 if __name__ == "__main__":

@@ -346,7 +346,7 @@ class World(unittest.TestCase):
 
 class Engine(World):
     """The synthetic world plus a risk config whose files live in the temp working directory, and new(): the new engine with compat
-    components (the per-bucket window unless single_path, SimLedger paise=False, every execution model off, compat sessions)."""
+    components (the per-bucket window unless single_path, SimLedger paise=False, every execution model off unless models, compat sessions)."""
 
     def setUp(self):
         super().setUp()
@@ -365,11 +365,11 @@ class Engine(World):
 
     def new(self, data: pit.PitData | None = None, *, single_path: bool = False, end=END, divs=None, haircut: float = 0.0,
             grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None, surveillance=None,
-            acct: Account | None = None) -> tuple[loop.Result, SimLedger]:
+            acct: Account | None = None, models: Models | None = None) -> tuple[loop.Result, SimLedger]:
         data = data or self.data
         feed, cal = Feed(data), self.md.calendar()
         ledger = SimLedger(CAPITAL, paise=False)
-        broker = Broker(shadow.carry_over_days(self.risk), Models(self.risk["costs"]))
+        broker = Broker(shadow.carry_over_days(self.risk), models or Models(self.risk["costs"]))
         strategy = strategy or LiveRules(self.risk, self.cfg, single_path)
         sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end, compat=True)
         r = loop.run(feed, strategy, broker, ledger, sessions, divs, surveillance or surv_proxy.no_surveillance, cal,

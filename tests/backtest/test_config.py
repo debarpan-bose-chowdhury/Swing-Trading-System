@@ -172,6 +172,20 @@ class OverlayFiles(unittest.TestCase):
             with self.subTest(f.name):
                 config.load_account({"account": str(f)})
 
+    def test_ablation_accounts_differ_from_the_default_only_where_meant(self):
+        """Each account copy is default.json with its ablated keys replaced and nothing else, so a change to the default reaches the
+        copies' runs too (a copy that drifts fails here): no_drawdown makes the cushion bind only near a 99% drawdown, no_heat_cap
+        lifts the heat cap to 100%, and the combined file does both."""
+        never_binds = {"maxDrawdownPct": 0.99, "multiplier": 100.0}
+        meant = {"no_drawdown.json": {"drawdown": never_binds}, "no_heat_cap.json": {"heatCapPct": 1.0},
+                 "no_drawdown_no_heat_cap.json": {"drawdown": never_binds, "heatCapPct": 1.0}}
+        folder = CONFIGS / "accounts"
+        self.assertEqual({f.name for f in folder.glob("*.json")} - {"default.json"}, set(meant))
+        default = json.loads((folder / "default.json").read_text(encoding="utf-8"))
+        for name, changes in meant.items():
+            with self.subTest(name):
+                self.assertEqual(json.loads((folder / name).read_text(encoding="utf-8")), config.deep_merge(default, changes))
+
 
 class SetTests(unittest.TestCase):
     def test_set_edits_a_live_key_in_memory(self):

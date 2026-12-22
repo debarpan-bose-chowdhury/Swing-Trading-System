@@ -128,6 +128,22 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
         self.assertEqual(tree(self.root), before)
 
 
+class LiveRunIsOff(ShippedConfig):
+    """Until the risk plan's Task 9 wires the risk manager's review into the live run, `python -m app.risk.run` refuses: exit 1,
+    one line naming Task 9, no market data opened and nothing written (its --check still runs, above)."""
+
+    def test_the_live_run_refuses_before_any_fetch_or_write(self):
+        before = tree(self.root)
+        with patch("app.shared.market.open_market", side_effect=AssertionError("fetched")) as opened:
+            code, out, err = main("app.risk.run", "--force")
+        self.assertEqual(code, 1)
+        self.assertEqual(err.strip().splitlines()[-1].count("Task 9"), 1)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertEqual(out, "")
+        opened.assert_not_called()
+        self.assertEqual(tree(self.root), before)
+
+
 class LoggingStartsBeforeTheConfig(ShippedConfig):
     """SE-10: a config that does not load was a traceback before logging started, so the log folder showed nothing."""
 

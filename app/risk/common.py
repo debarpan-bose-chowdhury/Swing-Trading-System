@@ -186,11 +186,6 @@ def trading_days_between(cal: market.Calendar, a: str, b: str) -> int:
     return len(cal.days(date.fromisoformat(a) + timedelta(days=1), date.fromisoformat(b))) if a < b else 0
 
 
-def iso_week(d: str) -> str:
-    y, w, _ = date.fromisoformat(d).isocalendar()
-    return f"{y}-W{w:02d}"
-
-
 # --- tables and price history ------------------------------------------------------------------------------------
 def read_table(path: Path, cols: list[str]) -> pd.DataFrame:
     if not path.exists():

@@ -9,6 +9,7 @@ import pandas as pd
 
 from backtest import config, dividends, pit, surv_proxy, tax
 from backtest.engine import risk_facts
+from marketdata.core.calendar import Calendar
 from tests.backtest.helpers import bars, weekdays
 
 REPO = Path(__file__).resolve().parents[2]
@@ -98,7 +99,7 @@ class SurvProxyTests(unittest.TestCase):
         """The proxy's dict as the review reads it (backtest.engine.risk_facts): ASM blocks entries, T2T is an exit list."""
         s = surv_proxy.Proxy(self.data, self.p)(self.days[50])
         self.assertTrue(s["entries"])
-        lists = risk_facts.surveillance(s, self.days[50])
+        lists = risk_facts.surveillance(s, self.days[50], Calendar({}))
         self.assertEqual(lists.age_days, 0)
         self.assertIn("LOCK", lists.entry_blocked)
         self.assertNotIn("CALM", lists.entry_blocked)

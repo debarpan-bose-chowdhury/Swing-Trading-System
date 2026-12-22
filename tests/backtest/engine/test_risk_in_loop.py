@@ -1,16 +1,23 @@
 """The risk manager between the strategy and the broker (backtest/engine/loop.py): a buy over the name cap is trimmed to it, a held
 name on a surveillance exit list is sold by the risk manager and fills at the next open, a halted account fills nothing (the loop's
 and backtest.run's --account), View.limits() is the room before the session's orders, and the simulated owner restarts a drawdown
-cap locked at 0%."""
+cap locked at 0%. Every order still queued after a session's fill is reviewed again with the new orders (PendingOrders).
+"""
 
 import copy
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
+
+import numpy as np
 
 from app.strategy.base import Decision, Order
 from backtest import config, surv_proxy
 from backtest import run as runner
+from backtest.engine import loop
+from backtest.engine.execution import Models, VolumeCap
 from tests.backtest.helpers import ACCOUNT_DOC, CAPITAL, REPO, Engine, account
 
 
@@ -129,6 +136,101 @@ class RiskInLoop(Engine):
         self.assertEqual((s["exposure"]["heatCapPct"], s["exposure"]["ladderCap"]), (0.12, s["ladder"]["maxInvestedPct"]))
         self.assertIsNotNone(s["nav"]["drawdownPct"])
         self.assertTrue(r.nav.rung.isna().all())
+
+
+def halted_from(day: str):
+    """The owner halts the account (tradingState halted, accepted) before the session `day` is reviewed."""
+    real = loop.Guard.restart
+
+    def restart(guard, asof, n):
+        if asof == day:
+            guard.account = replace(guard.account, trading_state="halted")
+        return real(guard, asof, n)
+
+    return mock.patch.object(loop.Guard, "restart", restart)
+
+
+class PendingOrders(Engine):
+    """An order the broker still holds after a session's fill (no open, a volume remainder) is reviewed again each session: it never
+    fills once the account halts or the risk manager sells the name, a remainder keeps its first submit date (its expiry), and a
+    new order of the same ticker and side replaces a pending plain one."""
+
+    def setUp(self):
+        super().setUp()
+        self.i = self.days.index(self.start)
+        self.price = self.close("L1", self.start)
+        self.stop = round(self.price * 0.9, 2)
+
+    def close(self, ticker: str, day: str) -> float:
+        df = self.data.series[ticker]
+        return float(df[df.Date == day].Close.iloc[0])
+
+    def no_open(self, ticker: str, days: list[str]):
+        """The world with no usable open for ticker on days (its Open NaN; the Close stays, so the name is still priced)."""
+        data = copy.copy(self.data)
+        df = data.series[ticker].copy()
+        df.loc[df.Date.isin(days), "Open"] = np.nan
+        data.series = {**data.series, ticker: df}
+        data._reindex()
+        return data
+
+    def day(self, k: int) -> str:
+        return self.days[self.i + k]
+
+    def test_a_queued_buy_never_fills_once_the_account_is_halted(self):
+        qty = int(0.06 * CAPITAL / self.price)
+        data = self.no_open("L1", [self.day(1), self.day(2)])
+        plan = {0: [Order("L1", "LargeCap", "BUY", qty, "ENTRY", 6, self.stop)]}
+        active, _ = self.new(data, strategy=Scripted(plan), end=self.day(5), keep_signals=True)
+        self.assertEqual(list(zip(active.fills.trade_date, active.fills.qty, strict=True)), [(self.day(3), qty)])  # not vacuous
+        self.assertEqual([(v["asof"], v["status"]) for v in active.verdicts], [(self.day(k), "APPROVED") for k in range(3)])
+        with halted_from(self.day(1)):
+            halted, ledger = self.new(data, strategy=Scripted(plan), end=self.day(5), keep_signals=True)
+        self.assertEqual(len(halted.fills), 0)
+        self.assertEqual([(v["asof"], v["ticker"], v["status"], v["rule"]) for v in halted.verdicts],
+                         [(self.day(0), "L1", "APPROVED", None), (self.day(1), "L1", "REFUSED", "TRADING_STATE")])
+        self.assertEqual(ledger.cash, CAPITAL)
+
+    def test_a_pending_buy_of_a_name_the_risk_manager_sells_is_dropped(self):
+        qty = int(0.06 * CAPITAL / self.price)
+        top = int(0.02 * CAPITAL / self.price)
+        data = self.no_open("L1", [self.day(4)])
+        plan = {0: [Order("L1", "LargeCap", "BUY", qty, "ENTRY", 6, self.stop)],
+                3: [Order("L1", "LargeCap", "BUY", top, "TOPUP", 6, self.stop)]}
+
+        def lists(asof):
+            s = surv_proxy.no_surveillance(asof)
+            if asof >= self.day(4):
+                s["data"]["t2t"] = ["L1"]
+            return s
+
+        r, ledger = self.new(data, strategy=Scripted(plan), end=self.day(7), surveillance=lists, keep_signals=True)
+        self.assertEqual([(f.trade_date, f.side, f.qty) for f in r.fills.itertuples()],
+                         [(self.day(1), "BUY", qty), (self.day(5), "SELL", qty)])  # the top-up never fills
+        self.assertIn({"asof": self.day(4), "ticker": "L1", "side": "BUY", "status": "REFUSED", "rule": "RISK_OVERRIDE", "qty_in": top,
+                       "qty_out": 0, "reason": "TOPUP"}, r.verdicts)
+        self.assertTrue(ledger.book().empty)
+
+    def test_a_pending_remainder_keeps_its_first_submit_date(self):
+        """The volume cap fills 10 shares a session; the remainder is reviewed (and approved) every session, keeps the parent's
+        submit date and so expires 7 calendar days after it: sessions 1 to 5 fill; reviewed once more after the fifth, it is dropped
+        at the sixth session's fill."""
+        qty = int(0.06 * CAPITAL / self.price)
+        capped = Models(self.risk["costs"], volume_cap=VolumeCap({"LargeCap": 1e-6}))  # 10 shares of the world's 1e7 a session
+        plan = {0: [Order("L1", "LargeCap", "BUY", qty, "ENTRY", 6, self.stop)]}
+        r, _ = self.new(strategy=Scripted(plan), end=self.day(9), keep_signals=True, models=capped)
+        self.assertEqual(list(zip(r.fills.trade_date, r.fills.qty, strict=True)), [(self.day(k), 10) for k in range(1, 6)])
+        self.assertEqual([(v["asof"], v["qty_in"]) for v in r.verdicts], [(self.day(k), qty - 10 * k) for k in range(6)])
+        self.assertEqual(r.reasons, ["ENTRY"] * 5)
+
+    def test_a_new_buy_replaces_a_pending_plain_buy_of_the_same_name(self):
+        first, second = int(0.06 * CAPITAL / self.price), int(0.04 * CAPITAL / self.price)
+        data = self.no_open("L1", [self.day(1)])
+        plan = {0: [Order("L1", "LargeCap", "BUY", first, "A", 6, self.stop)], 1: [Order("L1", "LargeCap", "BUY", second, "B", 6, self.stop)]}
+        r, _ = self.new(data, strategy=Scripted(plan), end=self.day(4), keep_signals=True)
+        self.assertEqual([(f.trade_date, f.qty) for f in r.fills.itertuples()], [(self.day(2), second)])
+        self.assertEqual(r.reasons, ["B"])
+        self.assertEqual([(v["asof"], v["qty_in"], v["reason"]) for v in r.verdicts], [(self.day(0), first, "A"), (self.day(1), second, "B")])
 
 
 class AccountOption(Engine):

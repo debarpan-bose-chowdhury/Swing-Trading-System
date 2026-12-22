@@ -10,8 +10,9 @@ imports risk.core only: risk.adapters read the live record and store, which a ba
 - closes, adv_value and bucket: for the held names and every ticker the strategy proposes; adv_value is the median Close x Volume
   of the last liquidity.advDays rows up to and including the session (the live adapter's rule); bucket is the feed's live cap
   bucket (the View's members(), the strategy's source too), left out for a name in none (risk then uses SmallCap's caps).
-- surveillance: the session's surveillance dict (backtest/surv_proxy.py) as ports.Surveillance: age 0 when it has the day's lists
-  (the proxy, or the "not modelled" placeholder, which flags nothing), None when it has none.
+- surveillance: the session's surveillance dict (backtest/surv_proxy.py) as ports.Surveillance: age_days the trading days from the
+  lists' day to the session (0 for the day's lists: the proxy, or the "not modelled" placeholder, which flags nothing), as the live
+  adapter counts them; None only when it has no lists.
 - charges: the Analyst's cost model (app.analyst.costs) as a ChargeModel.
 """
 
@@ -51,26 +52,28 @@ class Series:
 
     twr: list[tuple[str, float]] = field(default_factory=list)
     prev: dict | None = None
-    rebalance: set[str] = field(default_factory=set)
+    rebalance: frozenset[str] = frozenset()
 
     def record(self, s: "Session") -> None:
-        """Keep the session's point (once the session is done)."""
+        """Keep the session's point (once the session is done); its rebalance days are shared, not copied (a frozenset)."""
         self.twr.append((s.asof, s.row["twr_index"]))
         self.prev = s.row
-        self.rebalance = set(s.rebalance_days)
+        self.rebalance = s.rebalance_days
 
 
-def surveillance(s: dict | None, asof: str) -> Surveillance:
+def surveillance(s: dict | None, asof: str, cal: Calendar) -> Surveillance:
     """The backtest's surveillance dict (data: asm {LT, ST: ticker -> stage}, gsm ticker -> stage, t2t tickers, bandPct ticker ->
-    band) as the review reads it: exit lists GSM and T2T, entry blocked on ASM stage 1 or more, GSM or T2T, bands by ticker."""
+    band) as the review reads it: exit lists GSM and T2T, entry blocked on ASM stage 1 or more, GSM or T2T, bands by ticker; age in
+    cal's trading days from the lists' day to asof (risk_facts' module docstring)."""
     data = (s or {}).get("data")
     if not data:
         return Surveillance(None, MappingProxyType({}), frozenset(), MappingProxyType({}), None)
     gsm, t2t = frozenset(data.get("gsm", {})), frozenset(data.get("t2t", ()))
     asm = frozenset(t for term in data.get("asm", {}).values() for t, stage in term.items() if stage >= 1)
     day = data.get("asOf") or asof
+    age = len(cal.sessions_between(day, asof)) if day < asof else 0
     return Surveillance(day, MappingProxyType({"GSM": gsm, "T2T": t2t}), asm | gsm | t2t,
-                        MappingProxyType({t: float(b) for t, b in data.get("bandPct", {}).items()}), 0 if day == asof else None)
+                        MappingProxyType({t: float(b) for t, b in data.get("bandPct", {}).items()}), age)
 
 
 def _close(feed: Feed, t: str, asof: str) -> float | None:
@@ -81,15 +84,20 @@ def _close(feed: Feed, t: str, asof: str) -> float | None:
 
 
 def median_value(feed: Feed, t: str, asof: str, n: int) -> float | None:
-    """Median raw Close x Volume over t's last n traded rows (a finite Close above 0) up to and including asof; None without one."""
-    dates = feed.data.dates.get(t)
-    if dates is None:
+    """Median raw Close x Volume over t's last n traded rows (a finite Close above 0) up to and including asof; None without one.
+    Reads the feed's cached arrays, and only as far back as n traded rows need (the window doubles while it holds fewer)."""
+    a = feed.ohlcv(t)
+    if a is None:
         return None
-    i = int(np.searchsorted(dates, asof, side="right"))
-    df = feed.data.series[t]
-    close = df.Close.to_numpy(dtype=float, na_value=np.nan)[:i]
-    volume = df.Volume.to_numpy(dtype=float, na_value=np.nan)[:i]
-    traded = np.isfinite(close) & (close > 0)
+    i = int(np.searchsorted(feed.data.dates[t], asof, side="right"))
+    k = n
+    while True:
+        lo = max(0, i - k)
+        close, volume = a["Close"][lo:i], a["Volume"][lo:i]
+        traded = np.isfinite(close) & (close > 0)
+        if lo == 0 or traded.sum() >= n:
+            break
+        k *= 2
     value = (close[traded] * volume[traded])[-n:]
     value = value[np.isfinite(value)]
     return float(np.median(value)) if len(value) else None

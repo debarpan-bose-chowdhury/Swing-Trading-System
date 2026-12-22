@@ -11,9 +11,14 @@ Each session, in this order:
    drawdown.restartFrom set to the session, as the owner would after `python -m risk accept`);
 5. strategy: on_session with the session's View; View.limits() is the risk manager's room before any order (risk.core.manager.limits
    on the session's facts, risk_facts.py), built only when the strategy asks;
-6. review: the decision's orders go to risk.core.manager.review with the session's facts (holdings with the decision's stops); the
-   approved and trimmed orders and the risk manager's own sells go to the broker for the signal's executionDate (the next session
-   when there is no signal), never the strategy's orders as proposed;
+6. review: one proposal goes to risk.core.manager.review with the session's facts (holdings with the decision's stops): the
+   decision's orders, then every order still pending in the broker after the fill (no open, no cash, a volume or circuit
+   remainder, not due yet) that no new order of the same ticker and side replaces, in queue order; a pending buy carries the
+   decision's stop for its ticker, else its own. The review's result replaces the queue: an approved or trimmed pending order stays
+   at the reviewed quantity with its own submit date (expiry), execution date and remainder flag, a refused one is dropped; the
+   approved and trimmed new orders and the risk manager's own sells go in for the signal's executionDate (the next session when
+   there is no signal). Nothing unreviewed is ever filled, as live, where the owner places each day's orders from that day's
+   reviewed signal;
 7. record: NAV row (its rung the drawdown cap's), warnings (each distinct warning counted once per session; the strategy's, the
    review's, BENCH_GAP:<date> on a session whose index close the clock carried forward, and per verdict REFUSED:<rule>,
    TRIMMED:<rule> or RISK_SELL:<reason> counted once per order), optional signal (its ladder and exposure figures the review's)
@@ -32,9 +37,9 @@ from functools import partial
 import pandas as pd
 
 from app.risk import nav
-from app.strategy.base import Decision, Order, Strategy
+from app.strategy.base import Order, Strategy
 from backtest.engine import risk_facts
-from backtest.engine.broker import Broker
+from backtest.engine.broker import Broker, Pending
 from backtest.engine.feed import AsOf, Feed
 from marketdata.core.calendar import Calendar
 from portfolio.core.view import OpenOrder, PortfolioView
@@ -52,7 +57,9 @@ class Result:
     nav: pd.DataFrame
     fills: pd.DataFrame
     reasons: list[str] = field(default_factory=list)  # why each fill happened, row-aligned with fills
-    warnings: Counter = field(default_factory=Counter)  # warning -> number of sessions it was raised in
+    # warning -> sessions it was raised in; REFUSED:<rule>, TRIMMED:<rule> and RISK_SELL:<reason> count orders (a pending order once
+    # for each session it is reviewed again)
+    warnings: Counter = field(default_factory=Counter)
     dividends: list[dict] = field(default_factory=list)  # the ledger's dividend credits
     delisted: list[dict] = field(default_factory=list)  # the ledger's write-offs (fill + lastClose, haircut)
     restarts: list[str] = field(default_factory=list)  # sessions on which the simulated owner restarted a drawdown cap locked at 0%
@@ -138,25 +145,57 @@ class Guard:
         """The room before the session's orders, with the previous decision's stops (today's are not known yet)."""
         return manager.limits(self.account, self.facts(feed, book, members, surv, stops))
 
-    def review(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, decision: Decision) -> Review:
-        """The decision's orders reviewed with its own stops on the holdings; keeps the drawdown cap for the next restart check."""
-        facts = self.facts(feed, book, members, surv, decision.stops, (o.ticker for o in decision.orders))
-        review = manager.review(self.account, _proposal(decision.orders), facts)
+    def review(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, proposal: list[ProposedOrder],
+               stops: dict[str, float]) -> Review:
+        """The proposal reviewed with the decision's stops on the holdings; keeps the drawdown cap for the next restart check."""
+        facts = self.facts(feed, book, members, surv, stops, (o.ticker for o in proposal))
+        review = manager.review(self.account, proposal, facts)
         self.cap = review.limits.drawdown
         self.bucket = dict(facts.bucket)
         return review
 
 
-def _proposal(orders: list[Order]) -> list[ProposedOrder]:
-    return [ProposedOrder(o.ticker, o.side, o.qty, o.reason, o.priority, o.stop) for o in orders]
+def _carried(new: list[Order], pending: list[Pending]) -> list[Pending]:
+    """The pending orders the review sees again: those no new order of the same ticker and side replaces, in queue order."""
+    replaced = {(o.ticker, o.side) for o in new}
+    return [p for p in pending if (p.order.ticker, p.order.side) not in replaced]
 
 
-def _orders(review: Review, decision: Decision, bucket: dict[str, str]) -> list[Order]:
-    """The review's orders as the broker takes them: each with the strategy's bucket for its ticker, else the store's (SmallCap for a
-    name in none, as the review sized it)."""
-    own = {o.ticker: o.bucket for o in decision.orders}
-    return [Order(o.ticker, own.get(o.ticker) or bucket.get(o.ticker, FALLBACK_BUCKET), o.side, o.qty, o.reason, o.priority, o.stop)
-            for o in review.orders]
+def _proposal(new: list[Order], carried: list[Pending], stops: dict[str, float]) -> list[ProposedOrder]:
+    """The new orders, then the carried ones; a carried buy with the decision's stop for its ticker, else the one it was sent with."""
+    def stop(o: Order) -> float | None:
+        return stops.get(o.ticker, o.stop) if o.side == "BUY" else o.stop
+
+    return [ProposedOrder(o.ticker, o.side, o.qty, o.reason, o.priority, o.stop) for o in new] + \
+        [ProposedOrder(o.ticker, o.side, o.qty, o.reason, o.priority, stop(o)) for o in (p.order for p in carried)]
+
+
+def _queue(review: Review, new: list[Order], carried: list[Pending], bucket: dict[str, str]) -> tuple[list[Pending], list[Order]]:
+    """The review's orders split for the broker: (the carried orders it approved or trimmed, at its quantity and stop, in queue
+    order; the orders to submit: the risk manager's sells, then the approved and trimmed new orders, in the review's order). An order
+    gets the strategy's bucket for its ticker, else the store's (SmallCap for a name in none, as the review sized it).
+
+    The review's orders name each ticker once (a later order of a ticker in the proposal is refused as a repeat, and a risk sell
+    refuses the strategy's orders on its ticker), so each approved order is the first proposal order of its ticker."""
+    first: dict[str, int | None] = {}  # ticker -> the index in carried of its first proposal order (None: a new order)
+    own: dict[str, str] = {}
+    for o in new:
+        first.setdefault(o.ticker, None)
+        own.setdefault(o.ticker, o.bucket)
+    for i, p in enumerate(carried):
+        first.setdefault(p.order.ticker, i)
+        own.setdefault(p.order.ticker, p.order.bucket)
+    risk = {v.ticker for v in review.verdicts if v.status == "RISK_SELL"}
+    kept: dict[int, Pending] = {}
+    submit: list[Order] = []
+    for o in review.orders:
+        i = None if o.ticker in risk else first[o.ticker]
+        if i is not None:
+            kept[i] = replace(carried[i], order=replace(carried[i].order, qty=o.qty, stop=o.stop))
+        else:
+            submit.append(Order(o.ticker, own.get(o.ticker) or bucket.get(o.ticker, FALLBACK_BUCKET), o.side, o.qty, o.reason,
+                                o.priority, o.stop))
+    return [kept[i] for i in sorted(kept)], submit
 
 
 def _signal(sig: dict, review: Review, account: Account) -> dict:
@@ -200,19 +239,22 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessi
             result.restarts.append(asof)
         a, surv = feed.at(asof), surveillance(asof)
         book = risk_facts.session(feed, ledger, asof, cash, guard.series, cal)
-        surv_facts, members = risk_facts.surveillance(surv, asof), a.members()
+        surv_facts, members = risk_facts.surveillance(surv, asof, cal), a.members()
         limits = _once(partial(guard.limits, feed, book, members, surv_facts, stops))
         decision = strategy.on_session(View(a, cash, cal, surv, ledger.book, broker.open_orders,
                                             portfolio_view(ledger, feed, asof, broker.open_orders), limits))
         stops = dict(decision.stops)
-        review = guard.review(feed, book, members, surv_facts, decision)
+        carried = _carried(decision.orders, broker.pending())
+        review = guard.review(feed, book, members, surv_facts, _proposal(decision.orders, carried, stops), stops)
         guard.series.record(book)
         sig = decision.signal
         if sig is not None:
             execution_date = sig["executionDate"]
         else:
             execution_date = sessions[n] if n < len(sessions) else cal.execution_date(date.fromisoformat(asof)).isoformat()
-        broker.submit(asof, execution_date, _orders(review, decision, guard.bucket))
+        kept, new = _queue(review, decision.orders, carried, guard.bucket)
+        broker.requeue(kept)
+        broker.submit(asof, execution_date, new)
         rows.append({**decision.nav_row, "rung": review.limits.drawdown.rung})
         gap = {f"BENCH_GAP:{asof}"} if asof in feed.carried else set()  # the index had no row: the previous close was carried
         result.warnings.update(set(fill_warnings) | set(decision.warnings) | set(ledger.warnings) | set(review.warnings) | gap)

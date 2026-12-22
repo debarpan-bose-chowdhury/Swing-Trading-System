@@ -19,10 +19,13 @@ DAYS = weekdays("2024-01-01", 30)
 
 
 class Cal:
-    """A calendar whose rebalance day is every Friday."""
+    """A calendar whose rebalance day is every Friday; every weekday trades."""
 
     def live_rebalance_date(self, d):
         return d if d.weekday() == 4 else None
+
+    def sessions_between(self, after, through):
+        return [d for d in weekdays(after, 40) if after < d <= through]
 
 
 def series(ticker: str, closes: list[float], volume: float = 1000.0, days: list[str] = DAYS) -> pd.DataFrame:
@@ -60,7 +63,7 @@ class FactsTests(unittest.TestCase):
         self.assertEqual(s.held, (("AAA", 10, 30.0), ("GAP", 4, None)))
         expected, _ = nav_row(day, 10 * 30.0 + 4 * 50.0, self.ledger.cash, 0.0, None)
         self.assertEqual(s.row, expected)  # the stale name at its last close, as decide values it
-        f = risk_facts.facts(self.feed, s, self.feed.at(day).members(), risk_facts.surveillance(surv_proxy.no_surveillance(day), day),
+        f = risk_facts.facts(self.feed, s, self.feed.at(day).members(), risk_facts.surveillance(surv_proxy.no_surveillance(day), day, Cal()),
                              {"AAA": 27.0}, ["NEW", "AAA"], 20, risk_facts.Charges({}))
         self.assertEqual((f.asof, f.nav, f.cash, f.own), (day, s.row["nav"], self.ledger.cash, frozenset()))
         self.assertEqual([(h.ticker, h.qty, h.close, h.stop) for h in f.holdings], [("AAA", 10, 30.0, 27.0), ("GAP", 4, None, None)])
@@ -86,6 +89,17 @@ class FactsTests(unittest.TestCase):
         self.assertEqual(risk_facts.median_value(self.feed, "AAA", DAYS[0], 20), 1000.0)  # one row so far
         self.assertIsNone(risk_facts.median_value(self.feed, "NOPE", day, 20))
 
+    def test_adv_reaches_back_past_untraded_rows(self):
+        """Rows without a traded Close are skipped, however many: the window reaches back until it holds n traded rows."""
+        closes = [10.0 + i for i in range(len(DAYS))]
+        for i in (*range(12, 24), 5, 7):
+            closes[i] = math.nan if i % 2 else 0.0
+        index = series("^NSEI", [100.0] * len(DAYS))
+        feed = Feed(pit.PitData({"AAA": series("AAA", closes, volume=100.0)}, index, {"LargeCap": ["AAA"]}))
+        for day, n in ((DAYS[25], 5), (DAYS[23], 3), (DAYS[23], 20), (DAYS[29], 7)):
+            upto = [c * 100.0 for c, d in zip(closes, DAYS, strict=True) if d <= day and math.isfinite(c) and c > 0][-n:]
+            self.assertEqual(risk_facts.median_value(feed, "AAA", day, n), float(pd.Series(upto).median()), (day, n))
+
     def test_charges_are_the_analyst_cost_model(self):
         cfg = APP_CFG["costs"]
         charges = risk_facts.Charges(cfg)
@@ -95,27 +109,29 @@ class FactsTests(unittest.TestCase):
 
 class SurveillanceTests(unittest.TestCase):
     def test_the_placeholder_is_fresh_and_flags_nothing(self):
-        s = risk_facts.surveillance(surv_proxy.no_surveillance(DAYS[3]), DAYS[3])
+        s = risk_facts.surveillance(surv_proxy.no_surveillance(DAYS[3]), DAYS[3], Cal())
         self.assertEqual((s.asof, s.age_days, s.entry_blocked, dict(s.band_pct)), (DAYS[3], 0, frozenset(), {}))
         self.assertEqual({k: set(v) for k, v in s.exit_lists.items()}, {"GSM": set(), "T2T": set()})
 
     def test_the_proxy_dict_as_exit_lists_entry_blocks_and_bands(self):
         d = surv_proxy.no_surveillance(DAYS[3])
         d["data"].update(asm={"LT": {"A1": 1, "A0": 0}, "ST": {"A2": 2}}, gsm={"G": 1}, t2t=["T"], bandPct={"B": 5.0})
-        s = risk_facts.surveillance(d, DAYS[3])
+        s = risk_facts.surveillance(d, DAYS[3], Cal())
         self.assertEqual((s.exit_lists["GSM"], s.exit_lists["T2T"]), (frozenset({"G"}), frozenset({"T"})))
         self.assertEqual(s.entry_blocked, frozenset({"A1", "A2", "G", "T"}))  # ASM stage 1 or more blocks entries only
         self.assertEqual(dict(s.band_pct), {"B": 5.0})
 
     def test_no_lists_is_no_data_not_an_empty_list(self):
         for d in (None, {"data": None, "status": "missing", "asOf": None}):
-            s = risk_facts.surveillance(d, DAYS[3])
+            s = risk_facts.surveillance(d, DAYS[3], Cal())
             self.assertIsNone(s.age_days)
             self.assertIsNone(s.asof)
 
-    def test_lists_of_another_day_are_not_todays(self):
-        d = surv_proxy.no_surveillance(DAYS[2])
-        self.assertIsNone(risk_facts.surveillance(d, DAYS[3]).age_days)
+    def test_older_lists_get_their_age_in_trading_days(self):
+        """As the live adapter counts it: the trading days after the lists' day up to the session (a weekend is no session)."""
+        self.assertEqual(risk_facts.surveillance(surv_proxy.no_surveillance(DAYS[2]), DAYS[3], Cal()).age_days, 1)
+        self.assertEqual(DAYS[4], "2024-01-05")  # a Friday
+        self.assertEqual(risk_facts.surveillance(surv_proxy.no_surveillance(DAYS[4]), DAYS[6], Cal()).age_days, 2)
 
 
 class NoLookAheadTests(unittest.TestCase):

@@ -60,7 +60,7 @@ def deferrals(ctx: Context, held: list[dict], st: dict, cands: dict, drops: dict
         reason = drops[t] if drops is not None else "NOT_SELECTED"
         if reason != "NOT_SELECTED":
             add(cands, t, f"DROP_{reason}", p["qty"], {"dropReason": reason})
-        elif t in cands:  # a STOP, ladder, regime-cap or surveillance exit sells it now, with that reason
+        elif t in cands:  # a STOP or regime-cap exit sells it now, with that reason
             add(cands, t, "DROP_NOT_SELECTED", p["qty"], {"dropReason": "NOT_SELECTED"})
         else:
             decision, info = deferral(ctx, p, row)

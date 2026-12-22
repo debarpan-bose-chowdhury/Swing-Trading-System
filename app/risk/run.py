@@ -1,9 +1,14 @@
-"""Run: gate, then live_rules' decide (NAV, exits, sizing on rebalance days), signal file, shadow portfolio update, housekeeping."""
+"""Run: gate, then live_rules' decide (NAV, exits, sizing on rebalance days), signal file, shadow portfolio update, housekeeping.
+
+Off until the risk plan's Task 9: `python -m app.risk.run` refuses (exit 1, one line, before any fetch or write; --check and --help
+still work), because live_rules now sizes with no account limits and nothing reviews its orders here yet. run() is the code Task 9
+rewires to the risk manager's review."""
 
 import json
 import logging
 import re
 import shutil
+import sys
 import uuid
 from collections import Counter
 from datetime import date, datetime, time, timedelta
@@ -11,7 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.cli import Gate
+from app.cli import FAILED, Gate
 from app.risk import nav, shadow, surveillance
 from app.risk.common import (
     RETRY_MINUTES,
@@ -273,5 +278,15 @@ def digest(sig: dict, notes: list[str]) -> list[str]:
     return lines + notes
 
 
+LIVE_OFF = ("the live run is off until the risk manager reviews its orders (risk plan Task 9): live_rules would size them with no "
+            "account limits; nothing fetched or written")
+
+
+def refuse(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> None:
+    """The live entry point until Task 9: one error line and exit 1 (run_stage's read-only path: no lock, log file, status or mail)."""
+    log.error(LIVE_OFF)
+    sys.exit(FAILED)
+
+
 if __name__ == "__main__":
-    run_stage("run", run, check_config=check_config)
+    run_stage("run", refuse, check_config=check_config, read_only=lambda args: True)
