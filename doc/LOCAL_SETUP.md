@@ -81,7 +81,7 @@ must be outside OneDrive and outside the repo (`doc/portfolio/guide.md` section 
 
 ## 6. Configure (`app/config/`)
 
-1. `analyst.json`: the committed file holds the owner's values. Set `capital.floatingCapitalInr` to your own capital and check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
+1. `analyst.json`: the committed file holds the owner's values. Check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
 2. `risk.json`: check the limits against your capital (minimum order, name caps, heat cap). Its `surveillance.sources` is no longer read: the lists come from the market data store.
 3. `cash_flows.csv`: header-only; add an `OPENING` row before the first portfolio sync. Header: `date,type,amount_inr,note`.
 4. `seed_positions.csv`: add existing holdings if any, with `part` `own` on the ones that are not the strategy's (`doc/portfolio/guide.md` section 4).

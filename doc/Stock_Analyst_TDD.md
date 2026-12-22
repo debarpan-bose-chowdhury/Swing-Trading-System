@@ -395,8 +395,8 @@ Holdings come from the portfolio record's strategy part (D38). If its latest goo
     "pendingRemainingDays": 7, "persistenceWeeks": 2
   },
   "capital": {
-    "floatingInr": 250000.0, "investedCostInr": 410000.0,
-    "investedMarketValueInr": 437500.0, "totalInr": 660000.0, "holdingsAsOf": "2026-10-02"
+    "cashInr": 250000.0, "investedCostInr": 410000.0,
+    "investedMarketValueInr": 437500.0, "navInr": 687500.0, "holdingsAsOf": "2026-10-02"
   },
   "composition": { "LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2 },
   "limits": { "maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5 },
@@ -431,7 +431,7 @@ The values above are illustrative.
 
 **Universe.** universe counts the bucket's symbols, universeFile is the date of the bucket file they came from (null for a bucket not selected from that has no usable file) and universeSymbols lists them, sorted, so a replay can rebuild the universe after the Cleaner deletes the file. The two keys came without a schema version change: the Risk Manager and the backtest's parity read neither.
 
-**Capital.** investedCostInr is the cost basis of tracked holdings (D21). floatingInr is the manual capital.floatingCapitalInr from config, re-read on every run. totalInr is their sum.
+**Capital.** investedCostInr is the cost basis of tracked holdings (D21). cashInr is the strategy part's cash in the portfolio record and navInr its NAV (cash plus the holdings' market value); both are null while the record has no sync. The NAV is the only capital figure: `capital.floatingCapitalInr` was removed (22 Dec 2026, PR 37 review). Nothing sizes from this block; the Risk Manager sizes from the record's NAV.
 
 ### Consumer rules
 
@@ -531,7 +531,6 @@ Since 21 Dec 2026 (D39) the file has no `broker` or `ledger` block, `capital.ign
     "maxRetries": 3, "backoffSeconds": [2, 4, 8],
     "loginAttempts": 3, "loginRetryGapSeconds": 60
   },
-  "capital": { "floatingCapitalInr": 0, "ignoreSymbols": [] },
   "limits": { "maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5 },
   "composition": { "LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2 },
   "rebalance": { "schedule": "weekly", "execution": "monday_open" },
@@ -591,7 +590,6 @@ Since 21 Dec 2026 (D39) the file has no `broker` or `ledger` block, `capital.ign
 | regime.persistenceWeeks | Integer of 1 or more |
 | strategies | Only the regimes BULL, TREND, WEAK, BEAR; every bucket named in composition present for every regime; top_n integer of 0 or more, lookback and stock_trend_ma integers of 1 or more |
 | rebalance | Only weekly and monday_open are accepted in this version. monday_open means the first NSE trading day after the rebalance date, at the open |
-| capital.floatingCapitalInr | Number of 0 or more, re-read on every run |
 | costs | Every rate a number of 0 or more |
 
 ## Failure modes

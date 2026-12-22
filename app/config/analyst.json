@@ -1,6 +1,5 @@
 {
   "placeholders": false,
-  "capital": { "floatingCapitalInr": 100000 },
   "limits": { "maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5 },
   "composition": { "LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2 },
   "rebalance": { "schedule": "weekly", "execution": "monday_open" },

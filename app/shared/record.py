@@ -3,7 +3,8 @@
 - Reading: the strategy part's open book as the old book.csv columns, its cash and external flows, Deba's own holdings, the
   realised journal and the fills as the frames the evaluator and the tax estimate read, and the sync status the gates read.
 - Writing: the risk run's day as events: each signal action an Intent (the record's open orders, which route the next fills to
-  the strategy part), and the NAV row a Valued event. A forced rerun first reverses that day's earlier Intents and Valued.
+  the strategy part), and the NAV row a Valued event (nav_history reads them back: the strategy's one NAV history). A forced
+  rerun first reverses that day's earlier Intents and Valued.
 
 The record's home comes from the portfolio's config (PORTFOLIO_HOME, else portfolio/config.json).
 """
@@ -77,6 +78,19 @@ def fills_frame(record: Record, book: Book, part: str = "strategy", upto: str | 
     return pd.DataFrame(rows, columns=FILL_COLS).astype({"qty": "int64", "price": "float64"})
 
 
+NAV_COLS = ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"]
+
+
+def nav_history(book: Book) -> pd.DataFrame:
+    """The strategy's NAV rows, one per day the risk run valued it (its Valued events, not reversed), oldest first: the one NAV
+    history (it replaced nav_actual.csv and nav_shadow.csv)."""
+    rows = [{"date": d, "positions_value": v.get("positionsValue"), "cash": v.get("cash", float(v.get("nav")) - float(v.get("positionsValue"))),
+             "nav": v.get("nav"), "flow": v.get("flow"), "twr_index": v.get("twrIndex"), "bench_close": v.get("benchClose"),
+             "active_regime": v.get("activeRegime"), "rung": v.get("rung")} for d, v in sorted(book.valuations.items())]
+    df = pd.DataFrame(rows, columns=NAV_COLS)
+    return df.astype(dict.fromkeys(NAV_COLS[1:7], "float64")).astype({"rung": "Int64"})
+
+
 def _tag(run_id: str) -> str:
     return hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
 
@@ -99,6 +113,7 @@ def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, 
     execution = signal["executionDate"]
     expires = (date.fromisoformat(execution) + timedelta(days=carry_days)).isoformat()
     intent_source = "SIMULATED" if record.name == SHADOW else "MANUAL"
+    run_id = f"{run_id}-{record.name}"  # the events carry their run row's id
 
     def build(rec: Record) -> list[Event]:
         events = []
@@ -111,7 +126,9 @@ def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, 
         priced = {t: float(c) for t, c in closes.items() if c and c > 0}
         events.append(Event(rec.name, "strategy", asof, "Valued", f"VAL-{asof}-{tag}",
                             {"closes": priced, "positionsValue": float(nav_row["positions_value"]), "nav": float(nav_row["nav"]),
-                             "flow": float(nav_row["flow"]), "twrIndex": float(nav_row["twr_index"])}, "MANUAL", run_id))
+                             "flow": float(nav_row["flow"]), "twrIndex": float(nav_row["twr_index"]), "cash": float(nav_row["cash"]),
+                             "benchClose": float(nav_row["bench_close"]), "activeRegime": str(nav_row["active_regime"]),
+                             "rung": int(nav_row["rung"])}, "MANUAL", run_id))
         return events
 
-    return record.record_with(build, RunRecord(run_id + f"-{record.name}", "risk", started, finished, "ok", {"day": asof, "actions": len(pairs)}))
+    return record.record_with(build, RunRecord(run_id, "risk", started, finished, "ok", {"day": asof, "actions": len(pairs)}))

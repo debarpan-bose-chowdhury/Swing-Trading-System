@@ -70,7 +70,6 @@ class ValidationTests(unittest.TestCase):
 
     def test_rebalance_capital_and_costs(self):
         self.bad(lambda c: c["rebalance"].update(schedule="daily"))
-        self.bad(lambda c: c["capital"].update(floatingCapitalInr=-1))
         self.bad(lambda c: c["costs"].update(sttPct=-0.1))
         self.bad(lambda c: c["costs"]["brokerage"].update(pct="x"))
 

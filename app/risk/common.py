@@ -302,7 +302,7 @@ class Account:
 
     name: str
     state: Path
-    nav_file: Path
+    navs: pd.DataFrame  # its NAV history up to the day (the record's Valued events)
     signals: Path
     book: pd.DataFrame
     cash: float

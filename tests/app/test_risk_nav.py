@@ -66,26 +66,6 @@ class NavRowTests(Env):
         self.assertFalse(nav.nav_row("d", 800.0, 400.0, 200.0, self.prev(1000.0))[1])  # explained by a flow
         self.assertFalse(nav.nav_row("d", 700.0, 400.0, 0.0, self.prev(1000.0))[1])  # +10%
 
-    def test_nav_rows_are_replaced_by_date(self):
-        path = self.risk / "nav" / "nav_actual.csv"
-        row = {
-            "date": "2026-09-24",
-            "positions_value": 1.0,
-            "cash": 2.0,
-            "nav": 3.0,
-            "flow": 0.0,
-            "twr_index": 1.0,
-            "bench_close": 1.0,
-            "active_regime": "BULL",
-            "rung": 0,
-        }
-        nav.upsert_nav(path, row)
-        nav.upsert_nav(path, {**row, "date": "2026-09-25"})
-        nav.upsert_nav(path, {**row, "nav": 9.0})
-        df = nav.read_nav(path)
-        self.assertEqual(list(df.date), ["2026-09-24", "2026-09-25"])
-        self.assertEqual(df.nav.iloc[0], 9.0)
-
 
 if __name__ == "__main__":
     unittest.main()

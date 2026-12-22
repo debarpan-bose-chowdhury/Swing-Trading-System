@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.risk import nav as navmod
 from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json_or_none, read_table
 from app.risk.tax import TRUSTED, fy
+from app.shared import record
 from app.shared.clock import iso
 
 TRADED_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # the fill kinds (app.shared.record.fills_frame) that moved money; a seed predates the record
@@ -106,10 +106,15 @@ def regime_stats(df: pd.DataFrame, rf: float, days: int = DAYS) -> dict:
     return {"byRegime": out, "dominant": dominant}
 
 
+def nav_histories() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(actual, shadow) NAV histories from the portfolio record (the shadow's is empty while the record holds none)."""
+    with record.open_record(record.LIVE) as live, record.open_record(record.SHADOW) as sh:
+        return record.nav_history(live.book()), record.nav_history(sh.book())
+
+
 def frames(cfg: dict) -> pd.DataFrame:
     """Daily returns of actual, shadow and the benchmark with the active regime, indexed by date."""
-    risk = Path(cfg["paths"]["risk"])
-    a, s = navmod.read_nav(risk / "nav" / "nav_actual.csv"), navmod.read_nav(risk / "nav" / "nav_shadow.csv")
+    a, s = nav_histories()
     df = pd.DataFrame({"actual": a.set_index("date").twr_index.pct_change(), "bench": a.set_index("date").bench_close.pct_change(),
                        "regime": a.set_index("date").active_regime})
     df["shadow"] = s.set_index("date").twr_index.pct_change() if len(s) else np.nan
@@ -222,7 +227,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
 
 def build(cfg: dict, cal, asof: str, journal: pd.DataFrame, fills: pd.DataFrame, positions: pd.DataFrame) -> dict:
     """The weekly stats report: every window for actual, shadow and the benchmark, plus per-symbol, trade and rule figures."""
-    navs = navmod.read_nav(Path(cfg["paths"]["risk"]) / "nav" / "nav_actual.csv")
+    navs = nav_histories()[0]
     df = frames(cfg)
     return {"asOf": asof, "benchmark": cfg["evaluator"]["benchmark"],
             "benchmarkNote": f"{cfg['evaluator']['benchmark']} is a price index: alpha is flattered by the dividends it omits",

@@ -7,7 +7,7 @@ from datetime import datetime
 import pandas as pd
 
 from app.cli import Gate
-from app.risk import evaluator, nav, tax
+from app.risk import evaluator, tax
 from app.risk.common import SESSION_FINAL, WEEKDAYS, Report, read_json_or_none, risk_dir, run_stage, write_json
 from app.risk.run import final_attempt
 from app.shared import market, record
@@ -38,7 +38,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
             raise
         report.error = f"no NAV rows for {asof}: {g}"
         return
-    rows = {name: nav.read_nav(risk / "nav" / f"nav_{name}.csv") for name in ("actual", "shadow")}
+    rows = dict(zip(("actual", "shadow"), evaluator.nav_histories(), strict=True))
     missing = [n for n, df in rows.items() if (n == "actual" or cfg["shadow"]["enabled"]) and asof not in set(df.date)]
     if missing:
         report.error = f"NAV row for {asof} missing in: {', '.join(missing)}"
