@@ -4,14 +4,16 @@ the time-weighted index), its own part's tickers, and the record's cost model as
 The NAV and the index are the strategy part's only: the own part is never in NAV (portfolio.core.view) and the record's Valued
 rows are the strategy part's NAV (app.shared.record.record_signal). The session's own index point is not in the record yet (the
 live run writes it after the review), so it is computed here with the portfolio core's rule (nav_row, flow_between): the drawdown
-and volatility caps see today's close, as the old ladder did."""
+and volatility caps see today's close, as the old ladder did. The book is replayed once per Record (the first call that needs
+it), and the view is built from that book with the portfolio core's view rule (view_of), so one facts_for replays it once."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from portfolio.api import charges, open_portfolio
+from portfolio.api import Book, charges, open_portfolio
 from portfolio.core.valuation import flow_between, nav_row
+from portfolio.core.view import view_of
 
 
 @dataclass(frozen=True)
@@ -27,10 +29,17 @@ class StrategyPart:
 
 
 class Record:
-    """One portfolio of the record at home (default: the portfolio's configured home), opened read-only."""
+    """One portfolio of the record at home (default: the portfolio's configured home), opened read-only; its book is read once,
+    as it is when first needed (a Record lives for one review)."""
 
     def __init__(self, name: str, home: Path | None = None) -> None:
         self._p = open_portfolio(name, home, readonly=True)
+        self._book: Book | None = None
+
+    def _the_book(self) -> Book:
+        if self._book is None:
+            self._book = self._p.book()
+        return self._book
 
     def close(self) -> None:
         self._p.close()
@@ -43,15 +52,15 @@ class Record:
 
     def tickers(self) -> tuple[frozenset[str], frozenset[str]]:
         """(the strategy part's tickers, the own part's tickers) held now."""
-        book = self._p.book()
+        book = self._the_book()
         return frozenset(book.positions("strategy")), frozenset(book.positions("own"))
 
     def strategy_part(self, asof: str, closes: Mapping[str, float], last: Mapping[str, float]) -> StrategyPart:
         """The strategy part on asof, valued at closes (ticker -> the session's close), else last (ticker -> the last close before
         it), else the average cost. The index is the record's Valued rows before asof, then asof's point by nav_row: 1.0 on the
         first day, else the last row's index x (NAV - the flows since) / its NAV."""
-        book = self._p.book()
-        view = self._p.view(asof, closes, last)
+        book = self._the_book()
+        view = view_of(book, asof, closes, (), last)  # no valuations: the view's own index is unused, the index is built below
         prior = sorted((day, e) for day, e in book.valuations.items() if day < asof)
         prev = None
         flow = 0.0

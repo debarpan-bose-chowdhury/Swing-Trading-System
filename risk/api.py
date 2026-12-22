@@ -4,7 +4,7 @@
     facts = api.facts_for("live", asof, stops, account=accepted.account, candidates=buy_list,
                           bucket_rules=filter_block, charges_cfg=portfolio_cfg)
     result = api.review(accepted.account, proposal, facts)     # every order approved, trimmed or refused, plus risk sells
-    api.record_review(None, "live", asof, run_id, result)       # appended to RISK_HOME/risk.sqlite
+    api.record_review("live", asof, run_id, result)             # appended to RISK_HOME/risk.sqlite (or home=...)
 
 review and limits are risk.core.manager's; facts_for reads the portfolio record and the market data store through the adapters.
 The caller passes what risk does not own: the cap bucket rules (the metadata config's filter block) and the portfolio config that
@@ -68,7 +68,7 @@ def review_json(result: Review) -> str:
     return json.dumps(_plain(result), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def record_review(home: Path | None, portfolio: str, asof: str, run_id: str, result: Review) -> None:
+def record_review(portfolio: str, asof: str, run_id: str, result: Review, *, home: Path | None = None) -> None:
     """Appends the review of portfolio on asof in run run_id to the record at home (default: RISK_HOME, checked). The same review
     again adds nothing; another one for the same portfolio, session and run is Refused."""
     with RiskStore.open(_home(home), readonly=False) as store:

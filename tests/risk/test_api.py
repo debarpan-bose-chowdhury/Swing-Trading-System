@@ -80,14 +80,14 @@ def test_review_json_refuses_nan():
 def test_record_review_appends_once(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     result = a_review()
-    api.record_review(home, "live", "2026-12-22", "run-1", result)
-    api.record_review(home, "live", "2026-12-22", "run-1", result)  # the same review again adds nothing
+    api.record_review("live", "2026-12-22", "run-1", result, home=home)
+    api.record_review("live", "2026-12-22", "run-1", result, home=home)  # the same review again adds nothing
     assert stored(home) == [("live", "2026-12-22", "run-1", api.review_json(result))]
     other = api.review(account(), [], facts())
     with pytest.raises(Refused, match="already recorded with other content"):
-        api.record_review(home, "live", "2026-12-22", "run-1", other)
+        api.record_review("live", "2026-12-22", "run-1", other, home=home)
     monkeypatch.setenv("RISK_HOME", str(home))
-    api.record_review(None, "paper-simple", "2026-12-22", "run-1", other)
+    api.record_review("paper-simple", "2026-12-22", "run-1", other)  # home defaults to RISK_HOME
     assert [r[0] for r in stored(home)] == ["live", "paper-simple"]
     with RiskStore.open(home) as store:
         assert store.verify() == []

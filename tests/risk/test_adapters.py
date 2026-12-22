@@ -1,6 +1,7 @@
 """The adapters and facts_for against a temp portfolio record and a small market data store built from the marketdata suite's fake
 market (tests/marketdata/fakes.py): the strategy part only (the own part out of NAV, its tickers in own), the session's raw closes,
-a suspended holding (no row today), ADV, buckets, surveillance lists and their age, the rebalance dates and the cost model."""
+a suspended holding (no row today, or none for months), ADV, buckets, surveillance lists and their age, the rebalance dates, the
+cost model and the default store (opened at MARKETDATA_HOME)."""
 
 import json
 from pathlib import Path
@@ -24,15 +25,16 @@ RULES = {"minInceptionDays": 30, "capBuckets": [{"name": "LargeCap", "minMarketC
 CHARGES_CFG = {"costsFile": str(REPO / "app" / "config" / "analyst.json"),
                "segmentCosts": json.loads((REPO / "portfolio" / "config.json").read_text(encoding="utf-8"))["segmentCosts"]}
 STOPS = {"S00": 90.0}
+LONG_HALT = "2026-08-16"  # S10 has no bars from here: suspended 120 days before LAST, far outside the ADV window read
 
 
 @pytest.fixture(scope="module")
 def fake():
-    return Market(ist(LAST), stocks=12, halted={"S09": LAST})  # S09: suspended on LAST (no row), still listed
+    return Market(ist(LAST), stocks=12, halted={"S09": LAST, "S10": LONG_HALT})  # suspended (no rows from then), still listed
 
 
 @pytest.fixture(scope="module")
-def md(tmp_path_factory, fake):
+def md_home(tmp_path_factory, fake):
     home = tmp_path_factory.mktemp("store")
     build(home, LAST, market=fake)
     store = Store.open(home, read_only=False, now=lambda: ist(LAST))
@@ -42,7 +44,12 @@ def md(tmp_path_factory, fake):
         w.upsert_surveillance(pd.DataFrame({"date": [EARLIER], "list": ["ASM"], "symbol": ["S11"], "stage": ["1"]}), "nse_site")
     store.finish_run(2, "ok")
     store.close()
-    m = MarketData.open(home, config())
+    return home
+
+
+@pytest.fixture(scope="module")
+def md(md_home):
+    m = MarketData.open(md_home, config())
     yield m
     m.close()
 
@@ -156,3 +163,37 @@ def test_facts_feed_a_review(record, md):
 def test_facts_for_leaves_a_given_store_open(record, md):
     facts(record, md)
     assert md.date == LAST
+
+
+def test_a_holding_suspended_for_months_is_valued_at_its_last_close(tmp_path, md, fake):
+    """S10 last traded 120 days ago, outside the ADV window: its NAV is its last traded close, never its average cost."""
+    home = tmp_path / "halted"
+    with open_portfolio("live", home, readonly=False) as p:
+        p.record([Event("live", "strategy", "2026-05-04", "CashFlow", "OPEN", {"type": "OPENING", "amount": 50_000.0}, "MANUAL"),
+                  Event("live", "strategy", "2026-05-04", "Buy", "B-S10", {"ticker": "S10", "qty": 4, "price": 1.0, "charges": 0.0,
+                                                                          "cashDelta": -4.0}, "FILL")], run(1))
+    b = fake.bars
+    rows = b[(b.symbol == "S10") & (b.date < LONG_HALT)]
+    last_day, last_close = str(rows.date.iloc[-1]), float(rows.close.iloc[-1])
+    assert (pd.Timestamp(LAST) - pd.Timestamp(last_day)).days >= 120 and last_close != 1.0
+    f = facts(home, md, candidates=())
+    assert f.nav == pytest.approx(49_996.0 + 4 * last_close)
+    assert [(h.ticker, h.close) for h in f.holdings] == [("S10", None)] and "S10" not in f.adv_value
+
+
+def test_facts_for_opens_the_store_at_marketdata_home_by_default(record, md, md_home, monkeypatch):
+    monkeypatch.setenv("MARKETDATA_HOME", str(md_home))
+    kw = {"account": account(), "candidates": ("S01",), "bucket_rules": RULES, "charges_cfg": CHARGES_CFG}
+    own = api.facts_for("live", LAST, STOPS, home_record=record, **kw)
+    given = api.facts_for("live", LAST, STOPS, home_record=record, md=md, **kw)
+    assert (own.nav, own.holdings, dict(own.closes), dict(own.adv_value), dict(own.bucket), own.surveillance) == (
+        given.nav, given.holdings, dict(given.closes), dict(given.adv_value), dict(given.bucket), given.surveillance)
+
+
+def test_facts_for_replays_the_book_once(record, md, monkeypatch):
+    from portfolio.api import Portfolio
+
+    calls, book = [], Portfolio.book
+    monkeypatch.setattr(Portfolio, "book", lambda self, upto=None: calls.append(upto) or book(self, upto))
+    facts(record, md)
+    assert calls == [None]

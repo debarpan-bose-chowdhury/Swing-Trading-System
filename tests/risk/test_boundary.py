@@ -1,6 +1,6 @@
 """The import boundary (CONVENTIONS §7, design §4): risk/core is pure (the standard library and risk.core only); nothing in risk/
 imports app, backtest or hpo; the portfolio record and the market data store are read only through their public APIs, only in
-risk/adapters/ (the portfolio adapter also uses the portfolio core's NAV and index rule, so that rule has one implementation);
+risk/adapters/ (the portfolio adapter also uses the portfolio core's NAV and index rule and its view rule, so each rule has one implementation);
 pandas only in the market data adapter; no strategy under app/strategy/ imports risk."""
 
 import sys
@@ -11,7 +11,7 @@ from tests.portfolio.test_boundary import imported_modules, within
 REPO = Path(__file__).resolve().parents[2]
 PKG = REPO / "risk"
 SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache"}
-ONLY_IN = {"portfolio.api": "adapters/portfolio.py", "portfolio.core.valuation": "adapters/portfolio.py",
+ONLY_IN = {"portfolio.api": "adapters/portfolio.py", "portfolio.core.valuation": "adapters/portfolio.py", "portfolio.core.view": "adapters/portfolio.py",
            "marketdata.api": "adapters/marketdata.py", "pandas": "adapters/marketdata.py"}
 
 
