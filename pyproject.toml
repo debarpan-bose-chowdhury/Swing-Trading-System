@@ -45,4 +45,4 @@ ignore = ["E731", "SIM108", "SIM117", "C408"]  # house style: named lambdas, mul
 "{app/stage,app/analyst/probe,app/analyst/signals,app/risk/probe,backtest/bench,backtest/checks,backtest/parity,backtest/run,backtest/surv_proxy,backtest/xcheck,hpo/run,marketdata/__main__,marketdata/cli,marketdata/services/schedule,portfolio/cli,tests/portfolio_e2e/__main__,tests/portfolio_e2e/bench}.py" = ["T20"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "backtest", "hpo", "marketdata", "portfolio", "tests"]
+known-first-party = ["app", "backtest", "hpo", "marketdata", "portfolio", "risk", "tests"]
