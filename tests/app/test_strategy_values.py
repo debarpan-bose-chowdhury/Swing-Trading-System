@@ -1,13 +1,12 @@
 """Values files: a strategy's own settings (STRATEGY_KEYS) split out of the risk and analyst configs and merged back in, each
 setting in one place (a key in both the base config and the values raises, naming it); x.y.z versions that the account's pins
-match; the config loaders taking values."""
+match; the analyst loader taking values."""
 
 import copy
 import re
 import unittest
 
 from app.analyst import common as analyst_common
-from app.risk import common as risk_common
 from app.strategy import values
 from app.strategy.live_rules import LiveRules
 from app.strategy.registry import CLASSES
@@ -52,10 +51,9 @@ class SplitMergeTests(unittest.TestCase):
                 cls = CLASSES["live_rules" if name == "live" else "simple"]
                 split = values.split(risk, analyst, cls)
                 base_risk, base_analyst = values.remove(risk, analyst, cls)
-                self.assertNotIn("stops", base_risk)
-                self.assertNotIn("sizing", base_risk)  # every sizing key left is the strategy's (the account limits are account.json's)
-                self.assertIn("surveillance", base_risk)  # a live-stage setting stays (the account limits are account.json's)
-                self.assertEqual(set(base_risk["tax"]), {"rates"})  # tax rates are not the strategy's
+                # what is left of the risk config is derived (the cap buckets, the Analyst's costs): every risk setting is the strategy's
+                self.assertEqual(set(base_risk), {"buckets", "costs"})
+                self.assertFalse(set(base_analyst) & {"strategies", "selector", "regime", "composition", "rebalance"})
                 self.assertEqual(values.merge(base_risk, base_analyst, split), (risk, analyst))
 
     def test_merge_with_no_values_is_a_copy_of_the_base(self):
@@ -99,15 +97,13 @@ class SplitMergeTests(unittest.TestCase):
 
 
 class LoaderTests(unittest.TestCase):
-    def test_loaders_merge_values_and_refuse_a_duplicate(self):
-        self.assertEqual(risk_common.load_config("run", values={}), risk_common.load_config("run"))
-        self.assertEqual(analyst_common.load_config(values={"risk": {}, "analyst": {}}), analyst_common.load_config())
+    def test_the_analyst_loader_merges_values_and_refuses_a_duplicate(self):
         risk, analyst = live_configs()
         split = values.split(risk, analyst, LiveRules)
-        with self.assertRaisesRegex(ValueError, re.escape("risk.stops")):  # today's risk.json still holds live_rules' keys
-            risk_common.load_config("run", values=split)
-        with self.assertRaisesRegex(ValueError, re.escape("analyst.strategies")):
-            analyst_common.load_config(values=split)
+        self.assertEqual(analyst_common.load_config(split), analyst)
+        self.assertFalse({path.split(".")[0] for part, path in LiveRules.STRATEGY_KEYS if part == "analyst"} & set(analyst_common.load_base()))
+        with self.assertRaisesRegex(ValueError, re.escape("analyst.signals")):  # analyst.json's own setting
+            analyst_common.load_config({"analyst": {"signals": {"retryEveryMinutes": 5}}})
 
 
 class VersionTests(unittest.TestCase):

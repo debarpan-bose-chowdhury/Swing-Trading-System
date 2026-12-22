@@ -12,7 +12,7 @@ from backtest import tax
 from backtest.engine import analyzer
 from portfolio.sim import FILL_COLS
 from tests.backtest.engine.test_golden import STORED, stored
-from tests.backtest.helpers import Engine, repo_config
+from tests.backtest.helpers import LIVE_SETTINGS, Engine, repo_config
 
 SCHEDULE = repo_config()["tax"]["schedule"]
 DAYS6 = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
@@ -163,7 +163,7 @@ class AgainstOldReport(Engine):
         self.assertEqual(list(new.fills.columns), FILL_COLS)
         tax.post_tax_curve(new.nav, tax.assess(tax.lots(new.fills), schedule))
 
-        rf, days = self.risk["evaluator"]["riskFreeRatePct"], evaluator.days_of(self.risk)
+        rf, days = LIVE_SETTINGS["evaluator"]["riskFreeRatePct"], evaluator.days_of(LIVE_SETTINGS)
         bench = pd.Series(old_nav.bench_close.to_numpy(float), index=old_nav.date)
         pre = analyzer.metrics(old_nav, bench, rf, old_fills, days=days)
         after = analyzer.metrics(post, bench, rf, old_fills, days=days)

@@ -22,13 +22,14 @@ from app.analyst import costs
 from app.live import common as live_common
 from app.live import run as risk_run
 from app.live import surveillance as risk_surveillance
-from app.risk.common import Account, Context, Report, load_config
+from app.risk.common import Account, Context, Report
 from app.shared import market, record
 from app.shared.clock import IST
 from app.shared.files import read_json_or_none
 from app.shared.market import COLS
-from app.strategy import registry
+from app.strategy import configs, registry
 from app.strategy import values as strategy_values
+from app.strategy.live_rules import LiveRules
 from marketdata.api import MarketData
 from marketdata.core.models import Action
 from portfolio.core.events import Event
@@ -38,16 +39,19 @@ from risk.store.sqlite import RiskStore
 from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
-# read before the tests change the working directory: the strategy's risk config (its settings and, until the cleanup, the plumbing
-# keys too) with the live stage's config over it, so one cfg serves the strategy's Context and the live run
+# read before the tests change the working directory: live_rules' risk config (its default values with the buckets and costs) with
+# the live stage's config over it, so one cfg serves the strategy's Context and the live run
 def _deep(base: dict, over: dict) -> dict:
     return {**base, **{k: _deep(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v for k, v in over.items()}}
 
 
-CFG = _deep(load_config("run"), live_common.load_config("run"))
+VALUES = configs.default_values(LiveRules)  # live_rules' settings: the values file a test account's live entry gets
+CFG = _deep(configs.build(VALUES)[0], live_common.load_config("run"))
 META = Path("app/config/config.json").read_text(encoding="utf-8")
-ANALYST = Path("app/config/analyst.json").read_text(encoding="utf-8")
-RISK = Path("app/config/risk.json").read_text(encoding="utf-8")
+# analyst.json with its paths in the test's tree (config/ and data/ under the temp root, as self.cfg's)
+ANALYST = json.dumps(json.loads(Path("app/config/analyst.json").read_text(encoding="utf-8")) | {"paths": {
+    "analyst": "data/analyst", "market": "data/market", "metadataConfig": "config/config.json", "calendar": "config/nse_calendar.json",
+    "logs": "data/logs"}})
 SIMPLE = json.loads(Path("backtest/config/simple.json").read_text(encoding="utf-8"))["overrides"]  # the simple design's settings
 ACCOUNT = {  # Deba's draft numbers (risk plan, account.json schema v1), live_rules live, no paper strategy unless a test adds one
     "version": 1,
@@ -120,9 +124,9 @@ class Env(unittest.TestCase):
         self.cfg = copy.deepcopy(CFG)
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
             "risk": "data/risk", "analyst": "data/analyst", "metadataConfig": "config/config.json", "analystConfig": "config/analyst.json",
-            "riskConfig": "config/risk.json", "logs": "data/logs"}.items()}
+            "logs": "data/logs"}.items()}
         (self.root / "config").mkdir()
-        (self.root / "config/risk.json").write_text(RISK, encoding="utf-8")
+        self.analyst_values = copy.deepcopy(VALUES["analyst"])  # live_rules' selection settings (a test may change one)
         self.home = self.root / "data" / "portfolio"
         (self.root / "config/portfolio.json").write_text(json.dumps({"cashFlowsFile": str(self.root / "config/cash_flows.csv"),
                                                                      "seedFile": str(self.root / "config/seed_positions.csv")}), encoding="utf-8")
@@ -155,12 +159,12 @@ class Env(unittest.TestCase):
 
     # --- the risk manager's home ---
     def values_of(self, strategy: str) -> dict:
-        """A strategy's values file: its settings as risk.json and analyst.json hold them (app.strategy.values.split); simple's
-        with the simple design's overlay (backtest/config/simple.json) over them."""
-        risk, analyst = json.loads(RISK), json.loads(ANALYST)
+        """A strategy's values file: its default values (app.strategy.configs.default_values); simple's with the simple design's
+        overlay (backtest/config/simple.json) over them."""
+        values = configs.default_values(registry.strategy_class(strategy))
         if strategy == "simple":
-            risk, analyst = _deep(risk, SIMPLE.get("risk", {})), _deep(analyst, SIMPLE.get("analyst", {}))
-        return strategy_values.split(risk, analyst, registry.strategy_class(strategy))
+            values = {part: _deep(values[part], SIMPLE.get(part, {})) for part in values}
+        return values
 
     def account(self, accept: bool = True, values: dict | None = None, **changes) -> dict:
         """Write RISK_HOME's account.json (ACCOUNT with top-level keys replaced) and the values files it names (each strategy's
@@ -344,9 +348,8 @@ class Env(unittest.TestCase):
         return Account("actual", self.risk / "state", pd.DataFrame(columns=record.NAV_COLS), self.risk / "signals", df, cash)
 
     def cfg_values(self) -> dict:
-        """live_rules' settings as self.cfg holds them (a test may change one there)."""
-        analyst = json.loads((self.root / "config/analyst.json").read_text(encoding="utf-8"))
-        return strategy_values.split(self.cfg, analyst, registry.strategy_class("live_rules"))
+        """live_rules' settings as the test holds them (it may change one in self.cfg or self.analyst_values)."""
+        return strategy_values.split(self.cfg, self.analyst_values, registry.strategy_class("live_rules"))
 
     def run_risk(self, now=NOW, force=False):
         """The live run on now. A strategy setting the test changed in self.cfg since the account was written goes into the live

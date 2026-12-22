@@ -1,14 +1,16 @@
-"""Backtest config: load backtest.json and check it. Live app/config/*.json is read as the base and never written.
+"""Backtest config: load backtest.json and check it. The strategy's default values file, app/config/analyst.json and live.json are
+read as the base and never written.
 
 validate() works per section: `python -m backtest.run --check` validates every section, a run only the sections it uses
-(RUN_SECTIONS). An overlay or --set key that backtest.json (or, under overrides, the live config) does not have is refused as
+(RUN_SECTIONS). An overlay or --set key that backtest.json (or, under overrides, the strategy's configs) does not have is refused as
 `<file>: <key>: unknown key` (unknown_key).
 
-Also here: apply_overlay (--overlay files, deep-merged in order), apply_set (--set edits of the live configs), deep_merge,
-app_configs (the live risk and analyst configs with the overrides applied), load_account (the account.json every order of the run is
-reviewed against, `account`: a path inside the working directory or the repository; its values paths are not read by a backtest),
-config_hash (the hash in a run's manifest and file name, the account file's SHA-256 included), strategy_label, and the small
-readers carry_over_days, restart_after and bucket_names.
+Also here: apply_overlay (--overlay files, deep-merged in order), apply_set (--set edits of the strategy's configs), deep_merge,
+app_configs (the strategy's risk and analyst configs: its default values file with the overrides applied, app.strategy.configs),
+live_settings (what a run reads of app/config/live.json: the carry-over days and the evaluator), load_account (the account.json
+every order of the run is reviewed against, `account`: a path inside the working directory or the repository; its values paths
+are not read by a backtest), config_hash (the hash in a run's manifest and file name, the account file's SHA-256 included),
+strategy_label, and the small readers carry_over_days, restart_after and bucket_names.
 """
 
 import copy
@@ -21,9 +23,11 @@ from pathlib import Path
 
 from app.analyst import common as analyst_common
 from app.fileio import read_json, read_json_inside
-from app.risk import common as risk_common
+from app.live import common as live_common
 from app.risk import shadow
 from app.shared.files import safe_path
+from app.strategy import configs as strategy_configs
+from app.strategy import registry
 from risk.core.account import Account, AccountError, parse_account
 
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
@@ -31,7 +35,7 @@ LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the 
 CONFIG_PATH = "backtest/config/backtest.json"
 REPO_ROOT = os.path.realpath(Path(__file__).resolve().parents[1])
 
-# Keys an overlay or --set may add that backtest.json (under overrides: the live file) does not set: the strategy's label and
+# Keys an overlay or --set may add that backtest.json (under overrides: the strategy's configs) does not set: the strategy's label and
 # the selector keys app/analyst/common.py reads with a default. A "_note" is accepted at any depth (nothing reads it).
 OPTIONAL = {("strategy", "label"), *(("overrides", "analyst", "selector", k) for k in ("volAdjustDays", "keepRank", "rankers"))}
 OPEN = {("stress",)}  # blocks of named entries: an overlay may add a name
@@ -140,7 +144,7 @@ def _capital(cfg: dict) -> None:
 def _fill(cfg: dict) -> None:
     carry = cfg["fill"]["carryOverDays"]
     if not (carry is None or _int(carry, 0)):
-        raise ValueError("fill: carryOverDays null (use risk.json shadow.carryOverDays) or an integer of 0 or more")
+        raise ValueError("fill: carryOverDays null (use live.json shadow.carryOverDays) or an integer of 0 or more")
 
 
 def _tax(cfg: dict) -> None:
@@ -181,7 +185,7 @@ def _surv(cfg: dict) -> None:
 
 def _overrides(cfg: dict) -> None:
     if not all(isinstance(cfg["overrides"].get(k), dict) for k in ("risk", "analyst")):
-        raise ValueError("overrides: risk and analyst must be objects (in-memory edits applied over app/config/*.json)")
+        raise ValueError("overrides: risk and analyst must be objects (in-memory edits of the strategy's configs)")
 
 
 def _prep(cfg: dict) -> None:
@@ -251,17 +255,24 @@ def contain_paths(cfg: dict) -> dict:
 
 
 def bucket_names(cfg: dict) -> list[str]:
-    """The universe's buckets: the keys of the analyst composition (app/config/analyst.json with overrides.analyst applied).
+    """The universe's buckets: the keys of the analyst composition (the strategy's default values with overrides.analyst applied).
 
-    Reads the file alone: its validation (and the files it reads) is app_configs' job."""
-    live = read_json(safe_path(analyst_common.CONFIG_PATH))["composition"]
-    return list({**live, **cfg.get("overrides", {}).get("analyst", {}).get("composition", {})})
+    Reads the values file alone: its validation (and the files it reads) is app_configs' job."""
+    values = strategy_configs.default_values(registry.strategy_class(cfg["strategy"]["name"]))
+    return list({**values["analyst"]["composition"], **cfg.get("overrides", {}).get("analyst", {}).get("composition", {})})
 
 
-def carry_over_days(cfg: dict, risk: dict) -> int:
+def live_settings() -> dict:
+    """What a run reads of app/config/live.json, the live stage's file and their one place: shadow.carryOverDays (the days an
+    unfilled signal is retried) and the evaluator block (the risk-free rate, the days per year). Read as stored, not validated."""
+    live = read_json(safe_path(live_common.CONFIG_PATH))
+    return {"shadow": {"carryOverDays": shadow.carry_over_days(live)}, "evaluator": live["evaluator"]}
+
+
+def carry_over_days(cfg: dict) -> int:
     """Calendar days an unfilled signal is retried: fill.carryOverDays, or the live shadow.carryOverDays when that is null."""
     own = cfg["fill"]["carryOverDays"]
-    return shadow.carry_over_days(risk) if own is None else own
+    return live_settings()["shadow"]["carryOverDays"] if own is None else own
 
 
 def restart_after(cfg: dict) -> int | None:
@@ -271,26 +282,16 @@ def restart_after(cfg: dict) -> int | None:
     return ar["afterSessions"] if ar.get("enabled") else None
 
 
-def deep_merge(base: dict, over: dict) -> dict:
-    out = copy.deepcopy(base)
-    for k, v in over.items():
-        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else copy.deepcopy(v)
-    return out
+deep_merge = strategy_configs.deep_merge
 
 
 def app_configs(cfg: dict) -> tuple[dict, dict]:
-    """(risk config, analyst config): the live files with the backtest overrides applied and validated.
-
-    The risk config's costs are the Analyst's cost model (risk validate reads them from analyst.json on disk), so they are set
-    from the analyst config with overrides.analyst applied; overrides.risk.costs would be overwritten and is refused."""
-    if "costs" in cfg["overrides"]["risk"]:
-        raise ValueError("overrides.risk.costs has no effect (the risk config reads the Analyst's costs): set overrides.analyst.costs")
-    analyst = deep_merge(analyst_common.load_config(), cfg["overrides"]["analyst"])
-    analyst_common.validate(analyst)
-    risk = deep_merge(risk_common.load_config("run"), cfg["overrides"]["risk"])
-    risk_common.validate(risk, "run")
-    risk["costs"] = copy.deepcopy(analyst["costs"])
-    return risk, analyst
+    """(risk config, analyst config) of the run's strategy: its class's default values file (app.strategy.configs.default_values,
+    shape-checked against its STRATEGY_KEYS) built with analyst.json and the cap buckets, with the backtest overrides applied and
+    validated (app.strategy.configs.build). The risk config's costs are the Analyst's cost model, copied from the analyst config
+    with overrides.analyst applied; overrides.risk.costs is refused."""
+    values = strategy_configs.default_values(registry.strategy_class(cfg["strategy"]["name"]))
+    return strategy_configs.build(values, cfg["overrides"])
 
 
 def load_account(cfg: dict) -> tuple[Account, str]:
@@ -318,14 +319,16 @@ def load_account(cfg: dict) -> tuple[Account, str]:
 
 
 def config_hash(cfg: dict, risk: dict, analyst: dict, account_sha256: str) -> str:
-    """The first 16 hex digits of a SHA-256 over the whole backtest config, the risk and analyst configs as the run used them and
-    the account file's SHA-256 (so an edit of the account file is another run, though its path stays the same).
+    """The first 16 hex digits of a SHA-256 over the whole backtest config, the risk and analyst configs as the run used them, what
+    it read of live.json (live_settings) and the account file's SHA-256 (so an edit of the account file is another run, though
+    its path stays the same).
 
     Only the risk and analyst configs' own `paths` blocks are left out. Everything in the backtest config is hashed, including
     keys that do not change a result: its `paths` block, `evaluation.holdoutFile` and any overlay's `_note` text, so two runs
     that differ only there get different hashes."""
     blob = json.dumps({"backtest": cfg, "risk": {k: v for k, v in risk.items() if k != "paths"},
-                       "analyst": {k: v for k, v in analyst.items() if k != "paths"}, "account": account_sha256}, sort_keys=True,
+                       "analyst": {k: v for k, v in analyst.items() if k != "paths"}, "live": live_settings(), "account": account_sha256},
+                      sort_keys=True,
                       default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
@@ -345,16 +348,18 @@ def unknown_key(schema: dict, over: dict, path: tuple = ()) -> str | None:
 
 
 def _schema(cfg: dict) -> dict:
-    """The keys an overlay or --set may set over cfg: cfg's own, and under overrides the live risk and analyst files as stored."""
-    live = {t: read_json(safe_path(p)) for t, p in (("risk", risk_common.CONFIG_PATH), ("analyst", analyst_common.CONFIG_PATH))}
-    return {**cfg, "overrides": live}
+    """The keys an overlay or --set may set over cfg: cfg's own, and under overrides the strategy's configs as stored (risk: its
+    default values' risk part; analyst: analyst.json with its default values' analyst part)."""
+    values = strategy_configs.default_values(registry.strategy_class(cfg["strategy"]["name"]))
+    analyst = strategy_configs.deep_merge(read_json(safe_path(analyst_common.CONFIG_PATH)), values.get("analyst", {}))
+    return {**cfg, "overrides": {"risk": values.get("risk", {}), "analyst": analyst}}
 
 
 def apply_set(cfg: dict, items: list[str]) -> dict:
-    """--set risk.<path>=value / analyst.<path>=value: an in-memory edit of the live app configs, added to cfg["overrides"].
+    """--set risk.<path>=value / analyst.<path>=value: an in-memory edit of the strategy's configs, added to cfg["overrides"].
 
-    The value is read as JSON (numbers, true/false, null, lists, objects), otherwise kept as text. A path the live config does not
-    have is refused. Returns a new backtest config.
+    The value is read as JSON (numbers, true/false, null, lists, objects), otherwise kept as text. A path the configs do not have
+    is refused. Returns a new backtest config.
     """
     out = copy.deepcopy(cfg)
     for item in items:
@@ -382,7 +387,7 @@ def apply_set(cfg: dict, items: list[str]) -> dict:
 def apply_overlay(cfg: dict, path: str | list[str] | None) -> dict:
     """--overlay FILE: deep-merge a partial backtest.json (usually just {"overrides": {...}}) over cfg. Returns a new config.
 
-    A list of files is merged in order, so a later file wins a key both set. A key that cfg (under overrides: the live config)
+    A list of files is merged in order, so a later file wins a key both set. A key that cfg (under overrides: the strategy's configs)
     does not have is refused naming the file, and so is a file outside the working directory and the repository."""
     for p in [path] if isinstance(path, str) else path or []:
         over = read_json_inside(p, os.getcwd(), REPO_ROOT)

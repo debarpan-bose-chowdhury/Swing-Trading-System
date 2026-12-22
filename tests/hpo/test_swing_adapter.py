@@ -4,6 +4,7 @@ the in-sample start, the picklable factory and the hash of the code a study runs
 
 import contextlib
 import copy
+import inspect
 import io
 import json
 import pickle
@@ -167,6 +168,48 @@ def test_candidate_overrides_stack_on_the_study_overlays(here_tmp, strategy, ove
     base = cls.read_params(*backtest_config.app_configs(backtest_run.load_config(overlays, strategy=strategy)))
     assert {key: value for key, value in read.items() if key not in params} == {key: value for key, value in base.items() if key not in params}
     assert candidate_overrides(strategy, overlays, {}) == {"risk": {}, "analyst": {}}
+
+
+class _Leaky:
+    """A strategy class whose apply_params writes outside its own values (STRATEGY_KEYS) and checks nothing itself: the adapter's
+    guard must still refuse its try, whatever a future strategy's apply_params forgets."""
+
+    name, version = "leaky", "0.0.1"
+    STRATEGY_KEYS = (("risk", "stops"), ("analyst", "selector"))
+
+    @classmethod
+    def apply_params(cls, values, risk, analyst):
+        risk, analyst = copy.deepcopy(risk), copy.deepcopy(analyst)
+        risk["stops"]["atrPeriod"] = values.get("atrPeriod", risk["stops"]["atrPeriod"])  # its own value: allowed
+        if values.get("leak"):
+            analyst["costs"]["sttPct"] = 0.0  # analyst.json's cost model: not the strategy's
+        return risk, analyst
+
+
+def test_every_strategy_s_try_is_held_to_its_own_values():
+    """owned_only/apply_owned: a try that changed nothing outside the class's STRATEGY_KEYS passes and gives apply_params' configs;
+    one that changed another key is refused naming the class, for any class (here one that does not check it itself)."""
+    risk = {"stops": {"atrPeriod": 20}, "costs": {"sttPct": 0.001}}
+    analyst = {"selector": {"keepRank": 0}, "costs": {"sttPct": 0.001}}
+    new_risk, new_analyst = swing.apply_owned(_Leaky, {"atrPeriod": 14}, risk, analyst)
+    assert (new_risk["stops"]["atrPeriod"], risk["stops"]["atrPeriod"]) == (14, 20)
+    with pytest.raises(ValueError, match="^leaky: the settings changed a config key outside the strategy's values"):
+        swing.apply_owned(_Leaky, {"leak": True}, risk, analyst)
+
+
+def test_the_evaluator_and_the_candidate_use_the_guard(monkeypatch):
+    """SwingEvaluator.evaluate and candidate_overrides both go through apply_owned (a refused try never runs or becomes a candidate);
+    the evaluator's call is read from its source, as building one needs a market data store (the slow tests run it)."""
+    assert "apply_owned(self.cls, params" in inspect.getsource(SwingEvaluator.evaluate)
+    seen = []
+    real = swing.apply_owned
+    monkeypatch.setattr(swing, "apply_owned", lambda cls, *a: seen.append(cls.name) or real(cls, *a))
+    candidate_overrides("live_rules", [], {"stops.atrMultiplier": 3.0})
+    assert seen == ["live_rules"]
+    monkeypatch.setattr(swing.strategy_class("live_rules"), "apply_params", classmethod(
+        lambda cls, values, risk, analyst: (risk, {**analyst, "signals": {**analyst["signals"], "retryEveryMinutes": 1}})))
+    with pytest.raises(ValueError, match="outside the strategy's values"):
+        candidate_overrides("live_rules", [], {})
 
 
 def copy_code(to: Path, crlf: bool = False) -> Path:

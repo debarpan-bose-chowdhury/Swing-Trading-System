@@ -13,7 +13,7 @@ from unittest import mock
 
 import pandas as pd
 
-from app.analyst import common, signals
+from app.analyst import signals
 from app.analyst.common import Report
 from app.cli import Gate
 from app.shared.clock import IST
@@ -23,9 +23,10 @@ from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store.sqlite import SqliteStore
 from tests.app.store_helpers import make_store, status_sessions
+from tests.app.strategy_helpers import live_configs
 
 LOG = logging.getLogger("test.signals")
-CFG = common.load_config()  # read before the tests change the working directory
+CFG = live_configs()[1]  # read before the tests change the working directory
 CAPS = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap in each of config.json's buckets
 META = Path("app/config/config.json").read_text(encoding="utf-8")
 FRIDAY = "2026-09-25"

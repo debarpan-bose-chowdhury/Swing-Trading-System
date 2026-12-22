@@ -1,7 +1,9 @@
-"""The live stage's plumbing: app/config/live.json (gate, shadow, evaluator, signals, surveillance fetch retries, tax rates, paths,
-lock, mail) loaded and checked, and the stage runners of app.live and app.report.
+"""The live stage's plumbing: app/config/live.json (gate, shadow, evaluator, signals, surveillance fetch retries, tax rates, the risk
+folder and where analyst.json is) loaded and checked, and the stage runners of app.live and app.report.
 
-The strategy's settings are its accepted values file (risk.api), the account's limits account.json; live.json holds neither.
+Every setting has one place: the strategy's settings are its accepted values file (risk.api), the account's limits account.json,
+and what the live stage shares with the Analyst (its data and log folders, the metadata config, the run lock's staleness, the
+mail block and the placeholders flag) analyst.json's, read from there into the loaded config; live.json holds none of them.
 Until the risk plan's cleanup moves them, the helpers the strategy shares with the live stage (Context, Account, the state
 tables, the status file, Report) stay in app.risk.common and are re-exported here, so the live stage and the reports import
 them from one place."""
@@ -11,6 +13,7 @@ from functools import partial
 from pathlib import Path
 
 from app import fileio, stage
+from app.analyst import common as analyst_common
 from app.cli import Gate
 from app.risk.common import (  # noqa: F401 - re-exported: shared with the strategy until the cleanup moves them
     CARRY_OVER_DAYS,
@@ -34,7 +37,8 @@ from app.shared import market
 from app.shared.files import run_lock, safe_path
 
 CONFIG_PATH = "app/config/live.json"
-PATHS = ("risk", "analyst", "metadataConfig", "analystConfig", "riskConfig", "logs")
+PATHS = ("risk", "analystConfig")
+SHARED_PATHS = ("analyst", "metadataConfig", "logs")  # analyst.json's paths the live stage reads too
 
 
 def _num(v, lo: float = 0, hi: float | None = None) -> bool:
@@ -46,25 +50,34 @@ def _int(v, minimum: int) -> bool:
 
 
 def load_config(stage: str = "run") -> dict:
-    """live.json with its paths resolved inside the working directory, checked for the stage (validate)."""
+    """live.json with its paths resolved inside the working directory and analyst.json's shared settings added (shared), checked
+    for the stage (validate)."""
     cfg = fileio.read_json(safe_path(CONFIG_PATH))
+    missing = [k for k in PATHS if k not in cfg.get("paths", {})]
+    if missing:
+        raise ValueError(f"live.json paths: missing {', '.join(missing)}")
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
+    shared(cfg, fileio.read_json(cfg["paths"]["analystConfig"]))
     validate(cfg, stage)
     return cfg
 
 
+def shared(cfg: dict, analyst: dict) -> None:
+    """Adds to cfg what the live stage reads from analyst.json (the one place of each): paths analyst, metadataConfig and logs
+    (resolved), lock, mail, placeholders and costs (the Analyst's cost model, read-only); and cfg["buckets"] (the cap buckets,
+    highest first, from the metadata config). A key live.json sets too is refused, naming it."""
+    if both := sorted(k for k in SHARED_PATHS if k in cfg["paths"]) + sorted(k for k in ("lock", "mail", "placeholders", "costs") if k in cfg):
+        raise ValueError(f"live.json: {', '.join(both)} set here and in analyst.json; a setting lives in one place (analyst.json)")
+    cfg["paths"] |= {k: str(safe_path(analyst["paths"][k])) for k in SHARED_PATHS}
+    cfg |= {k: analyst[k] for k in ("lock", "mail", "placeholders", "costs")}
+    cfg["buckets"] = [b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]]
+
+
 def validate(cfg: dict, stage: str) -> None:
-    """Raises ValueError naming the first broken rule. Adds cfg["buckets"] (cap buckets, highest first), cfg["costs"] (the
-    Analyst's cost model, read-only) and cfg["rebalanceSchedule"] (analyst.json's)."""
-    missing = [k for k in PATHS if k not in cfg.get("paths", {})]
-    if missing:
-        raise ValueError(f"live.json paths: missing {', '.join(missing)}")
-    meta = fileio.read_json(cfg["paths"]["metadataConfig"])
-    analyst = fileio.read_json(cfg["paths"]["analystConfig"])
-    cfg["buckets"], cfg["costs"] = [b["name"] for b in meta["filter"]["capBuckets"]], analyst["costs"]
-    cfg["rebalanceSchedule"] = analyst["rebalance"]["schedule"]
+    """Raises ValueError naming the first broken rule; cfg is load_config's (analyst.json's shared settings in it)."""
     if stage == "run" and cfg["placeholders"]:
-        raise ValueError("live.json still has placeholders: true; replace the example values and set it to false")
+        raise ValueError("analyst.json still has placeholders: true (the mail block the live stage sends with is there); replace the "
+                         "example values and set it to false")
     g = cfg["gate"]
     m = re.fullmatch(r"(\w{3}) \d{2}:\d{2}", g["targetsWaitUntil"])
     if not (_num(g["maxMissingShare"], 0, 1) and _int(g["maxLedgerLagTradingDays"], 0) and m and m.group(1) in WEEKDAYS
@@ -95,16 +108,24 @@ def _call(run, cfg: dict, now, log, report: Report, args) -> None:
         run(cfg, now, log, report, args)
 
 
-def _component(name: str) -> stage.Component:
+def _mail_file() -> str:
+    """The file whose mail block a failed run that could not load its config is reported with: analyst.json, as live.json names it."""
+    try:
+        return str(safe_path(fileio.read_json(safe_path(CONFIG_PATH))["paths"]["analystConfig"]))
+    except (KeyError, TypeError):
+        return str(safe_path(analyst_common.CONFIG_PATH))
+
+
+def component(name: str) -> stage.Component:
     """The stages of app.<name>: live.json, one run lock in the risk folder (the live run and the evaluation never overlap),
-    risk_status.json and the digest mail."""
+    risk_status.json and the digest mail (analyst.json's mail block)."""
     return stage.Component(
-        name, load_config=load_config, config_file=lambda: str(safe_path(CONFIG_PATH)), logs=lambda cfg: Path(cfg["paths"]["logs"]),
+        name, load_config=load_config, config_file=_mail_file, logs=lambda cfg: Path(cfg["paths"]["logs"]),
         call=_call, check=lambda cfg: market.check_config(), lock=lambda cfg: run_lock(cfg, "risk"), report=Report,
         finish=write_status, force=True)
 
 
-COMPONENT = _component("live")
-REPORT = _component("report")
+COMPONENT = component("live")
+REPORT = component("report")
 run_stage = partial(stage.run_stage, COMPONENT)
 report_stage = partial(stage.run_stage, REPORT)

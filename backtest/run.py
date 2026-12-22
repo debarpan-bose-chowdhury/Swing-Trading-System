@@ -378,7 +378,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     closed = [d for d in checks.calendar_check(cal, list(data.index.Date))["notTrading"] if sessions[0] <= d <= sessions[-1]]
     divs = _dividends(md, sorted(full.series), before)
     print(f"[{plan.label}] {config.strategy_label(cfg)} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
-    r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg, risk), models, account.liquidity_adv_days),
+    r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg), models, account.liquidity_adv_days),
                  SimLedger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"]), sessions, divs, surv_proxy.surveillance_for(data, cfg), cal,
                  account=account, charges=risk_facts.Charges(risk["costs"]), delist_grace=cfg["ledger"]["delistGraceSessions"],
                  haircut=cfg["ledger"]["writeOffShare"], restart_after=config.restart_after(cfg), progress=_progress(plan.label))
@@ -488,7 +488,8 @@ def build_result(o: Outcome) -> dict:
     windows, the holdout block and the verdict; the report formats them with the manifest, labels, metrics, curves, fills and trades."""
     cfg, r, plan = o.plan.cfg, o.result, o.plan
     nav, fills = r.nav, r.fills
-    rf, days, capital, schedule = o.risk["evaluator"]["riskFreeRatePct"], evaluator.days_of(o.risk), cfg["capital"]["inr"], cfg["tax"]["schedule"]
+    live = config.live_settings()  # the evaluator's risk-free rate and days per year: live.json's
+    rf, days, capital, schedule = live["evaluator"]["riskFreeRatePct"], evaluator.days_of(live), cfg["capital"]["inr"], cfg["tax"]["schedule"]
     taxes = tax.assess(tax.lots(fills), schedule)
     post = tax.post_tax_curve(nav, taxes)
     start, end = str(nav.date.iloc[0]), str(nav.date.iloc[-1])
@@ -716,7 +717,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--overlay", action="append", default=[], metavar="FILE",
                    help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/compat.json")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                   help="in-memory edit of a live config key after the overlays, e.g. --set risk.sizing.riskPerPositionPct=0.015 (repeatable)")
+                   help="in-memory edit of a strategy config key after the overlays, e.g. --set risk.sizing.riskPerPositionPct=0.015 (repeatable)")
     p.add_argument("--strategy", metavar="NAME", help="the strategy to run (default strategy.name in backtest.json); when it changes "
                    "the class, the run's label is NAME, not an overlay's strategy.label")
     p.add_argument("--account", metavar="FILE", help="the account.json every order is reviewed against (default: backtest.json's "

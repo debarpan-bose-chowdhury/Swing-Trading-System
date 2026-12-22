@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app.strategy import values as strategy_values
 from app.strategy.registry import strategy_class
 from app.strategy.tunable import as_plain
 from backtest import config, workers
@@ -64,8 +65,8 @@ def try_key(strategy: str, risk: dict, analyst: dict, account_sha256: str) -> st
     {"strategy", "risk", "analyst", "account"}: the risk and analyst configs with the settings applied (so every strategy value
     the try runs with, app/strategy/values.py's subtrees, is in them) and the SHA-256 of the account.json every order of the try
     is reviewed against (the same design under another account is another try). Dropped: the risk config's top-level "paths"
-    and "costs" (costs are the analyst's, copied in) and the analyst config's top-level "paths"; where the data lives is not a
-    new try."""
+    (none since the strategy's configs are built from its values file) and "costs" (costs are the analyst's, copied in) and the
+    analyst config's top-level "paths"; where the data lives is not a new try."""
     if not (isinstance(account_sha256, str) and len(account_sha256) == 64):
         raise ValueError(f"try_key: the account file's SHA-256 (64 hex digits), got {account_sha256!r}")
     blob = {"strategy": strategy, "risk": {k: v for k, v in risk.items() if k not in ("paths", "costs")},
@@ -85,14 +86,15 @@ def _unnoted(value):
 
 def config_fingerprint(full: dict, inputs: dict | None = None) -> str:
     """sha256 of the canonical JSON of what a study runs on: the backtest config `full` (backtest.json, then the study's
-    overlays, with the strategy's name), the app's risk and analyst configs with its overrides applied (the strategy values
-    included), without "paths" and without notes, the SHA-256 of the account.json it names (config.load_account: an edit of
-    the account file refuses a resume though its path stays the same), and the inputs when given (in_sample_inputs). An edited
-    overlay, app config or account file changes it; where the data lives doesn't."""
+    overlays, with the strategy's name), the strategy's risk and analyst configs with its overrides applied (its default values
+    file and analyst.json), without "paths" and without notes, what a run reads of live.json (config.live_settings: the
+    carry-over days and the evaluator), the SHA-256 of the account.json it names (config.load_account: an edit of the account
+    file refuses a resume though its path stays the same), and the inputs when given (in_sample_inputs). An edited overlay,
+    values file, app config or account file changes it; where the data lives doesn't."""
     risk, analyst = app_configs(full)
     cfg = {"backtest": {k: v for k, v in full.items() if k != "paths"},
            "risk": {k: v for k, v in risk.items() if k != "paths"}, "analyst": {k: v for k, v in analyst.items() if k != "paths"},
-           "account": config.load_account(full)[1]}
+           "live": config.live_settings(), "account": config.load_account(full)[1]}
     if inputs is not None:
         cfg["inputs"] = inputs
     text = json.dumps(_canonical(_unnoted(cfg)), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
@@ -202,11 +204,27 @@ def changed_overrides(base_risk: dict, base_analyst: dict, risk: dict, analyst: 
     return {"risk": _diff(base_risk, risk, "risk"), "analyst": _diff(base_analyst, analyst, "analyst")}
 
 
+def owned_only(cls: type, base: tuple[dict, dict], tried: tuple[dict, dict]) -> tuple[dict, dict]:
+    """tried, the (risk, analyst) a try's settings gave, when they changed nothing outside the class's own values (its
+    STRATEGY_KEYS: the configs without those subtrees, app.strategy.values.remove, are equal before and after). ValueError
+    otherwise: checked here for every strategy, whatever its apply_params checks itself, so no try reaches an account limit
+    (account.json's) or another config key."""
+    if strategy_values.remove(*tried, cls) != strategy_values.remove(*base, cls):
+        raise ValueError(f"{cls.name}: the settings changed a config key outside the strategy's values (its STRATEGY_KEYS); an "
+                         "account limit is account.json's")
+    return tried
+
+
+def apply_owned(cls: type, params: dict, risk: dict, analyst: dict) -> tuple[dict, dict]:
+    """cls.apply_params(params, risk, analyst), refused when it changed anything outside the class's own values (owned_only)."""
+    return owned_only(cls, (risk, analyst), cls.apply_params(params, risk, analyst))
+
+
 def candidate_overrides(strategy: str, overlays: list[str], params: dict) -> dict:
     """The overrides of a candidate overlay: what the settings change in the configs with the study's overlays applied, so the
     candidate stacked after those overlays gives the configs the try ran on."""
     risk, analyst = app_configs(backtest_run.load_config(overlays, strategy=strategy))
-    return changed_overrides(risk, analyst, *strategy_class(strategy).apply_params(params, risk, analyst))
+    return changed_overrides(risk, analyst, *apply_owned(strategy_class(strategy), params, risk, analyst))
 
 
 def _index_before(md, locked: str) -> pd.DataFrame:
@@ -340,7 +358,7 @@ class SwingEvaluator:
     def evaluate(self, params: dict, start: str, end: str) -> TrialResult:
         if end >= self.locked:
             raise ValueError(f"the end {end} is on or after the holdout start {self.locked}: the HPO engine never reads the holdout")
-        risk, analyst = self.cls.apply_params(params, self.risk, self.analyst)
+        risk, analyst = apply_owned(self.cls, params, self.risk, self.analyst)
         cfg = copy.deepcopy(self.cfg)
         cfg["overrides"] = deep_merge(cfg["overrides"], changed_overrides(self.risk, self.analyst, risk, analyst))
         kept: list = []

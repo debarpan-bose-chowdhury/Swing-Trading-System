@@ -53,7 +53,7 @@ jobs:
           {"name": "swing-trading-market", "language": "python", "dockerfile": "Dockerfile.market",
            "role": "batch", "smoke-command": "python -m marketdata --help"},
           {"name": "swing-trading-analyst", "language": "python", "dockerfile": "Dockerfile.analyst",
-           "role": "batch", "smoke-command": "python -m app.analyst.signals --check"},
+           "role": "batch", "smoke-command": "python -m app.analyst.probe --check"},
           {"name": "swing-trading-live", "language": "python", "dockerfile": "Dockerfile.live",
            "role": "batch", "smoke-command": "python -m app.report.evaluate --check"},
           {"name": "swing-trading-portfolio", "language": "python", "dockerfile": "Dockerfile.portfolio",

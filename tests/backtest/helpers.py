@@ -23,12 +23,11 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from app.analyst import common, signals
+from app.analyst import signals
 from app.analyst.common import Report
-from app.risk import common as risk_common
-from app.risk import shadow
 from app.shared.clock import IST
 from app.shared.market import COLS, INDEX_NAMES
+from app.strategy import configs
 from app.strategy.live_rules import LiveRules
 from backtest import data as bt_data
 from backtest import pit, surv_proxy
@@ -46,8 +45,10 @@ from portfolio.sim import SimLedger
 from risk.core.account import Account, parse_account
 
 REPO = Path(__file__).resolve().parents[2]
-APP_CFG = common.load_config()  # read before the tests change the working directory
-RISK_CFG = risk_common.load_config("run")
+RISK_CFG, APP_CFG = configs.build(configs.default_values(LiveRules))  # live_rules' configs, read before the tests change the working directory
+LIVE = json.loads((REPO / "app/config/live.json").read_text(encoding="utf-8"))
+LIVE_SETTINGS = {"shadow": {"carryOverDays": LIVE["shadow"]["carryOverDays"]}, "evaluator": LIVE["evaluator"]}  # backtest.config.live_settings()
+CARRY_OVER_DAYS = LIVE_SETTINGS["shadow"]["carryOverDays"]
 META = (REPO / "app/config/config.json").read_text(encoding="utf-8")
 LOG = logging.getLogger("test.world")
 NOW = datetime(2026, 9, 25, 21, 30, tzinfo=IST)
@@ -235,7 +236,7 @@ def use_market(case: unittest.TestCase, home: Path) -> Market:
 def bt_config(app_config: str = "app/config", mode: str = "today") -> dict:
     """The parts of a backtest config backtest.data.load_pit reads."""
     return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None},
-            "paths": {"appConfig": app_config}, "overrides": {}}
+            "paths": {"appConfig": app_config}, "overrides": {}, "strategy": {"name": "live_rules", "singlePath": True}}
 
 
 class TreeCase(unittest.TestCase):
@@ -345,17 +346,13 @@ class World(unittest.TestCase):
 
 
 class Engine(World):
-    """The synthetic world plus a risk config whose files live in the temp working directory, and new(): the new engine with compat
+    """The synthetic world plus live_rules' risk config, and new(): the new engine with compat
     components (the per-bucket window unless single_path, SimLedger paise=False, every execution model off unless models, compat sessions)."""
 
     def setUp(self):
         super().setUp()
-        Path("config/analyst.json").write_text(json.dumps(self.cfg), encoding="utf-8")
-        Path("config/indices.json").write_text(json.dumps({"indices": ["^NSEI"]}), encoding="utf-8")
         self.risk = copy.deepcopy(RISK_CFG)
-        self.risk["paths"].update(risk="data/risk", analystConfig="config/analyst.json", metadataConfig="config/config.json",
-                                  calendar="config/cal.json", indices="config/indices.json")
-        risk_common.validate(self.risk, "run")
+        configs.validate_risk(self.risk)
         self.account = account()
         self.start, self.end = self.days[400], self.days[560]  # the rising market turns down inside this window
 
@@ -369,7 +366,7 @@ class Engine(World):
         data = data or self.data
         feed, cal = Feed(data), self.md.calendar()
         ledger = SimLedger(CAPITAL, paise=False)
-        broker = Broker(shadow.carry_over_days(self.risk), models or Models(self.risk["costs"]))
+        broker = Broker(CARRY_OVER_DAYS, models or Models(self.risk["costs"]))
         strategy = strategy or LiveRules(self.risk, self.cfg, single_path)
         sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end, compat=True)
         r = loop.run(feed, strategy, broker, ledger, sessions, divs, surveillance or surv_proxy.no_surveillance, cal,

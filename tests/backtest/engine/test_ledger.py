@@ -17,7 +17,7 @@ from backtest.pit import PitData
 from portfolio.sim import SimLedger
 from tests.backtest.helpers import bars, stored, weekdays
 
-COSTS = common.load_config()["costs"]  # read before any test changes the working directory
+COSTS = common.load_base()["costs"]  # read before any test changes the working directory
 DAYS = weekdays("2024-01-01", 40)
 CAPITAL = 100000.0
 OLD = json.loads((Path(__file__).parent / "old_core.json").read_text(encoding="utf-8"))["ledger"]  # the old engine's output

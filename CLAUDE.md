@@ -15,11 +15,11 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Conventions for code, tests and docs: `doc/CONVENTIONS.md`.
 
 ## Layers (a change to the live selection stays in the first one)
-- Ranking: `app/analyst/rankers.py` (one function per ranking, picked per regime by `selector.rankers` in `analyst.json`) and the strategy table in `analyst.json`.
+- Ranking: `app/analyst/rankers.py` (one function per ranking, picked per regime by `selector.rankers` in the strategy's values file) and the strategy table there (`strategies`).
 - Selection: `app/analyst/selector.py` (universe, data gate, `pick` = ranked names and reserve). Regime: `app/analyst/regime.py` (classification only).
 - Calendar: `marketdata/core/calendar.py` (trading days, weekly rebalance date, monthly schedule, execution day), read through `app/shared/market.py` by analyst and risk, and by the backtest.
 - Market data: only `marketdata/` fetches it; the app reads it through `app/shared/market.py`, the backtest and HPO through `backtest/data.py`.
-- Risk: `app/risk/` reads only the targets file and its own `risk.json` (its trend test for tax deferral is `tax.deferral.trendDays`).
+- Settings: each in one place (`tests/test_one_place.py`). A strategy's in its values file (exactly its `STRATEGY_KEYS`; the live run and `app.analyst.signals` read the copy accepted in `RISK_HOME`, a backtest or HPO try `app/strategy/live_rules/values.json`), built into its configs by `app/strategy/configs.py`; the account's limits in `account.json`; the live stage's in `app/config/live.json`; the Analyst's own and the shared folders, lock and mail in `app/config/analyst.json`.
 
 ## Commands
 - Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop). Every `uv run` command here is the same in cmd and bash; run it from the repo root.
@@ -81,8 +81,8 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 `app/data/analyst/targets/targets_<date>.json`, `app/data/risk/signals/signals_<asOf>.json`.
 
 ## Gotchas
-- `analyst.json` and `risk.json` hold the owner's live values (capital, limits); check them before a first live run. While either file has `"placeholders": true`, signals (and risk run) refuse to start.
-- Until the store holds the day's surveillance lists, `app.live.surveillance` waits (exit 3) and buys are blocked as `NO_SURVEILLANCE_DATA`. `risk.json`'s `surveillance.sources` is no longer read. Every ASM name sits under LT (the store keeps no ASM term).
+- `analyst.json` holds the owner's deployment values (mail); check it before a first live run. While it has `"placeholders": true`, signals and the live run refuse to start.
+- Until the store holds the day's surveillance lists, `app.live.surveillance` waits (exit 3) and buys are blocked as `NO_SURVEILLANCE_DATA`. Every ASM name sits under LT (the store keeps no ASM term).
 - Until `marketdata verify` is run and an order chosen, every source list is a placeholder (`"chosen": false`); `marketdata status` says so.
 - After a pull with a schema migration, run `marketdata update` once: every reader refuses the store until then.
 - `cash_flows.csv` needs an `OPENING` row. Unset SMTP just skips email.

@@ -7,15 +7,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.analyst import common as analyst_common
 from app.analyst import regime
-from app.risk import common as risk_common
 from app.risk import nav
 from app.strategy.live_rules import LiveRules
+from tests.app.strategy_helpers import live_configs
 
 pytestmark = pytest.mark.slow  # an equivalence oracle (A-4): CI runs it, -m "not slow" leaves it out
 
-RISK, ANALYST = risk_common.load_config("run"), analyst_common.load_config()
+RISK, ANALYST = live_configs()
 
 
 # --- the code before the speed-ups, copied unchanged --------------------------------------------------------------

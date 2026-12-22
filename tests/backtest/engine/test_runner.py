@@ -18,6 +18,7 @@ import pytest
 
 from app.strategy import registry
 from app.strategy.base import Decision
+from app.strategy.live_rules import LiveRules
 from backtest import config
 from backtest import data as bt_data
 from backtest import run as runner
@@ -572,12 +573,13 @@ class StartChecks(Runner):
     def test_a_strategy_without_nav_is_an_error(self):
         class NoNav:
             name, version = "no_nav", "1"
+            STRATEGY_KEYS, DEFAULT_VALUES = LiveRules.STRATEGY_KEYS, LiveRules.DEFAULT_VALUES  # live_rules' settings (app_configs reads them)
 
             def on_session(self, view):
                 return Decision([], {"date": view.asof, "cash": view.cash}, [])
 
         self.cfg["strategy"]["name"] = "no_nav"
-        with patch.dict(registry.STRATEGIES, {"no_nav": lambda cfg: NoNav()}):
+        with patch.dict(registry.STRATEGIES, {"no_nav": lambda cfg: NoNav()}), patch.dict(registry.CLASSES, {"no_nav": NoNav}):
             with self.assertRaisesRegex(ValueError, "strategy no_nav records no NAV"):
                 self.simulate(end=self.days[405])
 

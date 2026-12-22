@@ -116,8 +116,7 @@ class OnTheSyntheticWorld(World):
         err = io.StringIO()
         out = self.root / "out"  # the temp directory, never the checkout
         with (patch.object(parity.config, "load", return_value={"paths": {"data": str(out)}, "universe": {}}),
-              patch.object(parity.analyst_common, "load_config", return_value=self.cfg),
-              patch.object(parity.risk_common, "load_config", return_value={"paths": {"risk": str(self.root / "data/risk")}}),
+              patch.object(parity, "live_configs", return_value=(self.cfg, {"paths": {"risk": str(self.root / "data/risk")}})),
               patch.object(parity.bt_data, "load_pit", return_value=self.data), patch.object(parity, "live_replay", side_effect=KeyError("x")),
               contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err)):
             code = parity.main(["--targets", "--recent", "1", "--spread", "0"])

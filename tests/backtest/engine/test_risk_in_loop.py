@@ -286,6 +286,8 @@ class AccountOption(Engine):
 
     def test_account_option_and_hash(self):
         shutil.copytree(REPO / "backtest/config", "backtest/config")  # backtest.json at its path from the repo root
+        Path("app/config").mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / "app/config/live.json", "app/config/live.json")  # the hash holds what a run reads of live.json
         Path("acct").mkdir()
         halted = Path("acct/halted.json")
         halted.write_text(json.dumps({**copy.deepcopy(ACCOUNT_DOC), "tradingState": "halted"}), encoding="utf-8")

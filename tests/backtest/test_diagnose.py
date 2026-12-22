@@ -11,7 +11,7 @@ from backtest import diagnose, tax, xcheck
 from backtest import run as runner
 from backtest.engine import analyzer
 from tests.backtest.engine.test_runner import Runner
-from tests.backtest.helpers import CAPITAL, Engine
+from tests.backtest.helpers import CAPITAL, LIVE_SETTINGS, Engine
 
 
 class Diagnose(Engine):
@@ -61,8 +61,9 @@ class Momentum(Engine):
         self.assertEqual(len(nav), len([d for d in self.days if self.start <= d <= self.end]))
         self.assertTrue((nav > 0).all())
         self.assertAlmostEqual(nav.iloc[0], CAPITAL, delta=CAPITAL * 0.02)
-        got = xcheck.stats(nav, self.risk)
-        m = analyzer.metrics(nav, None, self.risk["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(self.risk))
+        with patch.object(xcheck.config, "live_settings", return_value=LIVE_SETTINGS):  # live.json's evaluator (the cwd is a temp tree)
+            got = xcheck.stats(nav)
+        m = analyzer.metrics(nav, None, LIVE_SETTINGS["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(LIVE_SETTINGS))
         self.assertEqual(got, {k: m[k] for k in ("cagr", "vol", "sharpe", "maxDrawdown")})  # the report's own metrics
         self.assertIsInstance(nav.index, pd.DatetimeIndex)
 

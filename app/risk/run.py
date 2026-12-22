@@ -5,12 +5,16 @@ app/risk in the cleanup."""
 import logging
 import sys
 from datetime import datetime
+from functools import partial
 
+from app import stage
 from app.cli import FAILED
-from app.risk.common import Report, run_stage
+from app.live import common as live_common
+from app.live.common import Report
 from app.shared.clock import iso
 from portfolio.api import check_cash_flows
 
+run_stage = partial(stage.run_stage, live_common.component("risk"))  # live.json, as the live run reads it
 MOVED = "the live run is now python -m app.live.run (it runs under the risk manager's review); nothing fetched or written"
 
 

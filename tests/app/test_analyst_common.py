@@ -11,14 +11,18 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.analyst import common, costs, signals
 from app.cli import Gate
 from app.shared import market
 from app.shared.clock import IST
+from app.strategy import configs
+from app.strategy.live_rules import LiveRules
 from marketdata.errors import Busy
 from tests.app.store_helpers import bars, make_store, weekdays
+from tests.app.strategy_helpers import accept_live, live_configs
 from tests.pids import dead_pid
 
 LOG = logging.getLogger("test.analyst")
@@ -27,7 +31,14 @@ META = Path("app/config/config.json").read_text(encoding="utf-8")  # read before
 
 
 def cfg() -> dict:
-    return common.load_config()
+    return live_configs()[1]
+
+
+def accepted(strategy: str = "live_rules", pin: str = "1.0.x", values: dict | None = None) -> SimpleNamespace:
+    """What risk.api.accepted() gives, as far as live_values reads it."""
+    ref = SimpleNamespace(strategy=strategy, pin=pin, values="values/x.json")
+    vals = values if values is not None else configs.default_values(LiveRules)
+    return SimpleNamespace(account=SimpleNamespace(live=ref), values={"values/x.json": vals})
 
 
 class ValidationTests(unittest.TestCase):
@@ -74,6 +85,25 @@ class ValidationTests(unittest.TestCase):
         self.bad(lambda c: c["costs"]["brokerage"].update(pct="x"))
 
 
+class LiveValuesTests(unittest.TestCase):
+    def test_the_accepted_live_values_with_a_matching_pin(self):
+        cls, values = common.live_values(accepted())
+        self.assertIs(cls, LiveRules)
+        self.assertEqual(values, configs.default_values(LiveRules))
+
+    def test_a_pin_another_version_or_an_unknown_strategy_is_refused(self):
+        with self.assertRaisesRegex(ValueError, r"live\.pin 2\.0\.x does not match live_rules version 1\.0\.0"):
+            common.live_values(accepted(pin="2.0.x"))
+        with self.assertRaisesRegex(ValueError, "live.strategy: unknown strategy 'nope'"):
+            common.live_values(accepted(strategy="nope"))
+
+    def test_a_values_file_of_another_shape_is_refused_naming_it(self):
+        values = json.loads(json.dumps(configs.default_values(LiveRules)))
+        values["risk"]["maxOrderInr"] = 1
+        with self.assertRaisesRegex(ValueError, r"^values/x\.json \(live\): values\.risk\.maxOrderInr"):
+            common.live_values(accepted(values=values))
+
+
 class CostTests(unittest.TestCase):
     def test_worked_example_one_lakh_round_trip(self):
         c = cfg()["costs"]
@@ -104,6 +134,11 @@ class RunStageTests(unittest.TestCase):
             (root / "app/config" / f).write_text((Path(self._cwd) / "app/config" / f).read_text(encoding="utf-8"), encoding="utf-8")
         os.chdir(root)
         self.root = root
+        self.risk_home = root / "riskhome"
+        accept_live(self.risk_home)
+        env = patch.dict(os.environ, {"RISK_HOME": str(self.risk_home)})
+        env.start()
+        self.addCleanup(env.stop)
 
     def run_stage(self, run, argv=()):
         with patch("app.stage.datetime") as dt, patch("app.shared.mailer.send") as send:
@@ -137,6 +172,28 @@ class RunStageTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(len(err.getvalue().splitlines()), 1)
         self.assertIn("analyst.json: invalid JSON: Expecting value (line 1 column 18)", err.getvalue())
+
+    def test_signals_builds_from_the_accepted_live_values(self):
+        """The live targets come from the values accepted in RISK_HOME, never from analyst.json (which holds no selection setting)."""
+        accepted = accept_live(self.risk_home, None)
+        accepted["analyst"]["strategies"]["BULL"]["LargeCap"]["top_n"] = 5
+        accept_live(self.risk_home, accepted)
+        seen = {}
+        code, _ = self.run_stage(lambda c, *a: seen.update(c), [])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["strategies"]["BULL"]["LargeCap"]["top_n"], 5)
+        self.assertNotIn("strategies", json.loads(Path("app/config/analyst.json").read_text(encoding="utf-8")))
+
+    def test_signals_refuses_values_not_accepted_or_without_risk_home(self):
+        (self.risk_home / "values/live_rules.json").write_text("{}", encoding="utf-8")  # changed since accepted
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_stage(lambda *a: None, ["--check"])
+        self.assertEqual(code, 1)
+        self.assertIn("changed since accepted version", err.getvalue())
+        with patch.dict(os.environ, {"RISK_HOME": ""}), contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_stage(lambda *a: None, ["--check"])
+        self.assertEqual(code, 1)
+        self.assertIn("RISK_HOME is not set", err.getvalue())
 
     def test_check_fails_on_a_market_data_config_that_does_not_load(self):
         with patch.dict(os.environ, {"MARKETDATA_CONFIG": str(self.root / "missing.json")}):

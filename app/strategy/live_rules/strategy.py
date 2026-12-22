@@ -20,10 +20,10 @@ import pandas as pd
 
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector
-from app.risk import common as risk_common
-from app.risk.common import TABLES, Account, Context
+from app.risk.common import TABLES, Account, Context, no_limits
 from app.shared.market import rebalance_dates
 from app.shared.record import NAV_COLS
+from app.strategy import configs
 from app.strategy import values as strategy_values
 from app.strategy.base import Decision, Order, View
 from app.strategy.live_rules import rules, tunables
@@ -62,6 +62,7 @@ class LiveRules:
 
     name = "live_rules"
     version = "1.0.0"
+    DEFAULT_VALUES = Path(__file__).with_name("values.json")  # what a backtest or an HPO try runs with (app.strategy.configs)
     # the settings this strategy owns (its values file, app.strategy.values), as (config, dotted path)
     STRATEGY_KEYS: tuple[tuple[str, str], ...] = (
         ("risk", "stops"), ("risk", "sizing.riskPerPositionPct"), ("risk", "sizing.noTradeBand"), ("risk", "cooldown"),
@@ -136,8 +137,8 @@ class LiveRules:
                     raise ValueError(f"{cls.name}: constraint {c} not met (total {c.total(now):g})")
             if strategy_values.remove(cfgs["risk"], cfgs["analyst"], cls) != strategy_values.remove(risk, analyst, cls):
                 raise ValueError(f"{cls.name}: the settings changed a config key outside the strategy's values")
-            analyst_common.validate(cfgs["analyst"])  # these two fill derived keys (the risk config's costs and buckets)
-            risk_common.validate(cfgs["risk"], "run")
+            analyst_common.validate(cfgs["analyst"])
+            configs.validate_risk(cfgs["risk"])
         except KeyError as e:
             raise ValueError(f"{cls.name}: config has no {e}") from e
         return cfgs["risk"], cfgs["analyst"]
@@ -258,7 +259,7 @@ class LiveRules:
         T = self.targets(view) if rebalance else None
         regimes = self.regimes(view)
         ctx = Context(self.risk, asof, view.cal, view.store, LOG, view.members(), last_good=self._last_good, surv=view.surveillance,
-                      rebalance=rebalance, targets=T, limits=getattr(view, "limits", risk_common.no_limits))
+                      rebalance=rebalance, targets=T, limits=getattr(view, "limits", no_limits))
         navs = self._navs()
         pf = Account("backtest", NO_PATH, navs, NO_PATH, view.book(), view.cash)
         out = rules.decide(ctx, pf, dict(self.state), navs, None, view.bench_close(), regimes, f"backtest-{asof}", [])

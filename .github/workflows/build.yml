@@ -45,7 +45,7 @@ jobs:
         include:
           - suite: app
             sync: uv sync --frozen --no-build --no-install-project --no-install-local
-            pytest: uv run --frozen --no-sync pytest tests/app
+            pytest: uv run --frozen --no-sync pytest tests/app tests/test_one_place.py
           - suite: portfolio
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project portfolio
             pytest: uv run --frozen --no-sync --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio

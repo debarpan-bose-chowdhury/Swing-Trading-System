@@ -27,7 +27,7 @@ from backtest.pit import PitData
 from portfolio.sim import SimLedger
 from tests.backtest.helpers import PitStore, bars, weekdays
 
-COSTS = common.load_config()["costs"]  # read before any test changes the working directory
+COSTS = common.load_base()["costs"]  # read before any test changes the working directory
 DAYS = weekdays("2024-01-01", 40)  # DAYS[0] is a Monday
 CAPITAL = 100000.0
 OFF = Models(COSTS)

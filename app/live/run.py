@@ -25,6 +25,7 @@ its `since` when that is later than the current entry's day (or there is none), 
 `since` after the run day stops the run before anything is written.
 """
 
+import copy
 import functools
 import logging
 import math
@@ -60,14 +61,11 @@ from app.live.common import (
     trading_days_between,
     write_json,
 )
-from app.risk import common as risk_common
 from app.risk import shadow
 from app.shared import market, record
 from app.shared.clock import IST, iso
-from app.shared.files import safe_path
 from app.shared.market import Calendar, MarketData
-from app.strategy import registry
-from app.strategy import values as strategy_values
+from app.strategy import configs, registry
 from app.strategy.live_rules import exits
 from app.strategy.live_rules.rules import decide, raw_stops
 from app.strategy.live_rules.strategy import LiveRules, buy_stop
@@ -155,35 +153,16 @@ class Plan:
     where: str = "live"  # the entry in account.json (live, paper[i]), for messages
 
 
-def _first_difference(a, b, path: str) -> str | None:
-    """The dotted path of the first place a and b differ (nested dicts), None when equal."""
-    if isinstance(a, dict) and isinstance(b, dict):
-        for k in sorted(set(a) | set(b)):
-            if k not in a or k not in b:
-                return f"{path}.{k}"
-            if (d := _first_difference(a[k], b[k], f"{path}.{k}")) is not None:
-                return d
-        return None
-    return None if a == b else path
-
-
 def strategy_configs(cfg: dict, cls: type, values: dict, where: str) -> tuple[dict, dict]:
-    """(risk, analyst): the base configs (risk.json and analyst.json without the settings cls owns) with the accepted values file
-    merged in, paths pointed at live.json's and checked by the app's validators. ValueError when the values file lacks a setting
-    cls owns, holds one it does not own, or sets one the base configs set too."""
-    risk_raw, analyst_raw = fileio.read_json(cfg["paths"]["riskConfig"]), fileio.read_json(cfg["paths"]["analystConfig"])
-    base_risk, base_analyst = strategy_values.remove(risk_raw, analyst_raw, cls)
+    """(risk, analyst): the strategy's configs built from the accepted values file (app.strategy.configs: analyst.json's own
+    settings with the values' analyst part, the values' risk part with the buckets and costs), checked by the app's validators
+    and the strategy's build-time checks. ValueError naming where when the values file lacks a setting cls owns, holds one it
+    does not own (configs.check_shape), or sets one analyst.json sets too."""
     try:
-        r, a = strategy_values.merge(base_risk, base_analyst, values)
-        owned = strategy_values.split(r, a, cls)
+        configs.check_shape(values, cls, where)
+        r, a = configs.build(values, base=analyst_common.load_base(cfg["paths"]["analystConfig"]))
     except ValueError as e:
-        raise ValueError(f"{where}: {e}") from None
-    if (extra := _first_difference(owned, {p: values.get(p, {}) for p in strategy_values.PARTS}, "values")) is not None:
-        raise ValueError(f"{where}: {extra} is not a setting of {cls.name} (a values file holds exactly the strategy's settings)")
-    r["paths"] = dict(cfg["paths"])
-    a["paths"] = {k: str(safe_path(v)) for k, v in a["paths"].items()} | {k: cfg["paths"][k] for k in ("analyst", "metadataConfig")}
-    risk_common.validate(r, "run")
-    analyst_common.validate(a)
+        raise ValueError(str(e) if str(e).startswith(where) else f"{where}: {e}") from None
     cls(r, a)  # the strategy's own build-time checks (simple: the design's fixed settings)
     return r, a
 
@@ -205,13 +184,8 @@ def plans(cfg: dict, accepted: risk_api.Accepted) -> list[Plan]:
         if not pin_matches(ref.pin, cls.version):
             raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {cls.version}: the pin and "
                              "the strategy's version must agree (change the pin and accept, or run the pinned version)")
-        r, a = strategy_configs(cfg, cls, dict(accepted.values[ref.values]), f"{ref.values} ({where})")
+        r, a = strategy_configs(cfg, cls, copy.deepcopy(dict(accepted.values[ref.values])), f"{ref.values} ({where})")
         out.append(Plan(portfolio, ref, cls, r, a, where))
-    live = out[0]
-    shipped = strategy_values.split({}, fileio.read_json(cfg["paths"]["analystConfig"]), _AnalystOnly(live.cls))["analyst"]
-    if (diff := _first_difference(shipped, accepted.values[live.ref.values].get("analyst", {}), "analyst")) is not None:
-        raise ValueError(f"{diff}: the Analyst builds the live targets from analyst.json, whose value differs from the accepted "
-                         f"values file {live.ref.values}; make them agree (until the Analyst reads the values file)")
     return out
 
 
@@ -222,13 +196,6 @@ def check_since(strategies: list[Plan], asof: str) -> None:
         if plan.ref.since is not None and plan.ref.since > asof:
             raise ValueError(f"account.json {plan.where}.since {plan.ref.since} is after the run day {asof}: set since to the day "
                              f"{plan.ref.strategy} starts (on or before the run day) and accept")
-
-
-class _AnalystOnly:
-    """The analyst settings of a strategy class (its STRATEGY_KEYS in analyst.json), for values.split."""
-
-    def __init__(self, cls: type):
-        self.STRATEGY_KEYS = tuple(k for k in cls.STRATEGY_KEYS if k[0] == "analyst")
 
 
 # --- one portfolio's day -----------------------------------------------------------------------------------------
@@ -499,7 +466,7 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     asof, risk = iso(asof_d), risk_dir(cfg)
     lead, papers = strategies[0], strategies[1:]
     status = read_json_or_none(risk / "risk_status.json") or {}
-    rebalance = cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, cfg["rebalanceSchedule"])
+    rebalance = cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, lead.analyst["rebalance"]["schedule"])
     ctx = context(cfg, lead, md, cal, log, asof, {}, None, rebalance, None, (status.get("run") or {}).get("lastGoodAsOf"))
     ctx.record = live
     try:

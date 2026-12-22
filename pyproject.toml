@@ -21,7 +21,7 @@ dev = ["pytest", "pytest-cov", "ruff==0.16.9"]
 [tool.pytest.ini_options]
 addopts = "--strict-markers -p pytester"
 markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
-testpaths = ["tests/app"]
+testpaths = ["tests/app", "tests/test_one_place.py"]
 pythonpath = ["."]
 
 [tool.coverage.run]

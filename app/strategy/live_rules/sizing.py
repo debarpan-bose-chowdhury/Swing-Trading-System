@@ -9,7 +9,8 @@ import math
 import pandas as pd
 
 from app.analyst import costs
-from app.risk.common import NO_TRADE_FLOOR_PCT, Context
+from app.risk.common import Context
+from app.strategy.configs import NO_TRADE_FLOOR_PCT
 from app.strategy.live_rules import exits, stops, tax_deferral
 
 

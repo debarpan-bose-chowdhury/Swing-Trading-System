@@ -3,9 +3,8 @@
 import unittest
 from unittest.mock import patch
 
-from app.analyst import common as analyst_common
-from app.risk import common as risk_common
 from app.strategy import registry
+from tests.app.strategy_helpers import live_configs
 
 
 class RegistryTest(unittest.TestCase):
@@ -24,7 +23,7 @@ class RegistryTest(unittest.TestCase):
     def test_registry_builds_live_rules(self):
         from app.strategy.live_rules import LiveRules
 
-        risk, analyst = risk_common.load_config("run"), analyst_common.load_config()
+        risk, analyst = live_configs()
         built = registry.strategy_for({"strategy": {"name": "live_rules"}, "risk": risk, "analyst": analyst})
         self.assertIsInstance(built, LiveRules)
         self.assertEqual((built.name, built.version), ("live_rules", "1.0.0"))
@@ -48,7 +47,7 @@ class RegistryTest(unittest.TestCase):
         self.assertIs(type(built), Simple)
         self.assertEqual((built.name, built.version, built.single_path), ("simple", "0.3.0", True))
         self.assertIs(built.risk, risk)
-        live_risk, live_analyst = risk_common.load_config("run"), analyst_common.load_config()
+        live_risk, live_analyst = live_configs()
         with self.assertRaises(ValueError):
             registry.strategy_for({"strategy": {"name": "simple"}, "risk": live_risk, "analyst": live_analyst})
 

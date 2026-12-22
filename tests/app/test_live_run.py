@@ -122,20 +122,22 @@ class AccountGate(LiveEnv):
         with self.assertRaisesRegex(ValueError, r"risk\.cooldown: missing"):
             self.run_risk()
 
-    def test_live_selection_values_that_differ_from_the_analysts_config_are_refused(self):
-        values = self.values_of("live_rules")
-        values["analyst"]["composition"] = {"LargeCap": 0.5, "MidCap": 0.5, "SmallCap": 0.0}
-        self.account(values={"values/live_rules.json": values})
-        with self.assertRaisesRegex(ValueError, r"analyst\.composition\.\w+: the Analyst builds the live targets from analyst\.json"):
-            self.run_risk()
-
-    def test_the_strategy_runs_on_the_accepted_values_not_risk_json(self):
-        """A strategy setting changed in risk.json is not read: the accepted values file is the strategy's."""
-        doc = json.loads((self.root / "config/risk.json").read_text(encoding="utf-8"))
-        doc["sizing"]["riskPerPositionPct"] = 0.0001  # would size every buy to a share or two
-        (self.root / "config/risk.json").write_text(json.dumps(doc), encoding="utf-8")
+    def test_live_selection_values_are_the_accepted_ones(self):
+        """The live selection settings are the accepted values file's alone (analyst.json holds none), so values that differ from
+        the default ones run: no second copy to agree with."""
+        self.analyst_values["composition"] = {"LargeCap": 0.5, "MidCap": 0.5, "SmallCap": 0.0}
         self.ok()
-        self.assertGreater(self.actions()["ABC"]["qty"], 50)
+        accepted = json.loads((self.risk_home / "values/live_rules.json").read_text(encoding="utf-8"))
+        self.assertEqual(accepted["analyst"]["composition"]["SmallCap"], 0.0)
+
+    def test_a_selection_setting_in_analyst_json_is_refused(self):
+        """A setting lives in one place: a strategy setting put back into analyst.json stops the run before anything is written."""
+        doc = json.loads((self.root / "config/analyst.json").read_text(encoding="utf-8"))
+        doc["composition"] = {"LargeCap": 1.0}
+        (self.root / "config/analyst.json").write_text(json.dumps(doc), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"analyst\.composition\.LargeCap: set in both"):
+            self.run_risk()
+        self.assertFalse((self.risk / "signals").exists())
 
 
 class Review(LiveEnv):

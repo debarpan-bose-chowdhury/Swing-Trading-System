@@ -99,8 +99,7 @@ def test_doc_claims():
     """The docs say nothing false about the shipped files (no "ships with" values, no test counts, the placeholders flag only
     as a refusal, the calendar not empty) and every command and code name they give exists (D-15, SE-3). The calendar is the
     market data store's now, not a shipped file."""
-    for name in ("analyst.json", "risk.json", "live.json"):
-        assert isinstance(json.loads((REPO / "app/config" / name).read_text(encoding="utf-8"))["placeholders"], bool), name
+    assert isinstance(json.loads((REPO / "app/config/analyst.json").read_text(encoding="utf-8"))["placeholders"], bool)  # its one place
     problems = []
     for doc in DOCS:
         for n, line in enumerate((REPO / doc).read_text(encoding="utf-8").splitlines(), 1):
@@ -192,13 +191,13 @@ def test_the_portfolios_copies_keep_apps_exit_codes_and_charges():
     cost formula (ADR portfolio-0011): the same codes, and the same charges for both sides on a spread of order values."""
     from app import cli
     from app.analyst import costs
-    from app.analyst.common import load_config
+    from app.analyst.common import load_base
     from portfolio import errors
     from portfolio.core import charges
 
     assert (errors.OK, errors.FAILED, errors.BUSY, errors.GATE) == (cli.OK, cli.FAILED, cli.BUSY, cli.GATE)
     assert [errors.exit_code(e("x")) for e in (errors.Busy, errors.Gate, errors.Refused, ValueError)] == [2, 3, 1, 1]
-    c = load_config()["costs"]
+    c = load_base()["costs"]
     for n in (0.0, 1.0, 99.5, 2_000.0, 20_000.0, 123_456.78, 5_000_000.0):
         assert (charges.buy_charges(c, n), charges.sell_charges(c, n)) == (costs.buy_charges(c, n), costs.sell_charges(c, n)), n
 

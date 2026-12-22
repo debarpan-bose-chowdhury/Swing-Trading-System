@@ -1,4 +1,5 @@
-"""Config validation (the TDD table), --check on every stage, run_stage exit codes, lock, status and calendar helpers."""
+"""Config validation (the TDD table: live.json and the strategy's risk settings), --check on every live stage, run_stage exit codes,
+lock, status and calendar helpers."""
 
 import contextlib
 import copy
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from app import stage as stage_module
 from app.cli import Gate
+from app.live import common as live_common
 from app.live import run as risk_run
 from app.live import surveillance
 from app.report import evaluate
@@ -20,27 +22,32 @@ from app.risk import common
 from app.risk.common import Report
 from app.shared import market
 from app.shared.clock import IST
+from app.strategy import configs
+from app.strategy.live_rules import LiveRules
 from marketdata.errors import Busy
 from portfolio.core.lots import anniversary
 from tests.app.risk_helpers import Env
 from tests.pids import dead_pid
 
+LIVE = json.loads(Path("app/config/live.json").read_text(encoding="utf-8"))  # read before the tests change the working directory
+
 
 class ShippedConfigTests(unittest.TestCase):
-    """Run in the repository root: the config that ships in the image."""
+    """Run in the repository root: the config that ships in the image (live.json, analyst.json's shared settings, live_rules'
+    default values)."""
 
     def test_shipped_config_loads_for_run_evaluate_and_surveillance(self):
-        cfg = common.load_config("run")
+        cfg = live_common.load_config("run")
         self.assertEqual(cfg["buckets"], ["LargeCap", "MidCap", "SmallCap"])
         self.assertIn("brokerage", cfg["costs"])  # the Analyst's cost model, read-only
-        common.load_config("evaluate")
-        common.load_config("surveillance")  # sources are now pre-configured with correct object format
+        live_common.load_config("evaluate")
+        live_common.load_config("surveillance")
 
     def test_every_stage_check(self):
         for stage, expected in (("run", 0), ("evaluate", 0), ("surveillance", 0)):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = stage_module.check_stage(common.COMPONENT, stage)
+                code = stage_module.check_stage(live_common.COMPONENT, stage)
             self.assertEqual(code, expected, stage)
             self.assertIn("check ok" if expected == 0 else "check FAILED", out.getvalue() + err.getvalue())
 
@@ -50,57 +57,61 @@ class ShippedConfigTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
             patch("app.stage._logger", side_effect=AssertionError("no log")),
-            patch.object(common, "run_lock", side_effect=AssertionError("no lock")),
+            patch.object(live_common, "run_lock", side_effect=AssertionError("no lock")),
             self.assertRaises(SystemExit) as cm,
         ):
-            common.run_stage("run", lambda *a: ran.append(a), argv=["--check"])
+            live_common.run_stage("run", lambda *a: ran.append(a), argv=["--check"])
         self.assertEqual((cm.exception.code, ran), (0, []))
 
     def test_check_fails_on_a_missing_config(self):
-        with patch.object(common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(stage_module.check_stage(common.COMPONENT, "run"), 1)
+        with patch.object(live_common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(stage_module.check_stage(live_common.COMPONENT, "run"), 1)
 
     def test_check_fails_on_a_market_data_config_that_does_not_load(self):
         with patch.dict(os.environ, {"MARKETDATA_CONFIG": "app/config/missing.json"}), contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(stage_module.check_stage(common.COMPONENT, "run"), 1)
+            self.assertEqual(stage_module.check_stage(live_common.COMPONENT, "run"), 1)
         self.assertIn("check FAILED", err.getvalue())
 
     def test_the_shipped_cash_flow_template_is_header_only(self):
         self.assertEqual(Path("app/config/cash_flows.csv").read_text().strip(), "date,type,amount_inr,note")
 
     def test_the_shipped_defaults_match_the_tdd(self):
-        c = json.loads(Path("app/config/risk.json").read_text())
+        c = configs.default_values(LiveRules)["risk"]
         self.assertEqual((c["sizing"]["riskPerPositionPct"], c["stops"]["atrMultiplier"]), (0.0125, 3.5))
         self.assertEqual(set(c["exposure"]["regimeCap"].values()), {1.0})
         self.assertEqual(c["tax"]["deferral"]["trendDays"], 150)  # the 150-day trend test the strategy used before the Risk Manager owned it
-        self.assertFalse(c["placeholders"])
+        self.assertFalse(json.loads(Path("app/config/analyst.json").read_text())["placeholders"])
         self.assertEqual(c["stops"]["clampPct"], {"LargeCap": [0.10, 0.18], "MidCap": [0.14, 0.22], "SmallCap": [0.18, 0.28]})
 
-    def test_the_account_limits_are_not_in_risk_json(self):
-        """Name caps, cash buffer, minimum orders, heat, the drawdown ladder, liquidity and the surveillance rules are account.json's
-        (risk.core.account): each setting lives in one place."""
-        c = json.loads(Path("app/config/risk.json").read_text())
-        self.assertFalse({"heat", "ladder", "liquidity"} & set(c))
-        self.assertFalse({"nameCapPct", "cashBufferPct", "minNewOrderInr", "minAdjustmentInr", "minNewOrderPct", "minAdjustmentPct",
-                          "countSaleProceeds"} & set(c["sizing"]))
-        self.assertEqual(set(c["surveillance"]), {"maxRetries", "backoffSeconds"})  # the list fetch's retries only
+    def test_the_account_limits_are_neither_the_strategys_nor_live_jsons(self):
+        """Name caps, cash buffer, minimum orders, heat, the drawdown rule, liquidity and the surveillance rules are account.json's
+        (risk.core.account): each setting lives in one place (tests/test_one_place.py checks every path)."""
+        c, live = configs.default_values(LiveRules)["risk"], json.loads(Path("app/config/live.json").read_text())
+        self.assertFalse({"heat", "ladder", "liquidity", "drawdown"} & (set(c) | set(live)))
+        self.assertEqual(set(c["sizing"]), {"riskPerPositionPct", "noTradeBand"})
+        self.assertEqual(set(live["surveillance"]), {"maxRetries", "backoffSeconds"})  # the list fetch's retries only
 
 
 class ValidationTests(Env):
+    """live.json's settings (app.live.common.validate) and the strategy's risk settings (app.strategy.configs.validate_risk) on the
+    one cfg the tests run with."""
+
     def bad(self, mutate, message, stage="run"):
         cfg = copy.deepcopy(self.cfg)
         mutate(cfg)
         with self.assertRaisesRegex(ValueError, message):
-            common.validate(cfg, stage)
+            live_common.validate(cfg, stage)
+            configs.validate_risk(cfg)
 
     def test_valid_config_passes(self):
-        common.validate(copy.deepcopy(self.cfg), "run")
+        live_common.validate(copy.deepcopy(self.cfg), "run")
+        configs.validate_risk(copy.deepcopy(self.cfg))
 
     def test_placeholders_block_run_only(self):
-        self.bad(lambda c: c.update(placeholders=True), "placeholders", "run")
+        self.bad(lambda c: c.update(placeholders=True), "analyst.json still has placeholders", "run")
         cfg = copy.deepcopy(self.cfg)
         cfg["placeholders"] = True
-        common.validate(cfg, "evaluate")
+        live_common.validate(cfg, "evaluate")
 
     def test_sizing(self):
         self.bad(lambda c: c["sizing"].update(riskPerPositionPct=0), "sizing")
@@ -135,7 +146,7 @@ class ValidationTests(Env):
         """The lists come from the market data store, so the stage downloads nothing and the config names no source."""
         self.assertNotIn("sources", self.cfg["surveillance"])
         for stage in ("run", "evaluate", "surveillance"):
-            common.validate(copy.deepcopy(self.cfg), stage)
+            live_common.validate(copy.deepcopy(self.cfg), stage)
 
     def test_surveillance_fetch_retries(self):
         self.bad(lambda c: c["surveillance"].update(maxRetries=-1), "maxRetries")
@@ -155,15 +166,25 @@ class ValidationTests(Env):
         self.bad(lambda c: c["evaluator"].update(benchmark="^NOPE"), "benchmark")  # not an index the market data store holds
         self.bad(lambda c: c["evaluator"].update(riskFreeRatePct=-1), "riskFreeRatePct")
 
+    def test_live_json_may_not_hold_what_analyst_json_holds(self):
+        """The live stage's shared settings (log and data folders, lock, mail, placeholders, costs) have one place: analyst.json."""
+        for key, value in (("mail", {}), ("lock", {"staleAfterHours": 1}), ("placeholders", False)):
+            doc = LIVE | {key: value}
+            with self.subTest(key), self.assertRaisesRegex(ValueError, f"live.json: {key} set here and in analyst.json"):
+                live_common.shared(doc, json.loads(Path("config/analyst.json").read_text(encoding="utf-8")))
+        doc = LIVE | {"paths": LIVE["paths"] | {"logs": "x"}}
+        with self.assertRaisesRegex(ValueError, "live.json: logs set here"):
+            live_common.shared(doc, json.loads(Path("config/analyst.json").read_text(encoding="utf-8")))
+
 
 class RunStageTests(Env):
     """run_stage: exit codes, lock, status block and digest."""
 
     def setUp(self):
         super().setUp()
-        Path("config/risk.json").write_text(json.dumps(self.cfg))
+        Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {"risk": "data/risk", "analystConfig": "config/analyst.json"}}))
         self.mails = []
-        for patcher in (patch.object(common, "CONFIG_PATH", "config/risk.json"), patch("app.shared.mailer.send", side_effect=self.mail)):
+        for patcher in (patch.object(live_common, "CONFIG_PATH", "config/live.json"), patch("app.shared.mailer.send", side_effect=self.mail)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -172,7 +193,7 @@ class RunStageTests(Env):
 
     def stage(self, fn, argv=()):
         with self.assertRaises(SystemExit) as cm:
-            common.run_stage("run", fn, argv=list(argv))
+            live_common.run_stage("run", fn, argv=list(argv))
         return cm.exception.code
 
     def status(self):
@@ -182,7 +203,7 @@ class RunStageTests(Env):
         def fn(cfg, now, log, report, args):
             report.block.update(asOf="2026-09-25", signals=3)
             report.lines.append("hello")
-        common.run_stage("run", fn, argv=[])
+        live_common.run_stage("run", fn, argv=[])
         block = self.status()["run"]
         self.assertEqual((block["status"], block["asOf"], block["signals"]), ("ok", "2026-09-25", 3))
         self.assertTrue(self.mails[0][0].startswith("[Risk] run OK"))
@@ -245,27 +266,26 @@ class RunStageTests(Env):
         lock = self.risk / ".lock"
         lock.write_text(str(dead_pid()))
         ran = []
-        common.run_stage("run", lambda *a: ran.append(1), argv=[])
+        live_common.run_stage("run", lambda *a: ran.append(1), argv=[])
         self.assertEqual(ran, [1])
         self.assertFalse(lock.exists())
 
     def test_a_quiet_run_writes_nothing(self):
         def fn(cfg, now, log, report, args):
             report.quiet = True
-        common.run_stage("run", fn, argv=[])
+        live_common.run_stage("run", fn, argv=[])
         self.assertEqual((self.mails, (self.risk / "risk_status.json").exists()), ([], False))
 
     def test_invalid_config_exits_1_with_a_digest(self):
-        bad = copy.deepcopy(self.cfg)
-        bad["placeholders"] = True
-        Path("config/risk.json").write_text(json.dumps(bad))
+        bad = json.loads(Path("config/analyst.json").read_text(encoding="utf-8")) | {"placeholders": True}
+        Path("config/analyst.json").write_text(json.dumps(bad))
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.stage(lambda *a: None), 1)
         self.assertIn("placeholders", self.mails[0][1])
 
     def test_force_flag_reaches_the_stage(self):
         seen = []
-        common.run_stage("run", lambda cfg, now, log, report, args: seen.append(args.force), argv=["--force"])
+        live_common.run_stage("run", lambda cfg, now, log, report, args: seen.append(args.force), argv=["--force"])
         self.assertEqual(seen, [True])
 
     def test_status_blocks_of_the_stages_coexist(self):

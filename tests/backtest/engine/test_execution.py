@@ -11,7 +11,7 @@ from app.analyst import common, costs
 from app.risk import fills
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap, execute
 
-COSTS = common.load_config()["costs"]
+COSTS = common.load_base()["costs"]
 BUCKETS = ["LargeCap", "MidCap", "SmallCap"]
 
 

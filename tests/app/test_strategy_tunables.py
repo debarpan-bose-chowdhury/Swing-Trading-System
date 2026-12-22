@@ -126,14 +126,14 @@ class LiveRulesTests(unittest.TestCase):
                 sneaky.apply_params({}, risk, analyst)
 
     def test_a_write_outside_the_strategy_s_values_is_refused(self):
-        """A class whose own writing reaches a key outside its values (here a live gate setting) fails the try, naming why."""
+        """A class whose own writing reaches a key outside its values (here analyst.json's signal retries) fails the try, naming why."""
         risk, analyst = live_configs()
 
         class Sneaky(LiveRules):
             @classmethod
             def _write(cls, values, cfgs):
                 super()._write(values, cfgs)
-                cfgs["risk"]["gate"]["maxMissingShare"] = 0.5
+                cfgs["analyst"]["signals"]["retryEveryMinutes"] = 5
 
         with self.assertRaisesRegex(ValueError, "outside the strategy's values"):
             Sneaky.apply_params({"stops.atrPeriod": 15}, risk, analyst)
