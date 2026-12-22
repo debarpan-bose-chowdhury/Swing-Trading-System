@@ -10,6 +10,7 @@ The name asked is the index's own (e.g. NIFTY 50); the TRI_COLS frame carries it
 """
 
 import json
+import logging
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -17,8 +18,10 @@ from pathlib import Path
 import pandas as pd
 
 from marketdata.core.models import TRI_COLS, SourceLimits
-from marketdata.errors import Paused, RateLimited, SourceError
+from marketdata.errors import BodyError, Paused, RateLimited, SourceError
 from marketdata.providers.http import HttpClient
+
+log = logging.getLogger(__name__)
 
 NAME = "niftyindices"
 SITE = "https://www.niftyindices.com"
@@ -64,8 +67,6 @@ class NiftyIndices:
     def _chunk(self, name: str, first: date, stop: date) -> pd.DataFrame:
         info = {"name": name, "startDate": f"{first:%d-%b-%Y}", "endDate": f"{stop:%d-%b-%Y}", "indexName": name}
         answer = self._post({"cinfo": json.dumps(info).replace('"', "'")})
-        if not isinstance(answer, dict) or "d" not in answer:
-            raise SourceError(NAME, "TRI answer has no 'd'")
         try:
             rows = json.loads(answer["d"]) if isinstance(answer["d"], str) else answer["d"]
             dates = [_date(str(r["Date"])) for r in rows]
@@ -75,22 +76,51 @@ class NiftyIndices:
         df = _frame(name, dates, values.to_numpy(dtype=float))
         return df[(df.date >= first.isoformat()) & (df.date <= stop.isoformat()) & (df.value > 0)]
 
-    def _post(self, body: dict) -> object:
-        """The answer of the first of self.urls that answers with JSON; a rate limit or a pause is raised at once (another address
-        won't help). When none answers, one SourceError names each address's failure."""
+    def _post(self, body: dict) -> dict:
+        """The answer of the first of self.urls that answers with JSON holding "d" (on Beast, 22 Dec 2026, one address answered JSON
+        without it); a rate limit or a pause is raised at once (another address won't help). Each failure is logged with the address
+        and what the answer held; when none answers, one SourceError names each."""
         errors = []
         for url in list(self.urls):
             try:
                 answer = self.http.post_json(url, body, HEADERS)
+                error = body_error(answer)  # also checked here, in case the HttpClient was built without the hook
+                if error:
+                    raise BodyError(NAME, error)
             except (RateLimited, Paused):
                 raise
-            except SourceError as exc:
-                errors.append(exc.reason)
+            except BodyError as exc:  # the hook's reason is the body's, without the address; "not JSON" already names it
+                http = f" (HTTP {exc.status})" if exc.status and exc.status >= 400 else ""
+                errors.append(exc.reason if exc.reason.startswith("POST ") else f"POST {url}{http}: {exc.reason}")
+                log.warning("TRI address failed: %s", errors[-1])
                 continue
+            except SourceError as exc:  # its reason names the address
+                errors.append(exc.reason)
+                log.warning("TRI address failed: %s", exc.reason)
+                continue
+            if url != self.urls[0]:
+                log.info("TRI address %s answered; it is asked first from now on", url)
             self.urls.remove(url)
             self.urls.insert(0, url)
             return answer
         raise SourceError(NAME, "; ".join(errors))
+
+
+def body_error(data: object) -> str | None:
+    """HttpClient's body_error hook: None for an answer holding "d", else "TRI answer has no 'd'" and what it holds (its keys and, from
+    an ASP.NET error answer, its Message: the site's own text, on one line and cut short), so the call is recorded as an error."""
+    if isinstance(data, dict) and "d" in data:
+        return None
+    if not isinstance(data, dict):
+        return f"TRI answer has no 'd' (a {type(data).__name__})"
+    keys = ", ".join(sorted(_line(k, 40) for k in data)[:8])
+    message = data.get("Message")
+    return f"TRI answer has no 'd' (keys {keys}" + (f"; Message: {_line(message, 160)})" if message else ")")
+
+
+def _line(text: object, cut: int) -> str:
+    """text on one line (a site's text can hold line breaks) and cut to `cut` characters."""
+    return " ".join(str(text).split())[:cut]
 
 
 def import_tri_csv(path: Path, name: str = "NIFTY 50") -> pd.DataFrame:

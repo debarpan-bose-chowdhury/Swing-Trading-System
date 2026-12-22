@@ -103,7 +103,8 @@ md backfill
   `fund_house_changed`. A company's other security under one symbol is still refused (`instrument_refused`). A day whose bar
   was left out that way is asked again, once, by the next backfill.
 
-Then the TRI. The update fetches it from niftyindices.com. If that fails, download the Nifty 50 TRI history as CSV from
+Then the TRI. The update fetches it from niftyindices.com, which has two addresses for it: the one that answers is asked
+first from then on, and the log has a warning for each that failed, with what it answered. If both fail, download the Nifty 50 TRI history as CSV from
 niftyindices.com by hand and import it:
 
 ```

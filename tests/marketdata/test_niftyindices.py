@@ -10,7 +10,7 @@ import pytest
 from marketdata.core.models import TRI_COLS
 from marketdata.errors import SourceError
 from marketdata.providers.http import HttpClient
-from marketdata.providers.niftyindices import TRI_URLS, NiftyIndices, import_tri_csv
+from marketdata.providers.niftyindices import TRI_URLS, NiftyIndices, body_error, import_tri_csv
 from marketdata.services.ratelimit import Breaker
 from tests.marketdata import contract
 from tests.marketdata.nse_fakes import NoBucket, Response
@@ -145,5 +145,27 @@ def test_an_address_that_answers_with_a_page_is_passed_over_and_the_one_that_ans
     assert [u for _, u, _ in session.calls] == [TRI_URLS[0], TRI_URLS[1], TRI_URLS[1]]  # the second year asks the one that answered
     session = MovedSession(dict.fromkeys(TRI_URLS, b"<html>moved</html>"))
     src = NiftyIndices(HttpClient("niftyindices", NoBucket(), Breaker(), None, {}, session=session))
-    with pytest.raises(SourceError, match=r"Backpage/get.*not JSON; .*Backpage\.aspx/get.*not JSON"):  # each address's failure named
+    with pytest.raises(SourceError) as raised:  # each address's failure named, once
+        src.tri("NIFTY 50", "2024-01-01", "2024-01-05")
+    assert raised.value.reason == f"POST {TRI_URLS[0]}: answer is not JSON; POST {TRI_URLS[1]}: answer is not JSON"
+
+
+def test_an_answer_without_d_is_passed_over_recorded_as_an_error_and_its_message_named(caplog):
+    """On Beast the new address answered JSON without "d" (an ASP.NET error answer): the call is recorded as an error, the next
+    address is asked and kept first, and the log and the error say on one line what each answered."""
+    good = (FIXTURES / "tri_answer.json").read_bytes()
+    error = json.dumps({"Message": "There was an error\r\nprocessing the request.", "StackTrace": "", "ExceptionType": ""}).encode()
+    session, calls = MovedSession({TRI_URLS[0]: error, TRI_URLS[1]: good}), []
+    src = NiftyIndices(HttpClient("niftyindices", NoBucket(), Breaker(), calls.append, {}, session=session, body_error=body_error))
+    with caplog.at_level("INFO", logger="marketdata.providers.niftyindices"):
+        assert len(src.tri("NIFTY 50", "2022-12-01", "2024-01-05")) > 0
+    assert [u for _, u, _ in session.calls] == [TRI_URLS[0], TRI_URLS[1], TRI_URLS[1]]
+    assert [c.outcome for c in calls] == ["error", "ok", "ok"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings == [f"TRI address failed: POST {TRI_URLS[0]}: TRI answer has no 'd' (keys ExceptionType, Message, "
+                        "StackTrace; Message: There was an error processing the request.)"]
+    assert any(r.levelname == "INFO" and r.getMessage().startswith(f"TRI address {TRI_URLS[1]} answered") for r in caplog.records)
+    session = MovedSession(dict.fromkeys(TRI_URLS, b"[1, 2]"))  # no hook: the provider's own check still passes the address over
+    src = NiftyIndices(HttpClient("niftyindices", NoBucket(), Breaker(), None, {}, session=session))
+    with pytest.raises(SourceError, match=r"Backpage/get.*has no 'd' \(a list\); .*Backpage\.aspx/get.*has no 'd' \(a list\)$"):
         src.tri("NIFTY 50", "2024-01-01", "2024-01-05")
