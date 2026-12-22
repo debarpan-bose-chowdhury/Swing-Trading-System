@@ -45,7 +45,9 @@ def reviewed(sig: dict, review: Review, account: Account, facts: Facts, accepted
     accepted {version, sha256} of the account version in force. Actions are the review's orders in its order: a strategy order
     keeps its fields at the reviewed quantity (notional and charges re-priced when trimmed); a risk sell gets its own action
     (kind EXIT or TRIM, reason RISK_*, at the session's close)."""
-    by = {(a["ticker"], a["side"]): a for a in sig["actions"]}
+    by: dict[tuple, dict] = {}
+    for a in sig["actions"]:  # the first action of a (ticker, side): the review keeps a ticker's first order and refuses repeats
+        by.setdefault((a["ticker"], a["side"]), a)
     risk = {v.ticker for v in review.verdicts if v.status == "RISK_SELL"}
     held = {h.ticker: h for h in facts.holdings}
     positions = {p["ticker"]: p for p in sig.get("positions", [])}

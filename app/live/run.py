@@ -1,9 +1,10 @@
 """Run: the live stage under the risk manager, once a trading day.
 
 1. The account: RISK_HOME's account.json and values files must be the version last accepted with `python -m risk accept`
-   (risk.api.accepted); otherwise exit 1 and the mail line ACCOUNT_NOT_ACCEPTED, and nothing is written. Every strategy it runs
-   (live, then each paper entry) is built from the registry by name; its x.y.z version must match the entry's pin (exit 1 naming
-   both) and its settings are the accepted values file merged into the base configs (app.strategy.values).
+   (risk.api.accepted), checked before the done-day check; otherwise exit 1 and the mail line ACCOUNT_NOT_ACCEPTED, and nothing
+   is written. Every strategy it runs (live, then each paper entry) is built from the registry by name and must be a LiveRules
+   subclass; its x.y.z version must match the entry's pin (exit 1 naming both) and its settings are the accepted values file
+   merged into the base configs (app.strategy.values).
 2. The gate (data ready, the portfolio sync, the week's targets), as before.
 3. The live portfolio: live_rules' decide (NAV, exits, sizing on rebalance days) with View.limits() the risk manager's room on the
    day's facts (risk.api.facts_for, holdings with the day's stops); its orders reviewed on the same facts (risk.api.review); the
@@ -11,15 +12,22 @@
    verdicts, limits, the accepted account version); the record's Intents (one per approved or trimmed order and per risk sell) and
    Valued row (whose NAV must equal the facts' NAV), the review stored in risk.sqlite (risk.api.record_review), and the go-live of
    the accepted live strategy (Portfolio.go_live, idempotent).
-4. Each paper strategy on its own record portfolio `paper-<strategy>` (opened with its startCapitalInr on its first run; its
-   earlier signals filled at the open as the shadow's), its own targets built from its own values, reviewed under the same
-   account, its own signal file under risk/paper/<strategy>/.
-5. The shadow portfolio: the live strategy on its own simulated book (every earlier signal of its own filled at the open), under
-   the same review on its own facts, as it ran under the same limits before the risk manager; housekeeping.
+4. The shadow portfolio: the live strategy on its own simulated book (every earlier signal of its own filled at the open), under
+   the same review on its own facts, as it ran under the same limits before the risk manager. The live and shadow records and
+   signal files are written here: the live run is done.
+5. Each paper strategy on its own record portfolio `paper-<strategy>` (opened with its startCapitalInr on its first run; its
+   earlier signals filled at the open as the shadow's; its own go-live dates), its own targets built from its own values,
+   reviewed under the same account, its own signal file under risk/paper/<strategy>/. A paper strategy that fails, for any
+   reason, marks the run partial and names itself and the error type; the next one runs. Then housekeeping.
+
+Go-live (ADR portfolio-0013): when the accepted (strategy, version) differs from the record's current entry, it is recorded on
+its `since` when that is later than the current entry's day (or there is none), else on the run day (with a line saying so); a
+`since` after the run day stops the run before anything is written.
 """
 
 import functools
 import logging
+import math
 import re
 import shutil
 import uuid
@@ -62,7 +70,7 @@ from app.strategy import registry
 from app.strategy import values as strategy_values
 from app.strategy.live_rules import exits
 from app.strategy.live_rules.rules import decide, raw_stops
-from app.strategy.live_rules.strategy import buy_stop
+from app.strategy.live_rules.strategy import LiveRules, buy_stop
 from portfolio.api import Event, RunRecord, check_cash_flows
 from risk import api as risk_api
 from risk.core.account import StrategyRef, pin_matches
@@ -144,6 +152,7 @@ class Plan:
     cls: type
     risk: dict
     analyst: dict
+    where: str = "live"  # the entry in account.json (live, paper[i]), for messages
 
 
 def _first_difference(a, b, path: str) -> str | None:
@@ -190,17 +199,29 @@ def plans(cfg: dict, accepted: risk_api.Accepted) -> list[Plan]:
             cls = registry.strategy_class(ref.strategy)
         except ValueError as e:
             raise ValueError(f"account.json {where}.strategy: {e}") from None
+        if not (isinstance(cls, type) and issubclass(cls, LiveRules)):
+            raise ValueError(f"account.json {where}.strategy: {ref.strategy} is not a live_rules strategy (a LiveRules subclass); the "
+                             "live stage runs live_rules' decide, so only such a strategy can run live or on paper")
         if not pin_matches(ref.pin, cls.version):
             raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {cls.version}: the pin and "
                              "the strategy's version must agree (change the pin and accept, or run the pinned version)")
         r, a = strategy_configs(cfg, cls, dict(accepted.values[ref.values]), f"{ref.values} ({where})")
-        out.append(Plan(portfolio, ref, cls, r, a))
+        out.append(Plan(portfolio, ref, cls, r, a, where))
     live = out[0]
     shipped = strategy_values.split({}, fileio.read_json(cfg["paths"]["analystConfig"]), _AnalystOnly(live.cls))["analyst"]
     if (diff := _first_difference(shipped, accepted.values[live.ref.values].get("analyst", {}), "analyst")) is not None:
         raise ValueError(f"{diff}: the Analyst builds the live targets from analyst.json, whose value differs from the accepted "
                          f"values file {live.ref.values}; make them agree (until the Analyst reads the values file)")
     return out
+
+
+def check_since(strategies: list[Plan], asof: str) -> None:
+    """A `since` after the run day is refused (ValueError naming both): since is the day the strategy starts, set by hand when it
+    does, so a later one is a mistake to fix before anything is recorded."""
+    for plan in strategies:
+        if plan.ref.since is not None and plan.ref.since > asof:
+            raise ValueError(f"account.json {plan.where}.since {plan.ref.since} is after the run day {asof}: set since to the day "
+                             f"{plan.ref.strategy} starts (on or before the run day) and accept")
 
 
 class _AnalystOnly:
@@ -243,7 +264,8 @@ def run_day(cfg: dict, md: MarketData, plan: Plan, ctx: Context, pf: Account, fl
     held, _ = exits.holdings(ctx, pf, st)
     selected = {x["ticker"] for b in (ctx.targets or {"buckets": {}})["buckets"].values() for x in b["selected"] + b.get("reserve", [])}
     account = accepted.account
-    facts = risk_api.facts_for(plan.portfolio, ctx.asof, raw_stops(held), account=account, candidates=sorted(selected),
+    stops = raw_stops(held)
+    facts = risk_api.facts_for(plan.portfolio, ctx.asof, stops, account=account, candidates=sorted(selected),
                                bucket_rules=bucket_rules(cfg), charges_cfg=charges_cfg(cfg), md=md)
     ctx.limits = functools.cache(lambda: risk_api.limits(account, facts))  # View.limits(): the room on the review's own facts
     out = decide(ctx, pf, st, pf.navs, flows, bench, regimes, run_id, untracked)
@@ -252,8 +274,18 @@ def run_day(cfg: dict, md: MarketData, plan: Plan, ctx: Context, pf: Account, fl
                 for a in out["signal"]["actions"]]
     review = risk_api.review(account, proposal, facts)
     sig = live_signal.reviewed(out["signal"], review, account, facts, {"version": accepted.version_no, "sha256": accepted.sha256})
+    if differ := stops_differ(stops, out["stops"]):
+        ctx.log.warning("%s: decide's stops differ from the stops the review's facts used for %s", plan.portfolio, ", ".join(differ))
+        sig["warnings"].append("STOPS_DIFFER:" + ",".join(differ))
     out["nav_row"] |= {"rung": review.limits.drawdown.rung}
     return Day(plan, pf, out, review, sig)
+
+
+def stops_differ(used: dict[str, float], decided: dict[str, float]) -> list[str]:
+    """The tickers whose stop decide reports differs from the one the review's facts (heat) used: either has none, or the two
+    are not the same price."""
+    return sorted(t for t in set(used) | set(decided)
+                  if t not in used or t not in decided or not math.isclose(used[t], decided[t], rel_tol=1e-9, abs_tol=1e-6))
 
 
 def context(cfg: dict, plan: Plan, md: MarketData, cal: Calendar, log: logging.Logger, asof: str, buckets_of: dict, surv: dict,
@@ -298,14 +330,39 @@ def record_day(cfg: dict, day: Day, rec_id: str, now: datetime) -> None:
     risk_api.record_review(day.plan.portfolio, sig["asOf"], rec_id, day.review)
 
 
-def go_live(plan: Plan, asof: str, rec_id: str, now: datetime) -> bool:
-    """Record the accepted live strategy (and its version) in the live record from its `since` (asof when the entry has none):
-    Portfolio.go_live, which records nothing when that strategy and version are the recorded ones."""
-    day = plan.ref.since or asof
-    run = RunRecord(f"{rec_id}-golive", "golive", now.isoformat(timespec="seconds"), now.isoformat(timespec="seconds"), "ok",
-                    {"strategy": plan.ref.strategy, "version": plan.cls.version, "since": day})
-    with record.open_record(record.LIVE, readonly=False) as writer:
-        return writer.go_live(plan.ref.strategy, plan.cls.version, day, run)
+def go_live_day(current: dict | None, strategy: str, version: str, since: str | None, asof: str) -> tuple[str | None, str | None]:
+    """(the day to record the go-live of strategy at version on, or None when the record's current entry is that strategy and
+    version already; a note when since was too old). since is used when it is later than the record's current go-live day (or
+    there is none); otherwise the run day, as a since that old would put the change before the strategy it replaces."""
+    if current is not None and (current["strategy"], current["version"]) == (strategy, version):
+        return None, None
+    if since is None or (current is None or since > current["since"]):
+        return since or asof, None
+    return asof, (f"since {since} is not after the recorded go-live of {current['strategy']} {current['version']} on "
+                  f"{current['since']}, so the run day {asof} was used")
+
+
+def go_live(plan: Plan, asof: str, rec_id: str, now: datetime, log: logging.Logger) -> list[str]:
+    """Record the accepted strategy (and its version) of plan's portfolio when the record's current go-live entry is another one
+    (Portfolio.go_live; ADR portfolio-0013), on the day go_live_day picks. The digest lines it adds (none when nothing changed)."""
+    with record.open_record(plan.portfolio, readonly=False) as writer:
+        day, note = go_live_day(writer.live_strategy(), plan.ref.strategy, plan.cls.version, plan.ref.since, asof)
+        if day is None:
+            return []
+        stamp = now.isoformat(timespec="seconds")
+        run = RunRecord(f"{rec_id}-golive-{plan.portfolio}", "golive", stamp, stamp, "ok",
+                        {"strategy": plan.ref.strategy, "version": plan.cls.version, "since": day})
+        done = writer.go_live(plan.ref.strategy, plan.cls.version, day, run)
+    name = "Go-live" if plan.portfolio == record.LIVE else f"Paper {plan.ref.strategy} go-live"
+    if not done:  # the same strategy, version and day is in the record already (it went live and was replaced on this day)
+        log.warning("%s of %s %s on %s not recorded: that entry is in the record already", name, plan.ref.strategy, plan.cls.version, day)
+        return [f"{name} NOT recorded: {plan.ref.strategy} {plan.cls.version} from {day} is in the record already; the next run "
+                "day records it"]
+    lines = [f"{name} recorded: {plan.ref.strategy} {plan.cls.version} from {day}"]
+    if note:
+        log.warning("%s: %s", name, note)
+        lines.append(f"{name}: {note}")
+    return lines
 
 
 # --- paper strategies --------------------------------------------------------------------------------------------
@@ -341,11 +398,12 @@ def paper_targets(cfg: dict, plan: Plan, md: MarketData, cal: Calendar, log: log
 
 
 def run_paper(cfg: dict, plan: Plan, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, live: Context,
-              bench: float, rec_id: str, run_id: str, accepted: risk_api.Accepted) -> Day:
+              bench: float, rec_id: str, run_id: str, accepted: risk_api.Accepted) -> tuple[Day, list[str]]:
     """A paper strategy's day on its own record portfolio (live: the live run's Context, for the day's buckets, lists and last good
-    run)."""
+    run) and its go-live lines (its own go-live dates, as the live portfolio's)."""
     asof = iso(asof_d)
     started = open_paper(plan, asof)
+    lines = go_live(plan, asof, rec_id, now, log)
     T, regimes, rebalance = paper_targets(cfg, plan, md, cal, log, asof_d, now)
     ctx = context(cfg, plan, md, cal, log, asof, live.buckets_of, live.surv, rebalance, T, live.last_good)
     folder = paper_root(cfg, plan)
@@ -355,7 +413,7 @@ def run_paper(cfg: dict, plan: Plan, md: MarketData, cal: Calendar, asof_d: date
     day = run_day(cfg, md, plan, ctx, pf, flows, bench, regimes, run_id, [], accepted)
     if started:
         day.signal["warnings"].append(f"PAPER_STARTED:{plan.ref.start_capital_inr:.0f}")
-    return day
+    return day, lines
 
 
 # --- housekeeping ------------------------------------------------------------------------------------------------
@@ -400,21 +458,22 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         cal = market.calendar(md)
     asof_d = cal.last_final_session(now, SESSION_FINAL)
     asof = iso(asof_d)
-    old = read_json_or_none(risk_dir(cfg) / "signals" / f"signals_{asof}.json")
-    if old and old.get("status") == "ok" and not args.force:
-        log.info("signals_%s.json already exists; no new bar", asof)
-        report.quiet = True
-        return
     report.keep = ("lastGoodAsOf",)
     report.block["asOf"] = asof
-    try:
+    try:  # before the done-day check below: an account changed since it was accepted always stops with the mail line
         accepted = risk_api.accepted()
     except Refused as e:  # NotAccepted is one; so is a RISK_HOME that is unset or not allowed
         report.lines.append(f"{NOT_ACCEPTED}: {e}")
         report.error = f"{NOT_ACCEPTED}: no signals for {asof}"
         return
-    report.block["account"] = {"version": accepted.version_no, "sha256": accepted.sha256}
     strategies = plans(cfg, accepted)
+    check_since(strategies, asof)
+    old = read_json_or_none(risk_dir(cfg) / "signals" / f"signals_{asof}.json")
+    if old and old.get("status") == "ok" and not args.force:
+        log.info("signals_%s.json already exists; no new bar", asof)
+        report.quiet = True
+        return
+    report.block["account"] = {"version": accepted.version_no, "sha256": accepted.sha256}
     try:
         with market.busy_as(Gate), md.reading():  # one connection and one snapshot for the whole run; the update waits the seconds it takes
             run_on(cfg, md, cal, asof_d, now, log, report, accepted, strategies)
@@ -483,32 +542,39 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
                              run_id, outside, accepted)
         lines += [f"Shadow warning: {w}" for w in ctx.warnings] + [f"Shadow: {len(shadow_day.signal['actions'])} signals"]
         ctx.warnings = shadow_warn
-    if go_live(lead, asof, rec_id, now):
-        lines.append(f"Go-live recorded: {lead.ref.strategy} {lead.cls.version} from {lead.ref.since or asof}")
+    lines += go_live(lead, asof, rec_id, now, log)
     record_day(cfg, day, rec_id, now)
     if shadow_day:
         record_day(cfg, shadow_day, f"{rec_id}-signal", now)
         commit(shadow_day.pf, shadow_day.out, shadow_day.signal, now)
-    for plan in papers:  # after the live record: a paper strategy that fails is reported and leaves the live run done
-        try:
-            pday = run_paper(cfg, plan, md, cal, asof_d, now, log, ctx, bench, rec_id, run_id, accepted)
-            record_day(cfg, pday, f"{rec_id}-signal", now)  # its fills' run row is rec_id's (shadow.apply)
-            commit(pday.pf, pday.out, pday.signal, now)
-            lines += paper_lines(plan, pday.signal)
-        except (Gate, ValueError, OSError) as e:
-            log.warning("paper %s failed: %s", plan.ref.strategy, e, exc_info=True)
-            report.partial = True
-            lines.append(f"Paper {plan.ref.strategy}: FAILED ({e}); the live signals are written")
     sig = day.signal
-    path = commit(actual, day.out, sig, now)
+    path = commit(actual, day.out, sig, now)  # the live run is done here: the paper strategies below never stop it
     report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), weekly=bool(T), signalsFile=f"signals/{path.name}",
                         riskSells=len(sig["riskSells"]))
+    for plan in papers:
+        try:
+            pday, glines = run_paper(cfg, plan, md, cal, asof_d, now, log, ctx, bench, rec_id, run_id, accepted)
+            record_day(cfg, pday, f"{rec_id}-signal", now)  # its fills' run row is rec_id's (shadow.apply)
+            commit(pday.pf, pday.out, pday.signal, now)
+            lines += glines + paper_lines(plan, pday.signal)
+        except Exception as e:  # any failure of one paper strategy: reported, and the next one runs
+            log.warning("paper %s failed (%s)", plan.ref.strategy, type(e).__name__, exc_info=True)
+            report.partial = True
+            lines.append(f"Paper {plan.ref.strategy}: FAILED ({paper_error(e)}); the live signals are written")
     try:
         housekeeping(cfg, asof, now.date())
     except OSError as e:
         log.warning("housekeeping failed: %r", e)
         lines.append("Backup/purge failed; see the log")
     report.lines += digest(sig, lines)
+
+
+def paper_error(e: Exception) -> str:
+    """The error type, with the message of the app's own errors (a gate, a refusal, a bad value or file); any other error by its
+    type alone (its text may hold anything), the log has the traceback."""
+    if isinstance(e, Gate | ValueError | OSError | Refused):
+        return f"{type(e).__name__}: {e}"
+    return f"{type(e).__name__}; see the log"
 
 
 def review_lines(sig: dict) -> list[str]:

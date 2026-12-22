@@ -12,9 +12,12 @@ import numpy as np
 
 from app.live import run
 from app.shared import record
+from app.strategy import registry
+from app.strategy.live_rules import LiveRules
 from risk import api as risk_api
+from risk.errors import Refused
 from risk.store.sqlite import RiskStore
-from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env
+from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env
 
 
 class LiveEnv(Env):
@@ -30,6 +33,10 @@ class LiveEnv(Env):
         report = self.run_risk(**kw)
         self.assertEqual(report.status(), "ok", report.error)
         return report
+
+    def intents(self, name="live") -> list:
+        with record.open_record(name) as r:
+            return list(r.book().intents.values())
 
     def reviews(self) -> list[tuple[str, str, dict]]:
         with RiskStore.open(self.risk_home) as store:
@@ -77,6 +84,27 @@ class AccountGate(LiveEnv):
         self.account(paper=[{"strategy": "simple", "pin": "0.4.x", "values": "values/simple.json", "startCapitalInr": 100000}],
                      values={"values/simple.json": {"risk": {}, "analyst": {}}})
         with self.assertRaisesRegex(ValueError, r"paper\[0\]\.pin 0\.4\.x does not match simple version 0\.3\.0"):
+            self.run_risk()
+        self.assertFalse((self.risk / "signals").exists())
+
+    def test_an_account_changed_after_the_days_signal_was_written_still_stops_the_run(self):
+        """The account check comes before the done-day check: a rerun of a day already done sends the mail line too."""
+        self.ok()
+        self.account(accept=False, tradingState="sellsOnly")
+        report = self.run_risk()
+        self.assertEqual(report.status(), "failed")
+        self.assertIn("ACCOUNT_NOT_ACCEPTED", report.digest(NOW)[1])
+
+    def test_a_strategy_that_is_not_a_live_rules_strategy_is_refused(self):
+        class Other:
+            name, version, STRATEGY_KEYS = "other", "1.0.0", LiveRules.STRATEGY_KEYS
+
+            def __init__(self, *a):
+                pass
+
+        self.account(live={"strategy": "other", "pin": "1.0.x", "values": "values/other.json", "since": None},
+                     values={"values/other.json": self.values_of("live_rules")})
+        with patch.dict(registry.CLASSES, {"other": Other}), self.assertRaisesRegex(ValueError, r"live\.strategy: other is not a live_rules strategy"):
             self.run_risk()
         self.assertFalse((self.risk / "signals").exists())
 
@@ -191,6 +219,70 @@ class Review(LiveEnv):
             self.run_risk()
         self.assertEqual(len(self.nav_rows()), 0)
 
+    def test_a_repeated_order_keeps_the_first_actions_fields_as_the_review_keeps_the_first_order(self):
+        real = run.decide
+
+        def decide(*a, **kw):
+            out = real(*a, **kw)
+            first = next(x for x in out["signal"]["actions"] if x["side"] == "BUY")
+            out["signal"]["actions"].append(dict(first, qty=first["qty"] + 5, detail=dict(first["detail"], repeat=True)))
+            return out
+
+        with patch.object(run, "decide", decide):
+            self.ok()
+        sig = self.signals()
+        self.assertFalse([a for a in sig["actions"] if a["detail"].get("repeat")])
+        self.assertEqual(len([a for a in sig["actions"] if a["ticker"] == "ABC"]), 1)
+        self.assertIn("REFUSED", [v["status"] for v in sig["verdicts"] if v["ticker"] == "ABC"])
+
+    def test_stops_decide_reports_that_differ_from_the_facts_stops_are_warned(self):
+        real = run.decide
+
+        def decide(*a, **kw):
+            out = real(*a, **kw)
+            out["stops"] = {**out["stops"], "XYZ": out["stops"].get("XYZ", 100.0) + 1.0}
+            return out
+
+        self.book([("XYZ", 10, 250.0, "2026-06-01")])
+        with patch.object(run, "decide", decide), self.assertLogs(LOG, "WARNING") as logs:
+            self.ok()
+        self.assertIn("STOPS_DIFFER:XYZ", self.signals()["warnings"])
+        self.assertTrue(any("stops differ" in line for line in logs.output))
+
+    def test_the_stops_are_not_warned_when_decide_used_the_facts_stops(self):
+        self.book([("XYZ", 10, 250.0, "2026-06-01")])
+        self.ok()
+        self.assertFalse([w for w in self.signals()["warnings"] if w.startswith("STOPS_DIFFER")])
+
+    def test_a_held_name_in_debas_own_part_is_not_reviewed_sold_or_valued(self):
+        """The record's own part (PR 37): shown as untracked, never reviewed or sold by the risk manager, outside the strategy NAV."""
+        self.ledger_status(untracked=["XYZ"])
+        self.surveillance(t2t=["XYZ"])
+        self.ok()
+        sig = self.signals()
+        self.assertNotIn("XYZ", [v["ticker"] for v in sig["verdicts"]])
+        self.assertNotIn("XYZ", [a["ticker"] for a in sig["actions"]])
+        self.assertEqual(sig["riskSells"], [])
+        self.assertNotIn("XYZ", [p["ticker"] for p in sig["positions"]])
+        self.assertEqual(sig["nav"]["navInr"], 700000.0)  # the opening cash; the own share is not in it
+        self.assertEqual(self.nav_rows().nav.iloc[-1], 700000.0)
+
+    def test_a_held_name_with_no_price_on_the_run_day_is_valued_at_its_last_close_in_both_navs(self):
+        """XYZ held, its last row the day before (past the gate's missing share): the strategy and the facts both value it at its
+        last close, so the two NAV figures are one (a difference would stop the run with nothing written: test_two_nav_figures_stop_the_run)."""
+        self.cfg["gate"]["maxMissingShare"] = 1.0
+        self.flows([("2026-01-01", "OPENING", 700000 - 2500)])
+        self.book([("XYZ", 10, 250.0, "2026-06-01")])
+        self.price("XYZ", days=self.days_to(THURSDAY))
+        self.ok()
+        sig = self.signals()
+        self.assertIn("NO_ROW:XYZ", sig["warnings"])
+        (valued,) = self.nav_rows().itertuples()
+        self.assertEqual((sig["nav"]["navInr"], sig["nav"]["positionsValueInr"], valued.nav), (700000.0, 2500.0, 700000.0))
+        facts = risk_api.facts_for("live", FRIDAY, {}, account=risk_api.accepted().account, bucket_rules=run.bucket_rules(self.cfg),
+                                   charges_cfg=run.charges_cfg(self.cfg), md=self.md)
+        self.assertAlmostEqual(facts.nav, valued.nav, places=2)
+
     def test_view_limits_are_the_review_limits_on_the_same_facts(self):
         seen = []
         real = run.decide
@@ -222,6 +314,64 @@ class GoLive(LiveEnv):
     def test_an_entry_without_since_goes_live_on_the_run_day(self):
         self.ok()
         self.assertEqual(self.live_strategy()[0]["since"], FRIDAY)
+
+    def live(self, strategy="live_rules", since="2026-09-21", values="values/live_rules.json"):
+        return {"strategy": strategy, "pin": "1.0.x", "values": values, "since": since}
+
+    def test_a_since_after_the_run_day_stops_the_run_before_anything_is_written(self):
+        self.account(live=self.live(since="2026-09-28"))
+        with self.assertRaisesRegex(ValueError, r"live\.since 2026-09-28 is after the run day 2026-09-25"):
+            self.run_risk()
+        self.assertFalse((self.risk / "signals").exists())
+        self.assertEqual(len(self.nav_rows()), 0)
+        self.assertEqual(self.live_strategy(), (None, []))
+
+    def test_a_strategy_switched_away_and_back_with_since_unchanged_goes_live_again_on_the_run_day(self):
+        class Other(LiveRules):
+            name, version = "other", "1.0.0"
+
+        self.account(live=self.live())
+        self.ok()
+        with patch.dict(registry.CLASSES, {"other": Other}):
+            self.account(live=self.live("other", "2026-09-24", "values/other.json"),
+                         values={"values/other.json": self.values_of("live_rules")})
+            self.ok(force=True)
+        self.account(live=self.live())  # back to live_rules, its since still 21 Sep
+        report = self.ok(force=True)
+        now, events = self.live_strategy()
+        self.assertEqual([(e.day, e.get("strategy")) for e in events],
+                         [("2026-09-21", "live_rules"), ("2026-09-24", "other"), (FRIDAY, "live_rules")])
+        self.assertEqual(now, {"strategy": "live_rules", "version": "1.0.0", "since": FRIDAY})
+        self.assertIn("Go-live recorded: live_rules 1.0.0 from 2026-09-25", report.lines)
+        self.assertTrue(any("since 2026-09-21 is not after the recorded go-live of other 1.0.0 on 2026-09-24" in line for line in report.lines))
+
+    def test_a_version_bump_with_the_old_since_goes_live_on_the_run_day(self):
+        self.account(live=self.live())
+        self.ok()
+        with patch.object(LiveRules, "version", "1.0.1"):
+            self.ok(force=True)
+        now, events = self.live_strategy()
+        self.assertEqual([(e.day, e.get("version")) for e in events], [("2026-09-21", "1.0.0"), (FRIDAY, "1.0.1")])
+        self.ok(force=True)  # back to 1.0.0: since 21 Sep is older than 1.0.1's 25 Sep, so the run day again
+        self.assertEqual(self.live_strategy()[0], {"strategy": "live_rules", "version": "1.0.0", "since": FRIDAY})
+
+    def test_a_switch_back_on_the_day_the_strategy_first_went_live_is_reported_not_recorded(self):
+        """A on the run day, B, then A again the same day: the record holds A's entry for that day already (Portfolio.go_live keys
+        a go-live by day, strategy and version), so the run says so and the next run day records it."""
+        self.ok()
+        with patch.object(LiveRules, "version", "1.0.1"):
+            self.ok(force=True)
+        report = self.ok(force=True)
+        self.assertEqual(self.live_strategy()[0]["version"], "1.0.1")
+        self.assertTrue(any(line.startswith("Go-live NOT recorded: live_rules 1.0.0 from 2026-09-25") for line in report.lines))
+
+    def test_a_later_since_for_a_new_strategy_is_used(self):
+        self.account(live=self.live())
+        self.ok()
+        with patch.object(LiveRules, "version", "1.0.1"):
+            self.account(live=self.live(since="2026-09-23"))
+            self.ok(force=True)
+        self.assertEqual(self.live_strategy()[0], {"strategy": "live_rules", "version": "1.0.1", "since": "2026-09-23"})
 
 
 class Paper(LiveEnv):
@@ -293,7 +443,61 @@ class Paper(LiveEnv):
             report = self.run_risk()
         self.assertEqual(report.status(), "partial")
         self.assertTrue(self.signals())
-        self.assertTrue(any("Paper simple: FAILED (no index)" in line for line in report.lines))
+        self.assertTrue(any("Paper simple: FAILED (ValueError: no index)" in line for line in report.lines))
+
+    def assert_paper_failure_leaves_the_live_run_done(self, error: Exception, line: str):
+        """Any error of a paper strategy: the live signal and record are written before it, the run is partial and names the
+        paper strategy and the error type, and a rerun of the day is a no-op."""
+        with patch.object(run, "run_paper", side_effect=error):
+            report = self.run_risk()
+        self.assertEqual(report.status(), "partial")
+        self.assertEqual(self.signals()["status"], "ok")
+        self.assertIn(line, "\n".join(report.lines))
+        intents, navs = self.intents(), len(self.nav_rows())
+        self.assertEqual(navs, 1)
+        again = self.run_risk()
+        self.assertEqual((again.status(), again.quiet), ("ok", True))
+        self.assertEqual((len(self.intents()), len(self.nav_rows())), (len(intents), navs))
+
+    def test_a_paper_strategy_refused_by_the_risk_manager_leaves_the_live_run_done(self):
+        self.assert_paper_failure_leaves_the_live_run_done(Refused("not allowed"), "Paper simple: FAILED (Refused: not allowed)")
+
+    def test_a_paper_strategy_with_an_unexpected_error_leaves_the_live_run_done(self):
+        self.assert_paper_failure_leaves_the_live_run_done(RuntimeError("secret-ish text"), "Paper simple: FAILED (RuntimeError; see the log)")
+
+    def test_one_failing_paper_strategy_does_not_stop_the_next(self):
+        class Other(LiveRules):
+            name, version = "other", "1.0.0"
+
+        self.enterContext(patch.dict(registry.CLASSES, {"other": Other}))
+        self.account(paper=[self.PAPER, {"strategy": "other", "pin": "1.0.x", "values": "values/other.json", "startCapitalInr": 200000}],
+                     values={"values/other.json": self.values_of("live_rules")})
+        real = run.run_paper
+
+        def paper(cfg, plan, *a, **kw):
+            if plan.ref.strategy == "simple":
+                raise KeyError("x")
+            return real(cfg, plan, *a, **kw)
+
+        with patch.object(run, "run_paper", paper):
+            report = self.run_risk()
+        self.assertEqual(report.status(), "partial")
+        self.assertIn("Paper simple: FAILED (KeyError; see the log)", "\n".join(report.lines))
+        self.assertTrue(any(line.startswith("Paper other 1.0.0: NAV Rs 200,000") for line in report.lines))
+
+    def test_the_paper_go_live_is_recorded_once_on_its_first_run_day(self):
+        report = self.ok()
+        self.assertIn("Paper simple go-live recorded: simple 0.3.0 from 2026-09-25", report.lines)
+        self.ok(force=True)
+        with record.open_record("paper-simple") as paper:
+            self.assertEqual(paper.live_strategy(), {"strategy": "simple", "version": "0.3.0", "since": FRIDAY})
+            self.assertEqual(len([e for e in paper.events() if e.kind == "GoLive"]), 1)
+
+    def test_a_paper_since_after_the_run_day_stops_the_run(self):
+        self.account(paper=[self.PAPER | {"since": "2026-10-01"}])
+        with self.assertRaisesRegex(ValueError, r"paper\[0\]\.since 2026-10-01 is after the run day"):
+            self.run_risk()
+        self.assertFalse((self.risk / "signals").exists())
 
 
 class NonRebalanceDay(LiveEnv):

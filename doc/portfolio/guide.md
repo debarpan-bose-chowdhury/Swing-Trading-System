@@ -260,8 +260,9 @@ with open_portfolio("live") as p:          # read-only by default
 ```
 
 The live run records which strategy runs the live portfolio, and from when, with `p.go_live(strategy, version, day, run)`
-(ADR 0013): only a change is recorded. `p.live_strategy()` and `python -m portfolio status` show it; each paper strategy's
-portfolio keeps its own.
+(ADR 0013): only a change is recorded. The day is the accepted entry's `since` when that is later than the recorded go-live
+(or none is recorded), otherwise the run day; a `since` after the run day stops the run. `p.live_strategy()` and
+`python -m portfolio status` show it; each paper strategy's portfolio keeps its own (its `since`, else its first run day).
 
 `app.shared.record` is the live app's one meeting point with it. The backtest uses `portfolio.sim.SimLedger`, which folds the
 same core's book with no store.
