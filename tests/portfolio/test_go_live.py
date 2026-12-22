@@ -34,7 +34,7 @@ def test_each_change_is_recorded_once_with_its_day(tmp_path):
         assert p.go_live("simple", "0.3.1", "2026-10-05", run("2026-10-05"))
         assert p.go_live("simple", "0.3.2", "2026-10-12", run("2026-10-12"))  # a new version is a change too
         assert p.live_strategy() == {"strategy": "simple", "version": "0.3.2", "since": "2026-10-12"}
-        assert [h["since"] for h in p.strategy_history()] == ["2026-09-21", "2026-10-05", "2026-10-12"]
+        assert [day for day, _, _ in p.book().strategies] == ["2026-09-21", "2026-10-05", "2026-10-12"]
     with open_portfolio("paper-simple", tmp_path / "home", readonly=False) as paper:  # room for each paper strategy's own portfolio
         assert paper.go_live("simple", "0.3.2", "2026-10-12", run("paper-2026-10-12")) and paper.live_strategy()["strategy"] == "simple"
 

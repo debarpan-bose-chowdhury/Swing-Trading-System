@@ -4,8 +4,8 @@ Date: 2026-12-22
 
 ## Status
 
-Accepted (Deba, 22 Dec 2026, from the PR 37 review: "Implement 1 to 5", point 5, and "Build it this way"). One step differs
-from the approved wording, for the reason below; Deba is asked to confirm it.
+Accepted (Deba, 22 Dec 2026, from the PR 37 review: "Implement 1 to 5", point 5, and "Build it this way"; the step below that
+differs from the first wording he confirmed as "Live run records it").
 
 ## Context
 
@@ -18,7 +18,7 @@ manager rebuild (its own branch) reads account.json and uses a change only after
 
 - A `GoLive` event (`strategy`, `version`) in a portfolio's log records the strategy that runs its strategy part from that
   day on. `Portfolio.go_live(strategy, version, day, run)` appends one only when the strategy or its version differs from the
-  one recorded; `live_strategy()` and `strategy_history()` read them; `python -m portfolio status` shows the live strategy and
+  one recorded; `live_strategy()` reads the current one (the book's `strategies` holds them all); `python -m portfolio status` shows the live strategy and
   since when.
 - Each paper strategy's portfolio (`paper-<strategy>`) keeps its own go-live dates the same way.
 - **The step that differs:** the approved wording was that the sync reads the live strategy from account.json. The risk

@@ -110,10 +110,6 @@ class Portfolio:
         now = self.book().live_strategy()
         return None if now is None else {"strategy": now[1], "version": now[2], "since": now[0]}
 
-    def strategy_history(self) -> list[dict]:
-        """Every go-live of this portfolio, oldest first: {strategy, version, since}."""
-        return [{"strategy": s, "version": v, "since": d} for d, s, v in self.book().strategies]
-
     def last_sync(self) -> RunRecord | None:
         """The newest sync run row (ok, partial or failed), or None: the risk gate's input."""
         runs = self.store.runs("sync")
