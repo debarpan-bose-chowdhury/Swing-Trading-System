@@ -10,7 +10,7 @@ import pytest
 from marketdata.core.models import TRI_COLS
 from marketdata.errors import SourceError
 from marketdata.providers.http import HttpClient
-from marketdata.providers.niftyindices import TRI_URL, NiftyIndices, import_tri_csv
+from marketdata.providers.niftyindices import TRI_URLS, NiftyIndices, import_tri_csv
 from marketdata.services.ratelimit import Breaker
 from tests.marketdata import contract
 from tests.marketdata.nse_fakes import NoBucket, Response
@@ -42,7 +42,7 @@ def test_contract_and_values():
     old = OLD["fixture.csv"]  # the CSV and the API answer hold the same values
     assert list(df.date) == old["date"] and list(df.value) == old["close"]
     method, url, body = session.calls[0]
-    assert (method, url) == ("POST", TRI_URL)
+    assert (method, url) == ("POST", TRI_URLS[0])
     assert json.loads(body["cinfo"].replace("'", '"')) == {"name": "NIFTY 50", "startDate": "20-Dec-2023", "endDate": "12-Jan-2024", "indexName": "NIFTY 50"}
     assert src.credentials == () and src.limits.calls_per_second == 1
 
@@ -121,3 +121,29 @@ def test_tri_csv_refusals_are_one_line_naming_the_file(tmp_path, text, error, me
     with pytest.raises(error) as raised:
         import_tri_csv(path)
     assert str(raised.value).startswith(f"{path}: ") and message in str(raised.value) and "\n" not in str(raised.value)
+
+
+class MovedSession(JsonSession):
+    """The current address answers with a web page; the other with the JSON answer."""
+
+    def __init__(self, answers: dict):
+        super().__init__(b"")
+        self.answers = answers
+
+    def request(self, method, url, params=None, json=None, headers=None, timeout=None):
+        self.calls.append((method, url, json))
+        return Response(200, self.answers[url])
+
+
+def test_an_address_that_answers_with_a_page_is_passed_over_and_the_one_that_answers_kept():
+    """On Beast the old Backpage.aspx address answered with a page, not JSON, and the TRI step failed; the addresses are tried in
+    turn and the one that answered is asked first from then on."""
+    good = (FIXTURES / "tri_answer.json").read_bytes()
+    session = MovedSession({TRI_URLS[0]: b"<html>moved</html>", TRI_URLS[1]: good})
+    src = NiftyIndices(HttpClient("niftyindices", NoBucket(), Breaker(), None, {}, session=session))
+    assert len(src.tri("NIFTY 50", "2022-12-01", "2024-01-05")) > 0
+    assert [u for _, u, _ in session.calls] == [TRI_URLS[0], TRI_URLS[1], TRI_URLS[1]]  # the second year asks the one that answered
+    session = MovedSession(dict.fromkeys(TRI_URLS, b"<html>moved</html>"))
+    src = NiftyIndices(HttpClient("niftyindices", NoBucket(), Breaker(), None, {}, session=session))
+    with pytest.raises(SourceError, match=r"Backpage/get.*not JSON; .*Backpage\.aspx/get.*not JSON"):  # each address's failure named
+        src.tri("NIFTY 50", "2024-01-01", "2024-01-05")

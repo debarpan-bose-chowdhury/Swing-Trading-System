@@ -99,6 +99,7 @@ def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources: So
             run.step("stockBars", lambda: stock_pass(run, start))
             run.step("dailyBarsReach", lambda: reach_check(run, start))
             run.step("indexBars", lambda: index_pass(run, list(cfg["indices"]), start))
+            run.step("inferredHolidays", lambda: reference.inferred_holidays_step(run))
             run.step("corporateActions", lambda: actions_pass(run, start))
             run.step("totalReturn", lambda: reference.tri_step(run, start=start))
             stored = store.last_session("bars")
@@ -166,8 +167,31 @@ def bars_by_day(run: Run, start: str) -> None:
     if first > run.newest:
         return
     have = run.store.bar_dates(first, run.newest) | set(run.store.issues(first, kinds=["day_missing"]).date)
+    have -= refused_days(run, first)
     days = [d for d in run.calendar.sessions_between(day_before(first), run.newest) if d not in have]
     day_pass(run, days, run.router_for({"dailyBars": names}))
+
+
+def refused_days(run: Run, first: str) -> set[str]:
+    """The sessions from first on whose bar of a stock was left out (issue bars_refused: its instrument was refused that day) where
+    the store now holds that stock but not that bar: a fix that lets the instrument in (an ETF whose ISIN changed) makes the next
+    backfill ask those days again. Each is asked again once: a (stock, day) refused by more than one run is left out, so a stock
+    refused for good doesn't make every backfill read its days again. A stock the store doesn't hold at all is not asked."""
+    refused = run.store.issues(first, kinds=["bars_refused"])
+    if refused.empty:
+        return set()
+    runs = refused.groupby(["symbol", "date"]).run_id.nunique()
+    refused = refused.set_index(["symbol", "date"]).loc[runs[runs == 1].index].reset_index()
+    if refused.empty:
+        return set()
+    held = run.store.instruments("equity")
+    ids = dict(zip(held.symbol, held.instrument_id, strict=True))
+    wanted = refused[refused.symbol.isin(ids)]
+    if wanted.empty:
+        return set()
+    stored = run.store.bars([int(ids[s]) for s in set(wanted.symbol)], first, run.newest)
+    have = set(zip(stored.symbol, stored.date, strict=True))
+    return {d for s, d in zip(wanted.symbol, wanted.date, strict=True) if (s, d) not in have}
 
 
 def reach_check(run: Run, start: str) -> None:

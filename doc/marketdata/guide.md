@@ -94,6 +94,15 @@ md backfill
   update or backfill links it. A wrong row fails the step, naming its line, and the step stores nothing in that run.
   `backtest\config\symbol_map.csv` (the old backtest's table) has no date column and is not read.
 
+- The holiday list NSE serves starts in 2011. For the years before, the backfill treats a weekday with no bar in any day file
+  or index file (while the next session has bars) as a holiday and stores it (step `inferredHolidays`, a "holidays: ...
+  inferred" note). A year from 2011 on is never filled this way, nor one that has a calendar day from a source: a failed
+  download of its list is retried instead.
+- An ETF keeps its symbol when the fund house changes its ISIN (a scheme merger), so a new ISIN of the same fund house under
+  that symbol continues the same series. Another fund house's units under the symbol start a new series, with an issue
+  `fund_house_changed`. A company's other security under one symbol is still refused (`instrument_refused`). A day whose bar
+  was left out that way is asked again, once, by the next backfill.
+
 Then the TRI. The update fetches it from niftyindices.com. If that fails, download the Nifty 50 TRI history as CSV from
 niftyindices.com by hand and import it:
 

@@ -1,8 +1,9 @@
 """niftyindices.com: the Nifty 50 total return index (TRI), from its website and from the hand-downloaded CSV.
 
-No code in the repo calls the website: TRI_URL, the request (a "cinfo" string with name, startDate and endDate as dd-Mon-yyyy) and the
-answer ({"d": "<JSON text of rows with Date and TotalReturnsIndex>"}) follow the site's known historical-data endpoint and are
-unconfirmed until the first live run on Beast. The range is asked a year at a time. import_tri_csv is the fallback, a port of
+The request (a "cinfo" string with name, startDate and endDate as dd-Mon-yyyy) and the answer ({"d": "<JSON text of rows with
+Date and TotalReturnsIndex>"}) follow the site's historical-data endpoint. Its address moved: on Beast (22 Dec 2026) the old
+Backpage.aspx address answered with a page, not JSON; maintained clients (BharatFinTrack) use Backpage without .aspx. TRI_URLS
+are tried in order, and the first that answers is kept for the rest of the run. The range is asked a year at a time. import_tri_csv is the fallback, a port of
 the old prep stage's read_benchmark: the same columns, date formats, preference and refusals, with ValueError for its BadInput.
 
 The name asked is the index's own (e.g. NIFTY 50); the TRI_COLS frame carries it in the index column.
@@ -16,12 +17,12 @@ from pathlib import Path
 import pandas as pd
 
 from marketdata.core.models import TRI_COLS, SourceLimits
-from marketdata.errors import SourceError
+from marketdata.errors import Paused, RateLimited, SourceError
 from marketdata.providers.http import HttpClient
 
 NAME = "niftyindices"
 SITE = "https://www.niftyindices.com"
-TRI_URL = SITE + "/Backpage.aspx/getTotalReturnIndexString"
+TRI_URLS = (SITE + "/Backpage/getTotalReturnIndexString", SITE + "/Backpage.aspx/getTotalReturnIndexString")  # the current address first
 HEADERS = {
     "Content-Type": "application/json; charset=UTF-8",
     "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -44,6 +45,7 @@ class NiftyIndices:
     def __init__(self, http: HttpClient, *, limits: SourceLimits | None = None):
         self.http = http
         self.limits = limits or SourceLimits(calls_per_second=1.0)
+        self.urls = list(TRI_URLS)  # the address that answered moves to the front
 
     def tri(self, name: str, start: str, end: str) -> pd.DataFrame:
         """TRI_COLS for name's total return index, start to end inclusive, ascending."""
@@ -61,7 +63,7 @@ class NiftyIndices:
 
     def _chunk(self, name: str, first: date, stop: date) -> pd.DataFrame:
         info = {"name": name, "startDate": f"{first:%d-%b-%Y}", "endDate": f"{stop:%d-%b-%Y}", "indexName": name}
-        answer = self.http.post_json(TRI_URL, {"cinfo": json.dumps(info).replace('"', "'")}, HEADERS)
+        answer = self._post({"cinfo": json.dumps(info).replace('"', "'")})
         if not isinstance(answer, dict) or "d" not in answer:
             raise SourceError(NAME, "TRI answer has no 'd'")
         try:
@@ -72,6 +74,23 @@ class NiftyIndices:
             raise SourceError(NAME, f"TRI answer unreadable: {type(exc).__name__}") from None
         df = _frame(name, dates, values.to_numpy(dtype=float))
         return df[(df.date >= first.isoformat()) & (df.date <= stop.isoformat()) & (df.value > 0)]
+
+    def _post(self, body: dict) -> object:
+        """The answer of the first of self.urls that answers with JSON; a rate limit or a pause is raised at once (another address
+        won't help). When none answers, one SourceError names each address's failure."""
+        errors = []
+        for url in list(self.urls):
+            try:
+                answer = self.http.post_json(url, body, HEADERS)
+            except (RateLimited, Paused):
+                raise
+            except SourceError as exc:
+                errors.append(exc.reason)
+                continue
+            self.urls.remove(url)
+            self.urls.insert(0, url)
+            return answer
+        raise SourceError(NAME, "; ".join(errors))
 
 
 def import_tri_csv(path: Path, name: str = "NIFTY 50") -> pd.DataFrame:

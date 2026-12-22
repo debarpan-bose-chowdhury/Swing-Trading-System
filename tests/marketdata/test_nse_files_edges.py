@@ -9,6 +9,7 @@ import pytest
 from marketdata.core.calendar import Calendar
 from marketdata.errors import NoData, NotPublished, SourceError
 from marketdata.providers import nse_files
+from marketdata.providers.nse_bhav import parse_index
 from marketdata.providers.nse_files import NseFiles
 from tests.marketdata import contract
 from tests.marketdata.nse_fakes import FIXTURES, UrlSession, at_ist, fixture, http
@@ -147,3 +148,27 @@ def test_contract_checks_dtypes_and_lists():
     with pytest.raises(AssertionError, match="XYZ"):
         contract.check_surveillance(Fake(lists), "2024-07-08")
     contract.check_surveillance(Fake(lists.assign(list="GSM")), "2024-07-08")
+
+
+@pytest.mark.parametrize(
+    ("day", "written"),
+    [("2026-07-08", "08-07-2026"), ("2014-06-09", "09/06/2014"), ("2023-04-06", "04-06-2023"), ("2015-03-24", "24/03/15")],
+)
+def test_index_file_dates_in_the_layouts_nse_wrote(day, written):
+    """Most index files write dd-mm-yyyy; three days of the Beast fill wrote dd/mm/yyyy or month first, and were refused."""
+    text = f"Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value\nNifty 50,{written},1,2,0.5,1.5\n"
+    df = parse_index(text.encode(), day)
+    assert list(df.date) == [day] and list(df.close) == [1.5]
+
+
+def test_index_file_of_another_day_is_still_refused():
+    text = b"Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value\nNifty 50,05-07-2026,1,2,0.5,1.5\n"
+    with pytest.raises(ValueError, match=r"index file for 2026-07-08 holds dates \['2026-07-05'\]"):
+        parse_index(text, "2026-07-08")
+
+
+def test_a_file_of_another_session_is_not_read_month_first():
+    """03-02-2026 is 3 Feb 2026 (a Tuesday, a session) day first: the file of another day, though month first it reads as 2 March."""
+    text = b"Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value\nNifty 50,03-02-2026,1,2,0.5,1.5\n"
+    with pytest.raises(ValueError, match="holds dates"):
+        parse_index(text, "2026-03-02")
