@@ -95,10 +95,14 @@ class NseSite:
 
     # --- MarketCaps ----------------------------------------------------------------------------------------------
     def caps(self, day: str) -> pd.DataFrame:
-        """CAP_COLS from the mcap file in the "Bhavcopy (PR)(zip)" the daily-reports API names. A file for another day, or a 404 for
-        the zip, is NotPublished before 22:00 IST on a trading day, else a SourceError. An mcap file name without a date, or a zip
-        that can't be read, is a SourceError."""
+        """CAP_COLS from the mcap file in the "Bhavcopy (PR)(zip)" the daily-reports API names. A zip whose PRddmmyy name is for
+        another day (not downloaded: on Beast, 22 Dec 2026, the reports still named the day before's zip at 21:17 IST and its download
+        timed out), an mcap file for another day, or a 404 for the zip, is NotPublished before 22:00 IST on a trading day, else a
+        SourceError. An mcap file name without a date, or a zip that can't be read, is a SourceError."""
         url = self._pr_url(self._json(DAILY_REPORTS))
+        named = re.search(r"PR(\d{2})(\d{2})(\d{2})\.zip$", url, re.IGNORECASE)
+        if named and (got := f"20{named.group(3)}-{named.group(2)}-{named.group(1)}") != day:
+            raise not_published(SourceError(self.name, f"the reports' PR zip is for {got}, not {day}"), day, self.calendar, self._now)
         try:
             payload = self.http.get(url)
         except SourceError as e:

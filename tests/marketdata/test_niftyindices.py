@@ -55,11 +55,25 @@ def test_range_is_asked_a_year_at_a_time_and_cut_to_the_range():
     assert df.date.max() == "2024-01-05" and df.date.is_unique
 
 
+def test_a_plain_list_answer_reads_as_the_wrapped_one():
+    """On Beast (22 Dec 2026) the site answered with the rows as a plain JSON list, newest first, labelled text/html, with an extra
+    NTR_Value per row: the same frame as the {"d": ...} answer."""
+    rows = json.loads(json.loads((FIXTURES / "tri_answer.json").read_bytes())["d"])
+    plain = json.dumps([{**r, "NTR_Value": "1.0"} for r in rows]).encode()
+    wrapped, _ = source()
+    src, session = source(plain)
+    df = src.tri("NIFTY 50", "2023-12-20", "2024-01-12")
+    pd.testing.assert_frame_equal(df, wrapped.tri("NIFTY 50", "2023-12-20", "2024-01-12"))
+    assert len(df) == 17 and [u for _, u, _ in session.calls] == [TRI_URLS[0]]
+
+
 def test_bad_answers():
     src, _ = source(json.dumps({"d": "[]"}).encode())
     assert src.tri("NIFTY 50", "2024-01-01", "2024-01-05").empty
+    src, _ = source(b"[]")
+    assert src.tri("NIFTY 50", "2024-01-01", "2024-01-05").empty
     src, _ = source(b'{"unexpected": 1}')
-    with pytest.raises(SourceError, match="no 'd'"):
+    with pytest.raises(SourceError, match="no rows"):
         src.tri("NIFTY 50", "2024-01-01", "2024-01-05")
     src, _ = source(500)
     with pytest.raises(SourceError):
@@ -162,10 +176,14 @@ def test_an_answer_without_d_is_passed_over_recorded_as_an_error_and_its_message
     assert [u for _, u, _ in session.calls] == [TRI_URLS[0], TRI_URLS[1], TRI_URLS[1]]
     assert [c.outcome for c in calls] == ["error", "ok", "ok"]
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert warnings == [f"TRI address failed: POST {TRI_URLS[0]}: TRI answer has no 'd' (keys ExceptionType, Message, "
+    assert warnings == [f"TRI address failed: POST {TRI_URLS[0]}: TRI answer has no rows (keys ExceptionType, Message, "
                         "StackTrace; Message: There was an error processing the request.)"]
     assert any(r.levelname == "INFO" and r.getMessage().startswith(f"TRI address {TRI_URLS[1]} answered") for r in caplog.records)
-    session = MovedSession(dict.fromkeys(TRI_URLS, b"[1, 2]"))  # no hook: the provider's own check still passes the address over
+    session = MovedSession(dict.fromkeys(TRI_URLS, b'"moved"'))  # no hook: the provider's own check still passes the address over
     src = NiftyIndices(HttpClient("niftyindices", NoBucket(), Breaker(), None, {}, session=session))
-    with pytest.raises(SourceError, match=r"Backpage/get.*has no 'd' \(a list\); .*Backpage\.aspx/get.*has no 'd' \(a list\)$"):
+    with pytest.raises(SourceError, match=r"Backpage/get.*has no rows \(a str\); .*Backpage\.aspx/get.*has no rows \(a str\)$"):
         src.tri("NIFTY 50", "2024-01-01", "2024-01-05")
+    session = MovedSession({TRI_URLS[0]: b"[1, 2]", TRI_URLS[1]: good})  # a list of non-objects isn't rows: the next address is asked
+    src = NiftyIndices(HttpClient("niftyindices", NoBucket(), Breaker(), None, {}, session=session))
+    assert len(src.tri("NIFTY 50", "2023-12-20", "2024-01-12")) == 17 and src.urls[0] == TRI_URLS[1]
+    assert body_error([1, "x"]) == "TRI answer has no rows (a list of int, str)"

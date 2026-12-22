@@ -249,7 +249,7 @@ def build_sources(
         built.buckets[name] = TokenBucket(limits(cfg, name), clock=clock, sleep=sleep)
         built.breakers[name] = Breaker(trip)
 
-    def client(name: str, headers: dict | None = None, body_error: Callable[[dict], str | None] | None = None):
+    def client(name: str, headers: dict | None = None, body_error: Callable[[object], str | None] | None = None):
         return HttpClient(name, built.buckets[name], built.breakers[name], on_call, headers or {}, session=session, body_error=body_error)
 
     nse = cfg["nseFiles"]

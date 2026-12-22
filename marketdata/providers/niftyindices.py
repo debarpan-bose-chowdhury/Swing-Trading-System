@@ -1,10 +1,12 @@
 """niftyindices.com: the Nifty 50 total return index (TRI), from its website and from the hand-downloaded CSV.
 
-The request (a "cinfo" string with name, startDate and endDate as dd-Mon-yyyy) and the answer ({"d": "<JSON text of rows with
-Date and TotalReturnsIndex>"}) follow the site's historical-data endpoint. Its address moved: on Beast (22 Dec 2026) the old
-Backpage.aspx address answered with a page, not JSON; maintained clients (BharatFinTrack) use Backpage without .aspx. TRI_URLS
-are tried in order, and the first that answers is kept for the rest of the run. The range is asked a year at a time. import_tri_csv is the fallback, a port of
-the old prep stage's read_benchmark: the same columns, date formats, preference and refusals, with ValueError for its BadInput.
+The request (a "cinfo" string with name, startDate and endDate as dd-Mon-yyyy) follows the site's historical-data endpoint. The
+answer is the rows (Date and TotalReturnsIndex), either as a plain JSON list, as the site answered on Beast on 22 Dec 2026
+(labelled text/html, newest first), or wrapped as {"d": "<JSON text of the rows>"}, the older ASP.NET form. Its address moved: on
+Beast (22 Dec 2026) the old Backpage.aspx address answered with a page, not JSON; maintained clients (BharatFinTrack) use Backpage
+without .aspx. TRI_URLS are tried in order, and the first that answers is asked first from then on. The range is asked a year at a
+time. import_tri_csv is the fallback, a port of the old prep stage's read_benchmark: the same columns, date formats, preference and
+refusals, with ValueError for its BadInput.
 
 The name asked is the index's own (e.g. NIFTY 50); the TRI_COLS frame carries it in the index column.
 """
@@ -68,7 +70,7 @@ class NiftyIndices:
         info = {"name": name, "startDate": f"{first:%d-%b-%Y}", "endDate": f"{stop:%d-%b-%Y}", "indexName": name}
         answer = self._post({"cinfo": json.dumps(info).replace('"', "'")})
         try:
-            rows = json.loads(answer["d"]) if isinstance(answer["d"], str) else answer["d"]
+            rows = _rows(answer)
             dates = [_date(str(r["Date"])) for r in rows]
             values = pd.to_numeric(pd.Series([str(r["TotalReturnsIndex"]) for r in rows], dtype=object).str.replace(",", ""), errors="coerce")
         except (ValueError, KeyError, TypeError) as exc:
@@ -76,10 +78,10 @@ class NiftyIndices:
         df = _frame(name, dates, values.to_numpy(dtype=float))
         return df[(df.date >= first.isoformat()) & (df.date <= stop.isoformat()) & (df.value > 0)]
 
-    def _post(self, body: dict) -> dict:
-        """The answer of the first of self.urls that answers with JSON holding "d" (on Beast, 22 Dec 2026, one address answered JSON
-        without it); a rate limit or a pause is raised at once (another address won't help). Each failure is logged with the address
-        and what the answer held; when none answers, one SourceError names each."""
+    def _post(self, body: dict) -> dict | list:
+        """The answer of the first of self.urls that answers with JSON body_error accepts (a list of objects, or a dict holding "d"); a rate limit
+        or a pause is raised at once (another address won't help). Each failure is logged with the address and what the answer held;
+        when none answers, one SourceError names each."""
         errors = []
         for url in list(self.urls):
             try:
@@ -107,15 +109,25 @@ class NiftyIndices:
 
 
 def body_error(data: object) -> str | None:
-    """HttpClient's body_error hook: None for an answer holding "d", else "TRI answer has no 'd'" and what it holds (its keys and, from
-    an ASP.NET error answer, its Message: the site's own text, on one line and cut short), so the call is recorded as an error."""
-    if isinstance(data, dict) and "d" in data:
+    """HttpClient's body_error hook: None for an answer that carries rows (a list of objects, or a dict holding "d"), else "TRI
+    answer has no rows" and what it holds (its keys and, from an ASP.NET error answer, its Message: the site's own text, on one line and cut
+    short), so the call is recorded as an error."""
+    if isinstance(data, list) and all(isinstance(r, dict) for r in data) or isinstance(data, dict) and "d" in data:
         return None
+    if isinstance(data, list):
+        return f"TRI answer has no rows (a list of {', '.join(sorted({type(r).__name__ for r in data}))})"
     if not isinstance(data, dict):
-        return f"TRI answer has no 'd' (a {type(data).__name__})"
+        return f"TRI answer has no rows (a {type(data).__name__})"
     keys = ", ".join(sorted(_line(k, 40) for k in data)[:8])
     message = data.get("Message")
-    return f"TRI answer has no 'd' (keys {keys}" + (f"; Message: {_line(message, 160)})" if message else ")")
+    return f"TRI answer has no rows (keys {keys}" + (f"; Message: {_line(message, 160)})" if message else ")")
+
+
+def _rows(answer: dict | list) -> list:
+    """The rows of an answer body_error accepted: the list itself, or its "d" (JSON text, or the rows)."""
+    if isinstance(answer, list):
+        return answer
+    return json.loads(answer["d"]) if isinstance(answer["d"], str) else answer["d"]
 
 
 def _line(text: object, cut: int) -> str:

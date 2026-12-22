@@ -86,13 +86,24 @@ def test_market_caps_from_the_pr_zip():
 
 
 def test_market_caps_for_another_day():
-    src, _ = site(now=at_ist("2024-07-09 21:00"))
-    with pytest.raises(NotPublished):
+    src, session = site(now=at_ist("2024-07-09 21:00"))
+    with pytest.raises(NotPublished, match="PR zip is for 2024-07-08, not 2024-07-09"):
         src.caps("2024-07-09")  # the reports still point at 8 July's file
+    assert session.calls == [REPORTS], "the zip named for another day isn't downloaded"
     src, _ = site(now=at_ist("2024-07-09 22:30"))
     with pytest.raises(SourceError, match="2024-07-08") as err:
         src.caps("2024-07-09")
     assert not isinstance(err.value, NotPublished)
+    unnamed = json.loads(fixture("daily_reports.json"))
+    for item in (i for v in (unnamed.values() if isinstance(unnamed, dict) else [unnamed]) for i in v if isinstance(i, dict)):
+        if "(PR)" in str(item.get("displayName")):
+            item["fileActlName"] = "pr.zip"
+    unnamed_zip = PR_ZIP.rsplit("/", 1)[0] + "/pr.zip"
+    src, session = site(urls={REPORTS: json.dumps(unnamed).encode(), unnamed_zip: pr_zip()})  # no date in the zip's name: downloaded
+    assert len(src.caps("2024-07-08")) == 2 and session.calls == [REPORTS, unnamed_zip]
+    src, _ = site(urls={PR_ZIP: pr_zip().replace(b"MCAP08072024", b"MCAP07072024")})  # the zip's name and its mcap file disagree
+    with pytest.raises(NotPublished, match="mcap file is for 2024-07-07"):
+        src.caps("2024-07-08")
     no_pr = json.dumps({"CurrentDay": [{"displayName": "Other", "filePath": "x", "fileActlName": "y"}]}).encode()
     src, _ = site(urls={REPORTS: no_pr})
     with pytest.raises(SourceError, match="Bhavcopy \\(PR\\)"):
