@@ -20,7 +20,7 @@ from app.risk import nav
 from app.risk import run as risk_run
 from app.risk.common import TABLES, Account
 from app.shared.clock import IST
-from app.strategy.live_rules import LiveRules
+from app.strategy.live_rules import LiveRules, rules
 from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
 from marketdata.core.calendar import Calendar, rebalance_dates
@@ -323,7 +323,7 @@ class ThroughFiles(Engine):
         """decide() replaced, for the run inside the `with`, by one that reads and commits its state through `folder` (inside the
         cwd: the app refuses paths outside it) and keeps the NAV rows as the record would (one per day), and records, per session,
         LiveRules' in-memory state and NAV history beside what the files and the kept rows gave."""
-        real = risk_run.decide
+        real = rules.decide
         self.kept_navs: list[dict] = []
 
         def decide(ctx, pf, st, navs, flows, bench, regimes, run_id, untracked):
@@ -336,7 +336,7 @@ class ThroughFiles(Engine):
             self.kept_navs = [r for r in self.kept_navs if r["date"] != ctx.asof] + [out["nav_row"]]
             return out
 
-        return patch.object(risk_run, "decide", decide)
+        return patch.object(rules, "decide", decide)
 
     def assert_same_state(self, memory: dict, on_disk: dict, msg: str) -> None:
         for name in TABLES:  # row labels aside: decide()'s tables keep the labels of the rows it kept, a load numbers them from 0

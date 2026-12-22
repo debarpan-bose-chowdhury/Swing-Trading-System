@@ -1,4 +1,4 @@
-"""Graded exposure ladder on the time-weighted NAV index: immediate step-down, weekly step-up, flat lock, manual restart."""
+"""live_rules' graded exposure ladder on the time-weighted NAV index: immediate step-down, weekly step-up, flat lock, manual restart."""
 
 from app.risk.common import RESTART_RUNG_OFFSET, RUNGS_PER_WEEK, iso_week
 

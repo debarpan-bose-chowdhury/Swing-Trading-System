@@ -7,9 +7,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.risk import common, stops
+from app.risk import common
 from app.shared.market import COLS
-from tests.app.test_risk_stops_numpy import as_production, series
+from app.strategy.live_rules import stops
+from tests.app.strategy.test_live_rules_stops_numpy import as_production, series
 
 pytestmark = pytest.mark.slow  # an equivalence oracle (A-4): CI runs it, -m "not slow" leaves it out
 

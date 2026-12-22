@@ -8,11 +8,11 @@ from datetime import datetime
 import pandas as pd
 
 from app.cli import Gate
-from app.risk import surveil
 from app.risk.common import Report, read_json_or_none, risk_dir, run_stage, trading_days_between
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.market import Calendar, MarketData
+from app.strategy.live_rules import surveil
 
 
 def lists(rows: pd.DataFrame, day: str) -> dict:

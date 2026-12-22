@@ -1,4 +1,4 @@
-"""Today's live trading rules as a strategy: weekly targets on rebalance days, then the live app.risk.run.decide() once per
+"""Today's live trading rules as a strategy: weekly targets on rebalance days, then decide() (rules.py, which the live run calls too) once per
 session with its state and NAV history kept here, in memory.
 
 Targets (regime and per-bucket picks) are what `python -m app.analyst.signals --as-of` builds for the date, computed from the
@@ -21,12 +21,11 @@ import pandas as pd
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector
 from app.risk import common as risk_common
-from app.risk import nav
-from app.risk import run as risk_run
 from app.risk.common import TABLES, Account, Context
 from app.shared.market import rebalance_dates
-from app.strategy import live_rules_tunables
+from app.shared.record import NAV_COLS
 from app.strategy.base import Decision, Order, View
+from app.strategy.live_rules import rules, tunables
 from app.strategy.tunable import LinearConstraint, TunableParam, read_value, write_paths
 
 LOG = logging.getLogger(__name__)
@@ -72,8 +71,8 @@ class LiveRules:
         self.rows = selector.rows_needed(analyst_cfg)
         self.state = {name: pd.DataFrame(columns=cols, dtype=str) for name, (_, cols) in TABLES.items()} | {"ladder": None}
         self.nav_rows: list[dict] = []
-        self._nav_cols: dict[str, list] = {c: [] for c in nav.NAV_COLS}  # nav_rows by column
-        self._nav_kinds: dict[str, set[str]] = {c: set() for c in nav.NAV_COLS}  # the _kind of every value in each column
+        self._nav_cols: dict[str, list] = {c: [] for c in NAV_COLS}  # nav_rows by column
+        self._nav_kinds: dict[str, set[str]] = {c: set() for c in NAV_COLS}  # the _kind of every value in each column
         self.restarts: list[str] = []  # sessions on which the simulated owner restarted a flat-locked ladder
         self._sessions = 0  # on_session calls so far
         self._lock: tuple[str, int] | None = None  # (flatLockedSince, the session number of that day)
@@ -85,7 +84,7 @@ class LiveRules:
     @classmethod
     def tunables(cls) -> tuple[tuple[TunableParam, ...], tuple[LinearConstraint, ...]]:
         """The settings a study may tune, with their hard limits, and the constraints between them."""
-        return live_rules_tunables.PARAMS, live_rules_tunables.CONSTRAINTS
+        return tunables.PARAMS, tunables.CONSTRAINTS
 
     @classmethod
     def _paths(cls, param: TunableParam, analyst: dict) -> tuple[str, ...]:
@@ -177,7 +176,7 @@ class LiveRules:
         return pd.DataFrame(rows + tail, columns=regime.HISTORY_COLS)
 
     def regimes(self, view: View) -> tuple[dict, list[str]]:
-        """({raw, active} of the newest weekly row, the active regimes of all rows oldest first), as app.risk.run.regime_now reads them."""
+        """({raw, active} of the newest weekly row, the active regimes of all rows oldest first), as the live run's app.risk.run.regime_now reads them."""
         h = self._history(view)
         if not len(h):
             return dict(UNKNOWN), []
@@ -241,7 +240,7 @@ class LiveRules:
 
     def _add_nav(self, row: dict) -> None:
         self.nav_rows.append(row)
-        for c in nav.NAV_COLS:
+        for c in NAV_COLS:
             self._nav_cols[c].append(row.get(c))
             self._nav_kinds[c].add(_kind(row.get(c)) if c in row else "o")
 
@@ -249,11 +248,11 @@ class LiveRules:
         """pd.DataFrame(self.nav_rows, columns=NAV_COLS), built column by column with the dtype pandas would infer when every
         column is of one of _column's kinds (the same frame, without inferring each value again every session)."""
         if self.nav_rows:
-            cols = {c: _column(self._nav_cols[c], self._nav_kinds[c]) for c in nav.NAV_COLS}
+            cols = {c: _column(self._nav_cols[c], self._nav_kinds[c]) for c in NAV_COLS}
             if any(v is None for v in cols.values()):
-                return pd.DataFrame(self.nav_rows, columns=nav.NAV_COLS)
-            return pd.DataFrame(cols, columns=nav.NAV_COLS)
-        return pd.DataFrame({c: pd.Series(dtype=float) for c in nav.NAV_COLS}).astype({"date": str, "active_regime": str})
+                return pd.DataFrame(self.nav_rows, columns=NAV_COLS)
+            return pd.DataFrame(cols, columns=NAV_COLS)
+        return pd.DataFrame({c: pd.Series(dtype=float) for c in NAV_COLS}).astype({"date": str, "active_regime": str})
 
     def on_session(self, view: View) -> Decision:
         asof = view.asof
@@ -270,7 +269,7 @@ class LiveRules:
                       rebalance=rebalance, targets=T)
         navs = self._navs()
         pf = Account("backtest", NO_PATH, navs, NO_PATH, view.book(), view.cash)
-        out = risk_run.decide(ctx, pf, dict(self.state), navs, None, view.bench_close(), regimes, f"backtest-{asof}", [])
+        out = rules.decide(ctx, pf, dict(self.state), navs, None, view.bench_close(), regimes, f"backtest-{asof}", [])
         # what save_state and the next load would give back: tables as text, '' for missing
         self.state = {name: out["state"][name].fillna("").astype(str) for name in TABLES} | {"ladder": out["state"]["ladder"]}
         lad = self.state["ladder"]

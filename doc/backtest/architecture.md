@@ -86,7 +86,7 @@ forked); with one worker the cases run one after another in the run's own proces
 
 | Goal | Approach |
 |---|---|
-| Replay the live rules exactly | The default strategy calls the live `app.risk.run.decide()` with its state and NAV history passed in (ADR 5); fills use the live shadow book's own `fill_action` (ADR 3). |
+| Replay the live rules exactly | The default strategy calls `app.strategy.live_rules.rules.decide()` (the same function the live run calls) with its state and NAV history passed in (ADR 5); fills use the live shadow book's own `fill_action` (ADR 3). |
 | No look-ahead | The strategy sees only an as-of `View` whose reads are slices cut at the session; a locked run's data is cut before the holdout start; a canary test poisons all data after a day and requires every decision up to it to stay the same. |
 | Fail loudly | More than 5 (`data.BENCHMARK_MAX_GAP`) consecutive trading days without an index row that reach the run stop it; shorter gaps are carried and labelled (`BENCH_GAP`); a TRI that does not cover the run's span is refused; no stored dividends for the run's names is a report label. |
 | Trust a rewrite | A compat profile reproduces the old engine; a golden test proves it on synthetic data; a one-time parity run on Beast checked it on real data on 13 Dec 2026, after which the old engine was removed (ADR 1, ADR 7). |
@@ -141,7 +141,7 @@ flowchart TB
   res --> evaluation
   res --> report
   res --> tax[tax.py]
-  live -->|decide| risk[app.risk]
+  live -->|decide| rules[live_rules/rules.py]
 ```
 
 ### Level 2: the engine (`backtest/engine/`)
@@ -168,7 +168,7 @@ flowchart TB
 | `backtest/data.py`, `pit.py` | Read the market data store (prices, index, point-in-time membership, dividends, TRI; cut before the holdout for a locked run) into `PitData`. |
 | `backtest/dividends.py`, `surv_proxy.py`, `checks.py` | Dividends loader, the surveillance proxy (off by default), calendar check and anomaly scan. |
 | `backtest/parity.py`, `xcheck.py`, `diagnose.py`, `bench.py`, `workers.py` | Parity with the live app's stored files, an independent accounting check and momentum baseline, the trade-by-trade loss report (`--losses`), the offline speed benchmark, one-thread process workers. |
-| `app/strategy/` | `base.py` (protocols), `registry.py` (`STRATEGIES`, `strategy_for`), `live_rules.py` (the default strategy). |
+| `app/strategy/` | `base.py` (protocols), `registry.py` (`STRATEGIES`, `strategy_for`), `live_rules/` (the default strategy: `strategy.py`, `rules.py` with `decide()`, stops, sizing, exits, ladder, tax deferral, tunables). |
 
 ## 6. Runtime view
 

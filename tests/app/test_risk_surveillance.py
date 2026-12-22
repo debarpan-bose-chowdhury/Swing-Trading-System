@@ -11,9 +11,10 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from app.risk import common, probe, surveil, surveillance
+from app.risk import common, probe, surveillance
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
+from app.strategy.live_rules import surveil
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 

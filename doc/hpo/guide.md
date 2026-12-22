@@ -93,7 +93,7 @@ Any other key is refused.
 
 MidCap gets what is left, which must be between 0.2 and 0.5.
 
-`live_rules` has 43, listed with their limits in `app/strategy/live_rules_tunables.py` (the first column is the name to
+`live_rules` has 43, listed with their limits in `app/strategy/live_rules/tunables.py` (the first column is the name to
 use, for example `sizing.minNewOrderInr` or `selector.lookback.BULL`). To print a list (change `live_rules` to `simple`
 for the other):
 

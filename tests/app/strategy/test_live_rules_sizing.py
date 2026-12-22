@@ -5,7 +5,9 @@ from unittest.mock import ANY
 
 import pandas as pd
 
-from app.risk import ladder, monitor, sizer
+from app.strategy.live_rules import exits as monitor
+from app.strategy.live_rules import ladder
+from app.strategy.live_rules import sizing as sizer
 from marketdata.core.models import Action
 from tests.app.risk_helpers import FRIDAY, Env
 

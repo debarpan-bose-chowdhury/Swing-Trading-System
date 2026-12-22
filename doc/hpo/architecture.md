@@ -175,7 +175,7 @@ fingerprint), `ENGINES` (name to `"module:attribute"`, today only `swing`), `loa
 | File | Job |
 |---|---|
 | `tunable.py` | `TunableParam` (key, risk or analyst, the paths it writes, int or float, low, high, step), `LinearConstraint`, path helpers, `as_plain`. No HPO import. |
-| `live_rules.py`, `live_rules_tunables.py` | `LiveRules.tunables()`: the 43 settings of the old `params.json` (the two sizing minimums' highs widened to 30,000 and 15,000) and one constraint. `apply_params` writes the paths, raises `regime.minRows` to what the slowest regime window needs, and runs the app's own validators. |
+| `live_rules/strategy.py`, `live_rules/tunables.py` | `LiveRules.tunables()`: the 43 settings of the old `params.json` (the two sizing minimums' highs widened to 30,000 and 15,000) and one constraint. `apply_params` writes the paths, raises `regime.minRows` to what the slowest regime window needs, and runs the app's own validators. |
 | `simple.py` | `Simple`: live_rules' trading on the simple design's config, with its own 8 settings and 2 constraints, and a check that the config carries the design's fixed settings. |
 | `registry.py` | `strategy_class(name)` for `live_rules` and `simple`. |
 

@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
-from app.risk import ladder
+from app.strategy.live_rules import ladder
 
 
 def cfg(restart=None):

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from app.risk import common as risk_common
-from app.risk import surveil
+from app.strategy.live_rules import surveil
 from backtest import config, dividends, pit, surv_proxy, tax
 from tests.backtest.helpers import bars, weekdays
 

@@ -156,7 +156,7 @@ def copy_code(to: Path, crlf: bool = False) -> Path:
 def test_code_hash_covers_what_scores_a_try_and_not_the_report():
     files = code_files(swing.REPO)
     assert {"hpo/adapters/swing.py", "backtest/run.py", "backtest/tax.py", "backtest/dividends.py", "backtest/data.py", "marketdata/api.py",
-            "app/strategy/live_rules.py", "app/risk/sizer.py"} <= set(files)
+            "app/strategy/live_rules/strategy.py", "app/strategy/live_rules/sizing.py"} <= set(files)
     assert "hpo/core/report.py" not in files and "hpo/run.py" not in files
     assert files == sorted(files) and all(name.endswith(".py") and "\\" not in name for name in files)
 

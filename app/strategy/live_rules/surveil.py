@@ -1,4 +1,4 @@
-"""NSE surveillance rules over the lists as app.risk.surveillance.load gives them: entry blocks, forced exits and warnings."""
+"""NSE surveillance rules over the lists as app.risk.surveillance.load gives them (live_rules' rules): entry blocks, forced exits and warnings."""
 
 
 def counts(s: dict) -> dict:

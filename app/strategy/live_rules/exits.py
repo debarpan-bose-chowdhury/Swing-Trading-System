@@ -1,4 +1,4 @@
-"""Risk Monitor: stop engine over the held positions, surveillance exits, exposure-cap reduction, deferred-DROP handling.
+"""live_rules' exits: stop engine over the held positions, surveillance exits, exposure-cap reduction (deferred DROPs: tax_deferral).
 
 `cands` is the shared collection of SELL candidates, {ticker: [{"reason", "qty", "detail"}]}; `resolve` turns it into
 one SELL per ticker (highest-priority reason, the rest in alsoTriggered).
@@ -11,10 +11,9 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from app.risk import stops, surveil
 from app.risk.common import Account, Context, is_date, min_order
 from app.shared.clock import iso
-from portfolio.core.lots import anniversary
+from app.strategy.live_rules import stops, surveil
 
 PRIORITY = {"STOP": 1, "SURVEILLANCE": 2, "LADDER": 3, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4,
             "DROP_UNKNOWN_REGIME": 4, "DROP_DEFERRED_RELEASED": 4, "REBALANCE_TRIM": 5}
@@ -108,70 +107,6 @@ def reduce_to_cap(ctx: Context, held: list[dict], caps: dict, nav: float, cands:
         return
     if excess > 1e-6:
         ctx.warn(f"CAP_NOT_REACHED:{excess:.0f}")
-
-
-def trend_ma(ctx: Context, ticker: str, window: int) -> float | None:
-    df = ctx.hist(ticker, iso(date.fromisoformat(ctx.asof) - timedelta(days=int(window * 1.6) + 10)))
-    return float(df.AdjClose.tail(window).mean()) if len(df) >= window else None
-
-
-def deferral(ctx: Context, p: dict, row) -> tuple[str, dict]:
-    """('HOLD' | 'RELEASE' | 'SELL', info) for a NOT_SELECTED name. row: its deferred_drops row, None for a new DROP.
-
-    New deferral needs a known entry date, asOf within windowDays before the 12-month anniversary, an unrealised gain of
-    at least minGainPct and AdjClose above its trendDays average (the Risk Manager's own trend test).
-    An existing deferral lasts until the anniversary or a trend break.
-    """
-    d = ctx.cfg["tax"]["deferral"]
-    if not d["enabled"] or not is_date(p["entry_date"]):
-        return "SELL", {}
-    asof = date.fromisoformat(ctx.asof)
-    anniv = date.fromisoformat(row["anniversary"]) if row is not None else anniversary(date.fromisoformat(p["entry_date"]))
-    gain = p["adj"] / p["avg"] - 1
-    info = {"release": iso(anniv), "unrealisedGainPct": round(gain, 4)}
-    ma = trend_ma(ctx, p["ticker"], d["trendDays"]) if d["requireAboveTrend"] else None
-    trend_ok = not d["requireAboveTrend"] or (ma is not None and p["adj"] > ma)
-    if row is not None:
-        if asof >= anniv:
-            return "RELEASE", info
-        return ("HOLD", info) if trend_ok else ("SELL", {**info, "deferralEnded": "BELOW_TREND"})
-    ok = 0 < (anniv - asof).days <= d["windowDays"] and gain >= d["minGainPct"] and trend_ok
-    return ("HOLD" if ok else "SELL"), info
-
-
-def deferrals(ctx: Context, held: list[dict], st: dict, cands: dict, drops: dict | None) -> tuple[list[dict], pd.DataFrame]:
-    """HOLD_DEFERRED entries and the new deferred_drops table.
-
-    drops: {ticker: DROP reason} on a rebalance day (a held name that is not in it was re-selected and leaves the file);
-    None on other days, when only the names already in the file are re-checked. Non-NOT_SELECTED reasons are never deferred.
-    """
-    rows = st["deferred"].set_index("ticker")
-    keep, holds = [], []
-    for p in held:
-        t = p["ticker"]
-        row = rows.loc[t] if t in rows.index else None
-        if (drops is None and row is None) or (drops is not None and t not in drops):
-            continue
-        if not p["has_row"]:
-            if row is not None:
-                keep.append({"ticker": t, **row.to_dict()})
-            continue
-        reason = drops[t] if drops is not None else "NOT_SELECTED"
-        if reason != "NOT_SELECTED":
-            add(cands, t, f"DROP_{reason}", p["qty"], {"dropReason": reason})
-        elif t in cands:  # a STOP, ladder, regime-cap or surveillance exit sells it now, with that reason
-            add(cands, t, "DROP_NOT_SELECTED", p["qty"], {"dropReason": "NOT_SELECTED"})
-        else:
-            decision, info = deferral(ctx, p, row)
-            if decision == "HOLD":
-                holds.append({"ticker": t, "bucket": p["bucket"], "action": "HOLD_DEFERRED", **info})
-                keep.append({"ticker": t, **row.to_dict()} if row is not None else
-                            {"ticker": t, "drop_date": ctx.asof, "anniversary": info["release"], "entry_date": p["entry_date"]})
-            elif decision == "RELEASE":
-                add(cands, t, "DROP_DEFERRED_RELEASED", p["qty"], info)
-            else:
-                add(cands, t, "DROP_NOT_SELECTED", p["qty"], {"dropReason": "NOT_SELECTED", **info})
-    return holds, pd.DataFrame(keep, columns=["ticker", "drop_date", "anniversary", "entry_date"])
 
 
 def resolve(cands: dict, held: dict) -> dict:

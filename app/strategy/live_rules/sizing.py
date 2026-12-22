@@ -1,12 +1,12 @@
-"""Sizer: weekly targets from the Analyst's selected names (risk-based, capped), KEEP resizing, DROPs and BUY funding."""
+"""live_rules' sizing: weekly targets from the Analyst's selected names (risk-based, capped), KEEP resizing, DROPs and BUY funding."""
 
 import math
 
 import pandas as pd
 
 from app.analyst import costs
-from app.risk import monitor, stops, surveil
 from app.risk.common import NO_TRADE_FLOOR_PCT, Context, min_order
+from app.strategy.live_rules import exits, stops, surveil, tax_deferral
 
 
 def drop_reason(T: dict, bucket: str) -> str:
@@ -78,7 +78,7 @@ def plan_sells(ctx: Context, held: list[dict], st: dict, cands: dict, tgts: list
     sz, T = ctx.cfg["sizing"], ctx.targets
     selected = {x["ticker"] for b in T["buckets"].values() for x in b["selected"]}
     drops = {p["ticker"]: drop_reason(T, p["bucket"]) for p in held if p["ticker"] not in selected}
-    holds, deferred = monitor.deferrals(ctx, held, st, cands, drops)
+    holds, deferred = tax_deferral.deferrals(ctx, held, st, cands, drops)
     by_ticker = {p["ticker"]: p for p in held}
     topups = {}
     for x in tgts:
@@ -92,7 +92,7 @@ def plan_sells(ctx: Context, held: list[dict], st: dict, cands: dict, tgts: list
         if gap < 0:
             qty = math.floor(-gap / p["close"])
             if qty >= 1 and qty * p["close"] >= min_order(sz, nav, "Adjustment"):
-                monitor.add(cands, p["ticker"], "REBALANCE_TRIM", qty, {"targetNotionalInr": round(x["n"], 2)})
+                exits.add(cands, p["ticker"], "REBALANCE_TRIM", qty, {"targetNotionalInr": round(x["n"], 2)})
         else:
             topups[p["ticker"]] = gap
     return holds, deferred, topups
@@ -159,5 +159,5 @@ def buys(
             detail["stopPriceAtEntry"] = round(x["close"] * (1 - x["s"]), 2)
         actions.append({"ticker": t, "bucket": x["bucket"], "side": "BUY", "kind": kind, "qty": qty, "refPriceInr": round(x["close"], 2),
                         "notionalInr": round(notional, 2), "reason": kind, "estChargesInr": round(costs.buy_charges(c, notional), 2),
-                        "priority": monitor.BUY_PRIORITY, "detail": detail})
+                        "priority": exits.BUY_PRIORITY, "detail": detail})
     return actions, blocked, {"heatPct": heat / nav if nav > 0 else 0.0, "investedValue": invested}

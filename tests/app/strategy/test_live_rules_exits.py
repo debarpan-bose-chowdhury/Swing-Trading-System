@@ -8,8 +8,8 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from app.risk import monitor
 from app.risk import run as risk_run
+from app.strategy.live_rules import exits as monitor
 from tests.app.risk_helpers import FRIDAY, THURSDAY, Env
 
 
