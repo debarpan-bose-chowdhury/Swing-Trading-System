@@ -16,11 +16,12 @@ permissions:
 
 # All pipeline logic is shared and lives in CI-CD; this file only supplies this repo's inputs.
 #
-# Two images are built from this repo (both Python):
+# Five images are built from this repo (all Python):
 #   swing-trading-system  role=service  HTTPS health service, staged, DAST-scanned and deployed
 #   swing-trading-market  role=batch    market data module (python -m marketdata); built, smoke-run and scanned only
 #   swing-trading-analyst role=batch    Stock Analyst stages; same handling as the market image
 #   swing-trading-risk    role=batch    Risk Manager stages; same handling as the market image
+#   swing-trading-portfolio role=batch  the portfolio record's daily sync (python -m portfolio); same handling as the market image
 #                                       (the analyst and risk images run from Windows Task Scheduler; the market data update
 #                                       runs natively, so nothing is deployed)
 # `images` cannot be shared through `env` at job level, so each job below lists what it needs.

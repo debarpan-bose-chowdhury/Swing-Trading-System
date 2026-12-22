@@ -28,8 +28,8 @@ they use, checked by one contract test.
 - From market data it imports only `marketdata.api`, which now exports its `Busy` as public; the portfolio's edits to
   market data's scheduler and SmartAPI provider are undone.
 - Settings stay in one place: the cost rates are still the costs block of `app/config/analyst.json` (the portfolio reads it
-  as a file through `costsFile`), and the secrets are still the one credentials file (`PORTFOLIO_CREDENTIALS` names it, else
-  `MARKETDATA_CREDENTIALS`).
+  as a file through `costsFile`), and the secrets are still the one credentials file (`MARKETDATA_CREDENTIALS` names it, else
+  `marketdata/credentials.env`). The portfolio has no variable of its own for it, so it can't point at a second file.
 - The scheduled task runs the portfolio environment's own Python (`portfolio\.venv\Scripts\python.exe -m portfolio sync
   --scheduled`), as market data's task runs its own.
 

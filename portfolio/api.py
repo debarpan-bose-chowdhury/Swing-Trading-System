@@ -25,8 +25,8 @@ from portfolio.core.view import PortfolioView, view_of
 from portfolio.errors import Busy, Gate, Refused  # noqa: F401 - public: what the API raises (exit 2, 3, 1)
 from portfolio.store import replay
 
-__all__ = ["Book", "Event", "Portfolio", "PortfolioView", "Rounding", "RunRecord", "charges", "check_cash_flows", "check_inputs", "exists",
-           "open_portfolio", "run_sync"]
+__all__ = ["Book", "Busy", "Event", "Gate", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord", "charges",
+           "check_cash_flows", "check_inputs", "exists", "open_portfolio", "run_sync"]
 
 
 class Portfolio:

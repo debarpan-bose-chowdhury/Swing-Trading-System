@@ -1,7 +1,7 @@
 """The Angel One secrets the sync logs in with: the environment first, then a credentials file. The portfolio reads market
 data only through marketdata.api (ADR 0011), so it keeps this loader of its own; the file it reads is the one the owner keeps
-for both modules, so the secrets live in one place: PORTFOLIO_CREDENTIALS names it, else MARKETDATA_CREDENTIALS, else
-marketdata/credentials.env (git-ignored).
+for both modules, so the secrets live in one place: MARKETDATA_CREDENTIALS names it, else marketdata/credentials.env
+(git-ignored). The portfolio has no variable of its own for it: a second one could point at a second file.
 
 Lines are NAME=value; only the broker secrets are read, a value that still reads <placeholder> (starts with < and ends with >)
 counts as unset, and a set environment variable wins. Values are never logged or shown: an error names the variables only."""
@@ -27,7 +27,7 @@ def unset(value: str | None) -> bool:
 def load_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """env (default os.environ) with the broker secrets it leaves unset filled in from the credentials file."""
     out = dict(os.environ if env is None else env)
-    chosen = Path(out.get("PORTFOLIO_CREDENTIALS") or out.get("MARKETDATA_CREDENTIALS") or DEFAULT_FILE)
+    chosen = Path(out.get("MARKETDATA_CREDENTIALS") or DEFAULT_FILE)
     if not chosen.is_file():
         return out
     for number, line in enumerate(chosen.read_text(encoding="utf-8-sig").splitlines(), 1):

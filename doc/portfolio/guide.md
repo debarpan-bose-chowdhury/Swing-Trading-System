@@ -65,7 +65,8 @@ setx PORTFOLIO_HOME D:\Portfolio
 
 A relative path is read from the repository folder. A file the settings name must be inside the repository, the record's
 home or the folder of your `PORTFOLIO_CONFIG` file; anywhere else is refused by name. Secrets are never in the settings: the `ANGEL_*` values come from the
-environment or `marketdata/credentials.env`, the same account and file the market data module uses.
+environment or the market data module's credentials file (the one `MARKETDATA_CREDENTIALS` names, else
+`marketdata/credentials.env`): the same account and the same file.
 
 ## 4. First sync on Beast
 
@@ -114,6 +115,11 @@ The task "Portfolio Sync" runs daily at 16:30 IST and every 30 minutes until 23:
 while the PC was off runs as soon as it is back. So the day is synced if the PC is on at any point that evening. `--at 17:00`
 moves the start; `schedule --remove` deletes the task. The old Ledger stage is gone: delete its task in Task Scheduler
 (`schtasks /Delete /TN "<its name>"`).
+
+The task runs the portfolio's own environment, `portfolio\.venv` (ADR 0011), so make it first with
+`uv sync --frozen --project portfolio`; `schedule --install` refuses until it exists. A task you installed before this change
+still runs the repository's `.venv` and keeps working, but install it again once `portfolio\.venv` exists so it runs the
+portfolio's own.
 
 The task runs `python -m portfolio sync --scheduled`, which exits 0 before `syncAfter` (15:45), on a non-trading day, on a day
 already synced, and when busy or not ready (the next trigger tries again), so Task Scheduler's result is 1 only for a real
@@ -188,6 +194,9 @@ update is running:
 .venv\Scripts\python.exe -m tests.portfolio_e2e --continue
 .venv\Scripts\python.exe -m tests.portfolio_e2e --fresh
 ```
+
+The end-to-end runner uses the repository's environment (`.venv`, which holds the portfolio and its test helpers), not the
+task's `portfolio\.venv`; the portfolio's code and packages are the same in both.
 
 Each run writes `C:\PortfolioE2E\e2e-report\portfolio_e2e_<date>_<time>.md`: each defect numbered (DEF-01, ...) with its
 severity, the steps to repeat it, what was expected, what was seen and the fix it needs, then every check. `--fresh` empties a

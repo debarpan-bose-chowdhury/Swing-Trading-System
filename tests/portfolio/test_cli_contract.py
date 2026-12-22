@@ -184,7 +184,7 @@ def test_missing_secrets_are_named_never_their_values(tmp_path, env, capsys, mon
     from portfolio.credentials import broker_secrets
 
     with pytest.raises(ValueError) as err:
-        broker_secrets({"ANGEL_API_KEY": "KEY-SECRET-VALUE", "ANGEL_MPIN": "<set me>", "PORTFOLIO_CREDENTIALS": str(tmp_path / "none.env")})
+        broker_secrets({"ANGEL_API_KEY": "KEY-SECRET-VALUE", "ANGEL_MPIN": "<set me>", "MARKETDATA_CREDENTIALS": str(tmp_path / "none.env")})
     text = str(err.value)
     assert "ANGEL_MPIN" in text and "ANGEL_CLIENT_CODE" in text and "ANGEL_API_KEY" not in text and "KEY-SECRET-VALUE" not in text
 
@@ -302,13 +302,13 @@ def test_the_task_runs_the_portfolio_environments_own_python(env):
     assert "portfolio\\.venv\\Scripts\\python.exe" in xml.replace("/", "\\")
 
 
-def test_secrets_come_from_the_credentials_file_the_environment_names_and_the_environment_wins(tmp_path):
+def test_secrets_come_from_market_datas_credentials_file_and_the_environment_wins(tmp_path):
     from portfolio.credentials import broker_secrets
 
     f = tmp_path / "credentials.env"
     f.write_text("# keys\nANGEL_API_KEY=file-key\nANGEL_CLIENT_CODE='C1'\nANGEL_MPIN=<set me>\nANGEL_TOTP_SECRET=T\nSMTP_USER=x\n", encoding="utf-8")
     got = broker_secrets({"MARKETDATA_CREDENTIALS": str(f), "ANGEL_MPIN": "1234", "ANGEL_TOTP_SECRET": "env-T"})
     assert got == {"ANGEL_API_KEY": "file-key", "ANGEL_CLIENT_CODE": "C1", "ANGEL_MPIN": "1234", "ANGEL_TOTP_SECRET": "env-T"}
-    other = tmp_path / "mine.env"
+    other = tmp_path / "mine.env"  # no variable of the portfolio's own picks a second file: the secrets live in one place
     other.write_text("ANGEL_API_KEY=k2\nANGEL_CLIENT_CODE=c2\nANGEL_MPIN=m2\nANGEL_TOTP_SECRET=t2\n", encoding="utf-8")
-    assert broker_secrets({"PORTFOLIO_CREDENTIALS": str(other), "MARKETDATA_CREDENTIALS": str(f)})["ANGEL_API_KEY"] == "k2"
+    assert broker_secrets({"PORTFOLIO_CREDENTIALS": str(other), "MARKETDATA_CREDENTIALS": str(f), "ANGEL_MPIN": "1"})["ANGEL_API_KEY"] == "file-key"

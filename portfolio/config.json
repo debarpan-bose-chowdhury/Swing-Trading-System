@@ -1,5 +1,5 @@
 {
-  "_comment": "The portfolio's settings. An overlay file named by PORTFOLIO_CONFIG may change any key; an unknown key is refused. home null: PORTFOLIO_HOME, else C:/Portfolio on Windows and ~/.portfolio elsewhere (never inside the repository or OneDrive). Secrets are never here: ANGEL_* come from the environment or marketdata/credentials.env.",
+  "_comment": "The portfolio's settings. An overlay file named by PORTFOLIO_CONFIG may change any key; an unknown key is refused. home null: PORTFOLIO_HOME, else C:/Portfolio on Windows and ~/.portfolio elsewhere (never inside the repository or OneDrive). Secrets are never here: ANGEL_* come from the environment or the credentials file MARKETDATA_CREDENTIALS names, else marketdata/credentials.env.",
   "home": null,
   "seedFile": "app/config/seed_positions.csv",
   "cashFlowsFile": "app/config/cash_flows.csv",

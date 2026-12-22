@@ -324,7 +324,7 @@ def scheduled(b: Bench, nb: Notebook) -> None:
 
 def busy(b: Bench, nb: Notebook) -> None:
     nb.start("8. Two writers at once")
-    from app.fileio import exclusive_lock
+    from portfolio.files import exclusive_lock  # the lock the portfolio itself takes
 
     nb.step("hold the record's writer lock (as a running sync would) and start another sync")
     with exclusive_lock(b.home / "writer.lock"):

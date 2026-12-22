@@ -178,8 +178,13 @@ def _schedule(args, cfg: dict, env, now: datetime) -> int:
 
     env = os.environ if env is None else env
     name, domain = env.get("USERNAME"), env.get("USERDOMAIN")
-    xml = schedule.task_xml(schedule.python_cmd(config.REPO), config.REPO, args.at, user=f"{domain}\\{name}" if name and domain else name or None)
+    python = schedule.python_cmd(config.REPO)
+    xml = schedule.task_xml(python, config.REPO, args.at, user=f"{domain}\\{name}" if name and domain else name or None)
     if args.action == "install":
+        if schedule.windows() and not Path(python[0]).is_file():  # a task whose Python is missing never starts, and nothing says so
+            print(f"{python[0]} does not exist: run `uv sync --frozen --project portfolio` first, then install the task again",
+                  file=sys.stderr)
+            return FAILED
         return schedule.install(xml)
     return schedule.show(xml=xml) if args.action == "show" else schedule.remove()
 

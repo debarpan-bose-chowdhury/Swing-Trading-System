@@ -34,6 +34,7 @@ cd Swing-Trading-System
 ```bash
 uv sync --python 3.12              # creates .venv from uv.lock, test tools included (3.12 or later)
 uv sync --project marketdata       # the market data module's own environment
+uv sync --project portfolio        # the portfolio's own environment (its scheduled task runs this one's python)
 source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix every command below with `uv run`
 ```
 
@@ -41,9 +42,9 @@ source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix 
 
 ```bash
 uv run pytest tests/app             # offline: NSE and the broker are faked (the same in cmd)
-uv run pytest tests/portfolio -q     # offline: the broker is faked
+uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio -q   # offline: the broker is faked
 uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q
-python -m portfolio check || echo "FAILED: portfolio"
+uv run --project portfolio python -m portfolio check || echo "FAILED: portfolio"
 for m in app.analyst.signals \
          app.risk.run app.risk.surveillance app.risk.evaluate; do
   python -m $m --check || echo "FAILED: $m"
