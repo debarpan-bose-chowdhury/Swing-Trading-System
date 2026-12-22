@@ -1,0 +1,83 @@
+"""The review as a whole: trading states, risk sells overriding the strategy, strategy sells, the limits view and determinism."""
+
+import pytest
+
+from risk.core.manager import LimitsView, Review, Verdict, limits, review
+from risk.core.ports import ProposedOrder
+from tests.risk.factory import Rate, account, buy, facts, held, sell, surveillance
+
+GSM_DDD = surveillance(exit_lists={"GSM": frozenset({"DDD"})})
+
+
+def test_sells_only_keeps_sells_and_risk_sells_and_refuses_buys():
+    f = facts(holdings=[held("BBB", 300), held("DDD", 200)], surv=GSM_DDD)
+    rv = review(account(tradingState="sellsOnly"), [buy("AAA", 300), sell("BBB", 300)], f)
+    assert rv.verdicts == (Verdict("DDD", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200),
+                           Verdict("BBB", "SELL", "APPROVED", None, 300, 300),
+                           Verdict("AAA", "BUY", "REFUSED", "TRADING_STATE", 300, 0))
+    assert [(o.ticker, o.side) for o in rv.orders] == [("DDD", "SELL"), ("BBB", "SELL")]
+
+
+def test_halted_refuses_every_order_and_shows_the_risk_sells_it_would_make():
+    f = facts(holdings=[held("BBB", 300), held("DDD", 200)], surv=GSM_DDD)
+    rv = review(account(tradingState="halted"), [buy("AAA", 300), sell("BBB", 300)], f)
+    assert rv.orders == ()
+    assert rv.verdicts == (Verdict("DDD", "SELL", "REFUSED", "TRADING_STATE", 200, 0),
+                           Verdict("BBB", "SELL", "REFUSED", "TRADING_STATE", 300, 0),
+                           Verdict("AAA", "BUY", "REFUSED", "TRADING_STATE", 300, 0))
+    assert rv.limits.trading_state == "halted"
+
+
+@pytest.mark.parametrize("order", [buy("DDD", 300), sell("DDD", 100)])
+def test_a_risk_sell_overrides_any_strategy_order_on_the_same_ticker(order):
+    rv = review(account(), [order], facts(holdings=[held("DDD", 200)], surv=GSM_DDD))
+    assert rv.verdicts == (Verdict("DDD", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200),
+                           Verdict("DDD", order.side, "REFUSED", "RISK_OVERRIDE", order.qty, 0))
+    assert rv.orders == (ProposedOrder("DDD", "SELL", 200, "RISK_SURVEILLANCE", 0, None),)
+
+
+def test_strategy_sells_own_part_not_held_and_capped_at_held():
+    f = facts(holdings=[held("BBB", 200)], own={"EEE"})
+    rv = review(account(), [sell("EEE", 10), sell("ZZZ", 10, priority=2), sell("BBB", 500, priority=3)], f)
+    assert rv.verdicts == (Verdict("EEE", "SELL", "REFUSED", "OWN_PART", 10, 0),
+                           Verdict("ZZZ", "SELL", "REFUSED", "NOT_HELD", 10, 0),
+                           Verdict("BBB", "SELL", "TRIMMED", "HELD_QTY", 500, 200))
+    assert rv.orders == (ProposedOrder("BBB", "SELL", 200, "EXIT", 3, None),)
+
+
+def test_a_ticker_in_both_parts_sells_only_the_strategy_part():
+    rv = review(account(), [sell("BBB", 500)], facts(holdings=[held("BBB", 200)], own={"BBB"}))
+    assert rv.verdicts == (Verdict("BBB", "SELL", "TRIMMED", "HELD_QTY", 500, 200),)
+
+
+def test_limits_after_risk_sells_before_strategy_orders():
+    lists = surveillance(exit_lists={"GSM": frozenset({"DDD"})}, entry_blocked=frozenset({"YYY"}), band_pct={"ZZZ": 5.0, "AAA": 10.0})
+    f = facts(holdings=[held("BBB", 1000), held("DDD", 500, stop=None)], surv=lists)  # cash 850,000; DDD sells for 50,000
+    view = limits(account(doNotTrade=["XXX"]), f)
+    assert view == LimitsView(base_inr=1_000_000.0, invested_cap_pct=1.0, drawdown=view.drawdown, vol_cap_pct=1.0,
+                              name_cap_inr=view.name_cap_inr, heat_room_inr=pytest.approx(110_000.0),
+                              cash_room_inr=pytest.approx(880_000.0), min_new_inr=25_000.0, min_adjust_inr=10_000.0,
+                              blocked=frozenset({"XXX", "YYY", "ZZZ"}), trading_state="active")
+    assert dict(view.name_cap_inr) == pytest.approx({"LargeCap": 100_000.0, "MidCap": 80_000.0, "SmallCap": 60_000.0})
+    assert review(account(doNotTrade=["XXX"]), [buy("AAA", 300)], f).limits == view
+
+
+def test_halted_limits_count_no_risk_sale_proceeds():
+    f = facts(holdings=[held("DDD", 500)], surv=GSM_DDD)
+    assert limits(account(tradingState="halted"), f).cash_room_inr == pytest.approx(950_000.0 - 20_000.0)
+
+
+def test_the_review_is_deterministic_and_orders_by_side_then_priority_then_proposal_order():
+    f = facts(holdings=[held("BBB", 300), held("CCC", 300)], charges=Rate(0.001, 0.001))
+    proposal = [buy("AAA", 300, priority=2), sell("CCC", 300, priority=1), buy("DDD", 300, priority=1), sell("BBB", 300, priority=1)]
+    first, second = review(account(), proposal, f), review(account(), list(proposal), f)
+    assert first == second
+    assert isinstance(first, Review)
+    assert [(v.ticker, v.side) for v in first.verdicts] == [("CCC", "SELL"), ("BBB", "SELL"), ("DDD", "BUY"), ("AAA", "BUY")]
+    assert [o.ticker for o in first.orders] == ["CCC", "BBB", "DDD", "AAA"]
+
+
+def test_warnings_are_listed_once_each_in_the_order_found():
+    f = facts(holdings=[held("AAA", 100, close=None)], bucket={}, surv=surveillance(exit_lists={"GSM": frozenset({"AAA"})}))
+    rv = review(account(), [buy("BBB", 300), buy("CCC", 300, priority=2)], f)
+    assert rv.warnings == ("NO_ROW:AAA", "UNKNOWN_BUCKET:BBB", "UNKNOWN_BUCKET:CCC")
