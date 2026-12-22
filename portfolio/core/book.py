@@ -14,7 +14,10 @@ Book-keeping rules (the old backtest ledger's, kept bit for bit; tests/backtest/
 - dividends, splits, bonus issues, moves, write-offs and corrections need settled positions: under PER_SESSION a pending fill makes
   them raise (the old ledger's rule); under PER_FILL they close the session first (the live sync books a day's moves after its fills);
 - dividends and write-offs round cash at once under both policies; a write-off settles at once;
-- the own part holds no cash: its fills move shares only.
+- the own part holds no cash: its fills move shares only;
+- a contract or an intraday trade (portfolio.core.instruments) may go short: a sale beyond what is held opens a short position
+  (quantity below 0, its lots the sales that opened it) and a buy closes it oldest sale first, each piece marked short; a
+  delivery share never goes short (an OVERSELL flag, as before).
 Reverse voids earlier events. An intent or a valuation is simply dropped; any other kind rebuilds the book from its base
 (the start, or the snapshot it was restored from) and its log, kept only when keep_log is set (live and shadow). A reversal that
 leaves a later sale without shares is refused, and the book is left as it was.
@@ -26,11 +29,12 @@ from dataclasses import dataclass, field
 
 from portfolio.core import lots as lotmod
 from portfolio.core.events import Event, thawed, validate
+from portfolio.core.instruments import can_short
 from portfolio.core.lots import Lot, Piece
 from portfolio.core.money import Rounding, cents
 
 ENTRY_SOURCE = {"FILL": "FILLS", "SIMULATED": "FILLS", "SEED": "SEED", "UNKNOWN": "UNKNOWN", "BROKER_AVG": "BROKER_AVG",
-                "ESTIMATED": "FILLS", "MANUAL": "FILLS", "STORE_ACTION": "FILLS"}
+                "ESTIMATED": "FILLS", "MANUAL": "FILLS", "STORE_ACTION": "FILLS", "CONVERTED": "FILLS"}
 SETTLED_KINDS = ("Dividend", "Split", "Bonus", "Move", "WriteOff", "Correct")
 # A reconciliation's fills (portfolio.core.reconcile) come after the day's real fills have settled, so they close the session
 # first, as a SETTLED kind does: the replay of the log then settles in the order the sync did.
@@ -167,14 +171,40 @@ class Book:
         t, part, qty, price = e.get("ticker"), e.part, int(e.get("qty")), float(e.get("price"))
         positions, flags = self.parts[part].positions, []
         p = positions.get(t)
-        if e.kind == "Buy":
+        cps = float(e.get("charges")) / qty
+        if e.kind == "Buy" and p is not None and p.qty < 0:  # a buy closes a short, oldest sale first; any rest opens a long
+            covered = min(qty, -p.qty)
+            if e.source == "ESTIMATED":
+                self.estimated[e.key] = part
+            self.pieces += lotmod.cover_fifo(p.lots, covered, t, e.key, price, cps, e.day, part)
+            p.qty += covered
+            if p.qty == 0:
+                del positions[t]
+            if qty > covered:
+                positions[t] = Position(qty - covered, price, e.day, ENTRY_SOURCE[e.source],
+                                        deque([Lot(e.key, qty - covered, price, cps, e.day, e.source)]))
+        elif e.kind == "Buy":
             if p is None:
                 p = positions[t] = Position(0, 0.0, "UNKNOWN" if e.source == "UNKNOWN" else e.day, ENTRY_SOURCE[e.source])
             elif e.source == "BROKER_AVG":
                 p.entry_source = "BROKER_AVG"
             p.avg = (p.qty * p.avg + qty * price) / (p.qty + qty)
             p.qty += qty
-            p.lots.append(Lot(e.key, qty, price, float(e.get("charges")) / qty, e.day, e.source))
+            p.lots.append(Lot(e.key, qty, price, cps, e.day, e.source))
+        elif can_short(t) and (p is None or p.qty <= 0 or qty > p.qty):  # a contract or an intraday trade: the rest goes short
+            self.sell_opened[e.key] = p.opened if p and p.qty > 0 else e.day
+            if e.source == "ESTIMATED":
+                self.estimated[e.key] = part
+            short = qty
+            if p is not None and p.qty > 0:
+                self.pieces += lotmod.reduce_fifo(p.lots, p.qty, t, e.key, price, cps, e.day, part)
+                short -= p.qty
+                p = None
+            if p is None:
+                p = positions[t] = Position(0, 0.0, e.day, ENTRY_SOURCE[e.source])
+            p.avg = (-p.qty * p.avg + short * price) / (-p.qty + short)
+            p.qty -= short
+            p.lots.append(Lot(e.key, short, price, cps, e.day, e.source))
         else:
             self.sell_opened[e.key] = p.opened if p else ""
             if e.source == "ESTIMATED":
@@ -185,7 +215,7 @@ class Book:
                 sold = min(qty, p.qty)
                 if qty > p.qty:
                     flags.append(f"OVERSELL:{t}")
-                self.pieces += lotmod.reduce_fifo(p.lots, sold, t, e.key, price, float(e.get("charges")) / qty, e.day, part)
+                self.pieces += lotmod.reduce_fifo(p.lots, sold, t, e.key, price, cps, e.day, part)
                 p.qty -= sold
                 if p.qty <= 0:
                     del positions[t]
@@ -317,11 +347,16 @@ class Book:
         hit = [i for i, pc in enumerate(self.pieces) if pc.sell_key == target]
         for i in hit:
             pc = self.pieces[i]
+            if pc.short:  # the estimate was the buy that closed a short (a contract's expiry): its price and day change
+                price, day = float(e.get("price") or pc.buy_price), e.get("day") or pc.buy_day
+                self.pieces[i] = Piece(pc.lot_id, pc.sell_key, pc.ticker, pc.qty, price, day, pc.buy_cps, pc.sell_price, pc.sell_day,
+                                       pc.sell_cps, lotmod.piece_pnl(pc.qty, price, pc.buy_cps, pc.sell_price, pc.sell_cps), False, pc.part, True)
+                continue
             price = float(e.get("price") or pc.sell_price)
             day = e.get("day") or pc.sell_day
-            pnl = (price - pc.buy_price) * pc.qty - (pc.buy_cps + pc.sell_cps) * pc.qty
             self.pieces[i] = Piece(pc.lot_id, pc.sell_key, pc.ticker, pc.qty, pc.buy_price, pc.buy_day, pc.buy_cps, price, day, pc.sell_cps,
-                                   pnl, lotmod.holding_is_long(pc.buy_day, day), pc.part)
+                                   lotmod.piece_pnl(pc.qty, pc.buy_price, pc.buy_cps, price, pc.sell_cps), lotmod.holding_is_long(pc.buy_day, day),
+                                   pc.part)
         if part == "strategy":
             self._cash = cents(self._cash + float(e.get("cashAdjust", 0.0)))
         self.corrected.add(target)

@@ -37,6 +37,17 @@ class Piece:
     pnl: float
     long: bool
     part: str = "strategy"
+    short: bool = False  # a short position closed by a buy (a derivative or an intraday sale first): the buy_* side came last
+
+    @property
+    def closed_day(self) -> str:
+        """The day the P&L was realised: the sale's, or for a short the buy that closed it."""
+        return self.buy_day if self.short else self.sell_day
+
+
+def piece_pnl(qty: int, buy_price: float, buy_cps: float, sell_price: float, sell_cps: float) -> float:
+    """Realised P&L after both sides' charges (backtest/tax.py's expression, kept bit for bit)."""
+    return (sell_price - buy_price) * qty - (buy_cps + sell_cps) * qty
 
 
 def anniversary(d: date) -> date:
@@ -63,9 +74,30 @@ def reduce_fifo(lots: deque[Lot], qty: int, ticker: str, sell_key: str, sell_pri
     while left > 0:
         lot = lots[0]
         take = min(left, lot.qty)
-        pnl = (sell_price - lot.price) * take - (lot.cps + sell_cps) * take  # backtest/tax.py's expression, kept bit for bit
+        pnl = piece_pnl(take, lot.price, lot.cps, sell_price, sell_cps)
         out.append(Piece(lot.lot_id, sell_key, ticker, take, lot.price, lot.acquired, lot.cps, sell_price, sell_day, sell_cps, pnl,
                          holding_is_long(lot.acquired, sell_day), part))
+        lot.qty -= take
+        left -= take
+        if lot.qty == 0:
+            lots.popleft()
+    return out
+
+
+def cover_fifo(lots: deque[Lot], qty: int, ticker: str, buy_key: str, buy_price: float, buy_cps: float, buy_day: str,
+               part: str = "own") -> list[Piece]:
+    """Close qty of a short position (lots: the sales that opened it, oldest first) with a buy: one realised piece per sale
+    touched, short=True, its sell side the opening sale. ValueError for qty below 1 or above the short."""
+    if qty < 1:
+        raise ValueError(f"{ticker}: a buy that closes a short needs a quantity of 1 or more, got {qty}")
+    if qty > sum(lot.qty for lot in lots):
+        raise ValueError(f"{ticker}: a buy of {qty} exceeds the {sum(lot.qty for lot in lots)} sold short")
+    out, left = [], qty
+    while left > 0:
+        lot = lots[0]
+        take = min(left, lot.qty)
+        out.append(Piece(lot.lot_id, buy_key, ticker, take, buy_price, buy_day, buy_cps, lot.price, lot.acquired, lot.cps,
+                         piece_pnl(take, buy_price, buy_cps, lot.price, lot.cps), False, part, True))
         lot.qty -= take
         left -= take
         if lot.qty == 0:

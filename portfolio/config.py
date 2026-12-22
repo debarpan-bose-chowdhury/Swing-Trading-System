@@ -39,6 +39,36 @@ def _same_kind(value: object, default: object) -> bool:
     return isinstance(value, type(default))
 
 
+RATE_KEYS = ("sttBuyPct", "sttSellPct", "stampBuyPct", "ipftPct")
+
+
+def _rate(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1
+
+
+def _check_segments(segments: object) -> None:
+    """segmentCosts: each segment's txnPct (exchange -> a fraction), brokerage equity or flat (not for DELIVERY, which is the
+    costsFile's model on another exchange), and fractions only for the optional rates."""
+    if not isinstance(segments, dict):
+        raise ValueError(f"config segmentCosts must be a mapping of segments, got {segments!r}")
+    for name, rates in segments.items():
+        if name in FREE_KEYS or name == "asOf":
+            continue
+        where = f"config segmentCosts.{name}"
+        if not isinstance(rates, dict) or not isinstance(rates.get("txnPct"), dict) or not rates["txnPct"]:
+            raise ValueError(f"{where} needs txnPct: exchange -> its exchange charge as a fraction")
+        if not all(isinstance(x, str) and _rate(v) for x, v in rates["txnPct"].items()):
+            raise ValueError(f"{where}.txnPct must give each exchange a fraction from 0 to below 1, got {rates['txnPct']!r}")
+        if name != "DELIVERY" and rates.get("brokerage") not in ("equity", "flat"):
+            raise ValueError(f"{where}.brokerage must be equity or flat, got {rates.get('brokerage')!r}")
+        for key in RATE_KEYS:
+            if key in rates and not _rate(rates[key]):
+                raise ValueError(f"{where}.{key} must be a fraction from 0 to below 1, got {rates[key]!r}")
+        unknown = set(rates) - {"txnPct", "brokerage", "dpOnSell", *RATE_KEYS, *FREE_KEYS}
+        if unknown:
+            raise ValueError(f"{where}: unknown key(s) {', '.join(sorted(unknown))}")
+
+
 def _check(cfg: dict, packaged: dict) -> None:
     for key, kind in (("ignoreSymbols", list), ("observedQtyFields", list), ("broker", dict)):
         if not isinstance(cfg[key], kind):
@@ -59,6 +89,7 @@ def _check(cfg: dict, packaged: dict) -> None:
     for key in FILES:
         if not isinstance(cfg[key], str) or not cfg[key]:
             raise ValueError(f"config {key} must be a file path")
+    _check_segments(cfg["segmentCosts"])
     at = cfg["syncAfter"]
     if not (isinstance(at, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at)):
         raise ValueError(f"config syncAfter must be HH:MM IST, got {at!r}")

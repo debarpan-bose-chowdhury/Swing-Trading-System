@@ -188,7 +188,7 @@ def read_corrections(path: Path, book: Book, imported: Mapping[str, Event], toda
         price = _number(path, n, "exit_price", r["exit_price"])
         day = _day(path, n, "exit_date", r["exit_date"], today)
         pieces = [pc for pc in book.pieces if pc.sell_key == target]
-        adjust = sum((price - pc.sell_price) * pc.qty for pc in pieces)
+        adjust = sum(((pc.buy_price - price) if pc.short else (price - pc.sell_price)) * pc.qty for pc in pieces)  # a short's estimate was its buy
         # dated the sync day, after the ESTIMATED sale it fixes; the contract note's day is in the payload
         events.append(Event(PORTFOLIO, book.estimated[target], today or day, "Correct", key, {"target": target, "price": price, "day": day,
                                                                                                "cashAdjust": adjust}, "MANUAL"))

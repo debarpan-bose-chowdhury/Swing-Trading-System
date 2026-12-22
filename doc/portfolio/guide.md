@@ -11,8 +11,12 @@ it · 12 Exit codes
 
 ## 1. What it does
 
-- Every evening the sync logs in to Angel One with the read-only client, records the day's NSE delivery fills, the market
-  data store's splits, bonus issues and dividends, and your cash flows, and checks the result against Angel One's holdings.
+- Every evening the sync logs in to Angel One with the read-only client, records the day's fills of every instrument
+  (delivery shares on NSE and BSE, intraday trades, futures and options, currency and commodities), the market data store's
+  splits, bonus issues and dividends, and your cash flows, and checks the result against Angel One's holdings and positions.
+- Shares bought on BSE are the same stock as on NSE. Intraday trades (`INTRADAY:<symbol>`) and contracts
+  (`NFO:NIFTY30DEC2623000CE`) are always your own part's, can be sold short, and close at expiry at Angel One's last price
+  as an estimate you can correct (ADR 0012).
 - Every holding is recorded, in one of two parts: the **strategy** part (the strategy's book, cash, NAV and decisions) and
   your **own** part (valued and shown, never sold or sized by a strategy, and holding no cash).
 - Every buy is a lot with its own date and price; a sale uses the oldest lots first (the demat rule). Strategies still see
@@ -54,7 +58,8 @@ setx PORTFOLIO_HOME D:\Portfolio
 | `home` | null | The record's folder (section 2) |
 | `seedFile` | `app/config/seed_positions.csv` | Holdings you had before the record started; read on the first sync only |
 | `cashFlowsFile` | `app/config/cash_flows.csv` | Opening cash, deposits and withdrawals |
-| `costsFile` | `app/config/analyst.json` | The cost model (its `costs` block) the charges come from |
+| `costsFile` | `app/config/analyst.json` | The cost model (its `costs` block) NSE delivery charges come from, and the brokerage, SEBI, GST and DP every segment uses |
+| `segmentCosts` | Angel One's rates of 22 Dec 2026 | What differs for BSE delivery, intraday, futures, options, currency and commodities: exchange charge by exchange, STT or CTT, stamp duty, IPFT, and brokerage `equity` (the costs block's percentage model) or `flat` (₹20 an order). Update `asOf` when you change them |
 | `ignoreSymbols` | [] | Tickers always routed to your own part |
 | `observedQtyFields` | ["quantity"] | Which holdings fields count as held shares |
 | `snapshotRetentionDays`, `backupRetentionDays` | 90, 30 | How long raw replies and backups are kept |
@@ -144,7 +149,7 @@ name, so add a new row instead. A bad number, date or column is refused naming t
 | `app/config/cash_flows.csv` | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store |
 | `app/config/seed_positions.csv` | ticker, qty, entry_date, entry_price, part | First sync only |
 | `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves |
-| `<home>\inputs\corrections.csv` | trade_id, exit_price, exit_date | Fixes an ESTIMATED sale with the real price and date (trade_id as `journal.csv` shows it) |
+| `<home>\inputs\corrections.csv` | trade_id, exit_price, exit_date | Fixes an ESTIMATED trade with the real price and date (trade_id as `journal.csv` shows it; for a short closed at expiry, the buy-back price) |
 | `<home>\inputs\notes.csv` | trade_id, notes, reason, tags | Your notes, shown in `journal.csv`; they change nothing in the record |
 
 ## 7. The Excel copies
@@ -217,6 +222,11 @@ start.
 | `INFERRED_SPLIT` | The store still had nothing after `actionGraceDays`, so a split at Angel One's ratio was booked (source BROKER_AVG); if the store later has the action, the sync replaces this one with it | Nothing; check the ratio if it looks odd |
 | `UNPRICED` | A missing buy with no usable price; nothing booked | Look at the ticker |
 | `SELL_WITHOUT_SIGNAL` | A sale with no open sell order, booked from the strategy part | Move it back with `moves.csv` if it was yours |
+| `EXPIRED` | A contract reached its expiry; closed at Angel One's last price (0 if none) as an ESTIMATED trade | Add the settlement price in `corrections.csv` |
+| `CONTRACT_GAP` | Angel One's net position in a contract differs from the record; booked as an ESTIMATED trade at the last price | Add the real price in `corrections.csv` |
+| `CONTRACT_UNPRICED` | A contract gap with no known price; nothing booked | Look at the contract |
+| `INTRADAY_SHORT_OPEN` | Shares sold intraday and not bought back by the day's end | Check with Angel One |
+| `TRADES NOT RECORDED` | Fills on an exchange the sync does not know; the run is partial | Tell Claude, and book them by hand until then |
 | `FLAG ...` | A rule the book applied (a sale capped at what was held, a fraction of a share paid in cash) | Read the line |
 
 A failed fetch makes the run partial, never half written: the next run catches up.

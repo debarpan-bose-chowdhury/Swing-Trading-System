@@ -24,7 +24,7 @@ class Account:
     def __init__(self, holdings: dict[str, tuple[int, float]], trading_day: bool, closes: dict[str, float], actions: list[str],
                  bought_today: dict[str, int] | None = None, trading_days: list[str] | None = None, fill_price: dict[str, float] | None = None):
         self.holdings, self.trading_day, self.closes, self.actions = holdings, trading_day, closes, actions
-        self.bought_today = bought_today or {}  # net NSE delivery shares bought today (sold: negative), from the tradebook
+        self.bought_today = bought_today or {}  # net delivery shares (NSE and BSE) bought today (sold: negative), from the tradebook
         self.trading_days = trading_days or []  # the store calendar's trading days over the last few weeks and the next one
         self.fill_price = fill_price or {}  # a price of today's fills per ticker (to seed a holding sold out today)
 
@@ -63,6 +63,8 @@ def read_account(bench: Bench) -> tuple[Account, tuple[str, ...]]:
         bought: dict[str, int] = {}
         price: dict[str, float] = {}
         for f in tradebook_rows(trades, today, known):
+            if f["segment"] != "DELIVERY":  # intraday trades and contracts are not in the holdings the seed is made from
+                continue
             bought[f["ticker"]] = bought.get(f["ticker"], 0) + (f["qty"] if f["side"] == "BUY" else -f["qty"])
             price[f["ticker"]] = f["price"]
         span = [(date.fromisoformat(today) + timedelta(days=d)).isoformat() for d in range(-40, 8)]

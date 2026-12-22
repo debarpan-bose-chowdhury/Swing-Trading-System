@@ -6,16 +6,96 @@
   "costsFile": "app/config/analyst.json",
   "mailFile": "app/config/analyst.json",
   "ignoreSymbols": [],
-  "observedQtyFields": ["quantity"],
+  "observedQtyFields": [
+    "quantity"
+  ],
   "snapshotRetentionDays": 90,
   "backupRetentionDays": 30,
   "actionGraceDays": 10,
   "syncAfter": "15:45",
+  "segmentCosts": {
+    "_comment": "Angel One's published charges for everything but NSE delivery (which is the costsFile's costs block, the strategy's own model), as fractions of turnover (options: of the premium). Brokerage, SEBI fees, GST and DP come from that block; brokerage 'equity' is its percentage model an order, 'flat' its flatInr an order. txnPct by exchange. Source: angelone.in/exchange-transaction-charges, read 2026-12-22 (STT on futures 0.05% and options 0.15% from 2026-04-01). BSE delivery and intraday use the A and B group rate; other BSE groups differ.",
+    "asOf": "2026-12-22",
+    "DELIVERY": {
+      "txnPct": {
+        "BSE": 3.75e-05
+      }
+    },
+    "INTRADAY": {
+      "brokerage": "equity",
+      "txnPct": {
+        "NSE": 3.0699e-05,
+        "BSE": 3.75e-05
+      },
+      "sttSellPct": 0.00025,
+      "stampBuyPct": 3e-05
+    },
+    "FUT": {
+      "brokerage": "flat",
+      "txnPct": {
+        "NFO": 1.8299e-05,
+        "BFO": 0.0
+      },
+      "sttSellPct": 0.0005,
+      "stampBuyPct": 2e-05
+    },
+    "OPT": {
+      "brokerage": "flat",
+      "txnPct": {
+        "NFO": 0.000355299,
+        "BFO": 0.000325
+      },
+      "sttSellPct": 0.0015,
+      "stampBuyPct": 3e-05
+    },
+    "CUR_FUT": {
+      "brokerage": "flat",
+      "txnPct": {
+        "CDS": 3.5e-06,
+        "BCD": 4.5e-06
+      },
+      "ipftPct": 5e-07,
+      "stampBuyPct": 1e-06
+    },
+    "CUR_OPT": {
+      "brokerage": "flat",
+      "txnPct": {
+        "CDS": 0.000311,
+        "BCD": 1e-05
+      },
+      "ipftPct": 2e-05,
+      "stampBuyPct": 3e-05
+    },
+    "COM_FUT": {
+      "brokerage": "flat",
+      "txnPct": {
+        "MCX": 2.1e-05,
+        "NCDEX": 5.8e-05,
+        "NCO": 1e-06
+      },
+      "sttSellPct": 0.0001,
+      "stampBuyPct": 2e-05
+    },
+    "COM_OPT": {
+      "brokerage": "flat",
+      "txnPct": {
+        "MCX": 0.000418,
+        "NCDEX": 0.0003,
+        "NCO": 1e-05
+      },
+      "sttSellPct": 0.0005,
+      "stampBuyPct": 3e-05
+    }
+  },
   "broker": {
     "timeoutSeconds": 15,
     "minCallGapSeconds": 1.0,
     "maxRetries": 3,
-    "backoffSeconds": [2, 4, 8],
+    "backoffSeconds": [
+      2,
+      4,
+      8
+    ],
     "loginAttempts": 3,
     "loginRetryGapSeconds": 60,
     "clientLocalIp": "127.0.0.1",

@@ -113,7 +113,8 @@ class Portfolio:
 
 
 def charges(cfg: Mapping | None = None):  # noqa: ANN201 - core.charges.Charges, imported lazily (the API loads no cost model until asked)
-    """The cost model of the configured costsFile as the sync charges fills; ValueError when it has no costs block."""
+    """The cost model the sync charges fills with: NSE delivery from the configured costsFile, every other segment from the
+    config's segmentCosts; ValueError when the costsFile has no costs block."""
     from portfolio.core.charges import Charges
     from portfolio.files import read_json
 
@@ -121,7 +122,7 @@ def charges(cfg: Mapping | None = None):  # noqa: ANN201 - core.charges.Charges,
     costs = read_json(Path(cfg["costsFile"]))
     if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
         raise ValueError(f"{cfg['costsFile']}: no costs block")
-    return Charges(costs["costs"])
+    return Charges(costs["costs"], cfg["segmentCosts"])
 
 
 def check_inputs(today: str, env: Mapping[str, str] | None = None) -> list[str]:

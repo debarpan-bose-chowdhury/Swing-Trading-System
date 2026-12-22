@@ -233,12 +233,15 @@ def _export(args, cfg: dict, env, now: datetime) -> int:
     from portfolio.adapters.marketdata import StoreActions, open_market, reading
     from portfolio.api import open_portfolio
     from portfolio.services import exports
+    from portfolio.services.sync import last_known_prices
     from portfolio.store.sqlite import writer_lock
 
     today = now.date().isoformat()
     with writer_lock(Path(cfg["home"])), reading(), open_portfolio("live", Path(cfg["home"]), readonly=True) as p, open_market() as md:
         writeoffs = frozenset(e.key for e in p.events() if e.kind == "WriteOff")
-        paths = exports.refresh(Path(cfg["home"]), p.book(), StoreActions(md), today, writeoffs)
+        market = StoreActions(md)
+        prices = last_known_prices(Path(cfg["home"]) / "snapshots", market.symbols())  # what the store does not hold: Angel One's price
+        paths = exports.refresh(Path(cfg["home"]), p.book(), market, today, writeoffs, prices)
     print("written: " + ", ".join(str(x) for x in paths))
     return OK
 
