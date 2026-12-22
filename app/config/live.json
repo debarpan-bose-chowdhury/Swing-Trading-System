@@ -1,0 +1,24 @@
+{
+  "placeholders": false,
+  "gate": { "maxMissingShare": 0.10, "maxLedgerLagTradingDays": 0, "targetsWaitUntil": "Sun 22:00", "retryUntil": "08:00" },
+  "shadow": { "enabled": true, "carryOverDays": 7 },
+  "evaluator": { "benchmark": "^NSEI", "riskFreeRatePct": 0.055, "tradingDaysPerYear": 252, "minObs": 60, "statsDay": "Fri", "bearRegime": "BEAR" },
+  "signals": { "retentionWeeks": 104 },
+  "surveillance": { "maxRetries": 3, "backoffSeconds": [2, 4, 8] },
+  "tax": { "rates": { "asOf": "2026-10-02", "stcgPct": 0.20, "ltcgPct": 0.125, "ltcgExemptionInr": 125000, "cessPct": 0.04 } },
+  "paths": {
+    "risk": "app/data/risk",
+    "analyst": "app/data/analyst",
+    "metadataConfig": "app/config/config.json",
+    "analystConfig": "app/config/analyst.json",
+    "riskConfig": "app/config/risk.json",
+    "logs": "app/data/logs"
+  },
+  "lock": { "staleAfterHours": 6 },
+  "mail": {
+    "smtpHost": "<set at deployment>",
+    "smtpPort": 587,
+    "sender": "<set at deployment>",
+    "recipients": ["<set at deployment>"]
+  }
+}

@@ -22,7 +22,7 @@ import pandas as pd
 
 from app import cli
 from app.analyst import regime
-from app.risk import evaluator
+from app.report import evaluator
 from backtest import config, run
 from backtest import data as bt_data
 from backtest.engine import analyzer

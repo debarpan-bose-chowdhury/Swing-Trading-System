@@ -34,9 +34,9 @@ Four logical blocks replace the original three. They share code but have separat
 
 | Stage | Command | Trigger | Purpose |
 |---|---|---|---|
-| Surveillance | python -m app.risk.surveillance | Task Scheduler, Mon to Fri 20:15 IST, hourly retry until 22:15 | Report the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds them (exit 3 until then) |
+| Surveillance | python -m app.live.surveillance | Task Scheduler, Mon to Fri 20:15 IST, hourly retry until 22:15 | Report the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds them (exit 3 until then) |
 | Run | python -m app.risk.run | Mon to Thu 21:45 IST, hourly retry until 08:00 next day; Friday 21:45, hourly retry until Monday 08:00 | Gate, NAV, Monitor, Sizer (rebalance days only), write the signal file, update the shadow portfolio |
-| Evaluate | python -m app.risk.evaluate | Mon to Fri 22:30 IST, hourly retry until 08:00 next day | Append NAV rows, write statistics every Friday, tax estimate, digest |
+| Evaluate | python -m app.report.evaluate | Mon to Fri 22:30 IST, hourly retry until 08:00 next day | Append NAV rows, write statistics every Friday, tax estimate, digest |
 | Probe | python -m app.risk.probe --check-nse | Manual, when the stored lists look wrong | Diagnostic only: fetch the candidate NSE list pages and print the file locations and column names found |
 
 Every stage accepts --check (load config, prove imports, print `<stage>: check ok`, no network, no writes), like the other stages in the repo.
@@ -346,7 +346,7 @@ Whole positions are signalled until the remaining excess is smaller than the nex
 
 ## Surveillance (NSE lists)
 
-Python -m app.risk.surveillance downloads the daily lists from NSE and normalises them to `surveillance_{date}.json`:
+Python -m app.live.surveillance downloads the daily lists from NSE and normalises them to `surveillance_{date}.json`:
 
 ```
 { "asOf": "2026-10-02", "fetchedAt": "2026-10-02T20:17:44+05:30", "sources": { "asm": "ok", "gsm": "ok", "t2t": "ok", "bands": "ok" },

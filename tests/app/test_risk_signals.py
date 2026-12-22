@@ -4,12 +4,9 @@ review's limits will."""
 
 import json
 import unittest
-from functools import partial
-from unittest.mock import patch
 
 from app.risk import common
-from app.risk import run as risk_run
-from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env, limits
+from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env
 
 MONDAY = "2026-09-28"
 
@@ -19,10 +16,6 @@ class SignalEnv(Env):
         super().setUp()
         self.surveillance()
         self.buckets(SmallCap=["XYZ", "ABC"], MidCap=["MID"], LargeCap=[])
-        lim = limits(700000.0)
-        wired = patch.object(risk_run, "Context", partial(common.Context, limits=lambda: lim))
-        wired.start()
-        self.addCleanup(wired.stop)
 
     def go(self, now=NOW, **kw):
         report = self.run_risk(now, **kw)
@@ -107,11 +100,14 @@ class LiquidityTests(SignalEnv):
         self.assertEqual((a["reason"], a["qty"]), ("STOP", 40))
         self.assertNotIn("LIQUIDITY:XYZ", sig["warnings"])
 
-    def test_a_buy_is_sized_without_the_adv_cap(self):
+    def test_a_buy_is_sized_without_the_adv_cap_and_the_review_trims_it(self):
         self.price("ABC", volume=28000)  # ADV Rs 7 million: the account's cap 0.5% = 35,000, the review trims to 140 shares
         self.targets({"SmallCap": ["ABC"]})
-        a, = self.go()["actions"]
-        self.assertEqual((a["qty"], a["detail"]["limitedBy"]), (168, "NAME_CAP"))
+        sig = self.go()
+        a, = sig["actions"]
+        self.assertEqual((a["qty"], a["detail"]["limitedBy"], a["notionalInr"]), (140, "NAME_CAP", 140 * 250.0))
+        v, = sig["verdicts"]
+        self.assertEqual((v["status"], v["rule"], v["qtyIn"], v["qtyOut"]), ("TRIMMED", "LIQUIDITY", 168, 140))
 
 
 class LifecycleTests(SignalEnv):

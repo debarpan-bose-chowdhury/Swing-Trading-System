@@ -55,16 +55,26 @@ def seed(cfg: dict, actual: Account, asof: str) -> None:
         rec.record(events, run)
 
 
-def _last_day(rec) -> str | None:
-    days = [r.summary.get("day") for r in rec.runs(COMMAND) if r.summary.get("day")]
+def _command(name: str) -> str:
+    """The run rows' command of a simulated portfolio's fills (run rows are shared by every portfolio of the record)."""
+    return COMMAND if name == record.SHADOW else name
+
+
+def _last_day(rec, name: str = record.SHADOW) -> str | None:
+    days = [r.summary.get("day") for r in rec.runs(_command(name)) if r.summary.get("day")]
     return max(days) if days else None
 
 
-def apply(ctx: Context, run_id: str) -> Account:
-    """Apply the store's corporate actions since the last shadow day and the earlier shadow signals at asOf's Open; returns the
-    shadow account valued from its book."""
-    cfg, asof, c = ctx.cfg, ctx.asof, ctx.cfg["costs"]
-    carry, tag = carry_over_days(cfg), hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
+def apply(ctx: Context, run_id: str, name: str = record.SHADOW, folder: Path | None = None, carry: int | None = None,
+          cost_cfg: dict | None = None) -> Account:
+    """Apply the store's corporate actions since the portfolio's last simulated day and its earlier signals (folder/signals) at
+    asOf's Open; returns the account (folder/state, folder/signals) valued from its book as of the end of asOf. name, folder, carry and cost_cfg
+    default to the shadow's (record SHADOW, root(cfg), shadow.carryOverDays, the config's costs); a paper portfolio of the live
+    run passes its own."""
+    cfg, asof = ctx.cfg, ctx.asof
+    c = cost_cfg if cost_cfg is not None else cfg["costs"]
+    folder = folder if folder is not None else root(cfg)
+    carry, tag = carry if carry is not None else carry_over_days(cfg), hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
     new: list[tuple[str, str]] = []
     summary = {"day": asof}
 
@@ -74,17 +84,17 @@ def apply(ctx: Context, run_id: str) -> Account:
         events: list[Event] = []
         today = record.day_events(rec, book, asof, ("SIM",))
         if today:  # a rerun starts from the state before today's fills
-            events.append(Event(record.SHADOW, "strategy", asof, "Reverse", f"REV-SIM-{asof}-{tag}", {"keys": today}, "SIMULATED"))
-        last = _last_day(rec)
+            events.append(Event(name, "strategy", asof, "Reverse", f"REV-SIM-{asof}-{tag}", {"keys": today}, "SIMULATED"))
+        last = _last_day(rec, name)
         held_names = {t for part in ("strategy", "own") for t in book.positions(part)}
         if last is not None and last < asof:  # a window back, as the live sync: the store can learn of an action a day or more late
             since = max(start_day_of(rec) or last, min(last, (date.fromisoformat(asof) - timedelta(days=action_grace_days())).isoformat()))
             known = {e.key for e in rec.events()}
-            events += [e for e in StoreActions(ctx.store, record.SHADOW).actions(held_names, since, asof) if e.key not in known]
+            events += [e for e in StoreActions(ctx.store, name).actions(held_names, since, asof) if e.key not in known]
         book = rec.preview(events)
         done = record.fills_frame(rec, book)
         cash, held = book.cash, {t: p.qty for t, p in book.positions("strategy").items()}
-        files = sorted(f for f in (root(cfg) / "signals").glob("signals_*.json") if "superseded" not in f.name)
+        files = sorted(f for f in (folder / "signals").glob("signals_*.json") if "superseded" not in f.name)
         for f in files:
             sig = read_json_or_none(f)
             if not sig or sig["asOf"] >= asof or sig["executionDate"] > asof or (date.fromisoformat(asof) - date.fromisoformat(sig["asOf"])).days > carry:
@@ -105,14 +115,14 @@ def apply(ctx: Context, run_id: str) -> Account:
                 cash += fill["cash_delta"]
                 held[t] = held.get(t, 0) + (qty if side == "BUY" else -qty)
                 new.append((t, side))
-                events.append(Event(record.SHADOW, "strategy", asof, "Buy" if side == "BUY" else "Sell", f"SIM-{asof}-{t}-{side}-{tag}",
+                events.append(Event(name, "strategy", asof, "Buy" if side == "BUY" else "Sell", f"SIM-{asof}-{t}-{side}-{tag}",
                                     {"ticker": t, "qty": qty, "price": fill["price"], "charges": fill["charges"], "cashDelta": fill["cash_delta"]},
                                     "SIMULATED"))
         summary["fills"] = len(new)  # the run row is appended after build returns
         return events
 
-    with record.open_record(record.SHADOW, readonly=False) as rec:
-        rec.record_with(build, RunRecord(f"{run_id}-shadow", COMMAND, asof, asof, "ok", summary))
-        book = rec.book()
-        navs = record.nav_history(rec.book(upto=asof))
-    return account(cfg, record.book_frame(book), book.cash, navs)
+    with record.open_record(name, readonly=False) as rec:
+        rec.record_with(build, RunRecord(f"{run_id}-{name}", _command(name), asof, asof, "ok", summary))
+        book = rec.book(upto=asof)  # as the live run's book: a rerun of an earlier day sees nothing recorded for later days
+        navs = record.nav_history(book)
+    return Account(name, folder / "state", navs, folder / "signals", record.book_frame(book), book.cash)

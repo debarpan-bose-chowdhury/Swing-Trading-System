@@ -112,7 +112,7 @@ def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, 
     tag = _tag(run_id)
     execution = signal["executionDate"]
     expires = (date.fromisoformat(execution) + timedelta(days=carry_days)).isoformat()
-    intent_source = "SIMULATED" if record.name == SHADOW else "MANUAL"
+    intent_source = "MANUAL" if record.name == LIVE else "SIMULATED"  # the shadow and the paper portfolios are simulated
     run_id = f"{run_id}-{record.name}"  # the events carry their run row's id
 
     def build(rec: Record) -> list[Event]:

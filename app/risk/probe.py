@@ -11,7 +11,7 @@ import re
 import sys
 
 from app import cli
-from app.risk.common import load_config
+from app.live.common import load_config
 from app.shared.http import NseClient
 
 NSE_HOME = "https://www.nseindia.com"  # fetched first so the session carries NSE's cookies

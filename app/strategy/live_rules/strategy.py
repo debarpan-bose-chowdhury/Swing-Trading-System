@@ -183,7 +183,7 @@ class LiveRules:
         return pd.DataFrame(rows + tail, columns=regime.HISTORY_COLS)
 
     def regimes(self, view: View) -> tuple[dict, list[str]]:
-        """({raw, active} of the newest weekly row, the active regimes of all rows oldest first), as the live run's app.risk.run.regime_now reads them."""
+        """({raw, active} of the newest weekly row, the active regimes of all rows oldest first), as the live run's app.live.run.regime_now reads them."""
         h = self._history(view)
         if not len(h):
             return dict(UNKNOWN), []
@@ -267,12 +267,12 @@ class LiveRules:
         self._add_nav(out["nav_row"])
         self._last_good = asof
         sig, stops = out["signal"], out["stops"]
-        orders = [Order(a["ticker"], a["bucket"], a["side"], int(a["qty"]), a["reason"], a["priority"], _buy_stop(a, stops))
+        orders = [Order(a["ticker"], a["bucket"], a["side"], int(a["qty"]), a["reason"], a["priority"], buy_stop(a, stops))
                   for a in sig["actions"]]
         return Decision(orders, out["nav_row"], list(sig["warnings"]), sig, stops)
 
 
-def _buy_stop(action: dict, stops: dict[str, float]) -> float | None:
+def buy_stop(action: dict, stops: dict[str, float]) -> float | None:
     """A buy's raw-price stop: the sizer's entry stop for a new name, the held stop for a top-up (else the sizer's stop width
     below the reference price); None for a sell."""
     if action["side"] != "BUY":

@@ -11,7 +11,8 @@ import numpy as np
 import pandas as pd
 
 from app.cli import Gate
-from app.risk import common, evaluate, evaluator, tax
+from app.report import evaluate, evaluator, tax
+from app.risk import common
 from app.risk.common import Report
 from app.shared.clock import IST
 from app.shared.record import FILL_COLS, JOURNAL_COLS

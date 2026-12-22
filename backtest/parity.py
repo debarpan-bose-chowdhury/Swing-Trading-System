@@ -287,10 +287,31 @@ def check_signals(rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
         cap = rcfg["exposure"]["regimeCap"].get(s["regime"]["active"], 1.0)
         if s["exposure"]["regimeCap"] != cap:
             problems.append(f"regimeCap {s['exposure']['regimeCap']} live vs {cap} in risk.json")
-        if abs(s["exposure"]["finalCap"] - min(s["exposure"]["regimeCap"], s["exposure"]["ladderCap"])) > 1e-9:
-            problems.append("finalCap is not the lower of regimeCap and ladderCap")
+        problems += cap_problems(s)
         rows.append({"date": d, "status": "DIFF" if problems else "MATCH", "detail": problems})
     return {"rows": rows}
+
+
+def cap_problems(s: dict) -> list[str]:
+    """The exposure caps of one stored signal. Schema 2 (the live run under the risk manager): finalCap is the lower of regimeCap
+    and the review's invested cap (limits.investedCapPct), which is never above the drawdown cap (ladderCap). Schema 1: finalCap is
+    the lower of regimeCap and ladderCap, or regimeCap alone in a file written while the live run had no risk manager (ladderCap
+    null)."""
+    ex, problems = s["exposure"], []
+    if s.get("schemaVersion", 1) >= 2:
+        invested, ladder = (s.get("limits") or {}).get("investedCapPct"), ex.get("ladderCap")
+        if invested is None or ladder is None:
+            return ["a schema-2 signal without limits.investedCapPct or exposure.ladderCap"]
+        if invested > ladder + 1e-9:
+            problems.append(f"the invested cap {invested} is above the drawdown cap (ladderCap) {ladder}")
+        want, what = min(ex["regimeCap"], invested), "the lower of regimeCap and limits.investedCapPct"
+    elif ex.get("ladderCap") is None:
+        want, what = ex["regimeCap"], "regimeCap (no ladderCap in this file)"
+    else:
+        want, what = min(ex["regimeCap"], ex["ladderCap"]), "the lower of regimeCap and ladderCap"
+    if ex.get("finalCap") is None or abs(ex["finalCap"] - want) > 1e-9:
+        problems.append(f"finalCap {ex.get('finalCap')} is not {what}")
+    return problems
 
 
 def summarize(name: str, part: dict) -> list[str]:

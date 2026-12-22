@@ -99,7 +99,7 @@ def test_doc_claims():
     """The docs say nothing false about the shipped files (no "ships with" values, no test counts, the placeholders flag only
     as a refusal, the calendar not empty) and every command and code name they give exists (D-15, SE-3). The calendar is the
     market data store's now, not a shipped file."""
-    for name in ("analyst.json", "risk.json"):
+    for name in ("analyst.json", "risk.json", "live.json"):
         assert isinstance(json.loads((REPO / "app/config" / name).read_text(encoding="utf-8"))["placeholders"], bool), name
     problems = []
     for doc in DOCS:
@@ -248,7 +248,7 @@ def _layer_breaks(path: str, source: str) -> list[str]:
     if path == "app/cli.py":
         bad = {n for n in names if n.split(".")[0] not in sys.stdlib_module_names}
     elif top == "app":  # app imports none of the others, unless the Dockerfiles copy that package
-        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata", "portfolio"} - copied}
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata", "portfolio", "risk"} - copied}
     elif top == "backtest":  # the risk manager through its pure core only (risk.adapters and risk.api read the live record and store)
         bad = {n for n in names if n.split(".")[0] == "hpo" or (n.split(".")[0] == "risk" and n != "risk" and not _within(n, ("risk.core",)))}
     elif top == "marketdata":  # at most app.cli and app.fileio
@@ -365,7 +365,7 @@ def test_every_image_with_marketdata_finds_the_store_at_the_market_images_path()
     user created with --no-create-home."""
     home = re.compile(r"^\s*(?:ENV\s+)?MARKETDATA_HOME=(\S+)", re.M)
     images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY marketdata ", f.read_text(encoding="utf-8"), re.M)}
-    assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.risk", "Dockerfile.portfolio"} <= set(images)
+    assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.live", "Dockerfile.portfolio"} <= set(images)
     assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/marketdata"] for name in images}
 
 
@@ -374,7 +374,7 @@ def test_every_image_with_the_portfolio_finds_the_record_at_one_path():
     never in the home of a user created with --no-create-home."""
     home = re.compile(r"^\s*(?:ENV\s+)?PORTFOLIO_HOME=(\S+)", re.M)
     images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY portfolio ", f.read_text(encoding="utf-8"), re.M)}
-    assert {"Dockerfile.analyst", "Dockerfile.risk", "Dockerfile.portfolio"} <= set(images)
+    assert {"Dockerfile.analyst", "Dockerfile.live", "Dockerfile.portfolio"} <= set(images)
     assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/portfolio"] for name in images}
 
 

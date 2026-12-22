@@ -36,6 +36,7 @@ from functools import partial
 
 import pandas as pd
 
+from app.live.signal import risk_figures
 from app.risk import nav
 from app.strategy.base import Order, Strategy
 from backtest.engine import risk_facts
@@ -129,6 +130,7 @@ class Guard:
         self.lock: tuple[str, int] | None = None  # (the lock's day, the session number it was first seen on)
         self._stepper: Stepper | None = None
         self._stepped = 0  # the days of the series the stepper has seen
+        self._last: str | None = None  # the last of them
         self._caps: tuple[str, Caps] | None = None  # (session, its caps) under the stepper's rule
 
     def restart(self, asof: str, n: int) -> bool:
@@ -144,16 +146,21 @@ class Guard:
 
     def caps(self, book: risk_facts.Session) -> Caps:
         """The session's drawdown and volatility caps (manager.caps of its facts), stepping only the days not seen yet."""
+        # Mirrors manager.caps (a replay of the whole series under the account's rule), one new day a session: the series the
+        # stepper has seen must still be the start of book.twr (same length or more, ending on the day it last stepped), else
+        # a fresh Stepper replays it from the start, as manager.caps would.
         rule = self.account.drawdown
-        if self._stepper is None or self._stepper.rule != rule:
+        stale = self._stepped and (len(book.twr) < self._stepped or book.twr[self._stepped - 1][0] != self._last)
+        if self._stepper is None or self._stepper.rule != rule or stale:
             self._stepper, self._stepped, self._caps = Stepper(rule), 0, None
         if self._caps is None or self._caps[0] != book.asof:
             for day, value in book.twr[self._stepped:]:
                 self._stepper.step(day, value, day in book.rebalance_days)
             self._stepped = len(book.twr)
+            self._last = book.twr[-1][0] if book.twr else None
             window = self.account.vol_window_days
             vol = volatility_cap(self.account.vol_target_pct, window, book.twr[-(window + 1):])
-            self._caps = (book.asof, Caps(self._stepper.state(), vol))
+            self._caps = (book.asof, Caps(self._stepper.state(), vol, self._last))
         return self._caps[1]
 
     def facts(self, feed: Feed, book: risk_facts.Session, members: dict, surv: Surveillance, stops: dict[str, float],
@@ -217,21 +224,6 @@ def _queue(review: Review, new: list[Order], carried: list[Pending], bucket: dic
     return [kept[i] for i in sorted(kept)], submit
 
 
-def _signal(sig: dict, review: Review, account: Account) -> dict:
-    """The decision's signal with the figures the risk manager now owns: ladder (the drawdown cap: rung for steps, None for cushion;
-    maxInvestedPct the cap; reRiskEligible None; flatLocked a cap locked at 0%), nav.peakIndex and drawdownPct, and exposure's
-    ladderCap, finalCap (the lower of the strategy's regime cap and the invested cap) and heat (after the risk manager's sells,
-    before the strategy's orders, as a share of the sizing base)."""
-    lim, dd = review.limits, review.limits.drawdown
-    heat = account.heat_cap_pct * lim.base_inr - lim.heat_room_inr
-    exposure = sig.get("exposure") or {}
-    regime = exposure.get("regimeCap", 1.0)
-    return {**sig, "ladder": {"rung": dd.rung, "maxInvestedPct": dd.cap, "reRiskEligible": None, "flatLocked": dd.locked},
-            "nav": {**(sig.get("nav") or {}), "peakIndex": dd.peak, "drawdownPct": dd.drawdown_pct},
-            "exposure": {**exposure, "ladderCap": dd.cap, "finalCap": min(regime, lim.invested_cap_pct),
-                         "heatPct": round(heat / lim.base_inr, 4) if lim.base_inr > 0 else 0.0, "heatCapPct": account.heat_cap_pct}}
-
-
 def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
         account: Account, charges: ChargeModel, delist_grace: int = 5, haircut: float = 0.0, restart_after: int | None = None,
         progress=None, keep_signals: bool = False) -> Result:
@@ -280,7 +272,7 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessi
         result.warnings.update(f"{v.status}:{v.rule}" for v in review.verdicts if v.status != "APPROVED")
         if keep_signals:
             if sig is not None:
-                result.signals.append(_signal(sig, review, guard.account))
+                result.signals.append(risk_figures(sig, review, guard.account))
             result.verdicts += [{"asof": asof, "ticker": v.ticker, "side": v.side, "status": v.status, "rule": v.rule, "qty_in": v.qty_in,
                                  "qty_out": v.qty_out, "reason": v.reason} for v in review.verdicts]
         if progress and (n % step == 0 or n == len(sessions)):

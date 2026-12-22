@@ -141,7 +141,7 @@ The risk run's gate reads the newest sync run row: it waits until the sync for i
 | `app.risk.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents and the day's Valued |
 | `app.risk.shadow` | `shadow` | its book | its start, simulated fills and the store's actions |
 | `app.analyst.signals` | `live` | the strategy part | nothing |
-| `app.risk.evaluate` | `live` | realised pieces, fills, the book | nothing |
+| `app.report.evaluate` | `live` | realised pieces, fills, the book | nothing |
 | the backtest (`portfolio.sim.SimLedger`) | a book per run, with no store | its book | its fills, dividends, write-offs |
 
 ## 8. WAF and SOLID

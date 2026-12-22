@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app.report.tax import TRUSTED, fy
 from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json_or_none, read_table
-from app.risk.tax import TRUSTED, fy
 from app.shared import record
 from app.shared.clock import iso
 

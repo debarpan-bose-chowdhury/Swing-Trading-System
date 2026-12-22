@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from app.analyst import regime
-from app.risk import evaluator
+from app.report import evaluator
 from backtest import diagnose, tax, xcheck
 from backtest import run as runner
 from backtest.engine import analyzer

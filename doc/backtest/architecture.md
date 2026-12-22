@@ -154,7 +154,7 @@ flowchart TB
 | `execution.py` | Fill models. | `execute()` wraps `app.risk.fills.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
 | `portfolio/sim.py` (`SimLedger`, outside this folder) | Cash, positions, fills, dividends, write-offs, through the portfolio core's book (`doc/portfolio/`). | Paise rounding per fill or once a session (ADR 11); positions settle at `close_session()`, buys first; `delist()` with a grace and a write-off share (ADR 15); no I/O. |
 | `loop.py` | The day loop. | Wires feed, ledger and broker to a strategy; builds the strategy's `View`; returns a `Result` (NAV, fills, reasons, warnings, dividends, write-offs, restarts). |
-| `analyzer.py` | Metrics. | Return and risk metrics from `app.risk.evaluator.perf`, drawdown spells, TradingView-style extras, trade figures from FIFO round trips, benchmark comparison, per-year returns, stress windows. |
+| `analyzer.py` | Metrics. | Return and risk metrics from `app.report.evaluator.perf`, drawdown spells, TradingView-style extras, trade figures from FIFO round trips, benchmark comparison, per-year returns, stress windows. |
 | `evaluation.py` | Windows, holdout, verdict. | `windows()`, `Holdout` (the holdout file), `verdict()`. |
 | `report.py` | JSON and HTML. | Formats only; computes nothing new except the analyzer's metrics of the curves it is given (ADR 14). |
 

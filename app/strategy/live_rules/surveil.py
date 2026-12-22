@@ -1,4 +1,4 @@
-"""NSE surveillance lists as app.risk.surveillance.load gives them: counts for the live stage's report, and live_rules' warnings on a
+"""NSE surveillance lists as app.live.surveillance.load gives them: counts for the live stage's report, and live_rules' warnings on a
 held name. Entry blocks and forced exits are the risk manager's (account.json surveillance)."""
 
 

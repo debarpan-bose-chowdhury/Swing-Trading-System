@@ -46,7 +46,7 @@ uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio -q
 uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q
 uv run --project portfolio python -m portfolio check || echo "FAILED: portfolio"
 for m in app.analyst.signals \
-         app.risk.run app.risk.surveillance app.risk.evaluate; do
+         app.live.run app.live.surveillance app.report.evaluate; do
   python -m $m --check || echo "FAILED: $m"
 done
 ```
@@ -55,10 +55,10 @@ The same check loop in cmd (in a `.bat` file, write `%%m` for `%m`):
 
 ```bat
 python -m portfolio check || echo FAILED: portfolio
-for %m in (app.analyst.signals app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
+for %m in (app.analyst.signals app.live.run app.live.surveillance app.report.evaluate) do @python -m %m --check || echo FAILED: %m
 ```
 
-`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.risk.run`: `cash_flows.csv`) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
+`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.live.run`: `cash_flows.csv`) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
@@ -101,10 +101,10 @@ uv run --project marketdata python -m marketdata status     # what is stored and
 # Risk / analyst
 python -m portfolio sync               # the daily broker sync; needs ANGEL_* (read-only broker client); scheduled by: python -m portfolio schedule --install
 python -m portfolio status              # the record: last sync, both parts, cash, whether it verifies
-python -m app.risk.surveillance         # daily, after the update
+python -m app.live.surveillance         # daily, after the update
 python -m app.analyst.signals           # Fridays
-python -m app.risk.run
-python -m app.risk.evaluate
+python -m app.live.run
+python -m app.report.evaluate
 ```
 
 Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals: no lock, log file, status or mail).

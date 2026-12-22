@@ -4,6 +4,7 @@ a suspended holding (no row today, or none for months), ADV, buckets, surveillan
 cost model and the default store (opened at MARKETDATA_HOME)."""
 
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -196,4 +197,16 @@ def test_facts_for_replays_the_book_once(record, md, monkeypatch):
     calls, book = [], Portfolio.book
     monkeypatch.setattr(Portfolio, "book", lambda self, upto=None: calls.append(upto) or book(self, upto))
     facts(record, md)
-    assert calls == [None]
+    assert calls == [LAST]  # once, as of the end of the session
+
+
+def test_facts_for_leaves_out_what_the_record_holds_for_a_later_day(record, md):
+    """A rerun of an earlier day (the live run's rule): a deposit and a buy dated after the session are not in its facts."""
+    before = facts(record, md)
+    later = (date.fromisoformat(LAST) + timedelta(days=3)).isoformat()
+    with open_portfolio("live", record, readonly=False) as p:
+        p.record([Event("live", "strategy", later, "CashFlow", "DEP2", {"type": "DEPOSIT", "amount": 7_000.0}, "MANUAL"),
+                  Event("live", "strategy", later, "Buy", "LATE", {"ticker": "S01", "qty": 2, "price": 10.0, "charges": 0.0,
+                                                                "cashDelta": -20.0}, "FILL")], run(7))
+    after = facts(record, md)
+    assert (after.nav, after.cash, after.holdings) == (before.nav, before.cash, before.holdings)

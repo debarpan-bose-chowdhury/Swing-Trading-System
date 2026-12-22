@@ -42,13 +42,14 @@ def load_accepted(home: Path | None = None) -> Account:
 
 def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | None], *, account: Account, candidates: Iterable[str] = (),
               bucket_rules: Mapping, charges_cfg: Mapping, home_record: Path | None = None, md=None) -> Facts:  # noqa: ANN001 - a marketdata.api.MarketData
-    """One portfolio's facts on the session asof (live: the record as it is now). The strategy part only: NAV and cash without the
+    """One portfolio's facts on the session asof (the record as of the end of asof: a rerun of an earlier day sees nothing
+    recorded for later days, as the live run's own book). The strategy part only: NAV and cash without the
     own part, whose tickers go in own; holdings at the session's raw close (None when the store has no row: then not in closes)
     with the stop holdings_stops gives (None when absent); closes, ADV (median close x volume over account.liquidity_adv_days rows)
     and buckets (bucket_rules) for every held ticker and every candidate (what the strategy may buy); the surveillance lists and the
     weekly rebalance dates; charges from charges_cfg (the portfolio config naming costsFile and segmentCosts). md: an open
     MarketData (default: opened read-only here and closed after); home_record: the record's home (default: the configured one)."""
-    with Record(portfolio, home_record) as record, (nullcontext(md) if md is not None else market.open_market()) as store:
+    with Record(portfolio, home_record, upto=asof) as record, (nullcontext(md) if md is not None else market.open_market()) as store:
         held, _ = record.tickers()
         tickers = held | frozenset(candidates)
         view = store.as_of(asof)

@@ -11,12 +11,14 @@ from unittest.mock import patch
 import pandas as pd
 
 from app.cli import Gate
-from app.risk import common, run
+from app.live import run
+from app.risk import common
 from app.risk.common import Report
 from app.shared import record
 from app.shared.clock import IST
 from marketdata.errors import Busy
 from portfolio.api import Event, RunRecord, open_portfolio
+from risk.store.sqlite import RiskStore
 from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
 from tests.app.store_helpers import status_sessions
 
@@ -100,17 +102,17 @@ class GateTests(RunEnv):
         with record.open_record(record.SHADOW) as r:
             self.assertEqual([e.day for e in r.events() if e.key == "OPEN"], [FRIDAY])
 
-    @unittest.skip("Task 9 rewrites the live stage: the old ladder state that held shadowStartDate is gone; the record's shadow "
-                   "start is the only one")
-    def test_old_shadow_history_or_state_without_a_shadow_in_the_record_is_refused(self):
-        """Finding 3: an empty shadow in the record does not continue the old shadow's NAV history or state."""
+    def test_old_shadow_state_without_a_shadow_in_the_record_is_refused_after_a_run(self):
+        """Finding 3: a shadow the record does not hold never continues an old shadow's ladder state, even once the live record has
+        NAV rows; with that file gone the run goes on, and the shadow's start stays the record's one OPEN."""
         self.ok()
-        with patch.object(run.shadow, "start_day", return_value=None):
-            with self.assertRaisesRegex(ValueError, "ladder_state.json"):
-                self.run_risk(force=True)
-            (self.risk / "shadow/state/ladder_state.json").unlink()
-            with self.assertRaisesRegex(ValueError, "holds no shadow"):
-                self.run_risk(force=True)
+        (self.risk / "shadow/state/ladder_state.json").write_text("{}", encoding="utf-8")
+        with patch.object(run.shadow, "start_day", return_value=None), self.assertRaisesRegex(ValueError, "ladder_state.json"):
+            self.run_risk(force=True)
+        (self.risk / "shadow/state/ladder_state.json").unlink()
+        self.ok(force=True)
+        with record.open_record(record.SHADOW) as r:
+            self.assertEqual([e.day for e in r.events() if e.key == "OPEN"], [FRIDAY])
 
     def test_an_old_shadow_state_without_a_shadow_in_the_record_is_refused(self):
         """Review of Task 14, finding 3: an old shadow's ladder state would continue its peak and rung on a fresh shadow."""
@@ -411,38 +413,23 @@ class StatusAndOutputTests(RunEnv):
     def test_signal_file_follows_the_schema(self):
         self.ok()
         sig = self.signals()
-        self.assertEqual(
-            list(sig),
-            [
-                "schemaVersion",
-                "runId",
-                "generatedAt",
-                "status",
-                "asOf",
-                "executionDate",
-                "executionAt",
-                "weekly",
-                "regime",
-                "nav",
-                "ladder",
-                "exposure",
-                "surveillance",
-                "actions",
-                "holds",
-                "blocked",
-                "positions",
-                "untracked",
-                "warnings",
-            ],
-        )
-        self.assertEqual((sig["schemaVersion"], sig["executionAt"], sig["runId"]), (1, "open", "risk-2026-09-25T21:45:00+05:30"))
+        self.assertEqual(list(sig), ["schemaVersion", "runId", "generatedAt", "status", "asOf", "executionDate", "executionAt", "weekly", "regime",
+                                     "nav", "ladder", "exposure", "surveillance", "actions", "holds", "blocked", "positions", "untracked",
+                                     "warnings", "verdicts", "riskSells", "limits", "account"])  # schema 2 = schema 1 + the review's four
+        self.assertEqual((sig["schemaVersion"], sig["executionAt"], sig["runId"]), (2, "open", "risk-2026-09-25T21:45:00+05:30"))
         self.assertEqual(
             set(sig["actions"][0]), {"ticker", "bucket", "side", "kind", "qty", "refPriceInr", "notionalInr", "reason", "estChargesInr", "priority", "detail"}
         )
         self.assertEqual(set(sig["nav"]), {"navInr", "cashInr", "positionsValueInr", "investedPct", "twrIndex", "peakIndex", "drawdownPct"})
         self.assertEqual(set(sig["exposure"]), {"regimeCap", "ladderCap", "finalCap", "heatPct", "heatCapPct"})
-        # the drawdown, ladder and heat figures are the risk manager's (Task 9 fills them from its review)
-        self.assertEqual((sig["ladder"], sig["nav"]["peakIndex"], sig["exposure"]["ladderCap"], sig["exposure"]["heatPct"]), (None,) * 4)
+        # the drawdown, ladder and heat figures are the risk manager's review's (a fresh book: at its peak, nothing at risk)
+        self.assertEqual((sig["ladder"]["rung"], sig["ladder"]["flatLocked"], sig["nav"]["peakIndex"], sig["nav"]["drawdownPct"]), (None, False, 1.0, 0.0))
+        self.assertEqual((sig["exposure"]["heatPct"], sig["exposure"]["heatCapPct"]), (0.0, 0.12))
+        self.assertEqual(set(sig["verdicts"][0]), {"ticker", "side", "status", "rule", "qtyIn", "qtyOut", "reason"})
+        self.assertEqual((sig["riskSells"], sig["limits"]["tradingState"], sig["limits"]["baseInr"]), ([], "active", 700000.0))
+        with RiskStore.open(self.risk_home) as store:
+            last = store.accepted()
+        self.assertEqual(sig["account"], {"version": last.version_no, "sha256": last.sha256})
         self.assertNotIn("orderType", json.dumps(sig))  # signals only: no order types, limit prices or broker fields
 
     def test_nav_row_is_complete(self):
@@ -564,7 +551,7 @@ class HousekeepingTests(RunEnv):
 
     def test_a_housekeeping_failure_is_reported_but_does_not_fail_the_run(self):
         from unittest.mock import patch
-        with patch("app.risk.run.shutil.copytree", side_effect=OSError("disk full")):
+        with patch("app.live.run.shutil.copytree", side_effect=OSError("disk full")):
             report = self.run_risk()
         self.assertEqual(report.status(), "ok")
         self.assertTrue(any("Backup/purge failed" in line for line in report.lines))

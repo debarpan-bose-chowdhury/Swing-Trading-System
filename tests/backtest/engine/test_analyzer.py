@@ -7,7 +7,7 @@ import unittest
 
 import pandas as pd
 
-from app.risk import evaluator
+from app.report import evaluator
 from backtest import tax
 from backtest.engine import analyzer
 from portfolio.sim import FILL_COLS

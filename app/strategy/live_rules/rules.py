@@ -1,5 +1,5 @@
 """live_rules' daily decision for one portfolio: NAV, exits under the regime cap, the weekly sizing on rebalance days and the
-signal file's contents. Reads and writes no file: the live stage (app.risk.run) and the backtest (LiveRules) pass the state in.
+signal file's contents. Reads and writes no file: the live stage (app.live.run) and the backtest (LiveRules) pass the state in.
 
 The account's limits (drawdown cap, heat, cash buffer, liquidity, surveillance, name caps and minimum orders) are the risk
 manager's: it reviews these orders. Sizing reads its room from ctx.limits() (View.limits()) where it needs a cap or a minimum to
@@ -96,5 +96,9 @@ def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[
         "untracked": untracked,
         "warnings": list(ctx.warnings),
     }
-    stops = {p["ticker"]: p["close"] * p["stop"] / p["adj"] for p in held if p["stop"] is not None and p["adj"] > 0}  # raw price
-    return {"signal": signal, "nav_row": row, "state": {"positions": positions, "cooldown": cool, "deferred": deferred}, "stops": stops}
+    return {"signal": signal, "nav_row": row, "state": {"positions": positions, "cooldown": cool, "deferred": deferred}, "stops": raw_stops(held)}
+
+
+def raw_stops(held: list[dict]) -> dict[str, float]:
+    """Each held ticker's stop in raw price (close x AdjClose stop / AdjClose), for those that have one (exits.holdings' rows)."""
+    return {p["ticker"]: p["close"] * p["stop"] / p["adj"] for p in held if p["stop"] is not None and p["adj"] > 0}

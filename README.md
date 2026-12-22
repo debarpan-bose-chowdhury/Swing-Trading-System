@@ -128,9 +128,9 @@ Risk Monitor (daily trailing stops, drawdown ladder, exposure caps, surveillance
 
 | Stage | Command | When | What it does |
 |---|---|---|---|
-| Surveillance | `python -m app.risk.surveillance` | Mon-Fri 20:15 IST, hourly retry until 22:15 | Reports the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds the day's lists (the 20:30 market data update fetches them). A gate (exit 3) until then: the 20:15 try runs before the 20:30 update and waits, and the 21:15 or 22:15 retry reports. Lists the update stores after 22:15 are not reported that day (Run reads the lists from the store itself, but its gate does not wait for them: a Run that goes ahead before they are stored uses the newest older lists and blocks new buys) |
-| Run | `python -m app.risk.run` | Mon-Thu 21:45 IST, hourly retry until 08:00 next day; Fri 21:45 until Mon 08:00 | Gate (the market data store holds asOf's final session and no update is writing it, `^NSEI` row, the portfolio sync succeeded for asOf, at most 10% rows missing, targets on rebalance days), cash and NAV from the record, trailing stops and ladder, Sizer on rebalance days, the signal file (its orders and NAV row recorded in the portfolio), the shadow portfolio, backups |
-| Evaluate | `python -m app.risk.evaluate` | Mon-Fri 22:30 IST, hourly retry until 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
+| Surveillance | `python -m app.live.surveillance` | Mon-Fri 20:15 IST, hourly retry until 22:15 | Reports the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds the day's lists (the 20:30 market data update fetches them). A gate (exit 3) until then: the 20:15 try runs before the 20:30 update and waits, and the 21:15 or 22:15 retry reports. Lists the update stores after 22:15 are not reported that day (Run reads the lists from the store itself, but its gate does not wait for them: a Run that goes ahead before they are stored uses the newest older lists and blocks new buys) |
+| Run | `python -m app.live.run` | Mon-Thu 21:45 IST, hourly retry until 08:00 next day; Fri 21:45 until Mon 08:00 | Gate (the market data store holds asOf's final session and no update is writing it, `^NSEI` row, the portfolio sync succeeded for asOf, at most 10% rows missing, targets on rebalance days), cash and NAV from the record, trailing stops and ladder, Sizer on rebalance days, the signal file (its orders and NAV row recorded in the portfolio), the shadow portfolio, backups |
+| Evaluate | `python -m app.report.evaluate` | Mon-Fri 22:30 IST, hourly retry until 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
 | Probe | `python -m app.risk.probe --check-nse` | Manual, when the stored lists look wrong | Diagnostic only: fetches NSE's list pages and prints file locations and column names (never cookies), to show what NSE serves today |
 
 Every stage accepts `--check` (config and imports, no network, no writes; Run also reads the portfolio's `cash_flows.csv`). Exit codes and their operator actions: CLAUDE.md,
@@ -174,7 +174,7 @@ docker run --rm `
   -v C:\MarketData:/data/marketdata -e MARKETDATA_HOME=/data/marketdata `
   -v C:\Portfolio:/data/portfolio -e PORTFOLIO_HOME=/data/portfolio `
   --env-file C:\ProgramData\ticker-pipeline\secrets\analyst.env `
-  ghcr.io/debarpan-bose-chowdhury/swing-trading-risk:latest python -m app.risk.run
+  ghcr.io/debarpan-bose-chowdhury/swing-trading-live:latest python -m app.live.run
 ```
 
 Task Scheduler triggers: Surveillance Mon-Fri 20:15 repeated every 60 minutes for 2 hours; Run Mon-Thu 21:45 repeated every 60
@@ -222,8 +222,8 @@ Tunes a strategy's settings on the backtest engine, keeping every try in `hpo/tr
 
 `Dockerfile` builds the HTTPS service image; `Dockerfile.market` builds the market data image (default command
 `python -m marketdata update`, store in `MARKETDATA_HOME=/data/marketdata`, a volume at deployment); `Dockerfile.analyst` builds the Stock Analyst
-image (default command `python -m app.analyst.signals`); `Dockerfile.risk` builds the Risk Manager image (default command
-`python -m app.risk.run`, no broker secrets). The service image starts the HTTPS service. Mount a directory containing `cert.pem` and
+image (default command `python -m app.analyst.signals`); `Dockerfile.live` builds the live image (default command
+`python -m app.live.run`, no broker secrets). The service image starts the HTTPS service. Mount a directory containing `cert.pem` and
 `key.pem`, and pass their paths into the container:
 
 ```bash
@@ -282,7 +282,7 @@ The images are built in one `build-docker` job (an `images` list passed to the s
 | `swing-trading-system` | `Dockerfile` | `service` | build, staging deploy, DAST, production deploy |
 | `swing-trading-market` | `Dockerfile.market` | `batch` | build, smoke-run, weekly scan (never deployed; the scheduled update runs natively, not this image). Never point it at a home another machine writes, such as `C:\MarketData`: the writer lock can't see a process on another machine and would take over its lock |
 | `swing-trading-analyst` | `Dockerfile.analyst` | `batch` | same as the market image (smoke-run `python -m app.analyst.signals --check`) |
-| `swing-trading-risk` | `Dockerfile.risk` | `batch` | same as the market image (smoke-run `python -m app.risk.run --check`) |
+| `swing-trading-live` | `Dockerfile.live` | `batch` | same as the market image (smoke-run `python -m app.live.run --check`) |
 
 - **Smoke-run:** after the push, CI runs each batch image's smoke command: `python -m marketdata --help` for the market
   image, `--check` for the analyst and risk images. Neither contacts the network or writes data, logs or lock files.

@@ -15,8 +15,8 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import regime
+from app.live import run as risk_run
 from app.risk import nav
-from app.risk import run as risk_run
 from app.risk.common import TABLES, Account
 from app.shared.clock import IST
 from app.strategy.live_rules import LiveRules, rules
@@ -295,7 +295,7 @@ class ThroughFiles(Engine):
             on_disk = risk_run.load_state(ref.state)
             sessions.append((ctx.asof, st, navs, on_disk, kept))
             out = real(ctx, ref, on_disk, kept, flows, bench, regimes, run_id, untracked)
-            risk_run.commit(ref, out, datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
+            risk_run.commit(ref, out, out["signal"], datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
             self.kept_navs = [r for r in self.kept_navs if r["date"] != ctx.asof] + [out["nav_row"]]
             return out
 

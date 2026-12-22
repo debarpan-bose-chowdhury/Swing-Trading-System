@@ -13,8 +13,10 @@ from unittest.mock import patch
 
 from app import stage as stage_module
 from app.cli import Gate
-from app.risk import common, evaluate, surveillance
-from app.risk import run as risk_run
+from app.live import run as risk_run
+from app.live import surveillance
+from app.report import evaluate
+from app.risk import common
 from app.risk.common import Report
 from app.shared import market
 from app.shared.clock import IST

@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from app.risk import common, probe, surveillance
+from app.live import surveillance
+from app.risk import common, probe
 from app.risk.common import Gate, Report
 from app.shared.clock import IST
 from app.strategy.live_rules import surveil

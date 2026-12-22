@@ -1,7 +1,7 @@
 """Metrics of a finished run: returns and risk, trades, the benchmark comparison, calendar years and stress windows.
 
 Conventions (one place, so the report, the verdict and xcheck agree):
-- Return figures reuse app.risk.evaluator.perf, the maths of the old backtest report and of the live weekly stats, on the daily
+- Return figures reuse app.report.evaluator.perf, the maths of the old backtest report and of the live weekly stats, on the daily
   returns of the NAV (index = ISO dates). Hence: cagr = (1 + total) ** (days / number of daily returns) - 1; rf is an annual
   rate as a fraction (risk.json evaluator.riskFreeRatePct, e.g. 0.055 for 5.5%), taken as rf / days per day; Sharpe =
   mean(daily return - rf / days) / std(daily return, ddof=1) x sqrt(days); Sortino divides by the downside deviation of the
@@ -28,8 +28,8 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app.risk import evaluator
-from app.risk.evaluator import num
+from app.report import evaluator
+from app.report.evaluator import num
 from backtest import tax
 
 TV_RF_ANNUAL = 0.02  # TradingView's documented default risk-free rate

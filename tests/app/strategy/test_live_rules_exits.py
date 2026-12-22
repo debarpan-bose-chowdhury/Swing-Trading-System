@@ -175,8 +175,11 @@ class SurveillanceWarningTests(MonitorEnv):
         self.book([("XYZ", 10, 280.0, "2026-01-05"), ("ABC", 10, 280.0, "2026-01-05"), ("DEF", 10, 280.0, "2026-01-05")])
 
     def test_gsm_and_trade_for_trade_are_no_strategy_exit(self):
+        """The strategy proposes no exit for a GSM or T2T name: the sells are the risk manager's (RISK_SURVEILLANCE)."""
         self.surveillance(day=THURSDAY, gsm=["XYZ"], t2t=["ABC"])
-        self.assertEqual(self.go()["actions"], [])
+        sig = self.go()
+        self.assertEqual([v["status"] for v in sig["verdicts"]], ["RISK_SELL", "RISK_SELL"])
+        self.assertEqual({a["ticker"]: a["reason"] for a in sig["actions"]}, {"XYZ": "RISK_SURVEILLANCE", "ABC": "RISK_SURVEILLANCE"})
 
     def test_asm_on_a_held_name_only_warns(self):
         self.surveillance(day=THURSDAY, asm={"XYZ": 2}, bands={"ABC": 5.0})

@@ -30,15 +30,17 @@ class StrategyPart:
 
 class Record:
     """One portfolio of the record at home (default: the portfolio's configured home), opened read-only; its book is read once,
-    as it is when first needed (a Record lives for one review)."""
+    when first needed (a Record lives for one review): as of the end of upto when given (nothing recorded for a later day),
+    else as it is now."""
 
-    def __init__(self, name: str, home: Path | None = None) -> None:
+    def __init__(self, name: str, home: Path | None = None, upto: str | None = None) -> None:
         self._p = open_portfolio(name, home, readonly=True)
         self._book: Book | None = None
+        self._upto = upto
 
     def _the_book(self) -> Book:
         if self._book is None:
-            self._book = self._p.book()
+            self._book = self._p.book(upto=self._upto)
         return self._book
 
     def close(self) -> None:

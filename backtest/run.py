@@ -54,7 +54,7 @@ import pandas as pd
 from app import cli, fileio
 from app.analyst import regime
 from app.cli import Refused
-from app.risk import evaluator
+from app.report import evaluator
 from app.strategy import registry
 from app.strategy.base import Strategy
 from backtest import checks, config, diagnose, pit, surv_proxy, tax, workers, xcheck

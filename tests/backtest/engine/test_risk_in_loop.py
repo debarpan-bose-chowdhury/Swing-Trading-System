@@ -7,6 +7,7 @@ cap locked at 0%. Every order still queued after a session's fill is reviewed ag
 import copy
 import json
 import shutil
+import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -16,8 +17,10 @@ import numpy as np
 from app.strategy.base import Decision, Order
 from backtest import config, surv_proxy
 from backtest import run as runner
-from backtest.engine import loop
+from backtest.engine import loop, risk_facts
 from backtest.engine.execution import Models, VolumeCap
+from risk.core.drawdown import replay_drawdown, volatility_cap
+from risk.core.manager import Caps
 from tests.backtest.helpers import ACCOUNT_DOC, CAPITAL, REPO, Engine, account
 
 
@@ -157,6 +160,30 @@ class RiskInLoop(Engine):
         self.assertEqual((s["exposure"]["heatCapPct"], s["exposure"]["ladderCap"]), (0.12, s["ladder"]["maxInvestedPct"]))
         self.assertIsNotNone(s["nav"]["drawdownPct"])
         self.assertTrue(r.nav.rung.isna().all())
+
+
+class GuardCaps(unittest.TestCase):
+    """Guard.caps mirrors manager.caps (a replay of the whole series) by stepping only the new days: a series that does not continue
+    the one it stepped (shorter, or a stepped day that is not there) gets a fresh Stepper instead of being stepped on wrong."""
+
+    def test_a_series_that_does_not_continue_the_stepped_one_is_replayed_afresh(self):
+        acct = account(drawdown={"kind": "cushion", "maxDrawdownPct": 0.1, "multiplier": 5.0, "restartFrom": None})
+        guard = loop.Guard(acct, None, None)
+
+        def at(twr):
+            return risk_facts.Session(twr[-1][0], {}, tuple(twr), 0.0, (), frozenset())
+
+        def replayed(twr):
+            twr = tuple(twr)
+            return Caps(replay_drawdown(acct.drawdown, twr, set()), volatility_cap(acct.vol_target_pct, acct.vol_window_days, twr), twr[-1][0])
+
+        a = [("2026-01-01", 1.0), ("2026-01-02", 1.2), ("2026-01-05", 1.1)]
+        for n in range(1, 4):
+            self.assertEqual(guard.caps(at(a[:n])), replayed(a[:n]))
+        b = [("2026-01-01", 1.0), ("2026-01-02", 0.9), ("2026-01-06", 0.95), ("2026-01-07", 0.97)]  # its third day is not a's
+        self.assertEqual(guard.caps(at(b)), replayed(b))
+        self.assertEqual(guard.caps(at(b[:2])), replayed(b[:2]))  # shorter than what was stepped
+        self.assertEqual(guard.caps(at(b)), replayed(b))
 
 
 def halted_from(day: str):

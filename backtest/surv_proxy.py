@@ -24,7 +24,7 @@ import pandas as pd
 
 from app import cli
 from app.fileio import read_json, write_text_atomic
-from app.risk.surveillance import lists
+from app.live.surveillance import lists
 from backtest import config, pit
 from marketdata.api import MarketData
 
@@ -81,7 +81,7 @@ def surveillance_for(data: pit.PitData, cfg: dict) -> Callable[[str], dict]:
 
 
 def stored_lists(md: MarketData) -> dict[str, dict]:
-    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (app.risk.surveillance.lists), each
+    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (app.live.surveillance.lists), each
     stock named as it was on that day. Walked back from the newest day, one stored day a view: a stored day holds all four lists, so
     a list whose newest rows are older was empty that day."""
     out, view = {}, md

@@ -19,24 +19,55 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import costs
-from app.risk import run as risk_run
-from app.risk import surveillance as risk_surveillance
+from app.live import common as live_common
+from app.live import run as risk_run
+from app.live import surveillance as risk_surveillance
 from app.risk.common import Account, Context, Report, load_config
 from app.shared import market, record
 from app.shared.clock import IST
 from app.shared.files import read_json_or_none
 from app.shared.market import COLS
+from app.strategy import registry
+from app.strategy import values as strategy_values
 from marketdata.api import MarketData
 from marketdata.core.models import Action
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store import sqlite as pstore
+from risk.store.sqlite import RiskStore
 from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
-CFG = load_config("run")  # read before the tests change the working directory
+# read before the tests change the working directory: the strategy's risk config (its settings and, until the cleanup, the plumbing
+# keys too) with the live stage's config over it, so one cfg serves the strategy's Context and the live run
+def _deep(base: dict, over: dict) -> dict:
+    return {**base, **{k: _deep(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v for k, v in over.items()}}
+
+
+CFG = _deep(load_config("run"), live_common.load_config("run"))
 META = Path("app/config/config.json").read_text(encoding="utf-8")
 ANALYST = Path("app/config/analyst.json").read_text(encoding="utf-8")
+RISK = Path("app/config/risk.json").read_text(encoding="utf-8")
+SIMPLE = json.loads(Path("backtest/config/simple.json").read_text(encoding="utf-8"))["overrides"]  # the simple design's settings
+ACCOUNT = {  # Deba's draft numbers (risk plan, account.json schema v1), live_rules live, no paper strategy unless a test adds one
+    "version": 1,
+    "live": {"strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": None},
+    "paper": [],
+    "tradingState": "active",
+    "capitalCapInr": None,
+    "drawdown": {"kind": "cushion", "maxDrawdownPct": 0.30, "multiplier": 3.33, "restartFrom": None},
+    "volatilityCap": {"targetPct": None, "windowDays": 60},
+    "maxInvestedPct": 1.0,
+    "heatCapPct": 0.12,
+    "cashBufferPct": 0.02,
+    "minOrder": {"newInr": 25000, "adjustInr": 10000, "newPctOfNav": 0.03, "adjustPctOfNav": 0.015},
+    "maxOrderInr": None,
+    "maxOrdersPerDay": None,
+    "nameCapPct": {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06},
+    "liquidity": {"advDays": 20, "maxParticipationPct": {"LargeCap": 0.01, "MidCap": 0.01, "SmallCap": 0.005}},
+    "surveillance": {"blockEntryBandPct": 5, "exitOn": ["GSM", "T2T"], "maxListAgeDays": 3},
+    "doNotTrade": [],
+}
 FRIDAY, THURSDAY = "2026-09-25", "2026-09-24"
 NOW = datetime(2026, 9, 25, 21, 45, tzinfo=IST)
 BOOK_COLS = ["ticker", "qty", "avg_price", "entry_date", "entry_source", "last_reconciled"]
@@ -89,12 +120,15 @@ class Env(unittest.TestCase):
         self.cfg = copy.deepcopy(CFG)
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
             "risk": "data/risk", "analyst": "data/analyst", "metadataConfig": "config/config.json", "analystConfig": "config/analyst.json",
-            "logs": "data/logs"}.items()}
+            "riskConfig": "config/risk.json", "logs": "data/logs"}.items()}
         (self.root / "config").mkdir()
+        (self.root / "config/risk.json").write_text(RISK, encoding="utf-8")
         self.home = self.root / "data" / "portfolio"
         (self.root / "config/portfolio.json").write_text(json.dumps({"cashFlowsFile": str(self.root / "config/cash_flows.csv"),
                                                                      "seedFile": str(self.root / "config/seed_positions.csv")}), encoding="utf-8")
-        env = mock.patch.dict(os.environ, {"PORTFOLIO_HOME": str(self.home), "PORTFOLIO_CONFIG": str(self.root / "config/portfolio.json")})
+        self.risk_home = self.root / "riskhome"
+        env = mock.patch.dict(os.environ, {"PORTFOLIO_HOME": str(self.home), "PORTFOLIO_CONFIG": str(self.root / "config/portfolio.json"),
+                                           "RISK_HOME": str(self.risk_home)})
         env.start()
         self.addCleanup(env.stop)
         self._flow_rows, self._book_rows, self._fill_rows, self._sync = [], [], [], ("ok", FRIDAY, ())
@@ -117,6 +151,35 @@ class Env(unittest.TestCase):
         self.buckets(SmallCap=[], MidCap=[], LargeCap=[])
         self.regimes([(FRIDAY, "BULL", "BULL")])
         self.book([])
+        self.account()
+
+    # --- the risk manager's home ---
+    def values_of(self, strategy: str) -> dict:
+        """A strategy's values file: its settings as risk.json and analyst.json hold them (app.strategy.values.split); simple's
+        with the simple design's overlay (backtest/config/simple.json) over them."""
+        risk, analyst = json.loads(RISK), json.loads(ANALYST)
+        if strategy == "simple":
+            risk, analyst = _deep(risk, SIMPLE.get("risk", {})), _deep(analyst, SIMPLE.get("analyst", {}))
+        return strategy_values.split(risk, analyst, registry.strategy_class(strategy))
+
+    def account(self, accept: bool = True, values: dict | None = None, **changes) -> dict:
+        """Write RISK_HOME's account.json (ACCOUNT with top-level keys replaced) and the values files it names (each strategy's
+        settings, or values: path -> object), and accept them as `python -m risk accept` would (accept False: leave them unaccepted)."""
+        doc = copy.deepcopy(ACCOUNT) | changes
+        self._doc, self._cfg_values = doc, self.cfg_values()
+        (self.risk_home / "values").mkdir(parents=True, exist_ok=True)
+        (self.risk_home / "account.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        texts = {}
+        for ref in [doc["live"], *doc["paper"]]:
+            body = (values or {}).get(ref["values"]) or self.values_of(ref["strategy"])
+            texts[ref["values"]] = json.dumps(body, indent=2)
+            (self.risk_home / ref["values"]).write_text(texts[ref["values"]], encoding="utf-8")
+        if accept:
+            with RiskStore.open(self.risk_home, readonly=False) as store:
+                last = store.accepted()
+                store.accept((self.risk_home / "account.json").read_text(encoding="utf-8"), texts, datetime.now(IST),
+                             expected_version=None if last is None else last.version_no)
+        return doc
 
     # --- the market data store ---
     @property
@@ -159,11 +222,13 @@ class Env(unittest.TestCase):
         """Rebuild the live record from the fixtures: cash flows, the fills (with the cost model's charges per ticker, day and side), a
         cash-neutral buy topping each book row up to its quantity, own holdings and the sync runs. The Intents and NAV rows the risk
         runs recorded are kept, so a run on a later day reads them as before."""
-        kept = []  # (run row, its events): every run but the syncs, with the shadow's events and the live Intents and NAV rows
+        kept = []  # (run row, its events): every run but the syncs, with the shadow's and paper portfolios' events, the live
+        # Intents and NAV rows and its go-live
         if (self.home / pstore.FILE).exists():
             with pstore.SqliteStore.open(self.home, readonly=True) as old:
-                mine = [e for name in ("live", "shadow") for _, e in old.events(name)
-                        if e.portfolio == "shadow" or e.kind in ("Intent", "Valued", "Reverse")]
+                names = [r[0] for r in old._con.execute("SELECT DISTINCT portfolio FROM events")]
+                mine = [e for name in names for _, e in old.events(name)
+                        if e.portfolio != "live" or e.kind in ("Intent", "Valued", "Reverse", "GoLive")]
                 kept = [(r, [e for e in mine if e.run_id == r.id]) for r in old.runs() if r.command != "sync"]
         for f in self.home.glob(f"{pstore.FILE}*"):
             f.unlink()
@@ -278,7 +343,17 @@ class Env(unittest.TestCase):
         df = df.astype({"qty": "int64", "avg_price": "float64"})
         return Account("actual", self.risk / "state", pd.DataFrame(columns=record.NAV_COLS), self.risk / "signals", df, cash)
 
+    def cfg_values(self) -> dict:
+        """live_rules' settings as self.cfg holds them (a test may change one there)."""
+        analyst = json.loads((self.root / "config/analyst.json").read_text(encoding="utf-8"))
+        return strategy_values.split(self.cfg, analyst, registry.strategy_class("live_rules"))
+
     def run_risk(self, now=NOW, force=False):
+        """The live run on now. A strategy setting the test changed in self.cfg since the account was written goes into the live
+        values file, accepted, as the owner would put it there."""
+        if self.cfg_values() != self._cfg_values:
+            live = self._doc["live"]["values"]
+            self.account(values={live: self.cfg_values()}, **{k: v for k, v in self._doc.items() if k in ACCOUNT})
         self.mark_nav_history()
         report = Report("run")
         risk_run.run(self.cfg, now, LOG, report, argparse.Namespace(force=force, check=False), self.md)

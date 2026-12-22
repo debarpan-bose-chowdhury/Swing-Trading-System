@@ -34,11 +34,13 @@ class Verdict:
 
 @dataclass(frozen=True)
 class Caps:
-    """The drawdown cap and the volatility cap of one session: caps() replays them from the facts' TWR series; a caller that
-    steps the series itself (the backtest's Guard, with drawdown.Stepper) hands in the same figures."""
+    """The drawdown cap and the volatility cap of one session, and the last day of the TWR series they were worked out on:
+    caps() replays them from the facts' series; a caller that steps the series itself (the backtest's Guard, with
+    drawdown.Stepper) hands in the same figures. limits and review refuse caps of another day than the facts' last."""
 
     drawdown: CapState
     vol: float
+    day: str | None
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,11 @@ class Review:
 def caps(account: Account, facts: Facts) -> Caps:
     """The session's caps from the whole TWR series: the drawdown rule replayed and the volatility cap of its last window."""
     return Caps(replay_drawdown(account.drawdown, facts.twr, set(facts.rebalance_days)),
-                volatility_cap(account.vol_target_pct, account.vol_window_days, facts.twr))
+                volatility_cap(account.vol_target_pct, account.vol_window_days, facts.twr), _last_day(facts))
+
+
+def _last_day(facts: Facts) -> str | None:
+    return facts.twr[-1][0] if facts.twr else None
 
 
 def limits(account: Account, facts: Facts, session_caps: Caps | None = None) -> LimitsView:
@@ -136,6 +142,8 @@ def _start(account: Account, facts: Facts, session_caps: Caps | None) -> tuple[S
     cap); the reason names the one that binds, ties going to drawdown, then volatility, and RISK_INVESTED_CAP when neither is
     below 100%. The cut measures invested against that cap x NAV; capitalCapInr is the base for buys only, so a NAV grown past
     it never forces a sale."""
+    if session_caps is not None and session_caps.day != _last_day(facts):
+        raise ValueError(f"caps of {session_caps.day} handed in for facts whose series ends on {_last_day(facts)}")
     c = caps(account, facts) if session_caps is None else session_caps
     drawdown, vol = c.drawdown, c.vol
     cap_pct = min(account.max_invested_pct, drawdown.cap, vol)

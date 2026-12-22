@@ -160,6 +160,17 @@ class OnTheSyntheticWorld(World):
         self.assertEqual(row["status"], "DIFF")
         self.assertGreaterEqual(len(row["detail"]), 3)
 
+    def test_caps_of_schema_1_files_with_no_ladder_cap_and_of_schema_2_files(self):
+        """A schema-1 file written while the live run had no risk manager carries ladderCap null (it was a TypeError); a schema-2
+        file's finalCap is the lower of regimeCap and the review's invested cap, never above the drawdown cap."""
+        self.assertEqual(parity.cap_problems({"exposure": {"regimeCap": 0.8, "ladderCap": None, "finalCap": 0.8}}), [])
+        self.assertEqual(len(parity.cap_problems({"exposure": {"regimeCap": 0.8, "ladderCap": None, "finalCap": 0.7}})), 1)
+        two = {"schemaVersion": 2, "exposure": {"regimeCap": 1.0, "ladderCap": 0.9, "finalCap": 0.6}, "limits": {"investedCapPct": 0.6}}
+        self.assertEqual(parity.cap_problems(two), [])
+        self.assertEqual(len(parity.cap_problems({**two, "exposure": {**two["exposure"], "finalCap": 0.9}})), 1)
+        self.assertEqual(len(parity.cap_problems({**two, "limits": {"investedCapPct": 0.95}, "exposure": {**two["exposure"], "finalCap": 0.95}})), 1)
+        self.assertEqual(len(parity.cap_problems({"schemaVersion": 2, "exposure": {"regimeCap": 1.0, "ladderCap": None, "finalCap": 1.0}})), 1)
+
     def test_summarize_lists_only_the_non_matches(self):
         lines = parity.summarize(
             "targets",

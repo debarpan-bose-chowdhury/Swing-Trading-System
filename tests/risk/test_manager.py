@@ -126,6 +126,21 @@ def test_caps_handed_in_are_used_and_equal_caps_gives_the_same_review():
     assert c.drawdown.cap < 1.0 and c.vol < 1.0
     assert review(acct, proposal, f, c) == review(acct, proposal, f)
     assert limits(acct, f, c) == limits(acct, f)
-    flat = Caps(CapState(0.0, 0.3, 1.0, True, "2026-12-18", None, "DRAWDOWN"), 1.0)
+    assert c.day == "2026-12-22"
+    flat = Caps(CapState(0.0, 0.3, 1.0, True, "2026-12-18", None, "DRAWDOWN"), 1.0, "2026-12-22")
     assert review(acct, proposal, f, flat).limits.invested_cap_pct == 0.0
     assert limits(acct, f, flat).drawdown == flat.drawdown
+
+
+def test_caps_of_another_day_than_the_facts_series_are_refused():
+    """Caps carry the last day of the series they were worked out on: caps handed in for another day (a Stepper a session behind
+    or ahead) would size the review on another day's drawdown, so limits and review raise naming both days."""
+    acct = account()
+    twr = [("2026-12-18", 1.0), ("2026-12-21", 0.9), ("2026-12-22", 0.85)]
+    f = facts(holdings=[held("BBB", 50)], twr=twr)
+    behind = Caps(caps(acct, facts(twr=twr[:-1])).drawdown, 1.0, "2026-12-21")
+    for call in (lambda: review(acct, [buy("AAA", 10)], f, behind), lambda: limits(acct, f, behind)):
+        with pytest.raises(ValueError, match="caps of 2026-12-21 handed in for facts whose series ends on 2026-12-22"):
+            call()
+    assert caps(acct, facts()).day is None  # an empty series: no day, and caps of no day fit it
+    assert review(acct, [], facts(), caps(acct, facts())).orders == ()

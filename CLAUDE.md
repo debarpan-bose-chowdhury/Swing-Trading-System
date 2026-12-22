@@ -23,8 +23,8 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Commands
 - Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop). Every `uv run` command here is the same in cmd and bash; run it from the repo root.
-- Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.risk.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
-- Fridays: `app.analyst.signals` 21:30 -> `app.risk.run` 21:45 (daily) -> `app.risk.evaluate` 22:30 (daily)
+- Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.live.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
+- Fridays: `app.analyst.signals` 21:30 -> `app.live.run` 21:45 (daily) -> `app.report.evaluate` 22:30 (daily)
 - Optional: probes `app.analyst.probe --check-broker`, `app.risk.probe --check-nse` (diagnostic only: the lists come from the store)
 - Replay: `app.analyst.signals --as-of YYYY-MM-DD` (read-only)
 
@@ -82,7 +82,7 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 ## Gotchas
 - `analyst.json` and `risk.json` hold the owner's live values (capital, limits); check them before a first live run. While either file has `"placeholders": true`, signals (and risk run) refuse to start.
-- Until the store holds the day's surveillance lists, `app.risk.surveillance` waits (exit 3) and buys are blocked as `NO_SURVEILLANCE_DATA`. `risk.json`'s `surveillance.sources` is no longer read. Every ASM name sits under LT (the store keeps no ASM term).
+- Until the store holds the day's surveillance lists, `app.live.surveillance` waits (exit 3) and buys are blocked as `NO_SURVEILLANCE_DATA`. `risk.json`'s `surveillance.sources` is no longer read. Every ASM name sits under LT (the store keeps no ASM term).
 - Until `marketdata verify` is run and an order chosen, every source list is a placeholder (`"chosen": false`); `marketdata status` says so.
 - After a pull with a schema migration, run `marketdata update` once: every reader refuses the store until then.
 - `cash_flows.csv` needs an `OPENING` row. Unset SMTP just skips email.

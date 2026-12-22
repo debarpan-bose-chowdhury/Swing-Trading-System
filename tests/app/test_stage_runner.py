@@ -30,7 +30,7 @@ from tests.app.test_analyst_signals import Env as SignalsEnv
 from tests.pids import dead_pid
 
 REPO = Path(__file__).resolve().parents[2]
-SHIPPED = ["analyst.json", "config.json", "risk.json", "indices.json", "cash_flows.csv", "seed_positions.csv"]
+SHIPPED = ["analyst.json", "config.json", "risk.json", "live.json", "indices.json", "cash_flows.csv", "seed_positions.csv"]
 
 
 def main(module: str, *argv: str, now: datetime | None = None) -> tuple[int, str, str]:
@@ -106,39 +106,39 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
         self.assertEqual(code, 1)
         self.assertIn("analyst.json still has placeholders: true", err)
 
-    def test_risk_run_check_reads_cash_flows(self):
+    def test_live_run_check_reads_cash_flows(self):
         """--check reads the portfolio's cash-flow file as its sync will (a header-only file is fine until the first sync)."""
         flows = self.root / "app/config/cash_flows.csv"
         overlay = self.root / "portfolio.json"
         overlay.write_text(json.dumps({"cashFlowsFile": str(flows)}), encoding="utf-8")
         with patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf")}):
-            self.assertEqual(main("app.risk.run", "--check")[0], 0)
+            self.assertEqual(main("app.live.run", "--check")[0], 0)
             flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
-            self.assertEqual(main("app.risk.run", "--check")[0], 0)
+            self.assertEqual(main("app.live.run", "--check")[0], 0)
             flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
-            code, _, err = main("app.risk.run", "--check")
+            code, _, err = main("app.live.run", "--check")
             self.assertEqual(code, 1)
             self.assertIn("OPENNING", err)
-            self.assertEqual(main("app.risk.evaluate", "--check")[0], 0)  # the other risk stages do not read it
+            self.assertEqual(main("app.report.evaluate", "--check")[0], 0)  # the other risk stages do not read it
 
     def test_check_writes_nothing(self):
         before = tree(self.root)
-        for module in ("app.analyst.signals", "app.risk.run", "app.risk.evaluate", "app.risk.surveillance"):
+        for module in ("app.analyst.signals", "app.risk.run", "app.live.run", "app.report.evaluate", "app.live.surveillance"):
             main(module, "--check")
         self.assertEqual(tree(self.root), before)
 
 
-class LiveRunIsOff(ShippedConfig):
-    """Until the risk plan's Task 9 wires the risk manager's review into the live run, `python -m app.risk.run` refuses: exit 1,
-    one line naming Task 9, no market data opened and nothing written (its --check still runs, above)."""
+class OldLiveEntryPointRefuses(ShippedConfig):
+    """The live run is app.live.run (risk plan Task 9); `python -m app.risk.run` refuses: exit 1, one line naming the new entry
+    point, no market data opened and nothing written (its --check still runs, above)."""
 
-    def test_the_live_run_refuses_before_any_fetch_or_write(self):
+    def test_the_old_entry_point_refuses_before_any_fetch_or_write(self):
         before = tree(self.root)
         with patch("app.shared.market.open_market", side_effect=AssertionError("fetched")) as opened:
             code, out, err = main("app.risk.run", "--force")
         self.assertEqual(code, 1)
-        self.assertEqual(err.strip().splitlines()[-1].count("Task 9"), 1)
         self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertIn("python -m app.live.run", err)
         self.assertEqual(out, "")
         opened.assert_not_called()
         self.assertEqual(tree(self.root), before)
