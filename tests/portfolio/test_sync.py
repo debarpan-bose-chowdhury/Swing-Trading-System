@@ -451,3 +451,18 @@ def test_a_buy_above_the_signal_is_split_and_a_rerun_books_it_once(env):
     assert round(sum(float(e.get("charges")) for _, e in env.store.events("live") if e.kind == "Buy"), 2) == round(total, 2)
     env.day(MON, broker, force=True)
     assert (env.book().held("AAA"), env.book().held("AAA", "own")) == (6, 4)
+
+
+def test_a_later_day_with_a_fill_still_books_a_new_tickers_gap_as_a_missed_buy(env):
+    """The review found the first-sync flag overwritten by a fill's charge, so a later gap read as UNSEEDED at no start date."""
+    env.day(MON, FakeBroker())
+    env.market.closes_by[("BBB", TUE)] = 50.0
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 3, 100.0, "1")], holdings=[hold("AAA-EQ", 3, 100.0), hold("BBB-EQ", 4, 50.0)]))
+    assert any(line.startswith("MISSED_BUY BBB") for line in r.lines) and not any(line.startswith("UNSEEDED") for line in r.lines)
+
+
+def test_a_rerun_refuses_a_fill_the_broker_now_reports_differently(env):
+    env.intent("AAA", "BUY", 6)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    with pytest.raises(ValueError, match="already recorded with other values"):
+        env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 101.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]), force=True)

@@ -65,10 +65,17 @@ def test_a_newer_listing_replaces_the_older_one_and_is_not_added_to_it():
 
 
 def test_a_stock_off_the_list_stays_the_strategy_s_for_one_trading_day_after_it_leaves():
-    # listed on Mon D1 (buy from Tue D2); Tue's signal drops it: the new list is in force from Wed D3, plus one day: Thu D4
+    # listed on Mon D1 (buy from Tue D2); Tue's signal drops it, so it is off the list from Tue: one more trading day, Wed D3
     b = book(intent("A", "BUY", qty=5, execution=D2, expires=D9), valued(D1), valued(D2))
-    assert [buy_room(b, "A", d, next_day) for d in (D2, D3, D4, D5)] == [5, 5, 5, 0]
-    assert [e.key for e in b.open_intents(D3)] == []  # no longer an open order the strategy sees
+    assert [buy_room(b, "A", d, next_day) for d in (D2, D3, D4, D5)] == [5, 5, 0, 0]
+
+
+def test_the_strategy_sees_a_buy_order_from_its_signal_day_until_a_newer_listing_replaces_it():
+    first = intent("A", "BUY", qty=5, execution=D2, expires=D9)
+    newer = intent("A", "BUY", qty=2, execution=D3, expires=D9, day=D2)
+    b = book(first, valued(D1), newer, valued(D2))
+    assert [e.key for e in b.open_intents(D1)] == [first.key]  # on the signal day itself, before it executes
+    assert [e.key for e in b.open_intents(D2)] == [newer.key]
 
 
 def test_ignore_symbols_always_own():

@@ -2,8 +2,11 @@
 
 - A buy belongs to the strategy part while the stock is on the strategy's buy list, and for 1 trading day after it leaves,
   up to the quantity the signal asks for: the governing BUY intent (the newest listing, `Book.buy_intent`) and what its
-  strategy-part fills have not yet covered. The first signal day that no longer lists it starts that last day; the intent's
-  expiry still ends it. Shares above that go to the own part, as does any buy with no intent.
+  strategy-part fills have not yet covered. The stock leaves the list on the first signal day that no longer names it; the
+  trading day after that signal is its last day (so Tuesday's signal dropping it leaves Wednesday). The intent's expiry still
+  ends it. Shares above that go to the own part, as does any buy with no intent.
+- shortcut: a forced rerun of an earlier signal day, after later fills were booked, restarts its intent at the full quantity;
+  work the room out from the strategy part's buys since the execution date if risk reruns ever reach back that far.
 - A sell comes from the strategy part when an open SELL intent names the ticker; otherwise from the own part if it holds the
   ticker; otherwise from the strategy part, flagged SELL_WITHOUT_SIGNAL.
 - A symbol in ignore (the portfolio config's ignoreSymbols) always goes to the own part.
@@ -19,7 +22,7 @@ NextDay = Callable[[str], str]  # the trading day after a day
 
 
 def has_intent(book: Book, side: str, ticker: str, day: str) -> bool:
-    """Whether an open strategy order of side names ticker and is due by day."""
+    """Whether an open strategy order of side names ticker and is due by day (sales; a buy goes by buy_room)."""
     return any(e.part == "strategy" and e.get("side") == side and e.get("ticker") == ticker and e.get("executionDate") <= day
                for e in book.open_intents(day))
 
@@ -32,7 +35,7 @@ def buy_room(book: Book, ticker: str, day: str, next_day: NextDay, ignore: froze
     left = book.intent_left.get(x.key, 0) - sum(int(e.get("qty")) for e in book.pending  # this session's fills, not yet covered
                                                  if e.part == "strategy" and e.kind == "Buy" and e.get("ticker") == ticker)
     dropped = book.dropped_on(x)
-    if dropped is not None and day > next_day(next_day(dropped)):  # it left the list at the next open; one more trading day
+    if dropped is not None and day > next_day(dropped):  # off the list from the dropping signal; one more trading day
         return 0
     return max(0, left)
 

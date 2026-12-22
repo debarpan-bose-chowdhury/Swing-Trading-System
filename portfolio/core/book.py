@@ -93,10 +93,14 @@ class Book:
         return q + sum(int(e.get("qty")) * (1 if e.kind == "Buy" else -1) for e in self.pending if e.part == part and e.get("ticker") == ticker)
 
     def open_intents(self, day: str) -> list[Event]:
-        """Intents not voided, not fully filled, whose window (execution date to expiry) has not passed by day. A BUY intent is
-        open only while it is its ticker's newest and no later signal day has passed it over (see buy_intent)."""
+        """Intents not voided, not fully filled, whose window (execution date to expiry) has not passed by day. A BUY intent
+        is open from its signal day until a newer listing of its ticker (one whose signal day is on or before day) replaces it."""
+        newest = {}
+        for e in self.intents.values():
+            if e.get("side") == "BUY" and e.day <= day and (e.get("ticker") not in newest or (e.day, e.key) > newest[e.get("ticker")]):
+                newest[e.get("ticker")] = (e.day, e.key)
         return [e for e in self.intents.values() if e.get("expires") >= day and self.intent_left.get(e.key, 0) > 0
-                and (e.get("side") != "BUY" or (self.buy_intent(e.get("ticker"), day) is e and self.dropped_on(e) is None))]
+                and (e.get("side") != "BUY" or newest.get(e.get("ticker"), (None, None))[1] == e.key)]
 
     def buy_intent(self, ticker: str, day: str) -> Event | None:
         """The strategy's BUY intent that governs ticker on day: the newest (by signal day) whose execution date is on or before

@@ -304,13 +304,13 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
             part, flags = route_sell(ticker, today, book, ignore)
             without_signal.update(flags)
         for f, cost in zip(rows, charges.group(side, rows), strict=True):
-            if f["key"] in run.stored:  # booked by an earlier run today: its part was decided then
-                continue
-            # a buy above the signal's quantity is split: the strategy part keeps the fill's key, the rest is "<key>-OWN"
-            parts = split_buy(book, ticker, today, f["qty"], next_day, ignore) if side == "BUY" else [(part, f["qty"])]
-            first = round(cost * parts[0][1] / f["qty"], 2)
+            if f["key"] in run.stored:  # booked by an earlier run today: rebuilt in the parts chosen then, so a changed fact is refused
+                parts = [(run.stored[k].part, int(run.stored[k].get("qty"))) for k in (f["key"], f"{f['key']}-OWN") if k in run.stored]
+            else:  # a buy above the signal's quantity is split: the strategy part keeps the fill's key, the rest is "<key>-OWN"
+                parts = split_buy(book, ticker, today, f["qty"], next_day, ignore) if side == "BUY" else [(part, f["qty"])]
+            lead = cost if len(parts) == 1 else round(cost * parts[0][1] / f["qty"], 2)
             for i, (p, n) in enumerate(parts):
-                share, value = (first if i == 0 else round(cost - first, 2)), n * f["price"]
+                share, value = (lead if i == 0 else cost - lead), n * f["price"]
                 run.add(Event(PORTFOLIO, p, today, "Buy" if side == "BUY" else "Sell", f["key"] if i == 0 else f"{f['key']}-{p.upper()}",
                               {"ticker": ticker, "qty": n, "price": f["price"], "charges": share,
                                "cashDelta": -(value + share) if side == "BUY" else value - share, "fillTime": f["fill_time"],

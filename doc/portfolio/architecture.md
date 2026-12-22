@@ -107,7 +107,7 @@ start-up and at log-on, so a day is synced at least once if the PC is on that ev
    seeded tickers' actions with the go-live day as their ex-date: the seeded holdings do not show them yet. A store split or
    bonus for a ticker with an inferred split dated on or after its ex-date reverses that one first (ADR 0009).
 5. The day's NSE delivery fills, routed to a part (`core/routing.py`): a buy is the strategy part's while the stock is on
-   its buy list and for 1 trading day after it leaves, up to the quantity the newest listing asks for; shares above that,
+   its buy list and for 1 trading day after the signal that drops it, up to the quantity the newest listing asks for; shares above that,
    and any buy with no listing, are your own part's (a fill split in two keeps its key for the strategy share and adds
    `-OWN` for the rest). A sale comes from the strategy part when an open sell order names it, else from your own part if it
    holds it, else from the strategy part, flagged. Charges per (ticker, day, side) group, split by value. A missed buy found

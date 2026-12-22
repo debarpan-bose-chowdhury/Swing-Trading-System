@@ -6,7 +6,9 @@ Quantities decide, over both parts together. A gap is one of:
   (the cost of shares bought long ago, not today's price).
 - MISSED_BUY: a `Buy` BROKER_AVG at the price implied by the broker's average, `(broker_qty * broker_avg - book_qty * book_avg)
   / extra`, or the day's close when that is not positive or lies outside the day's low-high (how Angel One averages after a
-  partial sale is not verified yet), else the last LTP, else the broker's average. It goes to the part routing gives a buy.
+  partial sale is not verified yet), else the last LTP, else the broker's average. It is split as a buy fill is
+  (routing.split_buy) on the sync's day: the trade's own day is unknown, so shares bought while the stock was listed but
+  found days later may land in the own part (moves.csv moves them).
 - MISSED_SELL: a `Sell` ESTIMATED at the last known LTP (the book's average when none); from the strategy part first when an
   open SELL intent names the ticker, otherwise from the own part first. A later Correct event replaces the estimate.
 - A split or bonus the broker and the store meet at different times (ADR 0009). The depository credits the new shares a day or
