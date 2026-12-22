@@ -179,12 +179,19 @@ def converted(book, day: str, run_id: str) -> list[Event]:
         if not instruments.is_intraday(t) or p.qty <= 0:
             continue
         charges = sum(lot.cps * lot.qty for lot in p.lots)
-        share, value = instruments.underlying(t), p.qty * p.avg
-        out.append(Event(PORTFOLIO, "own", day, "Sell", f"CONV-{day}-{t}", {"ticker": t, "qty": p.qty, "price": p.avg + charges / p.qty,
+        value = sum(lot.price * lot.qty for lot in p.lots)  # the lots still open (a partial sale took the oldest), not the day's average
+        cost, share = value / p.qty, instruments.underlying(t)
+        out.append(Event(PORTFOLIO, "own", day, "Sell", f"CONV-{day}-{t}", {"ticker": t, "qty": p.qty, "price": (value + charges) / p.qty,
                          "charges": 0.0, "cashDelta": value + charges}, "CONVERTED", run_id))
-        out.append(Event(PORTFOLIO, "own", day, "Buy", f"CONV-{day}-{share}", {"ticker": share, "qty": p.qty, "price": p.avg,
+        out.append(Event(PORTFOLIO, "own", day, "Buy", f"CONV-{day}-{share}", {"ticker": share, "qty": p.qty, "price": cost,
                          "charges": charges, "cashDelta": -(value + charges)}, "CONVERTED", run_id))
     return out
+
+
+def evening_open(book, fills: list[dict], hhmm: str) -> list[str]:
+    """The exchanges that still trade at hhmm (IST) on which the record holds a contract or today has a fill."""
+    names = {instruments.exchange_of(t) for t in book.positions("own")} | {instruments.exchange_of(f["ticker"]) for f in fills}
+    return sorted(x for x in names if x in instruments.SESSION_CLOSE and hhmm < instruments.SESSION_CLOSE[x])
 
 
 def housekeeping(home: Path, today: date, cfg: dict) -> None:
@@ -258,7 +265,7 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         return
 
     try:
-        _record(cfg, today, home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record)
+        _record(cfg, today, now.strftime("%H:%M"), home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record)
     except Exception as e:
         report.error = f"{e}" or repr(e)
         try:  # the risk gate reads this row (unless the run was recorded before the error, in its exports or backup)
@@ -269,7 +276,7 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         raise
 
 
-def _record(cfg, today, home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record) -> None:
+def _record(cfg, today, now_hhmm, home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record) -> None:
     lines = report.lines
     stored = {e.key: e for _, e in store.events(PORTFOLIO)}
     first = not reconciled_before(store)
@@ -325,12 +332,12 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
               if e.kind in ("Split", "Bonus") and e.source == "STORE_ACTION" and e.day <= today and e.key not in run.book.voided}  # newest per ticker
 
     ignore = frozenset(cfg["ignoreSymbols"])
-    groups: dict[tuple[str, str], list[dict]] = {}
-    for f in fills:
-        groups.setdefault((f["ticker"], f["side"]), []).append(f)
+    groups: dict[tuple[str, str, str], list[dict]] = {}
+    for f in fills:  # charges per exchange: one order goes to one exchange
+        groups.setdefault((f["ticker"], f["side"], f.get("exchange", "NSE")), []).append(f)
     without_signal = set()
     next_day = market.next_trading_day
-    for (ticker, side), rows in sorted(groups.items(), key=lambda kv: (kv[0][1] != "BUY", kv[0])):  # buys first, as a session settles
+    for (ticker, side, _), rows in sorted(groups.items(), key=lambda kv: (kv[0][1] != "BUY", kv[0])):  # buys first, as a session settles
         delivery = instruments.is_delivery(ticker)  # an intraday trade or a contract is always the own part's
         if side == "SELL":
             part, flags = route_sell(ticker, today, book, ignore) if delivery else ("own", [])
@@ -343,7 +350,9 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
             else:
                 parts = [(part, f["qty"])]
             lead = cost if len(parts) == 1 else round(cost * parts[0][1] / f["qty"], 2)
-            extra = {k: f[k] for k in ("exchange", "segment", "expiry") if f.get(k)}
+            # NSE delivery fills keep their payload as before (a same-day rerun across this change compares equal)
+            extra = {} if (f.get("segment"), f.get("exchange")) in (("DELIVERY", "NSE"), (None, None)) else \
+                {k: f[k] for k in ("exchange", "segment", "expiry") if f.get(k)}
             for i, (p, n) in enumerate(parts):
                 share, value = (lead if i == 0 else cost - lead), n * f["price"]
                 run.add(Event(PORTFOLIO, p, today, "Buy" if side == "BUY" else "Sell", f["key"] if i == 0 else f"{f['key']}-{p.upper()}",
@@ -356,6 +365,11 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
     run.settle()
     lines += [f"INTRADAY_SHORT_OPEN {t}: {-p.qty} share(s) sold intraday and not bought back by the day's end; check with Angel One"
               for t, p in sorted(run.book.positions("own").items()) if instruments.is_intraday(t) and p.qty < 0]
+    lines += [f"BSE_SYMBOL {t}: bought or sold on BSE under a symbol the store does not have, so it is recorded on its own and valued "
+              "at Angel One's price; if it is an NSE stock under another name, tell Claude"
+              for t in sorted({f["ticker"] for f in fills if f.get("exchange") == "BSE" and f.get("segment") == "DELIVERY"} - set(known))]
+    lines += [f"CHECK_UNITS {t}: currency and commodity quantities are recorded as units; if the contract note counts lots, tell Claude"
+              for t in sorted({f["ticker"] for f in fills if instruments.exchange_of(f["ticker"]) in (*instruments.CURRENCY, *instruments.COMMODITY)})]
     moves = {k: e for k, e in stored.items() if e.kind == "Move"}
     for e in soft("moves.csv", lambda: inputs.read_moves(inputs_dir / "moves.csv", book, market.close_on, moves, today)):
         run.add(e)
@@ -389,7 +403,11 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
         lines += adj_lines
     else:
         lines.append("Holdings or tradebook not fetched: reconciliation skipped; a retry today, or the next sync, reconciles")
-    report.partial = report.partial or bool(held_back) or observed is None
+    late = evening_open(run.book, fills, now_hhmm)
+    if late:  # their tradebook is final only after their own close: the scheduled sync runs again until 23:30
+        lines.append(f"EVENING SESSION open on {', '.join(late)}: trades after this sync are read by the next one today (until 23:30); "
+                     "any after that reach the record as a gap the next day")
+    report.partial = report.partial or bool(held_back) or observed is None or bool(late)
     gaps = [d for d in _days_between(prev, today) if market.is_trading_day(d)] if prev else []
     if gaps:
         lines.append("Trading days with no sync (their fills were never fetched; reconcile books them): " + ", ".join(gaps))

@@ -163,8 +163,9 @@ def validate(e: Event) -> None:
         raise ValueError(f"{where}: cashAdjust: must be a number")
     if e.kind == "Correct" and e.get("price") is None and e.get("day") is None:
         raise ValueError(f"{where}: a correction names a new price, a new day or both")
-    if e.kind == "Correct" and ((e.get("price") is not None and not _pos(e.get("price"))) or (e.get("day") is not None and not _iso(e.get("day")))):
-        raise ValueError(f"{where}: price must be a number above 0 and day an ISO date")
+    if e.kind == "Correct" and ((e.get("price") is not None and not (_num(e.get("price")) and e.get("price") >= 0))
+                                or (e.get("day") is not None and not _iso(e.get("day")))):
+        raise ValueError(f"{where}: price must be a number above 0 (0 only for a contract) and day an ISO date")
 
 
 def canonical(e: Event) -> str:

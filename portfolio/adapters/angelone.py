@@ -246,7 +246,8 @@ def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: 
             out[t] = (q0 + qty, (q0 * a0 + qty * float(h["averageprice"])) / (q0 + qty))
     if positions and (missing := [f for f in EXPECTED["positions"] if f not in positions[0]]):
         raise ValueError(f"positions field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
-    today: dict[str, tuple[int, float]] = {}
+    net: dict[str, int] = {}
+    bought: dict[str, tuple[int, float]] = {}
     for p in positions:
         if str(p.get("exchange") or "NSE").upper() not in instruments.EQUITY_EXCHANGES:
             continue
@@ -256,11 +257,12 @@ def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: 
         if t in out:
             continue
         qty = int(float(p["netqty"] or 0))
+        net[t] = net.get(t, 0) + qty  # bought on NSE and sold on BSE today nets to what is left, signs and all
         if qty > 0:
-            q0, a0 = today.get(t, (0, 0.0))
+            q0, a0 = bought.get(t, (0, 0.0))
             price = float(p.get("avgnetprice") or p.get("averageprice") or 0)
-            today[t] = (q0 + qty, (q0 * a0 + qty * price) / (q0 + qty))
-    return {**out, **today}
+            bought[t] = (q0 + qty, (q0 * a0 + qty * price) / (q0 + qty))
+    return {**out, **{t: (q, bought[t][1]) for t, q in net.items() if q > 0 and t in bought}}
 
 
 def observed_contracts(positions: list[dict]) -> dict[str, tuple[int, str]]:
@@ -279,17 +281,20 @@ def observed_contracts(positions: list[dict]) -> dict[str, tuple[int, str]]:
 
 def last_prices(replies: list[list[dict]], known: Container[str]) -> dict[str, float]:
     """ticker -> Angel One's last price from holdings and positions replies (newest first: the first price of a ticker wins):
-    a share by its NSE symbol (and INTRADAY:<symbol>), a contract by <exchange>:<tradingsymbol>."""
+    a share by its NSE symbol, a contract by <exchange>:<tradingsymbol>. A price of 0 counts for a contract (an option worth
+    nothing) and is skipped for a share (no price)."""
     out: dict[str, float] = {}
     for rows in replies:
         for row in rows:
-            if not row.get("tradingsymbol") or not row.get("ltp"):
+            if not row.get("tradingsymbol") or row.get("ltp") in (None, ""):
                 continue
             try:
                 price = float(row["ltp"])
             except (TypeError, ValueError):
                 continue
             exchange = str(row.get("exchange") or "NSE").upper()
+            if price < 0 or (price == 0 and exchange not in instruments.DERIVATIVE_EXCHANGES):
+                continue
             name = (instruments.contract(exchange, str(row["tradingsymbol"])) if exchange in instruments.DERIVATIVE_EXCHANGES
                     else nse_symbol(str(row["tradingsymbol"]), known))
             out.setdefault(name, price)

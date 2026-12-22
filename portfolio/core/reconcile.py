@@ -37,7 +37,7 @@ from datetime import date
 
 from portfolio.core.book import Book
 from portfolio.core.events import Event
-from portfolio.core.instruments import expired, is_delivery, is_derivative
+from portfolio.core.instruments import expired, is_delivery, is_derivative, is_option
 from portfolio.core.routing import NextDay, has_intent, split_buy
 
 Bar = tuple[float, float, float]  # the day's low, high and close
@@ -97,7 +97,7 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
     events, lines, held_back, waiting = [], [], set(), {}
     since_of = dict(waiting_since or {})
     tickers = {t for part in ("strategy", "own") for t in book.positions(part)} | {t for t, (q, _) in observed.items() if q > 0}
-    for t in sorted(t for t in tickers if is_delivery(t)):  # contracts: reconcile_contracts; intraday: closed by the day's end
+    for t in sorted(t for t in tickers if is_delivery(t)):  # contracts: reconcile_contracts; intraday: squared off or converted the same day
         bq, ba = _held(book, t)
         oq, oa = observed.get(t, (0, 0.0))
         if oq == bq:
@@ -189,7 +189,7 @@ def reconcile_contracts(book: Book, observed: Mapping[str, tuple[int, str]], exp
     tickers = {t for t in book.positions("own") if is_derivative(t)} | {t for t, (q, _) in observed.items() if q}
     for t in sorted(tickers):
         oq, ex = observed.get(t, (0, ""))
-        if expired(ex or expiry_of.get(t, ""), day):
+        if expired(ex or expiry_of.get(t, ""), day, t):
             continue
         bq = book.held(t, "own")
         if oq == bq:
@@ -211,14 +211,17 @@ def reconcile_contracts(book: Book, observed: Mapping[str, tuple[int, str]], exp
 
 def close_expired(book: Book, expiry_of: Mapping[str, str], day: str, run_id: str,
                   price_of: Callable[[str], float | None]) -> tuple[list[Event], list[str]]:
-    """(events, digest lines) that close every contract the book still holds whose expiry is on or before day: a long one sold,
-    a short one bought back, ESTIMATED at Angel One's last price (0 when it shows none: an option out of the money expires
-    worthless), for a correction from the contract note."""
+    """(events, digest lines) that close every contract the book still holds that has expired by day (instruments.expired): a
+    long one sold, a short one bought back, ESTIMATED at Angel One's last price, for a correction from the contract note. With
+    no price, an option closes at 0 (out of the money it expires worthless) and a future at its average cost (no gain or loss
+    until corrected). A stock future or option settled by delivery brings shares the delivery reconcile then finds."""
     events, lines = [], []
     for t, p in sorted(book.positions("own").items()):
-        if not is_derivative(t) or not expired(expiry_of.get(t, ""), day) or p.qty == 0:
+        if not is_derivative(t) or not expired(expiry_of.get(t, ""), day, t) or p.qty == 0:
             continue
-        price = price_of(t) or 0.0
+        price = price_of(t)
+        if price is None:  # an option shows none once worthless; a future settles near its last price, so without one its cost
+            price = 0.0 if is_option(t) else p.avg
         qty, kind = abs(p.qty), "Sell" if p.qty > 0 else "Buy"
         events.append(Event(book.portfolio, "own", day, kind, f"EXP-{t}-{expiry_of[t]}", {"ticker": t, "qty": qty, "price": price,
                             "charges": 0.0, "cashDelta": qty * price if kind == "Sell" else -qty * price, "expiry": expiry_of[t]},

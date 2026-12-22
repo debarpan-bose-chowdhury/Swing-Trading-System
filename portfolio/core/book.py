@@ -17,7 +17,9 @@ Book-keeping rules (the old backtest ledger's, kept bit for bit; tests/backtest/
 - the own part holds no cash: its fills move shares only;
 - a contract or an intraday trade (portfolio.core.instruments) may go short: a sale beyond what is held opens a short position
   (quantity below 0, its lots the sales that opened it) and a buy closes it oldest sale first, each piece marked short; a
-  delivery share never goes short (an OVERSELL flag, as before).
+  delivery share never goes short (an OVERSELL flag, as before). A reversal that leaves a later contract or intraday sale with
+  nothing held opens a short instead of being refused. A Correct reprices the pieces of an ESTIMATED trade and any lot it
+  still holds open.
 Reverse voids earlier events. An intent or a valuation is simply dropped; any other kind rebuilds the book from its base
 (the start, or the snapshot it was restored from) and its log, kept only when keep_log is set (live and shadow). A reversal that
 leaves a later sale without shares is refused, and the book is left as it was.
@@ -29,7 +31,7 @@ from dataclasses import dataclass, field
 
 from portfolio.core import lots as lotmod
 from portfolio.core.events import Event, thawed, validate
-from portfolio.core.instruments import can_short
+from portfolio.core.instruments import can_short, is_derivative
 from portfolio.core.lots import Lot, Piece
 from portfolio.core.money import Rounding, cents
 
@@ -184,6 +186,8 @@ class Book:
                 positions[t] = Position(qty - covered, price, e.day, ENTRY_SOURCE[e.source],
                                         deque([Lot(e.key, qty - covered, price, cps, e.day, e.source)]))
         elif e.kind == "Buy":
+            if e.source == "ESTIMATED":  # a contract's gap or expiry: corrected from the contract note
+                self.estimated[e.key] = part
             if p is None:
                 p = positions[t] = Position(0, 0.0, "UNKNOWN" if e.source == "UNKNOWN" else e.day, ENTRY_SOURCE[e.source])
             elif e.source == "BROKER_AVG":
@@ -342,17 +346,27 @@ class Book:
     def _correct(self, e: Event) -> list[str]:
         target = e.get("target")
         if target not in self.estimated:
-            raise ValueError(f"event {e.key!r}: {target!r} is not an ESTIMATED sale of this portfolio")
+            raise ValueError(f"event {e.key!r}: {target!r} is not an ESTIMATED trade of this portfolio")
         part = self.estimated[target]
+        given = e.get("price")
+        if given == 0 and not any(is_derivative(pc.ticker) for pc in self.pieces if pc.sell_key == target) and not any(
+                lot.lot_id == target for t, p in self.positions(part).items() if is_derivative(t) for lot in p.lots):
+            raise ValueError(f"event {e.key!r}: a price of 0 is for a contract only")
+        for p in self.positions(part).values():  # an estimated trade still open (a long or a short it opened) gets the real price
+            if given is not None and any(lot.lot_id == target for lot in p.lots):
+                for lot in p.lots:
+                    if lot.lot_id == target:
+                        lot.price = float(given)
+                p.avg = sum(lot.price * lot.qty for lot in p.lots) / sum(lot.qty for lot in p.lots)
         hit = [i for i, pc in enumerate(self.pieces) if pc.sell_key == target]
         for i in hit:
             pc = self.pieces[i]
             if pc.short:  # the estimate was the buy that closed a short (a contract's expiry): its price and day change
-                price, day = float(e.get("price") or pc.buy_price), e.get("day") or pc.buy_day
+                price, day = float(pc.buy_price if given is None else given), e.get("day") or pc.buy_day
                 self.pieces[i] = Piece(pc.lot_id, pc.sell_key, pc.ticker, pc.qty, price, day, pc.buy_cps, pc.sell_price, pc.sell_day,
                                        pc.sell_cps, lotmod.piece_pnl(pc.qty, price, pc.buy_cps, pc.sell_price, pc.sell_cps), False, pc.part, True)
                 continue
-            price = float(e.get("price") or pc.sell_price)
+            price = float(pc.sell_price if given is None else given)
             day = e.get("day") or pc.sell_day
             self.pieces[i] = Piece(pc.lot_id, pc.sell_key, pc.ticker, pc.qty, pc.buy_price, pc.buy_day, pc.buy_cps, price, day, pc.sell_cps,
                                    lotmod.piece_pnl(pc.qty, pc.buy_price, pc.buy_cps, price, pc.sell_cps), lotmod.holding_is_long(pc.buy_day, day),

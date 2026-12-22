@@ -25,6 +25,7 @@ from pathlib import Path
 
 from portfolio.core.book import Book
 from portfolio.core.events import FLOW_TYPES, PARTS, Event
+from portfolio.core.instruments import is_delivery, is_derivative
 
 PORTFOLIO = "live"
 FLOW_COLS = ("date", "type", "amount_inr", "note")
@@ -128,6 +129,8 @@ def read_seed(path: Path, symbol: Callable[[str], str] = str, today: str | None 
         part = r.get("part") or "strategy"
         if part not in PARTS:
             raise ValueError(f"{path}: row {n}: part {part!r} must be one of {PARTS}")
+        if part == "strategy" and not is_delivery(r["ticker"]):
+            raise ValueError(f"{path}: row {n}: {r['ticker']} is an intraday trade or a contract: only your own part holds those")
         if (part, r["ticker"]) in seen:
             raise ValueError(f"{path}: row {n}: {r['ticker']} is seeded twice in the {part} part")
         seen.add((part, r["ticker"]))
@@ -153,6 +156,8 @@ def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None]
         keys.add(key)
         if key in imported:
             continue
+        if not is_delivery(r["ticker"]):
+            raise ValueError(f"{path}: row {n}: {r['ticker']} is an intraday trade or a contract: only your own part holds those, so it can't move")
         src = "own" if to == "strategy" else "strategy"
         left = book.held(r["ticker"], src) - moving.get((src, r["ticker"]), 0)
         if left < qty:
@@ -185,9 +190,12 @@ def read_corrections(path: Path, book: Book, imported: Mapping[str, Event], toda
         if target not in book.estimated:
             raise ValueError(f"{path}: row {n}: {target!r} is not an ESTIMATED sale of the record (see the journal export's trade_id)")
         targets.add(target)
-        price = _number(path, n, "exit_price", r["exit_price"])
-        day = _day(path, n, "exit_date", r["exit_date"], today)
         pieces = [pc for pc in book.pieces if pc.sell_key == target]
+        contract = any(is_derivative(pc.ticker) for pc in pieces) or any(
+            lot.lot_id == target for part in ("strategy", "own") for t, p in book.positions(part).items() if is_derivative(t) for lot in p.lots)
+        worthless = contract and r["exit_price"].strip() in ("0", "0.0", "0.00")  # an option can expire worthless
+        price = 0.0 if worthless else _number(path, n, "exit_price", r["exit_price"])
+        day = _day(path, n, "exit_date", r["exit_date"], today)
         adjust = sum(((pc.buy_price - price) if pc.short else (price - pc.sell_price)) * pc.qty for pc in pieces)  # a short's estimate was its buy
         # dated the sync day, after the ESTIMATED sale it fixes; the contract note's day is in the payload
         events.append(Event(PORTFOLIO, book.estimated[target], today or day, "Correct", key, {"target": target, "price": price, "day": day,

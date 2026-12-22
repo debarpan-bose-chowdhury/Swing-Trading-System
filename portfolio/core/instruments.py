@@ -19,7 +19,9 @@ INTRADAY = "INTRADAY"
 DELIVERY_PRODUCTS = ("DELIVERY", "CNC", "MARGIN")  # MARGIN: shares bought with Angel One's margin funding are still delivery shares
 INTRADAY_PRODUCTS = ("INTRADAY", "MIS", "BO", "CO")
 CURRENCY, COMMODITY = ("CDS", "BCD"), ("MCX", "NCDEX", "NCO")
-_EXPIRY_IN_SYMBOL = re.compile(r"(\d{2}[A-Z]{3}\d{2})")
+_EXPIRY_IN_SYMBOL = re.compile(r"(?=(\d{2}[A-Z]{3}\d{2}))")
+# exchanges that trade after the equity close (IST): their tradebook is final only then, and on its expiry day a contract still trades
+SESSION_CLOSE = {"CDS": "17:00", "BCD": "17:00", "NCDEX": "21:00", "MCX": "23:55", "NCO": "23:55"}
 
 
 def exchange_of(ticker: str) -> str | None:
@@ -79,16 +81,25 @@ def expiry(raw: object, tradingsymbol: str) -> str:
             return datetime.strptime(text.title() if "%b" in fmt else text, fmt).date().isoformat()
         except ValueError:
             continue
-    found = _EXPIRY_IN_SYMBOL.search(tradingsymbol.upper())
-    if found:
+    for found in _EXPIRY_IN_SYMBOL.finditer(tradingsymbol.upper()):  # 360ONE26DEC26FUT: the first candidate, 60ONE26, is no date
         try:
             return datetime.strptime(found.group(1).title(), "%d%b%y").date().isoformat()
         except ValueError:
-            pass
+            continue
     return ""
 
 
-def expired(expiry_day: str, day: str) -> bool:
-    """Whether a contract with that expiry has expired by the sync on day (the sync runs after the close, so its own expiry day
-    counts). A contract with no known expiry never expires here: reconcile closes it when Angel One stops showing it."""
-    return bool(expiry_day) and date.fromisoformat(expiry_day) <= date.fromisoformat(day)
+def expired(expiry_day: str, day: str, ticker: str = "") -> bool:
+    """Whether a contract with that expiry has expired by the sync on day. The sync runs after the equity close, so an NFO or BFO
+    contract's own expiry day counts; one on an exchange that trades into the evening (SESSION_CLOSE) still trades that day, so
+    it expires the day after. A contract with no known expiry never expires here: reconcile closes it when Angel One stops
+    showing it."""
+    if not expiry_day:
+        return False
+    late = exchange_of(ticker) in SESSION_CLOSE
+    return date.fromisoformat(expiry_day) < date.fromisoformat(day) if late else date.fromisoformat(expiry_day) <= date.fromisoformat(day)
+
+
+def is_option(ticker: str) -> bool:
+    """A contract whose symbol ends in CE or PE (it can expire worthless; a future settles at its price)."""
+    return is_derivative(ticker) and ticker.upper().endswith(("CE", "PE"))

@@ -35,15 +35,16 @@ def segment_charges(c: Mapping, rates: Mapping, side: str, n: float, orders: int
     """Charges of a side of `orders` executed orders worth n in total, in a segment other than NSE delivery (the portfolio
     config's segmentCosts, Angel One's published rates). rates: that segment's block. Brokerage is the costsFile's model
     (`brokerage: equity`: the lower of flatInr and pct of n, at least minInr, an order) or flatInr an order (`brokerage: flat`);
-    exchange charges at the exchange's rate (txnPct by exchange); STT or CTT per side; stamp duty on buys; SEBI fees (the
-    costsFile's sebiPct) and IPFT; GST on brokerage, exchange charges, SEBI and IPFT; DP on a delivery sale."""
+    exchange charges at the exchange's rate (txnPct by exchange; NSE equity at the costsFile's nseTxnPct); STT or CTT per side;
+    stamp duty on buys; SEBI fees (the costsFile's sebiPct) and IPFT; GST on brokerage, exchange charges, SEBI and IPFT; DP on a delivery sale."""
     b = c["brokerage"]
     if rates["brokerage"] == "equity":
         per = n / orders if orders else 0.0
         brokerage = orders * max(min(b["flatInr"], b["pct"] * per), b["minInr"])
     else:
         brokerage = orders * b["flatInr"]
-    fees = n * (rates["txnPct"].get(exchange, 0.0) + c["sebiPct"] + rates.get("ipftPct", 0.0))
+    txn = rates["txnPct"][exchange] if exchange in rates["txnPct"] else c["nseTxnPct"]  # NSE equity: the costs block's own rate
+    fees = n * (txn + c["sebiPct"] + rates.get("ipftPct", 0.0))
     stt = n * rates.get("sttBuyPct" if side == "BUY" else "sttSellPct", 0.0)
     stamp = n * rates.get("stampBuyPct", 0.0) if side == "BUY" else 0.0
     dp = c["dpSellInr"] * (1 + c["dpGstPct"]) if side == "SELL" and rates.get("dpOnSell") else 0.0
@@ -75,7 +76,8 @@ class Charges:
         if segment == "DELIVERY" and exchange == "NSE":
             return self.total(side, whole)
         rates = self.segments.get(segment)
-        if rates is None or exchange not in rates.get("txnPct", {}):
+        equity_nse = exchange == "NSE" and segment in ("DELIVERY", "INTRADAY")
+        if rates is None or not (exchange in rates.get("txnPct", {}) or equity_nse):
             raise ValueError(f"no charges for segment {segment} on {exchange}: add it to the portfolio config's segmentCosts")
         if segment == "DELIVERY":  # the same model on another exchange: only the exchange charge differs
             c = {**self.c, "nseTxnPct": rates["txnPct"][exchange]}

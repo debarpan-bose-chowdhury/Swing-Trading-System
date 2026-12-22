@@ -208,7 +208,7 @@ def test_reverse_after_restore_rebuilds_from_the_snapshot():
 
 def test_correct_only_an_estimated_sale():
     b = fold(Book("p", 0.0), [fill("Buy", "A", 10, 10.0), fill("Sell", "A", 5, 9.0, D2, key="real")])
-    with pytest.raises(ValueError, match="not an ESTIMATED sale"):
+    with pytest.raises(ValueError, match="not an ESTIMATED trade"):
         b.apply(Event("p", "strategy", D3, "Correct", "fix", {"target": "real", "price": 11.0}, "MANUAL"))
 
 

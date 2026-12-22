@@ -226,6 +226,9 @@ start.
 | `CONTRACT_GAP` | Angel One's net position in a contract differs from the record; booked as an ESTIMATED trade at the last price | Add the real price in `corrections.csv` |
 | `CONTRACT_UNPRICED` | A contract gap with no known price; nothing booked | Look at the contract |
 | `INTRADAY_SHORT_OPEN` | Shares sold intraday and not bought back by the day's end | Check with Angel One |
+| `EVENING SESSION open` | You hold a currency or commodity contract, or traded one today, and its exchange is still open; the run is partial and the task runs again | Nothing |
+| `CHECK_UNITS` | A currency or commodity fill, recorded with its quantity as units | Check the contract note once; tell Claude if it counts lots |
+| `BSE_SYMBOL` | A BSE delivery fill under a symbol the store does not know; recorded on its own, valued at Angel One's price | Tell Claude if it is an NSE stock under another name |
 | `TRADES NOT RECORDED` | Fills on an exchange the sync does not know; the run is partial | Tell Claude, and book them by hand until then |
 | `FLAG ...` | A rule the book applied (a sale capped at what was held, a fraction of a share paid in cash) | Read the line |
 

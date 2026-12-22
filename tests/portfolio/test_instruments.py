@@ -23,6 +23,7 @@ from tests.portfolio.costs_fixture import COSTS
 from tests.portfolio.test_sync import LOG, MON, TUE, FakeBroker, at, hold, tb
 
 SEGMENTS = config.load_config(env={})["segmentCosts"]
+COMMON_SEBI = COSTS["sebiPct"]
 OPT = "NFO:NIFTY30DEC2623000CE"
 FUT = "NFO:NIFTY29SEP26FUT"
 
@@ -52,6 +53,9 @@ def test_tickers_say_what_they_are():
     assert instruments.expiry("2026-12-30", "") == "2026-12-30" and instruments.expiry("", "WEIRD") == ""
     assert instruments.expired("2026-12-30", "2026-12-30") and not instruments.expired("2026-12-30", "2026-12-29")
     assert not instruments.expired("", "2027-01-01")
+    assert not instruments.expired("2026-12-30", "2026-12-30", "MCX:GOLD30DEC26FUT")  # MCX still trades that evening
+    assert instruments.expired("2026-12-30", "2026-12-31", "MCX:GOLD30DEC26FUT")
+    assert instruments.expiry("", "360ONE26DEC26FUT") == "2026-12-26"  # the first candidate, 60ONE26, is no date
 
 
 def test_a_contract_sold_with_nothing_held_opens_a_short_and_buys_close_it_oldest_first():
@@ -121,8 +125,8 @@ def test_an_expired_contract_closes_at_its_last_price_as_an_estimate_that_can_be
         b.apply(e)
     b.close_session()
     assert b.position(OPT, "own") is None and events[0].key in b.estimated
-    events, _ = close_expired(b, expiry, "2026-09-29", "r", {}.get)  # the short future: bought back, at 0 when no price is known
-    assert [(e.kind, e.get("price")) for e in events] == [("Buy", 0.0)]
+    events, _ = close_expired(b, expiry, "2026-09-29", "r", {}.get)  # the short future: bought back, at its cost when no price is known
+    assert [(e.kind, e.get("price")) for e in events] == [("Buy", 200.0)]
     b.apply(events[0])
     b.close_session()
     b.apply(Event("live", "own", "2026-09-30", "Correct", "C1", {"target": events[0].key, "price": 190.0, "day": "2026-09-29"}, "MANUAL"))
@@ -148,7 +152,8 @@ def test_each_segment_is_charged_at_angel_ones_rates():
     assert math.isclose(opt, 20 + fees + COSTS["gstPct"] * (20 + fees) + 7500 * 0.0015)
     two_orders = ch.group_total("BUY", [{"qty": 75, "price": 100.0, "segment": "FUT", "exchange": "NFO", "order_id": "1"},
                                         {"qty": 75, "price": 100.0, "segment": "FUT", "exchange": "NFO", "order_id": "2"}])
-    assert two_orders > 40  # ₹20 an order
+    fees = 15000 * (1.8299e-05 + COMMON_SEBI)
+    assert math.isclose(two_orders, 40 + fees + COSTS["gstPct"] * (40 + fees) + 15000 * 2e-05)  # ₹20 an order, stamp on the buy
     bse = ch.group_total("BUY", [{"qty": 10, "price": 100.0, "segment": "DELIVERY", "exchange": "BSE"}])
     assert math.isclose(bse, buy_charges({**COSTS, "nseTxnPct": 3.75e-05}, 1000.0))
     assert ch.group_total("BUY", [{"qty": 10, "price": 100.0}]) == buy_charges(COSTS, 1000.0)  # NSE delivery: the strategy's own model
@@ -240,3 +245,88 @@ def test_the_shipped_segment_rates_name_their_source_and_date():
     packaged = json.loads(Path(config.PACKAGED).read_text(encoding="utf-8"))["segmentCosts"]
     assert "angelone.in" in packaged["_comment"] and packaged["asOf"]
     assert set(packaged) - {"_comment", "asOf"} == {"DELIVERY", "INTRADAY", "FUT", "OPT", "CUR_FUT", "CUR_OPT", "COM_FUT", "COM_OPT"}
+
+
+def test_an_unpriced_expired_option_closes_at_zero_and_can_be_corrected_to_zero():
+    b = booked(fill("Buy", "B1", OPT, 75, 10.0))
+    events, _ = close_expired(b, {OPT: MON}, MON, "r", {}.get)
+    assert [(e.kind, e.get("price")) for e in events] == [("Sell", 0.0)]
+    b.apply(events[0])
+    b.close_session()
+    b.apply(Event("live", "own", TUE, "Correct", "C0", {"target": events[0].key, "price": 0.0}, "MANUAL"))
+    assert b.pieces[-1].sell_price == 0.0 and math.isclose(b.pieces[-1].pnl, -750.0)
+
+
+def test_a_price_of_zero_corrects_a_contract_only():
+    b = booked(fill("Buy", "B1", "AAA", 5, 10.0), fill("Sell", "S1", "AAA", 5, 9.0, TUE, source="ESTIMATED"))
+    with pytest.raises(ValueError, match="contract only"):
+        b.apply(Event("live", "own", TUE, "Correct", "C0", {"target": "S1", "price": 0.0}, "MANUAL"))
+
+
+def test_an_estimated_buy_that_opens_a_contract_long_is_corrected_on_its_open_lot():
+    b = booked(fill("Buy", "G1", OPT, 75, 110.0, source="ESTIMATED"))
+    assert "G1" in b.estimated
+    b.apply(Event("live", "own", TUE, "Correct", "C1", {"target": "G1", "price": 100.0}, "MANUAL"))
+    p = b.position(OPT, "own")
+    assert (p.avg, p.lots[0].price) == (100.0, 100.0)
+
+
+def test_shares_bought_on_nse_and_sold_on_bse_the_same_day_net_out():
+    from portfolio.adapters.angelone import observed_positions
+
+    pos = [{"tradingsymbol": "AAA-EQ", "producttype": "DELIVERY", "netqty": "100", "avgnetprice": "50", "exchange": "NSE"},
+           {"tradingsymbol": "AAA", "producttype": "DELIVERY", "netqty": "-40", "avgnetprice": "52", "exchange": "BSE"},
+           {"tradingsymbol": "BBB-EQ", "producttype": "DELIVERY", "netqty": "10", "avgnetprice": "5", "exchange": "NSE"},
+           {"tradingsymbol": "BBB", "producttype": "DELIVERY", "netqty": "-10", "avgnetprice": "6", "exchange": "BSE"}]
+    assert observed_positions([], pos, ["quantity"], ()) == {"AAA": (60, 50.0)}
+
+
+def test_every_segment_and_exchange_the_reader_makes_has_a_rate():
+    ch = Charges(COSTS, SEGMENTS)
+    pairs = [("DELIVERY", x) for x in ("NSE", "BSE")] + [("INTRADAY", x) for x in ("NSE", "BSE")]
+    pairs += [(seg, x) for seg in ("FUT", "OPT") for x in ("NFO", "BFO")] + [(seg, x) for seg in ("CUR_FUT", "CUR_OPT") for x in instruments.CURRENCY]
+    pairs += [(seg, x) for seg in ("COM_FUT", "COM_OPT") for x in instruments.COMMODITY]
+    for seg, x in pairs:
+        assert ch.group_total("BUY", [{"qty": 1, "price": 100.0, "segment": seg, "exchange": x, "order_id": "1"}]) > 0, (seg, x)
+    assert "NSE" not in SEGMENTS["INTRADAY"]["txnPct"]  # NSE equity's rate is the costsFile's, kept in one place
+
+
+def test_a_conversion_after_a_partial_intraday_sale_realises_nothing(world):
+    broker = FakeBroker(tradebook=[{**tb("CCC-EQ", "BUY", 10, 100.0, "I1"), "producttype": "INTRADAY", "orderid": "A"},
+                                   {**tb("CCC-EQ", "BUY", 10, 120.0, "I2"), "producttype": "INTRADAY", "orderid": "B"},
+                                   {**tb("CCC-EQ", "SELL", 10, 130.0, "I3"), "producttype": "INTRADAY"}],
+                        positions=[{"tradingsymbol": "CCC-EQ", "exchange": "NSE", "producttype": "DELIVERY", "netqty": "10", "avgnetprice": "120"}])
+    world.day(MON, broker)
+    b = world.env.book()
+    conversion = [pc for pc in b.pieces if pc.sell_key.startswith("CONV-")]
+    assert len(conversion) == 1 and abs(conversion[0].pnl) < 1e-9
+    assert b.position("CCC", "own").avg == 120.0  # the lot still open, not the day's average of 110
+
+
+def test_a_commodity_position_keeps_the_sync_partial_until_its_evening_close(world):
+    row = {**tb("GOLD30DEC26FUT", "BUY", 1, 70000.0, "M1"), "exchange": "MCX", "producttype": "CARRYFORWARD", "instrumenttype": "FUTCOM",
+           "expirydate": "30DEC2026"}
+    report = world.day(MON, FakeBroker(tradebook=[row], positions=[{"tradingsymbol": "GOLD30DEC26FUT", "exchange": "MCX",
+                                                                    "producttype": "CARRYFORWARD", "netqty": "1", "ltp": "70100"}]))
+    assert report.partial and any(line.startswith("EVENING SESSION open on MCX") for line in report.lines)
+    assert any(line.startswith("CHECK_UNITS MCX:GOLD30DEC26FUT") for line in report.lines)
+
+
+def test_nse_delivery_fills_keep_their_payload_as_before(world):
+    world.env.intent("AAA", "BUY", 5)
+    world.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 5, 101.0, "N")], holdings=[hold("AAA-EQ", 5, 101.0)]))
+    e = next(e for _, e in world.env.store.events("live") if e.key == "FILL-2026-09-21-N")
+    assert not {"exchange", "segment", "expiry"} & set(e.payload)
+
+
+def test_contracts_and_intraday_trades_never_enter_the_strategy_part_by_hand(tmp_path):
+    from portfolio.services import inputs
+
+    seed = tmp_path / "seed.csv"
+    seed.write_text(f"ticker,qty,entry_date,entry_price,part\n{OPT},75,2026-09-01,10\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="only your own part"):
+        inputs.read_seed(seed)
+    moves = tmp_path / "moves.csv"
+    moves.write_text(f"date,ticker,qty,to\n{MON},{OPT},75,strategy\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="can't move"):
+        inputs.read_moves(moves, booked(fill("Buy", "B1", OPT, 75, 10.0)), lambda t, d: 1.0, {}, MON)
