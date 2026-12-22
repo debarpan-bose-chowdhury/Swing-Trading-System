@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-risk"
+version = "0.1.0"
+description = "Risk manager for the Swing-Trading-System: reviews every order of every strategy against the owner's accepted account.json (personal use)"
+requires-python = ">=3.12"
+# None yet: risk/core, the store and the command line need only the standard library. The adapters (portfolio record, market
+# data store) add what they import.
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/risk"]
+pythonpath = [".."]
+addopts = "--strict-markers"
+
+[tool.setuptools]
+packages = []

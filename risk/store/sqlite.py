@@ -1,0 +1,291 @@
+"""The risk manager's record: one SQLite file, <RISK_HOME>/risk.sqlite, never inside the repository or a OneDrive folder.
+
+Tables: `schema_version` (one row), `accepted` (every accepted account.json with the values files it named, numbered from 1),
+`reviews` (one row per portfolio, session and run: the review as JSON) and `heads` (after every write, the table's newest row
+number and hash, so a deleted last row is caught too).
+
+- Append-only: the code only inserts (tests/risk/test_store.py greps this file for anything else) and triggers refuse an update
+  or a delete in the database too.
+- Hash chain per table: row_hash = sha256(prev_hash + canonical(row)), the first row's prev_hash "0"*64; canonical(row) is the
+  row's other columns as compact JSON. An accepted row's sha256 is files_hash() of its own texts, checked again by verify. A row
+  edited or deleted by hand fails verify, and every write is refused (Refused, exit 1) until it verifies again. The chain is
+  tamper evidence, not a lock: someone who rewrites every hash after an edit is not caught.
+- One writer at a time: each write is one BEGIN IMMEDIATE transaction (the check and the insert see one state); readers open
+  the file read-only (mode=ro), which creates nothing.
+"""
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from types import MappingProxyType
+
+from risk.core.account import parse_account
+from risk.errors import Refused
+
+FILE = "risk.sqlite"
+SCHEMA_VERSION = 1
+GENESIS = "0" * 64
+REPO = Path(__file__).resolve().parents[2]
+VARIABLE = "RISK_HOME"
+_BUSY_MS = 10_000
+_TABLES = ("accepted", "reviews", "heads", "schema_version")
+
+_SCHEMA = (
+    "CREATE TABLE schema_version (version INTEGER NOT NULL)",
+    "CREATE TABLE accepted (version_no INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, account_text TEXT NOT NULL,"
+    " values_json TEXT NOT NULL, accepted_at TEXT NOT NULL, prev_hash TEXT NOT NULL, row_hash TEXT NOT NULL)",
+    "CREATE TABLE reviews (seq INTEGER PRIMARY KEY, portfolio TEXT NOT NULL, asof TEXT NOT NULL, run_id TEXT NOT NULL,"
+    " review_json TEXT NOT NULL, prev_hash TEXT NOT NULL, row_hash TEXT NOT NULL, UNIQUE (portfolio, asof, run_id))",
+    "CREATE TABLE heads (seq INTEGER PRIMARY KEY, tbl TEXT NOT NULL, row_no INTEGER NOT NULL, row_hash TEXT NOT NULL)",
+    *(f"CREATE TRIGGER {t}_no_update BEFORE UPDATE ON {t} BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END" for t in _TABLES),
+    *(f"CREATE TRIGGER {t}_no_delete BEFORE DELETE ON {t} BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END" for t in _TABLES),
+)
+_ONEDRIVE = re.compile(r"onedrive( - .*)?", re.I)
+
+
+@dataclass(frozen=True)
+class AcceptedVersion:
+    """One accepted version: its number (from 1), the sha256 of its files (files_hash), account.json's text, each values file's
+    text by its path in account.json, and when it was accepted (ISO 8601)."""
+
+    version_no: int
+    sha256: str
+    account_text: str
+    values: Mapping[str, str]
+    accepted_at: str
+
+
+def check_home(home: Path | str, repo: Path = REPO, env: Mapping[str, str] | None = None) -> Path:
+    """home resolved, or Refused naming RISK_HOME and the path: relative; under a OneDrive folder (a path part named OneDrive or
+    "OneDrive - <org>", or under a folder an OneDrive* variable names: a sync client can lock or roll back the file mid-write);
+    inside the repository (the repo is public)."""
+    text = str(home)
+    env = os.environ if env is None else env
+    if any(_ONEDRIVE.fullmatch(part.strip()) for part in re.split(r"[\\/]", text)):
+        raise Refused(f"{VARIABLE} must be outside OneDrive (a sync client can lock or roll back the file mid-write): {text}")
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        raise Refused(f"{VARIABLE} must be an absolute path: {text}")
+    path = path.resolve()
+    synced = [Path(v).expanduser().resolve() for k, v in env.items() if k.lower().startswith("onedrive") and v.strip()]
+    if any(_ONEDRIVE.fullmatch(part) for part in path.parts) or any(path.is_relative_to(s) for s in synced):
+        raise Refused(f"{VARIABLE} must be outside OneDrive (a sync client can lock or roll back the file mid-write): {text}")
+    if path.is_relative_to(Path(repo).resolve()):
+        raise Refused(f"{VARIABLE} must be outside the repository {repo} (it is public): {text}")
+    return path
+
+
+def files_hash(account_text: str, values: Mapping[str, str]) -> str:
+    """sha256 over account.json's text and each values file's path and text, sorted by path, as one JSON array (unambiguous)."""
+    doc = [account_text, [[path, values[path]] for path in sorted(values)]]
+    return hashlib.sha256(json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _canonical(row: Mapping[str, object]) -> str:
+    return json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _row_hash(prev: str, row: Mapping[str, object]) -> str:
+    return hashlib.sha256((prev + _canonical(row)).encode("utf-8")).hexdigest()
+
+
+class RiskStore:
+    """risk.sqlite at a home: accepted versions and reviews, append-only under a hash chain per table."""
+
+    def __init__(self, con: sqlite3.Connection, path: Path, readonly: bool) -> None:
+        self._con, self.path, self.readonly = con, path, readonly
+
+    @staticmethod
+    def exists(home: Path) -> bool:
+        """Whether home holds a risk.sqlite."""
+        return (Path(home) / FILE).is_file()
+
+    @classmethod
+    def open(cls, home: Path, readonly: bool = True) -> "RiskStore":
+        """The store at home: read-only by default (Refused when there is none yet), or for writing (created with its schema).
+        Refused for a home check_home refuses or a file of another schema version."""
+        home = check_home(home)
+        path = home / FILE
+        if readonly:
+            if not path.is_file():
+                raise Refused(f"no risk record at {path}: nothing accepted yet, run python -m risk accept")
+            con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None)
+        else:
+            home.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(path, isolation_level=None)
+        con.execute(f"PRAGMA busy_timeout={_BUSY_MS}")
+        store = cls(con, path, readonly)
+        try:
+            store._schema()
+        except BaseException:
+            con.close()
+            raise
+        return store
+
+    def _schema(self) -> None:
+        if not self._has_schema():
+            if self.readonly:
+                raise Refused(f"{self.path} has no risk schema")
+            with _Transaction(self._con):
+                if not self._has_schema():  # checked again under the write lock: two first opens at once make it once
+                    for sql in _SCHEMA:
+                        self._con.execute(sql)
+                    self._con.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+            return
+        rows = self._con.execute("SELECT version FROM schema_version").fetchall()
+        if rows != [(SCHEMA_VERSION,)]:
+            found = ", ".join(str(r[0]) for r in rows) or "missing"
+            raise Refused(f"{self.path}: schema version {found}, this code reads {SCHEMA_VERSION}")
+
+    def _has_schema(self) -> bool:
+        return self._con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").fetchone() is not None
+
+    def close(self) -> None:
+        self._con.close()
+
+    def __enter__(self) -> "RiskStore":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # --- reading ---------------------------------------------------------------------------------------------------------
+    def accepted(self) -> AcceptedVersion | None:
+        """The last accepted version, or None before the first accept."""
+        row = self._con.execute("SELECT version_no, sha256, account_text, values_json, accepted_at FROM accepted"
+                                " ORDER BY version_no DESC LIMIT 1").fetchone()
+        return None if row is None else _version(row)
+
+    def verify(self) -> list[str]:
+        """The record's problems, one line each (none when it verifies): a row whose hash or link does not match, version numbers
+        that do not run 1, 2, 3, an accepted row whose files hash is not its texts', and a table whose last row is not the last
+        head written (a row deleted from the end)."""
+        problems: list[str] = []
+        last = {"accepted": self._walk_accepted(problems), "reviews": self._walk_reviews(problems)}
+        for table, (row_no, row_hash) in last.items():
+            head = self._con.execute("SELECT row_no, row_hash FROM heads WHERE tbl=? ORDER BY seq DESC LIMIT 1", (table,)).fetchone()
+            if (head or (0, GENESIS)) != (row_no, row_hash):
+                problems.append(f"{table}: the last row is {row_no}, the last write recorded {head[0] if head else 0}: rows were deleted or added by hand")
+        return problems
+
+    def _walk_accepted(self, problems: list[str]) -> tuple[int, str]:
+        prev, expected = GENESIS, 1
+        for row in self._con.execute("SELECT version_no, sha256, account_text, values_json, accepted_at, prev_hash, row_hash"
+                                     " FROM accepted ORDER BY version_no"):
+            no, sha, text, values_json, at, prev_hash, row_hash = row
+            where = f"accepted version {no}"
+            if no != expected:
+                problems.append(f"{where}: expected version {expected}: a version was deleted")
+            if prev_hash != prev or row_hash != _row_hash(prev_hash, _accepted_row(no, sha, text, values_json, at)):
+                problems.append(f"{where}: the row does not match its hash: edited by hand")
+            else:
+                try:
+                    if files_hash(text, json.loads(values_json)) != sha:
+                        problems.append(f"{where}: the files hash does not match its texts")
+                except (ValueError, TypeError, AttributeError):
+                    problems.append(f"{where}: its values do not read")
+            prev, expected = row_hash, no + 1
+        return expected - 1, prev
+
+    def _walk_reviews(self, problems: list[str]) -> tuple[int, str]:
+        prev, last = GENESIS, 0
+        for seq, portfolio, asof, run_id, review_json, prev_hash, row_hash in self._con.execute(
+                "SELECT seq, portfolio, asof, run_id, review_json, prev_hash, row_hash FROM reviews ORDER BY seq"):
+            if seq != last + 1:
+                problems.append(f"review {seq}: expected review {last + 1}: a review was deleted")
+            if prev_hash != prev or row_hash != _row_hash(prev_hash, _review_row(seq, portfolio, asof, run_id, review_json)):
+                problems.append(f"review {seq} ({portfolio} {asof}): the row does not match its hash: edited by hand")
+            prev, last = row_hash, seq
+        return last, prev
+
+    # --- writing ---------------------------------------------------------------------------------------------------------
+    def accept(self, account_text: str, values_texts: Mapping[str, str], now: datetime) -> AcceptedVersion:
+        """Records account_text and its values files as the next accepted version, or returns the last one when its files are the
+        same. Raises AccountError when account_text does not parse (nothing recorded), Refused when read-only or not verifying."""
+        parse_account(account_text)
+        values = dict(values_texts)
+        sha = files_hash(account_text, values)
+        with self._writing():
+            last = self.accepted()
+            if last is not None and last.sha256 == sha:
+                return last
+            no, prev = (last.version_no, self._last_hash("accepted")) if last else (0, GENESIS)
+            no += 1
+            values_json = json.dumps(values, ensure_ascii=False, sort_keys=True)
+            at = now.isoformat(timespec="seconds")
+            row_hash = _row_hash(prev, _accepted_row(no, sha, account_text, values_json, at))
+            self._con.execute("INSERT INTO accepted (version_no, sha256, account_text, values_json, accepted_at, prev_hash, row_hash)"
+                              " VALUES (?, ?, ?, ?, ?, ?, ?)", (no, sha, account_text, values_json, at, prev, row_hash))
+            self._con.execute("INSERT INTO heads (tbl, row_no, row_hash) VALUES ('accepted', ?, ?)", (no, row_hash))
+        return AcceptedVersion(no, sha, account_text, MappingProxyType(values), at)
+
+    def record_review(self, portfolio: str, asof: str, run_id: str, review_json: str) -> None:
+        """Appends one portfolio's review of one session in one run. The same review again adds nothing; a different one for the
+        same portfolio, session and run is Refused. ValueError when review_json is not a JSON object."""
+        try:
+            doc = json.loads(review_json)
+        except ValueError as exc:
+            raise ValueError(f"review of {portfolio} {asof}: not valid JSON ({exc})") from None
+        if not isinstance(doc, dict):
+            raise ValueError(f"review of {portfolio} {asof}: must be a JSON object")
+        with self._writing():
+            row = self._con.execute("SELECT review_json FROM reviews WHERE portfolio=? AND asof=? AND run_id=?",
+                                    (portfolio, asof, run_id)).fetchone()
+            if row is not None:
+                if row[0] == review_json:
+                    return
+                raise Refused(f"review of {portfolio} {asof} in run {run_id} is already recorded with other content")
+            seq = (self._con.execute("SELECT max(seq) FROM reviews").fetchone()[0] or 0) + 1
+            prev = self._last_hash("reviews")
+            row_hash = _row_hash(prev, _review_row(seq, portfolio, asof, run_id, review_json))
+            self._con.execute("INSERT INTO reviews (seq, portfolio, asof, run_id, review_json, prev_hash, row_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                              (seq, portfolio, asof, run_id, review_json, prev, row_hash))
+            self._con.execute("INSERT INTO heads (tbl, row_no, row_hash) VALUES ('reviews', ?, ?)", (seq, row_hash))
+
+    def _writing(self) -> "_Transaction":
+        """A write transaction, Refused when the store is read-only or does not verify (checked inside it)."""
+        if self.readonly:
+            raise Refused(f"{self.path} is open read-only")
+        return _Transaction(self._con, check=self)
+
+    def _last_hash(self, table: str) -> str:
+        key = "version_no" if table == "accepted" else "seq"
+        row = self._con.execute(f"SELECT row_hash FROM {table} ORDER BY {key} DESC LIMIT 1").fetchone()  # noqa: S608 - table is ours
+        return row[0] if row else GENESIS
+
+
+def _accepted_row(no: int, sha: str, text: str, values_json: str, at: str) -> dict[str, object]:
+    return {"version_no": no, "sha256": sha, "account_text": text, "values_json": values_json, "accepted_at": at}
+
+
+def _review_row(seq: int, portfolio: str, asof: str, run_id: str, review_json: str) -> dict[str, object]:
+    return {"seq": seq, "portfolio": portfolio, "asof": asof, "run_id": run_id, "review_json": review_json}
+
+
+def _version(row: tuple) -> AcceptedVersion:
+    no, sha, text, values_json, at = row
+    return AcceptedVersion(no, sha, text, MappingProxyType(json.loads(values_json)), at)
+
+
+class _Transaction:
+    """BEGIN IMMEDIATE ... COMMIT, or ROLLBACK on an error; with check, the store must verify first (inside the transaction)."""
+
+    def __init__(self, con: sqlite3.Connection, check: RiskStore | None = None) -> None:
+        self._con, self._check = con, check
+
+    def __enter__(self) -> None:
+        self._con.execute("BEGIN IMMEDIATE")
+        if self._check is not None:
+            problems = self._check.verify()
+            if problems:
+                self._con.execute("ROLLBACK")
+                raise Refused(f"{self._check.path} does not verify ({problems[0]}); nothing written: run python -m risk verify")
+
+    def __exit__(self, kind: object, *exc: object) -> None:
+        self._con.execute("ROLLBACK" if kind else "COMMIT")

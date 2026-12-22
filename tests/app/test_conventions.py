@@ -4,12 +4,15 @@ on every suppression and the network guard in every suite. Reads files and parse
 packages, so it runs in the root suite and covers app, backtest, hpo and marketdata."""
 
 import ast
+import contextlib
 import io
 import json
 import re
 import sys
 import tokenize
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 # The docs that describe the repo as it is, with the analyst and risk TDDs, whose claims about the shipped files must hold too.
@@ -150,7 +153,7 @@ def test_raw_writes():
     """app/, backtest/, marketdata/ and portfolio/ write only through app/fileio.py or its copies, marketdata/files.py and
     portfolio/files.py (atomic, retried, named in errors), apart from RAW_WRITERS (CONVENTIONS §3)."""
     found = []
-    for top in ("app", "backtest", "marketdata", "portfolio"):
+    for top in ("app", "backtest", "marketdata", "portfolio", "risk"):  # risk writes only its SQLite file, through sqlite3
         for f in sorted((REPO / top).rglob("*.py")):
             path = f.relative_to(REPO).as_posix()
             if path not in RAW_WRITERS and ".venv" not in f.parts:
@@ -199,6 +202,21 @@ def test_the_portfolios_copies_keep_apps_exit_codes_and_charges():
     for n in (0.0, 1.0, 99.5, 2_000.0, 20_000.0, 123_456.78, 5_000_000.0):
         assert (charges.buy_charges(c, n), charges.sell_charges(c, n)) == (costs.buy_charges(c, n), costs.sell_charges(c, n)), n
 
+
+def test_the_risk_managers_copy_keeps_apps_exit_codes():
+    """risk/errors.py is the standalone risk manager's copy of app/cli.py's exit codes, exceptions, parser and mapping (standalone
+    like the portfolio, ADR portfolio-0011): the same codes, the same mapping, and the parser's usage error is 1 and --help 0."""
+    from app import cli
+    from risk import errors
+
+    assert (errors.OK, errors.FAILED, errors.BUSY, errors.GATE) == (cli.OK, cli.FAILED, cli.BUSY, cli.GATE)
+    assert [errors.exit_code(e("x")) for e in (errors.Busy, errors.Gate, errors.Refused, ValueError)] == [2, 3, 1, 1]
+    assert [cli.exit_code(e("x")) for e in (cli.Busy, cli.Gate, cli.Refused, ValueError)] == [2, 3, 1, 1]
+    for argv, code in ((["--bogus"], errors.FAILED), (["--help"], errors.OK)):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit) as done:
+            errors.parser("risk").parse_args(argv)
+        assert done.value.code == code
+
 def _sources(*tops: str) -> list[tuple[str, str]]:
     """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
     return [(f.relative_to(REPO).as_posix(), f.read_text(encoding="utf-8")) for top in tops for f in sorted((REPO / top).rglob("*.py"))
@@ -235,12 +253,12 @@ def _layer_breaks(path: str, source: str) -> list[str]:
         bad = {n for n in names if n.split(".")[0] == "hpo"}
     elif top == "marketdata":  # at most app.cli and app.fileio
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"} or (n.split(".")[0] == "app" and not _within(n, ("app.cli", "app.fileio")))}
-    elif top == "portfolio":  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
+    elif top in ("portfolio", "risk"):  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
         bad = {n for n in names if n.split(".")[0] in {"app", "backtest", "hpo"}
                or (n.split(".")[0] == "marketdata" and n != "marketdata" and not _within(n, ("marketdata.api",)))}
     else:
         bad = set()
-    if top in ("app", "backtest", "hpo"):  # the portfolio through its public API, adapters, simulator and pure core only
+    if top in ("app", "backtest", "hpo", "risk"):  # the portfolio through its public API, adapters, simulator and pure core only
         bad |= {n for n in names if n.split(".")[0] == "portfolio" and n != "portfolio"
                 and not _within(n, ("portfolio.api", "portfolio.adapters", "portfolio.sim", "portfolio.core"))}
     return [f"{path}: imports {n}" for n in sorted(bad)]
@@ -252,7 +270,7 @@ def test_layers():
     tests/portfolio/test_boundary.py); the
     others reach the portfolio through portfolio.api, its adapters, its simulator and its pure core, never its store, services or
     config."""
-    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") for b in _layer_breaks(path, source)] == []
+    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk") for b in _layer_breaks(path, source)] == []
 
 
 def test_layers_catch_what_they_check():
@@ -263,13 +281,16 @@ def test_layers_catch_what_they_check():
            ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/x.py", "from app.cli import Busy"), ("marketdata/x.py", "from app import shared"),
            ("portfolio/x.py", "from marketdata.errors import Busy"), ("portfolio/x.py", "from marketdata.services import schedule"),
            ("app/x.py", "from portfolio.store import replay"), ("app/x.py", "from portfolio import config"),
-           ("backtest/x.py", "import portfolio.services.sync")]
+           ("backtest/x.py", "import portfolio.services.sync"), ("risk/x.py", "from app.cli import Busy"), ("risk/x.py", "import backtest"),
+           ("risk/x.py", "from hpo.core import files"), ("risk/x.py", "from portfolio.store.sqlite import SqliteStore"),
+           ("risk/x.py", "from marketdata.storage import lock")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
     good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
             ("portfolio/x.py", "from portfolio.errors import Busy"), ("portfolio/x.py", "from marketdata.api import Busy, MarketData"),
             ("marketdata/x.py", "from app.fileio import write_text_atomic"),
-            ("app/x.py", "from portfolio.api import Event, open_portfolio"), ("backtest/x.py", "from portfolio.core.lots import Lot")]
+            ("app/x.py", "from portfolio.api import Event, open_portfolio"), ("backtest/x.py", "from portfolio.core.lots import Lot"),
+            ("risk/x.py", "from risk.errors import Refused"), ("risk/x.py", "from portfolio.api import open_portfolio")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
 
@@ -288,7 +309,7 @@ def _literal_exits(path: str, source: str) -> list[str]:
 
 def test_no_literal_exit():
     """Exit codes come from app/cli.py (CONVENTIONS §1): no sys.exit(<int>) or SystemExit(<int>) anywhere else."""
-    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") if path != "app/cli.py"
+    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk") if path != "app/cli.py"
             for e in _literal_exits(path, source)] == []
 
 
@@ -314,7 +335,7 @@ def _suppressions_without_reason(path: str, source: str) -> list[str]:
 
 def test_exceptions_have_reasons():
     """Every suppression gives its reason at the site: a `# noqa: <CODE> <reason>` comment, or a reason in an allowlist here."""
-    assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "tests")
+    assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk", "tests")
             for s in _suppressions_without_reason(path, source)] == []
     assert all(isinstance(reason, str) and reason.strip() for reason in RAW_WRITERS.values())
 
