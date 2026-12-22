@@ -1,7 +1,9 @@
 """Which part of the portfolio a broker fill belongs to (design §6.5). Pure: reads the book, changes nothing.
 
-- A buy goes to the strategy part when an open BUY intent names the ticker for the fill's day (execution day <= day <= expiry)
-  or the strategy part already holds the ticker; otherwise to the own part.
+- A buy belongs to the strategy part while the stock is on the strategy's buy list, and for 1 trading day after it leaves,
+  up to the quantity the signal asks for: the governing BUY intent (the newest listing, `Book.buy_intent`) and what its
+  strategy-part fills have not yet covered. The first signal day that no longer lists it starts that last day; the intent's
+  expiry still ends it. Shares above that go to the own part, as does any buy with no intent.
 - A sell comes from the strategy part when an open SELL intent names the ticker; otherwise from the own part if it holds the
   ticker; otherwise from the strategy part, flagged SELL_WITHOUT_SIGNAL.
 - A symbol in ignore (the portfolio config's ignoreSymbols) always goes to the own part.
@@ -9,8 +11,11 @@
 A wrong guess is fixed with one row in moves.csv (a Move event), never by editing the record.
 """
 
+from collections.abc import Callable
+
 from portfolio.core.book import Book
-from portfolio.core.events import SIDES
+
+NextDay = Callable[[str], str]  # the trading day after a day
 
 
 def has_intent(book: Book, side: str, ticker: str, day: str) -> bool:
@@ -19,14 +24,29 @@ def has_intent(book: Book, side: str, ticker: str, day: str) -> bool:
                for e in book.open_intents(day))
 
 
-def route(side: str, ticker: str, day: str, book: Book, ignore: frozenset[str] = frozenset()) -> tuple[str, list[str]]:
-    """(part, flags) of a fill of side ("BUY" or "SELL") in ticker on day."""
-    if side not in SIDES:
-        raise ValueError(f"side {side!r}: expected one of {SIDES}")
+def buy_room(book: Book, ticker: str, day: str, next_day: NextDay, ignore: frozenset[str] = frozenset()) -> int:
+    """Shares of ticker the strategy part may still buy on day (0 when none)."""
+    x = None if ticker in ignore else book.buy_intent(ticker, day)
+    if x is None or day > x.get("expires"):
+        return 0
+    left = book.intent_left.get(x.key, 0) - sum(int(e.get("qty")) for e in book.pending  # this session's fills, not yet covered
+                                                 if e.part == "strategy" and e.kind == "Buy" and e.get("ticker") == ticker)
+    dropped = book.dropped_on(x)
+    if dropped is not None and day > next_day(next_day(dropped)):  # it left the list at the next open; one more trading day
+        return 0
+    return max(0, left)
+
+
+def split_buy(book: Book, ticker: str, day: str, qty: int, next_day: NextDay, ignore: frozenset[str] = frozenset()) -> list[tuple[str, int]]:
+    """[(part, shares)] of a buy of qty: the strategy part up to its room, the rest to the own part."""
+    mine = min(qty, buy_room(book, ticker, day, next_day, ignore))
+    return [(part, n) for part, n in (("strategy", mine), ("own", qty - mine)) if n > 0]
+
+
+def route_sell(ticker: str, day: str, book: Book, ignore: frozenset[str] = frozenset()) -> tuple[str, list[str]]:
+    """(part, flags) of a sale of ticker on day."""
     if ticker in ignore:
         return "own", []
-    if side == "BUY":
-        return ("strategy" if has_intent(book, "BUY", ticker, day) or book.held(ticker, "strategy") > 0 else "own"), []
     if has_intent(book, "SELL", ticker, day):
         return "strategy", []
     if book.held(ticker, "own") > 0:

@@ -32,7 +32,7 @@ from portfolio.adapters.angelone import BrokerError, LoginFailed, nse_symbol, ob
 from portfolio.core.events import Event
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.reconcile import reconcile
-from portfolio.core.routing import route
+from portfolio.core.routing import route_sell, split_buy
 from portfolio.services import exports, inputs
 from portfolio.store import replay
 from portfolio.store.sqlite import writer_lock
@@ -298,15 +298,23 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
     for f in fills:
         groups.setdefault((f["ticker"], f["side"]), []).append(f)
     without_signal = set()
+    next_day = market.next_trading_day
     for (ticker, side), rows in sorted(groups.items(), key=lambda kv: (kv[0][1] != "BUY", kv[0])):  # buys first, as a session settles
-        part, flags = route(side, ticker, today, book, ignore)
-        without_signal.update(flags)
+        if side == "SELL":
+            part, flags = route_sell(ticker, today, book, ignore)
+            without_signal.update(flags)
         for f, cost in zip(rows, charges.group(side, rows), strict=True):
-            value = f["qty"] * f["price"]
-            delta = -(value + cost) if side == "BUY" else value - cost
-            run.add(Event(PORTFOLIO, part, today, "Buy" if side == "BUY" else "Sell", f["key"], {"ticker": ticker, "qty": f["qty"],
-                          "price": f["price"], "charges": cost, "cashDelta": delta, "fillTime": f["fill_time"], "orderId": f["order_id"],
-                          "brokerSymbol": f["broker_symbol"]}, "FILL"))
+            if f["key"] in run.stored:  # booked by an earlier run today: its part was decided then
+                continue
+            # a buy above the signal's quantity is split: the strategy part keeps the fill's key, the rest is "<key>-OWN"
+            parts = split_buy(book, ticker, today, f["qty"], next_day, ignore) if side == "BUY" else [(part, f["qty"])]
+            first = round(cost * parts[0][1] / f["qty"], 2)
+            for i, (p, n) in enumerate(parts):
+                share, value = (first if i == 0 else round(cost - first, 2)), n * f["price"]
+                run.add(Event(PORTFOLIO, p, today, "Buy" if side == "BUY" else "Sell", f["key"] if i == 0 else f"{f['key']}-{p.upper()}",
+                              {"ticker": ticker, "qty": n, "price": f["price"], "charges": share,
+                               "cashDelta": -(value + share) if side == "BUY" else value - share, "fillTime": f["fill_time"],
+                               "orderId": f["order_id"], "brokerSymbol": f["broker_symbol"]}, "FILL"))
     run.settle()
     moves = {k: e for k, e in stored.items() if e.kind == "Move"}
     for e in soft("moves.csv", lambda: inputs.read_moves(inputs_dir / "moves.csv", book, market.close_on, moves, today)):
@@ -321,7 +329,7 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
     if observed is not None:
         adj, adj_lines, held_back, awaiting = reconcile(run.book, observed, today, run_id, last_known_ltp(home / "snapshots", known),
                                                         lambda t: market.day_bar(t, today), ratios, first, ignore, grace_days=grace,
-                                                        waiting_since=awaiting_since(store, today))
+                                                        waiting_since=awaiting_since(store, today), next_day=next_day)
         for e in adj:
             run.add(e)
         run.settle()

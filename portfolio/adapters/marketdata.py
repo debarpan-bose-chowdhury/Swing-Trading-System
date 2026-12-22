@@ -95,6 +95,13 @@ class StoreActions:
     def is_trading_day(self, day: str) -> bool:
         return bool(self.md.calendar().is_trading_day(day))
 
+    def next_trading_day(self, day: str) -> str:
+        """The first trading day after day."""
+        d = date.fromisoformat(day) + timedelta(days=1)
+        while not self.is_trading_day(d.isoformat()):
+            d += timedelta(days=1)
+        return d.isoformat()
+
     def symbols(self) -> frozenset[str]:
         return frozenset(self.md.instruments("equity").symbol)
 

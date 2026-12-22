@@ -34,7 +34,7 @@ from datetime import date
 
 from portfolio.core.book import Book
 from portfolio.core.events import Event
-from portfolio.core.routing import has_intent, route
+from portfolio.core.routing import NextDay, has_intent, split_buy
 
 Bar = tuple[float, float, float]  # the day's low, high and close
 TOLERANCE = 0.01  # the holding's value at the broker within 1% of the book's: a corporate action, not a trade
@@ -81,11 +81,13 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
               last_ltp: Callable[[str], float | None], day_bar: Callable[[str], Bar | None],
               actions: Mapping[str, tuple[float, str]], first_sync: bool, ignore: frozenset[str] = frozenset(),
               tol: float = TOLERANCE, grace_days: int = GRACE_DAYS,
-              waiting_since: Mapping[str, str] | None = None) -> tuple[list[Event], list[str], set[str], dict[str, str]]:
+              waiting_since: Mapping[str, str] | None = None, next_day: NextDay | None = None
+              ) -> tuple[list[Event], list[str], set[str], dict[str, str]]:
     """(events that make book match observed, digest lines, tickers held back, tickers awaiting the store -> the day the wait
     started) for day. observed: ticker -> (qty, average price) at the broker. actions: ticker -> (ratio, ex-date) of the record's
     newest split or bonus from the store (its age decides AWAITING_CREDIT or CREDIT_OVERDUE). waiting_since: the last sync's
-    awaiting map, so a store wait is counted from the first sync that saw the gap."""
+    awaiting map, so a store wait is counted from the first sync that saw the gap. next_day: the trading day after a day (routes a
+    missed buy as a fill is routed; None: a missed buy goes to the own part)."""
     if book.pending:
         raise RuntimeError("reconcile after the session is closed: the book has pending fills")
     events, lines, held_back, waiting = [], [], set(), {}
@@ -132,12 +134,13 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
                 held_back.add(t)
                 continue
             extra = oq - bq
-            part = "own" if unknown else route("BUY", t, day, book, ignore)[0]
+            parts = [("own", extra)] if unknown or next_day is None else split_buy(book, t, day, extra, next_day, ignore)
             source = "UNKNOWN" if unknown else "BROKER_AVG"
-            events.append(Event(book.portfolio, part, day, "Buy", f"ADJ-{day}-{t}-{source}-{part}-{oq}", {"ticker": t, "qty": extra,
-                                "price": price, "charges": 0.0, "cashDelta": -extra * price}, source, run_id))
-            lines.append(f"{'UNSEEDED' if unknown else 'MISSED_BUY'} {t}: book {bq} -> broker {oq}, {extra} share(s) at {price:.2f} "
-                         f"in the {part} part")
+            for part, n in parts:
+                events.append(Event(book.portfolio, part, day, "Buy", f"ADJ-{day}-{t}-{source}-{part}-{oq}", {"ticker": t, "qty": n,
+                                    "price": price, "charges": 0.0, "cashDelta": -n * price}, source, run_id))
+            where = " and ".join(f"{n} in the {part} part" for part, n in parts)
+            lines.append(f"{'UNSEEDED' if unknown else 'MISSED_BUY'} {t}: book {bq} -> broker {oq}, {extra} share(s) at {price:.2f}, {where}")
             continue
         left = bq - oq
         price = last_ltp(t) or ba

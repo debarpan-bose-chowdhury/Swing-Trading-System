@@ -3,6 +3,7 @@ status exit codes, all against a temporary home."""
 
 import json
 import socket
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,9 @@ class Market:
 
     def is_trading_day(self, day):
         return True
+
+    def next_trading_day(self, day):
+        return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 
     def symbols(self):
         return frozenset()

@@ -93,8 +93,23 @@ class Book:
         return q + sum(int(e.get("qty")) * (1 if e.kind == "Buy" else -1) for e in self.pending if e.part == part and e.get("ticker") == ticker)
 
     def open_intents(self, day: str) -> list[Event]:
-        """Intents not voided, not fully filled, whose window (execution date to expiry) has not passed by day."""
-        return [e for e in self.intents.values() if e.get("expires") >= day and self.intent_left.get(e.key, 0) > 0]
+        """Intents not voided, not fully filled, whose window (execution date to expiry) has not passed by day. A BUY intent is
+        open only while it is its ticker's newest and no later signal day has passed it over (see buy_intent)."""
+        return [e for e in self.intents.values() if e.get("expires") >= day and self.intent_left.get(e.key, 0) > 0
+                and (e.get("side") != "BUY" or (self.buy_intent(e.get("ticker"), day) is e and self.dropped_on(e) is None))]
+
+    def buy_intent(self, ticker: str, day: str) -> Event | None:
+        """The strategy's BUY intent that governs ticker on day: the newest (by signal day) whose execution date is on or before
+        day. Each signal day lists the whole buy, so an older listing is replaced, never added to."""
+        found = [e for e in self.intents.values() if e.part == "strategy" and e.get("side") == "BUY" and e.get("ticker") == ticker
+                 and e.get("executionDate") <= day]
+        return max(found, key=lambda e: (e.day, e.key)) if found else None
+
+    def dropped_on(self, intent: Event) -> str | None:
+        """The first signal day (a day with a valuation) after the intent's own whose list no longer names its ticker, or None. A
+        later listing would be a newer intent, so the first signal day after the governing one is the day it left the list."""
+        later = sorted(d for d in self.valuations if d > intent.day)
+        return later[0] if later else None
 
     # --- writing -----------------------------------------------------------------------------------------------
     def apply(self, e: Event) -> list[str]:
@@ -176,7 +191,13 @@ class Book:
         return flags
 
     def _cover_intents(self, t: str, side: str, qty: int, day: str) -> None:
-        """A strategy-part fill covers the open intents of its ticker and side whose window holds its day, oldest first."""
+        """A strategy-part fill covers the open intents of its ticker and side whose window holds its day, oldest first; a buy
+        covers only the governing intent (buy_intent), since a newer listing replaces the older ones."""
+        if side == "BUY":
+            x = self.buy_intent(t, day)
+            if x is not None and day <= x.get("expires"):
+                self.intent_left[x.key] = max(0, self.intent_left.get(x.key, 0) - qty)
+            return
         for x in self.intents.values():
             if qty <= 0:
                 return

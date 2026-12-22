@@ -14,8 +14,13 @@ and risk run apply the live rules directly; the strategy registry serves only th
 ## Decision
 
 Every Angel One holding is recorded, in one of two parts: the strategy part (its cash, NAV and decisions) and Deba's own
-part (valued and shown, never sold or sized by a strategy, holding no cash). Fills are routed by the strategy's open orders
-and holdings; a wrong guess is fixed with a row in `moves.csv`. `ignoreSymbols` always goes to the own part.
+part (valued and shown, never sold or sized by a strategy, holding no cash). Fills are routed by the strategy's open orders;
+a wrong guess is fixed with a row in `moves.csv`. `ignoreSymbols` always goes to the own part.
+
+Buys (Deba, 22 Dec 2026, from the PR 37 review): a buy is the strategy's while the stock is on its buy list, and for 1
+trading day after it leaves, up to the quantity the newest listing asks for (each signal day lists the whole buy, so a newer
+listing replaces an older one); shares above that are the own part's. Holding the stock already no longer makes a buy the
+strategy's.
 
 ## Consequences
 

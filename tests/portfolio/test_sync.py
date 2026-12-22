@@ -3,7 +3,7 @@
 import argparse
 import json
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -74,6 +74,12 @@ class FakeMarket:
 
     def symbols(self):
         return frozenset({"AAA", "BBB", "CCC", "BAJAJ-AUTO"})
+
+    def next_trading_day(self, day):
+        d = date.fromisoformat(day) + timedelta(days=1)
+        while not self.is_trading_day(d.isoformat()):
+            d += timedelta(days=1)
+        return d.isoformat()
 
     def actions(self, tickers, after, upto):
         return [e for e in self.acts if e.get("ticker") in set(tickers) and after < e.day <= upto]
@@ -306,7 +312,7 @@ def test_failed_tradebook_is_partial_and_the_next_run_reconciles_by_difference(e
     assert r.status() == "partial"
     env.market.closes_by[("AAA", WED)] = 108.0
     r = env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 14, 102.0)]))  # Tuesday's 4 shares were never fetched
-    assert any(line.startswith("MISSED_BUY AAA") for line in r.lines) and env.book().held("AAA") == 14
+    assert any(line.startswith("MISSED_BUY AAA") for line in r.lines) and (env.book().held("AAA"), env.book().held("AAA", "own")) == (10, 4)
 
 
 def test_a_sale_and_a_missed_buy_of_one_ticker_on_one_day_replay_alike(env):
@@ -314,7 +320,8 @@ def test_a_sale_and_a_missed_buy_of_one_ticker_on_one_day_replay_alike(env):
     env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
     env.market.closes_by[("AAA", TUE)] = 104.0
     env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 104.0, "2")], holdings=[hold("AAA-EQ", 10, 104.0)]))
-    assert env.book().held("AAA") == 10 and env.store.verify().ok
+    # the 4 shares bought back are above the signal's 10 (all filled on Monday): Deba's part
+    assert (env.book().held("AAA"), env.book().held("AAA", "own")) == (6, 4) and env.store.verify().ok
 
 
 def test_missed_trading_days_are_listed(env):
@@ -432,3 +439,15 @@ def test_a_go_live_day_split_of_an_unseeded_holding_is_inferred_not_left_owed(en
     for day in (WED, "2026-09-24", "2026-09-25", "2026-09-28"):
         lines += env.day(day, FakeBroker(holdings=[hold("AAA-EQ", 20, 50.0), hold("BBB-EQ", 5, 100.0)])).lines
     assert env.book().held("AAA", "own") == 20 and not any(line.startswith("CREDIT_OVERDUE") for line in lines)
+
+
+def test_a_buy_above_the_signal_is_split_and_a_rerun_books_it_once(env):
+    env.intent("AAA", "BUY", 6)
+    broker = FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)])
+    env.day(MON, broker)
+    b = env.book()
+    assert (b.held("AAA"), b.held("AAA", "own")) == (6, 4)
+    total = AppCharges(COSTS).group("BUY", [{"qty": 10, "price": 100.0}])[0]
+    assert round(sum(float(e.get("charges")) for _, e in env.store.events("live") if e.kind == "Buy"), 2) == round(total, 2)
+    env.day(MON, broker, force=True)
+    assert (env.book().held("AAA"), env.book().held("AAA", "own")) == (6, 4)

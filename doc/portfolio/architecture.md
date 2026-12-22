@@ -106,10 +106,12 @@ start-up and at log-on, so a day is synced at least once if the PC is on that ev
    store learns late is still booked, once by its key, each on the lots bought before its ex-date. The first sync books the
    seeded tickers' actions with the go-live day as their ex-date: the seeded holdings do not show them yet. A store split or
    bonus for a ticker with an inferred split dated on or after its ex-date reverses that one first (ADR 0009).
-5. The day's NSE delivery fills, routed to a part (`core/routing.py`): a buy goes to the strategy part when an open buy
-   order or a strategy holding names the ticker, else to your own part; a sale comes from the strategy part when an open
-   sell order names it, else from your own part if it holds it, else from the strategy part, flagged. Charges per
-   (ticker, day, side) group, split by value.
+5. The day's NSE delivery fills, routed to a part (`core/routing.py`): a buy is the strategy part's while the stock is on
+   its buy list and for 1 trading day after it leaves, up to the quantity the newest listing asks for; shares above that,
+   and any buy with no listing, are your own part's (a fill split in two keeps its key for the strategy share and adds
+   `-OWN` for the rest). A sale comes from the strategy part when an open sell order names it, else from your own part if it
+   holds it, else from the strategy part, flagged. Charges per (ticker, day, side) group, split by value. A missed buy found
+   by reconcile is routed the same way.
 6. Moves and corrections from the input files.
 7. Reconcile the book with Angel One's holdings by quantity (`core/reconcile.py`): MISSED_BUY, MISSED_SELL, UNSEEDED,
    UNPRICED held back unbooked, and for a gap a split or bonus explains AWAITING_CREDIT, CREDIT_OVERDUE, AWAITING_STORE or,
