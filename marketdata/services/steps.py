@@ -54,16 +54,11 @@ def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: s
             renamed.append((holder[isin], symbol, day))
     if older:  # before the upsert, so the older symbol is known as one and doesn't rename the instrument back
         w.add_links(pd.DataFrame(older, columns=["old", "new", "date"]), ISIN_SOURCE, inferred=True)
-    stored, refused = set(), set()
-    try:
-        stored = set(w.upsert_instruments(instruments))
-    except ValueError:
-        for inst in instruments:  # one at a time, so one refusal doesn't drop the day
-            try:
-                stored |= set(w.upsert_instruments([inst]))
-            except ValueError as exc:
-                refused.add(inst.symbol)
-                run.issue(w, "instrument_refused", str(exc), symbol=inst.symbol, day=day)
+    stored, refusals = upsert_apart(w, instruments, run.refused_before)
+    run.refused_before = set(refusals)
+    for inst, reason in refusals.items():
+        run.issue(w, "instrument_refused", reason, symbol=inst.symbol, day=day)
+    refused = {inst.symbol for inst in refusals}
     for links, inferred in ((seen, False), (renamed, True)):
         if links:
             w.add_links(pd.DataFrame(links, columns=["old", "new", "date"]), ISIN_SOURCE, inferred=inferred)
@@ -71,6 +66,34 @@ def store_instruments(run: Run, w: Writer, instruments: list[Instrument], day: s
         w.keep_one_link([(o, n) for o, n, _ in seen + renamed + older], ISIN_SOURCE)
     if seen:
         w.drop_links([(o, n) for o, n, _ in seen], NSE_SOURCE)
+    return stored, refused
+
+
+def upsert_apart(w: Writer, instruments: list[Instrument], suspects: set[Instrument]) -> tuple[set[str], dict[Instrument, str]]:
+    """Upsert instruments so that one the store refuses (ValueError) doesn't drop the others: the ones not refused last time (suspects:
+    the previous call's refusals) go in one upsert, halved until each refusal stands alone, then each suspect on its own. Every
+    upsert rebuilds the store's symbol index, so a day pass that went one at a time after a refusal spent minutes a session. A
+    suspect accepted now comes after the rest, so a contract on it (an underlying refused last time) waits for the next call.
+    Returns (the symbols stored, each instrument refused -> the reason)."""
+    stored: set[str] = set()
+    refused: dict[Instrument, str] = {}
+
+    def halves(batch: list[Instrument]) -> None:
+        if not batch:
+            return
+        try:
+            stored.update(w.upsert_instruments(batch))
+        except ValueError as exc:
+            if len(batch) == 1:
+                refused[batch[0]] = str(exc)
+                return
+            halves(batch[: len(batch) // 2])
+            halves(batch[len(batch) // 2 :])
+
+    halves([i for i in instruments if i not in suspects])
+    for inst in instruments:
+        if inst in suspects:
+            halves([inst])
     return stored, refused
 
 

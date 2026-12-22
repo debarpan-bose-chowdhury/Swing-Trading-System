@@ -20,6 +20,7 @@ from types import TracebackType
 
 from marketdata.config import CalendarRef, SourceSet, orders
 from marketdata.core.calendar import IST
+from marketdata.core.models import Instrument
 from marketdata.core.validate import DAY_SYMBOL, Rejection
 from marketdata.errors import BUSY, FAILED, GATE, OK, Busy
 from marketdata.providers.http import CallRecord
@@ -124,6 +125,7 @@ class Run:
         self.failed: list[str] = []
         self.notes: list[str] = []
         self.counts: Counter = Counter()  # issues logged, by kind
+        self.refused_before: set[Instrument] = set()  # the instruments the store refused at the last steps.store_instruments: tried apart next time
         self.stored = False  # a step committed data
         self.ended = False  # finish_run has set the run's status and ended its mark
         store.start_run(self.run_id)  # readers see the store is being written until finish()
