@@ -22,6 +22,7 @@ DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "d
 RAW_WRITERS = {
     "app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file",
     "marketdata/files.py": "marketdata's copy of the writer (standalone, ADR marketdata-0005; the contract test keeps it equal)",
+    "portfolio/files.py": "the portfolio's copy of the writer (standalone, ADR portfolio-0011; the contract test keeps it equal)",
 }
 WRITE_MODES = re.compile(r"[wax+]")
 FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml", "sqlite"}
@@ -146,8 +147,8 @@ def _raw_writes(path: str, source: str) -> list[str]:
 
 
 def test_raw_writes():
-    """app/, backtest/, marketdata/ and portfolio/ write only through app/fileio.py or marketdata's copy, marketdata/files.py (atomic,
-    retried, named in errors), apart from RAW_WRITERS (CONVENTIONS §3)."""
+    """app/, backtest/, marketdata/ and portfolio/ write only through app/fileio.py or its copies, marketdata/files.py and
+    portfolio/files.py (atomic, retried, named in errors), apart from RAW_WRITERS (CONVENTIONS §3)."""
     found = []
     for top in ("app", "backtest", "marketdata", "portfolio"):
         for f in sorted((REPO / top).rglob("*.py")):
@@ -178,9 +179,25 @@ def test_fileio_imports_only_the_standard_library_and_the_cli():
 def test_read_json_is_defined_once():
     """One name, one contract (CONVENTIONS §3): read_json is app/fileio.py's strict reader; the tolerant one for state files is
     read_json_or_none, so a new config read can't pick up the tolerant one by its name. marketdata/files.py is marketdata's copy
-    of the same strict reader (standalone, ADR marketdata-0005)."""
-    defined = [path for path, source in _sources("app", "backtest", "hpo", "marketdata") if re.search(r"^def read_json\(", source, re.M)]
-    assert defined == ["app/fileio.py", "marketdata/files.py"]
+    of the same strict reader (standalone, ADR marketdata-0005), and portfolio/files.py the portfolio's (ADR portfolio-0011)."""
+    defined = [path for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") if re.search(r"^def read_json\(", source, re.M)]
+    assert defined == ["app/fileio.py", "marketdata/files.py", "portfolio/files.py"]
+
+
+def test_the_portfolios_copies_keep_apps_exit_codes_and_charges():
+    """portfolio/errors.py and portfolio/core/charges.py are the standalone portfolio's copies of app/cli.py's exit codes and app's
+    cost formula (ADR portfolio-0011): the same codes, and the same charges for both sides on a spread of order values."""
+    from app import cli
+    from app.analyst import costs
+    from app.analyst.common import load_config
+    from portfolio import errors
+    from portfolio.core import charges
+
+    assert (errors.OK, errors.FAILED, errors.BUSY, errors.GATE) == (cli.OK, cli.FAILED, cli.BUSY, cli.GATE)
+    assert [errors.exit_code(e("x")) for e in (errors.Busy, errors.Gate, errors.Refused, ValueError)] == [2, 3, 1, 1]
+    c = load_config()["costs"]
+    for n in (0.0, 1.0, 99.5, 2_000.0, 20_000.0, 123_456.78, 5_000_000.0):
+        assert (charges.buy_charges(c, n), charges.sell_charges(c, n)) == (costs.buy_charges(c, n), costs.sell_charges(c, n)), n
 
 def _sources(*tops: str) -> list[tuple[str, str]]:
     """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
@@ -216,10 +233,11 @@ def _layer_breaks(path: str, source: str) -> list[str]:
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata", "portfolio"} - copied}
     elif top == "backtest":
         bad = {n for n in names if n.split(".")[0] == "hpo"}
-    elif top in ("marketdata", "portfolio"):  # at most app.cli and app.fileio (portfolio: and the cost model in its adapter)
-        allowed = ("app.cli", "app.fileio") + (("app.analyst.costs",) if path == "portfolio/adapters/app_costs.py" else ())
-        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"}
-               or (n.split(".")[0] == "app" and not _within(n, allowed) and not (n == "app.analyst" and "app.analyst.costs" in allowed))}
+    elif top == "marketdata":  # at most app.cli and app.fileio
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"} or (n.split(".")[0] == "app" and not _within(n, ("app.cli", "app.fileio")))}
+    elif top == "portfolio":  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
+        bad = {n for n in names if n.split(".")[0] in {"app", "backtest", "hpo"}
+               or (n.split(".")[0] == "marketdata" and n != "marketdata" and not _within(n, ("marketdata.api",)))}
     else:
         bad = set()
     if top in ("app", "backtest", "hpo"):  # the portfolio through its public API, adapters, simulator and pure core only
@@ -229,8 +247,9 @@ def _layer_breaks(path: str, source: str) -> list[str]:
 
 
 def test_layers():
-    """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ and portfolio/ use at most app.cli and
-    app.fileio (portfolio's cost-model adapter also app.analyst.costs; its own rules are in tests/portfolio/test_boundary.py); the
+    """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ uses at most app.cli and app.fileio;
+    portfolio/ nothing from app, backtest or hpo and marketdata only through marketdata.api (its own rules are in
+    tests/portfolio/test_boundary.py); the
     others reach the portfolio through portfolio.api, its adapters, its simulator and its pure core, never its store, services or
     config."""
     assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") for b in _layer_breaks(path, source)] == []
@@ -241,14 +260,15 @@ def test_layers_catch_what_they_check():
     bad = [("app/x.py", "from backtest import run"), ("app/x.py", "import hpo.core"), ("backtest/x.py", "from hpo.core import files"),
            ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.shared import market"), ("marketdata/x.py", "import backtest"),
            ("portfolio/x.py", "from app.shared import market"), ("portfolio/x.py", "import backtest.run"), ("portfolio/x.py", "from app.analyst import costs"),
-           ("portfolio/adapters/app_costs.py", "from app.analyst import ledger"), ("marketdata/x.py", "from app import shared"),
+           ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/x.py", "from app.cli import Busy"), ("marketdata/x.py", "from app import shared"),
+           ("portfolio/x.py", "from marketdata.errors import Busy"), ("portfolio/x.py", "from marketdata.services import schedule"),
            ("app/x.py", "from portfolio.store import replay"), ("app/x.py", "from portfolio import config"),
            ("backtest/x.py", "import portfolio.services.sync")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
     good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
-            ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/adapters/app_costs.py", "from app.analyst import costs"),
-            ("portfolio/x.py", "from app.cli import Busy"), ("marketdata/x.py", "from app.fileio import write_text_atomic"),
+            ("portfolio/x.py", "from portfolio.errors import Busy"), ("portfolio/x.py", "from marketdata.api import Busy, MarketData"),
+            ("marketdata/x.py", "from app.fileio import write_text_atomic"),
             ("app/x.py", "from portfolio.api import Event, open_portfolio"), ("backtest/x.py", "from portfolio.core.lots import Lot")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
@@ -321,7 +341,7 @@ def test_every_image_with_marketdata_finds_the_store_at_the_market_images_path()
     user created with --no-create-home."""
     home = re.compile(r"^\s*(?:ENV\s+)?MARKETDATA_HOME=(\S+)", re.M)
     images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY marketdata ", f.read_text(encoding="utf-8"), re.M)}
-    assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.risk"} <= set(images)
+    assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.risk", "Dockerfile.portfolio"} <= set(images)
     assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/marketdata"] for name in images}
 
 
@@ -330,7 +350,7 @@ def test_every_image_with_the_portfolio_finds_the_record_at_one_path():
     never in the home of a user created with --no-create-home."""
     home = re.compile(r"^\s*(?:ENV\s+)?PORTFOLIO_HOME=(\S+)", re.M)
     images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY portfolio ", f.read_text(encoding="utf-8"), re.M)}
-    assert {"Dockerfile.analyst", "Dockerfile.risk"} <= set(images)
+    assert {"Dockerfile.analyst", "Dockerfile.risk", "Dockerfile.portfolio"} <= set(images)
     assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/portfolio"] for name in images}
 
 

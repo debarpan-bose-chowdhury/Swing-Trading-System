@@ -72,10 +72,12 @@ environment or `marketdata/credentials.env`, the same account and file the marke
 The record starts fresh: nothing is imported from the old `app/data/analyst/ledger` files, and the risk run's own history
 starts again with it.
 
-1. Pull the branch and update the environment, in the repository folder:
+1. Pull the branch and update the environments, in the repository folder (the portfolio has its own, ADR 0011; the app's
+   still imports it):
    ```
    git pull
    uv sync --frozen
+   uv sync --frozen --project portfolio
    ```
 2. Fill `app/config/seed_positions.csv` with what you held before today (`ticker,qty,entry_date,entry_price`, from contract
    notes) and add a `part` column with `own` on the rows that are yours and not the strategy's (default `strategy`). A holding
@@ -87,13 +89,13 @@ starts again with it.
    longer read: the NAV history is the record's.
 5. Check the inputs (no network, no writes):
    ```
-   .venv\Scripts\python.exe -m portfolio check
+   portfolio\.venv\Scripts\python.exe -m portfolio check
    ```
 6. Run the first sync, then read the record back:
    ```
-   .venv\Scripts\python.exe -m portfolio sync
-   .venv\Scripts\python.exe -m portfolio status
-   .venv\Scripts\python.exe -m portfolio verify
+   portfolio\.venv\Scripts\python.exe -m portfolio sync
+   portfolio\.venv\Scripts\python.exe -m portfolio status
+   portfolio\.venv\Scripts\python.exe -m portfolio verify
    ```
    `status` should show both parts with the quantities Angel One shows, and `verify` should say the record verifies.
 7. Schedule the daily sync (section 5) and, if the old Ledger task is still in Task Scheduler, delete it.
@@ -104,8 +106,8 @@ The sync schedules itself, as the market data update does (ADR 0010). Install th
 in the repository folder:
 
 ```
-.venv\Scripts\python.exe -m portfolio schedule --install
-.venv\Scripts\python.exe -m portfolio schedule --show
+portfolio\.venv\Scripts\python.exe -m portfolio schedule --install
+portfolio\.venv\Scripts\python.exe -m portfolio schedule --show
 ```
 
 The task "Portfolio Sync" runs daily at 16:30 IST and every 30 minutes until 23:30, at start-up and at log-on; a start missed
@@ -119,8 +121,8 @@ failure. After a sync that ran it mails its lines to the `mail` block of `mailFi
 lines (a failure or a partial day that has not changed) is not mailed again. You can also run it by hand:
 
 ```
-.venv\Scripts\python.exe -m portfolio sync
-.venv\Scripts\python.exe -m portfolio sync --force
+portfolio\.venv\Scripts\python.exe -m portfolio sync
+portfolio\.venv\Scripts\python.exe -m portfolio sync --force
 ```
 
 `--force` syncs a day again; nothing is added twice. The risk run waits for a good sync of its day: it is a gate (exit 3,
@@ -153,9 +155,9 @@ nothing.
 ## 8. Check it
 
 ```
-.venv\Scripts\python.exe -m portfolio status
-.venv\Scripts\python.exe -m portfolio status --json
-.venv\Scripts\python.exe -m portfolio verify
+portfolio\.venv\Scripts\python.exe -m portfolio status
+portfolio\.venv\Scripts\python.exe -m portfolio status --json
+portfolio\.venv\Scripts\python.exe -m portfolio verify
 ```
 
 `status` shows the last sync, both parts, cash, ESTIMATED sales awaiting a correction, and whether the record verifies.

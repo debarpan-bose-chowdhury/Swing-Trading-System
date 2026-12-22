@@ -7,12 +7,12 @@ book's state after a run) and `meta` (schema version, and the chain's head so a 
 - Append-only: the code never updates or deletes an event (a test greps for it) and triggers refuse it in the database too.
 - Idempotent: an event whose key its portfolio already holds is skipped, so a rerun adds nothing twice.
 - Hash chain: hash = sha256(prev_hash + canonical(event)), genesis prev "0"*64; a snapshot's hash covers its state and the
-  hash of the event at its seq. A row edited or deleted by hand fails verify, and every append is refused (app.cli.Refused,
+  hash of the event at its seq. A row edited or deleted by hand fails verify, and every append is refused (portfolio.errors.Refused,
   exit 1) until verify passes again. A connection walks the whole chain on its first append and then only the rows after
   the last one it walked (that row is checked unchanged), and every append checks its new snapshot against a replay; `verify`
   walks everything and replays every portfolio against every snapshot. The chain is tamper evidence, not a lock: it does not cover written_at,
   the runs table or someone who rewrites every hash after an edit.
-- WAL mode: one writer, many readers. The writer's run lock is the caller's (app.fileio.exclusive_lock); busy_timeout covers
+- WAL mode: one writer, many readers. The writer's run lock is the caller's (portfolio.files.exclusive_lock); busy_timeout covers
   a reader's brief hold.
 """
 
@@ -26,11 +26,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.cli import Refused
-from app.fileio import exclusive_lock
-from app.fileio import replace as replace_file
 from portfolio.core.events import Event, canonical, thawed, validate
 from portfolio.core.ports import RunRecord, VerifyResult
+from portfolio.errors import Refused
+from portfolio.files import exclusive_lock
+from portfolio.files import replace as replace_file
 from portfolio.store import replay
 
 FILE = "portfolio.sqlite"
@@ -57,8 +57,8 @@ LOCK = "writer.lock"
 
 
 def writer_lock(home: Path) -> AbstractContextManager[None]:
-    """The one-writer lock of a home (app.fileio.exclusive_lock on <home>/writer.lock): every command that appends takes it,
-    so two writers never interleave; app.cli.Busy (exit 2) while another holds it."""
+    """The one-writer lock of a home (portfolio.files.exclusive_lock on <home>/writer.lock): every command that appends takes it,
+    so two writers never interleave; portfolio.errors.Busy (exit 2) while another holds it."""
     return exclusive_lock(check_home(home) / LOCK)
 
 

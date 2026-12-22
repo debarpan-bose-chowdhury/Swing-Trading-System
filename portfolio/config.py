@@ -8,7 +8,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from app.fileio import read_json
+from portfolio.files import read_json
 
 PACKAGED = Path(__file__).with_name("config.json")
 REPO = Path(__file__).resolve().parents[1]

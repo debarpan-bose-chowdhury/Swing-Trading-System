@@ -54,7 +54,9 @@ jobs:
           {"name": "swing-trading-analyst", "language": "python", "dockerfile": "Dockerfile.analyst",
            "role": "batch", "smoke-command": "python -m app.analyst.signals --check"},
           {"name": "swing-trading-risk", "language": "python", "dockerfile": "Dockerfile.risk",
-           "role": "batch", "smoke-command": "python -m app.risk.evaluate --check"}
+           "role": "batch", "smoke-command": "python -m app.risk.evaluate --check"},
+          {"name": "swing-trading-portfolio", "language": "python", "dockerfile": "Dockerfile.portfolio",
+           "role": "batch", "smoke-command": "python -m portfolio --help"}
         ]
     secrets:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}

@@ -22,6 +22,7 @@ from portfolio.core.events import Event
 from portfolio.core.money import Rounding
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.view import PortfolioView, view_of
+from portfolio.errors import Busy, Gate, Refused  # noqa: F401 - public: what the API raises (exit 2, 3, 1)
 from portfolio.store import replay
 
 __all__ = ["Book", "Event", "Portfolio", "PortfolioView", "Rounding", "RunRecord", "charges", "check_cash_flows", "check_inputs", "exists",
@@ -111,22 +112,22 @@ class Portfolio:
         return max(good) if good else None
 
 
-def charges(cfg: Mapping | None = None):  # noqa: ANN201 - adapters.app_costs.AppCharges, imported lazily (the API loads no cost model until asked)
+def charges(cfg: Mapping | None = None):  # noqa: ANN201 - core.charges.Charges, imported lazily (the API loads no cost model until asked)
     """The cost model of the configured costsFile as the sync charges fills; ValueError when it has no costs block."""
-    from app.fileio import read_json
-    from portfolio.adapters.app_costs import AppCharges
+    from portfolio.core.charges import Charges
+    from portfolio.files import read_json
 
     cfg = cfg if cfg is not None else config.load_config()
     costs = read_json(Path(cfg["costsFile"]))
     if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
         raise ValueError(f"{cfg['costsFile']}: no costs block")
-    return AppCharges(costs["costs"])
+    return Charges(costs["costs"])
 
 
 def check_inputs(today: str, env: Mapping[str, str] | None = None) -> list[str]:
     """What a sync will read, read now with no network and no writes: the config, the home, the seed and cash-flow files and the
     cost model. A problem is a ValueError naming it; the returned notes name what only a sync needs (the broker secrets, by name)."""
-    from portfolio.adapters.marketdata import broker_secrets
+    from portfolio.credentials import broker_secrets
     from portfolio.services import inputs
     from portfolio.store.sqlite import check_home
 
@@ -149,7 +150,8 @@ def run_sync(now, log, report, force: bool = False, env: Mapping[str, str] | Non
     from argparse import Namespace
 
     from portfolio.adapters.angelone import AngelOne
-    from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market, reading
+    from portfolio.adapters.marketdata import StoreActions, open_market, reading
+    from portfolio.credentials import broker_secrets
     from portfolio.services.sync import sync
     from portfolio.store.sqlite import SqliteStore
 

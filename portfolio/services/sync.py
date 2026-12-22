@@ -27,12 +27,12 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from app.fileio import write_text_atomic
 from portfolio.adapters.angelone import BrokerError, LoginFailed, nse_symbol, observed_positions, tradebook_rows
 from portfolio.core.events import Event
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.reconcile import reconcile
 from portfolio.core.routing import route_sell, split_buy
+from portfolio.files import write_text_atomic
 from portfolio.services import exports, inputs
 from portfolio.store import replay
 from portfolio.store.sqlite import writer_lock
@@ -175,7 +175,7 @@ def housekeeping(home: Path, today: date, cfg: dict) -> None:
 
 def sync(cfg: dict, now: datetime, log: logging.Logger, report, args, broker, market, store: EventStore, charges) -> None:
     """One sync of the live portfolio on now's day. broker: AngelOne (or a fake); market: adapters.marketdata.StoreActions;
-    charges: adapters.app_costs.AppCharges. The caller opens and closes the store."""
+    charges: core.charges.Charges. The caller opens and closes the store."""
     home, today = Path(cfg["home"]), now.date().isoformat()
     with writer_lock(home):
         _sync(cfg, now, today, home, log, report, args, broker, market, store, charges)

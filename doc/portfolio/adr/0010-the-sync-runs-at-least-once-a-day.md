@@ -18,7 +18,8 @@ then had to estimate the day's trades from the holdings. Market data solved the 
 `python -m portfolio schedule --install` installs the Windows Task Scheduler task "Portfolio Sync", laid out as market data's:
 daily at 16:30 IST (`--at` moves it, up to 23:00) and every 30 minutes until 23:30, at start-up and at log-on, missed starts run as soon as the PC is back,
 no second instance while one runs, restart on failure, run whether or not Deba is logged on. Its action is
-`.venv\Scripts\python.exe -m portfolio sync --scheduled` in the repository folder.
+`.venv\Scripts\python.exe -m portfolio sync --scheduled` in the repository folder (amended by ADR 0011: the portfolio
+environment's own `portfolio\.venv\Scripts\python.exe`).
 
 `sync --scheduled`:
 

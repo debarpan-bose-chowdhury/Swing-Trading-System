@@ -155,7 +155,9 @@ def fake_adapters(monkeypatch, secrets=True):
     monkeypatch.setattr(mdad, "open_market", Store)
     monkeypatch.setattr(mdad, "reading", nullcontext)
     if secrets:
-        monkeypatch.setattr(mdad, "broker_secrets", lambda env=None: {})
+        from portfolio import credentials
+
+        monkeypatch.setattr(credentials, "broker_secrets", lambda env=None: {})
 
 
 def test_sync_through_the_cli_writes_a_log(tmp_path, env, capsys, monkeypatch):
@@ -169,7 +171,7 @@ def test_sync_through_the_cli_writes_a_log(tmp_path, env, capsys, monkeypatch):
 
 
 def test_sync_busy_is_2(tmp_path, env, capsys, monkeypatch):
-    from app.fileio import exclusive_lock
+    from portfolio.files import exclusive_lock
     from portfolio.store.sqlite import LOCK
 
     fake_adapters(monkeypatch)
@@ -179,10 +181,10 @@ def test_sync_busy_is_2(tmp_path, env, capsys, monkeypatch):
 
 
 def test_missing_secrets_are_named_never_their_values(tmp_path, env, capsys, monkeypatch):
-    from portfolio.adapters.marketdata import broker_secrets
+    from portfolio.credentials import broker_secrets
 
     with pytest.raises(ValueError) as err:
-        broker_secrets({"ANGEL_API_KEY": "KEY-SECRET-VALUE", "ANGEL_MPIN": "<set me>", "MARKETDATA_CREDENTIALS": str(tmp_path / "none.env")})
+        broker_secrets({"ANGEL_API_KEY": "KEY-SECRET-VALUE", "ANGEL_MPIN": "<set me>", "PORTFOLIO_CREDENTIALS": str(tmp_path / "none.env")})
     text = str(err.value)
     assert "ANGEL_MPIN" in text and "ANGEL_CLIENT_CODE" in text and "ANGEL_API_KEY" not in text and "KEY-SECRET-VALUE" not in text
 
@@ -201,7 +203,7 @@ def test_scheduled_sync_before_sync_after_does_nothing(tmp_path, env, capsys, mo
 
 
 def test_scheduled_sync_busy_is_0_so_the_next_trigger_retries(tmp_path, env, capsys, monkeypatch):
-    from app.fileio import exclusive_lock
+    from portfolio.files import exclusive_lock
     from portfolio.store.sqlite import LOCK
 
     fake_adapters(monkeypatch)
@@ -211,10 +213,10 @@ def test_scheduled_sync_busy_is_0_so_the_next_trigger_retries(tmp_path, env, cap
 
 
 def mails(monkeypatch, delivered=True):
-    from portfolio.adapters import marketdata as mdad
+    from portfolio.services import mailer
 
     sent = []
-    monkeypatch.setattr(mdad, "send_mail", lambda mail, subject, body, env: sent.append((subject, body)) or delivered)
+    monkeypatch.setattr(mailer, "send", lambda mail, subject, body, env: sent.append((subject, body)) or delivered)
     return sent
 
 
@@ -278,10 +280,10 @@ def test_a_mail_file_that_does_not_read_never_fails_the_sync(tmp_path, env, caps
 
 
 def test_schedule_show_lays_out_the_at_least_once_task(env, capsys, monkeypatch):
-    from portfolio.adapters import marketdata as mdad
+    from portfolio.services import schedule
 
     seen = []
-    monkeypatch.setattr(mdad, "sync_task", lambda action, xml: seen.append((action, xml)) or 0)
+    monkeypatch.setattr(schedule, "show", lambda xml=None: seen.append(("show", xml)) or 0)
     assert cli.main(["schedule", "--show", "--at", "17:00"], env={**env, "USERNAME": "deba", "USERDOMAIN": "BEAST"}) == 0
     action, xml = seen[0]
     assert action == "show"
@@ -291,3 +293,22 @@ def test_schedule_show_lays_out_the_at_least_once_task(env, capsys, monkeypatch)
     assert cli.main(["schedule"], env=env) == 1  # one of --install, --show, --remove is needed
     assert "<Duration>PT6H30M</Duration>" in xml  # from 17:00, retries until 23:30
     assert cli.main(["schedule", "--show", "--at", "23:15"], env=env) == 1 and "start it by 23:00" in capsys.readouterr().err
+
+
+def test_the_task_runs_the_portfolio_environments_own_python(env):
+    from portfolio.services import schedule
+
+    xml = schedule.task_xml(schedule.python_cmd(cli.config.REPO, on_windows=True), cli.config.REPO, "16:30")
+    assert "portfolio\\.venv\\Scripts\\python.exe" in xml.replace("/", "\\")
+
+
+def test_secrets_come_from_the_credentials_file_the_environment_names_and_the_environment_wins(tmp_path):
+    from portfolio.credentials import broker_secrets
+
+    f = tmp_path / "credentials.env"
+    f.write_text("# keys\nANGEL_API_KEY=file-key\nANGEL_CLIENT_CODE='C1'\nANGEL_MPIN=<set me>\nANGEL_TOTP_SECRET=T\nSMTP_USER=x\n", encoding="utf-8")
+    got = broker_secrets({"MARKETDATA_CREDENTIALS": str(f), "ANGEL_MPIN": "1234", "ANGEL_TOTP_SECRET": "env-T"})
+    assert got == {"ANGEL_API_KEY": "file-key", "ANGEL_CLIENT_CODE": "C1", "ANGEL_MPIN": "1234", "ANGEL_TOTP_SECRET": "env-T"}
+    other = tmp_path / "mine.env"
+    other.write_text("ANGEL_API_KEY=k2\nANGEL_CLIENT_CODE=c2\nANGEL_MPIN=m2\nANGEL_TOTP_SECRET=t2\n", encoding="utf-8")
+    assert broker_secrets({"PORTFOLIO_CREDENTIALS": str(other), "MARKETDATA_CREDENTIALS": str(f)})["ANGEL_API_KEY"] == "k2"

@@ -42,7 +42,8 @@ def read_account(bench: Bench) -> tuple[Account, tuple[str, ...]]:
     closes and recent actions. Returns the account and the secret values (kept in memory only, to mask and to look for)."""
     from portfolio import config
     from portfolio.adapters.angelone import AngelOne, observed_positions, tradebook_rows
-    from portfolio.adapters.marketdata import StoreActions, broker_secrets, open_market
+    from portfolio.adapters.marketdata import StoreActions, open_market
+    from portfolio.credentials import broker_secrets
 
     env = {**os.environ, **bench.env}
     cfg = config.load_config(env=env)

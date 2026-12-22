@@ -8,7 +8,7 @@ the record is the event log, and editing a copy changes nothing (notes go in inp
   own date), with Deba's notes, reason and tags from notes.csv by trade_id.
 - nav.csv: the strategy's NAV rows (the day's Valued events). cash.csv: the strategy part's external flows and dividends.
 
-Written atomically (app.fileio) as utf-8 with a BOM, so Excel opens them with the right characters.
+Written atomically (portfolio.files) as utf-8 with a BOM, so Excel opens them with the right characters.
 """
 
 import csv
@@ -16,9 +16,9 @@ import io
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from app.fileio import write_text_atomic
 from portfolio.core.book import Book
 from portfolio.core.view import PortfolioView, view_of
+from portfolio.files import write_text_atomic
 from portfolio.services.inputs import read_notes
 
 HOLDING_COLS = ("part", "ticker", "qty", "avg_cost", "opened", "days_held", "close", "value", "unrealised_pnl", "unrealised_pct", "source", "priced")

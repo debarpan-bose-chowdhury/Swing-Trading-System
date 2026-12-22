@@ -20,6 +20,7 @@ portfolio/
     book.py      Book: the state of one portfolio; fold(events) moves it; snapshot()/restore()
     money.py     Rounding: PER_FILL (live, shadow) or PER_SESSION (the backtest's compat mode)
     valuation.py positions value, NAV row, external flow, time-weighted index, NAV jump
+    charges.py   Charges: Angel One's delivery charges per (ticker, day, side) group (a copy of the app's formula)
     view.py      PortfolioView, the read-only snapshot a strategy gets
     routing.py   which part a broker fill belongs to
     reconcile.py the book against the broker's quantities -> adjustment events
@@ -29,27 +30,33 @@ portfolio/
     replay.py    load a book from the newest snapshot plus the events after it; as of a day; check a snapshot
   adapters/      the only modules that touch the outside
     angelone.py  the read-only Angel One client and its readers (tradebook rows, observed holdings, NSE symbols)
-    marketdata.py StoreActions (corporate actions, closes, the calendar), and the sync task and mail through marketdata
-    app_costs.py AppCharges: the app's one cost model, charged per (ticker, day, side) group
+    marketdata.py StoreActions (corporate actions, closes, the calendar) through marketdata.api only
   services/
     sync.py      the daily broker sync
     inputs.py    your input files (cash flows, seed, moves, corrections, notes)
     exports.py   the Excel copies
+    schedule.py  the "Portfolio Sync" Windows task (its own copy of market data's layout)
+    mailer.py    the sync's digest by mail
   api.py         the public entry point (open_portfolio, run_sync, check_inputs, exists)
   sim.py         SimLedger: the backtest's ledger over the same core
   cli.py         python -m portfolio sync [--scheduled] | schedule | status | verify | export | check
+  errors.py      exit codes, Busy, Gate, Refused, the parser (a copy of app/cli.py)
+  files.py       atomic writer, strict JSON reader, the writer lock (a copy of app/fileio.py)
+  credentials.py the Angel One secrets: environment, then the one credentials file
+  pyproject.toml, uv.lock  its own environment (ADR 0011); Dockerfile.portfolio at the root builds its image
   config.py, config.json  settings and the PORTFOLIO_CONFIG overlay
 ```
 
 ## 3. Boundaries
 
 - `portfolio/core` imports only the standard library (`tests/portfolio/test_boundary.py`).
-- The rest of `portfolio/` imports the standard library, pandas and requests, `app.cli` and `app.fileio`; the cost model
-  only in `adapters/app_costs.py`, and `marketdata` only in `adapters/marketdata.py`.
+- The rest of `portfolio/` imports the standard library, pandas and requests, and `marketdata.api` only in
+  `adapters/marketdata.py`; nothing from `app/` (ADR 0011). Its copies of app's exit codes, writer and lock, and charge
+  formula are checked against the originals (`tests/hpo/test_fileio_contract.py`, `tests/app/test_conventions.py`).
 - `app/`, `backtest/` and `hpo/` reach the portfolio through `portfolio.api`, its adapters, `portfolio.sim` and the pure
   core, never its store, services or config (`tests/app/test_conventions.py`, `test_layers`). In the live app,
   `app.shared.record` is the one module that turns the record into the frames the risk run and the evaluator read.
-- No new package: SQLite is in the standard library.
+- No new package: SQLite is in the standard library. Its own environment pins the root lock's versions.
 
 ## 4. The events
 

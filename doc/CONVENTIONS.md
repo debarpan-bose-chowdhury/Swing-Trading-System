@@ -72,7 +72,7 @@ All writes in `app/`, `backtest/` and `marketdata/` go through `app/fileio.py` (
   - `app/cli.py` imports only the stdlib; `app/fileio.py` only the stdlib and `app.cli` (for `Busy`).
   - `hpo/core` imports only the stdlib, numpy, pandas and optuna (ADR hpo-0007).
   - `marketdata/` imports at most `app.cli` and `app.fileio`; if fully standalone, it records an exception and joins the contract tests.
-  - `portfolio/` imports at most `app.cli` and `app.fileio`, the cost model only in `portfolio/adapters/app_costs.py` and `marketdata` only in `portfolio/adapters/marketdata.py`; `portfolio/core` imports only the stdlib (ADR portfolio-0008).
+  - `portfolio/` is standalone (ADR portfolio-0011): nothing from `app/`, `backtest/` or `hpo/`, and `marketdata.api` only, only in `portfolio/adapters/marketdata.py`; it keeps its own copies of the exit codes, the writer and lock, and the charge formula, joined to the contract tests; `portfolio/core` imports only the stdlib (ADR portfolio-0008).
   - `app`, `backtest` and `hpo` reach the portfolio only through `portfolio.api`, `portfolio.adapters`, `portfolio.sim` and `portfolio.core`, never its store, services or config.
 - **One implementation per rule** (calendar, drawdown, costs, targets, the portfolio record); a second copy is deleted or recorded as an exception.
 - **No third HTML report renderer.**

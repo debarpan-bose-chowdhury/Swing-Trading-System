@@ -2,11 +2,11 @@
 
 import pytest
 
-from app.cli import Busy
-from app.fileio import exclusive_lock
 from portfolio.api import open_portfolio
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
+from portfolio.errors import Busy
+from portfolio.files import exclusive_lock
 from portfolio.store.sqlite import LOCK
 
 

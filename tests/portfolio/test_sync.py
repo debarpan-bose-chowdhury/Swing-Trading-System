@@ -8,20 +8,19 @@ from pathlib import Path
 
 import pytest
 
-from app.analyst.common import load_config
-from app.cli import Busy
-from app.fileio import exclusive_lock
 from portfolio.adapters.angelone import BrokerError, LoginFailed
-from portfolio.adapters.app_costs import AppCharges
+from portfolio.core.charges import Charges
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
+from portfolio.errors import Busy
+from portfolio.files import exclusive_lock
 from portfolio.services import sync as sync_mod
 from portfolio.services.sync import SyncReport, sync
 from portfolio.store import replay
 from portfolio.store.sqlite import LOCK, SqliteStore
+from tests.portfolio.costs_fixture import COSTS
 
 LOG = logging.getLogger("test.sync")
-COSTS = load_config()["costs"]
 MON, TUE, WED = "2026-09-21", "2026-09-22", "2026-09-23"
 IST = datetime.fromisoformat("2026-09-21T16:30:00+05:30").tzinfo
 
@@ -108,7 +107,7 @@ class Env:
 
     def day(self, day: str, broker: FakeBroker, force: bool = False) -> SyncReport:
         report = SyncReport()
-        sync(self.cfg, at(day), LOG, report, argparse.Namespace(force=force), broker, self.market, self.store, AppCharges(COSTS))
+        sync(self.cfg, at(day), LOG, report, argparse.Namespace(force=force), broker, self.market, self.store, Charges(COSTS))
         return report
 
     def book(self):
@@ -142,7 +141,7 @@ def test_first_sync_seeds_records_fills_and_reconciles(env):
     assert (r.status(), broker.logged_out, broker.calls) == ("ok", True, ["tradebook", "positions", "holdings"])
     assert {t: p.qty for t, p in b.positions("strategy").items()} == {"AAA": 10, "BBB": 5}
     assert {t: (p.qty, p.entry_source) for t, p in b.positions("own").items()} == {"BAJAJ-AUTO": (2, "SEED"), "CCC": (7, "UNKNOWN")}
-    charges = AppCharges(COSTS).total("BUY", 3 * 50.0 + 2 * 51.0)
+    charges = Charges(COSTS).total("BUY", 3 * 50.0 + 2 * 51.0)
     assert b.cash == round(300000 - 252.0 - charges, 2)  # one charge for the two fills of one order; seeds move no cash
     assert any(line.startswith("UNSEEDED CCC") for line in r.lines)
     assert (env.home / "snapshots" / f"holdings_{MON}.json").exists() and (env.home / "backups" / f"portfolio_{MON}.sqlite").exists()
@@ -447,7 +446,7 @@ def test_a_buy_above_the_signal_is_split_and_a_rerun_books_it_once(env):
     env.day(MON, broker)
     b = env.book()
     assert (b.held("AAA"), b.held("AAA", "own")) == (6, 4)
-    total = AppCharges(COSTS).group("BUY", [{"qty": 10, "price": 100.0}])[0]
+    total = Charges(COSTS).group("BUY", [{"qty": 10, "price": 100.0}])[0]
     assert round(sum(float(e.get("charges")) for _, e in env.store.events("live") if e.kind == "Buy"), 2) == round(total, 2)
     env.day(MON, broker, force=True)
     assert (env.book().held("AAA"), env.book().held("AAA", "own")) == (6, 4)

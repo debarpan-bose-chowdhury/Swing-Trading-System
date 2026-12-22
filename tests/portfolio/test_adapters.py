@@ -5,12 +5,12 @@ import math
 import pandas as pd
 import pytest
 
-from app.analyst import costs
-from app.analyst.common import load_config
 from portfolio.adapters.angelone import nse_symbol, observed_positions, tradebook_rows
-from portfolio.adapters.app_costs import AppCharges
 from portfolio.adapters.marketdata import StoreActions
+from portfolio.core import charges as costs
+from portfolio.core.charges import Charges
 from portfolio.core.events import validate
+from tests.portfolio.costs_fixture import COSTS
 
 DAY = "2026-08-03"
 
@@ -67,9 +67,9 @@ def test_observed_quantity_fields_are_configurable_for_the_t1_rule():
 
 
 def test_group_charges_split_by_value():
-    cfg = load_config()["costs"]
+    cfg = COSTS
     rows = [{"qty": 10, "price": 100.0}, {"qty": 5, "price": 100.0}, {"qty": 5, "price": 104.0}]
-    shares = AppCharges(cfg).group("SELL", rows)
+    shares = Charges(cfg).group("SELL", rows)
     whole = costs.sell_charges(cfg, 2020.0)
     assert math.isclose(sum(shares), whole, abs_tol=1e-12) and shares[-1] == whole - shares[0] - shares[1]
     assert math.isclose(shares[0] / shares[1], 2.0)  # proportional to value
@@ -77,9 +77,9 @@ def test_group_charges_split_by_value():
 
 
 def test_group_charges_of_one_row_and_of_none():
-    cfg = load_config()["costs"]
-    assert AppCharges(cfg).group("BUY", [{"qty": 3, "price": 10.0}]) == [costs.buy_charges(cfg, 30.0)]
-    assert AppCharges(cfg).group("BUY", []) == []
+    cfg = COSTS
+    assert Charges(cfg).group("BUY", [{"qty": 3, "price": 10.0}]) == [costs.buy_charges(cfg, 30.0)]
+    assert Charges(cfg).group("BUY", []) == []
 
 
 def test_positions_missing_a_field_fail_naming_it():
@@ -94,7 +94,7 @@ def test_positions_on_another_exchange_are_ignored():
 
 def test_group_charges_refuse_a_bad_side():
     with pytest.raises(ValueError, match="side"):
-        AppCharges(load_config()["costs"]).group("SET", [{"qty": 1, "price": 1.0}])
+        Charges(COSTS).group("SET", [{"qty": 1, "price": 1.0}])
 
 
 class FakeMarketData:

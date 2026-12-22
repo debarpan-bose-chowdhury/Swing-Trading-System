@@ -1,4 +1,4 @@
-"""python -m portfolio: the record's commands. Exit codes are the repo's (app.cli, CLAUDE.md): 0 done (a partial sync too: its
+"""python -m portfolio: the record's commands. Exit codes are the repo's (portfolio.errors, a copy of app.cli; CLAUDE.md): 0 done (a partial sync too: its
 lines say what is missing), 1 failed or refused (a broken record included), 2 busy (another writer holds the lock), 3 gate.
 sync --scheduled (the task's own) exits 0 for busy, gate and a time before syncAfter: the task's next trigger runs it again, and
 only a real failure (1) asks Task Scheduler for a restart. A sync that ran mails its lines to the mail block of mailFile (as the
@@ -22,9 +22,9 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.cli import FAILED, OK, Busy, Gate, Refused, exit_code, parser
-from app.fileio import read_json, write_text_atomic
 from portfolio import config
+from portfolio.errors import FAILED, OK, Busy, Gate, Refused, exit_code, parser
+from portfolio.files import read_json, write_text_atomic
 
 IST = timezone(timedelta(hours=5, minutes=30))
 LOGGED = ("sync", "export")  # the commands that write: each keeps <home>/logs/portfolio_<command>_<IST date>.log
@@ -154,7 +154,7 @@ def _mail(cfg: dict, env, report, now: datetime) -> None:
     or failed day would otherwise mail each time (market data's digest does the same)."""
     import hashlib
 
-    from portfolio.adapters.marketdata import send_mail
+    from portfolio.services.mailer import send as send_mail
 
     state = Path(cfg["home"]) / MAIL_STATE
     lines = [*report.lines, *([f"FATAL: {report.error}"] if report.error else [])]
@@ -174,11 +174,14 @@ def _mail(cfg: dict, env, report, now: datetime) -> None:
 
 
 def _schedule(args, cfg: dict, env, now: datetime) -> int:
-    from portfolio.adapters.marketdata import sync_task, sync_task_xml
+    from portfolio.services import schedule
 
     env = os.environ if env is None else env
     name, domain = env.get("USERNAME"), env.get("USERDOMAIN")
-    return sync_task(args.action, sync_task_xml(config.REPO, args.at, f"{domain}\\{name}" if name and domain else name or None))
+    xml = schedule.task_xml(schedule.python_cmd(config.REPO), config.REPO, args.at, user=f"{domain}\\{name}" if name and domain else name or None)
+    if args.action == "install":
+        return schedule.install(xml)
+    return schedule.show(xml=xml) if args.action == "show" else schedule.remove()
 
 
 def _status(args, cfg: dict, env, now: datetime) -> int:

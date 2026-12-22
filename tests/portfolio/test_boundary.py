@@ -1,6 +1,7 @@
 """The import boundary: portfolio/core is pure (standard library and portfolio.core only); the rest of portfolio/ imports an
-allowlist: the standard library, portfolio itself, pandas and requests (root dependencies), app.cli and app.fileio, the cost model
-only in adapters/app_costs.py and marketdata only in adapters/marketdata.py. No new third-party package slips in."""
+allowlist: the standard library, portfolio itself, pandas and requests (its own dependencies), and market data only through
+marketdata.api, only in adapters/marketdata.py. Nothing from app/ (ADR 0011: the package is standalone). No new third-party
+package slips in."""
 
 import ast
 import sys
@@ -9,8 +10,8 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parents[2] / "portfolio"
 SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache"}
 THIRD_PARTY = ("pandas", "requests")
-ALWAYS = ("app.cli", "app.fileio")
-ONLY_IN = {"app.analyst.costs": "adapters/app_costs.py", "marketdata": "adapters/marketdata.py"}
+ALWAYS: tuple[str, ...] = ()
+ONLY_IN = {"marketdata.api": "adapters/marketdata.py"}
 
 
 def imported_modules(source: str, package: str) -> set[str]:
@@ -83,10 +84,11 @@ def test_checker_sees_bad_imports():
     assert core("import pandas\nfrom .. import adapters\nfrom app.cli import Busy\n") == {
         "pandas", "portfolio.adapters", "app.cli", "app.cli.Busy"}
     pkg = lambda rel, src: package_breaks(rel, imported_modules(src, "portfolio.services"))
-    assert pkg("services/sync.py", "from app.cli import Busy\nfrom app import fileio\nimport pandas as pd\nimport requests\n") == set()
+    assert pkg("services/sync.py", "from portfolio.errors import Busy\nfrom portfolio import files\nimport pandas as pd\nimport requests\n") == set()
+    assert pkg("services/sync.py", "from app.cli import Busy\nfrom app import fileio\n") == {"app.cli", "app.cli.Busy", "app", "app.fileio"}
     assert pkg("services/sync.py", "from app import analyst\nimport numpy\nimport marketdata.api\nimport backtest.run\n") == {
-        "app.analyst", "numpy", "marketdata.api", "backtest.run"}
+        "app", "app.analyst", "numpy", "marketdata.api", "backtest.run"}
     assert pkg("services/sync.py", "from app.analyst import costs\n") == {"app.analyst", "app.analyst.costs"}
-    assert pkg("adapters/app_costs.py", "from app.analyst import costs\n") == set()
-    assert pkg("adapters/app_costs.py", "from app.analyst import ledger\n") == {"app.analyst.ledger"}
-    assert pkg("adapters/marketdata.py", "from marketdata.api import open_store\nfrom app.fileio import write_text_atomic\n") == set()
+    assert pkg("adapters/marketdata.py", "from marketdata.api import MarketData, Busy\n") == set()
+    assert pkg("adapters/marketdata.py", "from marketdata.errors import Busy\nfrom marketdata.services import schedule\n") == {
+        "marketdata.errors", "marketdata.errors.Busy", "marketdata.services", "marketdata.services.schedule"}

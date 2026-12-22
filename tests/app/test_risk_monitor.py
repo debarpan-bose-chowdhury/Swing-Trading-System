@@ -2,11 +2,13 @@
 
 import json
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
 from app.risk import monitor
+from app.risk import run as risk_run
 from tests.app.risk_helpers import FRIDAY, THURSDAY, Env
 
 
@@ -29,7 +31,9 @@ class MonitorEnv(Env):
         self.px(ticker, [base] * (n - 1) + [base if last is None else last], **kw)
 
     def go(self, **kw):
-        report = self.run_risk(self.now, **kw)
+        # a ladder state written by the test stands for one the record's earlier runs left: not the old history the run refuses
+        with patch.object(risk_run, "stale_state", return_value=[]):
+            report = self.run_risk(self.now, **kw)
         self.assertEqual(report.status(), "ok", report.error)
         return self.signals()
 
