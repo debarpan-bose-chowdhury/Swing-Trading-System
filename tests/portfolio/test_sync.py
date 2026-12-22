@@ -196,6 +196,23 @@ def split(day: str, ratio: float = 2.0, kind: str = "Split") -> Event:
     return Event("live", "strategy", day, kind, f"ACT-AAA-{day}-{kind.lower()}", {"ticker": "AAA", "ratio": ratio}, "STORE_ACTION")
 
 
+def test_a_split_on_the_go_live_day_is_booked_on_the_seed(env):
+    """An action with the first sync's own day as its ex-date was skipped (the seed was taken as showing it), so a split the
+    depository had not credited yet left the record a split behind (found by the end-to-end test)."""
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price\nAAA,10,2026-08-01,100\n", encoding="utf-8")
+    env.market.acts.append(split(MON))
+    r = env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))
+    assert env.book().held("AAA") == 20 and any(line.startswith("AWAITING_CREDIT AAA") for line in r.lines)
+
+
+def test_an_action_on_the_go_live_day_the_store_learns_later_is_still_booked(env):
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price\nAAA,10,2026-08-01,100\n", encoding="utf-8")
+    env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.market.acts.append(split(MON))  # the store learns of it after the first sync
+    r = env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]), force=True)
+    assert env.book().held("AAA") == 20 and any(line.startswith("AWAITING_CREDIT AAA") for line in r.lines)
+
+
 def test_split_the_broker_credits_late_waits_without_a_trade(env):
     env.intent("AAA", "BUY", 10)
     env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
@@ -392,3 +409,26 @@ def test_sell_without_signal_is_named(env):
     r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 110.0, "2")], holdings=[hold("AAA-EQ", 6, 100.0)]))
     assert any(line.startswith("SELL_WITHOUT_SIGNAL AAA") for line in r.lines)
     assert env.book().held("AAA") == 6 and json.loads((env.home / "snapshots" / f"tradebook_{TUE}.json").read_text())["rows"]
+
+
+def test_a_failed_tradebook_skips_reconciliation_so_a_retry_books_the_days_fills_once(env):
+    env.intent("AAA", "BUY", 14)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    r = env.day(TUE, FakeBroker(fail={"tradebook"}, holdings=[hold("AAA-EQ", 14, 100.6)]))
+    assert r.status() == "partial" and env.book().held("AAA") == 10 and not any(line.startswith("MISSED") for line in r.lines)
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 4, 102.0, "2")], holdings=[hold("AAA-EQ", 14, 100.6)]))  # the retry
+    assert r.status() == "ok" and env.book().held("AAA") == 14 and not any(line.startswith("MISSED") for line in r.lines)
+
+
+def test_a_go_live_day_split_of_an_unseeded_holding_is_inferred_not_left_owed(env):
+    env.cfg["actionGraceDays"] = 2
+    """A holding the seed left out is first booked on the go-live day itself, so a split with that ex-date scales nothing; it
+    must not make reconcile wait for a credit it cannot explain (the review found it owed and held back for ever)."""
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price\nBBB,5,2026-08-01,100\n", encoding="utf-8")
+    env.market.acts.append(split(MON))
+    env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0), hold("BBB-EQ", 5, 100.0)]))
+    env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0), hold("BBB-EQ", 5, 100.0)]))
+    lines = []
+    for day in (WED, "2026-09-24", "2026-09-25", "2026-09-28"):
+        lines += env.day(day, FakeBroker(holdings=[hold("AAA-EQ", 20, 50.0), hold("BBB-EQ", 5, 100.0)])).lines
+    assert env.book().held("AAA", "own") == 20 and not any(line.startswith("CREDIT_OVERDUE") for line in lines)

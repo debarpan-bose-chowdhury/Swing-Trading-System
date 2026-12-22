@@ -34,8 +34,17 @@ grace of `actionGraceDays` (default 10 calendar days):
 | `INFERRED_SPLIT` | the store still has nothing after the grace | a `Split` sourced `BROKER_AVG`, dated the day the gap was first seen, at the ratio the broker's quantity gives the shares held before that day; when no ratio fits (the shares bought since leave none), the gap is a trade (MISSED_BUY or MISSED_SELL) |
 
 Every sync asks the store for the held tickers' actions over a window that starts the grace before today (or before an
-inferred split, or at the last sync when that is earlier), never before the first reconciled day, so an action the store
-learns late is still booked, once, by its key. When the store's own split or bonus arrives for a ticker with an inferred split
+inferred split, or at the last sync when that is earlier), never before the day before the first reconciled day, so an
+action the store learns late is still booked, once, by its key. The first sync books the seeded tickers' actions whose ex-date
+is that day itself: the seed is what was held before that day, and the depository credits a split or bonus days after its
+ex-date, so the seed cannot already show it. A split or bonus is skipped when no lot of the ticker was bought before its
+ex-date (a holding the seed left out is booked on the go-live day itself): it would scale nothing, and reconcile must not
+wait for a credit it cannot explain; such a gap goes the AWAITING_STORE way.
+
+Two edges are left to `INFERRED_SPLIT`: a split or bonus with an ex-date a day or two before go-live that the depository
+credits after it (the seed shows the old count, the window never reaches the ex-date, so the store's own action never
+replaces the inferred one), and a go-live-day action the store learns only after a later first sync (when the go-live day's
+holdings fetch failed). Both end with Angel One's quantity; only the lot's cost and date split differ. When the store's own split or bonus arrives for a ticker with an inferred split
 dated on or after the store's ex-date, the sync reverses the inferred one (a `Reverse` event, ADR 0007) and books the store's,
 so the lots end as if the store had known in time.
 

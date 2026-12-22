@@ -5,11 +5,13 @@ is read-only. One run writes all its events, its run row and the book's snapshot
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); each raw reply is kept in
    <home>/snapshots/<kind>_<day>.json.
 3. First sync only: SEED buys from the seed file.
-4. Cash flows from cash_flows.csv; corporate actions from the market data store for the held tickers, ex-dates after the last
-   sync (none on the first: the seed and the broker already show today's shares).
+4. Cash flows from cash_flows.csv; corporate actions from the market data store for the held tickers over a window that
+   reaches back the grace (ADR 0009); on the first sync, the seeded tickers' actions with that day as their ex-date (the seed
+   cannot show them yet). A split or bonus with no lot bought before its ex-date is skipped: it would scale nothing.
 5. Today's NSE delivery fills, routed to a part; charges from the cost model per (ticker, side) group, split by value.
 6. Moves and corrections from <home>/inputs.
-7. Reconcile with the broker's holdings (both parts together); gaps that look like corporate actions are held back.
+7. Reconcile with the broker's holdings (both parts together), only when the tradebook came too (else today's fills would
+   look missed and a retry would book them twice); gaps that look like corporate actions wait or are held back.
 8. Append; then the exports, a backup of the record and housekeeping (raw replies kept snapshotRetentionDays, the newest of
    each kind always; backups backupRetentionDays). The run row's status (ok, partial, failed) is the risk gate's input.
 
@@ -88,7 +90,7 @@ def last_synced(store: EventStore, before: str | None = None) -> str | None:
 
 
 def first_reconciled_day(store: EventStore) -> str | None:
-    """The day of the first sync that reconciled with the broker: its holdings already showed every earlier corporate action."""
+    """The day of the first sync that reconciled with the broker: its holdings already showed every corporate action with an earlier ex-date."""
     days = [r.summary.get("day") for r in store.runs(COMMAND) if r.status in ("ok", "partial") and r.summary.get("reconciled")]
     return min(days) if days else None
 
@@ -105,7 +107,7 @@ def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], si
     from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one first."""
     out = []
     for e in market.actions(held, since, today):
-        if e.key in stored:
+        if e.key in stored or (e.kind in ("Split", "Bonus") and not _held_before(book, e)):
             continue
         if e.kind in ("Split", "Bonus"):
             guessed = [k for k, x in stored.items() if x.kind == "Split" and x.source == "BROKER_AVG" and x.get("ticker") == e.get("ticker")
@@ -115,6 +117,13 @@ def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], si
                                  "STORE_ACTION"))
         out.append(e)
     return out
+
+
+def _held_before(book, e: Event) -> bool:
+    """Whether either part holds a lot of the action's ticker bought before its ex-date: a split or bonus scales only those, so
+    without one it changes nothing, and reconcile must not wait for its credit (an unseeded holding first seen on
+    the ex-date goes the AWAITING_STORE way instead)."""
+    return any(lot.acquired < e.day for part in ("strategy", "own") if (p := book.positions(part).get(e.get("ticker"))) for lot in p.lots)
 
 
 def reconciled_before(store: EventStore) -> bool:
@@ -209,8 +218,9 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
 
     try:
         fills = tradebook_rows(fetched["tradebook"], today, known) if "tradebook" in fetched else []
+        # without the day's fills, holdings would turn today's trades into missed ones, and a retry would then book them twice
         observed = observed_positions(fetched["holdings"], fetched.get("positions", []), cfg["observedQtyFields"], known) \
-            if "holdings" in fetched else None
+            if "holdings" in fetched and "tradebook" in fetched else None
     except ValueError as e:  # the raw reply is kept for the probe and the parser fix
         report.error = str(e)
         record([], "failed", {"error": str(e)})
@@ -235,12 +245,12 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
     prev = last_synced(store, before=today)
     grace = cfg["actionGraceDays"]
     actions: list[Event] = []
-    if not first:  # the first sync's seed and holdings already show every earlier action
+    back = lambda d, n=grace: (date.fromisoformat(d) - timedelta(days=n)).isoformat()  # noqa: E731 - a short local date step
+    if not first:  # the first sync's seed shows every action before its day; that day's own come with the seed (below)
         book = replay.load(store, PORTFOLIO)
         held = {t for part in ("strategy", "own") for t in book.positions(part)}
-        back = lambda d: (date.fromisoformat(d) - timedelta(days=grace)).isoformat()  # noqa: E731 - a short local date step
         inferred = [x.day for x in stored.values() if x.kind == "Split" and x.source == "BROKER_AVG" and x.key not in book.voided]
-        window = max(first_reconciled_day(store), min(prev or today, back(today), *map(back, inferred)))  # an inferred split waits
+        window = max(back(first_reconciled_day(store), 1), min(prev or today, back(today), *map(back, inferred)))  # an inferred split waits
         actions = _store_actions(market, book, stored, held, window, today)
     book = replay.load(store, PORTFOLIO, then=actions)  # a Reverse of an earlier inferred split replays the whole log
     run = _Run(book, stored, run_id)
@@ -256,8 +266,13 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
             return []
 
     if first:
-        for e in inputs.read_seed(Path(cfg["seedFile"]), lambda t: nse_symbol(t, known), today):
+        seeds = inputs.read_seed(Path(cfg["seedFile"]), lambda t: nse_symbol(t, known), today)
+        for e in seeds:
             run.add(e)
+        run.settle()
+        # an action with the go-live day as its ex-date is not in the seeded holdings yet (the depository credits it days later)
+        actions = [e for e in market.actions({e.get("ticker") for e in seeds}, back(today, 1), today)
+                   if e.key not in stored and (e.kind not in ("Split", "Bonus") or _held_before(run.book, e))]
     path = Path(cfg["cashFlowsFile"])
     imported = {k: e for k, e in stored.items() if e.kind == "CashFlow"}
 
@@ -312,7 +327,7 @@ def _record(cfg, today, home, log, report, market, store, charges, fills, observ
         run.settle()
         lines += adj_lines
     else:
-        lines.append("Holdings not fetched: reconciliation skipped; the next sync reconciles by difference")
+        lines.append("Holdings or tradebook not fetched: reconciliation skipped; a retry today, or the next sync, reconciles")
     report.partial = report.partial or bool(held_back) or observed is None
     gaps = [d for d in _days_between(prev, today) if market.is_trading_day(d)] if prev else []
     if gaps:
