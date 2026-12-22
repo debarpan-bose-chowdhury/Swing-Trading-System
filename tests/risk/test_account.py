@@ -379,3 +379,9 @@ def test_nullable_fields_say_or_null():
     doc["volatilityCap"]["targetPct"] = "high"
     assert sorted(refused(doc)) == ["capitalCapInr: must be > 0 or null", "maxOrdersPerDay: must be >= 1 or null",
                                     "volatilityCap.targetPct: must be a number or null"]
+
+
+def test_an_integer_past_pythons_digit_limit_is_refused_not_a_crash():
+    """Regression: an integer of more than 4,300 digits raised ValueError from int() instead of an AccountError."""
+    text = json.dumps(body(capitalCapInr=0)).replace('"capitalCapInr": 0', '"capitalCapInr": ' + "1" * 5000)
+    assert refused(text) == ["capitalCapInr: number too large"]

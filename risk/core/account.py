@@ -149,10 +149,10 @@ def _float(text: str) -> float | _TooLarge:
 
 
 def _int(text: str) -> int | _TooLarge:
-    value = int(text)
     try:
+        value = int(text)  # more than sys.get_int_max_str_digits() digits raises ValueError
         float(value)
-    except OverflowError:
+    except (ValueError, OverflowError):
         return _TooLarge()
     return value
 
