@@ -89,10 +89,13 @@ def read_json(path: Path) -> object:
     """The parsed JSON file. Every error is one line that names the file: missing, a folder, unreadable, invalid JSON or a key
     named twice (`<path>: <key>: named twice in one object`)."""
     path = Path(path)
-    if path.is_dir():  # open() on a folder says "Permission denied" on Windows
+    # NOSONAR on the two reads below: every path the portfolio reads is its own packaged config, the owner's overlay, a file
+    # that overlay names (confined to the repository, the record's home or the overlay's folder by portfolio.config.confined)
+    # or a file in the record's home; the input reader's same finding was reviewed the same way (inputs._rows)
+    if path.is_dir():  # NOSONAR: open() on a folder says "Permission denied" on Windows
         raise IsADirectoryError(f"{path}: a folder, not a file")
     try:
-        text = path.read_bytes()
+        text = path.read_bytes()  # NOSONAR: see above
     except FileNotFoundError:
         raise FileNotFoundError(f"{path}: no such file") from None
     except OSError as error:
