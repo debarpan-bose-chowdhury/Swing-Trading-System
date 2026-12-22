@@ -78,7 +78,8 @@ class Book:
         self.voided: set[str] = set()
         self.log: list[Event] = []
         self.flags: list[str] = []  # the last close_session's flags
-        self.estimated: dict[str, str] = {}  # key of an ESTIMATED sell -> its part (what a Correct may target)
+        self.estimated: dict[str, str] = {}  # key of an ESTIMATED trade -> its part (what a Correct may target)
+        self.strategies: list[tuple[str, str, str | None]] = []  # (day, strategy, version) each time the strategy part's strategy changed
         self._base: dict | None = None  # the snapshot this book was restored from (None: it starts empty)
 
     # --- reading -----------------------------------------------------------------------------------------------
@@ -376,6 +377,14 @@ class Book:
         self.corrected.add(target)
         return []
 
+    def _golive(self, e: Event) -> list[str]:
+        self.strategies.append((e.day, str(e.get("strategy")), e.get("version")))
+        return []
+
+    def live_strategy(self) -> tuple[str, str, str | None] | None:
+        """(since, strategy, version) of the strategy that runs the strategy part now, or None before any go-live."""
+        return self.strategies[-1] if self.strategies else None
+
     def _intent(self, e: Event) -> list[str]:
         self.intents[e.key] = e
         self.intent_left[e.key] = int(e.get("qty"))
@@ -451,7 +460,8 @@ class Book:
                 "flows": [list(f) for f in self.flows], "income": [list(i) for i in self.income],
                 "intents": [_event_dict(x) for x in self.intents.values()],
                 "intentLeft": dict(self.intent_left), "valuations": [_event_dict(x) for x in self.valuations.values()],
-                "corrected": sorted(self.corrected), "voided": sorted(self.voided), "estimated": dict(self.estimated)}
+                "corrected": sorted(self.corrected), "voided": sorted(self.voided), "estimated": dict(self.estimated),
+                "strategies": [list(s) for s in self.strategies]}
 
     @classmethod
     def restore(cls, state: dict, keep_log: bool = False, log: Iterable[Event] = ()) -> "Book":
@@ -471,6 +481,7 @@ class Book:
         b.valuations = {x["day"]: Event(**x) for x in state["valuations"]}
         b.corrected, b.voided = set(state["corrected"]), set(state["voided"])
         b.estimated = dict(state["estimated"])
+        b.strategies = [tuple(s) for s in state.get("strategies", [])]  # snapshots from before go-live dates were recorded have none
         b.log = list(log)
         b._base = state
         return b

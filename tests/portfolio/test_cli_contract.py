@@ -62,7 +62,8 @@ def test_status_json_fields(tmp_path, env, capsys):
     seed_record(tmp_path)
     assert cli.main(["status", "--json"], env=env) == 0
     out = json.loads(capsys.readouterr().out)
-    assert set(out) == {"home", "verified", "verify", "lastSync", "cash", "strategy", "own", "estimatedSales"}
+    assert set(out) == {"home", "verified", "verify", "lastSync", "cash", "strategy", "own", "estimatedSales", "liveStrategy"}
+    assert out["liveStrategy"] is None
     assert (out["verified"], out["cash"], out["lastSync"]["status"]) == (True, 1000.0, "ok")
 
 

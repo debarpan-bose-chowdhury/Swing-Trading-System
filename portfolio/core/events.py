@@ -16,8 +16,8 @@ from typing import Literal
 
 from portfolio.core.instruments import is_derivative
 
-Kind = Literal["Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued"]
-KINDS = ("Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued")
+Kind = Literal["Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued", "GoLive"]
+KINDS = ("Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued", "GoLive")
 PARTS = ("strategy", "own")
 SOURCES = ("FILL", "SEED", "BROKER_AVG", "ESTIMATED", "UNKNOWN", "STORE_ACTION", "MANUAL", "SIMULATED", "CONVERTED")
 FLOW_TYPES = ("OPENING", "DEPOSIT", "WITHDRAWAL", "OTHER")
@@ -124,6 +124,7 @@ _FIELDS = {
     "Correct": {"target": (_text, "the key of an ESTIMATED sell")},
     "Intent": {"ticker": (_text, "a symbol"), "side": (lambda v: v in SIDES, f"one of {SIDES}"), "qty": (_count, "a whole number above 0"),
                "executionDate": (_iso, "an ISO date"), "expires": (_iso, "an ISO date")},
+    "GoLive": {"strategy": (_text, "the strategy's name"), "version": (lambda v: v is None or _text(v), "a version or null")},
     "Reverse": {"keys": (lambda v: isinstance(v, (list, tuple)) and bool(v) and all(_text(k) for k in v), "a list of event keys")},
     "Valued": {"closes": (lambda v: isinstance(v, Mapping) and all(_text(k) and _pos(x) for k, x in v.items()), "ticker -> close above 0"),
                "positionsValue": (_num, "a number"), "nav": (_num, "a number"), "flow": (_num, "a number"), "twrIndex": (_num, "a number")},

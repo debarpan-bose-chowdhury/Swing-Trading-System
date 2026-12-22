@@ -92,6 +92,28 @@ class Portfolio:
             snapshot = {"day": day, "state": book.snapshot()} if day else None
             return self.store.append(events, run, snapshot)
 
+    def go_live(self, strategy: str, version: str | None, day: str, run: RunRecord) -> bool:
+        """Record that strategy (at version) runs this portfolio's strategy part from day on, when it is not the one recorded
+        already (ADR 0013). The caller reads it from account.json as accepted; the record keeps each change with its date, so
+        every result can be told apart by the strategy that made it. Returns whether a change was recorded."""
+        def build(p: "Portfolio") -> list[Event]:
+            now = p.book().live_strategy()
+            if now is not None and (now[1], now[2]) == (strategy, version):
+                return []
+            return [Event(self.name, "strategy", day, "GoLive", f"GOLIVE-{day}-{strategy}-{version or 'any'}",
+                          {"strategy": strategy, "version": version}, "MANUAL")]
+
+        return bool(self.record_with(build, run))
+
+    def live_strategy(self) -> dict | None:
+        """{strategy, version, since} of the strategy that runs the strategy part now, or None before the first go-live."""
+        now = self.book().live_strategy()
+        return None if now is None else {"strategy": now[1], "version": now[2], "since": now[0]}
+
+    def strategy_history(self) -> list[dict]:
+        """Every go-live of this portfolio, oldest first: {strategy, version, since}."""
+        return [{"strategy": s, "version": v, "since": d} for d, s, v in self.book().strategies]
+
     def last_sync(self) -> RunRecord | None:
         """The newest sync run row (ok, partial or failed), or None: the risk gate's input."""
         runs = self.store.runs("sync")

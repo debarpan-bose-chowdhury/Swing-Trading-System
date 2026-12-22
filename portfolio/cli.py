@@ -207,13 +207,17 @@ def _status(args, cfg: dict, env, now: datetime) -> int:
                                                       "heldBack": last.summary.get("heldBack", [])},
                "cash": book.cash, "strategy": {t: q.qty for t, q in sorted(book.positions("strategy").items())},
                "own": {t: q.qty for t, q in sorted(book.positions("own").items())},
-               "estimatedSales": sorted(k for k in book.estimated if k not in book.corrected)}
+               "estimatedSales": sorted(k for k in book.estimated if k not in book.corrected),
+               "liveStrategy": None if (live := book.live_strategy()) is None else {"strategy": live[1], "version": live[2], "since": live[0]}}
     if args.json:
         print(json.dumps(out, indent=2))
     else:
         ls = out["lastSync"]
         print(f"record {out['home']}: {out['verify']}")
         print("last sync: " + ("none yet" if ls is None else f"{ls['day']} {ls['status']} (finished {ls['finished']})"))
+        ls_ = out["liveStrategy"]
+        print("live strategy: " + ("none recorded yet" if ls_ is None else
+                                   f"{ls_['strategy']}{' ' + ls_['version'] if ls_['version'] else ''} since {ls_['since']}"))
         print(f"cash {out['cash']:.2f}; strategy {len(out['strategy'])} holding(s), own {len(out['own'])}")
         if out["estimatedSales"]:
             print("ESTIMATED sales awaiting correction: " + ", ".join(out["estimatedSales"]))
