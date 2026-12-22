@@ -50,7 +50,11 @@ class State:
 
     @classmethod
     def start(cls, account: Account, facts: Facts, cap_pct: float) -> "State":
-        """The state before any order; warns SURVEILLANCE_STALE and NO_ROW:<t>. Bad facts (a ticker twice, qty <= 0) raise."""
+        """The state before any order; warns SURVEILLANCE_STALE and NO_ROW:<t>. Bad facts raise ValueError (adapter faults): a NAV
+        or cash that is not a finite number, a ticker twice, qty <= 0, or a holding's close that differs from the session's."""
+        for name, value in (("nav", facts.nav), ("cash", facts.cash)):
+            if not (isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)):
+                raise ValueError(f"facts: {name} is {value!r}, not a finite number (adapter fault)")
         cap = account.capital_cap_inr
         base = facts.nav if cap is None else min(facts.nav, cap)
         age = facts.surveillance.age_days
@@ -61,6 +65,9 @@ class State:
         for h in facts.holdings:
             if h.ticker in state.positions or h.qty <= 0:
                 raise ValueError(f"facts: holding {h.ticker!r} is listed twice or has qty {h.qty} (adapter fault)")
+            session = facts.closes.get(h.ticker)
+            if h.close is not None and session is not None and h.close != session:
+                raise ValueError(f"facts: holding {h.ticker!r} has close {h.close!r} but the session has {session!r} (adapter fault)")
             state.positions[h.ticker], state.held[h.ticker] = h, h.qty
             if is_price(h.close):
                 state.invested += h.qty * h.close
@@ -74,7 +81,8 @@ class State:
             self.warnings.append(warning)
 
     def close(self, ticker: str) -> float | None:
-        value = self.facts.closes.get(ticker)
+        """Today's price: a held name's own close (None when it has no row today, whatever the session says), else the session's."""
+        value = self.positions[ticker].close if ticker in self.positions else self.facts.closes.get(ticker)
         return value if is_price(value) else None
 
     def priced(self, ticker: str) -> bool:
@@ -144,6 +152,15 @@ class TradingState:
 
     def apply(self, order: ProposedOrder, state: State) -> tuple[int, str | None]:
         return (order.qty, None) if state.account.trading_state == "active" else (0, self.name)
+
+
+class NoCapital:
+    """A NAV at or below zero takes no buy."""
+
+    name = "NO_CAPITAL"
+
+    def apply(self, order: ProposedOrder, state: State) -> tuple[int, str | None]:
+        return (order.qty, None) if state.facts.nav > 0 else (0, self.name)
 
 
 class DoNotTrade:
@@ -274,7 +291,8 @@ class MinOrder:
 
 
 class MaxOrdersPerDay:
-    """Strategy orders past maxOrdersPerDay (sells first, then buys, each by priority) are dropped; risk sells are not counted."""
+    """Buys past maxOrdersPerDay are dropped. Approved strategy sells (made first) count toward it but are never dropped; risk sells
+    are not counted."""
 
     name = "MAX_ORDERS_PER_DAY"
 
@@ -287,7 +305,7 @@ def _cut(qty: int, room: int, rule: str) -> tuple[int, str | None]:
     return (qty, None) if room >= qty else (max(room, 0), rule)
 
 
-CHECKS: tuple[Check, ...] = (TradingState(), DoNotTrade(), SurveillanceEntry(), NoStop(), NoPrice(), BadStop(), NameCap(),
+CHECKS: tuple[Check, ...] = (TradingState(), NoCapital(), DoNotTrade(), SurveillanceEntry(), NoStop(), NoPrice(), BadStop(), NameCap(),
                              InvestedCap(), HeatCap(), Liquidity(), Cash(), MaxOrder(), MinOrder(), MaxOrdersPerDay())
 
 

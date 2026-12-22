@@ -1,5 +1,6 @@
 """The review of one portfolio's proposal for one session, in the order of design §6.3: bad input refused; trading state; the risk
-manager's own sells (which replace any strategy order on their tickers); strategy sells; strategy buys through the chain in CHECKS.
+manager's own sells (which replace any strategy order on their tickers, except a strategy sell at least as large, which is made
+instead); strategy sells; strategy buys through the chain in CHECKS.
 Every order gets a verdict, in processing order: risk sells, then strategy sells, buys and malformed sides, each by priority, then
 by place in the proposal. Halted makes no order at all, risk sells included, so the verdicts still show what would have been sold."""
 
@@ -9,7 +10,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from risk.core.account import BUCKETS, Account
-from risk.core.checks import MaxOrdersPerDay, State, run_chain
+from risk.core.checks import State, run_chain
 from risk.core.drawdown import CapState, replay_drawdown, volatility_cap
 from risk.core.forced import forced_sells
 from risk.core.ports import Facts, ProposedOrder
@@ -19,7 +20,8 @@ SIDES = ("SELL", "BUY")  # processing order of the strategy's sides; any other s
 
 @dataclass(frozen=True)
 class Verdict:
-    """What became of one order: qty_in as proposed, qty_out as approved (0 when refused); rule names the check that bound."""
+    """What became of one order: qty_in as proposed, qty_out as approved (0 when refused); rule names the check that bound; reason
+    is the order's own (RISK_* for a risk sell, kept when halted refuses it; None when a malformed order's is not text)."""
 
     ticker: str
     side: str
@@ -27,6 +29,7 @@ class Verdict:
     rule: str | None
     qty_in: int
     qty_out: int
+    reason: str | None
 
 
 @dataclass(frozen=True)
@@ -59,30 +62,34 @@ class Review:
 
 
 def limits(account: Account, facts: Facts) -> LimitsView:
-    """The room left after today's risk sells (none applied when halted)."""
-    state, sells, drawdown, vol = _start(account, facts)
+    """The room left after today's risk sells with no strategy order yet (none applied when halted)."""
+    state, reason, drawdown, vol = _start(account, facts)
     if account.trading_state != "halted":
-        for s in sells:
+        for s in forced_sells(state, reason):
             state.sell(s.ticker, s.qty)
     return _view(state, drawdown, vol)
 
 
 def review(account: Account, proposal: Sequence[ProposedOrder], facts: Facts) -> Review:
-    """Every order of proposal approved, trimmed or refused, plus the risk manager's own sells."""
-    state, sells, drawdown, vol = _start(account, facts)
+    """Every order of proposal approved, trimmed or refused, plus the risk manager's own sells. The cap cut counts the strategy
+    sells that will be approved (none when halted); where a risk sell and a strategy sell meet on one ticker, the larger is made:
+    the strategy's when it is at least the risk sell's quantity (no risk sell then), else the risk sell."""
+    state, reason, drawdown, vol = _start(account, facts)
     halted = account.trading_state == "halted"
+    repeats = _repeats(proposal)
+    planned = {} if halted else _planned_sells(proposal, repeats, state)
+    sells = [s for s in forced_sells(state, reason, planned) if planned.get(s.ticker, 0) < s.qty]
     orders: list[ProposedOrder] = []
     verdicts: list[Verdict] = []
     for s in sells:
         if halted:
-            verdicts.append(Verdict(s.ticker, s.side, "REFUSED", "TRADING_STATE", s.qty, 0))
+            verdicts.append(Verdict(s.ticker, s.side, "REFUSED", "TRADING_STATE", s.qty, 0, s.reason))
         else:
             state.sell(s.ticker, s.qty)
             orders.append(s)
-            verdicts.append(Verdict(s.ticker, s.side, "RISK_SELL", s.reason, s.qty, s.qty))
+            verdicts.append(Verdict(s.ticker, s.side, "RISK_SELL", s.reason, s.qty, s.qty, s.reason))
     view = _view(state, drawdown, vol)
     forced = {s.ticker for s in sells}
-    repeats = _repeats(proposal)
     for i, order in sorted(enumerate(proposal), key=_processing_order):
         if _malformed(order) or i in repeats:
             qty, rule = 0, "BAD_ORDER"
@@ -103,14 +110,16 @@ def review(account: Account, proposal: Sequence[ProposedOrder], facts: Facts) ->
             state.orders += 1
             orders.append(approved)
         status = "REFUSED" if not qty else "APPROVED" if qty == order.qty else "TRIMMED"
-        verdicts.append(Verdict(order.ticker, order.side, status, rule, order.qty, qty))
+        verdicts.append(Verdict(order.ticker, order.side, status, rule, order.qty, qty,
+                                order.reason if isinstance(order.reason, str) else None))
     return Review(tuple(orders), tuple(verdicts), view, tuple(state.warnings))
 
 
-def _start(account: Account, facts: Facts) -> tuple[State, list[ProposedOrder], CapState, float]:
-    """The opening state, the risk sells and the caps. The invested cap is min(maxInvestedPct, drawdown cap, volatility cap);
-    the reason names the one that binds, ties going to drawdown, then volatility. A cap at 100% binds nothing, so with all
-    three at 100% (invested above base only because capitalCapInr is below NAV) the reason is RISK_INVESTED_CAP."""
+def _start(account: Account, facts: Facts) -> tuple[State, str, CapState, float]:
+    """The opening state, the cap cut's reason and the caps. The invested cap is min(maxInvestedPct, drawdown cap, volatility
+    cap); the reason names the one that binds, ties going to drawdown, then volatility, and RISK_INVESTED_CAP when neither is
+    below 100%. The cut measures invested against that cap x NAV; capitalCapInr is the base for buys only, so a NAV grown past
+    it never forces a sale."""
     drawdown = replay_drawdown(account.drawdown, facts.twr, set(facts.rebalance_days))
     vol = volatility_cap(account.vol_target_pct, account.vol_window_days, facts.twr)
     cap_pct = min(account.max_invested_pct, drawdown.cap, vol)
@@ -120,8 +129,7 @@ def _start(account: Account, facts: Facts) -> tuple[State, list[ProposedOrder], 
         reason = "RISK_VOLATILITY"
     else:
         reason = "RISK_INVESTED_CAP"
-    state = State.start(account, facts, cap_pct)
-    return state, forced_sells(state, reason), drawdown, vol
+    return State.start(account, facts, cap_pct), reason, drawdown, vol
 
 
 def _view(state: State, drawdown: CapState, vol: float) -> LimitsView:
@@ -133,13 +141,23 @@ def _view(state: State, drawdown: CapState, vol: float) -> LimitsView:
 
 def _strategy_sell(order: ProposedOrder, state: State) -> tuple[int, str | None]:
     """Only the strategy part is sold, at most what it holds: a ticker only the own part holds is OWN_PART, one neither holds
-    NOT_HELD; then the day's order count."""
+    NOT_HELD. A sell counts toward maxOrdersPerDay but is never dropped by it."""
     held = state.held.get(order.ticker, 0)
     if held == 0:
         return 0, "OWN_PART" if order.ticker in state.facts.own else "NOT_HELD"
-    qty, rule = (held, "HELD_QTY") if order.qty > held else (order.qty, None)
-    allowed, why = MaxOrdersPerDay().apply(replace(order, qty=qty), state)
-    return (allowed, why) if allowed < qty else (qty, rule)
+    return (held, "HELD_QTY") if order.qty > held else (order.qty, None)
+
+
+def _planned_sells(proposal: Sequence[ProposedOrder], repeats: set[int], state: State) -> dict[str, int]:
+    """The quantity of each strategy sell the review will approve when no risk sell overrides it: well formed, not a repeat,
+    held by the strategy part, capped at held (the same rules _strategy_sell applies)."""
+    planned = {}
+    for i, order in enumerate(proposal):
+        if order.side == "SELL" and not _malformed(order) and i not in repeats:
+            qty, _ = _strategy_sell(order, state)
+            if qty:
+                planned[order.ticker] = qty
+    return planned
 
 
 def _malformed(order: ProposedOrder) -> bool:

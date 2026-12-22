@@ -1,8 +1,12 @@
 """The risk manager's own sells, made before any strategy order: first every held strategy name on a surveillance exit list (exitOn),
-then, while invested is above the invested cap, the riskiest names whole and at most one trim. The own part is never sold, and a
-holding with no close today is never priced into a sale (it was warned NO_ROW when the state started)."""
+then, while invested is still above the invested cap x NAV once the strategy's approved sells are made, the riskiest names whole and
+at most one trim. The own part is never sold, and a holding with no close today is never priced into a sale (it was warned NO_ROW
+when the state started)."""
 
 import math
+from collections.abc import Mapping
+from dataclasses import replace
+from types import MappingProxyType
 
 from risk.core.checks import BUCKET_ORDER, EPS, State, heat_per_share
 from risk.core.ports import Holding, ProposedOrder
@@ -11,14 +15,23 @@ SURVEILLANCE = "RISK_SURVEILLANCE"
 RUPEE = 0.01  # an excess under a paisa is rounding, not a breach
 
 
-def forced_sells(state: State, cap_reason: str) -> list[ProposedOrder]:
-    """The risk sells for state (nothing applied to it): surveillance exits by ticker, then the cap cut with reason cap_reason
-    (RISK_DRAWDOWN, RISK_VOLATILITY or RISK_INVESTED_CAP). Warns OWN_PART_FLAGGED:<t> and CAP_NOT_REACHED:<rupees>."""
+def forced_sells(state: State, cap_reason: str, strategy_sells: Mapping[str, int] = MappingProxyType({})) -> list[ProposedOrder]:
+    """The risk sells for state (nothing applied to it): surveillance exits by ticker (whole holdings), then the cap cut with reason
+    cap_reason (RISK_DRAWDOWN, RISK_VOLATILITY or RISK_INVESTED_CAP). strategy_sells is the quantity of each strategy sell the review
+    will approve (capped at held): the cut measures invested after them, ranks what they leave, and a cut on a name the strategy
+    also sells is one sell of both quantities. The cap binds on NAV, not on capitalCapInr, which only limits buys. Warns
+    OWN_PART_FLAGGED:<t> and CAP_NOT_REACHED:<rupees>."""
     sells = _surveillance_exits(state)
     sold = {s.ticker for s in sells}
-    invested = state.invested - sum(s.qty * _close(state.positions[s.ticker]) for s in sells)
-    left = [h for t, h in state.positions.items() if t not in sold and state.priced(t)]
-    return sells + _cap_cut(state, left, invested - state.cap_pct * state.base, cap_reason)
+    strategy = {t: q for t, q in strategy_sells.items() if t not in sold and state.priced(t)}
+    invested = (state.invested - sum(s.qty * _close(state.positions[s.ticker]) for s in sells)
+                - sum(q * _close(state.positions[t]) for t, q in strategy.items()))
+    left = [replace(h, qty=state.held[t] - strategy.get(t, 0)) for t, h in state.positions.items() if t not in sold and state.priced(t)]
+    if state.facts.nav <= 0:  # no capital to measure a cap against: a broken record is no reason to sell everything
+        state.warn("NO_CAPITAL")
+        return sells
+    cut = _cap_cut(state, [h for h in left if h.qty > 0], invested - state.cap_pct * state.facts.nav, cap_reason)
+    return sells + [replace(c, qty=c.qty + strategy.get(c.ticker, 0)) for c in cut]
 
 
 def _surveillance_exits(state: State) -> list[ProposedOrder]:
@@ -36,8 +49,8 @@ def _surveillance_exits(state: State) -> list[ProposedOrder]:
 
 
 def _cap_cut(state: State, left: list[Holding], excess: float, reason: str) -> list[ProposedOrder]:
-    """Riskiest first (no stop first, then rupees at risk down to the stop, ties smaller bucket then ticker): whole names while
-    one fits in the excess, then one trim of the rest if it reaches the adjustment minimum, else CAP_NOT_REACHED."""
+    """Riskiest first (no stop first, larger value first; then rupees at risk down to the stop; ties smaller bucket then ticker):
+    whole names while one fits in the excess, then one trim of the rest if it reaches the adjustment minimum, else CAP_NOT_REACHED."""
     if excess <= RUPEE:
         return []
     sells = []
@@ -59,8 +72,9 @@ def _cap_cut(state: State, left: list[Holding], excess: float, reason: str) -> l
 
 
 def _riskiest(state: State, h: Holding) -> tuple[int, float, int, str]:
-    """Sort key: a holding with no stop is riskiest; risk is rupees at risk (value x stop distance; the same order as / base)."""
-    risk = 0.0 if h.stop is None else h.qty * heat_per_share(h)
+    """Sort key: holdings with no stop first, larger value first (all of it is at risk); then rupees at risk down to the stop
+    (value x stop distance; the same order as / base); ties smaller bucket, then ticker."""
+    risk = h.qty * heat_per_share(h)  # a holding with no stop is at risk to its full value
     return (0 if h.stop is None else 1, -risk, BUCKET_ORDER.index(state.bucket(h.ticker)), h.ticker)
 
 

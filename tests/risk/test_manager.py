@@ -12,9 +12,9 @@ GSM_DDD = surveillance(exit_lists={"GSM": frozenset({"DDD"})})
 def test_sells_only_keeps_sells_and_risk_sells_and_refuses_buys():
     f = facts(holdings=[held("BBB", 300), held("DDD", 200)], surv=GSM_DDD)
     rv = review(account(tradingState="sellsOnly"), [buy("AAA", 300), sell("BBB", 300)], f)
-    assert rv.verdicts == (Verdict("DDD", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200),
-                           Verdict("BBB", "SELL", "APPROVED", None, 300, 300),
-                           Verdict("AAA", "BUY", "REFUSED", "TRADING_STATE", 300, 0))
+    assert rv.verdicts == (Verdict("DDD", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200, "RISK_SURVEILLANCE"),
+                           Verdict("BBB", "SELL", "APPROVED", None, 300, 300, "EXIT"),
+                           Verdict("AAA", "BUY", "REFUSED", "TRADING_STATE", 300, 0, "ENTRY"))
     assert [(o.ticker, o.side) for o in rv.orders] == [("DDD", "SELL"), ("BBB", "SELL")]
 
 
@@ -22,32 +22,32 @@ def test_halted_refuses_every_order_and_shows_the_risk_sells_it_would_make():
     f = facts(holdings=[held("BBB", 300), held("DDD", 200)], surv=GSM_DDD)
     rv = review(account(tradingState="halted"), [buy("AAA", 300), sell("BBB", 300)], f)
     assert rv.orders == ()
-    assert rv.verdicts == (Verdict("DDD", "SELL", "REFUSED", "TRADING_STATE", 200, 0),
-                           Verdict("BBB", "SELL", "REFUSED", "TRADING_STATE", 300, 0),
-                           Verdict("AAA", "BUY", "REFUSED", "TRADING_STATE", 300, 0))
+    assert rv.verdicts == (Verdict("DDD", "SELL", "REFUSED", "TRADING_STATE", 200, 0, "RISK_SURVEILLANCE"),
+                           Verdict("BBB", "SELL", "REFUSED", "TRADING_STATE", 300, 0, "EXIT"),
+                           Verdict("AAA", "BUY", "REFUSED", "TRADING_STATE", 300, 0, "ENTRY"))
     assert rv.limits.trading_state == "halted"
 
 
 @pytest.mark.parametrize("order", [buy("DDD", 300), sell("DDD", 100)])
 def test_a_risk_sell_overrides_any_strategy_order_on_the_same_ticker(order):
     rv = review(account(), [order], facts(holdings=[held("DDD", 200)], surv=GSM_DDD))
-    assert rv.verdicts == (Verdict("DDD", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200),
-                           Verdict("DDD", order.side, "REFUSED", "RISK_OVERRIDE", order.qty, 0))
+    assert rv.verdicts == (Verdict("DDD", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200, "RISK_SURVEILLANCE"),
+                           Verdict("DDD", order.side, "REFUSED", "RISK_OVERRIDE", order.qty, 0, order.reason))
     assert rv.orders == (ProposedOrder("DDD", "SELL", 200, "RISK_SURVEILLANCE", 0, None),)
 
 
 def test_strategy_sells_own_part_not_held_and_capped_at_held():
     f = facts(holdings=[held("BBB", 200)], own={"EEE"})
     rv = review(account(), [sell("EEE", 10), sell("ZZZ", 10, priority=2), sell("BBB", 500, priority=3)], f)
-    assert rv.verdicts == (Verdict("EEE", "SELL", "REFUSED", "OWN_PART", 10, 0),
-                           Verdict("ZZZ", "SELL", "REFUSED", "NOT_HELD", 10, 0),
-                           Verdict("BBB", "SELL", "TRIMMED", "HELD_QTY", 500, 200))
+    assert rv.verdicts == (Verdict("EEE", "SELL", "REFUSED", "OWN_PART", 10, 0, "EXIT"),
+                           Verdict("ZZZ", "SELL", "REFUSED", "NOT_HELD", 10, 0, "EXIT"),
+                           Verdict("BBB", "SELL", "TRIMMED", "HELD_QTY", 500, 200, "EXIT"))
     assert rv.orders == (ProposedOrder("BBB", "SELL", 200, "EXIT", 3, None),)
 
 
 def test_a_ticker_in_both_parts_sells_only_the_strategy_part():
     rv = review(account(), [sell("BBB", 500)], facts(holdings=[held("BBB", 200)], own={"BBB"}))
-    assert rv.verdicts == (Verdict("BBB", "SELL", "TRIMMED", "HELD_QTY", 500, 200),)
+    assert rv.verdicts == (Verdict("BBB", "SELL", "TRIMMED", "HELD_QTY", 500, 200, "EXIT"),)
 
 
 def test_limits_after_risk_sells_before_strategy_orders():
@@ -81,3 +81,34 @@ def test_warnings_are_listed_once_each_in_the_order_found():
     f = facts(holdings=[held("AAA", 100, close=None)], bucket={}, surv=surveillance(exit_lists={"GSM": frozenset({"AAA"})}))
     rv = review(account(), [buy("BBB", 300), buy("CCC", 300, priority=2)], f)
     assert rv.warnings == ("NO_ROW:AAA", "UNKNOWN_BUCKET:BBB", "UNKNOWN_BUCKET:CCC")
+
+
+@pytest.mark.parametrize(("qty", "status", "rule", "out"), [(200, "APPROVED", None, 200), (500, "TRIMMED", "HELD_QTY", 200)])
+def test_a_strategy_sell_at_least_the_risk_sell_is_kept_and_no_risk_sell_is_made(qty, status, rule, out):
+    rv = review(account(), [sell("DDD", qty)], facts(holdings=[held("DDD", 200)], surv=GSM_DDD))
+    assert rv.verdicts == (Verdict("DDD", "SELL", status, rule, qty, out, "EXIT"),)
+    assert rv.orders == (ProposedOrder("DDD", "SELL", 200, "EXIT", 1, None),)
+
+
+def test_verdicts_carry_the_order_reason_and_a_halted_risk_sell_keeps_its_risk_reason():
+    f = facts(holdings=[held("BBB", 300), held("DDD", 200)], surv=GSM_DDD)
+    rv = review(account(tradingState="halted"), [buy("AAA", 300, reason="BREAKOUT"), sell("BBB", 300, reason="STOP_HIT")], f)
+    assert [v.reason for v in rv.verdicts] == ["RISK_SURVEILLANCE", "STOP_HIT", "BREAKOUT"]
+
+
+def test_a_holding_close_that_differs_from_the_session_close_is_an_adapter_fault():
+    f = facts(holdings=[held("AAA", 100, close=100.0)], closes={"AAA": 101.0})
+    with pytest.raises(ValueError, match="AAA"):
+        review(account(), [], f)
+    with pytest.raises(ValueError, match="AAA"):
+        limits(account(), f)
+
+
+@pytest.mark.parametrize("field", ["nav", "cash"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_nav_or_cash_that_is_not_a_finite_number_is_an_adapter_fault(field, value):
+    f = facts(**{field: value, "cash" if field == "nav" else "nav": 1_000_000.0})
+    with pytest.raises(ValueError, match=field):
+        review(account(), [buy("AAA", 300)], f)
+    with pytest.raises(ValueError, match=field):
+        limits(account(), f)

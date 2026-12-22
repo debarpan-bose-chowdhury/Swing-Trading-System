@@ -8,7 +8,7 @@ import pytest
 from risk.core.drawdown import volatility_cap
 from risk.core.manager import Verdict, limits, review
 from risk.core.ports import ProposedOrder
-from tests.risk.factory import account, facts, held, surveillance
+from tests.risk.factory import account, buy, facts, held, sell, surveillance
 
 
 def risk_sells(rv) -> list[tuple[str, int, str]]:
@@ -26,8 +26,8 @@ def test_held_names_on_an_exit_list_are_sold_whole_and_other_lists_ignored():
     rv = review(account(), [], f)
     assert rv.orders == (ProposedOrder("AAA", "SELL", 300, "RISK_SURVEILLANCE", 0, None),
                          ProposedOrder("BBB", "SELL", 200, "RISK_SURVEILLANCE", 0, None))
-    assert rv.verdicts == (Verdict("AAA", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 300, 300),
-                           Verdict("BBB", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200))
+    assert rv.verdicts == (Verdict("AAA", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 300, 300, "RISK_SURVEILLANCE"),
+                           Verdict("BBB", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200, "RISK_SURVEILLANCE"))
 
 
 def test_only_the_lists_named_in_exit_on_force_a_sale():
@@ -115,9 +115,58 @@ def test_a_tie_between_caps_names_drawdown_first():
     assert risk_sells(rv) == [("AAA", 838, "RISK_DRAWDOWN")]
 
 
-def test_invested_above_a_capital_cap_below_nav_is_cut_as_risk_invested_cap():
-    rv = review(account(capitalCapInr=200000), [], facts(nav=300_000.0, holdings=[held("AAA", 2500)]))  # 250,000 on a 200,000 base
-    assert risk_sells(rv) == [("AAA", 500, "RISK_INVESTED_CAP")]
+def test_a_capital_cap_below_nav_never_forces_a_sale_but_still_refuses_buys():
+    f = facts(nav=300_000.0, holdings=[held("AAA", 2500)])  # 250,000 invested, above the 200,000 base but within NAV
+    rv = review(account(capitalCapInr=200000), [buy("BBB", 100)], f)
+    assert risk_sells(rv) == []
+    assert rv.verdicts == (Verdict("BBB", "BUY", "REFUSED", "INVESTED_CAP", 100, 0, "ENTRY"),)
+
+
+def test_the_cap_cut_measures_invested_against_the_cap_times_nav_not_the_capital_cap():
+    f = facts(nav=300_000.0, holdings=[held("AAA", 2500)])  # 250,000 - 50% of 300,000 = 100,000 over -> 1,000 shares
+    assert risk_sells(review(account(capitalCapInr=200000, maxInvestedPct=0.5), [], f)) == [("AAA", 1000, "RISK_INVESTED_CAP")]
+
+
+def test_holdings_without_a_stop_go_first_larger_value_before_smaller_bucket():
+    # 300,000 invested, cap 15%: 150,000 over; BBB (200,000, LargeCap) goes before AAA (100,000, SmallCap)
+    f = facts(holdings=[held("AAA", 1000, stop=None), held("BBB", 2000, stop=None)], bucket={"AAA": "SmallCap", "BBB": "LargeCap"})
+    assert risk_sells(review(account(maxInvestedPct=0.15), [], f)) == [("BBB", 1500, "RISK_INVESTED_CAP")]
+
+
+def test_the_cap_cut_sells_only_what_is_left_after_the_strategy_sells():
+    # 600,000 invested, cap 250,000: the strategy's CCC exit frees 100,000, so 250,000 is left, a trim of AAA (no stop)
+    f = facts(holdings=[held("CCC", 1000, stop=95.0), held("BBB", 2000, stop=90.0), held("AAA", 3000, stop=None)])
+    rv = review(account(maxInvestedPct=0.25), [sell("CCC", 1000)], f)
+    assert rv.verdicts == (Verdict("AAA", "SELL", "RISK_SELL", "RISK_INVESTED_CAP", 2500, 2500, "RISK_INVESTED_CAP"),
+                           Verdict("CCC", "SELL", "APPROVED", None, 1000, 1000, "EXIT"))
+
+
+def test_a_cap_cut_on_a_name_the_strategy_partly_sells_is_one_sell_of_both():
+    # 300,000 invested, cap 150,000: the strategy sells 1,000 of AAA, the cut 500 more of the 2,000 left
+    rv = review(account(maxInvestedPct=0.15), [sell("AAA", 1000)], facts(holdings=[held("AAA", 3000, stop=None)]))
+    assert rv.verdicts == (Verdict("AAA", "SELL", "RISK_SELL", "RISK_INVESTED_CAP", 1500, 1500, "RISK_INVESTED_CAP"),
+                           Verdict("AAA", "SELL", "REFUSED", "RISK_OVERRIDE", 1000, 0, "EXIT"))
+    assert risk_sells(rv) == [("AAA", 1500, "RISK_INVESTED_CAP")]
+
+
+def test_the_cap_cut_counts_a_strategy_sell_only_as_approved_capped_at_held():
+    # 400,000 invested, cap 250,000: BBB's sell counts as 1,000 held (100,000), own-part and unheld sells count nothing
+    f = facts(holdings=[held("AAA", 3000, stop=None), held("BBB", 1000)], own={"EEE"})
+    proposal = [sell("BBB", 5000), sell("EEE", 10, priority=2), sell("ZZZ", 10, priority=3)]
+    assert risk_sells(review(account(maxInvestedPct=0.25), proposal, f)) == [("AAA", 500, "RISK_INVESTED_CAP")]
+
+
+def test_the_cap_cut_does_not_count_a_strategy_sell_refused_bad_order():
+    f = facts(holdings=[held("AAA", 3000, stop=None), held("BBB", 1000)])
+    rv = review(account(maxInvestedPct=0.25), [buy("BBB", 10), sell("BBB", 1000, priority=0)], f)  # the sell repeats BBB
+    assert risk_sells(rv) == [("AAA", 1500, "RISK_INVESTED_CAP")]
+
+
+def test_halted_counts_no_strategy_sell_against_the_cap_cut():
+    f = facts(holdings=[held("AAA", 3000, stop=None), held("BBB", 1000)])
+    rv = review(account(maxInvestedPct=0.25, tradingState="halted"), [sell("BBB", 1000)], f)
+    assert rv.verdicts == (Verdict("AAA", "SELL", "REFUSED", "TRADING_STATE", 1500, 0, "RISK_INVESTED_CAP"),
+                           Verdict("BBB", "SELL", "REFUSED", "TRADING_STATE", 1000, 0, "EXIT"))
 
 
 @pytest.mark.parametrize("twr", [[], [("2026-12-22", 100.0)]])
@@ -126,3 +175,12 @@ def test_no_or_one_day_of_history_leaves_every_cap_at_100_percent(twr):
     view = limits(acc, facts(holdings=[held("AAA", 9000)], twr=twr))
     assert (view.drawdown.cap, view.vol_cap_pct, view.invested_cap_pct) == (1.0, 1.0, 1.0)
     assert review(acc, [], facts(holdings=[held("AAA", 9000)], twr=twr)).orders == ()
+
+
+def test_a_nav_at_or_below_zero_forces_no_cap_cut_but_keeps_surveillance_exits():
+    """Review finding: with NAV <= 0 the cap (a share of NAV) is 0, so the cut sold every priced holding."""
+    f = facts(nav=0.0, cash=-500_000.0, holdings=[held("AAA", 3000, stop=90.0), held("BBB", 2000, stop=90.0)],
+              surv=surveillance(exit_lists={"GSM": frozenset({"BBB"})}))
+    rv = review(account(maxInvestedPct=0.25), [], f)
+    assert [(o.ticker, o.qty) for o in rv.orders] == [("BBB", 2000)]
+    assert "NO_CAPITAL" in rv.warnings
