@@ -3,6 +3,7 @@ status exit codes, all against a temporary home."""
 
 import json
 import socket
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -313,3 +314,18 @@ def test_secrets_come_from_market_datas_credentials_file_and_the_environment_win
     other = tmp_path / "mine.env"  # no variable of the portfolio's own picks a second file: the secrets live in one place
     other.write_text("ANGEL_API_KEY=k2\nANGEL_CLIENT_CODE=c2\nANGEL_MPIN=m2\nANGEL_TOTP_SECRET=t2\n", encoding="utf-8")
     assert broker_secrets({"PORTFOLIO_CREDENTIALS": str(other), "MARKETDATA_CREDENTIALS": str(f), "ANGEL_MPIN": "1"})["ANGEL_API_KEY"] == "file-key"
+
+
+def test_a_file_the_settings_name_is_read_under_the_name_the_file_system_lists(tmp_path):
+    """SonarCloud traces a settings path into the reader: it is rebuilt from the directory listing, one name at a time."""
+    from portfolio.files import located
+
+    (tmp_path / "a").mkdir()
+    f = tmp_path / "a" / "x.json"
+    f.write_text("{}", encoding="utf-8")
+    assert located(tmp_path / "a" / ".." / "a" / "x.json") == f.resolve()
+    if sys.platform != "win32":  # a link needs an administrator on Windows
+        (tmp_path / "link").symlink_to(tmp_path / "a")
+        assert located(tmp_path / "link" / "x.json") == f.resolve()
+    with pytest.raises(FileNotFoundError):
+        located(tmp_path / "a" / "missing.json")
