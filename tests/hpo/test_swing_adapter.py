@@ -49,15 +49,15 @@ EXPOSURE_KEYS = {"exposure.investedShare", "exposure.longestCashSessions"}
 
 def test_space_live_rules():
     items, constraints = SwingTunable().space("live_rules")
-    assert len(items) == 43
-    assert len(constraints) == 1
+    assert len(items) == 29  # 43 before the risk manager: the 14 account limits (name caps, heat, cash buffer, min orders, ladder) are account.json's
+    assert len(constraints) == 0  # the one constraint was between the two minimum orders
     assert items[0] == {"name": "selector.lookback.BULL", "kind": "int", "low": 63, "high": 189, "step": 21}
     space_from_plain(items, constraints)
 
 
 def test_space_simple():
     items, constraints = SwingTunable().space("simple")
-    assert len(items) == 8
+    assert len(items) == 7  # nameCap left: the name caps are account.json's
     assert len(constraints) == 2
     space_from_plain(items, constraints)
 
@@ -82,14 +82,29 @@ def test_changed_overrides_keeps_only_the_leaves_that_differ():
     assert changed_overrides(base_risk, base_analyst, base_risk, base_analyst) == {"risk": {}, "analyst": {}}
 
 
+ACCOUNT = "a" * 64  # an account file's SHA-256
+
+
 def test_try_key_is_canonical():
     risk = {"sizing": {"cash": 0.0}, "paths": {"p": "a"}, "costs": {"x": 1}}
     analyst = {"regime": {"smaSlow": 200}, "paths": {"p": "a"}}
-    key = try_key("live_rules", risk, analyst)
-    assert key == try_key("live_rules", {"costs": {"x": 2}, "sizing": {"cash": 0}, "paths": {"p": "b"}}, {"paths": {}, "regime": {"smaSlow": 200}})
-    assert key != try_key("simple", risk, analyst)
-    assert key != try_key("live_rules", risk, {"regime": {"smaSlow": 225}})
+    key = try_key("live_rules", risk, analyst, ACCOUNT)
+    assert key == try_key("live_rules", {"costs": {"x": 2}, "sizing": {"cash": 0}, "paths": {"p": "b"}}, {"paths": {}, "regime": {"smaSlow": 200}},
+                          ACCOUNT)
+    assert key != try_key("simple", risk, analyst, ACCOUNT)
+    assert key != try_key("live_rules", risk, {"regime": {"smaSlow": 225}}, ACCOUNT)
+    assert key != try_key("live_rules", risk, analyst, "b" * 64)  # the same settings under another account are another try
     assert len(key) == 64
+    for bad in ("", None, "a" * 63):
+        with pytest.raises(ValueError, match="SHA-256"):
+            try_key("live_rules", risk, analyst, bad)
+
+
+def test_the_try_key_of_a_hand_run_design_sees_its_account():
+    """The ablations that only swap the account (no_heat_cap, no_ladder) are designs of their own."""
+    plain = swing.overlay_try_key("live_rules", [])
+    assert swing.overlay_try_key("live_rules", ["backtest/config/ablate/no_heat_cap.json"]) != plain
+    assert swing.overlay_try_key("live_rules", ["backtest/config/ablate/no_ladder.json"]) != plain
 
 
 
@@ -112,6 +127,18 @@ def test_config_fingerprint_sees_an_overlay_s_contents_not_its_notes_or_paths(he
     assert config_fingerprint(backtest_run.load_config([], strategy="simple")) != config_fingerprint(backtest_run.load_config([], strategy="live_rules"))
 
 
+def test_config_fingerprint_sees_the_account_file_s_bytes(here_tmp):
+    """A study's account is part of what it runs on: another account file, or an edit of the same one, refuses a resume."""
+    account = here_tmp / "account.json"
+    default = Path("backtest/config/accounts/default.json").read_bytes()
+    account.write_bytes(default)
+    cfg = backtest_run.load_config([], strategy="live_rules", account=account.as_posix())
+    first = config_fingerprint(cfg)
+    assert first != config_fingerprint(backtest_run.load_config([], strategy="live_rules", account="backtest/config/accounts/no_heat_cap.json"))
+    account.write_bytes(default.replace(b'"heatCapPct": 0.12', b'"heatCapPct": 0.1'))
+    assert config_fingerprint(cfg) != first
+
+
 def test_config_fingerprint_sees_the_app_configs(monkeypatch):
     """An edit to app/config between a run and its resume changes the fingerprint."""
     first = config_fingerprint(backtest_run.load_config([], strategy="live_rules"))
@@ -126,8 +153,8 @@ def test_config_fingerprint_sees_the_app_configs(monkeypatch):
 
 
 @pytest.mark.parametrize(("strategy", "overlays", "params"), [
-    ("live_rules", ["backtest/config/compare/pit_0.json"], {"sizing.minNewOrderInr": 12000, "sizing.minAdjustmentInr": 6000}),
-    ("simple", ["backtest/config/simple.json"], {"topN": 12, "keepRank": 30, "nameCap": 0.08}),
+    ("live_rules", ["backtest/config/compare/pit_0.json"], {"sizing.riskPerPositionPct": 0.015, "stops.atrMultiplier": 3.0}),
+    ("simple", ["backtest/config/simple.json"], {"topN": 12, "keepRank": 30, "volAdjustDays": 63}),
 ])
 def test_candidate_overrides_stack_on_the_study_overlays(here_tmp, strategy, overlays, params):
     """The candidate holds only what the settings change; stacked after the study's overlays it reads back as the settings."""
@@ -198,7 +225,7 @@ class TestSwingAdapter(SwingWorld):
     def test_evaluate_synthetic(self):
         evaluator = SwingFactory("live_rules", ())()
         self.assertIsInstance(evaluator, SwingEvaluator)
-        result = evaluator.evaluate({"sizing.cashBuffer": 0.04}, self.days[400], self.days[559])
+        result = evaluator.evaluate({"sizing.riskPerPositionPct": 0.015}, self.days[400], self.days[559])
         self.assertIsInstance(result, TrialResult)
         self.assertLessEqual(GOAL_KEYS | EXPOSURE_KEYS, set(result.metrics))
         self.assertTrue(all(v is None or isinstance(v, float) for v in result.metrics.values()))
@@ -210,8 +237,10 @@ class TestSwingAdapter(SwingWorld):
         self.assertGreaterEqual(result.metrics["exposure.investedShare"], 0.2)
         self.assertTrue(score(GOALS["postTax.cagr"], result.metrics, DEFAULT_CAPS)[1])  # stays invested: the default caps pass
         cfg = backtest_run.load_config([], strategy="live_rules")
-        risk, analyst = swing.strategy_class("live_rules").apply_params({"sizing.cashBuffer": 0.04}, *backtest_config.app_configs(cfg))
-        self.assertEqual(result.try_key, try_key("live_rules", risk, analyst))
+        risk, analyst = swing.strategy_class("live_rules").apply_params({"sizing.riskPerPositionPct": 0.015}, *backtest_config.app_configs(cfg))
+        account_sha = backtest_config.load_account(cfg)[1]
+        self.assertEqual(result.manifest["account"]["sha256"], account_sha)
+        self.assertEqual(result.try_key, try_key("live_rules", risk, analyst, account_sha))
         sel = analyst["selector"]
         longest = max([s["lookback"] + sel["momentumSkipDays"] for b in analyst["strategies"].values() for s in b.values()]
                       + [s["stock_trend_ma"] for b in analyst["strategies"].values() for s in b.values()]
@@ -239,28 +268,27 @@ class TestSwingAdapter(SwingWorld):
         cfg = backtest_run.load_config(overlays, strategy="simple")
         risk, analyst = swing.strategy_class("simple").apply_params({"keepRank": 25, "topN": 6}, *backtest_config.app_configs(cfg))
         self.assertEqual(analyst["selector"]["keepRank"], 25)
-        self.assertEqual(result.try_key, try_key("simple", risk, analyst))
+        self.assertEqual(result.try_key, try_key("simple", risk, analyst, backtest_config.load_account(cfg)[1]))
 
     def test_evaluate_applies_the_params(self):
         evaluator = SwingEvaluator("live_rules", [])
-        low = evaluator.evaluate({"sizing.nameCap.LargeCap": 0.06, "sizing.nameCap.MidCap": 0.04, "sizing.nameCap.SmallCap": 0.03},
-                                 self.days[400], self.days[480])
-        high = evaluator.evaluate({"sizing.nameCap.LargeCap": 0.15, "sizing.nameCap.MidCap": 0.12, "sizing.nameCap.SmallCap": 0.1},
-                                  self.days[400], self.days[480])
+        low = evaluator.evaluate({"sizing.riskPerPositionPct": 0.005}, self.days[400], self.days[480])
+        high = evaluator.evaluate({"sizing.riskPerPositionPct": 0.025}, self.days[400], self.days[480])
         self.assertNotEqual(low.try_key, high.try_key)
         self.assertLess(low.metrics["exposure.investedShare"], high.metrics["exposure.investedShare"])
         with self.assertRaisesRegex(ValueError, "selector.topN.BULL"):
             evaluator.evaluate({"selector.topN.BULL": 9}, self.days[400], self.days[480])
 
     def test_try_key_ignores_universe(self):
-        params = {"sizing.cashBuffer": 0.03}
+        params = {"sizing.riskPerPositionPct": 0.01}
 
         def key(overlay: str, values: dict) -> str:
             cfg = backtest_run.load_config([f"backtest/config/compare/{overlay}.json"], strategy="live_rules")
-            return try_key("live_rules", *swing.strategy_class("live_rules").apply_params(values, *backtest_config.app_configs(cfg)))
+            return try_key("live_rules", *swing.strategy_class("live_rules").apply_params(values, *backtest_config.app_configs(cfg)),
+                           backtest_config.load_account(cfg)[1])
 
         self.assertEqual(key("pit_0", params), key("pit_100", params))
-        self.assertNotEqual(key("pit_0", params), key("pit_0", {"sizing.cashBuffer": 0.04}))
+        self.assertNotEqual(key("pit_0", params), key("pit_0", {"sizing.riskPerPositionPct": 0.015}))
 
     def test_guard_does_not_pin(self):
         self.pin(self.hfile, None)
@@ -281,9 +309,9 @@ class TestSwingAdapter(SwingWorld):
     def test_defaults_read_the_overlaid_configs(self):
         tunable = SwingTunable()
         defaults = tunable.defaults("live_rules", [])
-        self.assertEqual((defaults["sizing.minNewOrderInr"], defaults["regime.smaSlow"]), (3000, 200))
-        over = self.overlay("cash", {"overrides": {"risk": {"sizing": {"cashBufferPct": 0.05}}}})
-        self.assertEqual(tunable.defaults("live_rules", [over])["sizing.cashBuffer"], 0.05)
+        self.assertEqual((defaults["sizing.riskPerPositionPct"], defaults["regime.smaSlow"]), (0.0125, 200))
+        over = self.overlay("risk", {"overrides": {"risk": {"sizing": {"riskPerPositionPct": 0.02}}}})
+        self.assertEqual(tunable.defaults("live_rules", [over])["sizing.riskPerPositionPct"], 0.02)
         simple = tunable.defaults("simple", ["backtest/config/simple.json"])
         self.assertEqual((simple["topN"], simple["keepRank"], simple["lookback"]), (10, 20, 231))
 
@@ -306,16 +334,16 @@ class TestSwingAdapter(SwingWorld):
     def test_overlay_may_set_a_tuned_setting_inside_its_limits(self):
         """simple.json sets every setting simple tunes: it is the study's starting point, not an escape."""
         check_overlays("simple", ["backtest/config/simple.json"])
-        sizing = self.overlay("sizing", {"overrides": {"risk": {"sizing": {"minNewOrderInr": 4000}}}})
+        sizing = self.overlay("sizing", {"overrides": {"risk": {"sizing": {"riskPerPositionPct": 0.02}}}})
         check_overlays("live_rules", [sizing])
-        over = self.overlay("over", {"overrides": {"risk": {"sizing": {"minNewOrderInr": 40000}}}})
-        with pytest.raises(ValueError, match="leave sizing.minNewOrderInr=40000 outside its limits"):
+        over = self.overlay("over", {"overrides": {"risk": {"sizing": {"riskPerPositionPct": 0.05}}}})
+        with pytest.raises(ValueError, match="leave sizing.riskPerPositionPct=0.05 outside its limits"):
             check_overlays("live_rules", [over])
 
     def test_an_invalid_config_is_named_as_such(self):
-        buffer = self.overlay("buffer", {"overrides": {"risk": {"sizing": {"cashBufferPct": 5}}}})
-        with pytest.raises(ValueError, match="can't be read or the config is invalid: sizing: percentages must be in"):
-            check_overlays("live_rules", [buffer])
+        band = self.overlay("band", {"overrides": {"risk": {"sizing": {"noTradeBand": {"relative": 5}}}}})
+        with pytest.raises(ValueError, match="can't be read or the config is invalid: sizing: riskPerPositionPct and noTradeBand percentages must be in"):
+            check_overlays("live_rules", [band])
 
     def test_an_overlay_cannot_move_the_holdout(self):
         """backtest.run.load_config refuses an overlay that moves the holdout, so neither the guard nor check_overlays sees one."""
@@ -343,7 +371,7 @@ class TestSwingAdapter(SwingWorld):
         self.market.write(tri=tri[tri.Date == self.days[day]].assign(Close=lambda d: d.Close * factor))
 
     def test_the_fingerprint_sees_in_sample_data_dividends_tri_and_code_not_later_rows(self):
-        study = load_study_text({"name": "fp", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {}}, "tries": 1})
+        study = load_study_text({"name": "fp", "strategy": "live_rules", "params": {"stops.atrMultiplier": {}}, "tries": 1})
         self.tri()
         self.market.write(actions=[Action("L1", self.days[300], "dividend", None, 2.0, "test")])
         first = ENGINE.build_setup(study).fingerprint
@@ -376,7 +404,7 @@ class TestSwingAdapter(SwingWorld):
         a split on the holdout start and a dividend after it leave the data hash, the in-sample dividends (their share basis
         included), the study's fingerprint and a try as they were, though the uncut series (an opened run's) moves with them."""
         cfg = backtest_run.load_config([], strategy="live_rules")
-        study = load_study_text({"name": "later", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {}}, "tries": 1})
+        study = load_study_text({"name": "later", "strategy": "live_rules", "params": {"stops.atrMultiplier": {}}, "tries": 1})
         self.market.write(actions=[Action("L1", self.days[300], "dividend", None, 2.0, "test")])  # in sample: a later split must not rescale it
         inputs, fingerprint = swing.in_sample_inputs("live_rules", cfg, self.hstart), ENGINE.build_setup(study).fingerprint
         tried = SwingEvaluator("live_rules", []).evaluate({}, self.days[400], self.days[559])
@@ -396,7 +424,7 @@ class TestSwingAdapter(SwingWorld):
         """A study run on this checkout won't resume on one whose backtest/tax.py differs by a comment."""
         study = Path("hpo/studies/tiny.json")
         study.parent.mkdir(parents=True)
-        study.write_text(json.dumps({"name": "tiny", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 4000}},
+        study.write_text(json.dumps({"name": "tiny", "strategy": "live_rules", "params": {"stops.atrMultiplier": {"low": 2.5, "high": 3.5}},
                                      "goal": "postTax.cagr", "sampler": "grid", "tries": 1, "seed": 1, "workers": 1}), encoding="utf-8")
 
         def call(command: str) -> tuple[int, str]:
@@ -417,6 +445,34 @@ class TestSwingAdapter(SwingWorld):
         self.assertEqual(code, 1)
         self.assertIn("the configs, data or code it runs on changed (fingerprint", err)
         self.assertEqual(TrialStore(Path("hpo/data/tiny")).records(), records)
+
+    @pytest.mark.slow
+    def test_an_account_edit_refuses_a_resume(self):
+        """A study's tries are reviewed against its account.json: an edit of that file between a run and its resume changes the
+        fingerprint and the resume is refused with its message (so is a study started before the risk manager: its fingerprint
+        held no account), and no try is run again."""
+        account = Path("account.json")
+        account.write_bytes(Path(swing.REPO / "backtest/config/accounts/default.json").read_bytes())
+        overlay = self.overlay("acct", {"account": account.as_posix()})
+        study = Path("hpo/studies/acct.json")
+        study.parent.mkdir(parents=True)
+        study.write_text(json.dumps({"name": "acct", "strategy": "live_rules", "overlays": [overlay],
+                                     "params": {"stops.atrMultiplier": {"low": 2.5, "high": 3.5}},
+                                     "goal": "postTax.cagr", "sampler": "grid", "tries": 1, "seed": 1, "workers": 1}), encoding="utf-8")
+
+        def call(command: str) -> tuple[int, str]:
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                return hpo_run.main([command, str(study)]), err.getvalue()
+
+        self.assertIn(call("run")[0], (0, 3))
+        records = TrialStore(Path("hpo/data/acct")).records()
+        self.assertEqual(call("report")[0], 0)
+        account.write_bytes(account.read_bytes().replace(b'"heatCapPct": 0.12', b'"heatCapPct": 0.1'))
+        code, err = call("resume")
+        self.assertEqual(code, 1)
+        self.assertIn("the configs, data or code it runs on changed (fingerprint", err)
+        self.assertEqual(TrialStore(Path("hpo/data/acct")).records(), records)
 
     def test_the_data_hash_cuts_the_point_in_time_membership_at_the_holdout(self):
         """Membership rows on or after the holdout start (a store that grows past it) change nothing; an earlier row does."""
@@ -445,7 +501,7 @@ class TestSwingAdapter(SwingWorld):
             applied = swing.strategy_class("live_rules").apply_params(values, risk, analyst)[1]
             return max(backtest_run.first_known_regime(index, applied), index.Date.iloc[applied["regime"]["minRows"] - 1])
 
-        slow = limits.subset(["regime.smaSlow", "sizing.cashBuffer"])
+        slow = limits.subset(["regime.smaSlow", "stops.atrMultiplier"])
         self.assertEqual(in_sample_start("live_rules", cfg, self.hstart, slow), first({"regime.smaSlow": 250}))
         narrowed = slow.narrow({"regime.smaSlow": {"high": 175}})
         self.assertEqual(in_sample_start("live_rules", cfg, self.hstart, narrowed), first({"regime.smaSlow": 175}))
@@ -458,11 +514,11 @@ class TestSwingAdapter(SwingWorld):
 class TestSetup(SwingWorld):
     def test_the_start_comes_from_the_strategy_s_limits_not_the_narrowed_box(self):
         """Plateau neighbours one step outside the study's box must start after their own first known regime too."""
-        study = {"name": "slow", "strategy": "live_rules", "params": {"regime.smaSlow": {}, "sizing.cashBuffer": {}}, "tries": 1}
+        study = {"name": "slow", "strategy": "live_rules", "params": {"regime.smaSlow": {}, "stops.atrMultiplier": {}}, "tries": 1}
         wide = ENGINE.build_setup(load_study_text(study)).start
-        narrowed = ENGINE.build_setup(load_study_text(study | {"params": {"regime.smaSlow": {"high": 175}, "sizing.cashBuffer": {}}})).start
+        narrowed = ENGINE.build_setup(load_study_text(study | {"params": {"regime.smaSlow": {"high": 175}, "stops.atrMultiplier": {}}})).start
         self.assertEqual(narrowed, wide)
-        limits = space_from_plain(*SwingTunable().space("live_rules")).subset(["regime.smaSlow", "sizing.cashBuffer"])
+        limits = space_from_plain(*SwingTunable().space("live_rules")).subset(["regime.smaSlow", "stops.atrMultiplier"])
         cfg = backtest_run.load_config([], strategy="live_rules")
         self.assertEqual(wide, in_sample_start("live_rules", cfg, self.hstart, limits))
         self.assertGreater(wide, in_sample_start("live_rules", cfg, self.hstart, limits.narrow({"regime.smaSlow": {"high": 175}})))

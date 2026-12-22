@@ -1,7 +1,7 @@
 """The core's three ports over this repo: SwingTunable reads a strategy's limits and defaults from app/strategy, SwingGuard
 reads where backtest/holdout.json puts the holdout (never pinning or opening it), and SwingEvaluator runs one try on the
 backtest engine (backtest/run.py) with the settings written into the run's overrides; SwingFactory builds an evaluator inside
-a spawn worker. Also the lifetime try key, the fingerprint of the configs, in-sample inputs and code a study runs on, the overrides a set of settings
+a spawn worker. Also the lifetime try key, the fingerprint of the configs, account, in-sample inputs and code a study runs on, the overrides a set of settings
 changes (and the candidate overlay's overrides), the study's in-sample start and the check that a study's overlays don't
 escape the strategy's limits. ENGINE puts it together for the CLI (hpo/engines.py registers it as "swing"): the study's setup,
 the backtest command that opens the holdout for a candidate, and the designs already run by hand.
@@ -59,12 +59,17 @@ def _canonical(value):
     return value
 
 
-def try_key(strategy: str, risk: dict, analyst: dict) -> str:
+def try_key(strategy: str, risk: dict, analyst: dict, account_sha256: str) -> str:
     """The lifetime try key: sha256 of the canonical JSON (keys sorted, no spaces, ASCII, whole floats as ints) of
-    {"strategy", "risk", "analyst"} with the settings applied. Dropped: the risk config's top-level "paths" and "costs" (costs
-    are the analyst's, copied in) and the analyst config's top-level "paths"; where the data lives is not a new try."""
+    {"strategy", "risk", "analyst", "account"}: the risk and analyst configs with the settings applied (so every strategy value
+    the try runs with, app/strategy/values.py's subtrees, is in them) and the SHA-256 of the account.json every order of the try
+    is reviewed against (the same design under another account is another try). Dropped: the risk config's top-level "paths"
+    and "costs" (costs are the analyst's, copied in) and the analyst config's top-level "paths"; where the data lives is not a
+    new try."""
+    if not (isinstance(account_sha256, str) and len(account_sha256) == 64):
+        raise ValueError(f"try_key: the account file's SHA-256 (64 hex digits), got {account_sha256!r}")
     blob = {"strategy": strategy, "risk": {k: v for k, v in risk.items() if k not in ("paths", "costs")},
-            "analyst": {k: v for k, v in analyst.items() if k != "paths"}}
+            "analyst": {k: v for k, v in analyst.items() if k != "paths"}, "account": account_sha256}
     text = json.dumps(_canonical(blob), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
@@ -80,12 +85,14 @@ def _unnoted(value):
 
 def config_fingerprint(full: dict, inputs: dict | None = None) -> str:
     """sha256 of the canonical JSON of what a study runs on: the backtest config `full` (backtest.json, then the study's
-    overlays, with the strategy's name) and the app's risk and analyst configs with its overrides applied, without "paths"
-    and without notes, and the inputs when given (in_sample_inputs). An edited overlay or app config file changes it; where
-    the data lives doesn't."""
+    overlays, with the strategy's name), the app's risk and analyst configs with its overrides applied (the strategy values
+    included), without "paths" and without notes, the SHA-256 of the account.json it names (config.load_account: an edit of
+    the account file refuses a resume though its path stays the same), and the inputs when given (in_sample_inputs). An edited
+    overlay, app config or account file changes it; where the data lives doesn't."""
     risk, analyst = app_configs(full)
     cfg = {"backtest": {k: v for k, v in full.items() if k != "paths"},
-           "risk": {k: v for k, v in risk.items() if k != "paths"}, "analyst": {k: v for k, v in analyst.items() if k != "paths"}}
+           "risk": {k: v for k, v in risk.items() if k != "paths"}, "analyst": {k: v for k, v in analyst.items() if k != "paths"},
+           "account": config.load_account(full)[1]}
     if inputs is not None:
         cfg["inputs"] = inputs
     text = json.dumps(_canonical(_unnoted(cfg)), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
@@ -224,8 +231,8 @@ def check_span(cfg: dict, locked: str, start: str, end: str, md=None) -> None:
 
 def overlay_try_key(strategy: str, overlays: list[str]) -> str:
     """The lifetime try key of the strategy's configs with the overlays applied and no setting changed: a design run by hand."""
-    cls = strategy_class(strategy)
-    return try_key(strategy, *cls.apply_params({}, *app_configs(backtest_run.load_config(overlays, strategy=strategy))))
+    cls, cfg = strategy_class(strategy), backtest_run.load_config(overlays, strategy=strategy)
+    return try_key(strategy, *cls.apply_params({}, *app_configs(cfg)), config.load_account(cfg)[1])
 
 
 class SwingTunable:
@@ -342,7 +349,7 @@ class SwingEvaluator:
         curves = result["curves"]
         curve = pd.Series(curves["navPostTax"], index=pd.Index(curves["dates"], name="date"), dtype=float)
         return TrialResult(returns=curve.pct_change().iloc[1:], metrics=_metrics(result, curve, kept[0][0].nav), trades=len(result["trades"]),
-                           try_key=try_key(self.strategy, risk, analyst),
+                           try_key=try_key(self.strategy, risk, analyst, result["manifest"]["account"]["sha256"]),
                            lookback_sessions=max(longest_lookback(analyst), int(analyst["regime"]["minRows"])),
                            manifest=result["manifest"])
 

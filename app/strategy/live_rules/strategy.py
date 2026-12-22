@@ -24,9 +24,10 @@ from app.risk import common as risk_common
 from app.risk.common import TABLES, Account, Context
 from app.shared.market import rebalance_dates
 from app.shared.record import NAV_COLS
+from app.strategy import values as strategy_values
 from app.strategy.base import Decision, Order, View
 from app.strategy.live_rules import rules, tunables
-from app.strategy.tunable import LinearConstraint, TunableParam, read_value, write_paths
+from app.strategy.tunable import LinearConstraint, TunableParam, read_value, unowned, write_paths
 
 LOG = logging.getLogger(__name__)
 NO_PATH = Path("-")  # decide() reads and writes no file; the Account's paths are never used
@@ -106,9 +107,15 @@ class LiveRules:
     @classmethod
     def apply_params(cls, values: dict, risk: dict, analyst: dict) -> tuple[dict, dict]:
         """(risk, analyst): copies of the configs with the given settings written (the rest keep their values), regime.minRows raised to
-        what the slowest regime window needs, then checked against the constraints and the app's own validators. ValueError names
-        an unknown setting, a value outside its limits or off its grid, a broken constraint or the validator's complaint."""
+        what the slowest regime window needs, then checked against the constraints and the app's own validators. Only the
+        strategy's own values (STRATEGY_KEYS) are written, never an account limit: a setting with a path outside them, or a write
+        that changed anything else, raises. ValueError names an unknown setting, a value outside its limits or off its grid, a
+        broken constraint, a write outside the strategy's values or the validator's complaint."""
         params, constraints = cls.tunables()
+        outside = unowned(params, cls.STRATEGY_KEYS)
+        if outside:
+            raise ValueError(f"{cls.name}: tunable settings outside the strategy's values (an account limit is account.json's): "
+                             + ", ".join(outside))
         by_key = {p.key: p for p in params}
         unknown = sorted(set(values) - set(by_key))
         if unknown:
@@ -127,7 +134,9 @@ class LiveRules:
             for c in constraints:
                 if not c.holds(now):
                     raise ValueError(f"{cls.name}: constraint {c} not met (total {c.total(now):g})")
-            analyst_common.validate(cfgs["analyst"])
+            if strategy_values.remove(cfgs["risk"], cfgs["analyst"], cls) != strategy_values.remove(risk, analyst, cls):
+                raise ValueError(f"{cls.name}: the settings changed a config key outside the strategy's values")
+            analyst_common.validate(cfgs["analyst"])  # these two fill derived keys (the risk config's costs and buckets)
             risk_common.validate(cfgs["risk"], "run")
         except KeyError as e:
             raise ValueError(f"{cls.name}: config has no {e}") from e

@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 
 from app.strategy.live_rules import LiveRules
+from app.strategy.registry import CLASSES
 from app.strategy.simple import Simple
-from app.strategy.tunable import LinearConstraint, TunableParam, as_plain, read_value, write_paths
+from app.strategy.tunable import LinearConstraint, TunableParam, as_plain, owned, read_value, unowned, write_paths
 from tests.app.strategy_helpers import OVERLAYS, live_configs, overlaid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,6 +98,45 @@ class LiveRulesTests(unittest.TestCase):
         self.assertEqual([p.key for cls in (LiveRules, Simple) for p in cls.tunables()[0] if any(a in p.key for a in account)], [])
         self.assertEqual([p.key for cls in (LiveRules, Simple) for p in cls.tunables()[0]
                           if p.target == "risk" and p.paths[0].split(".")[0] not in ("stops", "sizing", "cooldown")], [])
+
+    def test_every_tunable_writes_only_the_strategy_s_values(self):
+        """Every registered strategy's settings write inside its STRATEGY_KEYS (its values file), so none reaches an account limit."""
+        for name, cls in CLASSES.items():
+            with self.subTest(strategy=name):
+                self.assertEqual(unowned(cls.tunables()[0], cls.STRATEGY_KEYS), [])
+
+    def test_owned_matches_the_subtrees_literally(self):
+        keys = (("risk", "stops"), ("risk", "sizing.riskPerPositionPct"), ("analyst", "strategies"))
+        self.assertTrue(owned("risk", "stops.clampPct.LargeCap.0", keys) and owned("risk", "sizing.riskPerPositionPct", keys))
+        self.assertTrue(owned("analyst", "strategies.*.*.top_n", keys))
+        for target, path in (("analyst", "stops.atrPeriod"), ("risk", "sizing"), ("risk", "sizing.nameCapPct.LargeCap"),
+                             ("risk", "*.atrPeriod"), ("risk", "stopsX.atrPeriod"), ("risk", "gate.maxMissingShare")):
+            with self.subTest(path=f"{target}.{path}"):
+                self.assertFalse(owned(target, path, keys))
+
+    def test_a_setting_that_targets_an_account_limit_or_another_config_key_is_refused(self):
+        """A tunable whose path is not a strategy value (an old account limit, or a live config key the strategy doesn't own) is
+        refused before anything is written, even when the path exists in the config."""
+        risk, analyst = live_configs()
+        for param in (TunableParam("sizing.nameCap.LargeCap", "risk", ("sizing.nameCapPct.LargeCap",), "float", 0.05, 0.2, 0.01),
+                      TunableParam("heat", "risk", ("heat.capPct",), "float", 0.05, 0.2, 0.01),
+                      TunableParam("gate", "risk", ("gate.maxMissingShare",), "float", 0.0, 0.2, 0.05)):
+            sneaky = type("Sneaky", (LiveRules,), {"tunables": classmethod(lambda cls, p=param: ((*LiveRules.tunables()[0], p), ()))})
+            with self.subTest(param=param.key), self.assertRaisesRegex(ValueError, "outside the strategy's values .*account"):
+                sneaky.apply_params({}, risk, analyst)
+
+    def test_a_write_outside_the_strategy_s_values_is_refused(self):
+        """A class whose own writing reaches a key outside its values (here a live gate setting) fails the try, naming why."""
+        risk, analyst = live_configs()
+
+        class Sneaky(LiveRules):
+            @classmethod
+            def _write(cls, values, cfgs):
+                super()._write(values, cfgs)
+                cfgs["risk"]["gate"]["maxMissingShare"] = 0.5
+
+        with self.assertRaisesRegex(ValueError, "outside the strategy's values"):
+            Sneaky.apply_params({"stops.atrPeriod": 15}, risk, analyst)
 
     def test_apply_writes_copies_and_leaves_the_inputs_alone(self):
         risk, analyst = live_configs()
