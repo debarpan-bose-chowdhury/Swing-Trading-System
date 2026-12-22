@@ -224,9 +224,12 @@ def housekeeping(cfg: dict, asof: str, today: date) -> None:
 # --- stage -------------------------------------------------------------------------------------------------------
 def stale_state(cfg: dict, live) -> list[Path]:
     """The risk history left from before the portfolio record (design §10: the record starts fresh): while the record holds no
-    shadow, an old shadow ladder state would continue on an empty shadow. The run refuses and names it. (The NAV history is the
-    record's own, so an old nav_actual.csv or nav_shadow.csv is no longer read.)"""
-    states = [shadow.root(cfg) / "state" / "ladder_state.json"] if cfg["shadow"]["enabled"] and shadow.start_day() is None else []
+    NAV row, an old ladder state (its peak, rung or flat lock) would continue on a NAV index that restarts at 1.0; while it holds
+    no shadow, an old shadow ladder state would continue on an empty shadow. The run refuses and names them. (The NAV history
+    is the record's own, so an old nav_actual.csv or nav_shadow.csv is no longer read.)"""
+    states = [risk_dir(cfg) / "state" / "ladder_state.json"] if not live.book().valuations else []
+    if cfg["shadow"]["enabled"] and shadow.start_day() is None:
+        states.append(shadow.root(cfg) / "state" / "ladder_state.json")
     return [p for p in states if p.exists()]
 
 

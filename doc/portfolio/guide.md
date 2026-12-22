@@ -82,8 +82,9 @@ starts again with it.
    left out comes in as UNSEEDED in your own part at Angel One's average price; move it later if it is the strategy's
    (section 6).
 3. Put one `OPENING` row in `app/config/cash_flows.csv`: the strategy's cash on the first day.
-4. If an old risk history exists, move it out of the risk folder (the risk run refuses to continue it on the new record):
-   `app\data\risk\nav\nav_actual.csv`, `nav_shadow.csv` and the folders `app\data\risk\state` and `app\data\risk\shadow`.
+4. If an old risk history exists, move the folders `app\data\risk\state` and `app\data\risk\shadow` out of the risk folder (the
+   risk run refuses to continue their ladder state on the new record). Old `nav_actual.csv` and `nav_shadow.csv` files are no
+   longer read: the NAV history is the record's.
 5. Check the inputs (no network, no writes):
    ```
    .venv\Scripts\python.exe -m portfolio check

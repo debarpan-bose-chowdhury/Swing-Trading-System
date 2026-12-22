@@ -84,7 +84,7 @@ NAV_COLS = ["date", "positions_value", "cash", "nav", "flow", "twr_index", "benc
 def nav_history(book: Book) -> pd.DataFrame:
     """The strategy's NAV rows, one per day the risk run valued it (its Valued events, not reversed), oldest first: the one NAV
     history (it replaced nav_actual.csv and nav_shadow.csv)."""
-    rows = [{"date": d, "positions_value": v.get("positionsValue"), "cash": v.get("cash", float(v.get("nav")) - float(v.get("positionsValue"))),
+    rows = [{"date": d, "positions_value": v.get("positionsValue"), "cash": v.get("cash", round(float(v.get("nav")) - float(v.get("positionsValue")), 2)),
              "nav": v.get("nav"), "flow": v.get("flow"), "twr_index": v.get("twrIndex"), "bench_close": v.get("benchClose"),
              "active_regime": v.get("activeRegime"), "rung": v.get("rung")} for d, v in sorted(book.valuations.items())]
     df = pd.DataFrame(rows, columns=NAV_COLS)

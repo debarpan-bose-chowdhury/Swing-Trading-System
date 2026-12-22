@@ -294,16 +294,20 @@ class ThroughFiles(Engine):
     fails here."""
 
     def through_files(self, folder: Path, sessions: list):
-        """decide() replaced, for the run inside the `with`, by one that reads and commits through `folder` (inside the cwd: the app
-        refuses paths outside it) and records, per session, LiveRules' in-memory state and NAV history beside what the files gave."""
+        """decide() replaced, for the run inside the `with`, by one that reads and commits its state through `folder` (inside the
+        cwd: the app refuses paths outside it) and keeps the NAV rows as the record would (one per day), and records, per session,
+        LiveRules' in-memory state and NAV history beside what the files and the kept rows gave."""
         real = risk_run.decide
+        self.kept_navs: list[dict] = []
 
         def decide(ctx, pf, st, navs, flows, bench, regimes, run_id, untracked):
-            ref = Account(pf.name, folder / "state", folder / "nav.csv", folder / "signals", pf.book, pf.cash)
-            on_disk, navs_on_disk = risk_run.load_state(ref.state), nav.read_nav(ref.nav_file)
-            sessions.append((ctx.asof, st, navs, on_disk, navs_on_disk))
-            out = real(ctx, ref, on_disk, navs_on_disk, flows, bench, regimes, run_id, untracked)
+            kept = pd.DataFrame(self.kept_navs, columns=nav.NAV_COLS)
+            ref = Account(pf.name, folder / "state", kept, folder / "signals", pf.book, pf.cash)
+            on_disk = risk_run.load_state(ref.state)
+            sessions.append((ctx.asof, st, navs, on_disk, kept))
+            out = real(ctx, ref, on_disk, kept, flows, bench, regimes, run_id, untracked)
             risk_run.commit(ref, out, datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
+            self.kept_navs = [r for r in self.kept_navs if r["date"] != ctx.asof] + [out["nav_row"]]
             return out
 
         return patch.object(risk_run, "decide", decide)
@@ -330,10 +334,11 @@ class ThroughFiles(Engine):
         # LiveRules' in-memory copy equals what the files give back, before every session and after the last
         for asof, st, navs, on_disk, navs_on_disk in sessions:
             self.assert_same_state(st, on_disk, asof)
-            # an empty history's numeric columns are float in memory and int64 from read_nav; with rows the dtypes must agree too
-            pd.testing.assert_frame_equal(navs, navs_on_disk, check_dtype=len(navs) > 0, obj=f"{asof} nav")
+            # the values must agree; the record's history has its own dtypes (all float, an Int64 rung)
+            pd.testing.assert_frame_equal(navs, navs_on_disk, check_dtype=False, obj=f"{asof} nav")
         self.assert_same_state(fast.state, risk_run.load_state(folder / "state"), "after the last session")
-        pd.testing.assert_frame_equal(fast._navs(), nav.read_nav(folder / "nav.csv"), obj="nav after the last session")
+        pd.testing.assert_frame_equal(fast._navs(), pd.DataFrame(self.kept_navs, columns=nav.NAV_COLS), check_dtype=False,
+                                      obj="nav after the last session")
         self.assertEqual(sorted(p.name for p in (folder / "signals").glob("signals_*.json")), [f"signals_{s['asOf']}.json" for s in r_slow.signals])
         return sessions, r_fast
 

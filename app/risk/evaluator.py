@@ -115,7 +115,7 @@ def nav_histories() -> tuple[pd.DataFrame, pd.DataFrame]:
 def frames(cfg: dict) -> pd.DataFrame:
     """Daily returns of actual, shadow and the benchmark with the active regime, indexed by date."""
     a, s = nav_histories()
-    df = pd.DataFrame({"actual": a.set_index("date").twr_index.pct_change(), "bench": a.set_index("date").bench_close.pct_change(),
+    df = pd.DataFrame({"actual": a.set_index("date").twr_index.pct_change(), "bench": a.set_index("date").bench_close.pct_change(fill_method=None),
                        "regime": a.set_index("date").active_regime})
     df["shadow"] = s.set_index("date").twr_index.pct_change() if len(s) else np.nan
     return df.iloc[1:]

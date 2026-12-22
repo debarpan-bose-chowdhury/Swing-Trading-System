@@ -85,6 +85,13 @@ class GateTests(RunEnv):
         run.run(self.cfg, NOW, LOG, report, argparse.Namespace(force=False, check=False), self.md)
         self.assertEqual(self.signals()["nav"]["twrIndex"], 1.0)  # the record's history starts fresh, not at the old file's 1.2
 
+    def test_an_old_ladder_state_without_a_nav_row_in_the_record_is_refused(self):
+        """Review of the NAV move: with the old NAV file gone, an old ladder state (peak, rung, flat lock) is what would carry over."""
+        (self.risk / "state").mkdir(parents=True)
+        (self.risk / "state/ladder_state.json").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ladder_state.json"):
+            run.run(self.cfg, NOW, LOG, Report("run"), argparse.Namespace(force=False, check=False), self.md)
+
     def test_a_shadow_start_whose_run_then_failed_is_not_started_again(self):
         """Review of the record move, finding 1: the shadow is started once, from the record, whatever the state file says."""
         with patch.object(run.record, "record_signal", side_effect=OSError("held")), self.assertRaises(OSError):
