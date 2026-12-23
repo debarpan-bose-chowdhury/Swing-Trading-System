@@ -41,7 +41,7 @@ def hold(symbol: str, qty: int, avg: float, ltp: float = 0.0) -> dict:
 
 class FakeBroker:
     def __init__(self, tradebook=(), holdings=(), positions=(), fail=(), login_fails=False):
-        self.data = {"tradebook": list(tradebook), "holdings": list(holdings), "positions": list(positions), "funds": {"net": "1"}}
+        self.data = {"tradebook": list(tradebook), "holdings": list(holdings), "positions": list(positions), "funds": {"availablecash": "300000"}}
         self.fail, self.login_fails, self.calls, self.logged_out = set(fail), login_fails, [], False
 
     def login(self):
@@ -141,7 +141,7 @@ def test_first_sync_seeds_records_fills_and_reconciles(env):
                         holdings=[hold("AAA-EQ", 10, 100.0), hold("BAJAJ-AUTO", 2, 8000.0), hold("BBB-EQ", 5, 50.4), hold("CCC-EQ", 7, 40.0)])
     r = env.day(MON, broker)
     b = env.book()
-    assert (r.status(), broker.logged_out, broker.calls) == ("ok", True, ["tradebook", "positions", "holdings"])
+    assert (r.status(), broker.logged_out, broker.calls) == ("ok", True, ["tradebook", "positions", "holdings", "funds"])
     assert {t: p.qty for t, p in b.positions("strategy").items()} == {"AAA": 10, "BBB": 5}
     assert {t: (p.qty, p.entry_source) for t, p in b.positions("own").items()} == {"BAJAJ-AUTO": (2, "SEED"), "CCC": (7, "UNKNOWN")}
     charges = Charges(COSTS).total("BUY", 3 * 50.0 + 2 * 51.0)

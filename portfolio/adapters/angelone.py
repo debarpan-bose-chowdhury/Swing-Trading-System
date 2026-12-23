@@ -1,6 +1,7 @@
 """Read-only Angel One SmartAPI client: login, holdings, positions, tradebook, funds. No order or GTT call exists here. And the
 pure readers of its replies: the day's fills of every instrument (`tradebook_rows`), the delivery shares held on NSE and BSE
-(`observed_positions`), the open contracts (`observed_contracts`) and Angel One's last prices (`last_prices`).
+(`observed_positions`), the open contracts (`observed_contracts`), Angel One's last prices (`last_prices`) and its cash
+(`available_cash`).
 
 A thin client over `requests` instead of the official SDK, which looks up the public IP over the network at import time,
 creates a `logs/` folder in the working directory and writes request headers (API key, bearer token) to its log on errors.
@@ -38,7 +39,7 @@ EXPECTED = {
     "holdings": ["tradingsymbol", "quantity", "t1quantity", "averageprice", "ltp", "product"],
     "positions": ["tradingsymbol", "producttype", "netqty"],
     "tradebook": ["tradingsymbol", "producttype", "exchange", "transactiontype", "fillprice", "fillsize", "fillid", "filltime", "orderid"],
-    "funds": [],
+    "funds": ["availablecash"],
 }
 BROKER_SECRETS = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_MPIN", "ANGEL_TOTP_SECRET")
 INVALID_TOTP = {"AB1050"}
@@ -341,6 +342,14 @@ def observed_contracts(positions: list[dict]) -> dict[str, tuple[int, str]]:
         q0, _ = out.get(t, (0, ""))
         out[t] = (q0 + qty, instruments.expiry(p.get("expirydate"), symbol))
     return out
+
+
+def available_cash(funds: object) -> float:
+    """The account's cash in a funds (getRMS) reply: `availablecash`, which Angel One's staff call the available fund balance
+    (UNVERIFIED against the account until a sync has read it). ValueError when the reply is not an object or lacks a number there."""
+    if not isinstance(funds, dict):
+        raise ValueError("no funds reply that reads")
+    return number(funds, "availablecash", "funds", above_zero=False)
 
 
 def last_prices(replies: list[list[dict]], known: Container[str]) -> dict[str, float]:

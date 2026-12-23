@@ -7,7 +7,7 @@ is read-only. One run writes all its events, its run row and the book's snapshot
    runs), and so is one on a special-session day (Muhurat can be in the evening) until the last trigger. From LAST_TRIGGER a
    day already synced ok is synced again only if the tradebook has a fill the record does not hold (an MCX trade after 23:30).
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); each raw reply is kept in
-   <home>/snapshots/<kind>_<day>.json.
+   <home>/snapshots/<kind>_<day>.json. Then the funds, for step 7's cash line only.
 3. First sync only: SEED buys from the seed file.
 4. Cash flows from cash_flows.csv; corporate actions from the market data store for the held tickers over a window that
    reaches back the grace (ADR 0009); on the first sync, the seeded tickers' actions with that day as their ex-date (the seed
@@ -21,7 +21,8 @@ is read-only. One run writes all its events, its run row and the book's snapshot
 7. Contracts that have expired are closed at Angel One's last price (ESTIMATED, for a correction). Reconcile, only when the
    tradebook came too (else today's fills would look missed and a retry would book them twice): the open contracts with the
    net positions, then the delivery shares with the holdings (both parts together); gaps that look like corporate actions wait
-   or are held back.
+   or are held back. The record's cash is compared with Angel One's: a gap is a CASH_GAP line, never booked, and neither it
+   nor a funds reply that fails changes the run's status.
 8. Append; then the exports, a backup of the record and housekeeping (raw replies kept snapshotRetentionDays, the newest of
    each kind always; backups backupRetentionDays). The run row's status (ok, partial, failed) is the risk gate's input.
 
@@ -40,6 +41,7 @@ from pathlib import Path
 from portfolio.adapters.angelone import (
     BrokerError,
     LoginFailed,
+    available_cash,
     last_prices,
     nse_symbol,
     observed_contracts,
@@ -62,6 +64,7 @@ FETCH_ORDER = ("tradebook", "positions", "holdings")
 COMMAND = "sync"
 IST = timezone(timedelta(hours=5, minutes=30))  # the record's days are IST days
 EQUITY_CLOSE = "15:30"  # NSE and BSE equity: a sync before it sees a tradebook that is not final yet
+CASH_TOLERANCE = 1.0  # rupees: Angel One rounds each contract note's charges its own way
 LAST_TRIGGER = "23:58"  # the scheduled task's last run of the day (services.schedule), after the latest SESSION_CLOSE
 
 
@@ -115,6 +118,22 @@ def last_synced(store: EventStore, before: str | None = None) -> str | None:
     """The day of the newest sync run that recorded something (ok or partial), before the day `before` when given."""
     days = [d for r in store.runs(COMMAND) if r.status in ("ok", "partial") and (d := r.summary.get("day")) and (before is None or d < before)]
     return max(days) if days else None
+
+
+def cash_check(book_cash: float, funds: object, store: EventStore, today: str) -> tuple[dict, list[str]]:
+    """({cashGap: Angel One's cash less the record's}, digest lines) of a funds reply; nothing is booked. The line gives the
+    change since the last earlier day that checked, because a known gap stays (the record's cash is the strategy part's, Angel
+    One's the whole account's) and a new one is what needs a look. ({}, one line) when the reply is missing or does not read."""
+    try:
+        cash = available_cash(funds)
+    except ValueError as e:
+        return {}, [f"CASH NOT CHECKED ({e}): the record's cash was not compared with Angel One's; the next sync tries again"]
+    gap = round(cash - book_cash, 2)
+    if abs(gap) <= CASH_TOLERANCE:
+        return {"cashGap": gap}, []
+    before = [r.summary for r in store.runs(COMMAND) if "cashGap" in r.summary and r.summary["day"] < today]
+    change = f" ({gap - before[-1]['cashGap']:+.2f} since {before[-1]['day']})" if before else ""
+    return {"cashGap": gap}, [f"CASH_GAP {gap:+.2f}: Angel One {cash:.2f}, record {book_cash:.2f}{change}; nothing booked"]
 
 
 def first_reconciled_day(store: EventStore) -> str | None:
@@ -291,8 +310,8 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
             observed = contracts = None
             lines.append(f"HOLDINGS NOT READ ({e}): the day's fills are recorded; reconciliation waits for a reply that reads")
             report.partial = True
-        _record(cfg, today, now.strftime("%H:%M"), kind, home, log, report, market, store, charges, fills, observed, contracts, known, run_id,
-                record)
+        _record(cfg, today, now.strftime("%H:%M"), kind, home, log, report, market, store, charges, fills, observed, contracts,
+                fetched.get("funds"), known, run_id, record)
     except Exception as e:
         report.error = report.error or f"{e}" or repr(e)
         try:  # the risk gate reads this row (unless the run was recorded before the error, in its exports or backup)
@@ -343,6 +362,11 @@ def _fetch(home: Path, today: str, started: str, log, report, broker, record, wa
                 return {}
             snap = {"fetchedAt": started, "endpoint": name, "rows": fetched[name]}
             write_text_atomic(home / "snapshots" / f"{name}_{today}.json", json.dumps(snap))
+        try:
+            if "tradebook" in fetched:  # without the day's fills the record's cash is behind, and every trade would look like a gap
+                fetched["funds"] = broker.funds()
+        except Exception as e:  # noqa: BLE001 - the cash line only informs: a failure here, a login's too, never touches the sync
+            log.warning("funds fetch failed: %s", type(e).__name__)
     except LoginFailed as e:
         if want:  # a holiday or an ok day: no failed row (the risk gate reads the newest); the next trigger tries again
             log.warning("tradebook check: %s", e)
@@ -357,7 +381,7 @@ def _fetch(home: Path, today: str, started: str, log, report, broker, record, wa
     return fetched
 
 
-def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record) -> None:
+def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charges, fills, observed, contracts, funds, known, run_id, record) -> None:
     lines = report.lines
     stored = {e.key: e for _, e in store.events(PORTFOLIO)}
     first = not reconciled_before(store)
@@ -512,9 +536,12 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
     if gaps:
         lines.append("Trading days with no sync (their fills were never fetched; reconcile books them): " + ", ".join(gaps))
 
+    cash, cash_lines = cash_check(book.cash, funds, store, today)
+    lines += cash_lines
+
     added = record(run.events, "partial" if report.partial else "ok",
                    {"reconciled": observed is not None, "events": len(run.events), "heldBack": sorted(held_back), "awaiting": awaiting,
-                    "missedDays": gaps},
+                    "missedDays": gaps, **cash},
                    {"day": today, "state": book.snapshot()})
     try:
         exports.refresh(home, book, market, today, frozenset(k for k, e in run.stored.items() if e.kind == "WriteOff"), prices)
@@ -539,4 +566,4 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
     lines.append(f"Events recorded {len(added)} (fills {n_fills}); "
                  f"holdings: strategy {len(book.positions('strategy'))}, own {len(book.positions('own'))}; cash {book.cash:.2f}")
     report.block.update(eventsRecorded=len(added), heldBack=sorted(held_back), estimatedSales=len(estimated), missedTradingDays=gaps,
-                        strategyHoldings=len(book.positions("strategy")), ownHoldings=len(book.positions("own")), cash=book.cash)
+                        strategyHoldings=len(book.positions("strategy")), ownHoldings=len(book.positions("own")), cash=book.cash, **cash)

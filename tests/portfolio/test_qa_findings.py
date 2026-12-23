@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from portfolio.adapters import angelone
-from portfolio.adapters.angelone import AngelOne, BrokerError, last_prices, observed_contracts, observed_positions, tradebook_rows
+from portfolio.adapters.angelone import AngelOne, BrokerError, LoginFailed, last_prices, observed_contracts, observed_positions, tradebook_rows
 from portfolio.core import lots as lotmod
 from portfolio.core.charges import Charges
 from portfolio.core.lots import Lot
@@ -186,7 +186,7 @@ def test_an_unexpected_error_from_one_endpoint_still_fetches_the_others(world):
 
     broker = Odd(tradebook=[tb("AAA-EQ", "BUY", 1, 100.0, "1")], holdings=[hold("AAA-EQ", 1, 100.0)])
     r = world.sync(f"{MON}T16:30:00+05:30", broker)
-    assert "positions (TypeError)" in r.lines[0] and r.partial and broker.calls == ["tradebook", "holdings"]
+    assert "positions (TypeError)" in r.lines[0] and r.partial and broker.calls == ["tradebook", "holdings", "funds"]
     assert world.env.book().held("AAA", "own") == 1
 
 
@@ -254,6 +254,67 @@ def test_no_data_is_no_rows_and_a_wrapped_list_is_its_rows():
     with pytest.raises(BrokerError):  # totals but no list: not an empty demat
         client({"status": True, "data": {"holdings": None, "totalholding": {"totalholdingvalue": 5}}}).holdings()
     assert client({"status": True, "data": {"holdings": [{"a": 1}], "totalholding": {}}}).holdings() == [{"a": 1}]
+
+
+# --- 7: the record's cash against Angel One's, flagged and never booked -------------------------------------------------
+def funded(cash, **kw) -> FakeBroker:
+    broker = FakeBroker(**kw)
+    broker.data["funds"] = {"net": "1", "availablecash": cash}
+    return broker
+
+
+def cash_lines(report: SyncReport) -> list[str]:
+    return [line for line in report.lines if line.startswith("CASH")]
+
+
+def test_cash_that_agrees_with_angel_one_within_a_rupee_adds_no_line(world):
+    r = world.sync(f"{MON}T16:30:00+05:30", funded("300000.9"))
+    assert r.status() == "ok" and cash_lines(r) == []
+    assert world.env.store.runs("sync")[-1].summary["cashGap"] == 0.9
+
+
+def test_a_cash_gap_is_flagged_with_its_change_and_never_booked(world):
+    r = world.sync(f"{MON}T16:30:00+05:30", funded("299000"))
+    [line] = cash_lines(r)
+    assert line.startswith("CASH_GAP -1000.00: Angel One 299000.00, record 300000.00") and "since" not in line
+    assert r.status() == "ok"
+    r = world.sync(f"{TUE}T16:30:00+05:30", funded("299250.5"))
+    [line] = cash_lines(r)
+    assert line.startswith("CASH_GAP -749.50") and f"+250.50 since {MON}" in line
+    assert r.status() == "ok" and world.env.book().cash == 300000 and r.block["cashGap"] == -749.5
+    assert {e.kind for _, e in world.env.store.events("live")} == {"CashFlow"}  # the OPENING row only
+
+
+@pytest.mark.parametrize("funds", [{}, {"availablecash": None}, {"availablecash": "nan"}, {"availablecash": "x"}, [1], None])
+def test_funds_that_do_not_read_leave_the_sync_ok_and_say_so(world, funds):
+    broker = FakeBroker()
+    broker.data["funds"] = funds
+    r = world.sync(f"{MON}T16:30:00+05:30", broker)
+    assert r.status() == "ok" and [x.split(" (")[0] for x in cash_lines(r)] == ["CASH NOT CHECKED"]
+    assert "cashGap" not in world.env.store.runs("sync")[-1].summary
+
+
+@pytest.mark.parametrize("error", [BrokerError("AB2000", "funds"), LoginFailed("broker login failed"), TypeError("odd")])
+def test_a_failed_funds_fetch_never_fails_the_sync_or_loses_the_fills(world, error):
+    class NoFunds(FakeBroker):
+        def funds(self):
+            raise error
+
+    r = world.sync(f"{MON}T16:30:00+05:30", NoFunds(tradebook=[tb("AAA-EQ", "BUY", 1, 100.0, "F1")], holdings=[hold("AAA-EQ", 1, 100.0)]))
+    assert r.status() == "ok" and list(world.fills()) == [f"FILL-{MON}-F1"] and len(cash_lines(r)) == 1
+
+
+def test_cash_is_not_compared_when_the_days_fills_did_not_come(world):
+    broker = funded("299000", fail=["tradebook"])
+    r = world.sync(f"{MON}T16:30:00+05:30", broker)
+    assert "funds" not in broker.calls and [x.split(" (")[0] for x in cash_lines(r)] == ["CASH NOT CHECKED"]
+
+
+def test_the_change_is_counted_from_the_last_sync_that_checked_cash(world):
+    world.sync(f"{MON}T16:30:00+05:30", funded("299000"))
+    world.sync(f"{TUE}T16:30:00+05:30", FakeBroker(fail=["funds"]))
+    [line] = cash_lines(world.sync("2026-09-23T16:30:00+05:30", funded("298000")))
+    assert f"-1000.00 since {MON}" in line
 
 
 # --- 4, 12: numbers and names the readers check ------------------------------------------------------------------------

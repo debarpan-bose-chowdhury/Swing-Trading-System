@@ -111,7 +111,8 @@ that the lot quantities add up to the position after every session.
    until the 23:58 run, so every trigger syncs again. The 23:58 run reads the tradebook even on a day already synced `ok`,
    and syncs again only when a fill came in since (an MCX trade after 23:30); a login that fails then writes nothing. A sync
    before the 15:30 close is partial.
-2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply.
+2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply. Then
+   fetch the funds (only if the tradebook came), for the cash line of step 7.
 3. First sync: SEED buys from the seed file (no cash moves).
 4. Cash flows; the store's corporate actions for the held tickers over a window starting `actionGraceDays` before today (or
    before an inferred split, or at the last sync if earlier), never before the day before the first reconciled sync, so an action the
@@ -138,6 +139,8 @@ that the lot quantities add up to the position after every session.
    UNPRICED held back unbooked, and for a gap a split or bonus explains AWAITING_CREDIT, CREDIT_OVERDUE, AWAITING_STORE or,
    after the grace, INFERRED_SPLIT (ADR 0009). Skipped when the holdings or the tradebook did not come (the run is partial):
    without the day's fills, today's trades would look missed, and the retry that fetches them would book them twice.
+   Compare the record's cash with Angel One's (`cash_check`): a gap over ₹1 is a CASH_GAP line with its change since the last
+   day checked, never an event; skipped when the tradebook did not come. It never changes the run's status.
 8. Append everything with the run row and a snapshot; then exports, backup and housekeeping.
 
 The risk run's gate reads the newest sync run row: it waits until the sync for its day is ok or partial.
@@ -170,8 +173,9 @@ The risk run's gate reads the newest sync run row: it waits until the sync for i
 
 ## 9. Known shortcuts and limits
 
-- Dividends are credited on the ex-date at the gross amount; the bank pays later, net of TDS. Cash is not reconciled with
-  the broker; an OTHER cash-flow row corrects it.
+- Dividends are credited on the ex-date at the gross amount; the bank pays later, net of TDS. The sync compares
+  the record's cash with Angel One's and only flags a gap (CASH_GAP); an OTHER cash-flow row corrects it. The record's cash is
+  the strategy part's and Angel One's is the whole account's, so your own part's trades are in the gap.
 - A missed buy with no price is held back unbooked (UNPRICED). A split or bonus the store never learns of is booked from
   Angel One's quantities after `actionGraceDays` (INFERRED_SPLIT); its fraction-of-a-share cash is not known and not booked.
 - An action the store learns late is booked on the lots held at the sync, so a dividend on shares sold in between is missed
