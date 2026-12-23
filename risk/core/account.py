@@ -412,11 +412,12 @@ class _Checker:
         value = doc[key]
         if not _is_num(value):
             self.bad(_join(path, key), "must be a number")
-        elif value <= 0 or value >= 1:  # NaN and infinity never get here: the parser refuses them
+            return None
+        fraction = float(value)  # NaN and infinity never get here: the parser refuses them
+        if fraction <= 0 or fraction >= 1:
             self.bad(_join(path, key), OPEN_FRACTION)
-        else:
-            return float(value)
-        return None
+            return None
+        return fraction
 
     def levels(self, doc: object) -> tuple[tuple[float, float], ...] | None:
         """1 to 6 levels, drawdowns strictly rising, invested shares strictly falling, the last (and only the last) at 0: the last
