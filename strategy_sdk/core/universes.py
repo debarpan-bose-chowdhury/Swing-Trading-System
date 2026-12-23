@@ -4,7 +4,8 @@ it left out, so the trail shows why a stock was never scored.
 
 The CSV file: a `symbol` column, optional `group` (default All), and optional `from` / `to` columns (ISO days, both inclusive) for when
 the stock was a member. A symbol may have several rows for separate spells. A list with no dates is today's list: a backtest over
-earlier years then sees only stocks that survived to today, so the block warns SURVIVORSHIP_RISK."""
+earlier years then sees only stocks that survived to today, so a backtest warns SURVIVORSHIP_RISK. A symbol the market data layer
+has never heard of is refused by name (a typo would otherwise drop the stock without a word)."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from strategy_sdk.core.context import SessionContext
+from strategy_sdk.core.errors import UniverseFileInvalid
 from strategy_sdk.core.types import Universe
 
 SYMBOL = re.compile(r"^[A-Z0-9][A-Z0-9&_.-]{0,31}$")
@@ -26,10 +28,6 @@ GROUP = re.compile(r"^[A-Za-z][A-Za-z0-9_ -]{0,39}$")
 ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DEFAULT_GROUP = "All"
 SURVIVORSHIP_RISK = "SURVIVORSHIP_RISK"
-
-
-class UniverseFileInvalid(ValueError):
-    """A universe file that cannot be read as the format above; the message names the file, the line and the field."""
 
 
 @dataclass(frozen=True)
@@ -58,37 +56,53 @@ def from_file(ctx: SessionContext, path: str | os.PathLike) -> Universe:
     p = Path(path)
     stat = p.stat()
     spells, dated = _read(str(p.resolve()), stat.st_mtime_ns, stat.st_size)
-    if not dated:
+    unknown = ctx.unknown([s.symbol for s in spells])
+    if unknown:
+        raise UniverseFileInvalid(f"{p.name}: symbols the market data store does not know: {', '.join(unknown[:20])}"
+                                  + (f" and {len(unknown) - 20} more" if len(unknown) > 20 else ""))
+    if not dated and ctx.mode == "backtest":
         ctx.warn(f"{SURVIVORSHIP_RISK}: {p.name} has no from/to dates, so every past day sees today's list")
     members: dict[str, str] = {}
-    left_out: dict[str, str] = {}
+    spans: dict[str, list[str]] = {}
     for s in spells:
         if (s.start is None or s.start <= ctx.day) and (s.end is None or ctx.day <= s.end):
             members[s.symbol] = s.group
-    for s in spells:
-        if s.symbol not in members:
-            left_out[s.symbol] = f"NOT_MEMBER: listed {s.start or 'from the start'} to {s.end or 'now'}"
+        spans.setdefault(s.symbol, []).append(f"{s.start or 'the start'} to {s.end or 'now'}")
+    left_out = {t: f"NOT_MEMBER: listed {', '.join(v)}" for t, v in spans.items() if t not in members}
     return Universe(members, left_out, source=f"file:{p.name}")
 
 
 @lru_cache(maxsize=32)
 def _read(path: str, mtime_ns: int, size: int) -> tuple[tuple[_Spell, ...], bool]:
     """The file's spells and whether it has dates; cached per path, change time and size (a backtest reads it once per day)."""
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
-        header = [h.strip().lower() for h in (rows[0].keys() if rows else [])]
     name = Path(path).name
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        header = [h.strip().lower() for h in next(reader, [])]
+        while header and not header[-1]:
+            header.pop()  # a trailing comma names no column
+        if "symbol" not in header:
+            raise UniverseFileInvalid(f"{name}: no symbol column (got {', '.join(header) or 'nothing'})")
+        unknown = sorted(set(header) - {"symbol", "group", "from", "to"})
+        if unknown:
+            raise UniverseFileInvalid(f"{name}: unknown columns {', '.join(map(repr, unknown))} (symbol, group, from, to)")
+        if len(set(header)) != len(header):
+            raise UniverseFileInvalid(f"{name}: a column is named twice ({', '.join(header)})")
+        rows = []
+        for raw in reader:
+            cells = [c.strip() for c in raw]
+            if not any(cells):
+                continue  # a blank line
+            extra = cells[len(header):]
+            if any(extra):
+                raise UniverseFileInvalid(f"{name} line {reader.line_num}: more cells than columns ({len(cells)} for {len(header)})")
+            rows.append((reader.line_num, dict(zip(header, cells + [""] * (len(header) - len(cells)), strict=False))))
     if not rows:
         raise UniverseFileInvalid(f"{name}: no rows (a header and at least one symbol)")
-    if "symbol" not in header:
-        raise UniverseFileInvalid(f"{name}: no symbol column (got {', '.join(header)})")
-    unknown = sorted(set(header) - {"symbol", "group", "from", "to"})
-    if unknown:
-        raise UniverseFileInvalid(f"{name}: unknown columns {', '.join(unknown)} (symbol, group, from, to)")
-    dated = bool({"from", "to"} & set(header))
+    dated = any(row.get("from") or row.get("to") for _, row in rows)
     spells: list[_Spell] = []
-    for line, raw in enumerate(rows, start=2):
-        row = {k.strip().lower(): (v or "").strip() for k, v in raw.items() if k is not None}
+    seen: set[_Spell] = set()
+    for line, row in rows:
         symbol, group = row["symbol"].upper(), row.get("group") or DEFAULT_GROUP
         start, end = row.get("from") or None, row.get("to") or None
         if not SYMBOL.match(symbol):
@@ -100,7 +114,10 @@ def _read(path: str, mtime_ns: int, size: int) -> tuple[tuple[_Spell, ...], bool
                 raise UniverseFileInvalid(f"{name} line {line}: {label} {day!r} is not an ISO day (YYYY-MM-DD)")
         if start and end and end < start:
             raise UniverseFileInvalid(f"{name} line {line}: to {end} is before from {start}")
-        spells.append(_Spell(symbol, group, start, end))
+        spell = _Spell(symbol, group, start, end)
+        if spell not in seen:  # the same row twice says nothing new
+            seen.add(spell)
+            spells.append(spell)
     _no_overlap(name, spells)
     return tuple(spells), dated
 
@@ -152,6 +169,8 @@ def require_liquidity(ctx: SessionContext, universe: Universe, min_value: float,
                       statistic: Literal["mean", "median"] = "median") -> Universe:
     """Keep stocks whose traded value (rupees) over the last `days` sessions has the statistic at least min_value and a value on
     every one of them; ILLIQUID for the others."""
+    if not (isinstance(min_value, (int, float)) and math.isfinite(min_value) and min_value >= 0):
+        raise ValueError(f"min_value must be rupees from 0 (got {min_value!r})")
     if statistic not in ("mean", "median"):
         raise ValueError(f"statistic must be mean or median (got {statistic!r})")
     tickers = sorted(universe.members)
@@ -174,7 +193,11 @@ def _last_is(frame, day: str) -> bool:
 
 
 def _finite(v: object) -> bool:
-    return isinstance(v, (int, float)) and math.isfinite(v)
+    """A real number of any numeric type (numpy's int64 and float32 included)."""
+    try:
+        return math.isfinite(float(v))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
 
 
 def _rupees(v: object) -> str:

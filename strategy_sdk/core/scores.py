@@ -27,7 +27,8 @@ def momentum(prices: pd.DataFrame, lookback: int, skip: int = 0) -> pd.Series:
 
 def volatility(prices: pd.DataFrame, days: int) -> pd.Series:
     """Standard deviation (sample) of the last `days` daily returns; NaN unless all days + 1 prices are there."""
-    w = _window(prices, days + 1, "volatility")
+    _window(prices, days, "volatility")
+    w = prices.iloc[-days - 1:]
     if len(w) < days + 1:
         return pd.Series(np.nan, index=prices.columns)
     return w.pct_change(fill_method=None).iloc[1:].std(skipna=False)
@@ -46,6 +47,12 @@ def moving_average(prices: pd.DataFrame, days: int) -> pd.Series:
     return w.mean(skipna=False)
 
 
+def distance(prices: pd.DataFrame, level: pd.Series) -> pd.Series:
+    """Last price over level, minus 1 (how far above a moving average, for one); NaN where either is missing or level is not above 0."""
+    last = prices.iloc[-1] if len(prices) else pd.Series(np.nan, index=prices.columns)
+    return last / level.where(level > 0) - 1
+
+
 def above(prices: pd.DataFrame, level: pd.Series, buffer: float = 0.0) -> pd.Series:
     """The last price is above level x (1 + buffer); False where either is missing."""
     last = prices.iloc[-1] if len(prices) else pd.Series(np.nan, index=prices.columns)
@@ -62,7 +69,8 @@ def drawdown(prices: pd.DataFrame, days: int) -> pd.Series:
 
 def hit_rate(prices: pd.DataFrame, days: int) -> pd.Series:
     """Share of the last `days` daily returns above 0; NaN unless all days + 1 prices are there."""
-    w = _window(prices, days + 1, "hit_rate")
+    _window(prices, days, "hit_rate")
+    w = prices.iloc[-days - 1:]
     if len(w) < days + 1:
         return pd.Series(np.nan, index=prices.columns)
     r = w.pct_change(fill_method=None).iloc[1:]

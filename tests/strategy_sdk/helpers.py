@@ -4,23 +4,28 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from marketdata.core.calendar import Calendar as MarketCalendar
 from strategy_sdk import ExitPlan, Param, Ranked, RankRow, RunPlan, Strategy, Target, Targets, Universe
 from strategy_sdk.core.context import SessionContext
 
 DAYS = [d.date().isoformat() for d in pd.bdate_range("2026-01-01", "2026-03-31")]
 
 
-class Calendar:
-    """Weekdays from DAYS are trading days."""
+class Calendar(MarketCalendar):
+    """The market data layer's own calendar, with `days` as its sessions from Oct 2025 to Jun 2026: a weekday not in `days` is a
+    holiday, a weekend day in `days` a special session (outside that span the real rules apply: weekdays open)."""
 
     def __init__(self, days: list[str] = DAYS):
-        self.days = list(days)
-
-    def is_trading_day(self, day) -> bool:
-        return str(day) in self.days
-
-    def sessions_between(self, after, through: str) -> list[str]:
-        return [d for d in self.days if (after is None or d > after) and d <= through]
+        span = pd.date_range("2025-10-01", "2026-06-30").date
+        listed = set(days)
+        status = {}
+        for d in span:
+            iso = d.isoformat()
+            if iso in listed:
+                status[iso] = "trading" if d.weekday() < 5 else "special"
+            elif d.weekday() < 5:
+                status[iso] = "holiday"
+        super().__init__(status)
 
 
 class Market:
@@ -48,6 +53,9 @@ class Market:
 
     def universe(self, kind, rules, day):
         return self.universes[kind]
+
+    def symbols(self):
+        return {t for f in self.panels.values() for t in f.columns} | {t for u in self.universes.values() for ts in u.values() for t in ts}
 
 
 @dataclass(frozen=True)

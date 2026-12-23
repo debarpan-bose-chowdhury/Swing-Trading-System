@@ -59,7 +59,7 @@ def atr(high: pd.Series, low: pd.Series, close: pd.Series, period: int) -> pd.Se
 def stop_width(atr_value: float, close: float, multiplier: float, low: float, high: float) -> float:
     """Stop width as a fraction of price: multiplier x ATR / close, held between low and high; high when ATR is unknown."""
     _fractions(low, high)
-    if not np.isfinite(atr_value) or close <= 0:
+    if not (np.isfinite(atr_value) and close > 0):
         return high
     return min(max(multiplier * atr_value / close, low), high)
 

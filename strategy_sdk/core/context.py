@@ -9,10 +9,11 @@ exits_plan, which only the pipeline sets). The ports are Protocols, so the core 
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import pandas as pd
 
@@ -20,12 +21,28 @@ from strategy_sdk.core.errors import LookaheadRefused
 from strategy_sdk.core.state import StrategyState
 from strategy_sdk.core.types import ExitPlan, RunPlan
 
+Mode = Literal["live", "paper", "shadow", "backtest"]
+MODES = ("live", "paper", "shadow", "backtest")
+EARLIEST = date(1990, 1, 1)  # the oldest day a session window reaches back to
+
 
 class CalendarLike(Protocol):
-    """The trading calendar the market data layer owns (marketdata.core.calendar.Calendar)."""
+    """The trading calendar the market data layer owns (marketdata.core.calendar.Calendar). The SDK keeps no calendar rule of
+    its own (conventions 7: one implementation per rule): the schedule blocks call these."""
 
-    def is_trading_day(self, day: object) -> bool: ...
-    def sessions_between(self, after: str | None, through: str) -> list[str]: ...
+    def is_trading_day(self, day: date | str) -> bool: ...
+    def sessions_between(self, after: str | None, through: str) -> list[str]:
+        """Trading days after `after` up to and including `through` (ISO text)."""
+        ...
+    def live_rebalance_date(self, today: date) -> date | None:
+        """The last Monday-Friday trading day of today's ISO week; None when the week has none."""
+        ...
+    def scheduled(self, day: date | str, schedule: str) -> bool:
+        """Is the week's rebalance day `day` one a weekly / monthly schedule rebalances on?"""
+        ...
+    def execution_date(self, rebalance: date) -> date:
+        """The first Monday-Friday trading day after `rebalance`."""
+        ...
 
 
 class MarketPort(Protocol):
@@ -42,6 +59,10 @@ class MarketPort(Protocol):
 
     def universe(self, kind: str, rules: Mapping[str, Any], day: str) -> Mapping[str, Sequence[str]]:
         """A store-built universe on the day: group -> tickers (the market data layer builds it)."""
+        ...
+
+    def symbols(self) -> Collection[str]:
+        """Every stock symbol the store knows, past or present."""
         ...
 
 
@@ -76,6 +97,7 @@ class SessionContext:
     holdings: tuple[HoldingLike, ...]
     cash: float
     nav: float
+    mode: Mode = "live"  # live, paper, shadow (the daily runs) or backtest (backtests and HPO tries)
     limits: Any = None  # the risk manager's room (risk.core.manager.LimitsView), None when the caller has none
     state: StrategyState = field(default_factory=StrategyState)
     extras: Mapping[str, Any] = field(default_factory=dict)  # read-only facts a caller adds (surveillance lists, ...)
@@ -83,6 +105,8 @@ class SessionContext:
     _session: dict = field(default_factory=dict, repr=False)  # what earlier sections decided: set only through _record
 
     def __post_init__(self) -> None:
+        if self.mode not in MODES:
+            raise ValueError(f"mode must be one of {', '.join(MODES)} (got {self.mode!r})")
         object.__setattr__(self, "holdings", tuple(self.holdings))
         object.__setattr__(self, "extras", MappingProxyType(dict(self.extras)))
 
@@ -132,20 +156,34 @@ class SessionContext:
         got = self._market.universe(kind, dict(rules or {}), self.day)
         return {g: sorted(ts) for g, ts in got.items()}
 
-    def sessions(self) -> list[str]:
-        """Trading days up to and including the day, oldest first (computed once per session)."""
-        got = self._session.get("sessions")
-        if got is None:
-            got = self._session["sessions"] = list(self._calendar.sessions_between(None, self.day))
-        return got
+    def unknown(self, tickers: Sequence[str]) -> list[str]:
+        """The tickers the market data layer has never heard of, sorted."""
+        known = self._session.get("symbols")
+        if known is None:
+            known = self._session["symbols"] = frozenset(self._market.symbols())
+        return sorted(set(tickers) - known)
+
+    def sessions(self, n: int) -> list[str]:
+        """The last n trading days up to and including the day, oldest first (fewer when the calendar starts later). Cached."""
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+            raise ValueError(f"days must be a whole number of sessions from 1 (got {n!r})")
+        cache = self._session.setdefault("sessions", {})
+        if n not in cache:
+            end, span = date.fromisoformat(self.day), n * 7 // 5 + 30
+            while True:  # widen the window until it holds n sessions or reaches EARLIEST
+                after = max(end - timedelta(days=span), EARLIEST - timedelta(days=1))
+                got = list(self._calendar.sessions_between(after.isoformat(), self.day))
+                if len(got) >= n or after < EARLIEST:
+                    break
+                span *= 2
+            cache[n] = got[-n:]
+        return cache[n]
 
     def _start(self, days: int | None) -> str | None:
         if days is None:
             return None
-        if not isinstance(days, int) or isinstance(days, bool) or days < 1:
-            raise ValueError(f"days must be a whole number of sessions from 1 (got {days!r})")
-        sessions = self.sessions()
-        return sessions[-days] if len(sessions) >= days else (sessions[0] if sessions else None)
+        sessions = self.sessions(days)
+        return sessions[0] if sessions else None
 
     def _cut(self, index: pd.Index, what: str) -> None:
         if len(index):

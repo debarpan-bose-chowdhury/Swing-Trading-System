@@ -49,10 +49,8 @@ class StrategyState(MutableMapping):
             _check(value, f"state.{key}")
         except RecursionError:
             raise StateInvalid(f"state.{key}: a value that contains itself is not plain JSON") from None
-        try:  # stored as it will read back after a save: tuples become lists, nothing shared with the caller
-            self._values[key] = json.loads(json.dumps(value, allow_nan=False))
-        except (TypeError, ValueError, RecursionError) as e:
-            raise StateInvalid(f"state.{key}: not plain JSON ({e})") from None
+        # stored as it will read back after a save (_check passed, so this cannot fail): tuples become lists, nothing shared
+        self._values[key] = json.loads(json.dumps(value, allow_nan=False))
 
     def __getitem__(self, key: str) -> object:
         return self._values[key]

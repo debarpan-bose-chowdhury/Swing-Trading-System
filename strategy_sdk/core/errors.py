@@ -27,3 +27,7 @@ class LookaheadRefused(Exception):
 
 class StateInvalid(Exception):
     """A value a strategy tried to keep in ctx.state is not plain JSON."""
+
+
+class UniverseFileInvalid(ValueError):
+    """A universe file that cannot be read (format in strategy_sdk.core.universes); the message names the file, line and field."""

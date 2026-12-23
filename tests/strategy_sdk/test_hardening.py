@@ -264,3 +264,9 @@ def test_state_refuses_self_containing_value():
     loop.append(loop)
     with pytest.raises(StateInvalid):
         StrategyState()["a"] = loop
+
+
+def test_state_iterates_like_a_dict():
+    st = StrategyState()
+    st["b"], st["a"] = 1, 2
+    assert list(st) == ["b", "a"] and len(st) == 2
