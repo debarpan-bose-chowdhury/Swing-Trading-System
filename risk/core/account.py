@@ -407,9 +407,9 @@ class _Checker:
 
     def open_fraction(self, doc: dict, key: str, path: str) -> float | None:
         """A share in (0, 1): a drawdown of 100% is no limit."""
-        value = doc.get(key)
         if key not in doc:
             return None
+        value = doc[key]
         if not _is_num(value):
             self.bad(_join(path, key), "must be a number")
         elif value <= 0 or value >= 1:  # NaN and infinity never get here: the parser refuses them
