@@ -249,6 +249,10 @@ def test_rows_that_are_not_a_list_of_objects_are_a_broker_error(data):
 
 def test_no_data_is_no_rows_and_a_wrapped_list_is_its_rows():
     assert client({"status": True, "data": None}).tradebook() == []
+    assert client({"status": True, "data": {"holdings": None, "totalholding": None}}).holdings() == []  # an empty demat
+    assert client({"status": True, "data": {"holdings": []}}).holdings() == []
+    with pytest.raises(BrokerError):  # totals but no list: not an empty demat
+        client({"status": True, "data": {"holdings": None, "totalholding": {"totalholdingvalue": 5}}}).holdings()
     assert client({"status": True, "data": {"holdings": [{"a": 1}], "totalholding": {}}}).holdings() == [{"a": 1}]
 
 
@@ -269,7 +273,7 @@ def test_an_option_may_trade_at_zero():
     assert tradebook_rows([row], MON, KNOWN)[0]["price"] == 0.0
 
 
-@pytest.mark.parametrize("value", ["inf", [1], "x", "-3", "2.5"])
+@pytest.mark.parametrize("value", ["inf", [1], "x", "-3", "2.5", "1e306"])
 def test_a_holding_quantity_that_is_not_a_whole_number_is_refused(value):
     with pytest.raises(ValueError, match=r"holdings row 1 \('AAA-EQ'\)"):
         observed_positions([{**hold("AAA-EQ", 1, 100.0), "quantity": value}], [], ["quantity"], KNOWN)
@@ -497,3 +501,10 @@ def test_a_sunday_special_session_is_not_the_extra_day_after_a_stock_leaves_the_
 
     assert StoreActions(MD()).next_trading_day("2026-11-06") == "2026-11-09"  # Friday -> Monday, past the Sunday session
     assert StoreActions(MD()).next_trading_day("2025-10-20") == "2025-10-22"  # past the weekday Muhurat hour
+
+
+@pytest.mark.parametrize("field", ["avgnetprice", "netqty"])
+def test_a_number_too_large_to_average_is_refused(field):
+    row = {"tradingsymbol": "AAA-EQ", "exchange": "NSE", "producttype": "DELIVERY", "netqty": "1", "avgnetprice": "100", field: "1e306"}
+    with pytest.raises(ValueError, match="sensible size"):
+        observed_positions([], [row], ["quantity"], KNOWN)

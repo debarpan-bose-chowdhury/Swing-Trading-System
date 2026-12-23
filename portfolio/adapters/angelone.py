@@ -163,6 +163,8 @@ class AngelOne:
         data = self._call(route)
         if isinstance(data, dict) and isinstance(data.get("holdings"), list):  # getAllHolding-style wrapper
             data = data["holdings"]
+        elif isinstance(data, dict) and "holdings" in data and data["holdings"] is None and data.get("totalholding") is None:
+            data = None  # the wrapper of an empty demat: no list and no totals
         if data is None or data == "":
             return []
         if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
@@ -186,6 +188,9 @@ class AngelOne:
 SERIES_SUFFIX = re.compile(r"-[A-Z]{2}$")  # Angel One trading symbols carry the series, e.g. TATASTEEL-EQ
 
 
+LARGEST = 1e12  # no quantity or price comes near it; a bigger number would overflow an average or a value
+
+
 def number(row: dict, field: str, what: str, *, whole: bool = False, above_zero: bool = True, zero: bool = False) -> float:
     """row[field] as a finite number: ValueError naming what (the row) and the field for one that is missing, not a number,
     infinite or NaN, below 0 (or at 0 unless zero), or, when whole, not a whole number. above_zero False allows any sign (a net
@@ -197,8 +202,8 @@ def number(row: dict, field: str, what: str, *, whole: bool = False, above_zero:
         x = float(v)
     except (TypeError, ValueError):
         raise ValueError(f"{what}: {field} is {v!r}, not a number") from None
-    if not math.isfinite(x):
-        raise ValueError(f"{what}: {field} is {v!r}, not a finite number")
+    if not math.isfinite(x) or abs(x) > LARGEST:
+        raise ValueError(f"{what}: {field} is {v!r}, not a finite number of a sensible size")
     if above_zero and (x < 0 or (x == 0 and not zero)):
         raise ValueError(f"{what}: {field} is {v!r}, not a number above 0")
     if whole and x != int(x):
