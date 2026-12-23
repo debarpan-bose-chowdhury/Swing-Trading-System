@@ -108,6 +108,7 @@ class SessionContext:
     state: StrategyState = field(default_factory=StrategyState)
     extras: Mapping[str, Any] = field(default_factory=dict)  # read-only facts a caller adds (surveillance lists, ...)
     charges: Callable[[str, float], float] | None = None  # the portfolio layer's estimate of one order's charges (ctx.charge)
+    scratch: dict = field(default_factory=dict, repr=False)  # working values one section leaves for a later one this session (never saved)
     warnings: list[str] = field(default_factory=list)
     _session: dict = field(default_factory=dict, repr=False)  # what earlier sections decided: set only through _record
 

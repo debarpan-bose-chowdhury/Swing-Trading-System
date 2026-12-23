@@ -560,3 +560,16 @@ def test_prices_since_a_day():
     assert ctx.prices(since="2026-01-28").index[0] == "2026-01-28"
     with pytest.raises(ValueError, match="give days or since"):
         ctx.prices(days=2, since="2026-01-28")
+
+
+def test_scratch_carries_a_sections_work_to_a_later_section():
+    class Shares(Minimal):
+        def score(self, ctx, universe):
+            ctx.scratch["seen"] = sorted(universe.members)
+            return super().score(ctx, universe)
+
+        def weights(self, ctx, ranked, exits):
+            assert ctx.scratch["seen"] == ["AAA", "BBB", "CCC"]
+            return super().weights(ctx, ranked, exits)
+
+    assert run_session(Shares(), context(day=DAY), None).orders
