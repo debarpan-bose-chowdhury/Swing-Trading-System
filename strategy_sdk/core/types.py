@@ -37,15 +37,20 @@ class _Reduce:
 @dataclass(frozen=True)
 class RunPlan(_Reduce):
     """The schedule section's answer for one day: whether the strategy runs, whether the day rebalances, and when its orders
-    execute (execute_on: an ISO trading day; execute_at: the open or the close). A day that does not run cannot rebalance."""
+    execute (execute_on: an ISO trading day; execute_at: the open or the close). A day that does not run cannot rebalance.
+    ready says whether the strategy has what it needs to trade (its warm-up is over: momentum_rotation's market regime is known,
+    for one); a backtest with no start of its own begins on the first ready day."""
 
     runs: bool
     rebalance: bool
     execute_on: str | None
     execute_at: ExecuteAt = "open"
     reason: str = ""
+    ready: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.ready, bool):
+            raise ValueError(f"RunPlan: ready must be true or false (got {self.ready!r})")
         if not isinstance(self.runs, bool) or not isinstance(self.rebalance, bool):
             raise ValueError(f"RunPlan: runs and rebalance must be true or false (got {self.runs!r}, {self.rebalance!r})")
         if self.rebalance and not self.runs:

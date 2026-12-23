@@ -176,9 +176,11 @@ class MomentumRotation(Strategy):
         groups = self.allocated(now["active"]) if targets_day else []
         ctx.scratch.update(regime=now, targets_day=targets_day, groups=groups)
         execute_on = cal.execution_date(today).isoformat()
+        ready = now["active"] != regime.UNKNOWN  # nothing can be picked before the regime is known
         if targets_day and not groups:
-            return RunPlan(True, False, execute_on, "open", f"rebalance day, but a {now['active']} market buys in no group: sells only")
-        return RunPlan(True, targets_day, execute_on, "open", f"{p.schedule} rebalance" if targets_day else "stops and sells only")
+            return RunPlan(True, False, execute_on, "open", f"rebalance day, but a {now['active']} market buys in no group: sells only",
+                           ready)
+        return RunPlan(True, targets_day, execute_on, "open", f"{p.schedule} rebalance" if targets_day else "stops and sells only", ready)
 
     def _members(self, ctx: SessionContext) -> dict:
         if "members" not in ctx.scratch:

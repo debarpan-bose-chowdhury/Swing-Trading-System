@@ -6,8 +6,9 @@
     api.fingerprint("momentum_rotation", home)          # what risk accept records and the run compares
     decision = api.run_session(loaded.strategy, ctx)    # one session (strategy_sdk.core.pipeline)
     api.settings_space(loaded.cls)                      # the settings and ranges HPO searches
+    runner = api.backtest_runner(loaded.strategy)       # session after session for one portfolio, memory kept (backtest, HPO)
 
-The data and portfolio adapters (open_day, the backtest runner) join in later build steps."""
+The live run's day data adapter (open_day) joins in a later build step."""
 
 from __future__ import annotations
 
@@ -19,8 +20,9 @@ from strategy_sdk.core.params import Param
 from strategy_sdk.core.pipeline import run_session
 from strategy_sdk.core.strategy import Strategy
 from strategy_sdk.loader import Found, HomeRefused, Loaded, discover, folder_of, load, read_settings, resolve_home
+from strategy_sdk.runner import SessionRunner
 
-__all__ = ["Found", "HomeRefused", "Loaded", "discover", "fingerprint", "home", "load", "read_settings", "run_session",
+__all__ = ["Found", "HomeRefused", "Loaded", "SessionRunner", "backtest_runner", "discover", "fingerprint", "home", "load", "read_settings", "run_session",
            "settings_space"]
 
 
@@ -37,3 +39,8 @@ def fingerprint(name: str, home: Path) -> str:
 def settings_space(cls: type[Strategy]) -> dict[str, Param]:
     """The strategy's declared settings, each with its range and step: what HPO searches."""
     return dict(cls.params)
+
+
+def backtest_runner(strategy: Strategy, portfolio: str = "backtest") -> SessionRunner:
+    """A runner for a backtest or an HPO try: one portfolio, the strategy's memory kept across sessions, mode backtest."""
+    return SessionRunner(strategy, portfolio, "backtest")
