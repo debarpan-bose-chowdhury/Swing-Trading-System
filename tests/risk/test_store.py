@@ -535,3 +535,28 @@ def test_a_new_store_is_readable_by_its_owner_only(tmp_path):
     with RiskStore.open(home, readonly=False):
         pass
     assert (home / sqlite_store.FILE).stat().st_mode & 0o777 == 0o600
+
+
+def test_a_hot_journal_from_a_killed_writer_is_rolled_back_by_a_read_only_open(tmp_path):
+    import shutil
+    home = make_home(tmp_path)
+    accept_current(home)
+    before = RiskStore.open(home).accepted()
+    db = home / sqlite_store.FILE
+    con = sqlite3.connect(db, isolation_level=None)
+    con.execute("PRAGMA cache_size=1")  # spill pages into the file mid-transaction, so the journal is hot
+    con.execute("BEGIN IMMEDIATE")
+    con.execute("CREATE TABLE crash_probe (a)")
+    con.executemany("INSERT INTO crash_probe VALUES (?)", [(b"x" * 500,)] * 200)
+    crashed = make_home(tmp_path / "crashed")
+    shutil.copy(db, crashed / sqlite_store.FILE)
+    journal = Path(f"{db}-journal")
+    assert journal.exists()
+    shutil.copy(journal, crashed / f"{sqlite_store.FILE}-journal")  # the files as a writer killed now leaves them
+    con.execute("ROLLBACK")
+    con.close()
+    with pytest.raises(Refused):  # what a read-only open alone meets
+        RiskStore._open(crashed, readonly=True)
+    with RiskStore.open(crashed) as store:
+        assert store.accepted().sha256 == before.sha256 and store.verify() == []
+    assert not (crashed / f"{sqlite_store.FILE}-journal").exists()

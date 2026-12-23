@@ -305,7 +305,7 @@ def app_configs(cfg: dict) -> tuple[dict, dict]:
 
 
 def load_account(cfg: dict) -> tuple[Account, str]:
-    """(the parsed account.json at cfg["account"], the SHA-256 of its bytes). The file must resolve inside the working directory or
+    """(the parsed account.json at cfg["account"], the SHA-256 of its bytes with CRLF read as LF). The file must resolve inside the working directory or
     the repository; a Notepad BOM is read; a bad file is refused naming it and every faulty key (risk.core.account), never read as
     defaults."""
     path = cfg["account"]
@@ -321,7 +321,8 @@ def load_account(cfg: dict) -> tuple[Account, str]:
     except OSError as error:
         raise OSError(f"account: {path}: can't be read ({error.strerror or error})") from None
     try:
-        return parse_account(raw.decode("utf-8-sig")), hashlib.sha256(raw).hexdigest()
+        # a CRLF checkout (Git for Windows' autocrlf) hashes as LF, so HPO try keys and config hashes match across machines
+        return parse_account(raw.decode("utf-8-sig")), hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
     except UnicodeDecodeError as error:
         raise ValueError(f"account: {path}: not UTF-8 text ({error.reason})") from None
     except AccountError as error:

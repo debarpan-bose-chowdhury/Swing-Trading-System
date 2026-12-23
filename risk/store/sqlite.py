@@ -115,7 +115,21 @@ class RiskStore:
     @classmethod
     def open(cls, home: Path, readonly: bool = True) -> "RiskStore":
         """The store at home: read-only by default (Refused when there is none yet), or for writing (created with its schema).
-        Refused for a home check_home refuses or a file of another schema version."""
+        Refused for a home check_home refuses or a file of another schema version. A read-only open that meets a hot journal
+        (a writer killed mid-commit) opens once for writing, which rolls the unfinished commit back, and tries again."""
+        try:
+            return cls._open(home, readonly)
+        except Refused:
+            journal = check_home(home) / f"{FILE}-journal"
+            if not (readonly and journal.exists()):
+                raise
+        # a writer killed mid-commit left a hot journal, which only a read-write open rolls back (sqlite does it on first read)
+        with cls._open(home, readonly=False):
+            pass
+        return cls._open(home, readonly)
+
+    @classmethod
+    def _open(cls, home: Path, readonly: bool) -> "RiskStore":
         home = check_home(home)
         path = home / FILE
         if readonly and not path.is_file():
