@@ -49,6 +49,7 @@ from strategy_sdk import api as sdk
 
 REPO = Path(__file__).resolve().parents[2]  # the checkout this adapter runs from
 CASH_SHARE = 0.05  # a session with less than this share of the NAV invested counts as in cash
+DESIGNS = REPO / "hpo" / "hand_run_designs.json"  # the designs already run by hand (seed-ledger counts them)
 MAX_START_PROBES = 40  # settings tried for the in-sample start (each costs one bisection of the index)
 
 
@@ -187,8 +188,18 @@ def in_sample_inputs(cfg: dict, locked: str, md=None) -> dict:
 
 
 def ties_of(spec: StudySpec) -> dict[str, tuple[str, ...]]:
-    """The study's ties: {study setting: the declared settings it sets}, for the study settings that list "settings"."""
-    return {name: tuple(entry["settings"]) for name, entry in spec.params.items() if entry.get("settings")}
+    """The study's ties: {study setting: the declared settings it sets}, for the study settings that list "settings". ValueError
+    when a declared setting is in two ties (one would overwrite the other's value) or is also tuned on its own."""
+    ties = {name: tuple(entry["settings"]) for name, entry in spec.params.items() if entry.get("settings")}
+    seen: dict[str, str] = {}
+    for name, names in ties.items():
+        for n in names:
+            if n in seen:
+                raise ValueError(f"{n}: in the ties {seen[n]} and {name}; a setting takes one value, so it can be in one tie")
+            if n in spec.params:
+                raise ValueError(f"{n}: tuned on its own and in the tie {name}; a setting takes one value")
+            seen[n] = name
+    return ties
 
 
 def _plain(name: str, p: sdk.Param) -> dict:
@@ -217,10 +228,15 @@ def _tied_param(tie: str, names: tuple[str, ...], space: Mapping[str, sdk.Param]
         low, high = max(space[n].low for n in names), min(space[n].high for n in names)
         if low > high:
             raise ValueError(f"{tie}: its settings' ranges don't overlap")
-        if first.step is not None and any((space[n].low - first.low) % first.step for n in names):
+        if first.step is not None and any(not _on_grid(space[n].low - first.low, first.step) for n in names):
             raise ValueError(f"{tie}: its settings' ranges sit on different step grids")
         item |= {"low": low, "high": high}
     return item
+
+
+def _on_grid(distance: float, step: float) -> bool:
+    """Whether distance is a whole number of steps (to a billionth of a step: binary fractions like 0.1 aren't exact)."""
+    return abs(distance / step - round(distance / step)) < 1e-9
 
 
 @dataclass(frozen=True)
@@ -241,7 +257,10 @@ class SwingTunable:
         return items + [_tied_param(name, names, declared) for name, names in self.ties.items()], []
 
     def defaults(self, strategy: str, overlays: list[str]) -> dict:
-        """The value of every space setting in the settings the overlays give (a tie's: the one value its settings share)."""
+        """The value of every space setting in the settings the overlays give (a tie's: the one value its settings share). The
+        overlays are the study's, the same as the tunable's own (ValueError otherwise: the space and the values would disagree)."""
+        if self.overlays and tuple(overlays) != tuple(self.overlays):
+            raise ValueError(f"{strategy}: defaults asked for the overlays {list(overlays)}, the space is the study's {list(self.overlays)}")
         values = config.setup(backtest_run.load_config(overlays)).params
         out = dict(values)
         for name, names in self.ties.items():
@@ -383,7 +402,7 @@ class SwingEvaluator:
         curve = pd.Series(curves["navPostTax"], index=pd.Index(curves["dates"], name="date"), dtype=float)
         return TrialResult(returns=curve.pct_change().iloc[1:], metrics=_metrics(result, curve, kept[0][0].nav), trades=len(result["trades"]),
                            try_key=try_key(self.strategy, run.params, run.costs, result["manifest"]["account"]["sha256"]),
-                           lookback_sessions=int(run.strategy.warmup_days), manifest=result["manifest"])
+                           lookback_sessions=sdk.history_sessions(run.strategy), manifest=result["manifest"])
 
 
 @dataclass(frozen=True)
@@ -483,12 +502,9 @@ class SwingEngine:
         return command + (f' --reopen-holdout "hpo study {spec.name}"' if openings else "")
 
     def seeds(self) -> list[tuple[str, str, str]]:
-        """The designs already run by hand on this data: momentum_rotation's regime_weekly settings alone and with each ablation
-        overlay, and its vol_adjusted_monthly settings alone and with each of their two variants."""
-        monthly = "backtest/config/vol_adjusted_monthly.json"
-        ablations = sorted(path.as_posix() for path in Path("backtest/config/ablate").glob("*.json"))
-        designs = [(), *((path,) for path in ablations), (monthly,), (monthly, "backtest/config/vol_adjusted_monthly_keep30.json"),
-                   (monthly, "backtest/config/vol_adjusted_monthly_no_small.json")]
+        """The designs already run by hand on this data, as hpo/hand_run_designs.json lists them (stacks of overlays):
+        (run label, the overlays, the try key)."""
+        designs = json.loads(DESIGNS.read_text(encoding="utf-8"))["designs"]
         out = []
         for overlays in designs:
             cfg = backtest_run.load_config(list(overlays))

@@ -1,0 +1,41 @@
+{
+  "_note": "The designs already run by hand on this data (each a stack of backtest overlays; [] is backtest.json alone). python -m hpo.run seed-ledger counts each in the lifetime try ledger under its run label, so a study's deflated Sharpe sees them.",
+  "designs": [
+    [],
+    [
+      "backtest/config/ablate/cash_in_bear.json"
+    ],
+    [
+      "backtest/config/ablate/half_slippage.json"
+    ],
+    [
+      "backtest/config/ablate/no_drawdown.json"
+    ],
+    [
+      "backtest/config/ablate/no_drawdown_no_stops.json"
+    ],
+    [
+      "backtest/config/ablate/no_heat_cap.json"
+    ],
+    [
+      "backtest/config/ablate/no_stops.json"
+    ],
+    [
+      "backtest/config/ablate/same_strategy_12_1.json"
+    ],
+    [
+      "backtest/config/ablate/shipped.json"
+    ],
+    [
+      "backtest/config/vol_adjusted_monthly.json"
+    ],
+    [
+      "backtest/config/vol_adjusted_monthly.json",
+      "backtest/config/vol_adjusted_monthly_keep30.json"
+    ],
+    [
+      "backtest/config/vol_adjusted_monthly.json",
+      "backtest/config/vol_adjusted_monthly_no_small.json"
+    ]
+  ]
+}

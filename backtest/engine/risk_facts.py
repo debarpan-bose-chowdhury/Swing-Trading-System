@@ -13,7 +13,8 @@ imports risk.core only: risk.adapters read the live record and store, which a ba
 - surveillance: the session's surveillance dict (backtest/surv_proxy.py) as ports.Surveillance: age_days the trading days from the
   lists' day to the session (0 for the day's lists: the proxy, or the "not modelled" placeholder, which flags nothing), as the live
   adapter counts them; None only when it has no lists.
-- charges: the Analyst's cost model (app.analyst.costs) as a ChargeModel.
+- charges: the run's cost model (backtest.config.setup: analyst.json's costs with the config's costs applied, priced by
+  app.analyst.costs until the cleanup moves it) as a ChargeModel.
 """
 
 import math

@@ -51,3 +51,32 @@ def test_plan_asks_the_schedule_alone():
         SessionRunner(Bad(), "p").plan(ctx)
     with pytest.raises(ValueError, match="ready must be"):
         RunPlan(True, True, DAYS[-1], ready=1)
+
+
+def test_plan_never_changes_the_kept_memory():
+    class Writes(Minimal):
+        def schedule(self, ctx):
+            ctx.state["asked"] = True
+            return super().schedule(ctx)
+
+    runner = SessionRunner(Writes(), "p", state={"days": 2})
+    ctx = runner.context(DAYS[-1], Calendar(), market(), [], 1e5, 1e5)
+    assert runner.plan(ctx).runs
+    assert dict(runner.state) == {"days": 2} and dict(ctx.state) == {"days": 2}
+
+
+def test_history_sessions_defaults_to_the_warm_up_and_is_checked():
+    assert api.history_sessions(Minimal()) == Minimal.warmup_days
+
+    class Longer(Minimal):
+        def history_sessions(self):
+            return self.warmup_days + 40
+
+    assert api.history_sessions(Longer()) == Minimal.warmup_days + 40
+    for bad in (Minimal.warmup_days - 1, 0, 2.5, True, None, 10**6):
+        class Bad(Minimal):
+            def history_sessions(self, bad=bad):
+                return bad
+
+        with pytest.raises(api.StrategyInvalid, match="history_sessions"):
+            api.history_sessions(Bad())

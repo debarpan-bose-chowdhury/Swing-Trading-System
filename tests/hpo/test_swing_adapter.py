@@ -9,6 +9,7 @@ import json
 import pickle
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
@@ -94,6 +95,29 @@ def test_a_tie_s_range_is_what_all_its_settings_allow():
         swing._tied_param("t", ("a", "c"), space)
     with pytest.raises(ValueError, match="different step grids"):
         swing._tied_param("t", ("d", "e"), space)
+
+
+def test_a_float_tie_on_a_binary_fraction_grid_is_accepted():
+    space = {"a": sdk.Param.float(0.1, 0.9, step=0.1, default=0.1), "b": sdk.Param.float(0.3, 0.9, step=0.1, default=0.3)}
+    assert swing._tied_param("t", ("a", "b"), space)["low"] == 0.3  # (0.3 - 0.1) % 0.1 is not 0 in binary floating point
+
+
+def test_a_setting_in_two_ties_or_tuned_alone_too_is_refused():
+    def spec(params):
+        return SimpleNamespace(params=params)
+
+    two = {"a": {"settings": ["bull_largecap_top_n", "bull_midcap_top_n"]}, "b": {"settings": ["bull_midcap_top_n", "trend_midcap_top_n"]}}
+    with pytest.raises(ValueError, match="bull_midcap_top_n: in the ties a and b"):
+        swing.ties_of(spec(two))
+    alone = {"a": {"settings": ["bull_largecap_top_n", "bull_midcap_top_n"]}, "bull_midcap_top_n": {}}
+    with pytest.raises(ValueError, match="bull_midcap_top_n: tuned on its own and in the tie a"):
+        swing.ties_of(spec(alone))
+    assert swing.ties_of(spec({"a": {"settings": ["x", "y"]}, "keep_rank": {"low": 1}})) == {"a": ("x", "y")}
+
+
+def test_defaults_are_the_study_s_overlays():
+    with pytest.raises(ValueError, match="the space is the study's"):
+        SwingTunable({}, (MONTHLY_OVERLAY,)).defaults(MONTHLY, [])
 
 
 def test_factory_pickles():
@@ -262,7 +286,9 @@ class TestSwingAdapter(SwingWorld):
         account_sha = backtest_config.load_account(cfg)[1]
         self.assertEqual(result.manifest["account"]["sha256"], account_sha)
         self.assertEqual(result.try_key, try_key(WEEKLY, run.params, run.costs, account_sha))
-        self.assertEqual(result.lookback_sessions, run.strategy.warmup_days)
+        self.assertEqual(result.lookback_sessions, sdk.history_sessions(run.strategy))  # the purge covers the settings' reach
+        far = evaluator.evaluate({"regime_sma_slow": 400}, self.days[480], self.days[500])
+        self.assertGreater(far.lookback_sessions, 400)
         self.assertEqual(result.manifest["strategy"], WEEKLY)
         self.assertGreater(result.trades, 0)
         with self.assertRaisesRegex(ValueError, "holdout"):

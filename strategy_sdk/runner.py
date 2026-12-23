@@ -6,6 +6,7 @@ the holdings, cash, NAV, the risk manager's room and the charge estimate."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from strategy_sdk.core.context import CalendarLike, HoldingLike, MarketPort, Mode, SessionContext
@@ -35,7 +36,9 @@ class SessionRunner:
 
     def plan(self, ctx: SessionContext) -> RunPlan:
         """The schedule section's answer alone, without running the session or touching the memory (a backtest asks it for its
-        first ready day). TypeError when the section returns something else."""
+        first ready day): the section reads a copy of the memory, so a schedule that writes to ctx.state changes nothing kept.
+        TypeError when the section returns something else."""
+        ctx = replace(ctx, state=StrategyState(ctx.state.snapshot()))
         got = self.strategy.schedule(ctx)
         if not isinstance(got, RunPlan):
             raise TypeError(f"schedule returned {type(got).__name__}, not RunPlan")

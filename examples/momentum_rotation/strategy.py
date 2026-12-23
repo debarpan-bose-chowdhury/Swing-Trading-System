@@ -143,6 +143,12 @@ class MomentumRotation(Strategy):
         need = max(max(g["trend_ma"] + 5, g["lookback"] + self.p.momentum_skip_days + 2) for g in groups)
         return max(need, select.bear_rows(self.bear_windows()), self.p.liquidity_days, self.p.vol_adjust_days + 2) + 5
 
+    def history_sessions(self) -> int:
+        """The most sessions of history these settings read: the selection's windows (rows_needed), the regime's (min_rows), the
+        ATR, the hold-back's trend average, and the warm-up."""
+        p = self.p
+        return max(self.rows_needed(), self.min_rows(), p.atr_period + 1, p.tax_trend_days + 1, self.warmup_days)
+
     def bear_windows(self) -> dict[str, int]:
         return {k: self.p[f"bear_{k}_days"] for k in ("short", "long", "hit", "vol", "dd")}
 

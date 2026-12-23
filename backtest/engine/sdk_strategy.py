@@ -20,6 +20,8 @@ from strategy_sdk import StrategyCheckFailed
 from strategy_sdk.runner import SessionRunner
 
 FIELDS = {"close": "Close", "open": "Open", "high": "High", "low": "Low", "volume": "Volume", "adj_close": "AdjClose"}
+INDEX_NAME = "NIFTY 50"  # the one index a run loads (backtest.data.INDEX_NAME: the benchmark), the only one ctx.index gives
+UNIVERSE_KIND = "cap_buckets"  # the one universe a run loads: the market data layer's size groups on each day
 SCHEMA_VERSION = 3  # the SDK's signal record: plan, facts, checks and warnings (schema 1 was live_rules')
 
 
@@ -70,6 +72,8 @@ class PitMarket:
         return pd.DataFrame({k: rows[v].to_numpy(float) for k, v in FIELDS.items()}, index=pd.Index(rows.Date.to_numpy(str), dtype=object))
 
     def index_closes(self, name: str, start: str | None, end: str) -> pd.Series:
+        if name != INDEX_NAME:  # the engine loads one index: another name must not read as it
+            raise ValueError(f"index {name!r}: a backtest has only {INDEX_NAME!r} (the benchmark it loads)")
         s = self.view.index_closes()
         s = s[s.index >= pd.Timestamp(start)] if start else s
         out = s.copy()
@@ -77,6 +81,9 @@ class PitMarket:
         return out
 
     def universe(self, kind: str, rules: Mapping, day: str) -> dict[str, list[str]]:
+        if kind != UNIVERSE_KIND or rules:  # the run's universe is the size groups it loaded (backtest.data): nothing else
+            raise ValueError(f"universe {kind!r} with rules {dict(rules or {})!r}: a backtest builds only {UNIVERSE_KIND!r} with no rules "
+                             "(its point-in-time size groups)")
         return {b: sorted(ts) for b, ts in self.view.members().items()}
 
     def symbols(self) -> set[str]:
@@ -157,8 +164,9 @@ class SdkStrategy:
             return self._record(Decision([], row | self._regime(e.facts), warnings, signal, dict(self.stops)))
         orders = [Order(o.ticker, o.group, o.side, o.qty, o.reason, o.priority, o.stop) for o in d.orders]
         self.stops = {t: s for t, s in d.stops.items() if t in held}
-        signal = self._signal(view, d.plan, d.facts, d.checks, list(d.warnings), orders, "", row["nav"])
-        return self._record(Decision(orders, row | self._regime(d.facts), list(d.warnings), signal, dict(self.stops)))
+        warnings = [*d.warnings, *(() if d.plan.ready else (f"NOT_READY:{view.asof}",))]  # RunPlan.ready must stay true once reached
+        signal = self._signal(view, d.plan, d.facts, d.checks, warnings, orders, "", row["nav"])
+        return self._record(Decision(orders, row | self._regime(d.facts), warnings, signal, dict(self.stops)))
 
     def _record(self, decision: Decision) -> Decision:
         self.navs.append(decision.nav_row)

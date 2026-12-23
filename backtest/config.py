@@ -34,6 +34,7 @@ from app.shared.files import safe_path
 from risk.core.account import Account, AccountError, parse_account
 from strategy_sdk import api as sdk
 
+SETTINGS_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")  # a strategy or settings name (the SDK's names; safe in a file name)
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
 
 CONFIG_PATH = "backtest/config/backtest.json"
@@ -104,21 +105,28 @@ def _strategy(cfg: dict) -> None:
             and isinstance(s.get("params", {}), dict)):
         raise ValueError("strategy: name a strategy folder in STRATEGY_HOME, settings a settings file of it (a name or a path) and "
                          "params an object of settings to change")
+    if not SETTINGS_NAME_RE.fullmatch(s["name"]):
+        raise ValueError(f"strategy.name: lower case letters, digits and _ (a folder in STRATEGY_HOME), got {s['name']!r}")
+    if not (s["settings"].endswith(".json") or SETTINGS_NAME_RE.fullmatch(s["settings"])):
+        raise ValueError(f"strategy.settings: a settings file's name (lower case letters, digits and _) or a path ending in .json, "
+                         f"got {s['settings']!r}")
     if "label" in s and not (isinstance(s["label"], str) and LABEL_RE.fullmatch(s["label"])):
         raise ValueError(f"strategy.label: a non-empty text of letters, digits, '.', '_' and '-' (it names the holdout entry and the run "
                          f"file), got {s['label']!r}")
 
 
 def strategy_label(cfg: dict) -> str:
-    """The strategy's label: strategy.label, else NAME.SETTINGS (momentum_rotation.regime_weekly; NAME alone for a settings file given
-    by its path). It is the holdout key, the manifest's strategy, the report's line
+    """The strategy's label: strategy.label, else NAME.SETTINGS (momentum_rotation.regime_weekly; for a settings file given by its
+    path, NAME and the file's name without .json, which must then be a valid settings name). It is the holdout key, the manifest's strategy, the report's line
     under the verdict (the <title> and <h1> stay the verdict) and part of the run file name; strategy.name stays the strategy that
     is loaded. --strategy NAME that changes the strategy drops an overlay's label (run.load_config)."""
     s = cfg["strategy"]
     if s.get("label"):
         return s["label"]
-    settings = s["settings"]
-    return s["name"] if settings.endswith(".json") else f"{s['name']}.{settings}"
+    settings = Path(s["settings"]).stem if s["settings"].endswith(".json") else s["settings"]
+    if not SETTINGS_NAME_RE.fullmatch(settings) or not SETTINGS_NAME_RE.fullmatch(s["name"]):
+        raise ValueError(f"strategy: the label {s['name']}.{settings} would not be a safe file name; set strategy.label")
+    return f"{s['name']}.{settings}"
 
 
 def _engine(cfg: dict) -> None:
@@ -238,7 +246,7 @@ _CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "
 def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> None:
     """Raises ValueError naming the first violation in the given sections (default: all, in SECTIONS order).
 
-    buckets: the run's buckets (the risk config's), when known: the per-bucket execution settings may name only these, and sqrt
+    buckets: the run's size groups (universe.groups), when known: the per-bucket execution settings may name only these, and sqrt
     slippage needs k for every one of them. Without buckets only the values are checked."""
     unknown = set(sections) - set(SECTIONS)
     if unknown:

@@ -51,6 +51,13 @@ class Strategy(ABC):
     def __init__(self, settings: Mapping[str, object] | None = None) -> None:
         self.p = Settings.build(self.params, settings, where=self.name)
 
+    def history_sessions(self) -> int:
+        """The most sessions of history this strategy, built with its settings, reads before a day: HPO keeps this many sessions
+        between the days a try is fitted on and the days it is checked on, so no check reads a fitted day. Not a section: the
+        default is warmup_days, and a strategy whose settings reach further back (a longer look-back, a slower average) returns
+        more. strategy_sdk.api.history_sessions checks the answer."""
+        return self.warmup_days
+
     @abstractmethod
     def schedule(self, ctx: SessionContext) -> RunPlan:
         """Whether the strategy runs on ctx.day, whether that day rebalances, and when its orders execute (schedules blocks help)."""

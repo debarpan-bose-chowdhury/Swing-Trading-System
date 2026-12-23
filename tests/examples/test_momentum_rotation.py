@@ -80,6 +80,18 @@ def test_settings_that_cannot_work_are_refused(sample):
         sample.cls({"stop_midcap_low": 0.3})
 
 
+def test_history_sessions_follow_the_settings(sample):
+    """The most history the settings read: the warm-up at the defaults, the longest window when a setting reaches further."""
+    from strategy_sdk import api
+
+    s = sample.cls()
+    assert api.history_sessions(s) == max(s.rows_needed(), s.min_rows(), s.warmup_days, s.p.tax_trend_days + 1)
+    long = sample.cls({"bull_largecap_lookback": 273, "momentum_skip_days": 63})
+    assert api.history_sessions(long) == 273 + 63 + 2 + 5
+    slow = sample.cls({"regime_sma_slow": 400})
+    assert api.history_sessions(slow) == max(400 + slow.p.regime_unknown_extra + 1, slow.rows_needed())
+
+
 def test_a_rebalance_needs_the_index_history(sample):
     s = sample.cls()
     closes = pd.Series(100.0, index=[d.isoformat() for d in pd.bdate_range(end=DAY, periods=120).date])

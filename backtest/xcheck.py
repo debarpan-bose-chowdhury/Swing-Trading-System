@@ -173,7 +173,7 @@ SPECS = [
 
 def main(argv: list[str] | None = None) -> int:
     p = cli.parser("backtest.xcheck")
-    p.add_argument("--start", help="first day (default: the first known regime)")
+    p.add_argument("--start", help="first day (default: the yardstick's first known regime)")
     p.add_argument("--end", help="last day (default: the day before the holdout start; a later end is refused)")
     p.add_argument("--universe", choices=["today", "pit"])
     a = p.parse_args(argv)

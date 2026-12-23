@@ -39,7 +39,10 @@ class RunPlan(_Reduce):
     """The schedule section's answer for one day: whether the strategy runs, whether the day rebalances, and when its orders
     execute (execute_on: an ISO trading day; execute_at: the open or the close). A day that does not run cannot rebalance.
     ready says whether the strategy has what it needs to trade (its warm-up is over: momentum_rotation's market regime is known,
-    for one); a backtest with no start of its own begins on the first ready day."""
+    for one); a backtest with no start of its own begins on the first ready day, and refuses a start before it. The contract of
+    ready: it depends only on history up to ctx.day that the index and the calendar give (a backtest asks it with an empty book
+    and no stock prices), and once true it stays true on every later day (the first ready day is found by bisection). A session
+    after the start whose plan is not ready is reported (NOT_READY)."""
 
     runs: bool
     rebalance: bool

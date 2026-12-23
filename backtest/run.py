@@ -113,16 +113,15 @@ def build_strategy(cfg: dict, run: config.RunSetup) -> SdkStrategy:
 
 def execution_models(cfg: dict, run: config.RunSetup) -> Models:
     """The realism models of cfg["execution"] for the cost model and the size groups (validated against those groups)."""
-    risk = {"costs": run.costs, "buckets": run.groups}
-    config.validate(cfg, ("execution",), buckets=list(risk["buckets"]))
+    config.validate(cfg, ("execution",), buckets=list(run.groups))
     ex = cfg["execution"]
     sl = ex["slippage"]
-    slippage = SqrtSlippage(risk["costs"], sl["k"]) if sl["model"] == "sqrt" else None  # fixed: fill_action's own per-bucket bps
+    slippage = SqrtSlippage(run.costs, sl["k"]) if sl["model"] == "sqrt" else None  # fixed: fill_action's own per-bucket bps
     cap = VolumeCap({b: p / 100 for b, p in ex["volumeCapPct"].items()}) if ex["volumeCapPct"] else None
     bands = ex.get("circuitBandPct")
     # Circuit locks (ADR 9): no per-name band history is stored, so every name uses its bucket's default band.
     circuit = CircuitLock(dict(bands), lambda ticker: None) if bands else None
-    return Models(risk["costs"], slippage, cap, circuit)
+    return Models(run.costs, slippage, cap, circuit)
 
 
 def holdout_of(cfg: dict) -> evaluation.Holdout:
@@ -200,7 +199,7 @@ class Plan:
     """What the parent decided before simulating: the config, the span and the holdout. Picklable, for the compare pool."""
 
     cfg: dict
-    start: str | None  # explicit first day (None: window.start, else the first known regime)
+    start: str | None  # explicit first day (None: window.start, else the strategy's first ready day)
     end: str | None  # last day to simulate (None: the data's end; only with the holdout open)
     holdout_start: str
     opened: bool = False
@@ -213,9 +212,9 @@ class Plan:
 
 def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool = False, reopen_reason: str | None = None,
              label: str = "run", md=None) -> Plan:
-    """Everything that can refuse the run, before anything is written: the run sections, the app configs, the execution models,
-    the strategy, the market data store and its index, the holdout lock (and an opening), the TRI covering the span, --start/--end,
-    the sessions and regime.minRows. Raises Refused, HoldoutError, backtest.data.MissingInput or ValueError; writes nothing (pin()
+    """Everything that can refuse the run, before anything is written: the run sections, the strategy and its settings, the execution
+    models, the market data store and its index, the holdout lock (and an opening), the TRI covering the span, --start/--end, the
+    sessions and a start before the strategy is ready. Raises Refused, HoldoutError, backtest.data.MissingInput or ValueError; writes nothing (pin()
     pins the holdout start). An opening needs a stored TRI: the pass rule is "beats the Nifty 50 TRI", so the one-time opening is
     never spent against the price index. md: the market data store (None: open it)."""
     config.validate(cfg, config.RUN_SECTIONS)
@@ -291,6 +290,8 @@ def first_ready(index: pd.DataFrame, strategy: SdkStrategy, cal: Calendar, capit
     ready: the day is found by bisection (about log2(rows) schedule calls, not one per row). Only the schedule runs; a day whose
     schedule fails a check is not ready."""
     days = [str(d) for d in index.Date]
+    if not days:
+        raise Refused("the strategy is never ready on the index (0 rows to none): nothing can be picked")
     feed = Feed(pit.PitData({}, index, {}))
 
     def ready(k: int) -> bool:
@@ -301,9 +302,8 @@ def first_ready(index: pd.DataFrame, strategy: SdkStrategy, cal: Calendar, capit
         except StrategyCheckFailed:
             return False
 
-    if not days or not ready(len(days) - 1):
-        last = days[-1] if days else "none"
-        raise Refused(f"the strategy is never ready on the index ({len(days)} rows to {last}): nothing can be picked")
+    if not ready(len(days) - 1):
+        raise Refused(f"the strategy is never ready on the index ({len(days)} rows to {days[-1]}): nothing can be picked")
     lo, hi = 0, len(days) - 1  # hi is ready; find the first ready row at or before it
     while lo < hi:
         mid = (lo + hi) // 2
@@ -360,7 +360,7 @@ class Outcome:
 def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = None, md=None) -> dict:
     """One case: build the engine on the (cut) data, run it and return the result dict (build_result). Runs in a worker for compare.
 
-    keep: when a list, (loop.Result, data, risk) is appended (for the loss report).
+    keep: when a list, (loop.Result, data, run setup) is appended (for the loss report).
     data: backtest.data.load_pit of a cfg with the same universe settings, used instead of loading again; it goes through the same
     holdout cut. A locked run takes only data loaded with before = its holdout start (adjusted as of the day before it): an index row
     on or after the start is refused. Only the bucket names and the universe mode are checked besides. Its rows, index and buckets are
@@ -523,7 +523,7 @@ def build_result(o: Outcome) -> dict:
 
 
 def write(cfg: dict, result: dict, suffix: str = "") -> Path:
-    """The report as backtest/data/runs/run_<label>_<start>_<end>_<confighash><suffix>.json (label: strategy.label, else strategy.name)
+    """The report as backtest/data/runs/run_<label>_<start>_<end>_<confighash><suffix>.json (label: strategy.label, else NAME.SETTINGS)
     and the same name .html; returns the JSON path."""
     m = result["manifest"]
     path = Path(cfg["paths"]["data"]) / "runs" / f"run_{config.strategy_label(cfg)}_{m['start']}_{m['end']}_{m['configHash'][:8]}{suffix}.json"
@@ -727,16 +727,16 @@ def _workers(text: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     p = cli.parser("backtest.run", description="Backtest on the event-driven engine.")
-    p.add_argument("--check", action="store_true", help="validate the config, overlays and app configs only (no network, no writes)")
+    p.add_argument("--check", action="store_true", help="validate the config, overlays and the strategy only (no network, no writes)")
     p.add_argument("--overlay", action="append", default=[], metavar="FILE",
                    help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/compat.json")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                   help="in-memory edit of a strategy config key after the overlays, e.g. --set risk.sizing.riskPerPositionPct=0.015 (repeatable)")
+                   help="in-memory edit after the overlays: a setting (params.risk_per_position=0.015) or the cost model (costs.<path>=v); repeatable")
     p.add_argument("--strategy", metavar="NAME", help="the strategy to run (default strategy.name in backtest.json); when it changes "
                    "the class, the run's label is NAME, not an overlay's strategy.label")
     p.add_argument("--account", metavar="FILE", help="the account.json every order is reviewed against (default: backtest.json's "
                    "account, backtest/config/accounts/default.json); its values paths are not read")
-    p.add_argument("--start", help="first simulated day (default: window.start, else the first known regime)")
+    p.add_argument("--start", help="first simulated day (default: window.start, else the strategy's first ready day)")
     p.add_argument("--end", help="last simulated day (default: the day before the holdout start; with --open-holdout the end of the data)")
     p.add_argument("--open-holdout", action="store_true", help="run through the end of the data and score the locked holdout (recorded)")
     p.add_argument("--reopen-holdout", metavar="REASON", help="with --open-holdout: the reason for opening it again for this strategy")
