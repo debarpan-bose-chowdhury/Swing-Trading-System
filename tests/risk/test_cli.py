@@ -134,7 +134,8 @@ def test_status_lines(home, env, monkeypatch, capsys):
     capsys.readouterr()
     assert cli.main(["status"], env=env) == 0
     out = capsys.readouterr().out
-    assert "accepted version 1" in out and "live: live_rules 1.0.x since 2026-12-22" in out and "paper: simple.simple (simple 0.3.x, settings values/simple.json)" in out
+    assert "accepted version 1" in out and "live: live_rules 1.0.x since 2026-12-22" in out \
+        and "paper: simple.simple (simple 0.3.x, settings values/simple.json)" in out
 
 
 def test_verify_is_0_when_the_chain_holds_and_the_files_match(home, env, monkeypatch, capsys):

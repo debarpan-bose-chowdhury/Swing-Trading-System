@@ -28,14 +28,16 @@ def overlaid(*names: str) -> tuple[dict, dict]:
 
 
 def accept_live(home: Path, values: dict | None = None) -> dict:
-    """RISK_HOME at home with the backtest's default account (live_rules live, no paper strategy) and its values file (values, or
-    live_rules' default values), accepted as `python -m risk accept` would. The values it accepted."""
+    """RISK_HOME at home with the backtest's default account's limits, live_rules live (the old Friday analyst stage's strategy,
+    until the cleanup removes both) and no paper entry, and its values file (values, or live_rules' default values), accepted as
+    `python -m risk accept` would. The values it accepted."""
     from datetime import datetime
 
     from app.shared.clock import IST
     from risk.store.sqlite import RiskStore
 
-    doc = json.loads((OVERLAYS / "accounts" / "default.json").read_text(encoding="utf-8")) | {"paper": []}
+    doc = json.loads((OVERLAYS / "accounts" / "default.json").read_text(encoding="utf-8")) | {"paper": [], "live": {
+        "strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": None}}
     values = configs.default_values(LiveRules) if values is None else values
     (home / "values").mkdir(parents=True, exist_ok=True)
     text, body = json.dumps(doc, indent=2), json.dumps(values, indent=2)

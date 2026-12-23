@@ -32,6 +32,7 @@ from tests.app.strategy_helpers import accept_live
 from tests.app.test_analyst_signals import FRIDAY
 from tests.app.test_analyst_signals import Env as SignalsEnv
 from tests.pids import dead_pid
+from tests.strategy_home import accept_sample, home_with_sample
 
 REPO = Path(__file__).resolve().parents[2]
 SHIPPED = ["analyst.json", "config.json", "live.json", "indices.json", "cash_flows.csv", "seed_positions.csv"]
@@ -117,7 +118,10 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
         flows = self.root / "app/config/cash_flows.csv"
         overlay = self.root / "portfolio.json"
         overlay.write_text(json.dumps({"cashFlowsFile": str(flows)}), encoding="utf-8")
-        with patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf")}):
+        strategies = home_with_sample(self.root)
+        accept_sample(self.root / "riskhome_sdk", strategies)  # the daily run loads the account's strategies from STRATEGY_HOME
+        with patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf"),
+                                     "RISK_HOME": str(self.root / "riskhome_sdk"), "STRATEGY_HOME": str(strategies)}):
             self.assertEqual(main("app.live.run", "--check")[0], 0)
             flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
             self.assertEqual(main("app.live.run", "--check")[0], 0)
