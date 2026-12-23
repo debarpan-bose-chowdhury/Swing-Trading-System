@@ -412,7 +412,7 @@ class _Checker:
             return None
         if not _is_num(value):
             self.bad(_join(path, key), "must be a number")
-        elif not 0 < value < 1:
+        elif value <= 0 or value >= 1:  # NaN and infinity never get here: the parser refuses them
             self.bad(_join(path, key), OPEN_FRACTION)
         else:
             return float(value)

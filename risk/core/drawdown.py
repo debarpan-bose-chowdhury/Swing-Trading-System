@@ -84,8 +84,8 @@ class Stepper:
         dd = self._dd = _drawdown(self._peak, value)
         if not self._locked:
             max_dd, m = self._max_dd, self._m
-            self._cap = 1.0 if dd == 0 else 0.0 if dd >= max_dd else round(min(1.0, max(0.0, m * (max_dd - dd) / (1 - dd))), DECIMALS)
-            if self._cap == 0.0:
+            self._cap = 1.0 if dd <= 0 else 0.0 if dd >= max_dd else round(min(1.0, max(0.0, m * (max_dd - dd) / (1 - dd))), DECIMALS)
+            if self._cap <= 0:
                 self._locked, self._since = True, day
 
     def _steps(self, day: str, value: float, rebalance: bool) -> None:
