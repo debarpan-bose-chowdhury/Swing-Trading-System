@@ -117,8 +117,8 @@ portfolio\.venv\Scripts\python.exe -m portfolio schedule --show
 ```
 
 The task "Portfolio Sync" runs daily at 16:30 IST and every 30 minutes until 23:30, once more at 23:58, at start-up and at
-log-on; a start missed
-while the PC was off runs as soon as it is back. So the day is synced if the PC is on at any point that evening. `--at 17:00`
+log-on; a start missed while the PC was off runs as soon as it is back. The 23:58 run looks at the tradebook even after a good
+sync and records any trade made since, such as an MCX trade after 23:30. So the day is synced if the PC is on at any point that evening. `--at 17:00`
 moves the start; `schedule --remove` deletes the task. The old Ledger stage is gone: delete its task in Task Scheduler
 (`schtasks /Delete /TN "<its name>"`).
 

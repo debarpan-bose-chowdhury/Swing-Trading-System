@@ -5,7 +5,7 @@ import argparse
 import json
 import math
 from collections import deque
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -456,3 +456,44 @@ def test_a_forced_weekend_run_says_nothing_of_a_holiday(world):
     r = world.sync("2026-09-26T16:30:00+05:30", FakeBroker(), force=True)
     assert not any(line.startswith(("NSE HOLIDAY", "TRADING SESSION", "SPECIAL SESSION")) for line in r.lines)
     assert world.runs() == [("2026-09-26", "ok")]
+
+
+# --- 8: a first MCX trade after the 23:30 run, on a day already synced ok ------------------------------------------------
+def test_the_last_run_records_a_trade_made_after_an_ok_run(world):
+    world.sync(f"{MON}T16:30:00+05:30", FakeBroker(holdings=[hold("AAA-EQ", 1, 100.0)]))
+    assert world.runs() == [(MON, "ok")]
+    quiet = FakeBroker(holdings=[hold("AAA-EQ", 1, 100.0)])
+    assert world.sync(f"{MON}T23:30:00+05:30", quiet).quiet and quiet.calls == []  # an ok day: the half-hourly retries skip it
+    late = gold(1, 70000.0, "L1", "23:40:00")
+    r = world.sync(f"{MON}T23:58:00+05:30", FakeBroker(tradebook=[late], holdings=[hold("AAA-EQ", 1, 100.0)], positions=[gold_position(1)]))
+    assert not r.quiet and world.env.book().held("MCX:GOLD30DEC26FUT", "own") == 1 and world.runs() == [(MON, "ok"), (MON, "ok")]
+
+
+def test_the_last_run_writes_nothing_when_nothing_new_traded_or_the_broker_fails(world):
+    a = tb("AAA-EQ", "BUY", 1, 100.0, "1")
+    world.sync(f"{MON}T16:30:00+05:30", FakeBroker(tradebook=[a], holdings=[hold("AAA-EQ", 1, 100.0)]))
+    same = FakeBroker(tradebook=[a], holdings=[hold("AAA-EQ", 1, 100.0)])
+    assert world.sync(f"{MON}T23:58:00+05:30", same).quiet and same.calls == ["tradebook"]
+    assert world.sync(f"{MON}T23:58:00+05:30", FakeBroker(login_fails=True)).quiet
+    assert world.sync(f"{MON}T23:58:00+05:30", FakeBroker(tradebook=[{**a, "fillsize": "x"}])).quiet  # unreadable: the day stays ok
+    assert world.runs() == [(MON, "ok")]
+
+
+def test_a_sunday_special_session_is_not_the_extra_day_after_a_stock_leaves_the_list():
+    from portfolio.adapters.marketdata import StoreActions
+
+    class Cal:
+        special = {"2026-11-08", "2025-10-21"}  # a Sunday session; Muhurat on Diwali, a weekday holiday
+
+        def is_trading_day(self, day):
+            return day in self.special or date.fromisoformat(day).weekday() < 5
+
+        def is_special_day(self, day):
+            return day in self.special
+
+    class MD:
+        def calendar(self):
+            return Cal()
+
+    assert StoreActions(MD()).next_trading_day("2026-11-06") == "2026-11-09"  # Friday -> Monday, past the Sunday session
+    assert StoreActions(MD()).next_trading_day("2025-10-20") == "2025-10-22"  # past the weekday Muhurat hour

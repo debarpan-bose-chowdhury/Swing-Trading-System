@@ -79,7 +79,7 @@ class FakeMarket:
 
     def next_trading_day(self, day):
         d = date.fromisoformat(day) + timedelta(days=1)
-        while not self.is_trading_day(d.isoformat()):
+        while d.weekday() >= 5 or self.is_special_day(d.isoformat()) or not self.is_trading_day(d.isoformat()):
             d += timedelta(days=1)
         return d.isoformat()
 
