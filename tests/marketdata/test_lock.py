@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -154,6 +155,55 @@ def test_lock_file_is_fsynced_when_made(tmp_path, monkeypatch):
     monkeypatch.setattr(lock_mod.os, "fsync", lambda fd: synced.append(fd) or real(fd))
     with WriterLock(tmp_path, stale_after_hours=6):
         assert synced  # a power cut right after must not leave an empty lock
+
+
+def test_a_run_killed_while_taking_the_lock_leaves_no_empty_lock(tmp_path, monkeypatch):
+    """QA (23 Dec 2026): a run killed between creating the lock and writing its id left an empty lock that blocked every write
+    until a restart. The id is written to a temporary file that is then linked to the lock's name, so the lock never exists
+    empty: here the run is interrupted at the link, and neither a lock nor the temporary file is left."""
+    seen = []
+
+    def killed(source, target):
+        seen.append(Path(source).read_text(encoding="utf-8"))
+        raise KeyboardInterrupt  # a kill: BaseException, as Task Scheduler's stop or a closed console would end it
+
+    monkeypatch.setattr(lock_mod.os, "link", killed)
+    with pytest.raises(KeyboardInterrupt), WriterLock(tmp_path, stale_after_hours=6):
+        pass
+    assert seen == [str(os.getpid())] and list(tmp_path.iterdir()) == []
+    monkeypatch.undo()
+    with WriterLock(tmp_path, stale_after_hours=6):  # the next run takes it at once
+        assert sorted(p.name for p in tmp_path.iterdir()) == [LOCK_NAME]
+
+
+@pytest.mark.parametrize("error", [OSError(18, "Invalid cross-device link"), NotImplementedError("no links"), PermissionError(1, "denied")])
+def test_where_the_file_system_cant_link_the_lock_is_made_the_old_way(tmp_path, monkeypatch, error):
+    def no_link(source, target):
+        raise error
+
+    monkeypatch.setattr(lock_mod.os, "link", no_link)
+    with WriterLock(tmp_path, stale_after_hours=6):
+        assert (tmp_path / LOCK_NAME).read_text(encoding="utf-8") == str(os.getpid())
+        assert sorted(p.name for p in tmp_path.iterdir()) == [LOCK_NAME]
+        with pytest.raises(Busy), WriterLock(tmp_path, stale_after_hours=6):
+            pass
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_lock_being_removed_is_busy_and_a_failed_write_leaves_no_file(tmp_path, monkeypatch):
+    """On Windows a link to a lock that exists but is being removed, or held open, is refused with PermissionError: that is
+    Busy. A write that fails (a full disk) leaves no temporary file behind."""
+    plant(tmp_path, str(os.getpid() + 1))
+    monkeypatch.setattr(lock_mod.os, "link", lambda source, target: (_ for _ in ()).throw(PermissionError(5, "Access is denied")))
+    with pytest.raises(Busy, match="can't be created"), WriterLock(tmp_path, stale_after_hours=6):
+        pass
+    assert sorted(p.name for p in tmp_path.iterdir()) == [LOCK_NAME]
+    monkeypatch.undo()
+    (tmp_path / LOCK_NAME).unlink()
+    monkeypatch.setattr(lock_mod.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(OSError, match="No space"), WriterLock(tmp_path, stale_after_hours=6):
+        pass
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_pid_alive_posix_branch():

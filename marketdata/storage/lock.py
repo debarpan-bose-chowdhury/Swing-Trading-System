@@ -1,8 +1,12 @@
-"""The writer lock: one writer at a time across processes, by a lock file made with O_CREAT | O_EXCL (no fcntl: Beast is Windows).
+"""The writer lock: one writer at a time across processes, by a lock file that exists or not (no fcntl: Beast is Windows).
 
 It follows the repo's lock contract (CONVENTIONS §3), as app/fileio.py and hpo/core/store.py do; marketdata keeps its own copy
 because it imports nothing from app (ADR marketdata-0005), and tests/hpo/test_fileio_contract.py runs the same cases against all
-three. The file holds its owner's process id, flushed and fsynced when made. A lock whose process is alive is never taken over,
+three. The file holds its owner's process id from the moment it exists: the id is written and fsynced to a temporary file beside it,
+which is then hard-linked to the lock's name (the link fails when the lock exists, as O_EXCL does), so a run killed while taking
+the lock can't leave an empty one that blocks every write until a restart (QA, 23 Dec 2026); a hard kill at that moment can
+leave only a stray `writer.lock.<pid>.<hex>.tmp`, which nothing reads. Where the file system can't link,
+the lock is made with O_CREAT | O_EXCL and the id written after it. A lock whose process is alive is never taken over,
 whatever its age or the clock says; given staleAfterHours, a live lock older than that is named with its age in the Busy, as a run
 that may be stuck (Task Scheduler's time limit ends a stuck scheduled run, and its lock is then stale). A lock whose process has
 ended, that holds this process's id without this process holding it, or that holds no process id and was written before the
@@ -171,20 +175,11 @@ def _release(path: Path) -> None:
 def _acquire(path: Path, key: Path, stale_after_hours: float | None, alive: Callable[[int], bool] | None) -> None:
     for _ in range(3):
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            pass
+            created = _create_holding_own_pid(path)
         except PermissionError as error:
             raise Busy(f"{path} can't be created ({error}); another run may be holding or removing it") from None
-        else:
+        if created:
             _HELD.add(key)
-            try:
-                _write_own_pid(fd)
-            except BaseException:
-                _HELD.discard(key)
-                with suppress(OSError):
-                    path.unlink()  # ours, created just above: never leave an empty lock behind
-                raise
             return
         try:
             text = path.read_text(encoding="utf-8")
@@ -210,14 +205,13 @@ def _take_over(path: Path, text: str, alive: Callable[[int], bool] | None) -> No
     _clear_guard); when it is stale it is removed instead and the caller tries again."""
     guard = path.with_name(path.name + GUARD_SUFFIX)
     try:
-        fd = os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        _clear_guard(path, guard, alive)
-        return
+        created = _create_holding_own_pid(guard)
     except PermissionError as error:
         raise Busy(f"{guard} can't be created ({error}); another run may be taking {path} over") from None
+    if not created:
+        _clear_guard(path, guard, alive)
+        return
     try:
-        _write_own_pid(fd)
         if _read_text(path) != text:
             return  # a newer run took the lock since it was judged stale: it keeps it
         path.unlink()
@@ -251,6 +245,41 @@ def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -
         raise Busy(f"{path} is being taken over by process {holder}")
     guard.unlink(missing_ok=True)
     _log.warning("removed take-over guard %s of process %s", guard, _holder_named(text))
+
+
+def _create_holding_own_pid(path: Path) -> bool:
+    """Create path holding this process's id, in one step: False when it exists. The id goes to a temporary file beside it, which
+    is hard-linked to path and then removed, so path never exists empty. Where the file system can't link, path is made with
+    O_CREAT | O_EXCL and the id written after it (a kill in between leaves it empty, as before). A PermissionError means another
+    run holds or is removing path. The temporary file is removed on every failure; only a hard kill (Task Scheduler's stop) while
+    it exists can leave one, which nothing reads."""
+    temp = path.with_name(f"{path.name}.{os.getpid()}.{random.getrandbits(32):08x}.tmp")  # this process's own name
+    try:
+        _write_own_pid(os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY))  # a failure here is raised
+        try:
+            os.link(temp, path)
+            return True
+        except FileExistsError:
+            return False
+        except PermissionError:
+            if path.exists():
+                raise
+        except (OSError, NotImplementedError):
+            pass  # no hard links here: create it the old way
+    finally:
+        with suppress(OSError):
+            temp.unlink()
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    try:
+        _write_own_pid(fd)
+    except BaseException:
+        with suppress(OSError):
+            path.unlink()  # ours, created just above: never leave an empty lock behind
+        raise
+    return True
 
 
 def _write_own_pid(fd: int) -> None:
