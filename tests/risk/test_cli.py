@@ -252,3 +252,15 @@ def test_a_store_file_sqlite_cannot_read_is_exit_1_naming_it(home, env, capsys):
         assert cli.main(argv, env=env) == 1, argv
         err = capsys.readouterr().err
         assert f"{home / FILE}: sqlite cannot open it (file is not a database)" in err and "Traceback" not in err, argv
+
+
+def test_accept_takes_a_backup_and_a_failed_verify_names_it(home, env, monkeypatch, capsys):
+    accept(env, monkeypatch)
+    copies = sorted((home / "backups").glob("risk_*.sqlite"))
+    assert len(copies) == 1 and "backup risk_" in capsys.readouterr().out
+    con = sqlite3.connect(copies[0])
+    assert con.execute("SELECT count(*) FROM accepted").fetchone()[0] == 1
+    con.close()
+    edit_account(home, heatCapPct=0.10)
+    assert cli.main(["verify"], env=env) == 1
+    assert f"to restore the newest backup ({copies[0].name})" in capsys.readouterr().err

@@ -24,7 +24,7 @@ from pathlib import Path
 from risk.core.account import Account, AccountError, StrategyRef
 from risk.errors import FAILED, OK, Refused, parser
 from risk.home import ACCOUNT, Accepted, NotAccepted, changed_files, current_files, files_hash, last_accepted, resolve_home
-from risk.store.sqlite import REPO, AcceptedVersion, RiskStore
+from risk.store.sqlite import BACKUPS, FILE, REPO, AcceptedVersion, RiskStore
 
 PROMPT = "Type yes to accept: "
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -90,8 +90,18 @@ def cmd_accept(args: argparse.Namespace, home: Path, now: datetime) -> int:
         return FAILED
     with RiskStore.open(home, readonly=False) as store:
         version = store.accept(text, values, now, expected_version=last.version_no if last else None)  # the diff shown
-    print(f"accepted version {version.version_no} (sha256 {version.sha256[:12]}): the next run uses it")
+        copy = store.backup(now.date().isoformat())
+    print(f"accepted version {version.version_no} (sha256 {version.sha256[:12]}): the next run uses it; backup {copy.name}")
     return OK
+
+
+def _restore_hint(home: Path) -> list[str]:
+    """How to restore the record from its newest backup, when there is one."""
+    copies = sorted((home / BACKUPS).glob("risk_*.sqlite"))
+    if not copies:
+        return []
+    return [f"to restore the newest backup ({copies[-1].name}), with no run going: copy {copies[-1]} over {home / FILE},"
+            " then run python -m risk verify (reviews recorded after that copy are lost; the signal files keep them)"]
 
 
 def _diff(old: str, new: str, name: str, label: str) -> list[str]:
@@ -145,7 +155,7 @@ def cmd_verify(args: argparse.Namespace, home: Path, now: datetime) -> int:
         except (AccountError, Refused) as exc:
             problems.append(f"the files do not read, so they are not accepted version {last.version_no}:\n{exc}")
     if problems:
-        print("\n".join(problems), file=sys.stderr)
+        print("\n".join(problems + _restore_hint(home)), file=sys.stderr)
         return FAILED
     print(f"verify ok: the record's chains hold and the files are accepted version {last.version_no}")
     return OK

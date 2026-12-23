@@ -84,3 +84,4 @@ def test_record_review_appends_once(tmp_path, monkeypatch):
     assert [r[0] for r in stored(home)] == ["live", "paper-simple"]
     with RiskStore.open(home) as store:
         assert store.verify() == []
+    assert [p.name for p in (home / "backups").glob("risk_*.sqlite")] == ["risk_2026-12-22.sqlite"]  # a copy after each review

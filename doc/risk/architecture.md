@@ -283,8 +283,8 @@ environment and checks its lock (`.github/workflows/build.yml`).
 - **Tamper evidence, not proof.** Someone who rewrites `risk.sqlite` whole (every hash, head and trigger) gets a file that
   verifies; the outside anchor is the signal files' version and sha256. A trigger added by hand is not reported (only missing or
   changed ones are).
-- **No automatic backup of RISK_HOME.** The live run's housekeeping backs up `app/data/risk`, not `risk.sqlite`; the guide asks
-  Deba to copy it after each accept.
+- **Backups live beside the record.** `accept` and each review take an online copy to `RISK_HOME/backups` (30 days, the newest
+  always), so a damaged file restores from the same disk; a disk loss needs Deba's own copy of RISK_HOME.
 - **show-limits** prints the accepted limits only; the day's rupee figures need the record and the store, and are in the signal
   file's `limits`.
 - **The live run refuses an old `ladder_state.json`** (`app/live/run.py` `stale_state`): a one-time migration check. It guards the

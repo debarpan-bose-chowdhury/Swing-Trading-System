@@ -26,7 +26,7 @@ import re
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 
@@ -34,6 +34,8 @@ from risk.core.account import parse_account, parse_values
 from risk.errors import Refused
 
 FILE = "risk.sqlite"
+BACKUPS = "backups"  # <RISK_HOME>/backups/risk_<day>.sqlite after each accept and review, kept BACKUP_DAYS (the newest always)
+BACKUP_DAYS = 30
 SCHEMA_VERSION = 1
 GENESIS = "0" * 64
 REPO = Path(__file__).resolve().parents[2]
@@ -119,7 +121,7 @@ class RiskStore:
         (a writer killed mid-commit) opens once for writing, which rolls the unfinished commit back, and tries again."""
         try:
             return cls._open(home, readonly)
-        except Refused:
+        except Refused:  # any refusal: when it is not the journal, the write open below is refused the same way and that is raised
             journal = check_home(home) / f"{FILE}-journal"
             if not (readonly and journal.exists()):
                 raise
@@ -310,6 +312,24 @@ class RiskStore:
                               " VALUES (?, ?, ?, ?, ?, ?, ?)", (no, sha, account_text, values_json, at, prev, row_hash))
             self._con.execute("INSERT INTO heads (tbl, row_no, row_hash) VALUES ('accepted', ?, ?)", (no, row_hash))
         return AcceptedVersion(no, sha, account_text, MappingProxyType(values), at)
+
+    def backup(self, today: str) -> Path:
+        """A consistent copy of the record at <home>/backups/risk_<today>.sqlite (SQLite's online backup, owner-only), then copies
+        older than BACKUP_DAYS removed, the newest always kept. Returns the copy's path."""
+        folder = self.path.parent / BACKUPS
+        folder.mkdir(mode=0o700, exist_ok=True)
+        dest = folder / f"risk_{today}.sqlite"
+        target = sqlite3.connect(dest)  # the backup writes the copy in one transaction of its own: a crash leaves the old copy
+        try:
+            os.chmod(dest, 0o600)
+            self._con.backup(target)
+        finally:
+            target.close()
+        keep = (datetime.fromisoformat(today) - timedelta(days=BACKUP_DAYS)).date().isoformat()
+        for old in sorted(folder.glob("risk_*.sqlite"))[:-1]:
+            if old.stem.removeprefix("risk_") < keep:
+                old.unlink()
+        return dest
 
     def record_review(self, portfolio: str, asof: str, run_id: str, review_json: str) -> None:
         """Appends one portfolio's review of one session in one run. The same review again adds nothing; a different one for the

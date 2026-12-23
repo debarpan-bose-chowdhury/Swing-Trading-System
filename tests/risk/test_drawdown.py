@@ -345,3 +345,10 @@ def test_the_volatility_cap_of_the_last_window_matches_the_whole_series(seed):
         for target in (None, 0.05, 0.15, 0.40):
             for k in range(len(twr)):
                 assert volatility_cap(target, window, twr[max(0, k - window):k + 1]) == volatility_cap(target, window, twr[:k + 1])
+
+
+def test_steps_a_rebalance_day_whose_floor_equals_the_rung_is_no_rung_change_and_does_not_restart_the_wait():
+    days = [("2026-09-01", 1.0), ("2026-09-02", 0.84), ("2026-09-18", 0.84), ("2026-09-25", 0.95)]  # rung 2 in W36
+    fridays = {"2026-09-18", "2026-09-25"}  # W38: the wait is over but 16% still demands rung 2; W39: 5%
+    assert at(steps(weeks=2), *days[:3], rebalance=fridays).rung == 2
+    assert at(steps(weeks=2), *days, rebalance=fridays).rung == 1  # three weeks since the W36 step down, not one since W38

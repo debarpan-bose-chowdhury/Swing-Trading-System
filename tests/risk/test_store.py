@@ -560,3 +560,17 @@ def test_a_hot_journal_from_a_killed_writer_is_rolled_back_by_a_read_only_open(t
     with RiskStore.open(crashed) as store:
         assert store.accepted().sha256 == before.sha256 and store.verify() == []
     assert not (crashed / f"{sqlite_store.FILE}-journal").exists()
+
+
+def test_backups_keep_thirty_days_and_always_the_newest(tmp_path):
+    home = make_home(tmp_path)
+    accept_current(home)
+    with RiskStore.open(home, readonly=False) as store:
+        for day in ("2026-10-01", "2026-11-25", "2026-12-22"):
+            store.backup(day)
+    assert [p.name for p in sorted((home / "backups").glob("risk_*.sqlite"))] == ["risk_2026-11-25.sqlite", "risk_2026-12-22.sqlite"]
+    with RiskStore.open(home, readonly=False) as store:
+        store.backup("2027-06-01")  # months later: only the new copy is within 30 days, and it is the newest
+    assert [p.name for p in (home / "backups").glob("risk_*.sqlite")] == ["risk_2027-06-01.sqlite"]
+    with RiskStore.open(home) as restored_from:  # a copy is a whole record that verifies
+        assert restored_from.verify() == []

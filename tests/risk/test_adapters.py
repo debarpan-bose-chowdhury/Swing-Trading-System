@@ -216,5 +216,5 @@ def test_facts_for_leaves_out_what_the_record_holds_for_a_later_day(record, md):
 
 def test_an_asm_stage_that_is_not_a_number_reads_as_unreadable_and_does_not_stop_the_review():
     from risk.core.ports import Surveillance
-    surv = Surveillance.of("2026-12-22", {"ASM": {"AAA": "II", "BBB": "2"}, "GSM": {}}, 0)
-    assert "BBB" in surv.entry_blocked and "AAA" not in surv.entry_blocked
+    surv = Surveillance.of("2026-12-22", {"ASM": {"AAA": "II", "BBB": "2", "CCC": "1.0", "DDD": 1.0, "EEE": "1.5", "FFF": "0"}, "GSM": {}}, 0)
+    assert surv.entry_blocked == {"BBB", "CCC", "DDD"}  # whole-number text or floats count; "II", "1.5" and 0 do not

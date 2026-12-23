@@ -11,7 +11,9 @@ The caller passes what risk does not own: the cap bucket rules (the metadata con
 names the cost rates, so risk never reads app config."""
 
 import json
+import logging
 import os
+import sqlite3
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import fields, is_dataclass
@@ -69,6 +71,10 @@ def record_review(portfolio: str, asof: str, run_id: str, result: Review, *, hom
     again adds nothing; another one for the same portfolio, session and run is Refused."""
     with RiskStore.open(_home(home), readonly=False) as store:
         store.record_review(portfolio, asof, run_id, review_json(result))
+        try:  # a failed copy never stops the run: the review is recorded; verify names the newest copy there is
+            store.backup(asof)
+        except (OSError, sqlite3.Error) as exc:
+            logging.getLogger("risk").warning("risk.sqlite backup failed: %r", exc)
 
 
 def _home(home: Path | None) -> Path:
