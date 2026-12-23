@@ -59,6 +59,12 @@ jobs:
           - suite: backtest
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
             pytest: uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/backtest
+          - suite: examples
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
+            pytest: >-
+              mkdir -p /tmp/parity/strategies && PARITY_HOME=/tmp/parity
+              uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/examples --cov-config=tests/examples/coverage.ini
+            cov: examples --cov=/tmp/parity/strategies
           - suite: hpo
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project hpo
             pytest: uv run --frozen --no-sync --project hpo pytest -c hpo/pyproject.toml tests/hpo
@@ -78,7 +84,7 @@ jobs:
       - name: Install
         run: ${{ matrix.sync }}
       - name: Tests with coverage
-        run: ${{ matrix.pytest }} --cov=${{ matrix.suite }} --cov-branch --cov-report=xml:coverage-${{ matrix.suite }}.xml
+        run: ${{ matrix.pytest }} --cov=${{ matrix.cov || matrix.suite }} --cov-branch --cov-report=xml:coverage-${{ matrix.suite }}.xml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.suite }}

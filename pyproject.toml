@@ -42,7 +42,7 @@ ignore = ["E731", "SIM108", "SIM117", "C408"]  # house style: named lambdas, mul
 [tool.ruff.lint.per-file-ignores]  # CONVENTIONS §8, §9: tests need no docstrings or return types; §4: print only in a CLI's own result
 "tests/**" = ["D100", "D104", "ANN201"]
 "!{app/cli.py,app/fileio.py,app/stage.py,marketdata/**}" = ["ANN001"]  # §9: argument types are required only in these files and marketdata/
-"{app/stage,app/analyst/probe,app/analyst/signals,app/live/probe,backtest/bench,backtest/checks,backtest/parity,backtest/run,backtest/surv_proxy,backtest/xcheck,hpo/run,marketdata/__main__,marketdata/cli,marketdata/services/schedule,portfolio/cli,portfolio/services/schedule,risk/cli,strategy_sdk/cli,tests/portfolio_e2e/__main__,tests/portfolio_e2e/bench}.py" = ["T20"]
+"{app/stage,app/analyst/probe,app/analyst/signals,app/live/probe,backtest/bench,backtest/checks,backtest/parity,backtest/run,backtest/surv_proxy,backtest/xcheck,hpo/run,marketdata/__main__,marketdata/cli,marketdata/services/schedule,portfolio/cli,portfolio/services/schedule,risk/cli,strategy_sdk/cli,tests/examples/parity_run,tests/portfolio_e2e/__main__,tests/portfolio_e2e/bench}.py" = ["T20"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app", "backtest", "hpo", "marketdata", "portfolio", "risk", "strategy_sdk", "tests"]
