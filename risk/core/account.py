@@ -28,6 +28,7 @@ MIN_ORDER_SHARES = ("newPctOfNav", "adjustPctOfNav")
 PIN = re.compile(r"(\d+)\.(\d+)\.(\d+|x)")
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+SETTINGS_NAME = re.compile(r"[A-Za-z0-9_-]+", re.ASCII)  # a settings file's name, the second half of an entry's label
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9&-]*")
 
@@ -217,7 +218,12 @@ def _is_day(value: object) -> bool:
 
 
 def _is_values_path(value: object) -> bool:
-    return isinstance(value, str) and value.startswith("values/") and value.endswith(".json") and ".." not in re.split(r"[\\/]", value)
+    """values/<...>/<name>.json inside RISK_HOME, no .. part; the file's name (the entry's label is the strategy and this name, and
+    names a paper portfolio and its folder) of letters, digits, _ and - only."""
+    if not (isinstance(value, str) and value.startswith("values/") and value.endswith(".json")):
+        return False
+    parts = re.split(r"[\\/]", value)
+    return ".." not in parts and bool(SETTINGS_NAME.fullmatch(parts[-1].removesuffix(".json")))
 
 
 class _Checker:
@@ -363,7 +369,8 @@ class _Checker:
         if "pin" in obj and not (isinstance(pin, str) and PIN.fullmatch(pin)):
             self.bad(_join(path, "pin"), "must be x.y.z or x.y.x (e.g. 1.0.x)")
         if "values" in obj and not _is_values_path(values):
-            self.bad(_join(path, "values"), "must be a .json path under values/ inside RISK_HOME (relative, no ..)")
+            self.bad(_join(path, "values"), "must be a .json path under values/ inside RISK_HOME (relative, no ..), its name of letters, "
+                     "digits, _ and -")
         since = self.day(obj, "since", path)
         capital = None
         if paper:
@@ -386,11 +393,12 @@ class _Checker:
             path = f"paper[{i}]"
             ref = self.ref(entry, path, paper=True)
             if ref is not None:
-                if ref.label in seen:
-                    self.bad(path, f"{ref.label} (strategy and settings file) is already a paper entry")
-                elif live is not None and ref.label == live.label:
-                    self.bad(path, f"{ref.label} is the live entry (the same strategy and settings file)")
-                seen.add(ref.label)
+                key = ref.label.casefold()  # Windows folders ignore case: paper-A.x and paper-a.x would share one
+                if key in seen:
+                    self.bad(path, f"{ref.label} (strategy and settings file, case ignored) is already a paper entry")
+                elif live is not None and key == live.label.casefold():
+                    self.bad(path, f"{ref.label} is the live entry (the same strategy and settings file, case ignored)")
+                seen.add(key)
             refs.append(ref)
         return None if None in refs else tuple(refs)
 

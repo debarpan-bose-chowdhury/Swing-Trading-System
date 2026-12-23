@@ -23,7 +23,7 @@ from strategy_sdk import (
 from strategy_sdk.core.checks import CODES, Checks
 from strategy_sdk.core.trace import FIELDS, Trail
 
-from .helpers import DAYS, Holding, Market, Minimal, context, panel
+from .helpers import DAYS, Holding, Market, Minimal, context, next_session, panel
 
 DAY = "2026-02-02"
 CLOSE = panel().loc[DAY]  # AAA 122, BBB 123, CCC 124
@@ -69,7 +69,7 @@ class DailyCheck(Minimal):
     calls: list = []
 
     def schedule(self, ctx):
-        return RunPlan(True, False, ctx.day)
+        return RunPlan(True, False, next_session(ctx))
 
     def universe(self, ctx):
         raise AssertionError("not on a day without a rebalance")
@@ -190,7 +190,7 @@ class Quiet(Minimal):
     """Runs daily, never rebalances, no exits."""
 
     def schedule(self, ctx):
-        return RunPlan(True, False, ctx.day)
+        return RunPlan(True, False, next_session(ctx))
 
 
 def _market_with(*extra):
@@ -631,7 +631,26 @@ def test_orders_at_the_close_fail_a_daily_run(mode):
     assert (e.check, e.detail) == ("CLOSE_NOT_LIVE", f"orders planned at the close of {DAY} in a {mode} run, which starts after the close")
 
 
-def test_orders_at_the_close_run_in_a_backtest_and_the_open_passes_the_check_in_a_daily_run():
+class NextDay(Minimal):
+    def schedule(self, ctx):
+        from datetime import date
+
+        return RunPlan(True, True, ctx.calendar.execution_date(date.fromisoformat(ctx.day)).isoformat())
+
+
+def test_orders_at_the_close_run_in_a_backtest_and_the_next_open_passes_the_checks_in_a_daily_run():
     assert "CLOSE_NOT_LIVE" not in codes(run_session(AtClose(), context(day=DAY, mode="backtest")))
-    d = run_session(Minimal(), context(day=DAY, mode="live"))
-    assert next(c for c in d.checks if c.code == "CLOSE_NOT_LIVE").passed
+    d = run_session(NextDay(), context(day=DAY, mode="live"))
+    assert next(c for c in d.checks if c.code == "CLOSE_NOT_LIVE").passed and next(c for c in d.checks if c.code == "EXECUTE_DAY").passed
+
+
+class SameDay(Minimal):
+    def schedule(self, ctx):
+        return RunPlan(True, True, ctx.day)
+
+
+@pytest.mark.parametrize("mode", ["live", "paper", "shadow"])
+def test_orders_for_the_run_day_or_a_holiday_fail_a_daily_run(mode):
+    e = failed(SameDay(), mode=mode)
+    assert (e.check, e.detail) == ("EXECUTE_DAY", f"orders planned for {DAY}, which is not a trading day after the run day {DAY}")
+    assert "EXECUTE_DAY" not in codes(run_session(SameDay(), context(day=DAY, mode="backtest")))  # a backtest fills as it plans

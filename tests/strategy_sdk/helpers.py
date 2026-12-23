@@ -1,6 +1,7 @@
 """Test doubles for the SDK: a complete minimal strategy, a calendar, a market port over in-memory frames, and holdings."""
 
 from dataclasses import dataclass
+from datetime import date
 
 import pandas as pd
 
@@ -86,6 +87,11 @@ def context(day="2026-02-02", market=None, holdings=(), cash=100000.0, nav=10000
     return SessionContext(day, Calendar(), market, "test", tuple(holdings), cash, nav, **kw)
 
 
+def next_session(ctx) -> str:
+    """The session after ctx.day: where a daily run's orders execute (EXECUTE_DAY)."""
+    return ctx.calendar.execution_date(date.fromisoformat(ctx.day)).isoformat()
+
+
 class Minimal(Strategy):
     """Every section filled in, as simply as possible: equal weights on the top 2 by 20-day return."""
 
@@ -95,7 +101,7 @@ class Minimal(Strategy):
     warmup_days = 20
 
     def schedule(self, ctx):
-        return RunPlan(True, True, ctx.day)
+        return RunPlan(True, True, next_session(ctx))
 
     def universe(self, ctx):
         return Universe(dict.fromkeys(ctx.prices().columns, "All"), source="test")

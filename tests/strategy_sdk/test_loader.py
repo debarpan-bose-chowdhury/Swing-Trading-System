@@ -340,3 +340,14 @@ def test_load_document_refuses_what_a_settings_file_refuses(home, doc, message):
     write(home, "rotation")
     with pytest.raises(SettingsInvalid, match=message):
         api.load_document("rotation", home, doc, "values/x.json (live)")
+
+
+def test_load_document_refuses_code_that_is_not_the_checked_code_before_importing_it(home):
+    """The daily run's code lock: a strategy whose folder is not the fingerprint the caller checked never runs any of its code."""
+    folder = write(home, "rotation")
+    checked = api.fingerprint("rotation", home)
+    (folder / "strategy.py").write_text("raise SystemExit('this code must never run')\n", encoding="utf-8")
+    with pytest.raises(StrategyInvalid, match="not the code that was checked; nothing of it was imported"):
+        api.load_document("rotation", home, {"strategy": "rotation", "params": {}}, "x", checked)
+    write(home, "rotation")
+    assert api.load_document("rotation", home, {"strategy": "rotation", "params": {}}, "x", checked).fingerprint == checked

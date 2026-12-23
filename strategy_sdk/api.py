@@ -12,11 +12,12 @@ The daily run (live, shadow and each paper entry) loads a strategy with the sett
 each portfolio's memory in STRATEGY_HOME/_state between days:
 
     loaded = api.load_document("momentum_rotation", home, accepted_values_doc, "values/regime_weekly.json (live)")
+    label = "momentum_rotation.regime_weekly"           # the account entry: strategy and settings file (risk StrategyRef.label)
     store = api.StateStore(home)
-    saved = store.load("live", loaded.name, day)          # memory and last stops for the day (a rerun starts from before it)
+    saved = store.load("live", loaded.name, label, loaded.strategy.version, day)  # memory and stops (a rerun: from before the day)
     runner = api.daily_runner(loaded.strategy, "live", "live", saved)
     ...                                                   # the session; then, once the day's signals are written:
-    store.save("live", loaded.name, loaded.strategy.version, day, saved.state, runner.state, saved.stops, decision.stops)
+    store.save("live", loaded.name, label, loaded.strategy.version, day, saved.state, runner.state, saved.stops, decision.stops)
 
 The caller's adapter gives the market data (a MarketPort over the market data layer), the holdings, cash and NAV."""
 

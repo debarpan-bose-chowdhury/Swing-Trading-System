@@ -266,10 +266,10 @@ class MemoryTests(RunEnv):
     def test_a_new_live_strategy_starts_with_empty_memory_and_says_so(self):
         self.ok()
         memory = self.strategy_home() / "_state" / "live.json"
-        doc = json.loads(memory.read_text(encoding="utf-8")) | {"strategy": "older"}
+        doc = json.loads(memory.read_text(encoding="utf-8")) | {"strategy": "older", "label": "older.weekly"}
         memory.write_text(json.dumps(doc), encoding="utf-8")
         self.run_risk(force=True)
-        self.assertIn("STATE_RESET:older", self.signals()["warnings"])
+        self.assertIn("STATE_RESET:older.weekly", self.signals()["warnings"])
         self.assertEqual(self.memory()["after"], {"runs": 1})
 
 

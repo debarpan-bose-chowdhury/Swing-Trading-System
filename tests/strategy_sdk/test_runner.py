@@ -4,7 +4,7 @@ import pytest
 from strategy_sdk import RunPlan, StrategyCheckFailed, api
 from strategy_sdk.runner import SessionRunner
 
-from .helpers import DAYS, Calendar, Holding, Market, Minimal, panel
+from .helpers import DAYS, Calendar, Holding, Market, Minimal, next_session, panel
 
 
 def market():
@@ -46,7 +46,7 @@ def test_plan_asks_the_schedule_alone():
 
     runner = SessionRunner(Minimal(), "p")
     ctx = runner.context(DAYS[-1], Calendar(), market(), [], 1e5, 1e5)
-    assert runner.plan(ctx) == RunPlan(True, True, DAYS[-1]) and runner.plan(ctx).ready
+    assert runner.plan(ctx) == RunPlan(True, True, next_session(ctx)) and runner.plan(ctx).ready
     with pytest.raises(TypeError, match="not RunPlan"):
         SessionRunner(Bad(), "p").plan(ctx)
     with pytest.raises(ValueError, match="ready must be"):

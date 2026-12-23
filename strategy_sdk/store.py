@@ -4,13 +4,16 @@ the daily run keeps (live, shadow, and each paper entry). A backtest keeps its m
 The file holds the memory (ctx.state) and the stops after the last saved day, and the same two as they were before that day's
 session, so a rerun of that day (python -m app.live.run --force) starts from the memory the first run started from:
 
-    {"schema": 1, "portfolio": "live", "strategy": "momentum_rotation", "version": "1.0.0", "day": "2026-12-23",
-     "before": {...}, "after": {...}, "stopsBefore": {"TCS": 3800.0}, "stops": {"TCS": 3810.5}}
+    {"schema": 1, "portfolio": "live", "strategy": "momentum_rotation", "label": "momentum_rotation.regime_weekly",
+     "version": "1.0.0", "day": "2026-12-23", "before": {...}, "after": {...}, "stopsBefore": {"TCS": 3800.0},
+     "stops": {"TCS": 3810.5}}
 
-Loading for a day:
-- no file: empty memory and no stops (the portfolio's first run);
-- the file is another strategy's (the portfolio changed strategy at a go-live): empty memory and no stops, and a note
-  (STATE_RESET:<old strategy>) the run reports, since the old strategy's memory means nothing to the new one;
+label is the account entry's (strategy and settings file). Loading for a day:
+- no file: empty memory and no stops, and the note STATE_NEW (the portfolio's first run, or a memory that was lost: the run
+  reports it, so holdings that start without their memory never pass unseen);
+- the file is another strategy's or another entry's (the portfolio changed strategy or settings file at a go-live): empty memory
+  and no stops, and the note STATE_RESET:<old label>, since memory built under other settings is not this entry's;
+- the same entry at another version: its memory, and the note STATE_CARRIED:<old version> (a new version reads its old memory);
 - saved for the same day: the memory and stops from before that day;
 - saved for an earlier day: the memory and stops after it;
 - saved for a later day: refused (StateInvalid): a rerun of an earlier day would start from memory made after it.
@@ -36,7 +39,7 @@ STATE_DIR = "_state"
 SCHEMA = 1
 ENCODING = "utf-8"
 PORTFOLIO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")  # a file name on every system: no separators, no leading dot
-KEYS = {"schema", "portfolio", "strategy", "version", "day", "before", "after", "stopsBefore", "stops"}
+KEYS = {"schema", "portfolio", "strategy", "label", "version", "day", "before", "after", "stopsBefore", "stops"}
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -60,30 +63,31 @@ class StateStore:
             raise StateInvalid(f"portfolio name {portfolio!r}: letters, digits, _ . - only, starting with a letter or digit")
         return self.folder / f"{portfolio}.json"
 
-    def load(self, portfolio: str, strategy: str, day: str) -> Saved:
-        """The memory portfolio's strategy starts day with (the module text's rules)."""
+    def load(self, portfolio: str, strategy: str, label: str, version: str, day: str) -> Saved:
+        """The memory portfolio's strategy (its account entry label, at version) starts day with (the module text's rules)."""
         path = self.path(portfolio)
         if not path.exists():
-            return Saved()
+            return Saved(note="STATE_NEW")
         doc = self._read(path)
         if doc["portfolio"] != portfolio:
             raise StateInvalid(f"{path}: holds portfolio {doc['portfolio']!r}, not {portfolio!r}")
-        if doc["strategy"] != strategy:
-            return Saved(note=f"STATE_RESET:{doc['strategy']}")
+        if doc["strategy"] != strategy or doc["label"] != label:
+            return Saved(note=f"STATE_RESET:{doc['label']}")
+        if doc["day"] > day:
+            raise StateInvalid(f"{path}: {portfolio}'s memory was saved for {doc['day']}, after {day}; a run of {day} would start from "
+                               "memory made later")
+        note = f"STATE_CARRIED:{doc['version']}" if doc["version"] != version else ""
         if doc["day"] == day:
-            return Saved(doc["before"], doc["stopsBefore"])
-        if doc["day"] < day:
-            return Saved(doc["after"], doc["stops"])
-        raise StateInvalid(f"{path}: {portfolio}'s memory was saved for {doc['day']}, after {day}; a run of {day} would start from "
-                           "memory made later")
+            return Saved(doc["before"], doc["stopsBefore"], note)
+        return Saved(doc["after"], doc["stops"], note)
 
-    def save(self, portfolio: str, strategy: str, version: str, day: str, before: Mapping, after: Mapping,
+    def save(self, portfolio: str, strategy: str, label: str, version: str, day: str, before: Mapping, after: Mapping,
              stops_before: Mapping[str, float], stops: Mapping[str, float]) -> Path:
         """Writes the day's memory: before (what the day started from, as load gave it) and after (ctx.state after the session), with
         the stops before and after. Every value is checked as ctx.state checks it."""
         if not (isinstance(day, str) and DAY.fullmatch(day)):
             raise StateInvalid(f"day {day!r}: an ISO date (YYYY-MM-DD)")
-        doc = {"schema": SCHEMA, "portfolio": portfolio, "strategy": strategy, "version": version, "day": day,
+        doc = {"schema": SCHEMA, "portfolio": portfolio, "strategy": strategy, "label": label, "version": version, "day": day,
                "before": StrategyState(dict(before)).snapshot(), "after": StrategyState(dict(after)).snapshot(),
                "stopsBefore": _stops(stops_before, "stopsBefore"), "stops": _stops(stops, "stops")}
         path = self.path(portfolio)
@@ -105,8 +109,8 @@ class StateStore:
         if not isinstance(doc, dict) or set(doc) != KEYS or doc["schema"] != SCHEMA:
             got = sorted(doc) if isinstance(doc, dict) else type(doc).__name__
             raise StateInvalid(f"{path}: not a saved strategy memory (schema {SCHEMA} with {', '.join(sorted(KEYS))}; got {got})")
-        if not (isinstance(doc["day"], str) and DAY.fullmatch(doc["day"])) or not isinstance(doc["strategy"], str):
-            raise StateInvalid(f"{path}: day must be an ISO date and strategy a name")
+        if not (isinstance(doc["day"], str) and DAY.fullmatch(doc["day"])) or not all(isinstance(doc[k], str) for k in ("strategy", "label", "version")):
+            raise StateInvalid(f"{path}: day must be an ISO date, and strategy, label and version text")
         for key in ("before", "after"):
             if not isinstance(doc[key], dict):
                 raise StateInvalid(f"{path}: {key} must be an object")

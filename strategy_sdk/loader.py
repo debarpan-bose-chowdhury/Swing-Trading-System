@@ -172,10 +172,16 @@ def load(name: str, home: Path, settings: str | Path | Mapping[str, object] | No
     return Loaded(cls(params), cls, folder, code_print)
 
 
-def load_document(name: str, home: Path, doc: object, where: str) -> Loaded:
+def load_document(name: str, home: Path, doc: object, where: str, fingerprint_expected: str | None = None) -> Loaded:
     """The named strategy built with a settings document already read ({"strategy": name, "params": {...}}, as the risk manager
-    keeps an accepted values file): checked as a settings file is, SettingsInvalid naming where."""
+    keeps an accepted values file): checked as a settings file is, SettingsInvalid naming where. fingerprint_expected: the code the
+    caller checked (the daily run's code lock): a folder whose fingerprint is another one is refused before any of its code is
+    imported (StrategyInvalid)."""
+    if fingerprint_expected is not None and fingerprint(folder_of(name, home)) != fingerprint_expected:
+        raise StrategyInvalid(f"{name}: its code is not the code that was checked; nothing of it was imported")
     cls, folder, code_print = _checked_class(name, home)
+    if fingerprint_expected is not None and code_print != fingerprint_expected:
+        raise StrategyInvalid(f"{name}: its code changed while it loaded; load it again")
     return Loaded(cls(check_settings(doc, cls, where)), cls, folder, code_print)
 
 

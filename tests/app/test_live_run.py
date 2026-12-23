@@ -75,6 +75,12 @@ class AccountGate(LiveEnv):
         self.assertEqual(len(self.nav_rows()), 0)
         self.assertIsNone(self.memory())
 
+    def assert_refused(self, line: str) -> None:
+        """The run stops before anything is written, with the ACCOUNT_NOT_ACCEPTED mail line naming the entry and why."""
+        report = self.run_risk()
+        self.assert_stopped(report)
+        self.assertRegex("\n".join(report.lines), "ACCOUNT_NOT_ACCEPTED: .*" + line)
+
     def test_check_refuses_an_account_that_is_not_accepted_and_passes_an_accepted_one(self):
         run.check_config(self.cfg, NOW)
         self.account(accept=False, tradingState="sellsOnly")
@@ -119,15 +125,11 @@ class AccountGate(LiveEnv):
 
     def test_a_pin_the_strategy_version_does_not_match_stops_the_run_naming_both(self):
         self.account(live={"strategy": "tester", "pin": "1.1.x", "values": LIVE_VALUES, "since": None})
-        with self.assertRaisesRegex(ValueError, r"live\.pin 1\.1\.x does not match tester version 1\.0\.0"):
-            self.run_risk()
-        self.assertFalse((self.risk / "signals").exists())
+        self.assert_refused(r"live\.pin 1\.1\.x does not match tester version 1\.0\.0")
 
     def test_a_paper_pin_that_does_not_match_stops_the_run_before_anything_is_written(self):
         self.account(paper=[{"strategy": "tester", "pin": "0.4.x", "values": "values/tester_monthly.json", "startCapitalInr": 100000}])
-        with self.assertRaisesRegex(ValueError, r"paper\[0\]\.pin 0\.4\.x does not match tester version 1\.0\.0"):
-            self.run_risk()
-        self.assertFalse((self.risk / "signals").exists())
+        self.assert_refused(r"paper\[0\]\.pin 0\.4\.x does not match tester version 1\.0\.0")
 
     def test_an_account_changed_after_the_days_signal_was_written_still_stops_the_run(self):
         """The account check comes before the done-day check: a rerun of a day already done sends the mail line too."""
@@ -142,20 +144,15 @@ class AccountGate(LiveEnv):
         self.account(live={"strategy": "other", "pin": "1.0.x", "values": "values/other.json", "since": None},
                      values={"values/other.json": {"strategy": "other", "params": {}}})
         shutil.rmtree(self.strategy_home() / "other")
-        with self.assertRaisesRegex(ValueError, r"account\.json live: .*other"):
-            self.run_risk()
-        self.assertFalse((self.risk / "signals").exists())
+        self.assert_refused(r"account\.json: .*other")
 
     def test_settings_the_strategy_does_not_declare_are_refused_naming_the_file(self):
         self.account(values={LIVE_VALUES: {"strategy": "tester", "params": {"heat_cap": 0.5}}})  # an account limit through the back door
-        with self.assertRaisesRegex(ValueError, r"account\.json live: tester \(values/tester_daily\.json \(live\)\): unknown settings heat_cap"):
-            self.run_risk()
-        self.assertFalse((self.risk / "signals").exists())
+        self.assert_refused(r"account\.json live: tester \(values/tester_daily\.json \(live\)\): unknown settings heat_cap")
 
     def test_settings_for_another_strategy_are_refused(self):
         self.account(values={LIVE_VALUES: {"strategy": "momentum_rotation", "params": {}}})
-        with self.assertRaisesRegex(ValueError, r"is for 'momentum_rotation', not tester"):
-            self.run_risk()
+        self.assert_refused(r"is for 'momentum_rotation', not tester")
 
     def test_the_live_settings_are_the_accepted_ones(self):
         self.live_settings(top_n=1)
@@ -267,35 +264,89 @@ class Review(LiveEnv):
         (valued,) = self.nav_rows().itertuples()
         self.assertEqual((sig["nav"]["navInr"], sig["nav"]["positionsValueInr"], valued.nav), (700000.0, 2500.0, 700000.0))
 
-    def test_the_room_the_strategy_sees_is_the_reviews_on_the_same_facts(self):
+    def sessions_seen(self) -> list:
+        """A patch recording, per session, (portfolio, the room the strategy saw, its mode, its NAV, the surveillance status, the
+        strategy object)."""
         seen = []
         real = sdk.SessionRunner.session
 
         def session(runner, ctx, *a, **kw):
-            seen.append((runner.portfolio, ctx.limits, ctx.mode, ctx.nav, ctx.extras["surveillance"]["status"]))
+            seen.append((runner.portfolio, ctx.limits, ctx.mode, ctx.nav, ctx.extras["surveillance"]["status"], runner.strategy))
             return real(runner, ctx, *a, **kw)
 
-        with patch.object(sdk.SessionRunner, "session", session):
+        return seen, patch.object(sdk.SessionRunner, "session", session)
+
+    def test_with_nothing_held_the_room_the_strategy_sees_is_the_reviews(self):
+        """No holdings, so no stops: the room before the session and the review's are one."""
+        seen, patched = self.sessions_seen()
+        with patched:
             self.ok()
         live = next(s for s in seen if s[0] == "live")
         lim = self.signals()["limits"]
         self.assertEqual((live[1].base_inr, live[1].heat_room_inr), (lim["baseInr"], lim["heatRoomInr"]))
         self.assertEqual((live[2], live[3], live[4]), ("live", 700000.0, "ok"))
         self.assertEqual(sorted(s[2] for s in seen), ["live", "shadow"])
+        shadow_strategy = next(s[5] for s in seen if s[0] == "shadow")
+        self.assertIsNot(live[5], shadow_strategy)  # the shadow runs its own instance: nothing kept on self passes between them
 
-    def test_the_room_counts_the_stops_the_strategy_left_the_day_before(self):
-        """Yesterday's stops (the strategy's memory) price today's heat room before the session."""
+    def test_the_room_uses_yesterdays_stops_and_the_review_todays(self):
+        """Thursday buys ABC and DEF with stops 10% under the close. On Friday the settings put the stops 30% under: the room the
+        strategy sees before its session prices the heat on Thursday's stops (its memory), the review on Friday's."""
         now = self.set_day(THURSDAY)
         self.surveillance(day=THURSDAY)
         self.ok(now=now)
         bought = {a["ticker"]: a for a in self.signals(THURSDAY)["actions"]}
         self.fills([(FRIDAY, t, "BUY", a["qty"], 250.0) for t, a in bought.items()])
+        self.live_settings(stop_pct=0.3, top_n=0)
         now = self.set_day(FRIDAY)
         self.surveillance()
-        self.ok(now=now)
-        lim = self.signals()["limits"]
-        self.assertLess(lim["heatRoomInr"], 0.12 * lim["baseInr"])  # the held names' stops are counted
-        self.assertEqual(set(self.memory()["stopsBefore"]), set(bought))
+        seen, patched = self.sessions_seen()
+        with patched:
+            self.ok(now=now)
+        before = self.memory()["stopsBefore"]
+        self.assertEqual(set(before), set(bought))
+        room = next(s[1] for s in seen if s[0] == "live")
+        heat_before = sum(bought[t]["qty"] * (250.0 - before[t]) for t in bought)  # every close is 250
+        self.assertAlmostEqual(room.heat_room_inr, 0.12 * room.base_inr - heat_before, places=2)
+        review = self.signals()["limits"]
+        self.assertLess(review["heatRoomInr"], room.heat_room_inr)  # today's lower stops: more heat in use, less room
+
+    def test_the_memory_and_signal_file_come_after_the_record_so_a_failed_write_is_redone(self):
+        """The record first, then the memory, then the signal file (its presence marks the day done). A failure after the record
+        leaves no signal file, so the next attempt runs the day again: the record's entries are replaced, and the memory starts
+        from where the day started."""
+        with patch.object(run.sdk.StateStore, "save", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.run_risk()
+        self.assertIsNone(self.signals())
+        self.assertEqual(len(self.intents()), 2)  # the record was written first
+        with patch.object(run, "write_json", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.run_risk()
+        self.assertIsNone(self.signals())
+        self.assertEqual(self.memory()["after"], {"runs": 1})
+        self.ok()
+        self.assertEqual((len(self.intents()), len(self.nav_rows())), (2, 1))  # each rerun replaced the day's entries
+        self.assertEqual((self.memory()["before"], self.memory()["after"]), ({}, {"runs": 1}))  # from the day's start each time
+
+    def test_a_failing_shadow_leaves_the_live_run_done(self):
+        real = run.run_day
+
+        def day(env, plan, *a, **kw):
+            if plan.portfolio == record.SHADOW:
+                raise KeyError("x")
+            return real(env, plan, *a, **kw)
+
+        with patch.object(run, "run_day", day):
+            report = self.run_risk()
+        self.assertEqual(report.status(), "partial")
+        self.assertEqual(self.signals()["status"], "ok")
+        self.assertIn("Shadow: FAILED (KeyError; see the log); the live signals are written", report.lines)
+        self.assertTrue(self.run_risk().quiet)  # the live day is done
+
+    def test_the_first_run_says_the_strategy_starts_without_memory(self):
+        self.ok()
+        self.assertIn("STATE_NEW", self.signals()["warnings"])
+        self.run_risk(force=True)
+        self.assertNotIn("STATE_NEW", self.signals()["warnings"])
 
 
 class FailedChecks(Review):
@@ -307,6 +358,8 @@ class FailedChecks(Review):
         report = self.run_risk()
         self.assertEqual(report.status(), "partial")
         sig = self.signals()
+        self.assertEqual(sig["status"], "check_failed")
+        self.assertTrue(self.run_risk().quiet)  # the day is done: a rerun needs --force
         self.assertEqual([(a["ticker"], a["side"], a["reason"]) for a in sig["actions"]], [("XYZ", "SELL", "RISK_SURVEILLANCE")])
         self.assertEqual(sig["strategyCheck"]["check"], "SECTION_ERROR")
         self.assertIn("tester was told to fail", sig["strategyCheck"]["detail"])
@@ -359,8 +412,9 @@ class GoLive(LiveEnv):
 
     def test_a_since_after_the_run_day_stops_the_run_before_anything_is_written(self):
         self.account(live=self.live(since="2026-09-28"))
-        with self.assertRaisesRegex(ValueError, r"live\.since 2026-09-28 is after the run day 2026-09-25"):
-            self.run_risk()
+        report = self.run_risk()
+        self.assertEqual(report.status(), "failed")
+        self.assertIn("live.since 2026-09-28 is after the run day 2026-09-25", "\n".join(report.lines))
         self.assertFalse((self.risk / "signals").exists())
         self.assertEqual(len(self.nav_rows()), 0)
         self.assertEqual(self.live_strategy(), (None, []))
@@ -390,7 +444,7 @@ class GoLive(LiveEnv):
         self.assertEqual(now, {"strategy": "tester.tester_daily", "version": "1.0.0", "since": FRIDAY})
         self.assertTrue(any("since 2026-09-21 is not after the recorded go-live of other.other 1.0.0 on 2026-09-24" in line
                             for line in report.lines))
-        self.assertIn("STATE_RESET:other", self.signals()["warnings"])  # the live portfolio's memory was other's: tester starts fresh
+        self.assertIn("STATE_RESET:other.other", self.signals()["warnings"])  # the live portfolio's memory was other's: tester starts fresh
 
     def test_a_version_bump_with_the_old_since_goes_live_on_the_run_day(self):
         self.account(live=self.live())
@@ -520,8 +574,9 @@ class Paper(LiveEnv):
 
     def test_a_paper_since_after_the_run_day_stops_the_run(self):
         self.account(paper=[self.PAPER | {"since": "2026-10-01"}], values={"values/tester_monthly.json": settings(top_n=1)})
-        with self.assertRaisesRegex(ValueError, r"paper\[0\]\.since 2026-10-01 is after the run day"):
-            self.run_risk()
+        report = self.run_risk()
+        self.assertEqual(report.status(), "failed")
+        self.assertIn("paper[0].since 2026-10-01 is after the run day", "\n".join(report.lines))
         self.assertFalse((self.risk / "signals").exists())
 
 

@@ -79,6 +79,9 @@ def _run(strategy: Strategy, ctx: SessionContext, data_status: str | None, check
     if plan.runs and ctx.mode != "backtest":  # the daily run starts after the close: an order at today's close cannot fill
         checks.require(plan.execute_at == "open", "CLOSE_NOT_LIVE", f"orders planned at the close of {plan.execute_on} in a "
                        f"{ctx.mode} run, which starts after the close", f"orders at the open of {plan.execute_on}")
+        later = plan.execute_on > ctx.day and ctx.calendar.is_trading_day(plan.execute_on)
+        checks.require(later, "EXECUTE_DAY", f"orders planned for {plan.execute_on}, which is not a trading day after the run "
+                       f"day {ctx.day}", f"{plan.execute_on} is a trading day after {ctx.day}")
     if not plan.runs:
         durations["total"] = round(time.perf_counter() - began, 6)
         return Decision(plan, checks=tuple(checks.ran), durations=durations, warnings=tuple(ctx.warnings), facts=ctx.facts)

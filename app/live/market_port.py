@@ -6,19 +6,29 @@ What it gives is what a backtest's port gives (backtest.engine.sdk_strategy.PitM
   whole shares; value = close x volume (the traded value the backtest's point-in-time data builds);
 - each stock's own bars with those six fields;
 - one index, NIFTY 50 (the benchmark a backtest loads; another name is refused, so a strategy never reads an index live that its
-  backtests could not);
+  backtests could not), its rows without a close left out, and each run of at most INDEX_MAX_GAP trading days without a row
+  given the previous close, as a backtest's clock carries them (backtest.engine.clock); a longer run stays a gap, as in a backtest
+  that starts after it;
+- every panel's rows are the calendar's sessions in the span, as a backtest's panels have every session (NaN where a stock has
+  no bar);
 - one universe, cap_buckets with no rules: the live cap buckets of the run day (bucket -> symbols), as the backtest's size groups.
 
 Every read ends at the run day; the SDK's context refuses any later row. A stock asked for from an earlier start than it was
-loaded from is read again from that start; the rest of the day's reads come from what was loaded."""
+loaded from is read again from that start; the rest of the day's reads come from what was loaded.
+
+Where it differs from a backtest on purpose: the universe is the run day's live cap buckets (the backtest's are point in time,
+which on the run day are the same names for a store that is up to date); panel(tickers=None) gives the universe's members (the
+backtest gives every series it loaded, which is its universe's history); symbols() is every stock the store lists."""
 
 from collections.abc import Mapping, Sequence
+from datetime import date
 
 import numpy as np
 import pandas as pd
 
 FIELDS = ("open", "high", "low", "close", "volume", "adj_close")
 INDEX_NAME = "NIFTY 50"
+INDEX_MAX_GAP = 5  # the backtest's BENCHMARK_MAX_GAP (backtest.data): tests/app/test_live_market_port.py checks they agree
 UNIVERSE_KIND = "cap_buckets"
 _EMPTY = pd.DataFrame({f: pd.Series(dtype=float) for f in FIELDS}, index=pd.Index([], dtype=object))
 
@@ -27,12 +37,14 @@ class LiveMarket:
     """The SDK's MarketPort over the market data store (a marketdata.api.MarketData) as of day; buckets: bucket -> symbols of the
     day's live cap buckets (app.shared.market.bucket_symbols)."""
 
-    def __init__(self, md, day: str, buckets: Mapping[str, Sequence[str]]) -> None:  # noqa: ANN001 - a marketdata.api.MarketData
-        self.view, self.day = md.as_of(day), day
+    def __init__(self, md, day: str, buckets: Mapping[str, Sequence[str]], cal) -> None:  # noqa: ANN001 - MarketData, its Calendar
+        self.view, self.day, self.cal = md.as_of(day), day, cal
         self.buckets = {b: sorted(set(ts)) for b, ts in buckets.items()}
         self._frames: dict[str, pd.DataFrame] = {}
         self._from: dict[str, str | None] = {}  # the start each stock was loaded from (None: its first bar)
         self._symbols: set[str] | None = None
+        self._index: pd.Series | None = None
+        self.carried: list[str] = []  # the index's carried days (the run reports them, as a backtest's BENCH_GAP)
         self.loads = 0  # bulk reads made (the speed budget's count)
 
     def _covers(self, ticker: str, start: str | None) -> bool:
@@ -64,18 +76,21 @@ class LiveMarket:
         lo = 0 if start is None else int(days.searchsorted(start, side="left"))
         return frame.iloc[lo:int(days.searchsorted(end, side="right"))]
 
+    def _sessions(self, start: str | None, end: str, frames: list[pd.DataFrame]) -> list[str]:
+        """The calendar's sessions from start (None: the first bar of the frames) through end."""
+        firsts = [f.index[0] for f in frames if len(f)]
+        lo = start or (min(firsts) if firsts else end)
+        return [d.isoformat() for d in self.cal.days(date.fromisoformat(lo), date.fromisoformat(end))]
+
     def panel(self, field_name: str, tickers: Sequence[str] | None, start: str | None, end: str) -> pd.DataFrame:
         if field_name not in FIELDS and field_name != "value":
             raise ValueError(f"no field {field_name!r}: {', '.join([*FIELDS, 'value'])}")
         names = list(tickers) if tickers is not None else sorted({t for ts in self.buckets.values() for t in ts})
         self._load(names, start)
-        cols = {}
-        for t in names:
-            f = self._span(self._frames[t], start, end)
-            cols[t] = f["close"] * f["volume"] if field_name == "value" else f[field_name]
-        out = pd.DataFrame(cols, columns=names)
-        out.index = pd.Index(out.index.astype(str), dtype=object)
-        return out.sort_index()
+        frames = [self._span(self._frames[t], start, end) for t in names]
+        days = pd.Index(self._sessions(start, end, frames), dtype=object)
+        cols = {t: (f["close"] * f["volume"] if field_name == "value" else f[field_name]).reindex(days) for t, f in zip(names, frames, strict=True)}
+        return pd.DataFrame(cols, index=days, columns=names, dtype=float)
 
     def bars(self, ticker: str, start: str | None, end: str) -> pd.DataFrame:
         self._load([ticker], start)
@@ -84,8 +99,33 @@ class LiveMarket:
     def index_closes(self, name: str, start: str | None, end: str) -> pd.Series:
         if name != INDEX_NAME:
             raise ValueError(f"index {name!r}: the daily run gives only {INDEX_NAME!r}, as a backtest does")
-        df = self.view.index(name, start, end)
-        return pd.Series(df.close.to_numpy(float), index=pd.Index(df.date.to_numpy(str), dtype=object), name=name)
+        s = self._carried_index(name)
+        days = s.index.to_numpy(str)
+        lo = 0 if start is None else int(days.searchsorted(start, side="left"))
+        return s.iloc[lo:int(days.searchsorted(end, side="right"))].copy()
+
+    def _carried_index(self, name: str) -> pd.Series:
+        """The index's closes through the day, rows without a close left out, short gaps carried (the module text)."""
+        if self._index is None:
+            df = self.view.index(name, None, self.day)
+            df = df[df.close.notna()]
+            s = pd.Series(df.close.to_numpy(float), index=pd.Index(df.date.to_numpy(str), dtype=object), name=name)
+            carry = []
+            if len(s):
+                have = set(s.index)
+                run: list[str] = []
+                for d in [*self._sessions(s.index[0], self.day, []), None]:
+                    if d is not None and d not in have:
+                        run.append(d)
+                        continue
+                    if 0 < len(run) <= INDEX_MAX_GAP:
+                        carry += run
+                    run = []
+            if carry:
+                filled = s.reindex(sorted(set(s.index) | set(carry))).ffill()
+                s = pd.Series(filled.to_numpy(float), index=pd.Index(filled.index, dtype=object), name=name)
+            self._index, self.carried = s, carry
+        return self._index
 
     def universe(self, kind: str, rules: Mapping, day: str) -> dict[str, list[str]]:
         if kind != UNIVERSE_KIND or rules or day != self.day:

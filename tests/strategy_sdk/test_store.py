@@ -14,42 +14,56 @@ def store(tmp_path):
     return StateStore(tmp_path)
 
 
-def save(store, day, before=None, after=None, stops_before=None, stops=None, strategy="rotation", portfolio="live"):
-    return store.save(portfolio, strategy, "1.0.0", day, before or {}, after or {}, stops_before or {}, stops or {})
+LABEL = "rotation.weekly"
 
 
-def test_a_portfolio_with_no_file_starts_empty(store):
-    assert store.load("live", "rotation", "2026-12-23") == Saved()
+def save(store, day, before=None, after=None, stops_before=None, stops=None, strategy="rotation", portfolio="live", label=LABEL,
+         version="1.0.0"):
+    return store.save(portfolio, strategy, label, version, day, before or {}, after or {}, stops_before or {}, stops or {})
+
+
+def load(store, day, portfolio="live", strategy="rotation", label=LABEL, version="1.0.0"):
+    return store.load(portfolio, strategy, label, version, day)
+
+
+def test_a_portfolio_with_no_file_starts_empty_and_says_so(store):
+    assert load(store, "2026-12-23") == Saved(note="STATE_NEW")
 
 
 def test_a_later_day_starts_from_the_memory_after_the_saved_day(store, tmp_path):
     path = save(store, "2026-12-22", {"n": 1}, {"n": 2}, {"TCS": 3700}, {"TCS": 3810.5, "INFY": 1500})
     assert path == tmp_path / STATE_DIR / "live.json"
-    got = store.load("live", "rotation", "2026-12-23")
-    assert got == Saved({"n": 2}, {"INFY": 1500.0, "TCS": 3810.5})
+    assert load(store, "2026-12-23") == Saved({"n": 2}, {"INFY": 1500.0, "TCS": 3810.5})
 
 
 def test_a_rerun_of_the_saved_day_starts_from_the_memory_before_it(store):
     save(store, "2026-12-23", {"n": 1}, {"n": 2}, {"TCS": 3700}, {"TCS": 3810.5})
-    assert store.load("live", "rotation", "2026-12-23") == Saved({"n": 1}, {"TCS": 3700.0})
+    assert load(store, "2026-12-23") == Saved({"n": 1}, {"TCS": 3700.0})
 
 
 def test_an_earlier_day_than_the_saved_one_is_refused(store):
     save(store, "2026-12-23")
     with pytest.raises(StateInvalid, match="saved for 2026-12-23, after 2026-12-22"):
-        store.load("live", "rotation", "2026-12-22")
+        load(store, "2026-12-22")
 
 
-def test_another_strategys_memory_is_not_used(store):
-    save(store, "2026-12-22", after={"n": 2}, stops={"TCS": 3810.5}, strategy="old")
-    assert store.load("live", "rotation", "2026-12-23") == Saved(note="STATE_RESET:old")
+def test_another_strategys_or_another_entrys_memory_is_not_used(store):
+    save(store, "2026-12-22", after={"n": 2}, stops={"TCS": 3810.5}, strategy="old", label="old.weekly")
+    assert load(store, "2026-12-23") == Saved(note="STATE_RESET:old.weekly")
+    save(store, "2026-12-22", after={"n": 2}, stops={"TCS": 3810.5}, label="rotation.monthly")  # the same strategy, other settings
+    assert load(store, "2026-12-23") == Saved(note="STATE_RESET:rotation.monthly")
+
+
+def test_a_new_version_carries_the_memory_and_says_so(store):
+    save(store, "2026-12-22", after={"n": 2}, stops={"TCS": 3810.5}, version="1.0.0")
+    assert load(store, "2026-12-23", version="1.1.0") == Saved({"n": 2}, {"TCS": 3810.5}, "STATE_CARRIED:1.0.0")
 
 
 def test_each_portfolio_has_its_own_file(store):
     save(store, "2026-12-22", after={"n": 1}, portfolio="live")
     save(store, "2026-12-22", after={"n": 2}, portfolio="paper-rotation.monthly")
-    assert store.load("paper-rotation.monthly", "rotation", "2026-12-23").state == {"n": 2}
-    assert store.load("live", "rotation", "2026-12-23").state == {"n": 1}
+    assert load(store, "2026-12-23", portfolio="paper-rotation.monthly").state == {"n": 2}
+    assert load(store, "2026-12-23").state == {"n": 1}
 
 
 @pytest.mark.parametrize("name", ["", "../live", "a/b", ".hidden", "x" * 101, 3])
@@ -67,11 +81,12 @@ def test_a_file_that_is_not_a_saved_memory_is_refused(store, tmp_path, raw, mess
     (tmp_path / STATE_DIR).mkdir()
     (tmp_path / STATE_DIR / "live.json").write_text(raw, encoding="utf-8")
     with pytest.raises(StateInvalid, match=message):
-        store.load("live", "rotation", "2026-12-23")
+        load(store, "2026-12-23")
 
 
 @pytest.mark.parametrize("change, message", [
     ({"day": "23-12-2026"}, "day must be an ISO date"),
+    ({"label": 3}, "label and version text"),
     ({"before": []}, "before must be an object"),
     ({"stops": {"TCS": -1}}, "stops: 'TCS' -> -1"),
     ({"stopsBefore": []}, "stopsBefore must be an object"),
@@ -82,7 +97,7 @@ def test_a_saved_memory_with_a_bad_part_is_refused(store, change, message):
     doc = json.loads(path.read_text(encoding="utf-8")) | change
     path.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(StateInvalid, match=message):
-        store.load("live", "rotation", "2026-12-23")
+        load(store, "2026-12-23")
 
 
 @pytest.mark.parametrize("kwargs, message", [
@@ -93,7 +108,7 @@ def test_a_saved_memory_with_a_bad_part_is_refused(store, change, message):
 def test_save_refuses_what_it_could_not_read_back(store, tmp_path, kwargs, message):
     args = {"day": "2026-12-22", "after": {}, "stops": {}} | kwargs
     with pytest.raises(StateInvalid, match=message):
-        store.save("live", "rotation", "1.0.0", args["day"], {}, args["after"], {}, args["stops"])
+        store.save("live", "rotation", LABEL, "1.0.0", args["day"], {}, args["after"], {}, args["stops"])
     assert not list((tmp_path / STATE_DIR).glob("*")) if (tmp_path / STATE_DIR).exists() else True
 
 
