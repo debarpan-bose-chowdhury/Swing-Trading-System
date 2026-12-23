@@ -5,24 +5,31 @@ repository (it is public) and outside OneDrive (a sync client can lock or roll b
       momentum_rotation/        the folder's name is the strategy's name
         strategy.py             defines exactly one Strategy subclass with that name; may import the folder's other modules
         rules.py                (relative imports: from . import rules)
+        universe.csv            files the strategy reads (a universe list, for one) live in its folder, so the code lock covers them
       _state/                   each portfolio's saved strategy memory (names starting with _ or . are not strategies)
 
 Loading checks, in order, and refuses naming every problem: the folder and its strategy.py exist; the file imports; it defines one
 Strategy subclass; the class fills in the ten sections (check_class); its name is the folder's. A settings file is
 {"strategy": NAME, "params": {...}}, checked against the declared settings by name. Matching the version against account.json's
-pin is the risk manager's rule (risk.core.account.pin_matches): the loader reports the version."""
+pin is the risk manager's rule (risk.core.account.pin_matches): the loader reports the version.
+
+A strategy's modules are imported from their .py source only, through the SDK's own finder: no bytecode cache is read or written
+(Python's checks a file's time in whole seconds and its size, so an edit within a second could run old code, and a stray .pyc in
+the folder could run code the fingerprint never saw), and STRATEGY_HOME stays free of __pycache__ folders. The fingerprint is taken
+before and after the import; a folder that changed in between is refused."""
 
 from __future__ import annotations
 
 import importlib
+import importlib.abc
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
 import sys
-import tempfile
 import types
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -134,16 +141,16 @@ def load_class(name: str, home: Path) -> type[Strategy]:
     """Import the named strategy fresh from its folder and return its class, every load check passed."""
     folder = folder_of(name, home)
     package = _PACKAGE.format(name=name)
-    for key in [k for k in sys.modules if k == package or k.startswith(package + ".")]:
-        del sys.modules[key]  # a fresh import: never the code of an earlier load
+    _forget(package)  # a fresh import: never the code of an earlier load
+    _FINDER.folders[package] = folder.resolve()
     pkg = types.ModuleType(package)
     pkg.__path__ = [str(folder)]
     pkg.__package__ = package
     sys.modules[package] = pkg
     try:
-        with _fresh_bytecode():
-            module = importlib.import_module(f"{package}.strategy")
+        module = importlib.import_module(f"{package}.strategy")
     except Exception as e:  # noqa: BLE001 - the owner's code: any error is that strategy's refusal, named
+        _forget(package)
         raise StrategyInvalid(f"{name}: {ENTRY} does not import ({type(e).__name__}: {e})") from e
     classes = [c for c in vars(module).values()
                if isinstance(c, type) and issubclass(c, Strategy) and c is not Strategy and c.__module__ == module.__name__]
@@ -163,6 +170,8 @@ def load(name: str, home: Path, settings: str | Path | Mapping[str, object] | No
     folder = folder_of(name, home)
     code_print = fingerprint(folder)
     cls = load_class(name, home)
+    if fingerprint(folder) != code_print:
+        raise StrategyInvalid(f"{name}: its folder changed while it loaded; load it again")
     params = read_settings(settings, cls) if isinstance(settings, (str, Path)) else settings
     return Loaded(cls(params), cls, folder, code_print)
 
@@ -190,19 +199,47 @@ def read_settings(path: str | Path, cls: type[Strategy]) -> dict[str, object]:
     return dict(doc["params"])
 
 
-@contextmanager
-def _fresh_bytecode() -> Iterator[None]:
-    """Compile the strategy's files into a new, empty cache folder for this import: Python's own cache checks a source file's
-    modified time in whole seconds and its size, so an edit of the same size within a second would run the old code. It also
-    keeps __pycache__ folders out of STRATEGY_HOME."""
-    before = sys.pycache_prefix
-    with tempfile.TemporaryDirectory(prefix="strategy_sdk_") as cache:
-        sys.pycache_prefix = cache
-        importlib.invalidate_caches()
-        try:
-            yield
-        finally:
-            sys.pycache_prefix = before
+class _SourceLoader(importlib.abc.Loader):
+    """Runs a strategy module from its .py source: compiled in memory, never cached."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
+        return None  # the default module
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        code = compile(self.path.read_bytes(), str(self.path), "exec", dont_inherit=True)
+        exec(code, module.__dict__)  # noqa: S102 - the owner's strategy code, the very thing this loader is for
+
+
+class _SourceFinder(importlib.abc.MetaPathFinder):
+    """Finds the modules of a loaded strategy's package in its folder, as .py files only (module.py or package/__init__.py)."""
+
+    def __init__(self) -> None:
+        self.folders: dict[str, Path] = {}
+
+    def find_spec(self, fullname: str, path: Sequence[str] | None, target: types.ModuleType | None = None) -> importlib.machinery.ModuleSpec | None:
+        top, _, rest = fullname.partition(".")
+        folder = self.folders.get(top)
+        if folder is None or not rest:
+            return None
+        base = folder.joinpath(*rest.split("."))
+        if (base / "__init__.py").is_file():
+            return importlib.util.spec_from_file_location(fullname, base / "__init__.py", loader=_SourceLoader(base / "__init__.py"),
+                                                          submodule_search_locations=[str(base)])
+        if base.with_suffix(".py").is_file():
+            return importlib.util.spec_from_file_location(fullname, base.with_suffix(".py"), loader=_SourceLoader(base.with_suffix(".py")))
+        raise ModuleNotFoundError(f"no {rest.replace('.', '/')}.py in {folder}", name=fullname)
+
+
+_FINDER = _SourceFinder()
+sys.meta_path.insert(0, _FINDER)
+
+
+def _forget(package: str) -> None:
+    for key in [k for k in sys.modules if k == package or k.startswith(package + ".")]:
+        del sys.modules[key]
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict:

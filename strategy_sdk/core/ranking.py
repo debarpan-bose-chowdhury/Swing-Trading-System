@@ -51,20 +51,24 @@ def top_n(scores: pd.Series, universe: Universe, n: int | Mapping[str, int], kee
     return Ranked(tuple(rows))
 
 
-def equal_weight(ranked: Ranked, total: float = 1.0, priority: int = 9) -> Targets:
-    """The picked stocks, `total` shared equally; each target's reason is its rank status (new or kept)."""
+def equal_weight(ranked: Ranked, total: float = 1.0, priority: int = 9, stops: Mapping[str, float] | None = None) -> Targets:
+    """The picked stocks, `total` shared equally; each target's reason is its rank status (new or kept). stops: the stop for a
+    buy, by ticker (the pipeline refuses a buy without one; a held stock's stop also comes from the exits)."""
     picked = ranked.picked()
     _check_total(total)
     if not picked:
         return Targets(())
     w = total / len(picked)
-    return Targets(tuple(Target(r.ticker, r.group, weight=w, reason=r.status, priority=priority) for r in picked))
+    stops = stops or {}
+    return Targets(tuple(Target(r.ticker, r.group, weight=w, reason=r.status, priority=priority, stop=stops.get(r.ticker))
+                         for r in picked))
 
 
-def group_weights(ranked: Ranked, shares: Mapping[str, float], total: float = 1.0, unused: str = "cash", priority: int = 9) -> Targets:
+def group_weights(ranked: Ranked, shares: Mapping[str, float], total: float = 1.0, unused: str = "cash", priority: int = 9,
+                  stops: Mapping[str, float] | None = None) -> Targets:
     """Each group's share of `total`, split equally among its picks. A group with no picks leaves its share in cash (unused='cash')
     or hands it to the groups that have picks, in proportion (unused='spread'). Shares must be 0 to 1 and add up to at most 1, and
-    every group with a pick needs a share above 0 (a pick with nowhere to go is refused, not dropped)."""
+    every group with a pick needs a share above 0 (a pick with nowhere to go is refused, not dropped). stops as in equal_weight."""
     _check_total(total)
     if unused not in ("cash", "spread"):
         raise ValueError(f"group_weights: unused must be cash or spread (got {unused!r})")
@@ -84,7 +88,7 @@ def group_weights(ranked: Ranked, shares: Mapping[str, float], total: float = 1.
     out = []
     for g, rows in sorted(by_group.items()):
         w = total * live.get(g, 0.0) * scale / len(rows)
-        out += [Target(r.ticker, g, weight=w, reason=r.status, priority=priority) for r in rows]
+        out += [Target(r.ticker, g, weight=w, reason=r.status, priority=priority, stop=(stops or {}).get(r.ticker)) for r in rows]
     return Targets(tuple(out))
 
 

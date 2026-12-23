@@ -112,13 +112,13 @@ def test_status_json_before_and_after_accept(home, env, monkeypatch, capsys):
     assert cli.main(["status", "--json"], env=env) == 0
     out = json.loads(capsys.readouterr().out)
     assert out == {"home": str(home.resolve()), "acceptedVersion": None, "acceptedAt": None, "verified": True, "filesMatch": False,
-                   "live": None, "paper": [], "tradingState": None}
+                   "codeMatch": None, "code": None, "live": None, "paper": [], "tradingState": None}
     accept(env, monkeypatch)
     capsys.readouterr()
     assert cli.main(["status", "--json"], env=env) == 0
     out = json.loads(capsys.readouterr().out)
     assert {"live", "paper", "tradingState", "acceptedVersion"} <= set(out)
-    assert out["acceptedVersion"] == 1 and out["filesMatch"] is True and out["tradingState"] == "active"
+    assert out["acceptedVersion"] == 1 and out["filesMatch"] is True and out["tradingState"] == "active" and out["codeMatch"] is True
     assert out["live"] == {"strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": "2026-12-22"}
     assert out["paper"] == [{"strategy": "simple", "pin": "0.3.x", "values": "values/simple.json", "startCapitalInr": 100000.0}]
     edit_account(home, tradingState="halted")

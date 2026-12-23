@@ -120,3 +120,26 @@ def test_status_and_verify_still_match_after_a_code_only_accept(homes, monkeypat
     assert cli.main(["verify"], env=env) == 0
     assert cli.main(["check"], env=env) == 0
     assert "accepted version 1: a run uses it" in capsys.readouterr().out
+
+
+def test_status_and_check_report_code_drift(homes, monkeypatch, capsys):
+    risk_home, strategy_home = homes
+    env = {"RISK_HOME": str(risk_home), "STRATEGY_HOME": str(strategy_home)}
+    accept(risk_home, strategy_home, monkeypatch)
+    (strategy_home / "simple" / "strategy.py").write_text("# edited\n", encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["status", "--json"], env=env) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["filesMatch"] is True and out["codeMatch"] is False and "simple: its code changed" in out["code"]
+    assert cli.main(["check"], env=env) == 0
+    assert "strategy code: simple: its code changed since accepted version 1" in capsys.readouterr().out
+    assert cli.main(["status"], env={"RISK_HOME": str(risk_home)}) == 0
+    assert "strategy code: not checked (STRATEGY_HOME is not set" in capsys.readouterr().out
+    assert cli.main(["status", "--json"], env={"RISK_HOME": str(risk_home)}) == 0
+    assert json.loads(capsys.readouterr().out)["codeMatch"] is None
+
+
+def test_the_accept_diff_labels_fingerprints(homes, monkeypatch, capsys):
+    risk_home, strategy_home = homes
+    accept(risk_home, strategy_home, monkeypatch)
+    assert "code:simple (strategy code fingerprint)" in capsys.readouterr().out

@@ -22,22 +22,23 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from risk.adapters.strategies import fingerprints
 from risk.core.account import Account, AccountError, StrategyRef, parse_account
 from risk.errors import FAILED, OK, Refused, parser
 from risk.home import (
     ACCOUNT,
+    CODE,
     Accepted,
     NotAccepted,
+    accepted_from,
     changed_files,
     code_entries,
     current_files,
     files_hash,
     files_match,
     last_accepted,
+    require_code,
     resolve_home,
     split_entries,
-    strategy_names,
 )
 from risk.store.sqlite import REPO, AcceptedVersion, RiskStore
 
@@ -87,7 +88,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 def cmd_accept(args: argparse.Namespace, home: Path, now: datetime) -> int:
     text, values = current_files(home)  # AccountError or Refused: nothing recorded
-    values = {**values, **code_entries(fingerprints(strategy_names(parse_account(text)), args.env))}
+    values = {**values, **code_entries(_fingerprints(parse_account(text).strategies, args.env))}
     problems = _problems(home)
     if problems:  # refused before the question: a write would be refused after it
         raise Refused(f"{home / 'risk.sqlite'} does not verify ({problems[0]}): run python -m risk verify; nothing recorded")
@@ -99,7 +100,8 @@ def cmd_accept(args: argparse.Namespace, home: Path, now: datetime) -> int:
     label = f"accepted version {last.version_no}" if last else "nothing accepted"
     for name in changed_files(old_text, old_values, text, values):
         old, new = (old_text, text) if name == ACCOUNT else (old_values.get(name, ""), values.get(name, ""))
-        sys.stdout.writelines(_diff(old, new, name, label))
+        shown = f"{name} (strategy code fingerprint)" if name.startswith(CODE) else name
+        sys.stdout.writelines(_diff(old, new, shown, label))
     print(PROMPT, end="", flush=True)
     answer = sys.stdin.readline()  # one line, from the console or a pipe; end of input is no
     if answer.strip() != "yes":
@@ -126,8 +128,11 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
         match = last is not None and _matches(home, last)
     except (AccountError, Refused):
         match = False
+    code = _code_drift(last, args.env) if last else None
     doc = {"home": str(home), "acceptedVersion": last.version_no if last else None, "acceptedAt": last.accepted_at if last else None,
-           "verified": not problems, "filesMatch": match, "live": _ref(account.live) if account else None,
+           "verified": not problems, "filesMatch": match,
+           "codeMatch": None if code is None or code[1].startswith("not checked") else not code[0], "code": code[1] if code else None,
+           "live": _ref(account.live) if account else None,
            "paper": [_ref(p) for p in account.paper] if account else [], "tradingState": account.trading_state if account else None}
     if args.json:
         print(json.dumps(doc, indent=2))
@@ -138,6 +143,7 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
         return OK
     print(f"accepted version {last.version_no} at {last.accepted_at}; files {'match it' if match else 'changed or broken: run python -m risk accept'}")
     print(f"record: {'verifies' if not problems else problems[0]}")
+    print(f"strategy code: {code[1]}")
     live = account.live
     print(f"live: {live.strategy} {live.pin} since {live.since}")
     for p in account.paper:
@@ -182,6 +188,7 @@ def cmd_check(args: argparse.Namespace, home: Path, now: datetime) -> int:
               f" {last.version_no}: run python -m risk accept before a run")
     else:
         print(f"accepted version {last.version_no}: a run uses it")
+        print(f"strategy code: {_code_drift(accepted_from(last), args.env)[1]}")
     return OK
 
 
@@ -255,6 +262,25 @@ def _ref(ref: StrategyRef) -> dict[str, object]:
     if ref.start_capital_inr is not None:
         doc["startCapitalInr"] = ref.start_capital_inr
     return doc
+
+
+def _fingerprints(names: Sequence[str], env: Mapping[str, str]) -> dict[str, str]:
+    """Each strategy's code fingerprint from the Strategy SDK (imported here only: the other commands need no more than the
+    standard library)."""
+    from risk.adapters.strategies import fingerprints
+
+    return fingerprints(names, env)
+
+
+def _code_drift(last: Accepted, env: Mapping[str, str]) -> tuple[bool, str]:
+    """(changed, one line) for the strategy code against the fingerprints the accepted version recorded."""
+    try:
+        require_code(last, _fingerprints(last.account.strategies, env))
+    except Refused as exc:  # NotAccepted is a Refused; so is an unavailable STRATEGY_HOME
+        if isinstance(exc, NotAccepted):
+            return True, str(exc)
+        return False, f"not checked ({exc})"
+    return False, f"each strategy's code is the one accepted at version {last.version_no}"
 
 
 def _matches(home: Path, last: Accepted) -> bool:

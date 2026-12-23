@@ -272,7 +272,7 @@ class RiskStore:
         account = parse_account(account_text)
         values = dict(values_texts)
         codes = {k: v for k, v in values.items() if k.startswith(CODE)}  # each strategy's fingerprint (risk.home: the code lock)
-        strategies = {f"{CODE}{ref.strategy}" for ref in (account.live, *account.paper)}
+        strategies = {f"{CODE}{name}" for name in account.strategies}
         stray = sorted(set(codes) - strategies)
         bad = sorted(k for k, v in codes.items() if not (isinstance(v, str) and _SHA256.fullmatch(v)))
         if stray or bad:

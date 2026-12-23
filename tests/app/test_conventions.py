@@ -251,7 +251,8 @@ def _layer_breaks(path: str, source: str) -> list[str]:
         bad = {n for n in names if n.split(".")[0] == "hpo" or (n.split(".")[0] == "risk" and n != "risk" and not _within(n, ("risk.core",)))}
     elif top == "marketdata":  # at most app.cli and app.fileio
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"} or (n.split(".")[0] == "app" and not _within(n, ("app.cli", "app.fileio")))}
-    elif top in ("portfolio", "risk", "strategy_sdk"):  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
+    elif top in ("portfolio", "risk", "strategy_sdk"):  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo (the SDK not risk);
+        # marketdata only through marketdata.api
         bad = {n for n in names if n.split(".")[0] in {"app", "backtest", "hpo"} | ({"risk"} if top == "strategy_sdk" else set())
                or (n.split(".")[0] == "marketdata" and n != "marketdata" and not _within(n, ("marketdata.api",)))}
     else:

@@ -23,7 +23,7 @@ ACCOUNT = "account.json"
 ENCODING = "utf-8-sig"  # the owner edits on Windows: Notepad may save a byte order mark
 
 __all__ = ["ACCOUNT", "CODE", "Accepted", "NotAccepted", "accepted_from", "changed_files", "code_entries", "current_files", "files_hash",
-           "files_match", "last_accepted", "require_accepted", "require_code", "resolve_home", "split_entries", "strategy_names"]
+           "files_match", "last_accepted", "require_accepted", "require_code", "resolve_home", "split_entries"]
 
 
 @dataclass(frozen=True)
@@ -62,11 +62,6 @@ def current_files(home: Path) -> tuple[str, dict[str, str]]:
     return text, {rel: _values_text(Path(home), rel) for rel in parse_account(text).values_files}
 
 
-def strategy_names(account: Account) -> tuple[str, ...]:
-    """Every strategy the account runs: live, then paper."""
-    return tuple(dict.fromkeys(ref.strategy for ref in (account.live, *account.paper)))
-
-
 def code_entries(fingerprints: Mapping[str, str]) -> dict[str, str]:
     """Fingerprints by strategy as the entries an accepted version records ("code:<strategy>" -> sha256 hex)."""
     return {f"{CODE}{name}": fp for name, fp in fingerprints.items()}
@@ -87,7 +82,7 @@ def require_code(accepted: Accepted, current: Mapping[str, str]) -> None:
     """NotAccepted naming each strategy the account runs whose fingerprint now (current: strategy -> fingerprint, from the SDK)
     is not the one recorded at accept, or that has none recorded."""
     problems = []
-    for name in strategy_names(accepted.account):
+    for name in accepted.account.strategies:
         recorded, now = accepted.fingerprints.get(name), current.get(name)
         if recorded is None:
             problems.append(f"{name}: no code fingerprint recorded at accepted version {accepted.version_no}")

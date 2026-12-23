@@ -186,8 +186,10 @@ def test_fingerprint_covers_code_not_caches(home):
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "strategy.cpython-313.pyc").write_bytes(b"cache")
     (folder / ".DS_Store").write_bytes(b"x")
-    (folder / "old.pyc").write_bytes(b"x")
     assert fingerprint(folder) == first and [p.name for p in files(folder)] == ["helper.py", "strategy.py"]
+    (folder / "old.pyc").write_bytes(b"x")
+    assert fingerprint(folder) != first  # bytecode outside __pycache__ counts: never code the lock did not see
+    (folder / "old.pyc").unlink()
     (folder / "data").mkdir()
     (folder / "data" / "universe.csv").write_text("symbol\nAAA\n", encoding="utf-8")
     assert fingerprint(folder) != first  # a file the strategy keeps in its folder is locked too
@@ -243,3 +245,78 @@ def test_python_dash_m_runs_the_command_line(home, monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         runpy.run_module("strategy_sdk", run_name="__main__")
     assert e.value.code == 0 and "no strategies" in capsys.readouterr().out
+
+
+
+def test_a_stray_bytecode_file_never_runs(home):
+    import py_compile
+
+    folder = write(home, "rotation")
+    (folder / "extra.py").write_text("X = 1\n", encoding="utf-8")
+    py_compile.compile(str(folder / "extra.py"), cfile=str(folder / "extra.pyc"))
+    (folder / "extra.py").unlink()
+    body = GOOD.format(cls="Rotation", name="rotation").replace("from . import helper", "from . import helper, extra")
+    write(home, "rotation", body)
+    with pytest.raises(StrategyInvalid, match="cannot import name 'extra'"):
+        api.load("rotation", home)
+
+
+def test_an_edited_sibling_module_runs_its_new_code_at_once(home):
+    folder = write(home, "rotation")
+    body = GOOD.format(cls="Rotation", name="rotation").replace('version = "1.2.0"', 'version = helper.VERSION')
+    write(home, "rotation", body)
+    (folder / "helper.py").write_text('VERSION = "1.2.0"\n\n\ndef nothing():\n    return None\n', encoding="utf-8")
+    assert api.load("rotation", home).version == "1.2.0"
+    (folder / "helper.py").write_text('VERSION = "1.3.0"\n\n\ndef nothing():\n    return None\n', encoding="utf-8")  # same size, same second
+    assert api.load("rotation", home).version == "1.3.0"
+    assert not (folder / "__pycache__").exists()  # nothing written into STRATEGY_HOME
+
+
+def test_a_subpackage_of_the_strategy_imports(home):
+    folder = write(home, "rotation")
+    (folder / "parts").mkdir()
+    (folder / "parts" / "__init__.py").write_text("WEIGHT = 2\n", encoding="utf-8")
+    write(home, "rotation", GOOD.format(cls="Rotation", name="rotation").replace("from . import helper", "from . import helper, parts"))
+    assert api.load("rotation", home).name == "rotation"
+
+
+def test_a_folder_that_changes_while_it_loads_is_refused(home, monkeypatch):
+    write(home, "rotation")
+    prints = iter(["a" * 64, "b" * 64])
+    monkeypatch.setattr("strategy_sdk.loader.fingerprint", lambda folder: next(prints))
+    with pytest.raises(StrategyInvalid, match="its folder changed while it loaded"):
+        api.load("rotation", home)
+
+
+def test_a_failed_import_leaves_nothing_behind(home):
+    import sys
+
+    write(home, "broken", "from . import helper\nraise RuntimeError('x')\n")
+    with pytest.raises(StrategyInvalid):
+        api.load("broken", home)
+    assert not [k for k in sys.modules if k.startswith("strategy_home_broken")]
+
+
+def test_cli_usage_error_is_exit_1(capsys):
+    assert cli.main(["nonsense"], env={}) == 1
+    assert cli.main(["--help"], env={}) == 0
+
+
+def test_the_template_runs_a_session(home):
+    import pandas as pd
+
+    from strategy_sdk import run_session
+
+    from .helpers import DAYS, Holding, Market, context, panel
+
+    assert cli.main(["new", "starter"], env={"STRATEGY_HOME": str(home)}) == 0
+    tickers = ("AAA", "BBB", "CCC")
+    days = [d.date().isoformat() for d in pd.bdate_range("2025-01-01", "2026-03-31")]
+    closes = panel(tickers, days)
+    panels = {"close": closes, "adj_close": closes, "high": closes + 1, "low": closes - 1}
+    market = Market(panels, pd.Series([1.0] * len(days), index=days), universes={"pit": {"All": list(tickers)}})
+    loaded = api.load("starter", home, {"lookback_days": 63, "top_n": 2})
+    ctx = context(day="2026-01-09", market=market, holdings=[Holding("AAA", 10, opened="2025-12-01")])
+    d = run_session(loaded.strategy, ctx, None)
+    assert d.plan.rebalance and {o.ticker for o in d.orders if o.side == "BUY"} and "AAA" in d.stops
+    assert DAYS[0] in days

@@ -36,8 +36,9 @@ def accepted(home: Path | None = None) -> Accepted:
 
 
 def code_check(accepted: Accepted, fingerprints: Mapping[str, str]) -> None:
-    """NotAccepted naming each strategy the account runs whose code fingerprint (from the Strategy SDK: strategy -> sha256) is not
-    the one recorded at accept: the live, paper and shadow runs call it before a session, and stop with exit 1 on it."""
+    """NotAccepted naming each strategy the account runs whose code fingerprint is not the one recorded at accept: the live, paper
+    and shadow runs call it before a session with each loaded strategy's Loaded.fingerprint (the code that will run, from the
+    Strategy SDK: strategy -> sha256), and stop with exit 1 on it."""
     require_code(accepted, fingerprints)
 
 

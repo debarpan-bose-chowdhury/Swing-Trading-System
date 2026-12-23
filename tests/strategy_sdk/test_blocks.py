@@ -288,6 +288,8 @@ def test_equal_weight():
     assert [(x.ticker, x.weight, x.priority, x.reason) for x in t.items] == [
         ("AAA", 0.2, 3, "new"), ("BBB", 0.2, 3, "new"), ("EEE", 0.2, 3, "new"), ("FFF", 0.2, 3, "new")]
     assert ranking.equal_weight(Ranked(())).items == ()
+    with_stops = ranking.equal_weight(ranking.top_n(S, U, 1), stops={"AAA": 3.0})
+    assert [(x.ticker, x.stop) for x in with_stops.items] == [("AAA", 3.0), ("EEE", None)]
     with pytest.raises(ValueError, match="total must be"):
         ranking.equal_weight(Ranked(()), total=1.5)
 
@@ -449,6 +451,7 @@ def test_group_weights_refuses_picks_without_a_share():
         with pytest.raises(ValueError, match="no share: Mid"):
             ranking.group_weights(r, shares)
     assert {x.priority for x in ranking.group_weights(r, {"Large": 0.5, "Mid": 0.5}, priority=2).items} == {2}
+    assert [x.stop for x in ranking.group_weights(r, {"Large": 0.5, "Mid": 0.5}, stops={"EEE": 1.5}).items] == [None, 1.5]
 
 
 def test_distance_and_windows():

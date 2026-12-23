@@ -95,6 +95,11 @@ class Account:
     do_not_trade: tuple[str, ...]
 
     @property
+    def strategies(self) -> tuple[str, ...]:
+        """Every strategy the account runs, live first, then paper, each once."""
+        return tuple(dict.fromkeys(ref.strategy for ref in (self.live, *self.paper)))
+
+    @property
     def values_files(self) -> tuple[str, ...]:
         """Every values file the account names (live, then paper), each once, as paths relative to RISK_HOME."""
         return tuple(dict.fromkeys(ref.values for ref in (self.live, *self.paper)))

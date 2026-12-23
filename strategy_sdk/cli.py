@@ -31,7 +31,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as e:  # --help is 0; a usage error printed its usage and is 1 (the repo's 2 means busy)
+        return OK if e.code in (None, 0) else FAILED
     try:
         home = api.home(env)
         return {"list": cmd_list, "check": cmd_check, "fingerprint": cmd_fingerprint, "new": cmd_new}[args.command](args, home)

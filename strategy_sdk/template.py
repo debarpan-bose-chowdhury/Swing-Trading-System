@@ -3,7 +3,9 @@ minute and change from there. {name} and {class_name} are filled in."""
 
 TEMPLATE = '''"""{name}: a starting point made by `python -m strategy_sdk new`. Every section is required; change any of them."""
 
-from strategy_sdk import Exit, ExitPlan, Param, Strategy, Targets, ranking, schedules, scores, signals, universes
+from strategy_sdk import Exit, ExitPlan, Param, Strategy, ranking, schedules, scores, signals, universes
+
+PIT_RULES = {{"sizes": {{"All": 200}}, "rankWindow": 120, "rankMinObs": 60}}
 
 
 class {class_name}(Strategy):
@@ -20,7 +22,8 @@ class {class_name}(Strategy):
         return schedules.every(ctx, "weekly")
 
     def universe(self, ctx):
-        return universes.require_history(ctx, universes.from_store(ctx, "pit", {{"sizes": {{"All": 200}}}}), self.p.lookback_days + 1)
+        top = universes.from_store(ctx, "pit", PIT_RULES)  # the 200 most traded stocks on the day (point in time)
+        return universes.require_history(ctx, top, self.p.lookback_days + 1, "adj_close")
 
     def score(self, ctx, universe):
         closes = ctx.prices("adj_close", sorted(universe.members), days=self.p.lookback_days + 1)
@@ -42,5 +45,8 @@ class {class_name}(Strategy):
         return ExitPlan(sells, stops)
 
     def weights(self, ctx, ranked, exits):
-        return ranking.equal_weight(ranked, total=0.95)
+        picked = [r.ticker for r in ranked.picked()]
+        closes = ctx.prices("close", picked, days=1).iloc[-1] if picked else {{}}
+        stops = {{t: float(closes[t]) * (1 - 0.10) for t in picked}}  # a buy's first stop: 10% below the day's close
+        return ranking.equal_weight(ranked, total=0.95, stops=stops)
 '''
