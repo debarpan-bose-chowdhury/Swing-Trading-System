@@ -618,11 +618,13 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
 
 
 def run_time_line(report: Report, seconds: float) -> str:
-    """The run's time against the budget (kept in the run's block as runSeconds), from the start of the run to its last file."""
-    report.block["runSeconds"] = round(seconds, 1)
+    """The run's time against the budget, from the start of run() (after the process started and read its config) to its last
+    file, kept in the run's block as runSeconds (one figure, to a tenth of a second, in both)."""
+    seconds = round(seconds, 1)
+    report.block["runSeconds"] = seconds
     if seconds <= RUN_BUDGET_S:
-        return f"Run time: {seconds:.0f}s, within the {RUN_BUDGET_S // 60}-minute budget"
-    return f"Run time: {seconds:.0f}s, over the {RUN_BUDGET_S // 60}-minute budget (the signals are written; the session times are above)"
+        return f"Run time: {seconds:.1f}s, within the {RUN_BUDGET_S // 60}-minute budget"
+    return f"Run time: {seconds:.1f}s, over the {RUN_BUDGET_S // 60}-minute budget (the signals are written)"
 
 
 def paper_error(e: Exception) -> str:

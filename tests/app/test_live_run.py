@@ -165,13 +165,13 @@ class RunTime(LiveEnv):
 
     def test_a_run_within_the_budget_says_so_and_keeps_its_seconds(self):
         report = self.ok()
-        self.assertIn(f"Run time: {report.block['runSeconds']:.0f}s, within the 5-minute budget", report.lines)
+        self.assertIn(f"Run time: {report.block['runSeconds']:.1f}s, within the 5-minute budget", report.lines)
 
     def test_a_run_over_the_budget_says_so_and_still_writes_its_signals(self):
         with patch.object(run, "monotonic", side_effect=[0.0, run.RUN_BUDGET_S + 12.0]):
             report = self.ok()
         self.assertEqual(report.block["runSeconds"], run.RUN_BUDGET_S + 12.0)
-        self.assertIn("Run time: 312s, over the 5-minute budget (the signals are written; the session times are above)", report.lines)
+        self.assertIn("Run time: 312.0s, over the 5-minute budget (the signals are written)", report.lines)
         self.assertIsNotNone(self.signals())
 
     def test_a_run_that_writes_no_signals_reports_no_run_time(self):
