@@ -97,6 +97,15 @@ class PitStore:
     def read_archive(self, key: str) -> pd.DataFrame:
         return pd.DataFrame(columns=COLS)
 
+    def as_of(self, asof: str) -> "PitStore":
+        """The store as known on asof, for app.shared.market.history (the shadow's Open read)."""
+        self.asof = asof
+        return self
+
+    def frame_compat(self, ticker: str, since: str | None) -> pd.DataFrame:
+        df = self.read_fresh(ticker)
+        return (df if since is None else df[df.Date >= since]).reset_index(drop=True)
+
     def actions(self, tickers, start=None, end=None, basis="raw") -> pd.DataFrame:
         """No corporate actions: the synthetic series are unadjusted, so the shadow (portfolio.adapters.marketdata.StoreActions)
         books none."""

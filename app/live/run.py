@@ -360,7 +360,7 @@ def strategy_signal(env: DayEnv, plan: Plan, held: list[Held], book: Book, row: 
                        "closeInr": round(h.close, 2) if h.close is not None else None,
                        "stopPrice": round(stops[h.ticker], 2) if h.ticker in stops else None, "trackStart": h.opened} for h in held],
         "untracked": record.own_tickers(book),
-        "warnings": list(src.warnings) + ([f"CHECK_FAILED:{failed.check}"] if failed is not None else []),
+        "warnings": list(dict.fromkeys(src.warnings)) + ([f"CHECK_FAILED:{failed.check}"] if failed is not None else []),  # each once
     }
 
 

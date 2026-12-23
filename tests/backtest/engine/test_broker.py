@@ -18,14 +18,12 @@ from app.live import shadow
 from app.shared import record
 from app.shared.market import COLS
 from app.strategy.base import Order
-from app.strategy.context import Account, Context
 from backtest import pit
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
 from portfolio.sim import SimLedger
-from tests.app.live_helpers import limits
 from tests.backtest.helpers import PitStore, bars, weekdays
 
 COSTS = common.load_base()["costs"]  # read before any test changes the working directory
@@ -189,14 +187,14 @@ class ShadowParity(unittest.TestCase):
 
     def test_day_by_day_against_shadow_apply(self):
         ledger, broker, feed = SimLedger(100000.0, paise=True), Broker(shadow.CARRY_OVER_DAYS, OFF), Feed(self.data)  # the record books per fill, in paise
-        shadow.seed(self.cfg, Account("actual", Path("s"), pd.DataFrame(), Path("g"), ledger.book(), 100000.0), self.days[0])
+        shadow.seed(ledger.core, self.days[0])  # the live book: empty, 100000 cash
         sig_dir = shadow.root(self.cfg) / "signals"
         sig_dir.mkdir(parents=True)
         seen, prev = {"fills": 0, "NO_OPEN": 0, "SHORTFALL": 0}, None
         for i, day in enumerate(self.days[:-1]):
             self.store.asof = day
-            ctx = Context(self.cfg, day, None, self.store, LOG, {}, limits=lambda: limits(100000.0))
-            pf = shadow.apply(ctx, f"run-{day}")
+            applied: list[str] = []
+            book = shadow.apply(self.cfg, self.store, day, f"run-{day}", applied.append)
             new, warns, cash = session(broker, ledger, day, OpenOnly(feed))
 
             with record.open_record(record.SHADOW) as rec:
@@ -204,9 +202,9 @@ class ShadowParity(unittest.TestCase):
             live = live[(live.trade_date == day) & (live.kind == "FILL")]
             self.assertEqual([(f["ticker"], f["side"], f["qty"], f["price"]) for f in new],
                              list(zip(live.ticker, live.side, live.qty, live.price, strict=True)), day)
-            pd.testing.assert_frame_equal(ledger.book(), pf.book.reset_index(drop=True), check_dtype=False, obj=f"book {day}")
-            self.assertEqual(f"{cash:.2f}", f"{pf.cash:.2f}", day)  # the record keeps cash in paise
-            self.assertEqual(sorted(warns), sorted(ctx.warnings), day)
+            pd.testing.assert_frame_equal(ledger.book(), record.book_frame(book), check_dtype=False, obj=f"book {day}")
+            self.assertEqual(f"{cash:.2f}", f"{book.cash:.2f}", day)  # the record keeps cash in paise
+            self.assertEqual(sorted(set(warns)), sorted(set(applied)), day)  # the daily run writes each warning once
             seen["fills"] += len(new)
             seen["NO_OPEN"] += any(w.startswith("SHADOW_NO_OPEN") for w in warns)
             seen["SHORTFALL"] += any(w.startswith("SHADOW_SHORTFALL") for w in warns)
