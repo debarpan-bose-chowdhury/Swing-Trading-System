@@ -297,7 +297,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, flows: list | None, warnings: l
     return Day(plan, row, review, sig, bool(decision is not None and decision.plan.rebalance), saved, state, stops)
 
 
-def strategy_signal(env: DayEnv, plan: Plan, held: list[Held], book: Book, row: dict, facts: risk_api.Facts, decision,  # noqa: ANN001
+def strategy_signal(env: DayEnv, plan: Plan, held: list[Held], book: Book, row: dict, facts: risk_api.Facts, decision,  # noqa: ANN001 - an SDK Decision or None
                     failed: StrategyCheckFailed | None, orders, stops: Mapping[str, float]) -> dict:  # noqa: ANN001 - SDK Orders
     """The strategy's part of the signal file (schema 3, before the review): what the session decided and why, its orders priced at
     the day's close, the holdings and the NAV. decision is the SDK Decision, None when a check failed (failed: the error)."""
@@ -468,7 +468,7 @@ def check_config(cfg: dict, now: datetime) -> None:
     check_cash_flows(iso(now.date()))
 
 
-def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:  # noqa: ANN001
+def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:  # noqa: ANN001 - argparse.Namespace
     md = md or market.open_market()
     with market.busy_as(Gate):  # before the calendar the day isn't known: a store the update holds is a plain retry
         cal = market.calendar(md)
@@ -512,7 +512,7 @@ def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime
             live.close()
 
 
-def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report, live,  # noqa: ANN001
+def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report, live,  # noqa: ANN001 - the live record (portfolio.api.Portfolio)
               accepted: risk_api.Accepted, strategies: list[Plan], home: Path) -> None:
     asof, risk = iso(asof_d), risk_dir(cfg)
     lead, papers = strategies[0], strategies[1:]

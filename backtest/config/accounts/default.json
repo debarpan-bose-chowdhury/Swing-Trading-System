@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "live": {"strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": null},
-  "paper": [{"strategy": "simple", "pin": "0.3.x", "values": "values/simple.json", "startCapitalInr": 100000}],
+  "live": {"strategy": "momentum_rotation", "pin": "1.0.x", "values": "values/regime_weekly.json", "since": null},
+  "paper": [{"strategy": "momentum_rotation", "pin": "1.0.x", "values": "values/vol_adjusted_monthly.json", "startCapitalInr": 100000}],
   "tradingState": "active",
   "capitalCapInr": null,
   "drawdown": {"kind": "cushion", "maxDrawdownPct": 0.30, "multiplier": 3.33, "restartFrom": null},
