@@ -4,7 +4,8 @@ is read-only. One run writes all its events, its run row and the book's snapshot
 1. Under the writer lock, on now's IST day; a weekend, a holiday or a day already synced is skipped (unless --force), but an
    NSE holiday on a weekday is synced when Angel One's tradebook has trades (MCX and NCO trade some holiday evenings). From
    here any error leaves a failed run row for the risk gate; a run before the 15:30 close is partial (the evening's sync still
-   runs), and so is one on a special-session day (Muhurat can be in the evening) until the last trigger.
+   runs), and so is one on a special-session day (Muhurat can be in the evening) until the last trigger. From LAST_TRIGGER a
+   day already synced ok is synced again only if the tradebook has a fill the record does not hold (an MCX trade after 23:30).
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); each raw reply is kept in
    <home>/snapshots/<kind>_<day>.json.
 3. First sync only: SEED buys from the seed file.
@@ -244,23 +245,28 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         force = getattr(args, "force", False)
         trading = market.is_trading_day(today)
         holiday = not trading and now.weekday() < 5  # an NSE holiday on a weekday: MCX and NCO can still trade that evening
-        if not force and ((not trading and not holiday) or synced_ok(store, today)):
+        done = synced_ok(store, today)
+        late = trading and now.strftime("%H:%M") >= LAST_TRIGGER  # after the last close: a trade since the ok run is read now
+        if not force and ((not trading and not holiday) or (done and not late)):
             log.info("%s: not a trading day or already synced; nothing to do", today)
             report.quiet = True
             return
         known = market.symbols()
-        if holiday and not force:  # whether anything traded: a broker that can't be reached or built is no failed row on a holiday
+        check = not force and (holiday or done)  # sync only if the tradebook has a fill to record (a holiday's, or one since the ok run)
+        if check:  # a broker that can't be reached or built writes no failed row here: the day is a holiday or already synced
             try:
-                fetched = _fetch(home, today, started, log, report, broker, record, only_with_fills=True)
-            except Exception as e:  # noqa: BLE001 - the next trigger looks again
-                log.warning("%s: holiday check failed: %s", today, type(e).__name__)
+                fetched = _fetch(home, today, started, log, report, broker, record,
+                                 want=(lambda rows: _new_fills(rows, today, known, store, log)) if done else bool)
+            except Exception as e:  # noqa: BLE001 - a holiday's next trigger looks again; an ok day stays ok (at 23:58, the last
+                # trigger, a trade since then reaches the record the next day as a gap, as before)
+                log.warning("%s: tradebook check failed: %s", today, type(e).__name__)
                 fetched = {}
         else:
             fetched = _fetch(home, today, started, log, report, broker, record)
         if fetched is None:
             return
-        if holiday and not force and not fetched.get("tradebook"):  # nothing traded on the holiday (yet): no run row, the next trigger looks again
-            log.info("%s: an NSE holiday with no trades in Angel One's tradebook; nothing to do", today)
+        if check and not fetched:  # _fetch stopped after the tradebook: nothing to record
+            log.info("%s: nothing new in Angel One's tradebook; nothing to do", today)
             report.lines.clear()
             report.partial, report.quiet = False, True
             return
@@ -297,10 +303,22 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         raise
 
 
-def _fetch(home: Path, today: str, started: str, log, report, broker, record, only_with_fills: bool = False) -> dict | None:
+def _new_fills(rows: list[dict], today: str, known, store: EventStore, log) -> bool:
+    """Whether the tradebook has a fill the record does not hold yet (after the day's ok run). A reply that does not
+    read is no new fill here: a full sync would fail on it, and this check must not turn an ok day into a failed one."""
+    try:
+        keys = {f["key"] for f in tradebook_rows(rows, today, known)}
+    except ValueError as e:
+        log.warning("%s: tradebook check: %s", today, e)
+        return False
+    return bool(keys - {e.key for _, e in store.events(PORTFOLIO)}) or bool(unknown_exchanges(rows))  # the full sync names those
+
+
+def _fetch(home: Path, today: str, started: str, log, report, broker, record, want: Callable[[list], bool] | None = None) -> dict | None:
     """endpoint -> rows of each endpoint that answered (each raw reply kept in snapshots/); None when the login failed (its
     failed run row written). One endpoint's failure, of any kind, leaves it out and the others are still fetched.
-    only_with_fills: stop after the tradebook when it has no rows (an NSE holiday: nothing to sync unless something traded)."""
+    want: when given, stop after the tradebook (return {}) unless want(its rows) is true, or when it or the login fails: a
+    holiday syncs only if something traded, an ok day only if a fill came in since (no failed row on either)."""
     fetched, failed = {}, []
     try:
         broker.login()
@@ -310,7 +328,7 @@ def _fetch(home: Path, today: str, started: str, log, report, broker, record, on
             except BrokerError as e:
                 failed.append(f"{name} ({e.code})")
                 log.warning("%s fetch failed: %r", name, e.code)
-                if only_with_fills and name == "tradebook":  # can't tell whether anything traded: the next trigger looks again
+                if want and name == "tradebook":  # can't tell whether anything traded: the next trigger looks again
                     return {}
                 continue
             except LoginFailed:  # a failed re-login mid-fetch fails the run, as the first login does
@@ -318,16 +336,16 @@ def _fetch(home: Path, today: str, started: str, log, report, broker, record, on
             except Exception as e:  # noqa: BLE001 - an unexpected reply is that endpoint failing; the others still count
                 failed.append(f"{name} ({type(e).__name__})")
                 log.warning("%s fetch failed: %s", name, type(e).__name__)
-                if only_with_fills and name == "tradebook":
+                if want and name == "tradebook":
                     return {}
                 continue
-            if only_with_fills and name == "tradebook" and not fetched[name]:
+            if want and name == "tradebook" and not want(fetched[name]):
                 return {}
             snap = {"fetchedAt": started, "endpoint": name, "rows": fetched[name]}
             write_text_atomic(home / "snapshots" / f"{name}_{today}.json", json.dumps(snap))
     except LoginFailed as e:
-        if only_with_fills:  # a holiday: no failed row (the risk gate reads the newest), the next trigger tries again
-            log.warning("holiday check: %s", e)
+        if want:  # a holiday or an ok day: no failed row (the risk gate reads the newest); the next trigger tries again
+            log.warning("tradebook check: %s", e)
             return {}
         report.error = str(e)
         record([], "failed", {"error": str(e)})

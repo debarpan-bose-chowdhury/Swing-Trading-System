@@ -33,3 +33,5 @@ strategy's.
 - The buy window ends only on a rebalance day: the risk run marks its Valued event `rebalance: true` on a day with weekly
   targets, so a daily valuation does not close the window early. A Valued event written before that flag existed is not a
   rebalance day, so an older intent's window runs to its expiry.
+- The one more trading day is a full one: a weekday that is not a special session, so a Muhurat hour (on Diwali or a weekend)
+  does not use it up.

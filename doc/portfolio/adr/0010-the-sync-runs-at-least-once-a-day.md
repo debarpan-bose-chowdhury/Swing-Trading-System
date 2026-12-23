@@ -29,7 +29,8 @@ environment's own `portfolio\.venv\Scripts\python.exe`).
 - does nothing on a non-trading day or a day already synced, so the retries after a good sync cost one check each (amended
   23 Dec 2026, Deba's choice: on an NSE holiday that is a weekday it logs in and reads the tradebook, and syncs only if
   something traded, since MCX and NCO can trade that evening; a special-session day, such as Muhurat, stays partial until
-  the 23:58 run, so its evening trades are read the same day);
+  the 23:58 run, so its evening trades are read the same day; and the 23:58 run reads the tradebook even on a day already
+  synced and syncs again only when a fill came in since, such as an MCX trade after 23:30);
 - mails its lines to the mail block of `mailFile` (the app's digest settings) when it ran, unless the same status and lines
   went in the last mail sent (`<home>\last_mail.json`); a mail that could not be sent is tried again on the next run.
 

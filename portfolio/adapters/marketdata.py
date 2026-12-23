@@ -89,9 +89,10 @@ class StoreActions:
         return bool(self.md.calendar().is_special_day(day))
 
     def next_trading_day(self, day: str) -> str:
-        """The first trading day after day."""
+        """The first full trading day after day: a weekday that is not a special session. A special session (Muhurat, an hour
+        on Diwali, or a weekend session) is not the one more trading day a stock that left the buy list keeps: core.routing."""
         d = date.fromisoformat(day) + timedelta(days=1)
-        while not self.is_trading_day(d.isoformat()):
+        while d.weekday() >= 5 or self.is_special_day(d.isoformat()) or not self.is_trading_day(d.isoformat()):
             d += timedelta(days=1)
         return d.isoformat()
 
