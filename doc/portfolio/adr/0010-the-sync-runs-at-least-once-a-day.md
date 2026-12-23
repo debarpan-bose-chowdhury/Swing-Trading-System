@@ -26,7 +26,10 @@ environment's own `portfolio\.venv\Scripts\python.exe`).
 
 - before `syncAfter` (default 15:45 IST) does nothing and exits 0: the day's tradebook is not final before the close;
 - exits 0 when busy (another writer holds the lock) or not ready (no market data store yet), so the next trigger retries;
-- does nothing on a non-trading day or a day already synced, so the retries after a good sync cost one check each;
+- does nothing on a non-trading day or a day already synced, so the retries after a good sync cost one check each (amended
+  23 Dec 2026, Deba's choice: on an NSE holiday that is a weekday it logs in and reads the tradebook, and syncs only if
+  something traded, since MCX and NCO can trade that evening; a special-session day, such as Muhurat, stays partial until
+  the 23:58 run, so its evening trades are read the same day);
 - mails its lines to the mail block of `mailFile` (the app's digest settings) when it ran, unless the same status and lines
   went in the last mail sent (`<home>\last_mail.json`); a mail that could not be sent is tried again on the next run.
 

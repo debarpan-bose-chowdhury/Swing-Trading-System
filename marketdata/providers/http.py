@@ -94,7 +94,7 @@ class HttpClient:
         session: requests.Session | None = None,
         home_url: str = NSE_HOME,
         clock: Callable[[], float] | None = None,
-        body_error: Callable[[dict], str | None] | None = None,
+        body_error: Callable[[object], str | None] | None = None,
     ):
         self.source = source
         self.bucket = bucket
@@ -121,7 +121,7 @@ class HttpClient:
         self._succeeded(resp, safe, seconds)
         return resp.content
 
-    def post_json(self, url: str, body: object, headers: dict) -> dict:
+    def post_json(self, url: str, body: object, headers: dict) -> dict | list:
         resp, safe, seconds = self._call("POST", url, body=body, headers=headers, check_body=True)
         try:
             data = resp.json()

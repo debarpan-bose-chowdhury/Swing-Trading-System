@@ -119,3 +119,85 @@ def test_an_outage_is_never_logged_as_a_holiday(tmp_path, cfg):
     assert (again.status, store.mark("backfillFrom")) == ("ok", "2026-09-01") and logged(store) == []
     assert sorted(a[0] for a in src["nse_files"].asked("bars")) == sorted(down)  # only the holes are asked
     assert run_update(cfg, ist(LAST, "23:00"), src, store, env={}).status == "ok"
+
+
+def test_a_year_no_source_lists_gets_its_holidays_from_the_day_files(tmp_path, cfg, monkeypatch):
+    """The holiday master starts in 2011: before that a weekday holiday counted as a session, and the index pass logged it
+    index_missing (268 on the 2007 fill). A day_missing day with no index bar either, of a year before HOLIDAY_LISTS_FROM with no
+    stored calendar day, is now stored as a holiday."""
+    from marketdata.services import reference
+
+    monkeypatch.setattr(reference, "HOLIDAY_LISTS_FROM", 2027)  # the fake market's year stands for one before 2011
+    cfg["historyStart"] = "2026-09-01"
+    store, src = setup(tmp_path, ["2026-11-10", "2026-11-12"])
+    market = src["nse_files"].market
+    index = market.index
+    market.index = lambda name, start, end: index(name, start, end).query("date != '2026-11-10'")  # 11-12: an index bar, so a session
+    for s in src.values():
+        if hasattr(s, "holidays"):
+            s.holidays = lambda year: {}  # no source lists this year
+    r = run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
+    cal = store.calendar()
+    assert cal.get("2026-11-10") == "holiday" and "2026-11-12" not in cal  # 11-12 had index bars: a session, not a holiday
+    assert any(n.strip().startswith("holidays: ") and "inferred from the day files for 2026" in n for n in r.summary.splitlines())
+
+
+def test_a_year_with_a_stored_calendar_day_or_from_2011_gets_no_inferred_holiday(tmp_path, cfg, monkeypatch):
+    from marketdata.services import reference
+
+    cfg["historyStart"] = "2026-09-01"
+    store, src = setup(tmp_path, ["2026-11-10"])
+    market = src["nse_files"].market
+    index = market.index
+    market.index = lambda name, start, end: index(name, start, end).query("date != '2026-11-10'")
+    for s in src.values():
+        if hasattr(s, "holidays"):
+            s.holidays = lambda year: {}
+    run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})  # 2026 is after HOLIDAY_LISTS_FROM: a list that failed
+    assert "2026-11-10" not in store.calendar()
+    monkeypatch.setattr(reference, "HOLIDAY_LISTS_FROM", 2027)
+    with store.hold(), store.write(None, 99) as w:
+        w.set_calendar({"2026-01-26": "holiday"})  # the year has a list
+    run_backfill(cfg, "2026-09-01", None, src, store, now=ist(LAST), env={})
+    assert "2026-11-10" not in store.calendar()
+
+
+def test_days_whose_bar_was_refused_are_asked_again_once_the_stock_is_let_in(tmp_path, cfg):
+    """28 ETFs were refused on the 2007 fill (an ISIN change read as another security), so their bars of those days were left out
+    while the days counted as stored. The next backfill asks those days again and, the stock let in, stores their bars."""
+    store, src, symbol, real, refused = _refused_fill(tmp_path, cfg)
+    src["nse_files"].market.instruments = real  # the fix lets it in
+    clear(src)
+    fixed = run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
+    assert fixed.sessions == refused
+    sid = int(store.instruments("equity").query("symbol == @symbol").instrument_id.iloc[0])
+    assert set(refused) <= store.bar_dates("2026-11-02", LAST, [sid])
+
+
+def test_a_stock_refused_for_good_is_asked_again_once(tmp_path, cfg):
+    store, src, _, _, refused = _refused_fill(tmp_path, cfg)
+    clear(src)
+    assert run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={}).sessions == refused  # refused again
+    clear(src)
+    assert run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={}).sessions == []
+
+
+def _refused_fill(tmp_path, cfg):
+    """A fill in which one stock, held before, is refused from 2026-11-16 on (its ISIN now an index's, as an ETF's new ISIN was read
+    as another security): (store, sources, its symbol, the real instrument lists, the days refused)."""
+    from marketdata.core.models import Instrument
+    from marketdata.services.run import next_run_id
+
+    cfg["historyStart"] = "2026-09-01"
+    store, src = setup(tmp_path)
+    market = src["nse_files"].market
+    odd, real, symbol, changed = "INE777X01019", market.instruments, market.symbol(3, LAST), "2026-11-16"
+    with store.hold(), store.write(None, next_run_id(store)) as w:
+        w.upsert_instruments([Instrument(symbol="ODDIDX", kind="index", isin=odd)])
+    market.instruments = lambda day: [
+        Instrument(symbol=symbol, kind="equity", isin=odd, series="EQ") if i.symbol == symbol and day >= changed else i for i in real(day)
+    ]
+    run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
+    refused = sorted(set(store.issues(kinds=["bars_refused"]).query("symbol == @symbol").date))
+    assert refused and refused[0] == changed and symbol in set(store.instruments("equity").symbol)
+    return store, src, symbol, real, refused

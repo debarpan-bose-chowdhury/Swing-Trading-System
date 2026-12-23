@@ -39,6 +39,31 @@ def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = Tr
     run.calendar.current = Calendar(run.store.calendar())
 
 
+HOLIDAY_LISTS_FROM = 2011  # the first year NSE's holiday master lists; before it a weekday holiday is told from the files
+
+
+def inferred_holidays_step(run: Run) -> None:
+    """Holidays of the years before HOLIDAY_LISTS_FROM, which no source lists, told from the files: a weekday no day file had any
+    stock bar for while the next session had (issue day_missing) and no index file had a bar for either. Stored as holidays, so later
+    runs don't ask for it or count it as a hole. A year with any stored calendar day is left alone, and a year from
+    HOLIDAY_LISTS_FROM on never gets one this way: its holiday list may only have failed to download this run."""
+    missing = run.store.issues(None, kinds=["day_missing"])
+    listed = {d[:4] for d in set(run.store.calendar()) - set(missing.date)}  # a year this step filled in part goes on being filled
+    candidates = {d for d in missing.date if int(d[:4]) < HOLIDAY_LISTS_FROM and d[:4] not in listed}
+    if not candidates:
+        return
+    indices = [int(i) for i in run.store.instruments("index").instrument_id]
+    traded = run.store.bar_dates(min(candidates), max(candidates), indices) if indices else set()
+    days = dict.fromkeys(sorted(candidates - traded), "holiday")
+    if not days:
+        return
+    with run.write(None, data=False) as w:
+        w.set_calendar(days)
+    run.calendar.current = Calendar(run.store.calendar())
+    years = sorted({d[:4] for d in days})
+    run.notes.append(f"holidays: {len(days)} inferred from the day files for {', '.join(years)} (no source lists them)")
+
+
 def instruments_step(run: Run) -> None:
     """The instrument list as of the newest final session, once per session (run mark instruments; the day pass sets it when it
     stores that session's list). It waits while a whole-market day pass hasn't stored the sessions before the newest: stored first,

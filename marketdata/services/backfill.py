@@ -34,7 +34,7 @@ from marketdata.services import mailer, reference, steps, symbols
 from marketdata.services.actions import fetch_actions, store_actions
 from marketdata.services.daypass import day_pass
 from marketdata.services.history import FIRST_DAY, shift
-from marketdata.services.run import CallLog, Run, RunResult, StepFailed, busy
+from marketdata.services.run import CallLog, Progress, Run, RunResult, StepFailed, busy
 from marketdata.services.update import _aware, open_store, sources_for
 from marketdata.storage.duckdb_store import Store
 
@@ -99,6 +99,7 @@ def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources: So
             run.step("stockBars", lambda: stock_pass(run, start))
             run.step("dailyBarsReach", lambda: reach_check(run, start))
             run.step("indexBars", lambda: index_pass(run, list(cfg["indices"]), start))
+            run.step("inferredHolidays", lambda: reference.inferred_holidays_step(run))
             run.step("corporateActions", lambda: actions_pass(run, start))
             run.step("totalReturn", lambda: reference.tri_step(run, start=start))
             stored = store.last_session("bars")
@@ -166,8 +167,31 @@ def bars_by_day(run: Run, start: str) -> None:
     if first > run.newest:
         return
     have = run.store.bar_dates(first, run.newest) | set(run.store.issues(first, kinds=["day_missing"]).date)
+    have -= refused_days(run, first)
     days = [d for d in run.calendar.sessions_between(day_before(first), run.newest) if d not in have]
     day_pass(run, days, run.router_for({"dailyBars": names}))
+
+
+def refused_days(run: Run, first: str) -> set[str]:
+    """The sessions from first on whose bar of a stock was left out (issue bars_refused: its instrument was refused that day) where
+    the store now holds that stock but not that bar: a fix that lets the instrument in (an ETF whose ISIN changed) makes the next
+    backfill ask those days again. Each is asked again once: a (stock, day) refused by more than one run is left out, so a stock
+    refused for good doesn't make every backfill read its days again. A stock the store doesn't hold at all is not asked."""
+    refused = run.store.issues(first, kinds=["bars_refused"])
+    if refused.empty:
+        return set()
+    runs = refused.groupby(["symbol", "date"]).run_id.nunique()
+    refused = refused.set_index(["symbol", "date"]).loc[runs[runs == 1].index].reset_index()
+    if refused.empty:
+        return set()
+    held = run.store.instruments("equity")
+    ids = dict(zip(held.symbol, held.instrument_id, strict=True))
+    wanted = refused[refused.symbol.isin(ids)]
+    if wanted.empty:
+        return set()
+    stored = run.store.bars([int(ids[s]) for s in set(wanted.symbol)], first, run.newest)
+    have = set(zip(stored.symbol, stored.date, strict=True))
+    return {d for s, d in zip(wanted.symbol, wanted.date, strict=True) if (s, d) not in have}
 
 
 def reach_check(run: Run, start: str) -> None:
@@ -203,9 +227,10 @@ def stock_pass(run: Run, start: str) -> None:
     segments = [(s, day_before(e)) for s, e in zip(bounds, cuts, strict=False)] + [(bounds[-1], stop)]
     router = run.router_for({"dailyBars": names})
     count = 0
-    for symbol in sorted(run.store.instruments("equity").symbol):
-        if symbol <= done:
-            continue
+    todo = [s for s in sorted(run.store.instruments("equity").symbol) if s > done]
+    progress = Progress(f"stockBars {', '.join(names)} {start} .. {stop}{f' (resumed after {done})' if done else ''}", len(todo))
+    for symbol in todo:
+        progress.tick(symbol)
         frames, rejections = [], []
         for s, e in segments:
             try:
@@ -233,7 +258,9 @@ def index_pass(run: Run, names: list[str], start: str) -> None:
     the step fails only when none did."""
     failed = []
     spans = chunks(start, run.newest)
+    progress = Progress("indexBars years", len(spans))
     for s, e in spans:
+        progress.tick(s[:4])
         try:
             steps.index_step(run, names, start=s, end=e)
         except StepFailed as exc:
@@ -267,7 +294,9 @@ def actions_pass(run: Run, start: str) -> None:
     failed = []
     for spans in passes if bulk else []:
         checked, found = [], 0
+        progress = Progress(f"corporateActions {', '.join(bulk)} years", len(spans))
         for s, e in spans:
+            progress.tick(s[:4])
             batches, rejections = fetch_actions(run, s, e, symbols, names=bulk, pad_from=s)
             with run.write(None, data=bool(batches)) as w:
                 run.log_rejections(w, rejections)
@@ -286,6 +315,7 @@ def actions_pass(run: Run, start: str) -> None:
     checked = (span[0], span[1]) if len(span) == 2 else None
     upto = min(day_before(checked[0]), through) if checked else through  # never keyed on the newest session, which moves daily
     if per and start <= upto:
+        log.info("corporateActions: %s for %d stocks, %s .. %s", ", ".join(per), len(symbols), start, upto)
         batches, rejections = fetch_actions(run, start, upto, symbols, names=per)
         stored = 0
         with run.write(None, data=bool(batches)) as w:
