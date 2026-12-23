@@ -18,10 +18,11 @@ permissions:
 #
 # Two images are built from this repo (both Python):
 #   swing-trading-system  role=service  HTTPS health service, staged, DAST-scanned and deployed
-#   swing-trading-market  role=batch    Ticker Data System stages; built, smoke-run and scanned only
+#   swing-trading-market  role=batch    market data module (python -m marketdata); built, smoke-run and scanned only
 #   swing-trading-analyst role=batch    Stock Analyst stages; same handling as the market image
 #   swing-trading-risk    role=batch    Risk Manager stages; same handling as the market image
-#                                       (all three run from Windows Task Scheduler, so nothing is deployed)
+#                                       (the analyst and risk images run from Windows Task Scheduler; the market data update
+#                                       runs natively, so nothing is deployed)
 # `images` cannot be shared through `env` at job level, so each job below lists what it needs.
 jobs:
   ci:
@@ -49,7 +50,7 @@ jobs:
           {"name": "swing-trading-system", "language": "python", "dockerfile": "Dockerfile",
            "role": "service", "compose-service": "app", "health-url": "https://localhost:8080/health"},
           {"name": "swing-trading-market", "language": "python", "dockerfile": "Dockerfile.market",
-           "role": "batch", "smoke-command": "python -m app.market.updator --check"},
+           "role": "batch", "smoke-command": "python -m marketdata --help"},
           {"name": "swing-trading-analyst", "language": "python", "dockerfile": "Dockerfile.analyst",
            "role": "batch", "smoke-command": "python -m app.analyst.signals --check"},
           {"name": "swing-trading-risk", "language": "python", "dockerfile": "Dockerfile.risk",

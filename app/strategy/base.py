@@ -5,7 +5,7 @@ from typing import Literal, Protocol
 
 import pandas as pd
 
-from app.market.tradingcal import Calendar
+from app.shared.market import Calendar
 
 
 @dataclass(frozen=True)

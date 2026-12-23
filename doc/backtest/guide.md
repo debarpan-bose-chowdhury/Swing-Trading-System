@@ -20,10 +20,10 @@ uv sync --project backtest
 uv run --project backtest python -m backtest.run --check
 ```
 
-`backtest/pyproject.toml` depends on the root project (editable) plus numpy, pandas and pyarrow. `run --check` validates
+`backtest/pyproject.toml` depends on the root project (editable; it brings duckdb for the market data store) plus numpy, pandas and pyarrow. `run --check` validates
 `backtest/config/backtest.json`, the compat and compare overlays and everything a run checks before it starts (the app configs,
-the strategy, the point-in-time universe and the sessions), says where the holdout starts and whether a Nifty 50 TRI is
-imported. It needs no network and writes nothing; like a run, it exits 3 when stored data or the point-in-time universe is missing.
+the strategy, the market data store and its index, and the sessions), says where the holdout starts and whether a Nifty 50 TRI
+is stored. It needs no network and writes nothing; like a run, it exits 3 when the market data store or its index is missing.
 
 Tests (offline, synthetic data):
 
@@ -33,38 +33,38 @@ uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest
 
 ## 2. Prepare data on Beast
 
-The full price history lives on Beast. The backtest reads the Ticker Data System's store under `app/data/market` (prices and
-the `^NSEI` index) and writes everything it derives to `backtest/data/` (git-ignored).
-
-### 2.1 The point-in-time universe (once, then when you want newer data)
-
-Needs a machine that can reach NSE.
+The backtest reads everything from the market data store (`marketdata/`, see `doc/marketdata/guide.md`): prices, the `^NSEI`
+index, the point-in-time universe, dividends, the trading calendar and the Nifty 50 TRI. It writes everything it derives to
+`backtest/data/` (git-ignored). Fill the store once, then the daily update keeps it current:
 
 ```
-uv run --project backtest python -m backtest.bhav --probe           # one file of each bhavcopy format; must pass first
-uv run --project backtest python -m backtest.bhav --download        # slow, resumable
-uv run --project backtest python -m backtest.bhav --build
-uv run --project backtest python -m backtest.universe --links
-uv run --project backtest python -m backtest.universe --validate-adjust
-uv run --project backtest python -m backtest.universe --build-pit   # -> backtest/data/pit/
+uv run --project marketdata python -m marketdata backfill     # once: history from 2007-09-17, slow, resumable
+uv run --project marketdata python -m marketdata update       # daily (the scheduled task runs it)
+uv run --project backtest python -m backtest.checks --check   # is the store there
 ```
 
-`universe.mode` is `"pit"` by default and needs `universe.adjustValidated: true` (shipped true; set it false and re-run
-`--validate-adjust` if the split detector changes). `backtest.universe --tune-adjust` scores the split detector against
-Yahoo's split list; `backtest.bhav --crosscheck` compares Yahoo with NSE.
+A locked run (one that ends before the holdout) reads prices and dividends adjusted as of the day before the holdout start, so a
+split or dividend inside the holdout changes nothing in the in-sample run. Runs made before the move to the store used
+other adjustments, so their results move once on purpose; HPO studies made before the move get new data fingerprints once, and
+resuming them is refused (`doc/marketdata/adr/0006-frozen-in-sample-prices.md`).
+
+### 2.1 The point-in-time universe
+
+`universe.mode` is `"pit"` by default: the store ranks each date's names by liquidity with the band sizes of
+`app/config/config.json`'s filter block and `universe.rankWindow`, `rankMinObs`, `scopeTop` and `excludePattern` in
+`backtest.json`. No build step is needed. With `scopeTop` the scope is chosen from every month end the store holds, later ones
+included: a look-ahead kept from the old builder for parity, and an open question for Deba. `"today"` uses today's live
+buckets for the whole history.
 
 ### 2.2 Dividends
 
-```
-uv run --project backtest python -m backtest.prep --dividends       # Yahoo dividends and splits (network) -> backtest/data/dividends.csv
-```
-
-Without this file a run credits no dividends and its report carries the label "No dividends file".
+Cash dividends come from the store's corporate actions. Without any for the run's names a run credits no dividends and its
+report carries the label "No dividends in the market data store for these names: no dividends credited".
 
 ### 2.3 Scan the data before a long run
 
 ```
-uv run --project backtest python -m backtest.prep --scan
+uv run --project backtest python -m backtest.checks --scan
 ```
 
 Offline. Writes `backtest/data/data_report.json` and `backtest/data/anomalies.csv`. Read `calendar.noIndexRow` in the JSON:
@@ -76,28 +76,29 @@ run stop it ("no benchmark row for <first> to <last>", see Troubleshooting); suc
 
 ### 2.4 The benchmark: Nifty 50 TRI
 
-Download the Nifty 50 total-return index history as CSV from niftyindices.com (by hand), then import it:
+The daily market data update fetches the Nifty 50 total-return index from niftyindices.com. When that fetch fails, download the
+history as CSV from niftyindices.com by hand and import it:
 
 ```
-uv run --project backtest python -m backtest.prep --benchmark <path to the CSV>
+uv run --project marketdata python -m marketdata import-tri <path to the CSV>
 ```
 
 The CSV needs a `Date` column and a `Total Returns Index` or `Close` column (header case and spaces are ignored; when both
-exist the total-return column is used). The import writes `backtest/data/benchmark/nifty50_tri.parquet`. It refuses (nothing
-written) a file with an unreadable date, a missing or non-positive close, two closes on one date, or a gap of more than 5
-trading sessions between two rows.
+exist the total-return column is used). The import refuses (nothing stored) a file with an unreadable date, a missing or
+non-positive close, two different closes on one date (an exact repeated row is dropped), or no rows.
 
-A run also refuses a TRI that is too short or stale: the TRI must cover the run's first and last session, at most 5 sessions
-short at either end; otherwise the run stops before anything is opened or recorded. Re-import a newer CSV when you add data.
-With no TRI imported, runs compare with the Nifty 50 price index and say so ("this understates the benchmark"), and
-`--open-holdout` is refused: the pass rule is "beats the Nifty 50 TRI", so the one-time opening is never spent against the
-price index. Import the TRI first.
+A run refuses a TRI that is too short, stale or has a hole: the TRI must cover the run's first and last session, at most 5
+sessions short at either end, with no more than 5 sessions in a row missing inside it; otherwise the run stops before anything
+is opened or recorded. Import a newer CSV when you add data. With no TRI stored, runs compare with the Nifty 50 price index and
+say so ("this understates the benchmark"), and `--open-holdout` is refused: the pass rule is "beats the Nifty 50 TRI", so the
+one-time opening is never spent against the price index. Import the TRI first.
 
 ### 2.5 Optional: the surveillance proxy
 
-Off by default (`surv.proxy: false`; reports say "Surveillance NOT modelled"). `backtest.surv_proxy --snapshot` keeps the app's
-surveillance lists, `--calibrate` scores thresholds against them; fill `surv.circuit` and `surv.thin` from its output and set
-`surv.proxy: true`. Reports then say "PROVISIONAL".
+Off by default (`surv.proxy: false`; reports say "Surveillance NOT modelled"). `backtest.surv_proxy --snapshot` writes each day's
+surveillance lists the market data store holds to `backtest/data/surveillance/`, `--calibrate` scores thresholds against them; fill
+`surv.circuit` and `surv.thin` from its output and set `surv.proxy: true`. Reports then say "PROVISIONAL". NSE serves today's lists
+only, so the store holds them from the day its daily update began keeping them, and each snapshot names a stock as it was that day.
 
 ## 3. Run
 
@@ -201,7 +202,7 @@ holdout is: an `--overlay` that changes `evaluation.holdoutFile` or `evaluation.
   are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.
 - **Open once per strategy.** `--open-holdout` runs through the end of the data, scores the holdout against the taxed Nifty 50
   TRI and records the opening (date, strategy version, config hash, result) under the strategy's label (`strategy.label`,
-  else `strategy.name`). It needs the imported TRI (section 2.4): without it the opening is refused before anything is pinned
+  else `strategy.name`). It needs the stored TRI (section 2.4): without it the opening is refused before anything is pinned
   or recorded.
 - **Reopen with a reason.** A second opening for the same label is refused unless you give
   `--reopen-holdout "<reason>"`. The opening number and the reason appear on the report's first line.
@@ -282,7 +283,7 @@ cut from one run, the benchmark (TRI or price index), that the verdict's tax is 
 | `SHADOW_NO_OPEN:<name>` | No usable open on the fill session; the order is retried until it expires. |
 | `SHADOW_SHORTFALL:<name>` | A buy cost more than the cash after charges and was cut to what cash covered. |
 | `INDEX_ROW_ON_CLOSED_DAY:<date>` | The index has a row on a day the NSE calendar calls closed (not simulated). |
-| `BENCH_GAP:<date>` | The Nifty index has no row for this trading day; the previous close was used (for the price-index benchmark, the regime and the NAV row; an imported TRI keeps its own dates). The day is still simulated. A label lists the dates. Gaps before the run's start are carried too but are not sessions, so they raise no warning. More than 5 in a row that reach the run stop it. |
+| `BENCH_GAP:<date>` | The Nifty index has no row for this trading day; the previous close was used (for the price-index benchmark, the regime and the NAV row; a stored TRI keeps its own dates). The day is still simulated. A label lists the dates. Gaps before the run's start are carried too but are not sessions, so they raise no warning. More than 5 in a row that reach the run stop it. |
 | `ATR_UNAVAILABLE`, `LIQUIDITY`, `CAP_NOT_REACHED` | Raised by the live rules: no ATR stop that session; a sell above the liquidity limit; a cap needed a trim below the minimum order size. |
 
 ## 8. Adding a strategy
@@ -376,27 +377,23 @@ path) that the live `risk.json` or `analyst.json` does not have, apart from the 
 | `surv` | `proxy`, `circuit`, `thin` | `false`, thresholds `null` | The surveillance proxy (section 2.5). |
 | `overrides` | `risk`, `analyst` | `{}` | In-memory edits of `app/config/risk.json` and `analyst.json` (`app/config` is never written). Costs: `overrides.analyst.costs`. |
 | `universe` | `mode` | `"pit"` | `"pit"` (point-in-time) or `"today"` (today's names). |
-| | `adjustValidated` | `true` | `pit` is refused while false. |
-| | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope. |
-| | `symbolMap`, `excludePattern`, `symbolChange`, `adjust` | see the file | Symbol links, excluded series, NSE symbol-change layout, split detector. |
+| | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope (section 2.1). |
+| | `excludePattern` | `-RE\d*$` | A regular expression: names that match are left out of the universe. |
 | `compute` | `workers` | `8` | Processes for `--compare` (1 to 8; the pool never has more processes than cases). |
-| `prep` | `dividendsFrom`, `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Dividend fetch start and anomaly-scan thresholds. |
-| `bhav` | | see the file | NSE bhavcopy URLs, columns, series kept, client and cross-check settings. |
-| `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go and inputs come from. |
+| `prep` | `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Anomaly-scan thresholds (`backtest.checks --scan`). |
+| `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go and inputs come from. Market data comes from the store in `MARKETDATA_HOME`. |
 
 ## 10. Troubleshooting
 
 | Message or symptom | What to do |
 |---|---|
-| `no benchmark row for <first> to <last>: <n> consecutive trading days, more than BENCHMARK_MAX_GAP (5)` | The stored `^NSEI` index misses more than 5 NSE trading days in a row (shorter gaps are carried with `BENCH_GAP`). `prep --scan` lists every missing day (`calendar.noIndexRow`). Fill the index data through the Ticker Data System, start after the gap (`--start`), or, for that run only, use the old engine's dates (an overlay with `{"engine": {"compat": true}}`; the report labels it). |
+| `no benchmark row for <first> to <last>: <n> consecutive trading days, more than BENCHMARK_MAX_GAP (5)` | The stored `^NSEI` index misses more than 5 NSE trading days in a row (shorter gaps are carried with `BENCH_GAP`). `backtest.checks --scan` lists every missing day (`calendar.noIndexRow`). Fill the index through the market data module (`python -m marketdata status` shows what is missing), start after the gap (`--start`), or, for that run only, use the old engine's dates (an overlay with `{"engine": {"compat": true}}`; the report labels it). |
 | `the end <date> is on or after the holdout start <date>: the holdout is locked` | Pick an earlier `--end`, or open the holdout (section 6). |
 | `the holdout has already been opened <n> time(s) for strategy '<label>'` | Add `--reopen-holdout "<reason>"`, or run under a new `strategy.label`. |
-| `--open-holdout needs the Nifty 50 TRI: none is imported ...` | Import the TRI first (`prep --benchmark FILE`, section 2.4), then open the holdout. |
-| `the imported Nifty 50 TRI (...) does not cover the run's span` | Re-import a TRI CSV that covers the data (`prep --benchmark`), or choose `--start`/`--end` inside it. |
-| `no point-in-time universe: run ... --build-pit first` (exit 3) | Build the universe (section 2.1), or run today's names with `--overlay backtest/config/compare/today.json`. |
-| `<path>.csv: not a price file: no ... column` or `<path>.csv: the date '...' is not YYYY-MM-DD` | A stored price file is malformed; the run is refused before anything is written. Fetch that ticker again through the Ticker Data System, or restore the file. |
-| `<ticker>: dropped <n> row(s) of <path> with an empty or non-numeric field or a price of 0 or less` (a warning) | Those rows are left out of the run and the rest of the file is used. A clean store gives none; re-fetch the ticker if the count is more than a stray row. |
-| `universe.mode is 'pit' but universe.adjustValidated is false` | Run `backtest.universe --validate-adjust`, then set it true. |
+| `--open-holdout needs the Nifty 50 TRI: none is stored ...` | Store the TRI first (`python -m marketdata import-tri FILE`, section 2.4), then open the holdout. |
+| `the stored Nifty 50 TRI (...) does not cover the run's span` | Import a TRI CSV that covers the data (`python -m marketdata import-tri FILE`), or choose `--start`/`--end` inside it. |
+| `no market data store at ...` or `no stored prices or no NIFTY 50 index in the market data store` (exit 3) | Fill the store: `python -m marketdata backfill` (section 2). |
+| `the store at ... is at schema ...` | A pull brought a store migration: run `python -m marketdata update` once. |
 | `<file>: <key>: unknown key` (or `--set: <key>: unknown key`) | A misspelt or removed key: fix it, or drop it (section 9). Charges and slippage are the analyst's costs (`overrides.analyst.costs`); circuit locks are `execution.circuitBandPct` (ADR 9). |
 | `execution.slippage: model sqrt needs k ...` | Give `k` in bps for every bucket. |
 | `unknown strategy '<name>'; known: ...` | Register the strategy (section 8) or fix `strategy.name`. |
@@ -407,4 +404,4 @@ path) that the live `risk.json` or `analyst.json` does not have, apart from the 
 | A run stops trading and sits in cash for years (flat NAV, no fills) | Not an engine fault: the live rules can get stuck. After a drop of 15% or more the ladder caps investment at 50%; with about ₹3 lakh that budget split across the picks gives orders under `sizing.minNewOrderInr` (₹25,000), so every buy is `BELOW_MIN_NOTIONAL`. Once the book is all cash the NAV cannot rise, the drawdown stays above 15% and the ladder never steps back. The Beast run of 13 Dec 2026 hit this on the calendar clock from April 2013; compat avoided it only because it held stocks when it crossed 15%. To see how a run behaves without it, lower the minimum for that run (`--set risk.sizing.minNewOrderInr=...`); the live value is unchanged. |
 | `strategy <name> records no NAV` | The strategy's `nav_row` lacks `nav`. |
 | `risk buckets ... differ from the universe buckets` | The risk config's buckets and the analyst composition (with overrides) must name the same buckets. |
-| A TRI import refused for a gap | The CSV misses more than 5 trading sessions somewhere; download the full history again. |
+| A run refused for a hole in the TRI | The stored TRI misses more than 5 sessions in a row inside the run's span; import a CSV with the full history (`python -m marketdata import-tri FILE`). |

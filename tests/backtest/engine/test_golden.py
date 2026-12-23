@@ -15,7 +15,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.tradingcal import Calendar
 from backtest import dividends, pit, surv_proxy
 from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
@@ -275,7 +274,7 @@ class Wiring(Engine):
                 orders = [Order("L1", "LargeCap", "BUY", 10, "TEST")] if len(self.seen) == 1 else []
                 return Decision(orders, {"date": view.asof, "cash": view.cash}, ["W"])
 
-        feed, cal = Feed(self.data), Calendar(self.risk["paths"]["calendar"])
+        feed, cal = Feed(self.data), self.md.calendar()
         ledger, strategy = Ledger(CAPITAL, paise=True), BuyOnce()
         sessions = clock.sessions(cal, feed, self.start, self.days[405], compat=False)
         calls = []
@@ -300,7 +299,7 @@ class Wiring(Engine):
                 from app.strategy.base import Decision
                 return Decision([], {"date": view.asof, "cash": view.cash}, [])
 
-        feed, cal = Feed(self.data), Calendar(self.risk["paths"]["calendar"])
+        feed, cal = Feed(self.data), self.md.calendar()
         sessions = clock.sessions(cal, feed, self.start, self.days[403], compat=False)
         r = loop.run(feed, Idle(), Broker(5, Models(self.risk["costs"])), Ledger(CAPITAL, paise=True), sessions, None,
                      surv_proxy.no_surveillance, cal)

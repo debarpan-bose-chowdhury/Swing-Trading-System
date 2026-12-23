@@ -3,14 +3,13 @@
 import copy
 import unittest
 from datetime import date
-from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
 from app.analyst import common, rankers, selector
-from app.market import tradingcal
 from app.risk import sizer
+from app.shared import market
 from tests.app.test_analyst_selector import CFG, RD, STRATEGY, names, panel, pick, rising, sel
 
 
@@ -93,7 +92,10 @@ class KeepRankTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
-    cal = tradingcal.Calendar(Path(__file__).resolve().parents[2] / "app" / "config" / "nse_calendar.json")
+    """The rule lives in marketdata (Calendar.scheduled; tests/marketdata/test_calendar.py holds B-2's once-a-month test): the app
+    reads it through app.shared.market. The 2026 holidays that move a week's rebalance date, not the whole NSE calendar."""
+
+    cal = market.Calendar({"2026-05-01": "holiday", "2026-12-25": "holiday"})
 
     def test_weekly_is_every_week_and_monthly_the_last_week_of_the_month(self):
         self.assertTrue(self.cal.scheduled("2026-10-23", "weekly"))
@@ -104,16 +106,6 @@ class ScheduleTests(unittest.TestCase):
         self.assertFalse(self.cal.scheduled("2026-04-24", "monthly"))  # 1 May is a holiday, so Thursday 30 Apr is April's last
         self.assertTrue(self.cal.scheduled("2026-04-30", "monthly"))
 
-    def test_monthly_is_once_a_month_over_the_real_calendar(self):
-        """B-2: every live rebalance date from 2005 to 2026; exactly one per month is scheduled, the month's last."""
-        mondays = [date(2005, 1, 3).toordinal() + 7 * i for i in range(1200)]
-        dates = [d for o in mondays if (d := self.cal.live_rebalance_date(date.fromordinal(o))) and d.year <= 2026]
-        months: dict[tuple[int, int], list[date]] = {}
-        for d in dates:
-            months.setdefault((d.year, d.month), []).append(d)
-        self.assertEqual(len(months), 22 * 12)
-        got = {m: [d for d in ds if self.cal.scheduled(d, "monthly")] for m, ds in months.items()}
-        self.assertEqual(got, {m: [ds[-1]] for m, ds in months.items()})
 
 
 class ValidationTests(unittest.TestCase):

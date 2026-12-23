@@ -16,11 +16,12 @@ import pandas as pd
 from app.analyst import common, journal, ledger
 from app.analyst.broker import BrokerError, LoginFailed
 from app.analyst.common import Report
-from app.market import registry
-from app.market.common import IST
+from app.shared.clock import IST
+from tests.app.store_helpers import bars, make_store, weekdays
 
 LOG = logging.getLogger("test.ledger")
 CFG = common.load_config()
+META = Path("app/config/config.json").read_text(encoding="utf-8")  # read before the tests change the working directory
 MON, TUE, WED, THU, FRI = (f"2026-09-{d}" for d in (21, 22, 23, 24, 25))
 
 
@@ -63,6 +64,17 @@ class FakeBroker:
 
 
 class Env(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(tmp.cleanup)
+        days = weekdays("2026-09-01", "2026-09-25")  # the stocks the store holds, and the calendar's one holiday
+        tracked = ["AAA", "BBB", "CCC", "BAJAJ-AUTO"]  # in the live SmallCap bucket all along; LEFT until 2026-09-22; PERSONAL never
+        caps = pd.concat([pd.DataFrame({"symbol": [*tracked, "LEFT"], "date": "2026-09-01", "market_cap": 2e11}),
+                          pd.DataFrame({"symbol": tracked, "date": "2026-09-22", "market_cap": 2e11})])  # fmt: skip
+        cls.md = make_store(Path(tmp.name), [bars(t, days) for t in (*tracked, "LEFT", "PERSONAL")], holidays=["2026-10-02"], caps=caps)
+        cls.addClassCleanup(cls.md.close)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -75,12 +87,8 @@ class Env(unittest.TestCase):
             "analyst": "data/analyst", "market": "data/market", "upstreamStorage": "data/storage", "metadataConfig": "config/config.json",
             "calendar": "config/cal.json", "seed": "config/seed.csv", "logs": "data/logs"}.items()}
         (self.root / "config").mkdir()
-        (self.root / "config/cal.json").write_text(json.dumps({"holidays": ["2026-10-02"], "specialSessions": []}))
+        (self.root / "config/config.json").write_text(META, encoding="utf-8")
         (self.root / "config/seed.csv").write_text("ticker,qty,entry_date,entry_price\n")
-        (self.root / "data/market").mkdir(parents=True)
-        reg = registry.load(self.root / "data/market/registry.csv")
-        registry.refresh(reg, dict.fromkeys(("AAA", "BBB", "CCC", "BAJAJ-AUTO"), "2026-09-01"))
-        registry.save(reg, self.root / "data/market/registry.csv")
         self.analyst = self.root / "data/analyst"
 
     def seed(self, text):
@@ -88,7 +96,7 @@ class Env(unittest.TestCase):
 
     def day(self, day, broker, force=False):
         report, now = Report("ledger"), at(day)
-        ledger.run(self.cfg, now, LOG, report, argparse.Namespace(force=force), broker=broker)
+        ledger.run(self.cfg, now, LOG, report, argparse.Namespace(force=force), broker=broker, md=self.md)
         if not report.quiet:
             common.write_status(self.cfg, report, now)
         return report
@@ -227,6 +235,53 @@ class LedgerRunTests(Env):
         self.assertTrue(self.book().empty)
         self.assertEqual(r.block["untracked"], ["CCC-EQ", "ZZZ-EQ"])
         self.assertEqual(self.fills().empty, True)
+
+    def test_a_holding_outside_the_buckets_is_untracked_unless_the_ledger_holds_it(self):
+        """Known = today's live buckets + the ledger's book and fills, not every stock the store holds (review I2): a personal holding
+        outside the buckets stays untracked; a position the strategy took stays tracked after its stock leaves the buckets."""
+        self.day(MON, FakeBroker(tradebook=[tb("LEFT-EQ", "BUY", 3, 100, "1")], holdings=[hold("LEFT-EQ", 3, 100), hold("PERSONAL-EQ", 5, 100)]))
+        r = self.day(TUE, FakeBroker(holdings=[hold("LEFT-EQ", 3, 100), hold("PERSONAL-EQ", 5, 100)]))  # LEFT left the buckets on TUE
+        self.assertEqual(r.block["untracked"], ["PERSONAL-EQ"])
+        self.assertEqual(list(self.book().index), ["LEFT"])
+
+    def test_a_pick_bought_after_its_stock_left_the_buckets_enters_the_book(self):
+        """The newest targets picked LEFT; it left the daily caps buckets on TUE, the day the ledger first records the buy. It is still
+        tracked (the kept targets' picks count), so it enters the book; PERSONAL stays untracked (review 2 I-A)."""
+        targets = self.analyst / "targets"
+        targets.mkdir(parents=True)
+        (targets / "targets_2026-09-18.json").write_text(json.dumps({"status": "ok", "buckets": {"SmallCap": {"selected": [{"ticker": "LEFT"}]}}}))
+        r = self.day(TUE, FakeBroker(tradebook=[tb("LEFT-EQ", "BUY", 3, 100, "1")], holdings=[hold("LEFT-EQ", 3, 100), hold("PERSONAL-EQ", 5, 100)]))
+        self.assertEqual(r.block["untracked"], ["PERSONAL-EQ"])
+        row = self.book().loc["LEFT"]
+        self.assertEqual((row.qty, row.avg_price, row.entry_date, row.entry_source), (3, 100.0, TUE, "FILLS"))
+
+    def test_a_seed_row_outside_todays_buckets_is_seeded_on_the_first_run(self):
+        """A seed row counts as tracked until seed.done, so a stock that left the buckets is still seeded (review 2 I-A)."""
+        self.seed("LEFT,10,2026-08-01,100\n")
+        r = self.day(TUE, FakeBroker(holdings=[hold("LEFT-EQ", 10, 100), hold("PERSONAL-EQ", 5, 100)]))
+        row = self.book().loc["LEFT"]
+        self.assertEqual((row.qty, row.avg_price, row.entry_date, row.entry_source), (10, 100.0, "2026-08-01", "SEED"))
+        self.assertEqual(r.block["untracked"], ["PERSONAL-EQ"])
+        self.assertFalse(any("Seed rows for untracked" in line for line in r.lines))
+
+    def test_a_seed_row_the_store_does_not_know_is_skipped_and_named(self):
+        """A seed typo (LEFTT for LEFT) is not booked: no SEED buy, no ESTIMATED sell, no journal row with made-up charges; the digest
+        names it, and the real holding stays untracked (review 3 I-C)."""
+        self.seed("LEFTT,10,2026-08-01,100\n")
+        r = self.day(TUE, FakeBroker(holdings=[hold("LEFT-EQ", 10, 100), hold("PERSONAL-EQ", 5, 100)]))
+        self.assertTrue(self.fills().empty)
+        self.assertTrue(self.journal().empty)
+        self.assertIn("Seed rows for untracked tickers ignored: LEFTT", r.lines)
+        self.assertFalse(any("MISSED_SELL" in line for line in r.lines))
+        self.assertEqual(r.block["untracked"], ["LEFT-EQ", "PERSONAL-EQ"])
+
+    def test_a_malformed_seed_file_still_fails_the_first_run(self):
+        """The ledger's first run refuses a seed file it can't read, naming it, and books nothing (review 3 m3: only signals warns)."""
+        (self.root / "config/seed.csv").write_text("")
+        with self.assertRaisesRegex(ValueError, "seed file"):
+            self.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 10, 100)]))
+        self.assertTrue(self.fills().empty)
+        self.assertFalse((self.analyst / "seed.done").exists())
 
     def test_series_suffix_matching_handles_hyphenated_symbols(self):
         self.day(MON, FakeBroker(tradebook=[tb("BAJAJ-AUTO-EQ", "BUY", 2, 9000, "1")], holdings=[hold("BAJAJ-AUTO-EQ", 2, 9000)]))

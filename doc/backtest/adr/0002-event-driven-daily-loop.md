@@ -44,3 +44,8 @@ Gaps in the warm-up before the run's start are carried the same way, so the regi
 `--start`; they are not sessions, so they raise no warning. A gap of more than 5 days wholly before the start is left as stored
 and does not stop a run that starts after it. Days before the index's first row or after its last stay outside the run. Compat
 mode is unchanged: it walks the index's own dates and carries nothing.
+
+## Note (2026-12-15): names after the move to the market data module
+
+The calendar is now the market data store's (`marketdata.core.calendar.Calendar`). `prep --scan` is `python -m backtest.checks
+--scan`, and `prep.BENCHMARK_MAX_GAP` is `backtest.data.BENCHMARK_MAX_GAP`. The behaviour above is unchanged.

@@ -6,6 +6,7 @@ from unittest.mock import ANY
 import pandas as pd
 
 from app.risk import ladder, monitor, sizer
+from marketdata.core.models import Action
 from tests.app.risk_helpers import FRIDAY, Env
 
 NAV = 700000.0
@@ -140,6 +141,8 @@ class FundingTests(Env):
         self.caps = ladder.caps(self.cfg, "BULL", 0)
 
     def buys(self, tgts, held=(), sells=None, topups=None, cash=NAV, nav=NAV, caps=None, cool=COOL):
+        if self.ctx.store is not self.md:  # a test priced a ticker after setUp: the store was rebuilt
+            self.ctx = self.context()
         return sizer.buys(self.ctx, list(held), sells or {}, cool, tgts, topups or {}, nav, cash, caps or self.caps)
 
     def blocked(self, tgts, **kw):
@@ -221,9 +224,9 @@ class FundingTests(Env):
         self.assertEqual(self.blocked([tgt(close=250.0)], cool=cool), [])
 
     def test_cooldown_compares_the_stop_day_in_todays_units_after_a_split(self):
-        split = "2026-09-17"  # 1:5: the stop day's 250 is 50 in the rebuilt adjusted history, and today's 55 is above it
-        closes = [250.0 if d < split else 55.0 for d in self.days]
-        self.price("ABC", closes=closes, adj=[c / 5 if d < split else c for d, c in zip(self.days, closes, strict=True)])
+        split = "2026-09-17"  # 1:5: the stop day's 250 is 50 in the store's adjusted history, and today's 55 is above it
+        self.store_actions.append(Action("ABC", split, "split", 5.0, None, "test"))
+        self.price("ABC", closes=[250.0 if d < split else 55.0 for d in self.days])
         cool = pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-10", "release_after": "2026-09-24"}])
         self.assertEqual(self.blocked([tgt(close=55.0)], cool=cool), [])
         self.assertEqual(self.blocked([tgt(close=49.0)], cool=cool), [("ABC", "ENTRY", "COOLDOWN")])
@@ -247,7 +250,7 @@ class FundingTests(Env):
         self.assertEqual([(b["intent"], b["reason"]) for b in blocked], [("TOPUP", "SURVEILLANCE")])
 
     def test_missing_or_stale_list_blocks_every_buy(self):
-        (self.risk / "surveillance" / f"surveillance_{FRIDAY}.json").unlink()
+        self.no_surveillance(FRIDAY)
         self.ctx = self.context()
         self.assertEqual(self.blocked([tgt()]), [("ABC", "ENTRY", "NO_SURVEILLANCE_DATA")])
         _, blocked, _ = self.buys([tgt("XYZ", n=60000.0)], held=[pos("XYZ", qty=40)], topups={"XYZ": 50000.0})

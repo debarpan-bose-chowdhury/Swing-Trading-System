@@ -1,7 +1,7 @@
 """Conventions checked from the source text alone (doc/CONVENTIONS.md): the docs' claims about the shipped files and commands,
-one doc root, every write going through app/fileio.py, the import layers, no literal exit codes, a reason on every suppression
-and the network guard in every suite. Reads files and parses Python with ast; imports nothing from the packages, so it runs in
-the root suite and covers app, backtest and hpo."""
+one doc root, every write going through app/fileio.py (or marketdata's copy), the import layers, no literal exit codes, a reason
+on every suppression and the network guard in every suite. Reads files and parses Python with ast; imports nothing from the
+packages, so it runs in the root suite and covers app, backtest, hpo and marketdata."""
 
 import ast
 import io
@@ -15,9 +15,14 @@ REPO = Path(__file__).resolve().parents[2]
 # The docs that describe the repo as it is, with the analyst and risk TDDs, whose claims about the shipped files must hold too.
 # ADRs and doc/backtest/history.md are records as written.
 DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
-        "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/Stock_Analyst_TDD.md", "doc/Risk_Manager_TDD.md"]
+        "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/Stock_Analyst_TDD.md",
+        "doc/Risk_Manager_TDD.md"]
 # Files allowed to write directly (CONVENTIONS §3), each with its reason.
-RAW_WRITERS = {"app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file"}
+RAW_WRITERS = {
+    "app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file",
+    "marketdata/files.py": "marketdata's copy of the writer (standalone, ADR marketdata-0005; the contract test keeps it equal)",
+    "marketdata/storage/lock.py": "marketdata's copy of the run lock: the lock file is renamed into place on Windows (the contract test keeps it equal)",
+}
 WRITE_MODES = re.compile(r"[wax+]")
 FILE_SUFFIXES = {"json", "csv", "md", "py", "html", "parquet", "txt", "toml", "log", "lock", "pem", "yml"}
 
@@ -88,10 +93,10 @@ def _claims(doc: str, n: int, line: str) -> list[str]:
 
 def test_doc_claims():
     """The docs say nothing false about the shipped files (no "ships with" values, no test counts, the placeholders flag only
-    as a refusal, the calendar not empty) and every command and code name they give exists (D-15, SE-3)."""
+    as a refusal, the calendar not empty) and every command and code name they give exists (D-15, SE-3). The calendar is the
+    market data store's now, not a shipped file."""
     for name in ("analyst.json", "risk.json"):
         assert isinstance(json.loads((REPO / "app/config" / name).read_text(encoding="utf-8"))["placeholders"], bool), name
-    assert json.loads((REPO / "app/config/nse_calendar.json").read_text(encoding="utf-8"))["holidays"]
     problems = []
     for doc in DOCS:
         for n, line in enumerate((REPO / doc).read_text(encoding="utf-8").splitlines(), 1):
@@ -102,18 +107,19 @@ def test_doc_claims():
 def test_doc_claims_catch_what_they_check():
     """Each rule of test_doc_claims fires on a line that breaks it."""
     bad = ['`analyst.json` ships with `"placeholders": true`', "verified; 635 tests pass", "`nse_calendar.json` ships empty",
-           "python -m unittest discover -s tests", "python -m app.market.nosuch", "uv run --project nosuch python -m backtest.run",
+           "python -m unittest discover -s tests", "python -m app.nosuch", "uv run --project nosuch python -m backtest.run",
            "`uv run pytest -m slow`", "`uv run --project backtest pytest -c backtest/nosuch.toml tests/backtest`",
-           "`backtest.run.prepare`", "`app.market.tradingcal.Calendar.nosuch`"]
+           "`backtest.run.prepare`", "`app.stage.Component.nosuch`"]
     assert [len(_claims("x", 1, line)) > 0 for line in bad] == [True] * len(bad)
-    good = ["`backtest.run.validate`", "`app.market.tradingcal.Calendar.scheduled`", "`backtest.json`", "`app.cli`",
+    good = ["`backtest.run.validate`", "`app.fileio.read_json`", "`backtest.json`", "`app.cli`",
             '"ships with" values', "uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo"]
     assert [_claims("x", 1, line) for line in good] == [[]] * len(good)
 
 
 def test_one_doc_root():
-    """Docs live under doc/; the only Markdown outside it is README.md and CLAUDE.md (SE-22, A-12)."""
-    assert not (REPO / "docs").exists()
+    """Docs live under doc/; there is no second root such as docs/, and the only Markdown outside doc/ is README.md and CLAUDE.md
+    (SE-22, A-12)."""
+    assert not [p for p in (REPO / "docs").rglob("*") if p.is_file()]
     outside = sorted(str(p.relative_to(REPO)) for p in REPO.rglob("*.md")
                      if not any(part.startswith(".") or part == "data" for part in p.relative_to(REPO).parts)
                      and p.relative_to(REPO).parts[0] != "doc")
@@ -140,8 +146,8 @@ def _raw_writes(path: str, source: str) -> list[str]:
 
 
 def test_raw_writes():
-    """app/, backtest/ and marketdata/ write only through app/fileio.py (atomic, retried, named in errors), apart from
-    RAW_WRITERS (CONVENTIONS §3)."""
+    """app/, backtest/ and marketdata/ write only through app/fileio.py or marketdata's copy, marketdata/files.py (atomic,
+    retried, named in errors), apart from RAW_WRITERS (CONVENTIONS §3)."""
     found = []
     for top in ("app", "backtest", "marketdata"):
         for f in sorted((REPO / top).rglob("*.py")):
@@ -171,9 +177,10 @@ def test_fileio_imports_only_the_standard_library_and_the_cli():
 
 def test_read_json_is_defined_once():
     """One name, one contract (CONVENTIONS §3): read_json is app/fileio.py's strict reader; the tolerant one for state files is
-    read_json_or_none, so a new config read can't pick up the tolerant one by its name."""
-    defined = [path for path, source in _sources("app", "backtest", "hpo") if re.search(r"^def read_json\(", source, re.M)]
-    assert defined == ["app/fileio.py"]
+    read_json_or_none, so a new config read can't pick up the tolerant one by its name. marketdata/files.py is marketdata's copy
+    of the same strict reader (standalone, ADR marketdata-0005)."""
+    defined = [path for path, source in _sources("app", "backtest", "hpo", "marketdata") if re.search(r"^def read_json\(", source, re.M)]
+    assert defined == ["app/fileio.py", "marketdata/files.py"]
 
 def _sources(*tops: str) -> list[tuple[str, str]]:
     """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
@@ -220,9 +227,9 @@ def test_layers():
 def test_layers_catch_what_they_check():
     """Each layer rule fires on an import that breaks it, and a permitted import passes."""
     bad = [("app/x.py", "from backtest import run"), ("app/x.py", "import hpo.core"), ("backtest/x.py", "from hpo.core import files"),
-           ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.market import common"), ("marketdata/x.py", "import backtest")]
+           ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.shared import market"), ("marketdata/x.py", "import backtest")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
-    good = [("app/x.py", "from app.market import common"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
+    good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
@@ -283,8 +290,17 @@ def test_exceptions_have_reasons_catch_what_they_check():
 def test_suites_use_netguard():
     """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
     suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")))
-    assert [s.name for s in suites] == ["app", "backtest", "hpo"]
+    assert [s.name for s in suites] == ["app", "backtest", "hpo", "marketdata"]
     for suite in suites:
         conftest = suite / "conftest.py"
         assert conftest.is_file(), suite
         assert "tests.netguard.block_network" in _imports(conftest.read_text(encoding="utf-8")), conftest
+
+
+def test_every_image_with_marketdata_finds_the_store_at_the_market_images_path():
+    """Final review M-7: the analyst and risk images set no MARKETDATA_HOME, so without -e their readers looked in ~/.marketdata of a
+    user created with --no-create-home."""
+    home = re.compile(r"^\s*(?:ENV\s+)?MARKETDATA_HOME=(\S+)", re.M)
+    images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY marketdata ", f.read_text(encoding="utf-8"), re.M)}
+    assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.risk"} <= set(images)
+    assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/marketdata"] for name in images}

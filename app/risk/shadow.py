@@ -9,8 +9,8 @@ import pandas as pd
 
 from app.analyst import costs
 from app.analyst.ledger import FILL_COLS, read_fills, replay
-from app.market.common import write_csv
 from app.risk.common import CARRY_OVER_DAYS, Context, Portfolio, is_date, read_json_or_none, read_table, risk_dir
+from app.shared.files import write_csv
 
 LOOKBACK_DAYS = CARRY_OVER_DAYS  # the shadow.carryOverDays default
 

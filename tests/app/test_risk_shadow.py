@@ -225,10 +225,6 @@ class ShadowRunTests(Env):
         return read_fills(self.risk / "shadow/fills.csv")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CarryOverDays(ApplyEnv):
     def test_h9_default_is_seven_days(self):
         self.assertEqual(shadow.carry_over_days(self.cfg), 7)
@@ -241,3 +237,7 @@ class CarryOverDays(ApplyEnv):
             self.signals_file("2026-09-18", FRIDAY, [act("XYZ", "SELL", 40)])  # 7 calendar days old on Friday 09-25
             pf, _ = self.apply()
             self.assertEqual(len(pf.book) == 0, filled, days)
+
+
+if __name__ == "__main__":
+    unittest.main()

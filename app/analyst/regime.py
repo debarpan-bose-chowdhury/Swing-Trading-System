@@ -1,13 +1,10 @@
 """Market regime from the index close: daily raw regime and its weekly persistence (active/pending). The rebalance
-calendar itself is in app.market.tradingcal."""
-
-from pathlib import Path
+calendar itself is the market data store's (app.shared.market)."""
 
 import numpy as np
 import pandas as pd
 
-from app.market.store import Store
-from app.market.tradingcal import rebalance_dates
+from app.shared.market import MarketData, index_history, rebalance_dates
 
 UNKNOWN_EXTRA = 9  # with the default 200-day average the first 209 observations are Unknown (slowest window + 9)
 DEFAULT_WINDOWS = (50, 200, 63)  # fast SMA, slow SMA, momentum days
@@ -15,12 +12,9 @@ DEFAULT_MOMENTUM_THRESHOLD = 0.0  # regime.momentumThreshold: the momentum-days 
 HISTORY_COLS = ["date", "raw_regime", "active_regime", "pending_regime", "pending_remaining_days"]
 
 
-def index_close(cfg: dict) -> pd.Series:
-    """Close of regime.index from both storage tiers (fresh wins on a duplicate date), ascending by date."""
-    key = cfg["regime"]["index"].lstrip("^")
-    store = Store(Path(cfg["paths"]["market"]) / "indices", cutoff="")
-    df = pd.concat([store.read_archive(key), store.read_fresh(key)], ignore_index=True)
-    df = df.drop_duplicates("Date", keep="last").dropna(subset=["Close"]).sort_values("Date")
+def index_close(md: MarketData, cfg: dict) -> pd.Series:
+    """Close of regime.index from the market data store, ascending by date."""
+    df = index_history(md, cfg["regime"]["index"]).dropna(subset=["Close"])
     if len(df) < cfg["regime"]["minRows"]:
         raise ValueError(f"index {cfg['regime']['index']} has {len(df)} rows, need at least {cfg['regime']['minRows']}")
     return pd.Series(df.Close.to_numpy(dtype=float), index=pd.to_datetime(df.Date))

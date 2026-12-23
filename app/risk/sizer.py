@@ -6,7 +6,7 @@ import pandas as pd
 
 from app.analyst import costs
 from app.risk import monitor, stops, surveil
-from app.risk.common import NO_TRADE_FLOOR_PCT, Context, history, min_order
+from app.risk.common import NO_TRADE_FLOOR_PCT, Context, min_order
 
 
 def drop_reason(T: dict, bucket: str) -> str:
@@ -100,8 +100,9 @@ def plan_sells(ctx: Context, held: list[dict], st: dict, cands: dict, tgts: list
 
 def stop_close(ctx: Context, ticker: str, day: str) -> float:
     """AdjClose of the stop day, read from today's history, so a split or bonus since then is in the same units as today's
-    AdjClose (the last row on or before the day, as the stop read it); inf without one, which keeps the cooldown."""
-    df = history(ctx.store, ticker, day, ctx.asof)
+    AdjClose (the last row on or before the day, as the stop read it); inf without one, which keeps the cooldown. Read through the
+    Context's reader (the market data store live, the backtest's own store there)."""
+    df = ctx.hist(ticker, day)
     df = df[df.Date <= day]
     return float(df.AdjClose.iloc[-1]) if len(df) else math.inf
 
