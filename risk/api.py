@@ -17,7 +17,9 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import fields, is_dataclass
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from risk.adapters import marketdata as market
 from risk.adapters.portfolio import Charges, Record
@@ -61,6 +63,9 @@ def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | No
                  Charges(charges_cfg))
 
 
+IST = ZoneInfo("Asia/Kolkata")  # the day a backup is named for
+
+
 def review_json(result: Review) -> str:
     """The review as canonical JSON (keys sorted, camelCase field names, sets as sorted lists, no NaN): what record_review stores."""
     return json.dumps(_plain(result), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -72,7 +77,7 @@ def record_review(portfolio: str, asof: str, run_id: str, result: Review, *, hom
     with RiskStore.open(_home(home), readonly=False) as store:
         store.record_review(portfolio, asof, run_id, review_json(result))
         try:  # a failed copy never stops the run: the review is recorded; verify names the newest copy there is
-            store.backup(asof)
+            store.backup(datetime.now(IST).date().isoformat())  # named for the day it is taken: a rerun of an older session is newest
         except (OSError, sqlite3.Error) as exc:
             logging.getLogger("risk").warning("risk.sqlite backup failed: %r", exc)
 
