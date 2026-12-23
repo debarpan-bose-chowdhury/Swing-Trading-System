@@ -242,3 +242,15 @@ Sweep on 150 Yahoo splits: volume-only detector at 0.4 tolerance 52% recall; at 
 - Caveats: the derived (bhavcopy) names carry no dividends, which understates their total return; the knowledge that a series ended is used only to force the exit, never in a decision (decide() sees nothing past asof); a stale Yahoo series in "today" mode would also be exited.
 - `python -m backtest.run --compare` runs today's names, then the point-in-time universe at write-offs 0%, 50% and 100% (`universe.vanishHaircuts`), prints post-tax CAGR, max drawdown, Sharpe, exits and rupees written off, and writes one report per case (`run_*_today.json`, `run_*_pit_h0.json`, ...). It is refused until `universe.adjustValidated` is true.
 - Tests moved: `tests/app` (the app, run with `uv run pytest tests/app`) and `tests/backtest` (`uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest`). Backtest file loaders (config, params schema, dividends, link files) go through the app's `safe_path`, which closes the SonarCloud path-traversal findings; tests that change the working directory read the shipped config straight from the checkout (`tests/backtest/helpers.repo_config`).
+
+### The risk manager joins the loop (22 Dec 2026)
+
+The entries above describe the engine as it was. Since the risk manager (`risk/`, `doc/risk/`) replaced `app/risk/`: every order
+of every session is reviewed against an account.json copy (`account` in `backtest.json`, default
+`backtest/config/accounts/default.json`, or `--account FILE`) before it fills, queued orders included (risk ADR 0012); the account
+limits left the strategy's settings, so `--set risk.sizing.minNewOrderInr=...` and the other limit keys above are refused (an
+account copy with a lower `minOrder` does that now); `ladder.autoRestart` is `drawdownRestart`; the ablations `no_ladder*` are
+`no_drawdown*`; the drawdown rule is the cushion by default, the old ladder kept as `drawdown.kind: "steps"`
+(`backtest/config/accounts/compare_drawdown/`, guide 5.1). The golden runs were re-baselined once (`moves-results:`):
+`ownerRestart` moved most (final NAV 712,189 to 756,050, fills 107 to 294, a cushion scenario now), the others by less than
+0.1% of NAV. `live_rules` and `simple` now carry x.y.z versions (1.0.0 and 0.3.0), which changed every HPO fingerprint once.

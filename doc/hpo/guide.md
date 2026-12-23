@@ -55,8 +55,9 @@ A study is a JSON file in `hpo/studies/`. Two examples ship with the repo:
 }
 ```
 
-`hpo/studies/live_rules_sizing_v1.json` tunes live_rules' two sizing minimums on the point-in-time universe, with a
-drawdown cap of -35%.
+`hpo/studies/live_rules_sizing_v1.json` (live_rules' two minimum order sizes) is retired: minimum orders are account.json's
+`minOrder`, set by Deba, not a strategy setting, so no study tunes them (nor the name caps, heat cap, cash buffer or drawdown
+cap).
 
 ### The fields
 
@@ -78,7 +79,7 @@ Any other key is refused.
 
 ### Which settings exist
 
-`simple` has 8:
+`simple` has 7:
 
 | Setting | What it sets | Limits |
 |---|---|---|
@@ -89,12 +90,11 @@ Any other key is refused.
 | `keepRank` | a held name stays while it ranks this high; at least `topN` | 10 to 40, step 5 |
 | `largeShare` | LargeCap's share of the money | 0.4 to 0.7, step 0.1 |
 | `smallShare` | SmallCap's share (0 also sets SmallCap's `top_n` to 0) | 0.0 to 0.3, step 0.1 |
-| `nameCap` | largest share of the money in one name | 0.05 to 0.20, step 0.01 |
 
 MidCap gets what is left, which must be between 0.2 and 0.5.
 
-`live_rules` has 43, listed with their limits in `app/strategy/live_rules_tunables.py` (the first column is the name to
-use, for example `sizing.minNewOrderInr` or `selector.lookback.BULL`). To print a list (change `live_rules` to `simple`
+`live_rules` has 29, listed with their limits in `app/strategy/live_rules/tunables.py` (the first column is the name to
+use, for example `sizing.riskPerPositionPct` or `selector.lookback.BULL`). To print a list (change `live_rules` to `simple`
 for the other):
 
 ```
@@ -155,7 +155,7 @@ You can give the study's name (a file in `hpo/studies/`) or its path. `--check` 
 nothing. On the synthetic test world it prints:
 
 ```
-study tiny: engine swing, strategy live_rules, 1 settings (sizing.minNewOrderInr), goal postTax.cagr, sampler grid, seed 1, 1 workers
+study tiny: engine swing, strategy live_rules, 1 settings (stops.atrMultiplier), goal postTax.cagr, sampler grid, seed 1, 1 workers
 overlays: none
 caps: {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 252}}
 in-sample: 2021-11-12 to 2023-02-23 (holdout starts 2023-02-24; opened 0 times for live_rules)
@@ -325,8 +325,10 @@ Sharpe check uses its count. It only grows.
 - It was started with the designs already run by hand: `live_rules` with no overlay and with each overlay in
   `backtest/config/ablate/` (8 distinct; `shipped.json` is the same as no overlay), and `simple`, `simple_keep30` and
   `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys, and the removal
-  of unread keys from `analyst.json` and `risk.json` on 21 Dec 2026 gave every design new keys again; the committed ledger
-  keeps every set (24 for `live_rules`, 6 for `simple`), so the deflated Sharpe check counts each design more than once,
+  of unread keys from `analyst.json` and the old risk config on 21 Dec 2026 gave every design new keys again, and so did the
+  risk manager on 22 Dec 2026 (x.y.z strategy versions, the account limits leaving the strategy's settings, the account file's
+  SHA-256 in every key); the committed ledger keeps every set (56 for `live_rules`, 18 for `simple` after that change), so the
+  deflated Sharpe check counts each design more than once,
   which only makes it stricter. On a fresh ledger this adds the current designs only (8 for `live_rules`): the keys from
   before a change cannot be made again. It is safe to repeat and adds nothing already there:
 

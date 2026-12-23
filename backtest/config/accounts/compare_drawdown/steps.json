@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "live": {
+    "strategy": "live_rules",
+    "pin": "1.0.x",
+    "values": "values/live_rules.json",
+    "since": null
+  },
+  "paper": [
+    {
+      "strategy": "simple",
+      "pin": "0.3.x",
+      "values": "values/simple.json",
+      "startCapitalInr": 100000
+    }
+  ],
+  "tradingState": "active",
+  "capitalCapInr": null,
+  "drawdown": {
+    "kind": "steps",
+    "levels": [
+      {
+        "drawdownPct": 0.1,
+        "maxInvestedPct": 0.75
+      },
+      {
+        "drawdownPct": 0.15,
+        "maxInvestedPct": 0.5
+      },
+      {
+        "drawdownPct": 0.2,
+        "maxInvestedPct": 0.25
+      },
+      {
+        "drawdownPct": 0.25,
+        "maxInvestedPct": 0.0
+      }
+    ],
+    "reRiskAfterWeeks": 2,
+    "rungsPerWeek": 1,
+    "restartFrom": null
+  },
+  "volatilityCap": {
+    "targetPct": null,
+    "windowDays": 60
+  },
+  "maxInvestedPct": 1.0,
+  "heatCapPct": 0.12,
+  "cashBufferPct": 0.02,
+  "minOrder": {
+    "newInr": 25000,
+    "adjustInr": 10000,
+    "newPctOfNav": 0.03,
+    "adjustPctOfNav": 0.015
+  },
+  "maxOrderInr": null,
+  "maxOrdersPerDay": null,
+  "nameCapPct": {
+    "LargeCap": 0.1,
+    "MidCap": 0.08,
+    "SmallCap": 0.06
+  },
+  "liquidity": {
+    "advDays": 20,
+    "maxParticipationPct": {
+      "LargeCap": 0.01,
+      "MidCap": 0.01,
+      "SmallCap": 0.005
+    }
+  },
+  "surveillance": {
+    "blockEntryBandPct": 5,
+    "exitOn": [
+      "GSM",
+      "T2T"
+    ],
+    "maxListAgeDays": 3
+  },
+  "doNotTrade": []
+}

@@ -1,0 +1,27 @@
+{
+  "_note": "Ablation: no_drawdown.json and no_stops.json together.",
+  "account": "backtest/config/accounts/no_drawdown_no_heat_cap.json",
+  "overrides": {
+    "risk": {
+      "stops": {
+        "clampPct": {
+          "LargeCap": [
+            0.9,
+            0.95
+          ],
+          "MidCap": [
+            0.9,
+            0.95
+          ],
+          "SmallCap": [
+            0.9,
+            0.95
+          ]
+        }
+      },
+      "sizing": {
+        "riskPerPositionPct": 0.1
+      }
+    }
+  }
+}

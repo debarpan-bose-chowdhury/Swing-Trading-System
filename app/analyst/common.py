@@ -14,16 +14,78 @@ from app.cli import Gate
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import run_lock, safe_path
+from app.strategy.values import merge_part
 
 CONFIG_PATH = "app/config/analyst.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR")
 
 
-def load_config() -> dict:
-    cfg = fileio.read_json(safe_path(CONFIG_PATH))
+def load_base(path: str | None = None) -> dict:
+    """analyst.json (at path, default CONFIG_PATH) alone, its paths resolved inside the working directory and its own settings checked (validate_base):
+    the Analyst's costs, signal retries, paths, lock and mail. The selection settings (strategies, selector, regime, composition,
+    rebalance) are the strategy's values file's, never this file's (app.strategy.configs)."""
+    cfg = fileio.read_json(safe_path(path or CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
+    validate_base(cfg)
+    return cfg
+
+
+def load_config(values: dict) -> dict:
+    """analyst.json with the analyst part of a strategy's values file inserted (app.strategy.values.merge_part: a key in both
+    raises), validated."""
+    cfg = merge_part(load_base(), values, "analyst")
     validate(cfg)
     return cfg
+
+
+def stage_config(stage: str) -> dict:
+    """A stage's config. signals builds the live targets, so it reads analyst.json with the live strategy's values as accepted
+    in RISK_HOME (risk.api.accepted: refused, naming what to do, when RISK_HOME is unset or the files are not the accepted
+    version; live_values checks the pin and the file's shape), with `account`: the accepted version {version, sha256} it was
+    built from, which signals records in the targets file (the live run warns when the version it runs under differs). Any other
+    stage (the probe) reads analyst.json alone."""
+    if stage != "signals":
+        return load_base()
+    from risk import api as risk_api  # here: only the stage that builds the live targets reads RISK_HOME
+
+    accepted = risk_api.accepted()
+    cfg = load_config(live_values(accepted)[1])
+    cfg["account"] = account_of(accepted)
+    return cfg
+
+
+def account_of(accepted) -> dict:
+    """{version, sha256} of an accepted account version (risk.api.accepted()): what a targets file and a signal file record."""
+    return {"version": accepted.version_no, "sha256": accepted.sha256}
+
+
+def live_values(accepted) -> tuple[type, dict]:
+    """(class, values) of the live strategy of an accepted account (risk.api.accepted()): its class by name, a version its pin
+    matches and its accepted values file, shape-checked (app.strategy.configs.check_shape, the one check the live run uses too).
+    ValueError naming the account entry otherwise."""
+    from app.strategy import configs  # here: the strategies import this module
+
+    ref = accepted.account.live
+    cls = pinned_class(ref, "live")
+    values = json.loads(json.dumps(dict(accepted.values[ref.values])))  # a plain copy of the accepted (read-only) mapping
+    configs.check_shape(values, cls, f"{ref.values} (live)")
+    return cls, values
+
+
+def pinned_class(ref, where: str) -> type:
+    """The strategy class an account entry (risk.api's StrategyRef) names, by name, when its version matches the entry's pin.
+    ValueError naming the entry (where: "live", "paper[0]", ...) for an unknown strategy or a pin the version does not match."""
+    from app.strategy import registry  # here: the strategies import this module
+    from risk.core.account import pin_matches
+
+    try:
+        cls = registry.strategy_class(ref.strategy)
+    except ValueError as e:
+        raise ValueError(f"account.json {where}.strategy: {e}") from None
+    if not pin_matches(ref.pin, cls.version):
+        raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {cls.version}: the pin and the "
+                         "strategy's version must agree (change the pin and accept, or run the pinned version)")
+    return cls
 
 
 def _int(v, minimum: int) -> bool:
@@ -34,17 +96,28 @@ def _num(v, minimum: float = 0) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= minimum
 
 
+def validate_base(cfg: dict) -> None:
+    """analyst.json's own settings (signal retries, costs): ValueError naming the first violation."""
+    sig = cfg["signals"]
+    if not (_int(sig["retryEveryMinutes"], 1) and _int(sig["maxHoldingsSnapshotAgeDays"], 0) and _int(sig["targetsRetentionWeeks"], 1)):
+        raise ValueError("signals: retryEveryMinutes >= 1, maxHoldingsSnapshotAgeDays >= 0, targetsRetentionWeeks >= 1 must be integers")
+    if not re.fullmatch(r"(?:\w{3} )?\d{2}:\d{2}", str(sig["retryUntil"])):
+        raise ValueError("signals.retryUntil must look like 'Sun 22:00' or '22:00'")
+    bad = [k for k, v in _leaves(cfg["costs"]) if not _num(v)]
+    if bad:
+        raise ValueError(f"costs must be numbers of 0 or more: {bad}")
+
+
 def validate(cfg: dict) -> None:
-    """Config rules from the TDD ("Validation at load"). Raises ValueError naming the first violation."""
+    """Config rules from the TDD ("Validation at load") for analyst.json with a strategy's selection settings in it: validate_base,
+    then the selection settings. Raises ValueError naming the first violation."""
+    validate_base(cfg)
     buckets = {b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]}
     comp = cfg["composition"]
     if not set(comp) <= buckets:
         raise ValueError(f"composition buckets not in the Metadata config: {sorted(set(comp) - buckets)}")
     if abs(sum(comp.values()) - 1.0) > 0.001:
         raise ValueError("composition must sum to 1.0 (within 0.001)")
-    for k, v in cfg["limits"].items():
-        if not (_num(v) and 0 < v <= 1):
-            raise ValueError(f"limits.{k} must be greater than 0 and at most 1")
     if not _int(cfg["regime"]["persistenceWeeks"], 1):
         raise ValueError("regime.persistenceWeeks must be an integer of 1 or more")
     if set(cfg["strategies"]) != set(REGIMES):
@@ -93,14 +166,6 @@ def validate(cfg: dict) -> None:
         raise ValueError("regime.unknownExtra must be an integer of 0 or more and regime.momentumThreshold a number of -1 or more")
     if cfg["regime"]["minRows"] < max(slow, mom) + extra + 1:
         raise ValueError("regime.minRows must be at least max(smaSlow, momentumDays) + unknownExtra + 1, or the regime is always Unknown")
-    sig = cfg["signals"]
-    if not (_int(sig["retryEveryMinutes"], 1) and _int(sig["maxHoldingsSnapshotAgeDays"], 0) and _int(sig["targetsRetentionWeeks"], 1)):
-        raise ValueError("signals: retryEveryMinutes >= 1, maxHoldingsSnapshotAgeDays >= 0, targetsRetentionWeeks >= 1 must be integers")
-    if not re.fullmatch(r"(?:\w{3} )?\d{2}:\d{2}", str(sig["retryUntil"])):
-        raise ValueError("signals.retryUntil must look like 'Sun 22:00' or '22:00'")
-    bad = [k for k, v in _leaves(cfg["costs"]) if not _num(v)]
-    if bad:
-        raise ValueError(f"costs must be numbers of 0 or more: {bad}")
 
 
 def _leaves(d: dict, prefix: str = ""):
@@ -155,7 +220,7 @@ def _call(run, cfg: dict, now: datetime, log, report: Report, args) -> None:
 
 
 COMPONENT = stage.Component(
-    "analyst", load_config=lambda name: load_config(), config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    "analyst", load_config=stage_config, config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
     call=_call, check=lambda cfg: market.check_config(), lock=lambda cfg: run_lock(cfg, "analyst"), report=Report,
     finish=write_status, force=True)
 run_stage = partial(stage.run_stage, COMPONENT)

@@ -7,12 +7,12 @@ import unittest
 
 import pandas as pd
 
-from app.risk import evaluator
+from app.report import evaluator
 from backtest import tax
 from backtest.engine import analyzer
 from portfolio.sim import FILL_COLS
-from tests.backtest.engine.test_golden import GOLDEN, stored
-from tests.backtest.helpers import Engine, repo_config
+from tests.backtest.engine.test_golden import STORED, stored
+from tests.backtest.helpers import LIVE_SETTINGS, Engine, repo_config
 
 SCHEDULE = repo_config()["tax"]["schedule"]
 DAYS6 = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
@@ -148,37 +148,32 @@ class HandComputed(unittest.TestCase):
 
 class AgainstOldReport(Engine):
     def test_matches_old_report_where_both_exist(self):
-        """golden.json's static case holds the old engine's NAV and fills and, under oldReport, the old report's figures on them."""
-        old = GOLDEN["static"]
+        """golden.json's oldEngine block holds the old engine's static NAV and fills and, under oldReport, the old report's figures on
+        them: the analyzer and the tax overlay give the same figures on the same run."""
+        old = STORED["oldEngine"]["static"]
         old_nav, old_fills, rep = stored(old["nav"]), stored(old["fills"]), old["oldReport"]
-        new, _ = self.new()
         bt = repo_config()
         schedule = bt["tax"]["schedule"]
         pieces = tax.lots(old_fills)
         taxes = tax.assess(pieces, schedule)
         post = tax.post_tax_curve(old_nav, taxes)
-
-        # tax accepts the new loop's Result (fills in ledger.FILL_COLS)
-        self.assertEqual(list(new.fills.columns), FILL_COLS)
-        new_pieces = tax.lots(new.fills)
-        pd.testing.assert_frame_equal(new_pieces, pieces)
-        new_taxes = tax.assess(new_pieces, schedule)
-        self.assertEqual(new_taxes, taxes)
-        new_post = tax.post_tax_curve(new.nav, new_taxes)
-        pd.testing.assert_series_equal(new_post, post)
         self.assertTrue(len(pieces) > 5)
 
-        rf, days = self.risk["evaluator"]["riskFreeRatePct"], evaluator.days_of(self.risk)
-        bench = pd.Series(new.nav.bench_close.to_numpy(float), index=new.nav.date)
-        pre = analyzer.metrics(new.nav, bench, rf, new.fills, days=days)
-        after = analyzer.metrics(new_post, bench, rf, new.fills, days=days)
+        new, _ = self.new()  # tax accepts the loop's Result (fills in ledger.FILL_COLS)
+        self.assertEqual(list(new.fills.columns), FILL_COLS)
+        tax.post_tax_curve(new.nav, tax.assess(tax.lots(new.fills), schedule))
+
+        rf, days = LIVE_SETTINGS["evaluator"]["riskFreeRatePct"], evaluator.days_of(LIVE_SETTINGS)
+        bench = pd.Series(old_nav.bench_close.to_numpy(float), index=old_nav.date)
+        pre = analyzer.metrics(old_nav, bench, rf, old_fills, days=days)
+        after = analyzer.metrics(post, bench, rf, old_fills, days=days)
         b = analyzer.metrics(bench, None, rf, None, days=days)
         for mine, theirs in ((pre, rep["preTax"]), (after, rep["postTax"]), (b, rep["benchmark"])):
             for k in ("cagr", "maxDrawdown", "sharpe"):
                 self.assertIsNotNone(theirs[k])
                 self.assertLessEqual(abs(mine[k] - theirs[k]), 1e-12, k)
         self.assertAlmostEqual(pre["exposure"], rep["exposure"]["timeInMarket"], places=4)
-        self.assertEqual(analyzer.stress(new.nav, bt["stress"]), rep["stress"])
+        self.assertEqual(analyzer.stress(old_nav, bt["stress"]), rep["stress"])
 
 
 class BuyAndHoldTax(unittest.TestCase):

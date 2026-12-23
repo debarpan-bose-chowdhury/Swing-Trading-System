@@ -1,8 +1,8 @@
 """NSE website: listings (EQUITY_L.csv), market caps (the PR zip's mcap file), holidays, surveillance lists and corporate actions.
 
 A port of the old metadata pipeline's data_source (EQUITY_L, the daily-reports lookup of "Bhavcopy (PR)(zip)", the mcap parser),
-the old ticker pipeline's calendar_sync.parse_year (holiday master, CM only, a trailing * marks a special session) and app.risk.surveil (the four
-lists and their columns as risk.json surveillance.sources gives them). The corporate-actions API has no code in the repo to port:
+the old ticker pipeline's calendar_sync.parse_year (holiday master, CM only, a trailing * marks a special session) and the old live
+surveillance stage (the four lists and their columns as its config's surveillance.sources gave them). The corporate-actions API has no code in the repo to port:
 its parser follows the API's known answer and is unconfirmed until the first live run on Beast. Every request goes through the HttpClient.
 
 Ask actions() for a year at a time at most: the API answers a date range in one call. The surveillance lists are today's only, so
@@ -36,7 +36,7 @@ EQUITY_L = ARCHIVE + "/content/equities/EQUITY_L.csv"
 DAILY_REPORTS = SITE + "/api/daily-reports?key=CM"
 HOLIDAYS = SITE + "/api/holiday-master?type=trading&year={year}"
 CORPORATE_ACTIONS = SITE + "/api/corporates-corporateActions?index=equities&from_date={start}&to_date={end}"
-# list -> (url, symbol column, value column, filter column, allowed values), as risk.json surveillance.sources has them
+# list -> (url, symbol column, value column, filter column, allowed values), as the old live config's surveillance.sources had them
 LISTS = {
     "ASM": (SITE + "/api/reportASM?csv=true", "SYMBOL", "ASM STAGE", None, ()),
     "GSM": (SITE + "/api/reportGSM?csv=true", "SYMBOL", "GSM STAGE", None, ()),

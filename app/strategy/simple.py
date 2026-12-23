@@ -1,6 +1,7 @@
 """The simple design as its own strategy: live_rules' trading on the config of backtest/config/simple.json (monthly 12-1 month
-momentum over volatility, the same rules in every regime, no ATR stops, heat cap, drawdown ladder or regime caps), with its own
-eight tunable settings (spec 6.3b) and a check, at build time, that the config carries the design's fixed settings.
+momentum over volatility, the same rules in every regime, no ATR stops or regime caps), with its own seven tunable settings
+(spec 6.3b) and a check, at build time, that the config carries the design's fixed settings. The account's limits (heat cap,
+drawdown cap, name caps, minimum orders) are the risk manager's, as for every strategy.
 
 Live trading still uses live_rules; nothing live builds this strategy.
 """
@@ -16,7 +17,6 @@ PARAMS: tuple[TunableParam, ...] = (
     TunableParam("keepRank", "analyst", ("selector.keepRank",), "int", 10, 40, 5),
     TunableParam("largeShare", "analyst", ("composition.LargeCap",), "float", 0.4, 0.7, 0.1),
     TunableParam("smallShare", "analyst", ("composition.SmallCap",), "float", 0.0, 0.3, 0.1),
-    TunableParam("nameCap", "risk", ("sizing.nameCapPct.*",), "float", 0.05, 0.2, 0.01),
 )
 
 # topN at most keepRank; MidCap's share (what is left) between 0.2 and 0.5
@@ -33,14 +33,7 @@ FIXED: tuple[tuple[str, str, object], ...] = (
     ("analyst", "selector.rankers.*", "momentum"),  # every regime it names (one not named uses momentum, BEAR above excepted)
     ("analyst", "selector.minMomentum", -1.0),
     ("risk", "sizing.riskPerPositionPct", 1.0),
-    ("risk", "sizing.minNewOrderInr", 2000),
-    ("risk", "sizing.minAdjustmentInr", 1000),
-    ("risk", "sizing.minNewOrderPct", 0.01),
-    ("risk", "sizing.minAdjustmentPct", 0.005),
     ("risk", "stops.clampPct.*", [0.9, 0.95]),
-    ("risk", "heat.capPct", 1.0),
-    ("risk", "ladder.levels", [{"drawdownPct": 0.97, "maxInvestedPct": 1.0}, {"drawdownPct": 0.98, "maxInvestedPct": 1.0},
-                               {"drawdownPct": 0.99, "maxInvestedPct": 1.0}, {"drawdownPct": 0.995, "maxInvestedPct": 0.0}]),
     ("risk", "exposure.regimeCap.*", 1.0),
     ("risk", "tax.deferral.requireAboveTrend", False),
 )
@@ -50,11 +43,11 @@ class Simple(LiveRules):
     """live_rules on the simple design's config; refuses a config without the design's fixed settings."""
 
     name = "simple"
-    version = "1"
+    version = "0.3.0"  # STRATEGY_KEYS: live_rules' (the same rules on other values)
 
-    def __init__(self, risk_cfg: dict, analyst_cfg: dict, restart_after: int | None, single_path: bool = True):
+    def __init__(self, risk_cfg: dict, analyst_cfg: dict, single_path: bool = True):
         self.check_fixed(risk_cfg, analyst_cfg)
-        super().__init__(risk_cfg, analyst_cfg, restart_after, single_path)
+        super().__init__(risk_cfg, analyst_cfg, single_path)
 
     @classmethod
     def check_fixed(cls, risk: dict, analyst: dict) -> None:

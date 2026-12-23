@@ -26,7 +26,7 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 ## 3. File I/O
 
-All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `app/fileio.py` (standalone `marketdata/` and `portfolio/` through their copies, `marketdata/files.py` and `portfolio/files.py`, §16):
+All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `app/fileio.py` (standalone `marketdata/` and `portfolio/` through their copies, `marketdata/files.py` and `portfolio/files.py`, §16); `risk/` writes only its own SQLite file, `RISK_HOME/risk.sqlite`, with the stdlib `sqlite3` (never account.json or a values file):
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
 - **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age or the clock says, unless that process started more than 2 s after the lock was last written: it can't have written it, so the PID was reused (a power cut, then a restart). The start is Windows' process creation time (`GetProcessTimes`), a stamp the clock can't move afterwards, compared with the lock's mtime; where it can't be read (not Windows, access denied, the process gone) a live PID stays busy, and a lock this process holds is never taken over. One with a dead PID or a reused one, or holding no PID and written before the last boot, is stale and is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). The guard holds the taker's PID and a guard left behind is judged the same way: a stale one is removed with a warning, a live one or one holding no PID written since the boot gives exit 2. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test. *Known limits:* off Windows a reused PID is busy until the lock is removed by hand (Linux keeps a process start in ticks since the boot, and the boot time it is read against moves with every clock step, which would bring back two holders); and on Windows a clock stepped back more than 2 s between a holder's start and its lock write makes that lock read as a reused PID (marketdata's `refresh()` never dates its lock back).
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
@@ -66,13 +66,14 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
 
 ## 7. Layout and layers
 
-- **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`, `portfolio`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
+- **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
 - **Import direction.** One way: `hpo` → `backtest` → `app`.
   - `app` imports none of the others, unless the Dockerfiles copy that package.
   - `app/cli.py` imports only the stdlib; `app/fileio.py` only the stdlib and `app.cli` (for `Busy`).
   - `hpo/core` imports only the stdlib, numpy, pandas and optuna (ADR hpo-0007).
   - `marketdata/` imports at most `app.cli` and `app.fileio`; if fully standalone, it records an exception and joins the contract tests.
   - `portfolio/` is standalone (ADR portfolio-0011): nothing from `app/`, `backtest/` or `hpo/`, and `marketdata.api` only, only in `portfolio/adapters/marketdata.py`; it keeps its own copies of the exit codes, the writer and lock, and the charge formula, joined to the contract tests; `portfolio/core` imports only the stdlib (ADR portfolio-0008).
+  - `risk/` is standalone like the portfolio: nothing from `app/`, `backtest/` or `hpo/`, market data only through `marketdata.api` and the portfolio only through its public modules; it keeps its own copy of the exit codes (`risk/errors.py`); `risk/core` imports only the stdlib.
   - `app`, `backtest` and `hpo` reach the portfolio only through `portfolio.api`, `portfolio.adapters`, `portfolio.sim` and `portfolio.core`, never its store, services or config.
 - **One implementation per rule** (calendar, drawdown, costs, targets, the portfolio record); a second copy is deleted or recorded as an exception.
 - **No third HTML report renderer.**
@@ -120,10 +121,10 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
 
 ## 12. Packaging and locks
 
-- Today: four uv projects (the root, `backtest`, `hpo`, `marketdata`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
+- Today: six uv projects (the root, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
 - **Lock conflicts.** Never hand-merge a lock: take either side, then `uv lock`.
 - **Installs.** Nothing is built from source, so no setup script runs. CI installs with `uv sync --frozen --no-build --no-install-project --no-install-local` and runs with `uv run --frozen --no-sync`; Docker uses `uv sync --frozen` with `UV_NO_BUILD=1` and installs only the app (`--no-dev --no-install-project`).
-- **uv version.** 0.11.32, the version that wrote the four locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
+- **uv version.** 0.11.32, the version that wrote the locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
 
 *Check:* `uv lock --check` in CI; the image smoke job.
 
@@ -173,3 +174,4 @@ A suppression without a reason fails `test_conventions::test_exceptions_have_rea
 | §14 SHA pin | `CI-CD@main` reusable workflows | The owner's pipeline and update model | Deba |
 | §7 standalone; §1, §3 | `marketdata/errors.py`, `marketdata/files.py`, `marketdata/storage/lock.py` | Fully standalone: `marketdata/` imports nothing from `app/` (`tests/marketdata/test_boundary.py`), so it keeps its own exit constants and its own copies of the writer, the JSON reader and the lock (`marketdata/storage/lock.py`, the writer lock); the contract test runs the write, JSON and lock cases against the copies | Deba (ADR marketdata-0005) |
 | §7 standalone; §1, §3 | `portfolio/errors.py`, `portfolio/files.py`, `portfolio/core/charges.py`, `portfolio/services/schedule.py`, `portfolio/services/mailer.py` | Standalone like `marketdata/`: `portfolio/` imports nothing from `app/` and only `marketdata.api` from market data (`tests/portfolio/test_boundary.py`, `test_layers`), so it keeps its own exit constants, writer, JSON reader and lock (the contract test runs every case against them), the charges formula (`test_conventions` checks it matches `app/analyst/costs.py`; the rates stay in `app/config/analyst.json`), and its own copy of the task layout (`tests/portfolio/test_schedule.py` compares it with market data's) | Deba (ADR portfolio-0011) |
+| §7 standalone; §1 | `risk/errors.py` | Standalone like the portfolio: `risk/` imports nothing from `app/`, `backtest/` or `hpo/` (`test_conventions::test_layers`), so it keeps its own copy of what it uses: `OK`, `FAILED` (it takes no lock and waits on nothing, so no busy or gate), `Refused` and the parser; `test_conventions::test_the_risk_managers_copy_keeps_apps_exit_codes` keeps the codes equal to `app/cli.py`'s | Deba (risk design, Dec 22) |

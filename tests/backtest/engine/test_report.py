@@ -16,7 +16,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from app.risk.nav import NAV_COLS
+from app.shared.record import NAV_COLS
 from backtest import tax
 from backtest.engine import evaluation, loop, report
 from portfolio.sim import FILL_COLS

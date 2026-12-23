@@ -19,7 +19,7 @@ def _empty() -> pd.DataFrame:
 
 
 class AsOfStore:
-    """The two-tier Store that app.risk.common.history reads, as of one date: fresh = (asof - 400d, asof], archive = older."""
+    """The two-tier Store that app.strategy.context.history reads, as of one date: fresh = (asof - 400d, asof], archive = older."""
 
     def __init__(self, data: PitData, asof: str):
         self._data, self.asof = data, asof
@@ -79,7 +79,7 @@ class Feed:
     def __init__(self, data: PitData):
         self.data = data
         self.carried: set[str] = set()  # trading days whose benchmark close is the previous one carried forward (carry_bench)
-        self._ohlcv: dict[str, dict[str, np.ndarray]] = {}  # ticker -> raw OHLCV arrays, built on first use (the realism models only)
+        self._ohlcv: dict[str, dict[str, np.ndarray]] = {}  # ticker -> raw OHLCV arrays, built on first use (realism models, risk facts)
         self._index()
 
     def _index(self) -> None:
@@ -125,6 +125,11 @@ class Feed:
     def open(self, t: str, day: str) -> float | None:
         """Raw Open of `t` on `day`, None when it has no row that day."""
         return self.data.open_price(t, day)
+
+    def ohlcv(self, t: str) -> dict[str, np.ndarray] | None:
+        """t's raw Open, High, Low, Close and Volume over its whole series (NaN for a missing value), built once and cached; None for
+        a ticker with no series. Read-only: callers slice up to their session (no look-ahead is their job)."""
+        return self._arrays(t)
 
     def _arrays(self, t: str) -> dict[str, np.ndarray] | None:
         a = self._ohlcv.get(t)

@@ -3,16 +3,16 @@
   "capital": { "inr": 300000 },
   "fill": { "carryOverDays": null },
   "strategy": { "name": "live_rules", "singlePath": true },
+  "account": "backtest/config/accounts/default.json",
   "engine": { "compat": false },
   "ledger": { "paise": true, "delistGraceSessions": 5, "writeOffShare": 0.0 },
   "execution": { "slippage": { "model": "fixed", "k": null }, "volumeCapPct": null, "circuitBandPct": null },
   "evaluation": { "windowPassShare": 0.6, "windowYears": 3, "stepYears": 1, "holdoutDays": 730, "holdoutFile": "backtest/holdout.json" },
   "tax": { "schedule": [
     { "from": "2008-04-01", "stcgPct": 0.15, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.03 },
-    { "from": "2018-04-01", "stcgPct": 0.15, "ltcgPct": 0.10, "ltcgExemptionInr": 100000, "cessPct": 0.04 },
-    { "from": "2024-07-23", "stcgPct": 0.20, "ltcgPct": 0.125, "ltcgExemptionInr": 125000, "cessPct": 0.04 }
+    { "from": "2018-04-01", "stcgPct": 0.15, "ltcgPct": 0.10, "ltcgExemptionInr": 100000, "cessPct": 0.04 }
   ], "confirmed": true },
-  "ladder": { "autoRestart": { "enabled": true, "afterSessions": 126 } },
+  "drawdownRestart": { "enabled": true, "afterSessions": 126 },
   "stress": {
     "2008 crisis": [["2008-09-01", "2009-03-31"]],
     "2013 taper and 2015-16": [["2013-05-22", "2013-09-30"], ["2015-08-01", "2016-02-29"]],

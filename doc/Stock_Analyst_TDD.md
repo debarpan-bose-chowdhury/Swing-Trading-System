@@ -5,6 +5,12 @@ Ledger, its book and the trading journal are the portfolio module's (D38, `doc/p
 sync is `python -m portfolio sync`, run by the portfolio's own scheduled task (D39). The ledger and journal sections below are
 kept as history, and `analyst.json` no longer has the `ledger` and `broker` blocks they name.
 
+> **Note (2026-12-22): the risk manager and values files.** `analyst.json` no longer holds the strategy's selection settings
+> (`composition`, `rebalance`, `regime`, `strategies`, `selector`) or the `limits` block. Signals builds the targets from the live
+> strategy's values file as accepted in `RISK_HOME` (`doc/risk/guide.md` section 6) and records the accepted account version in
+> the target file (`account`); the account's limits are `account.json`'s. The `analyst.json` examples below still show those
+> settings where they used to be.
+
 > **Note (2026-12-15): market data moved to `marketdata/`.** The Ticker Data System and the Metadata pipeline were replaced by
 > the market data module (`doc/marketdata/`). The Analyst now reads prices, the index, the instrument list, the live cap
 > buckets (from stored market caps and `app/config/config.json`'s filter block) and the calendar from its store through
@@ -53,7 +59,7 @@ Every point where the original notes were unclear, conflicting or unsafe was put
 | D14 | Holdings scope | Whole account implied | Only holdings in the Ticker Data registry and not in ignoreSymbols; others reported as untracked (Proposed) |
 | D15 | Journal | Handler writes it, you add details by hand | trading_journal.csv, append-only, separate auto and manual columns (Proposed) |
 | D16 | Login | "Login to Angel One" | Automated TOTP login from environment variables, no token written to disk (Proposed) |
-| D17 | Drawdown limits | 17% per position, 50% portfolio | Kept as written, validated and passed through, not enforced here (Kept). Informational only: the Risk Manager ignores it and takes its limits from `risk.json` (Risk Manager D25) |
+| D17 | Drawdown limits | 17% per position, 50% portfolio | Kept as written, validated and passed through, not enforced here (Kept). Retired on 22 Dec 2026: the `limits` block is gone from `analyst.json` and the target file; the account's limits are the risk manager's `account.json` (`doc/risk/`) |
 | D18 | Defects in the selector code | See below | Fix all three (Proposed) |
 | D19 | Regime state | Not stated | Stateless full recompute on every run (Proposed) |
 | D20 | Deployment | Not stated | Separate image, Task Scheduler, run lock, digest email, status file, same pattern as Ticker Data (Proposed) |
@@ -399,7 +405,6 @@ Holdings come from the portfolio record's strategy part (D38). If its latest goo
     "investedMarketValueInr": 437500.0, "navInr": 687500.0, "holdingsAsOf": "2026-10-02"
   },
   "composition": { "LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2 },
-  "limits": { "maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5 },
   "buckets": {
     "LargeCap": {
       "strategy": { "top_n": 10, "lookback": 126, "stock_trend_ma": 100 },
@@ -421,7 +426,8 @@ Holdings come from the portfolio record's strategy part (D38). If its latest goo
     ]
   },
   "untracked": ["ABCD"],
-  "costModel": { "asOf": "2026-09-30", "minTradeNotionalInr": 20000 }
+  "costModel": { "asOf": "2026-09-30", "minTradeNotionalInr": 20000 },
+  "account": { "version": 2, "sha256": "4f1c...e9" }
 }
 ```
 
@@ -432,6 +438,13 @@ The values above are illustrative.
 **Universe.** universe counts the bucket's symbols, universeFile is the date of the bucket file they came from (null for a bucket not selected from that has no usable file) and universeSymbols lists them, sorted, so a replay can rebuild the universe after the Cleaner deletes the file. The two keys came without a schema version change: the Risk Manager and the backtest's parity read neither.
 
 **Capital.** investedCostInr is the cost basis of tracked holdings (D21). cashInr is the strategy part's cash in the portfolio record and navInr its NAV (cash plus the holdings' market value); both are null while there is no portfolio record, and come from the record as it stands otherwise (holdingsAsOf says how fresh it is). The keys floatingInr and totalInr became cashInr and navInr without a schema version change: nothing reads them. The NAV is the only capital figure: `capital.floatingCapitalInr` was removed (22 Dec 2026, PR 37 review). Nothing sizes from this block; the Risk Manager sizes from the record's NAV.
+
+**Account.** account is the risk manager's accepted account version the file was built from (`python -m risk accept`'s version
+number and the SHA-256 of its files; the live values the selection used are that version's). It came without a schema version
+change. The live run compares it with the version it runs under: on a difference (an accept between the two runs, or a file
+without the key) it does not stop, because its risk sells must still go out; the signal warns TARGETS_FROM_OLDER_ACCOUNT and the
+mail names both versions and the commands that rebuild the targets (`python -m app.analyst.signals --force`) and rerun the day
+(`python -m app.live.run --force`).
 
 ### Consumer rules
 
@@ -531,7 +544,6 @@ Since 21 Dec 2026 (D39) the file has no `broker` or `ledger` block, `capital.ign
     "maxRetries": 3, "backoffSeconds": [2, 4, 8],
     "loginAttempts": 3, "loginRetryGapSeconds": 60
   },
-  "limits": { "maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5 },
   "composition": { "LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2 },
   "rebalance": { "schedule": "weekly", "execution": "monday_open" },
   "regime": { "index": "^NSEI", "persistenceWeeks": 2, "minRows": 210 },
@@ -586,7 +598,6 @@ Since 21 Dec 2026 (D39) the file has no `broker` or `ledger` block, `capital.ign
 |---|---|
 | placeholders | Must be false for Signals; Ledger ignores it |
 | composition | Keys are a subset of the Metadata bucket names; values sum to 1.0 within 0.001 |
-| limits | Each greater than 0 and at most 1 |
 | regime.persistenceWeeks | Integer of 1 or more |
 | strategies | Only the regimes BULL, TREND, WEAK, BEAR; every bucket named in composition present for every regime; top_n integer of 0 or more, lookback and stock_trend_ma integers of 1 or more |
 | rebalance | Only weekly and monday_open are accepted in this version. monday_open means the first NSE trading day after the rebalance date, at the open |

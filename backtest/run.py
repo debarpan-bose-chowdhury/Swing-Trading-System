@@ -1,6 +1,6 @@
 """Backtest CLI on the event-driven engine (backtest/engine). Run from the repo root: python -m backtest.run --check
 
-  python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--start D] [--end D]
+  python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--account FILE] [--start D] [--end D]
                          [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--workers N]
 
 Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too), 2 busy, 3 gate not met (run the upstream stage
@@ -16,6 +16,9 @@ first).
   (backtest/engine/report.py: the JSON report and one self-contained HTML page). The label is strategy.label, else strategy.name:
   the holdout key, the manifest's strategy (strategyClass keeps strategy.name) and the strategy the report names under its verdict.
   --strategy NAME that changes the class away from strategy.name drops an overlay's label, so the label becomes NAME.
+- Every order the strategy proposes is reviewed by the risk manager (risk.core) against an account.json: backtest.json's
+  `account` (backtest/config/accounts/default.json), an overlay's, or --account FILE. Its SHA-256 is in the config hash and the
+  manifest; its values paths are not read.
 - The holdout (evaluation.holdoutFile, backtest/holdout.json) is the last evaluation.holdoutDays of data, its start pinned the
   first time a run needs it. Without --open-holdout a run ends the day before it, and the data the engine gets is cut there,
   so nothing on or after the holdout start can be read: its prices and dividends are adjusted with the actions known the day
@@ -51,13 +54,13 @@ import pandas as pd
 from app import cli, fileio
 from app.analyst import regime
 from app.cli import Refused
-from app.risk import evaluator
+from app.report import evaluator
 from app.strategy import registry
 from app.strategy.base import Strategy
 from backtest import checks, config, diagnose, pit, surv_proxy, tax, workers, xcheck
 from backtest import data as bt_data
 from backtest.dividends import Dividends
-from backtest.engine import analyzer, clock, evaluation, loop, report
+from backtest.engine import analyzer, clock, evaluation, loop, report, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
@@ -73,8 +76,9 @@ DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "
 
 
 # --- config -------------------------------------------------------------------------------------------------------------
-def load_config(overlays=(), sets=(), strategy: str | None = None) -> dict:
-    """backtest.json, then each overlay deep-merged in order (a later file wins), then each --set; not validated yet.
+def load_config(overlays=(), sets=(), strategy: str | None = None, account: str | None = None) -> dict:
+    """backtest.json, then each overlay deep-merged in order (a later file wins), then each --set, then --account FILE (the path of
+    the account.json the run is reviewed against, over backtest.json's and any overlay's `account`); not validated yet.
 
     `strategy` (--strategy NAME) sets strategy.name last. When it changes the class away from the config's strategy.name, the
     config's strategy.label (an overlay's, e.g. simple.json's "simple") is dropped, so the run's label, holdout key and file name
@@ -94,6 +98,8 @@ def load_config(overlays=(), sets=(), strategy: str | None = None) -> dict:
         if s.get("name") != strategy:
             s = {k: v for k, v in s.items() if k != "label"}
         cfg["strategy"] = {**s, "name": strategy}
+    if account:
+        cfg["account"] = account
     return cfg
 
 
@@ -103,7 +109,7 @@ def single_path(cfg: dict) -> bool:
 
 
 def build_strategy(cfg: dict, risk: dict, analyst: dict) -> Strategy:
-    s = {**cfg["strategy"], "singlePath": single_path(cfg), "restartAfter": config.restart_after(cfg)}
+    s = {**cfg["strategy"], "singlePath": single_path(cfg)}
     return registry.strategy_for({"strategy": s, "risk": risk, "analyst": analyst})
 
 
@@ -209,6 +215,7 @@ def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool =
     never spent against the price index. md: the market data store (None: open it)."""
     config.validate(cfg, config.RUN_SECTIONS)
     risk, analyst = config.app_configs(cfg)
+    config.load_account(cfg)
     execution_models(cfg, risk)
     build_strategy(cfg, risk, analyst)
     md = md or bt_data.open_market()
@@ -336,6 +343,7 @@ class Outcome:
     has_dividends: bool
     single_path: bool
     bench_gaps: list[str] = field(default_factory=list)  # trading days the index had no row for (its previous close was carried)
+    account_sha256: str = ""  # the SHA-256 of the account file the run was reviewed against
 
 
 def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = None, md=None) -> dict:
@@ -350,6 +358,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     t0 = time.perf_counter()
     cfg = plan.cfg
     risk, analyst = config.app_configs(cfg)
+    account, account_sha = config.load_account(cfg)
     models = execution_models(cfg, risk)
     strategy = build_strategy(cfg, risk, analyst)
     md = md or bt_data.open_market()
@@ -369,9 +378,10 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     closed = [d for d in checks.calendar_check(cal, list(data.index.Date))["notTrading"] if sessions[0] <= d <= sessions[-1]]
     divs = _dividends(md, sorted(full.series), before)
     print(f"[{plan.label}] {config.strategy_label(cfg)} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
-    r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg, risk), models, risk["liquidity"]["advDays"]),
+    r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg), models, account.liquidity_adv_days),
                  SimLedger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"]), sessions, divs, surv_proxy.surveillance_for(data, cfg), cal,
-                 delist_grace=cfg["ledger"]["delistGraceSessions"], haircut=cfg["ledger"]["writeOffShare"], progress=_progress(plan.label))
+                 account=account, charges=risk_facts.Charges(risk["costs"]), delist_grace=cfg["ledger"]["delistGraceSessions"],
+                 haircut=cfg["ledger"]["writeOffShare"], restart_after=config.restart_after(cfg), progress=_progress(plan.label))
     if r.nav.empty or r.nav.nav.isna().any():
         raise ValueError(f"strategy {cfg['strategy']['name']} records no NAV (its decisions' nav_row has no 'nav' on "
                          f"{r.nav.date[r.nav.nav.isna()].iloc[0] if len(r.nav) else sessions[0]})")
@@ -379,7 +389,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
         keep.append((r, data, risk))
     bench, kind = benchmark(md, r.nav, before)
     out = build_result(Outcome(plan, risk, analyst, str(strategy.version), r, data_hash, bench, kind, closed, divs.found, single_path(cfg),
-                               [d for d in sessions if d in feed.carried]))  # warm-up days are carried too, but are not sessions
+                               [d for d in sessions if d in feed.carried], account_sha))  # warm-up days are carried too, but are not sessions
     out["manifest"]["wallSeconds"] = round(time.perf_counter() - t0, 3)
     return out
 
@@ -428,9 +438,10 @@ def _labels(o: Outcome) -> list[str]:
     labels = [holdout_label(o.plan),
               TODAY_LABEL if cfg["universe"]["mode"] == "today" else report.PIT_LABEL,
               *report.LABELS,
-              (f"Owner restarts a flat-locked ladder: {len(r.restarts)} restart(s), each after {ra}+ sessions and a BULL/TREND recovery "
+              f"Risk manager: every order reviewed against {cfg['account']}",
+              (f"Owner restarts a drawdown cap locked at 0%: {len(r.restarts)} restart(s), each after {ra}+ sessions "
                "(not the live rule: live waits for a manual restartFrom)") if ra
-              else "Live ladder: a flat-lock is never restarted (no manual restartFrom in a backtest)",
+              else "Live drawdown rule: a cap locked at 0% is never restarted (no manual restartFrom in a backtest)",
               "Tax schedule confirmed" if cfg["tax"]["confirmed"] else "Tax schedule is a DRAFT until backtest.json tax.confirmed is true",
               "Surveillance: PROVISIONAL price-behaviour proxy" if cfg["surv"]["proxy"] else "Surveillance NOT modelled (entries allowed, nothing flagged)",
               f"Engine {ENGINE_VERSION}: " + ("compat sessions (the index's own dates)" if cfg["engine"]["compat"] else "NSE calendar sessions")
@@ -477,7 +488,8 @@ def build_result(o: Outcome) -> dict:
     windows, the holdout block and the verdict; the report formats them with the manifest, labels, metrics, curves, fills and trades."""
     cfg, r, plan = o.plan.cfg, o.result, o.plan
     nav, fills = r.nav, r.fills
-    rf, days, capital, schedule = o.risk["evaluator"]["riskFreeRatePct"], evaluator.days_of(o.risk), cfg["capital"]["inr"], cfg["tax"]["schedule"]
+    live = config.live_settings()  # the evaluator's risk-free rate and days per year: live.json's
+    rf, days, capital, schedule = live["evaluator"]["riskFreeRatePct"], evaluator.days_of(live), cfg["capital"]["inr"], cfg["tax"]["schedule"]
     taxes = tax.assess(tax.lots(fills), schedule)
     post = tax.post_tax_curve(nav, taxes)
     start, end = str(nav.date.iloc[0]), str(nav.date.iloc[-1])
@@ -485,7 +497,8 @@ def build_result(o: Outcome) -> dict:
     win = evaluation.windows(post[post.index < plan.holdout_start], o.bench, schedule, ev["windowYears"], ev["stepYears"], days=days)
     hold = _holdout_block(o, post, schedule, days) if plan.opened else "not opened"
     excess = None if not plan.opened else (hold["excess"] if hold["excess"] is not None else 0.0)
-    manifest = {"gitCommit": git_commit(), "configHash": config.config_hash(cfg, o.risk, o.analyst), "dataHash": o.data_hash,
+    manifest = {"gitCommit": git_commit(), "configHash": config.config_hash(cfg, o.risk, o.analyst, o.account_sha256),
+                "dataHash": o.data_hash, "account": {"path": cfg["account"], "sha256": o.account_sha256},
                 "strategy": config.strategy_label(cfg), "strategyClass": cfg["strategy"]["name"], "strategyVersion": o.strategy_version,
                 "engineVersion": ENGINE_VERSION,
                 "python": platform.python_version(), "packages": {p: _version(p) for p in PACKAGES}, "start": start, "end": end,
@@ -616,7 +629,7 @@ def compare_cases(args: list[str]) -> list[str]:
 
 
 def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: list[str] | None, start: str | None, end: str | None,
-            workers_n: int | None = None) -> tuple[str, list[Path]]:
+            workers_n: int | None = None, account: str | None = None) -> tuple[str, list[Path]]:
     """One case per overlay in `cases` (files or folders, compare_cases; default DEFAULT_COMPARE), each over backtest.json +
     `overlays` + the case + `sets`. The cases run in a process pool (one native thread each) when workers_n > 1; the parent
     writes every result and returns the table."""
@@ -625,7 +638,8 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
     if len(set(labels)) != len(labels):
         raise Refused(f"--compare: two overlays share a file name ({labels}); the results would overwrite each other")
     md = bt_data.open_market()
-    plans = [validate(load_config([*overlays, ov], sets, strategy), start, end, label=label, md=md) for ov, label in zip(cases, labels, strict=True)]
+    plans = [validate(load_config([*overlays, ov], sets, strategy, account), start, end, label=label, md=md)
+             for ov, label in zip(cases, labels, strict=True)]
     for p in plans:  # once every case has validated
         pin(p)
     got = _run_cases("compare", plans, workers_n)
@@ -642,10 +656,9 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
     if idle:
         capital = idle[0].cfg["capital"]["inr"]
         lines.append(f"WARNING: 0 fills in {', '.join(p.label for p in idle)}: those figures are cash. With Rs {capital:,.0f} of "
-                     "capital the orders can fall under the live minimum order size (risk.sizing.minNewOrderInr) once the drawdown "
-                     "ladder caps investment; see doc/backtest/guide.md section 10, the row on a run that sits in cash. To see the "
-                     "run without that, lower the minimums for it, e.g. --set risk.sizing.minNewOrderInr=3000 "
-                     "--set risk.sizing.minAdjustmentInr=1500")
+                     "capital the orders can fall under the account's minimum order size (account.json minOrder) once the "
+                     "drawdown cap limits investment; see doc/backtest/guide.md section 10, the row on a run that sits in cash. To see "
+                     "the run without that, run it with an account copy whose minOrder is lower: --account FILE")
     return "\n".join(lines), paths
 
 
@@ -654,12 +667,12 @@ def _fmt(x) -> str:
 
 
 # --- check and main -----------------------------------------------------------------------------------------------------
-def check(overlays=(), sets=(), strategy: str | None = None) -> int:
+def check(overlays=(), sets=(), strategy: str | None = None, account: str | None = None) -> int:
     """Validate everything a run and a compare would use (a run's validate() included); report where the holdout starts. No network,
     no writes. Exit 3 when an upstream input is missing (as the run would), else 1 on a failed check."""
     notes = []
     try:
-        cfg = load_config(overlays, sets, strategy)
+        cfg = load_config(overlays, sets, strategy, account)
         config.validate(cfg)
         for ov in (COMPAT_OVERLAY, *DEFAULT_COMPARE):
             try:
@@ -704,9 +717,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--overlay", action="append", default=[], metavar="FILE",
                    help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/compat.json")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                   help="in-memory edit of a live config key after the overlays, e.g. --set risk.sizing.minNewOrderInr=3000 (repeatable)")
+                   help="in-memory edit of a strategy config key after the overlays, e.g. --set risk.sizing.riskPerPositionPct=0.015 (repeatable)")
     p.add_argument("--strategy", metavar="NAME", help="the strategy to run (default strategy.name in backtest.json); when it changes "
                    "the class, the run's label is NAME, not an overlay's strategy.label")
+    p.add_argument("--account", metavar="FILE", help="the account.json every order is reviewed against (default: backtest.json's "
+                   "account, backtest/config/accounts/default.json); its values paths are not read")
     p.add_argument("--start", help="first simulated day (default: window.start, else the first known regime)")
     p.add_argument("--end", help="last simulated day (default: the day before the holdout start; with --open-holdout the end of the data)")
     p.add_argument("--open-holdout", action="store_true", help="run through the end of the data and score the locked holdout (recorded)")
@@ -721,7 +736,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as done:  # --help exits 0, a usage error 1 (app.cli.parser); main returns the code, as hpo.run's does
         return done.code if isinstance(done.code, int) else cli.FAILED
     if args.check:
-        return check(args.overlay, args.set, args.strategy)
+        return check(args.overlay, args.set, args.strategy, args.account)
     try:
         if args.compare is not None:
             if args.open_holdout or args.reopen_holdout:
@@ -729,10 +744,10 @@ def main(argv: list[str] | None = None) -> int:
                               "(run that case alone: --overlay <case> --open-holdout)")
             if args.losses:
                 raise Refused("--losses is for a single run, not --compare")
-            table, paths = compare(args.overlay, args.set, args.strategy, args.compare, args.start, args.end, args.workers)
+            table, paths = compare(args.overlay, args.set, args.strategy, args.compare, args.start, args.end, args.workers, args.account)
             print(table + "\n" + "\n".join(f"run: wrote {p}\nrun: wrote {p.with_suffix('.html')}" for p in paths))
             return cli.OK
-        run_one(load_config(args.overlay, args.set, args.strategy), args.start, args.end, args.open_holdout, args.reopen_holdout, args.losses)
+        run_one(load_config(args.overlay, args.set, args.strategy, args.account), args.start, args.end, args.open_holdout, args.reopen_holdout, args.losses)
         return cli.OK
     except bt_data.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)

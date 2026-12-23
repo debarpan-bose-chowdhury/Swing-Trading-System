@@ -25,7 +25,7 @@ def lists_store(home) -> Market:
 
 
 def test_snapshot_writes_each_stored_day_from_the_store(tmp_path):
-    """--snapshot copied app/data/risk/surveillance/surveillance_*.json, which app.risk.surveillance no longer writes (the lists are in
+    """--snapshot copied app/data/risk/surveillance/surveillance_*.json, which app.live.surveillance no longer writes (the lists are in
     the store), so it found nothing and --calibrate had no snapshots. It now writes every stored day's lists from the store."""
     md = lists_store(tmp_path / "marketdata").open()
     cfg = {"paths": {"data": str(tmp_path / "data")}}

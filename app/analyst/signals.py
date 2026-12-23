@@ -161,7 +161,6 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
         "capital": {"cashInr": cash, "investedCostInr": round(invested, 2), "investedMarketValueInr": round(market_value, 2),
                     "navInr": round(cash + market_value, 2) if cash is not None else None, "holdingsAsOf": holdings["asOf"] if holdings else None},
         "composition": cfg["composition"],
-        "limits": cfg["limits"],
         "buckets": buckets,
         "delta": {"available": available, "drop": drops},
         "untracked": holdings["untracked"] if holdings else [],
@@ -266,6 +265,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         log.info("%s is not a %s rebalance date; regime history updated, no targets", rebalance, cfg["rebalance"]["schedule"])
         report.quiet = True
         return
+    targets["account"] = cfg.get("account")  # the accepted account version it was built from (None outside the stage)
     path = write_targets(cfg, targets, now, args.force)
     report.block["targetsFile"] = f"targets/{path.name}"
     log.info("wrote %s", path)
