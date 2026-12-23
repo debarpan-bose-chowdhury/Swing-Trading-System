@@ -105,7 +105,10 @@ that the lot quantities add up to the position after every session.
 (`python -m portfolio schedule`, ADR 0010) runs `sync --scheduled` daily from 16:30 IST every 30 minutes until 23:30, once more at
 23:58 (after MCX's 23:55 close), at start-up and at log-on, so a day is synced at least once if the PC is on that evening; the CLI mails the lines.
 
-1. Skip a non-trading day or a day already synced (unless forced).
+1. Skip a weekend, a holiday or a day already synced (unless forced). On an NSE holiday that is a weekday, log in and read
+   the tradebook: MCX and NCO can trade that evening, so a day with trades is synced (partial until the 23:58 run), and one without
+   writes nothing, nor does a login that fails (the next trigger looks again). A special-session day (the calendar's `special`, such as the evening Muhurat session) stays partial
+   until the 23:58 run, so every trigger syncs again. A sync before the 15:30 close is partial.
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply.
 3. First sync: SEED buys from the seed file (no cash moves).
 4. Cash flows; the store's corporate actions for the held tickers over a window starting `actionGraceDays` before today (or

@@ -119,6 +119,9 @@ class Market:
     def is_trading_day(self, day):
         return True
 
+    def is_special_day(self, day):
+        return False
+
     def next_trading_day(self, day):
         return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 

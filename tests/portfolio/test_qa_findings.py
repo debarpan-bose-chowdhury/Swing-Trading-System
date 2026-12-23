@@ -374,3 +374,85 @@ def test_angelone_numbers_name_the_row_and_field():
         angelone.number({"qty": "x"}, "qty", "row 7")
     assert angelone.number({"q": "0"}, "q", "r", zero=True) == 0.0
     assert angelone.number({"q": "-3"}, "q", "r", above_zero=False, whole=True) == -3.0
+
+
+# --- 14: MCX trades on an NSE holiday (Deba chose to fix it, 23 Dec 2026) --------------------------------------------
+HOLIDAY = "2026-11-10"  # a Tuesday
+
+
+def test_an_nse_holiday_with_nothing_traded_writes_nothing(world):
+    world.env.market.holidays.add(HOLIDAY)
+    broker = FakeBroker(holdings=[hold("AAA-EQ", 1, 100.0)])
+    r = world.sync(f"{HOLIDAY}T16:30:00+05:30", broker)
+    assert r.quiet and not r.lines and world.runs() == [] and broker.calls == ["tradebook"]
+
+
+def test_an_nse_holiday_whose_tradebook_fails_writes_nothing_and_looks_again_later(world):
+    world.env.market.holidays.add(HOLIDAY)
+    broker = FakeBroker(fail={"tradebook"})
+    assert world.sync(f"{HOLIDAY}T16:30:00+05:30", broker).quiet and world.runs() == [] and broker.calls == ["tradebook"]
+
+
+def test_mcx_trades_on_an_nse_holiday_are_synced_and_the_evening_runs_go_on(world):
+    world.env.market.holidays.add(HOLIDAY)
+    row = {**gold(1, 70000.0, "H1", "18:00:00"), "fillid": "H1"}
+    r = world.sync(f"{HOLIDAY}T19:00:00+05:30", FakeBroker(tradebook=[row], positions=[gold_position(1)]))
+    assert r.partial and any(line.startswith("NSE HOLIDAY") for line in r.lines)
+    assert any(line.startswith("EVENING SESSION open on MCX") for line in r.lines)
+    assert not any(line.startswith("TRADING SESSION") for line in r.lines)
+    assert world.env.book().held("MCX:GOLD30DEC26FUT", "own") == 1
+    r = world.sync(f"{HOLIDAY}T23:58:00+05:30", FakeBroker(tradebook=[row], positions=[gold_position(1)]))
+    assert not r.partial and world.runs() == [(HOLIDAY, "partial"), (HOLIDAY, "ok")]
+
+
+def test_a_weekend_is_still_skipped_without_logging_in(world):
+    broker = FakeBroker()
+    assert world.sync("2026-09-26T16:30:00+05:30", broker).quiet and broker.calls == [] and world.runs() == []
+
+
+# --- 13: a special session (Muhurat) can be in the evening --------------------------------------------------------------
+def test_a_special_session_day_stays_partial_until_the_last_run(world):
+    muhurat = "2026-11-08"  # a Sunday with a special session
+    world.env.market.special.add(muhurat)
+    r = world.sync(f"{muhurat}T16:30:00+05:30", FakeBroker())
+    assert r.partial and any(line.startswith("SPECIAL SESSION today") for line in r.lines)
+    buy = {**tb("AAA-EQ", "BUY", 2, 100.0, "M"), "filltime": "18:30:00"}
+    r = world.sync(f"{muhurat}T19:30:00+05:30", FakeBroker(tradebook=[buy], holdings=[hold("AAA-EQ", 2, 100.0)]))  # not forced
+    assert r.partial and world.env.book().held("AAA", "own") == 2
+    r = world.sync(f"{muhurat}T23:58:00+05:30", FakeBroker(tradebook=[buy], holdings=[hold("AAA-EQ", 2, 100.0)]))
+    assert not r.partial and world.runs()[-1] == (muhurat, "ok")
+
+
+def test_a_forced_holiday_run_syncs_even_with_nothing_traded(world):
+    world.env.market.holidays.add(HOLIDAY)
+    r = world.sync(f"{HOLIDAY}T16:30:00+05:30", FakeBroker(), force=True)
+    assert not r.quiet and world.runs() == [(HOLIDAY, "partial")]  # partial: a holiday stays open to the last run
+    assert not any(line.startswith("TRADING SESSION") for line in r.lines)
+
+
+def test_a_failed_login_or_tradebook_on_a_holiday_writes_nothing(world):
+    world.env.market.holidays.add(HOLIDAY)
+    assert world.sync(f"{HOLIDAY}T16:30:00+05:30", FakeBroker(login_fails=True)).quiet
+
+    class Odd(FakeBroker):
+        def __getattr__(self, name):
+            def boom():
+                self.calls.append(name)
+                raise TypeError("odd reply")
+            return boom
+
+    odd = Odd()
+    assert world.sync(f"{HOLIDAY}T16:30:00+05:30", odd).quiet and odd.calls == ["tradebook"]
+
+    class Unbuilt:
+        def __getattr__(self, name):
+            raise ValueError("ANGEL_MPIN missing")
+
+    assert world.sync(f"{HOLIDAY}T16:30:00+05:30", Unbuilt()).quiet
+    assert world.runs() == [] and not (world.env.home / "snapshots" / f"positions_{HOLIDAY}.json").exists()
+
+
+def test_a_forced_weekend_run_says_nothing_of_a_holiday(world):
+    r = world.sync("2026-09-26T16:30:00+05:30", FakeBroker(), force=True)
+    assert not any(line.startswith(("NSE HOLIDAY", "TRADING SESSION", "SPECIAL SESSION")) for line in r.lines)
+    assert world.runs() == [("2026-09-26", "ok")]

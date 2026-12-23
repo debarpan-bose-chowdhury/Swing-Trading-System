@@ -1,8 +1,10 @@
 """The daily sync of the live portfolio with Angel One (design §6.5, steps 1-8). It never places an order: the broker client
 is read-only. One run writes all its events, its run row and the book's snapshot in one transaction, so a crash adds nothing.
 
-1. Under the writer lock, on now's IST day; a non-trading day or a day already synced is skipped (unless --force). From here
-   any error leaves a failed run row for the risk gate; a run before the 15:30 close is partial (the evening's sync still runs).
+1. Under the writer lock, on now's IST day; a weekend, a holiday or a day already synced is skipped (unless --force), but an
+   NSE holiday on a weekday is synced when Angel One's tradebook has trades (MCX and NCO trade some holiday evenings). From
+   here any error leaves a failed run row for the risk gate; a run before the 15:30 close is partial (the evening's sync still
+   runs), and so is one on a special-session day (Muhurat can be in the evening) until the last trigger.
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); each raw reply is kept in
    <home>/snapshots/<kind>_<day>.json.
 3. First sync only: SEED buys from the seed file.
@@ -239,14 +241,30 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         return store.append(events, RunRecord(run_id, COMMAND, started, finished, status, {"day": today, **summary}), snapshot)
 
     try:  # any error from here on (the store, the broker, a reply, the record) leaves a failed run row for the risk gate
-        if not getattr(args, "force", False) and (not market.is_trading_day(today) or synced_ok(store, today)):
+        force = getattr(args, "force", False)
+        trading = market.is_trading_day(today)
+        holiday = not trading and now.weekday() < 5  # an NSE holiday on a weekday: MCX and NCO can still trade that evening
+        if not force and ((not trading and not holiday) or synced_ok(store, today)):
             log.info("%s: not a trading day or already synced; nothing to do", today)
             report.quiet = True
             return
         known = market.symbols()
-        fetched = _fetch(home, today, started, log, report, broker, record)
+        if holiday and not force:  # whether anything traded: a broker that can't be reached or built is no failed row on a holiday
+            try:
+                fetched = _fetch(home, today, started, log, report, broker, record, only_with_fills=True)
+            except Exception as e:  # noqa: BLE001 - the next trigger looks again
+                log.warning("%s: holiday check failed: %s", today, type(e).__name__)
+                fetched = {}
+        else:
+            fetched = _fetch(home, today, started, log, report, broker, record)
         if fetched is None:
             return
+        if holiday and not force and not fetched.get("tradebook"):  # nothing traded on the holiday (yet): no run row, the next trigger looks again
+            log.info("%s: an NSE holiday with no trades in Angel One's tradebook; nothing to do", today)
+            report.lines.clear()
+            report.partial, report.quiet = False, True
+            return
+        kind = ("special" if market.is_special_day(today) else "trading") if trading else "holiday" if holiday else "closed"
         try:
             fills = tradebook_rows(fetched["tradebook"], today, known) if "tradebook" in fetched else []
         except ValueError as e:  # the raw reply is kept for the probe and the parser fix
@@ -267,7 +285,8 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
             observed = contracts = None
             lines.append(f"HOLDINGS NOT READ ({e}): the day's fills are recorded; reconciliation waits for a reply that reads")
             report.partial = True
-        _record(cfg, today, now.strftime("%H:%M"), home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record)
+        _record(cfg, today, now.strftime("%H:%M"), kind, home, log, report, market, store, charges, fills, observed, contracts, known, run_id,
+                record)
     except Exception as e:
         report.error = report.error or f"{e}" or repr(e)
         try:  # the risk gate reads this row (unless the run was recorded before the error, in its exports or backup)
@@ -278,9 +297,10 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         raise
 
 
-def _fetch(home: Path, today: str, started: str, log, report, broker, record) -> dict | None:
+def _fetch(home: Path, today: str, started: str, log, report, broker, record, only_with_fills: bool = False) -> dict | None:
     """endpoint -> rows of each endpoint that answered (each raw reply kept in snapshots/); None when the login failed (its
-    failed run row written). One endpoint's failure, of any kind, leaves it out and the others are still fetched."""
+    failed run row written). One endpoint's failure, of any kind, leaves it out and the others are still fetched.
+    only_with_fills: stop after the tradebook when it has no rows (an NSE holiday: nothing to sync unless something traded)."""
     fetched, failed = {}, []
     try:
         broker.login()
@@ -290,16 +310,25 @@ def _fetch(home: Path, today: str, started: str, log, report, broker, record) ->
             except BrokerError as e:
                 failed.append(f"{name} ({e.code})")
                 log.warning("%s fetch failed: %r", name, e.code)
+                if only_with_fills and name == "tradebook":  # can't tell whether anything traded: the next trigger looks again
+                    return {}
                 continue
             except LoginFailed:  # a failed re-login mid-fetch fails the run, as the first login does
                 raise
             except Exception as e:  # noqa: BLE001 - an unexpected reply is that endpoint failing; the others still count
                 failed.append(f"{name} ({type(e).__name__})")
                 log.warning("%s fetch failed: %s", name, type(e).__name__)
+                if only_with_fills and name == "tradebook":
+                    return {}
                 continue
+            if only_with_fills and name == "tradebook" and not fetched[name]:
+                return {}
             snap = {"fetchedAt": started, "endpoint": name, "rows": fetched[name]}
             write_text_atomic(home / "snapshots" / f"{name}_{today}.json", json.dumps(snap))
     except LoginFailed as e:
+        if only_with_fills:  # a holiday: no failed row (the risk gate reads the newest), the next trigger tries again
+            log.warning("holiday check: %s", e)
+            return {}
         report.error = str(e)
         record([], "failed", {"error": str(e)})
         return None
@@ -310,7 +339,7 @@ def _fetch(home: Path, today: str, started: str, log, report, broker, record) ->
     return fetched
 
 
-def _record(cfg, today, now_hhmm, home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record) -> None:
+def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record) -> None:
     lines = report.lines
     stored = {e.key: e for _, e in store.events(PORTFOLIO)}
     first = not reconciled_before(store)
@@ -450,11 +479,17 @@ def _record(cfg, today, now_hhmm, home, log, report, market, store, charges, fil
     if late:  # their tradebook is final only after their own close: the scheduled sync runs again until LAST_TRIGGER
         lines.append(f"EVENING SESSION open on {', '.join(late)}: trades after this sync are read by the next one today (until "
                      f"{LAST_TRIGGER}); any after that reach the record as a gap the next day")
-    early = now_hhmm < EQUITY_CLOSE
+    early = kind in ("trading", "special") and now_hhmm < EQUITY_CLOSE
     if early:  # a sync by hand in market hours: partial, so the evening's scheduled sync still runs and reads the rest of the day
         lines.append(f"TRADING SESSION open: synced at {now_hhmm} IST, before the {EQUITY_CLOSE} close; the evening's sync reads the "
                      "rest of the day's trades")
-    report.partial = report.partial or bool(held_back) or observed is None or bool(late) or early
+    special = kind in ("special", "holiday") and now_hhmm < LAST_TRIGGER  # sessions that can run into the evening: every trigger syncs again
+    if kind == "special" and special:  # Muhurat is in the evening
+        lines.append(f"SPECIAL SESSION today: its hours may run into the evening, so each scheduled run syncs again until {LAST_TRIGGER}")
+    if kind == "holiday":
+        lines.append("NSE HOLIDAY: synced for the day's trades on the exchanges still open (MCX, NCO and the like)"
+                     + (f"; each scheduled run syncs again until {LAST_TRIGGER}" if special else ""))
+    report.partial = report.partial or bool(held_back) or observed is None or bool(late) or early or special
     gaps = [d for d in _days_between(prev, today) if market.is_trading_day(d)] if prev else []
     if gaps:
         lines.append("Trading days with no sync (their fills were never fetched; reconcile books them): " + ", ".join(gaps))

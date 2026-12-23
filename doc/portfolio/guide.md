@@ -228,6 +228,8 @@ start.
 | `CONTRACT_UNPRICED` | A contract gap with no known price; nothing booked | Look at the contract |
 | `INTRADAY_SHORT_OPEN` | Shares sold intraday and not bought back by the day's end | Check with Angel One |
 | `EVENING SESSION open` | You hold a currency or commodity contract, or traded one today, and its exchange is still open; the run is partial and the task runs again | Nothing |
+| `NSE HOLIDAY` | NSE is closed but Angel One's tradebook had trades (MCX or NCO trade some holiday evenings); they were synced, and the run stays partial so each scheduled run syncs again until 23:58 | Nothing |
+| `SPECIAL SESSION today` | The calendar has a special session today (such as Muhurat in the evening); the run stays partial so each scheduled run syncs again until 23:58 | Nothing |
 | `TRADING SESSION open` | A sync run before the 15:30 close (by hand); the run is partial, so the evening's scheduled sync still reads the rest of the day | Nothing |
 | `HOLDINGS NOT READ` | Angel One's holdings or positions reply has a value the sync can't read; the day's fills are recorded, reconciliation waits; the run is partial | Nothing if it clears on the next run; tell Claude if it repeats |
 | `CHECK_UNITS` | A currency or commodity fill, recorded with its quantity as units | Check the contract note once; tell Claude if it counts lots |

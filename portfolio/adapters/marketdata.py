@@ -84,6 +84,10 @@ class StoreActions:
     def is_trading_day(self, day: str) -> bool:
         return bool(self.md.calendar().is_trading_day(day))
 
+    def is_special_day(self, day: str) -> bool:
+        """Whether day has a special session (Muhurat, a weekend session) whose hours may differ from a normal day's."""
+        return bool(self.md.calendar().is_special_day(day))
+
     def next_trading_day(self, day: str) -> str:
         """The first trading day after day."""
         d = date.fromisoformat(day) + timedelta(days=1)
