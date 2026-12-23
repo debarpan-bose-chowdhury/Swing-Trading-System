@@ -1,0 +1,84 @@
+"""Deba's input files: strict parsing, each row once, imported rows append-only."""
+
+from pathlib import Path
+
+import pytest
+
+from portfolio.core.book import Book
+from portfolio.services import inputs
+
+TODAY = "2026-09-21"
+
+
+def write(tmp_path: Path, name: str, text: str) -> Path:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_cash_flows_each_row_once_and_dividend_refused(tmp_path):
+    p = write(tmp_path, "f.csv", "date,type,amount_inr,note\n2026-09-01,OPENING,300000,start\n\n2026-09-10,WITHDRAWAL,1000,out\n")
+    first = inputs.read_cash_flows(p, {}, TODAY)
+    assert [(e.get("type"), e.get("amount")) for e in first] == [("OPENING", 300000.0), ("WITHDRAWAL", 1000.0)]
+    assert inputs.read_cash_flows(p, {e.key: e for e in first}, TODAY) == []
+    p.write_text("date,type,amount_inr,note\n2026-09-01,OPENING,300000,start\n2026-09-02,DIVIDEND,5,x\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="row 3: DIVIDEND is no longer a cash flow"):
+        inputs.read_cash_flows(p, {}, TODAY)
+
+
+@pytest.mark.parametrize(("text", "match"), [
+    ("date,type,amount_inr,note,extra\n2026-09-01,OPENING,1,x,y\n", "unknown column"),
+    ("date,type,amount\n2026-09-01,OPENING,1\n", "missing column"),
+    ("date,type,amount_inr,note\n2026-09-01,OPENING,abc,x\n", "row 2: amount_inr 'abc' is not a number"),
+    ("date,type,amount_inr,note\n2026-31-01,OPENING,1,x\n", "row 2: date"),
+    ("date,type,amount_inr,note\n2099-01-01,OPENING,1,x\n", "in the future"),
+    ("date,type,amount_inr,note\n2026-09-01,DEPOSIT,1,x\n", "exactly one OPENING"),
+    ("date,type,amount_inr,note\n2026-09-01,OPENING,1,x\n2026-09-01,OPENING,1,x\n", "repeats an earlier row"),
+])
+def test_cash_flow_file_refused_by_name(tmp_path, text, match):
+    p = write(tmp_path, "flows.csv", text)
+    with pytest.raises(ValueError, match=match) as err:
+        inputs.read_cash_flows(p, {}, TODAY)
+    assert str(p) in str(err.value)
+
+
+def test_changed_cash_flow_row_refused(tmp_path):
+    p = write(tmp_path, "f.csv", "date,type,amount_inr,note\n2026-09-01,OPENING,300000,start\n")
+    imported = {e.key: e for e in inputs.read_cash_flows(p, {}, TODAY)}
+    p.write_text("date,type,amount_inr,note\n2026-09-01,OPENING,350000,start\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="changed or removed.*2026-09-01 OPENING 300000.0"):
+        inputs.read_cash_flows(p, imported, TODAY)
+
+
+def test_excel_bom_is_read(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_bytes("\ufeffdate,type,amount_inr,note\r\n2026-09-01,OPENING,1,x\r\n".encode())
+    assert len(inputs.read_cash_flows(p, {}, TODAY)) == 1
+
+
+def test_seed_part_column(tmp_path):
+    p = write(tmp_path, "s.csv", "ticker,qty,entry_date,entry_price,part\nAAA,10,2026-08-01,100,\nBBB,2,2025-01-02,80,own\n")
+    events = inputs.read_seed(p)
+    assert [(e.part, e.key, e.source, e.get("cashDelta")) for e in events] == [("strategy", "SEED-strategy-AAA", "SEED", 0.0),
+                                                                              ("own", "SEED-own-BBB", "SEED", 0.0)]
+    write(tmp_path, "bad.csv", "ticker,qty,entry_date,entry_price,part\nAAA,10,2026-08-01,100,mine\n")
+    with pytest.raises(ValueError, match="part 'mine'"):
+        inputs.read_seed(tmp_path / "bad.csv")
+    assert inputs.read_seed(tmp_path / "missing.csv") == []
+
+
+def test_move_of_more_shares_than_held_refused(tmp_path):
+    p = write(tmp_path, "m.csv", "date,ticker,qty,to\n2026-09-21,AAA,5,own\n")
+    with pytest.raises(ValueError, match="the strategy part holds 0 AAA"):
+        inputs.read_moves(p, Book("live"), lambda t, d: None, {}, TODAY)
+
+
+def test_correction_of_a_sale_that_is_not_estimated_refused(tmp_path):
+    p = write(tmp_path, "c.csv", "trade_id,exit_price,exit_date\nFILL-1,100,2026-09-21\n")
+    with pytest.raises(ValueError, match="not an ESTIMATED sale"):
+        inputs.read_corrections(p, Book("live"), {})
+
+
+def test_notes_by_trade_id(tmp_path):
+    p = write(tmp_path, "n.csv", "trade_id,notes,reason,tags\nS-1#1,why,stop,a;b\n")
+    assert inputs.read_notes(p) == {"S-1#1": {"notes": "why", "reason": "stop", "tags": "a;b"}}

@@ -324,9 +324,11 @@ Sharpe check uses its count. It only grows.
 - Never edit `hpo/tries.json` by hand. Commit it after a study, like `backtest/holdout.json`.
 - It was started with the designs already run by hand: `live_rules` with no overlay and with each overlay in
   `backtest/config/ablate/` (8 distinct; `shipped.json` is the same as no overlay), and `simple`, `simple_keep30` and
-  `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys; the committed ledger
-  keeps both sets (16 for `live_rules`). On a fresh ledger this adds the current designs only (8 for `live_rules`): the
-  keys from before the change cannot be made again. It is safe to repeat and adds nothing already there:
+  `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys, and the removal
+  of unread keys from `analyst.json` and `risk.json` on 21 Dec 2026 gave every design new keys again; the committed ledger
+  keeps every set (24 for `live_rules`, 6 for `simple`), so the deflated Sharpe check counts each design more than once,
+  which only makes it stricter. On a fresh ledger this adds the current designs only (8 for `live_rules`): the keys from
+  before a change cannot be made again. It is safe to repeat and adds nothing already there:
 
   ```
   uv run --project hpo python -m hpo.run seed-ledger

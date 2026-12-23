@@ -24,6 +24,7 @@ from app.cli import Gate
 from app.risk import common as risk_common
 from app.shared import market
 from app.stage import IST
+from portfolio.api import Busy as RecordBusy
 from tests.app.test_analyst_signals import FRIDAY
 from tests.app.test_analyst_signals import Env as SignalsEnv
 from tests.pids import dead_pid
@@ -80,6 +81,13 @@ class ShippedConfig(unittest.TestCase):
         previous = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
+        overlay = self.root / "portfolio_overlay.json"  # the portfolio reads this copy's files, never the repo's own
+        conf = self.root / "app/config"
+        overlay.write_text(json.dumps({"seedFile": str(conf / "seed_positions.csv"), "cashFlowsFile": str(conf / "cash_flows.csv"),
+                                       "costsFile": str(conf / "analyst.json")}), encoding="utf-8")
+        env = patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def edit(self, name: str, change) -> None:
         path = self.root / "app/config" / name
@@ -99,28 +107,23 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
         self.assertIn("analyst.json still has placeholders: true", err)
 
     def test_risk_run_check_reads_cash_flows(self):
-        """The shipped ledger is header-only: the run would fail "must have exactly one OPENING row", so --check does too."""
+        """--check reads the portfolio's cash-flow file as its sync will (a header-only file is fine until the first sync)."""
         flows = self.root / "app/config/cash_flows.csv"
-        code, _, err = main("app.risk.run", "--check")
-        self.assertEqual(code, 1)
-        self.assertIn("exactly one OPENING row", err)
-        flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
-        self.assertEqual(main("app.risk.run", "--check")[0], 0)
-        flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
-        self.assertEqual(main("app.risk.run", "--check")[0], 1)
-        self.assertEqual(main("app.risk.evaluate", "--check")[0], 0)  # the other risk stages do not read the ledger
-
-    def test_ledger_check_reads_the_seed(self):
-        seed = self.root / "app/config/seed_positions.csv"
-        self.assertEqual(main("app.analyst.ledger", "--check")[0], 0)
-        seed.write_text("ticker,qty,entry_date,entry_price\nAAA,ten,2026-01-01,100\n", encoding="utf-8")
-        code, _, err = main("app.analyst.ledger", "--check")
-        self.assertEqual(code, 1)
-        self.assertIn("seed_positions.csv: AAA: qty and entry_price must be numbers", err)
+        overlay = self.root / "portfolio.json"
+        overlay.write_text(json.dumps({"cashFlowsFile": str(flows)}), encoding="utf-8")
+        with patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf")}):
+            self.assertEqual(main("app.risk.run", "--check")[0], 0)
+            flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
+            self.assertEqual(main("app.risk.run", "--check")[0], 0)
+            flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
+            code, _, err = main("app.risk.run", "--check")
+            self.assertEqual(code, 1)
+            self.assertIn("OPENNING", err)
+            self.assertEqual(main("app.risk.evaluate", "--check")[0], 0)  # the other risk stages do not read it
 
     def test_check_writes_nothing(self):
         before = tree(self.root)
-        for module in ("app.analyst.signals", "app.analyst.ledger", "app.risk.run", "app.risk.evaluate", "app.risk.surveillance"):
+        for module in ("app.analyst.signals", "app.risk.run", "app.risk.evaluate", "app.risk.surveillance"):
             main(module, "--check")
         self.assertEqual(tree(self.root), before)
 
@@ -192,6 +195,22 @@ class GatesExit3(ShippedConfig):
             send.assert_not_called()
             self.assertFalse((self.root / "app/data" / folder / status).exists())
             self.assertFalse((self.root / "app/data" / folder / ".lock").exists())
+
+
+class TheRecordsLockIsBusy(ShippedConfig):
+    """The portfolio is its own package now, with its own Busy: a stage whose work finds the record's writer lock held still
+    exits 2 (busy) with no digest, as when it found its own lock held."""
+
+    def test_the_records_busy_exits_2_without_a_digest(self):
+        def busy(*a):
+            raise RecordBusy("the portfolio record is busy")
+
+        for common, stage in ((analyst_common, "signals"), (risk_common, "run")):
+            with self.subTest(stage), patch("app.shared.mailer.send") as send, contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaises(SystemExit) as cm:  # fmt: skip
+                common.run_stage(stage, busy, [])
+            self.assertEqual(cm.exception.code, 2)
+            send.assert_not_called()
 
 
 class ReplayIsReadOnly(SignalsEnv):

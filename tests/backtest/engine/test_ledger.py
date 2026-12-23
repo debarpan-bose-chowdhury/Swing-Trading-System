@@ -10,11 +10,11 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import common
-from app.risk import shadow
+from app.risk import fills
 from backtest import dividends
 from backtest.engine.feed import Feed
-from backtest.engine.ledger import Ledger
 from backtest.pit import PitData
+from portfolio.sim import SimLedger
 from tests.backtest.helpers import bars, stored, weekdays
 
 COSTS = common.load_config()["costs"]  # read before any test changes the working directory
@@ -29,8 +29,8 @@ def make_feed(spans: dict[str, list[str]], closes: dict[str, float] | None = Non
     return Feed(PitData(series, bars("^NSEI", DAYS, 10000.0), {"LargeCap": sorted(spans)}))
 
 
-def session(ledger: Ledger, asof: str, signals: list[dict], open_price, carry: int) -> tuple[float, list[str]]:
-    """One session's fills through shadow.fill_action and Ledger.apply, with the old fills.execute's rules (what the broker does)."""
+def session(ledger: SimLedger, asof: str, signals: list[dict], open_price, carry: int) -> tuple[float, list[str]]:
+    """One session's fills through fills.fill_action and SimLedger.apply, with the old fills.execute's rules (what the broker does)."""
     warnings = []
     for sig in signals:
         if sig["asOf"] >= asof or sig["executionDate"] > asof or (pd.Timestamp(asof) - pd.Timestamp(sig["asOf"])).days > carry:
@@ -39,7 +39,7 @@ def session(ledger: Ledger, asof: str, signals: list[dict], open_price, carry: i
             t, side = a["ticker"], a["side"]
             if ledger.last_fill.get((t, side), "") >= sig["executionDate"] or any(p["ticker"] == t and p["side"] == side for p in ledger.pending):
                 continue
-            fill, warning = shadow.fill_action(COSTS, a, open_price(t), ledger.cash, ledger.held(t))
+            fill, warning = fills.fill_action(COSTS, a, open_price(t), ledger.cash, ledger.held(t))
             if warning:
                 warnings.append(warning)
             if fill is not None:
@@ -51,14 +51,14 @@ def buy_signal(asof: str, execution: str, orders: list[tuple[str, str, int]], si
     return {"asOf": asof, "executionDate": execution, "actions": [{"ticker": t, "bucket": b, "side": side, "qty": q, "reason": "R"} for t, b, q in orders]}
 
 
-def twin(feed: Feed, orders: list[tuple[str, str, int]], day=1) -> Ledger:
-    """A Ledger holding the positions, bought at DAYS[day]'s Open (as the old engine's references were built)."""
-    ledger = Ledger(CAPITAL, paise=False)
+def twin(feed: Feed, orders: list[tuple[str, str, int]], day=1) -> SimLedger:
+    """A SimLedger holding the positions, bought at DAYS[day]'s Open (as the old engine's references were built)."""
+    ledger = SimLedger(CAPITAL, paise=False)
     session(ledger, DAYS[day], [buy_signal(DAYS[day - 1], DAYS[day], orders)], lambda t: feed.open(t, DAYS[day]), 7)
     return ledger
 
 
-def last_fills(ledger: Ledger) -> dict:
+def last_fills(ledger: SimLedger) -> dict:
     return {f"{t}|{s}": d for (t, s), d in sorted(ledger.last_fill.items())}
 
 
@@ -169,10 +169,10 @@ class Dividend(unittest.TestCase):
 
     def test_a_buy_filled_on_the_ex_date_gets_no_dividend(self):
         """Dividends go to the positions as of the previous close: a name bought at the ex-date's open was not held then."""
-        ledger = Ledger(CAPITAL, paise=False)
+        ledger = SimLedger(CAPITAL, paise=False)
         divs = self.divs("AAA", DAYS[3], 5.0)
         self.assertEqual(ledger.credit_dividends(divs, DAYS[3]), [])
-        fill, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 10}, 100.0, ledger.cash, 0)
+        fill, _ = fills.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 10}, 100.0, ledger.cash, 0)
         ledger.apply(fill | {"ticker": "AAA", "side": "BUY", "date": DAYS[3], "bucket": "LargeCap"}, "R")
         cash = ledger.close_session()
         self.assertEqual(cash, CAPITAL + fill["cash_delta"])  # nothing credited
@@ -185,14 +185,14 @@ class Dividend(unittest.TestCase):
         rows = ledger.credit_dividends(self.divs("AAA", DAYS[3], 5.0), DAYS[3])
         self.assertEqual(rows, [{"date": DAYS[3], "ticker": "AAA", "qty": 10, "perShare": 5.0, "amountInr": 50.0}])
         self.assertEqual(ledger.cash, round(before + 50.0, 2))
-        fill, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 10}, 100.0, ledger.cash, 10)
+        fill, _ = fills.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 10}, 100.0, ledger.cash, 10)
         ledger.apply(fill | {"ticker": "AAA", "side": "SELL", "date": DAYS[3], "bucket": "LargeCap"}, "S")
         self.assertEqual(ledger.close_session(), round(before + 50.0, 2) + fill["cash_delta"])
         self.assertTrue(ledger.book().empty)
 
     def test_dividends_and_delist_refuse_to_run_after_the_sessions_fills(self):
-        ledger = Ledger(CAPITAL, paise=False)
-        fill, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 1}, 100.0, ledger.cash, 0)
+        ledger = SimLedger(CAPITAL, paise=False)
+        fill, _ = fills.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 1}, 100.0, ledger.cash, 0)
         ledger.apply(fill | {"ticker": "AAA", "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
         with self.assertRaises(RuntimeError):
             ledger.credit_dividends(self.divs("AAA", DAYS[1], 1.0), DAYS[1])
@@ -209,7 +209,7 @@ class Fills(unittest.TestCase):
         spans = dict.fromkeys(names, DAYS)
         spans["M1"] = DAYS[:12] + DAYS[15:]  # no Open for a few days: retried, then filled
         feed = make_feed(spans)
-        ledger = Ledger(CAPITAL, paise=False)
+        ledger = SimLedger(CAPITAL, paise=False)
         queue, prev, count, seen = [], None, 0, set()
         self.assertEqual([o["day"] for o in OLD["apply"]], DAYS[:-1])
         for i, (day, old) in enumerate(zip(DAYS[:-1], OLD["apply"], strict=True)):
@@ -224,8 +224,8 @@ class Fills(unittest.TestCase):
             pd.testing.assert_frame_equal(ledger.book(), stored(old["book"]), obj=day)
             count += len(new)
             seen |= {w.split(":")[0] for w in warn}
-            acts = [{"ticker": t, "bucket": names[t], "side": "SELL", "qty": int(p["qty"] * rng.choice([0.5, 1.0, 1.5])), "reason": "S"}
-                    for t, p in sorted(ledger.pos.items()) if rng.random() < 0.3]
+            acts = [{"ticker": t, "bucket": names[t], "side": "SELL", "qty": int(p.qty * rng.choice([0.5, 1.0, 1.5])), "reason": "S"}
+                    for t, p in sorted(ledger.positions().items()) if rng.random() < 0.3]
             acts += [a for a in (prev or {"actions": []})["actions"] if a["side"] == "SELL"]
             acts += [{"ticker": str(t), "bucket": names[t], "side": "BUY", "qty": int(rng.choice([5, 40, 300, 2000])), "reason": "B"}
                      for t in rng.choice(sorted(names), size=2, replace=False)]
@@ -246,11 +246,11 @@ class Fills(unittest.TestCase):
         self.assertEqual(ledger.cash, old["cash"])
 
     def test_paise_rounds_cash_after_every_fill(self):
-        ledger = Ledger(CAPITAL, paise=True)
+        ledger = SimLedger(CAPITAL, paise=True)
         a = {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 7}
         cash = ledger.cash
         for t, op in (("AAA", 101.37), ("BBB", 33.333)):
-            fill, _ = shadow.fill_action(COSTS, a | {"ticker": t}, op, ledger.cash, 0)
+            fill, _ = fills.fill_action(COSTS, a | {"ticker": t}, op, ledger.cash, 0)
             ledger.apply(fill | {"ticker": t, "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
             cash = round(cash + fill["cash_delta"], 2)
             self.assertEqual(ledger.cash, cash)
@@ -259,9 +259,9 @@ class Fills(unittest.TestCase):
         self.assertEqual(list(ledger.book().ticker), ["AAA", "BBB"])
 
     def test_paise_off_rounds_only_at_the_end_of_the_session(self):
-        ledger = Ledger(CAPITAL, paise=False)
+        ledger = SimLedger(CAPITAL, paise=False)
         a = {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 7}
-        fill, _ = shadow.fill_action(COSTS, a, 101.37, ledger.cash, 0)
+        fill, _ = fills.fill_action(COSTS, a, 101.37, ledger.cash, 0)
         ledger.apply(fill | {"ticker": "AAA", "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
         self.assertEqual(ledger.cash, CAPITAL + fill["cash_delta"])
         self.assertTrue(ledger.book().empty)  # positions settle at close_session
@@ -272,16 +272,16 @@ class Fills(unittest.TestCase):
         self.assertEqual(ledger.pending, [])
 
     def test_apply_refuses_a_fill_without_a_date_or_an_oversell(self):
-        ledger = Ledger(CAPITAL, paise=False)
-        buy, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 5}, 100.0, ledger.cash, 0)
+        ledger = SimLedger(CAPITAL, paise=False)
+        buy, _ = fills.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 5}, 100.0, ledger.cash, 0)
         with self.assertRaises(ValueError):
             ledger.apply(buy | {"ticker": "AAA", "side": "BUY", "bucket": "LargeCap"}, "R")
         ledger.apply(buy | {"ticker": "AAA", "side": "BUY", "date": DAYS[1], "bucket": "LargeCap"}, "R")
-        sell, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 6}, 100.0, ledger.cash, 6)
+        sell, _ = fills.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 6}, 100.0, ledger.cash, 6)
         with self.assertRaises(ValueError):  # 6 > the 5 held (pending fills included)
             ledger.apply(sell | {"ticker": "AAA", "side": "SELL", "date": DAYS[1], "bucket": "LargeCap"}, "S")
         self.assertEqual(len(ledger.fills), 1)  # a refused fill books nothing
-        sell, _ = shadow.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 5}, 100.0, ledger.cash, 5)
+        sell, _ = fills.fill_action(COSTS, {"ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 5}, 100.0, ledger.cash, 5)
         ledger.apply(sell | {"ticker": "AAA", "side": "SELL", "date": DAYS[1], "bucket": "LargeCap"}, "S")
         self.assertEqual(ledger.held("AAA"), 0)
 

@@ -36,8 +36,8 @@ from backtest.dividends import Dividends
 from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
 from backtest.engine.feed import Feed
-from backtest.engine.ledger import Ledger
 from marketdata.core.calendar import Calendar
+from portfolio.sim import SimLedger
 
 FIRST = "2007-09-17"
 LAST = "2026-12-11"
@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
               f"built in {time.perf_counter() - t0:.1f}s; run {sessions[0]} .. {sessions[-1]} = {len(sessions)} sessions", flush=True)
         strategy = runner.build_strategy(cfg, risk, analyst)
         broker = Broker(config.carry_over_days(cfg, risk), runner.execution_models(cfg, risk), risk["liquidity"]["advDays"])
-        ledger = Ledger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"])
+        ledger = SimLedger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"])
         kw = {"delist_grace": cfg["ledger"]["delistGraceSessions"], "haircut": cfg["ledger"]["writeOffShare"]}
         warm, timed = [], sessions
         if a.start_at:

@@ -22,6 +22,12 @@ class CalendarTests(unittest.TestCase):
         self.assertFalse(c.is_trading_day("2026-09-28"))
         self.assertTrue(c.is_trading_day("2026-10-03"))
 
+    def test_a_special_session_day_is_named(self):
+        """The portfolio's sync keeps such a day open until its last run (a Muhurat session is in the evening)."""
+        c = cal(holidays=["2026-11-09"], special=["2026-11-08", "2026-10-03"])
+        self.assertTrue(c.is_special_day("2026-11-08") and c.is_special_day(date(2026, 10, 3)))
+        self.assertFalse(c.is_special_day("2026-11-09") or c.is_special_day("2026-09-29"))
+
     def test_days_range(self):
         days = cal().days(date(2026, 9, 25), date(2026, 9, 29))
         self.assertEqual([d.isoformat() for d in days], ["2026-09-25", "2026-09-28", "2026-09-29"])

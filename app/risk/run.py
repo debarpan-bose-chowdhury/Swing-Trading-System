@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import shutil
+import uuid
 from collections import Counter
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -11,15 +12,14 @@ from pathlib import Path
 import pandas as pd
 
 from app.analyst import costs
-from app.analyst.ledger import read_fills
 from app.cli import Gate
 from app.risk import ladder, monitor, nav, shadow, sizer, surveillance
 from app.risk.common import (
     RETRY_MINUTES,
     SESSION_FINAL,
     WEEKDAYS,
+    Account,
     Context,
-    Portfolio,
     Report,
     add_trading_days,
     load_state,
@@ -30,9 +30,11 @@ from app.risk.common import (
     trading_days_between,
     write_json,
 )
-from app.shared import market
+from app.shared import market, record
 from app.shared.clock import IST, iso
 from app.shared.market import Calendar, MarketData
+from portfolio.api import check_cash_flows
+from portfolio.core.valuation import flow_between
 
 SCHEMA_VERSION = 1
 DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -78,11 +80,10 @@ def check_gate(cfg: dict, md: MarketData, cal: Calendar, asof: str, now: datetim
         raise Gate("; ".join(problems))  # the freshness guard: never a silent run on a store that is behind
     if index_close(md, cfg, asof) is None:
         raise Gate(f"the {cfg['evaluator']['benchmark']} series has no row for {asof}")
-    led = (read_json_or_none(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}
-    good = led.get("lastGoodRunDate")
-    if led.get("status") not in ("ok", "partial") or not good or trading_days_between(cal, good, asof) > cfg["gate"]["maxLedgerLagTradingDays"]:
-        raise Gate(f"the Ledger has not succeeded for {asof} (last good run {good})")
-    if led["status"] == "partial":
+    status, good = record.sync_status(ctx.record) if ctx.record is not None else (None, None)
+    if status not in ("ok", "partial") or not good or trading_days_between(cal, good, asof) > cfg["gate"]["maxLedgerLagTradingDays"]:
+        raise Gate(f"the portfolio sync has not succeeded for {asof} (last good sync {good})")
+    if status == "partial":
         ctx.warn("LEDGER_PARTIAL")
     if not ctx.rebalance:
         return None, notes
@@ -112,23 +113,19 @@ def adv_cap_qty(ctx: Context, p: dict) -> float:
     return ctx.cfg["liquidity"]["maxParticipationPct"][p["bucket"]] * adv
 
 
-def untracked(cfg: dict) -> list[str]:
-    """Broker holdings the Ledger does not track, as its last run recorded them in analyst_status.json."""
-    return ((read_json_or_none(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}).get("untracked", [])
-
-
-def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.DataFrame | None, bench: float, regimes: tuple, run_id: str,
-           untracked: list[str]) -> dict:
+def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[tuple[str, float]] | None, bench: float, regimes: tuple,
+           run_id: str, untracked: list[str]) -> dict:
     """Everything one portfolio produces for asOf, without reading or writing its files: {signal, nav_row, state, ...}.
 
-    st is the portfolio's state (load_state), navs its NAV history (nav.read_nav), untracked the Ledger's untracked symbols.
+    st is the portfolio's state (load_state), navs its NAV history (the record's, pf.navs), flows its external cash flows (day, signed
+    amount), untracked Deba's own holdings (the record's own part: shown, never sized or sold).
     """
     cfg, asof, T = ctx.cfg, ctx.asof, ctx.targets
     prior = navs[navs.date < asof]
     prev = prior.iloc[-1] if len(prior) else None
     held, positions = monitor.holdings(ctx, pf, st)
     by = {p["ticker"]: p for p in held}
-    flow = nav.external_flow(flows, prev.date, asof) if flows is not None and prev is not None else 0.0
+    flow = flow_between(flows, prev.date, asof) if flows is not None and prev is not None else 0.0
     row, jump = nav.nav_row(asof, float(sum(p["value"] for p in held)), pf.cash, flow, prev)
     if jump:
         ctx.warn("NAV_JUMP")
@@ -195,10 +192,9 @@ def decide(ctx: Context, pf: Portfolio, st: dict, navs: pd.DataFrame, flows: pd.
     return {"signal": signal, "nav_row": row, "state": {"positions": positions, "cooldown": cool, "deferred": deferred, "ladder": ls}}
 
 
-def commit(pf: Portfolio, out: dict, now: datetime) -> Path:
-    """State, then the NAV row, then the signal file last (its presence marks the run as done)."""
+def commit(pf: Account, out: dict, now: datetime) -> Path:
+    """State, then the signal file last (its presence marks the run as done); the NAV row is the record's Valued event."""
     save_state(pf.state, out["state"])
-    nav.upsert_nav(pf.nav_file, out["nav_row"])
     path = pf.signals / f"signals_{out['signal']['asOf']}.json"
     if path.exists():
         path.replace(path.with_name(f"{path.stem}.superseded_{now.strftime('%H%M%S')}.json"))
@@ -226,18 +222,20 @@ def housekeeping(cfg: dict, asof: str, today: date) -> None:
 
 
 # --- stage -------------------------------------------------------------------------------------------------------
-def read_book(cfg: dict) -> pd.DataFrame:
-    path = Path(cfg["paths"]["analyst"]) / "ledger" / "book.csv"
-    cols = ["ticker", "qty", "avg_price", "entry_date", "entry_source"]
-    if not path.exists():
-        return pd.DataFrame(columns=cols)
-    df = pd.read_csv(path, dtype=str, keep_default_na=False).reindex(columns=cols, fill_value="")
-    return df.astype({"qty": "int64", "avg_price": "float64"})
+def stale_state(cfg: dict, live) -> list[Path]:
+    """The risk history left from before the portfolio record (design §10: the record starts fresh): while the record holds no
+    NAV row, an old ladder state (its peak, rung or flat lock) would continue on a NAV index that restarts at 1.0; while it holds
+    no shadow, an old shadow ladder state would continue on an empty shadow. The run refuses and names them. (The NAV history
+    is the record's own, so an old nav_actual.csv or nav_shadow.csv is no longer read.)"""
+    states = [risk_dir(cfg) / "state" / "ladder_state.json"] if not live.book().valuations else []
+    if cfg["shadow"]["enabled"] and shadow.start_day() is None:
+        states.append(shadow.root(cfg) / "state" / "ladder_state.json")
+    return [p for p in states if p.exists()]
 
 
 def check_config(cfg: dict, now: datetime) -> None:
-    """`--check`: cash_flows.csv reads as the run reads it (nav.read_flows)."""
-    nav.read_flows(cfg, iso(now.date()))
+    """`--check`: the portfolio's cash-flow file read as its sync reads it."""
+    check_cash_flows(iso(now.date()))
 
 
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:
@@ -269,10 +267,27 @@ def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime
     status = read_json_or_none(risk / "risk_status.json") or {}
     ctx = Context(cfg, asof, cal, md, log, {}, last_good=(status.get("run") or {}).get("lastGoodAsOf"),
                   rebalance=cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, cfg["rebalanceSchedule"]), reader=market.history)
+    live = record.open_record(record.LIVE) if record.has_record() else None
+    ctx.record = live
+    try:
+        _run_with(cfg, md, cal, asof_d, now, log, report, ctx, live)
+    finally:
+        if live is not None:
+            live.close()
+
+
+def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report, ctx: Context,
+              live) -> None:
+    asof, risk = iso(asof_d), risk_dir(cfg)
     try:
         T, notes = check_gate(cfg, md, cal, asof, now, ctx)
+        if stale := stale_state(cfg, live):
+            raise ValueError("the risk history from before the portfolio record must go before the first run on it (the record starts "
+                             "fresh): " + ", ".join(str(p) for p in stale) + f"; move them and the state folders {risk / 'state'} and "
+                             f"{shadow.root(cfg) / 'state'} out of the risk folder")
         ctx.targets, ctx.buckets_of, ctx.surv = T, bucket_symbols(md, cfg, asof), surveillance.load(md, cfg, cal, asof)
-        book = read_book(cfg)
+        live_book = live.book(upto=asof)  # a rerun of an earlier day sees nothing the sync recorded for later days
+        book = record.book_frame(live_book)
         needed = set(book.ticker) | {x["ticker"] for b in (T or {"buckets": {}})["buckets"].values() for x in b["selected"]}
         missing = [t for t in needed if ctx.hist(t).empty or ctx.hist(t).Date.iloc[-1] != asof]
         if needed and len(missing) / len(needed) > cfg["gate"]["maxMissingShare"]:
@@ -282,34 +297,49 @@ def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime
             raise
         report.error = f"no signals for {asof}: {g}"
         return
-    flows = nav.read_flows(cfg, iso(now.date()))
-    fills = read_fills(Path(cfg["paths"]["analyst"]) / "ledger" / "fills.csv")
-    actual = Portfolio("actual", risk / "state", risk / "nav" / "nav_actual.csv", risk / "signals", book, nav.ledger_cash(cfg, flows, fills, asof))
+    flows = record.flows(live_book)
+    actual = Account("actual", risk / "state", nav.nav_history(live_book), risk / "signals", book, live_book.cash)
     cur, regimes = regime_now(cfg, asof, T)
     bench = index_close(md, cfg, asof)
     run_id = f"risk-{now.isoformat(timespec='seconds')}"
+    rec_id = f"{run_id}-{uuid.uuid4().hex[:6]}"  # the record's run: a forced rerun in the same second is its own
 
-    outside = untracked(cfg)
-    out = decide(ctx, actual, load_state(actual.state), nav.read_nav(actual.nav_file), flows, bench, (cur, regimes), run_id, outside)
+    outside = record.own_tickers(live_book)
+    out = decide(ctx, actual, load_state(actual.state), actual.navs, flows, bench, (cur, regimes), run_id, outside)
     lines = list(notes)
     if ctx.surv["status"] != "ok" and ctx.surv["gaps"]:
         lines.append(f"Surveillance gaps: NSE no longer serves the lists of {', '.join(ctx.surv['gaps'])}; the last known lists stay in use")
     shadow_out = None
     if cfg["shadow"]["enabled"]:
         shadow_warn, ctx.warnings = ctx.warnings, []
-        if out["state"]["ladder"]["shadowStartDate"] is None:
+        started, ladder = shadow.start_day(), out["state"]["ladder"]
+        if started is None:
+            if ladder["shadowStartDate"] is not None:
+                raise ValueError(f"the risk state says the shadow started on {ladder['shadowStartDate']} but the portfolio record holds no "
+                                 f"shadow (the record starts fresh): move the state folders {actual.state} and {shadow.root(cfg) / 'state'} "
+                                 "out of the risk folder")
             shadow.seed(cfg, actual, asof)
-            out["state"]["ladder"]["shadowStartDate"] = asof
-        spf = shadow.apply(ctx)
-        shadow_out = decide(ctx, spf, load_state(spf.state), nav.read_nav(spf.nav_file), None, bench, (cur, regimes), run_id, outside)
+            started = asof
+        if ladder["shadowStartDate"] is None:  # a start whose run then failed keeps the record's day
+            ladder["shadowStartDate"] = started
+        spf = shadow.apply(ctx, rec_id)
+        shadow_out = decide(ctx, spf, load_state(spf.state), spf.navs, None, bench, (cur, regimes), run_id, outside)
         lines += [f"Shadow warning: {w}" for w in ctx.warnings] + [
             f"Shadow: {len(shadow_out['signal']['actions'])} signals, rung {shadow_out['signal']['ladder']['rung']}"
         ]
         ctx.warnings = shadow_warn
+    sig = out["signal"]
+    closes = {p["ticker"]: p["closeInr"] for p in sig["positions"]}
+    with record.open_record(record.LIVE, readonly=False) as writer:  # the day's orders and NAV row, before the files that mark the run done
+        record.record_signal(writer, asof, sig, out["nav_row"], closes, rec_id, shadow.carry_over_days(cfg), now.isoformat(timespec="seconds"),
+                             datetime.now(IST).isoformat(timespec="seconds"), rebalance=bool(T))
     if shadow_out:
+        with record.open_record(record.SHADOW, readonly=False) as writer:
+            record.record_signal(writer, asof, shadow_out["signal"], shadow_out["nav_row"],
+                                 {p["ticker"]: p["closeInr"] for p in shadow_out["signal"]["positions"]}, f"{rec_id}-signal", shadow.carry_over_days(cfg),
+                                 now.isoformat(timespec="seconds"), datetime.now(IST).isoformat(timespec="seconds"), rebalance=bool(T))
         commit(spf, shadow_out, now)
     path = commit(actual, out, now)
-    sig = out["signal"]
     report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), weekly=bool(T), rung=sig["ladder"]["rung"], signalsFile=f"signals/{path.name}")
     try:
         housekeeping(cfg, asof, now.date())

@@ -3,8 +3,6 @@
 import json
 import unittest
 
-import pandas as pd
-
 from app.risk import common
 from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env
 
@@ -143,12 +141,12 @@ class LifecycleTests(SignalEnv):
         self.assertEqual(sig["actions"], [])
         p, = sig["positions"]
         self.assertEqual((p["ticker"], p["qty"], p["trackStart"]), ("ABC", 168, MONDAY))
-        navs = pd.read_csv(self.risk / "nav/nav_actual.csv")
+        navs = self.nav_rows()
         self.assertEqual(list(navs.date), [THURSDAY, FRIDAY, MONDAY])
         self.assertLess(navs.nav.iloc[-1], 700000)  # charges and slippage are the only change: the price did not move
         shadow = json.loads((self.risk / "shadow/signals/signals_2026-09-28.json").read_text())
         self.assertEqual([(x["ticker"], x["qty"]) for x in shadow["positions"]], [("ABC", 168)])
-        self.assertEqual(list(pd.read_csv(self.risk / "nav/nav_shadow.csv").date), [THURSDAY, FRIDAY, MONDAY])
+        self.assertEqual(list(self.nav_rows("shadow").date), [THURSDAY, FRIDAY, MONDAY])
         status = json.loads((self.risk / "risk_status.json").read_text())["run"]
         self.assertEqual(status["lastGoodAsOf"], MONDAY)
 

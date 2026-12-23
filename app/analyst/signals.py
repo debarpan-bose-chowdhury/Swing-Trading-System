@@ -12,18 +12,17 @@ import pandas as pd
 
 from app import fileio
 from app.analyst import costs, regime, selector
-from app.analyst.common import Report, known_symbols, run_stage, tracked_symbol
+from app.analyst.common import Report, run_stage
 from app.cli import Gate
-from app.shared import market
+from app.shared import market, record
 from app.shared.clock import iso
-from app.shared.files import read_json_or_none, write_csv
+from app.shared.files import write_csv
 from app.shared.market import Calendar, MarketData
+from portfolio.adapters.marketdata import StoreActions
 
 SCHEMA_VERSION = 1
 EXCLUDED = ("inactive", "noRowOnRebalanceDate", "insufficientHistory", "noPriceData", "illiquid")
 TARGETS = re.compile(r"targets_(\d{4}-\d{2}-\d{2})\b")
-# Holdings snapshot row fields. UNVERIFIED until the Angel One probe has been run (Ledger phase).
-HOLDING_SYMBOL, HOLDING_LTP = "tradingsymbol", "ltp"
 
 
 def is_last_attempt(now: datetime, cfg: dict) -> bool:
@@ -49,25 +48,22 @@ def check_gate(cfg: dict, md: MarketData, cal: Calendar, rebalance: str, now: da
         raise Gate("; ".join(problems))
 
 
-def load_holdings(cfg: dict, now: datetime, known) -> dict:
-    """Open tracked positions from the Ledger's book and their prices; {} parts when the Ledger has not run yet."""
-    analyst = Path(cfg["paths"]["analyst"])
-    status = read_json_or_none(analyst / "analyst_status.json") or {}
-    good = (status.get("ledger") or {}).get("lastGoodRunDate")
-    book_path = analyst / "ledger" / "book.csv"
-    book = pd.read_csv(book_path, dtype={"ticker": str}) if book_path.exists() else pd.DataFrame(columns=["ticker", "qty", "avg_price"])
-    ltp, snap_day = {}, None
-    snaps = sorted((analyst / "snapshots").glob("holdings_*.json"))  # ISO dates in the names sort chronologically
-    if snaps:
-        snap_day = snaps[-1].stem.removeprefix("holdings_")
-        for row in (read_json_or_none(snaps[-1]) or {}).get("rows", []):
-            sym = tracked_symbol(str(row.get(HOLDING_SYMBOL, "")), known)
-            if sym and row.get(HOLDING_LTP):
-                ltp[sym] = float(row[HOLDING_LTP])
+def load_holdings(cfg: dict, now: datetime, md: MarketData) -> dict:
+    """The strategy part's open positions in the portfolio record and their last raw close in the market data store; {} parts and
+    available false while the record has no good sync, or its newest is older than maxHoldingsSnapshotAgeDays."""
+    empty = pd.DataFrame(columns=["ticker", "qty", "avg_price"])
+    if not record.has_record():
+        return {"book": empty, "ltp": {}, "asOf": None, "available": False, "untracked": [], "cash": None}
+    with record.open_record(record.LIVE) as live:
+        book = live.book()
+        good = record.sync_status(live)[1]
+    frame = record.book_frame(book)
+    market_view = StoreActions(md)
+    today = iso(now.date())
+    ltp = {t: c for t in frame.ticker if (c := market_view.close_on(t, today))}
     limit = cfg["signals"]["maxHoldingsSnapshotAgeDays"]
-    fresh = lambda day: day is not None and (now.date() - date.fromisoformat(day)).days <= limit
-    return {"book": book, "ltp": ltp, "asOf": good, "available": book_path.exists() and fresh(good) and fresh(snap_day),
-            "untracked": (status.get("ledger") or {}).get("untracked", [])}
+    fresh = good is not None and (now.date() - date.fromisoformat(good)).days <= limit
+    return {"book": frame, "ltp": ltp, "asOf": good, "available": fresh, "untracked": record.own_tickers(book), "cash": round(book.cash, 2)}
 
 
 def stored_universes(cfg: dict, rebalance: str) -> dict[str, tuple[str | None, list[str]]]:
@@ -150,7 +146,7 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
 
     invested = float((book.qty * book.avg_price).sum()) if holdings else 0.0
     market_value = float(sum(r.qty * ltp(t) for t, r in held.items())) if holdings else 0.0
-    floating = float(cfg["capital"]["floatingCapitalInr"])
+    cash = holdings.get("cash") if holdings else None  # the strategy part's cash in the portfolio record
     targets = {
         "schemaVersion": SCHEMA_VERSION,
         "runId": f"signals-{now.isoformat(timespec='seconds')}",
@@ -162,8 +158,8 @@ def build_targets(cfg, md: MarketData, cal, log, report, rebalance: str, history
         "regime": {"index": cfg["regime"]["index"], "raw": history_row.raw_regime, "active": active,
                    "pending": history_row.pending_regime, "pendingRemainingDays": int(history_row.pending_remaining_days),
                    "persistenceWeeks": cfg["regime"]["persistenceWeeks"]},
-        "capital": {"floatingInr": floating, "investedCostInr": round(invested, 2), "investedMarketValueInr": round(market_value, 2),
-                    "totalInr": round(floating + invested, 2), "holdingsAsOf": holdings["asOf"] if holdings else None},
+        "capital": {"cashInr": cash, "investedCostInr": round(invested, 2), "investedMarketValueInr": round(market_value, 2),
+                    "navInr": round(cash + market_value, 2) if cash is not None else None, "holdingsAsOf": holdings["asOf"] if holdings else None},
         "composition": cfg["composition"],
         "limits": cfg["limits"],
         "buckets": buckets,
@@ -252,11 +248,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
                 row = history[history.date == rebalance].iloc[0]
                 targets = None
                 if replay or cal.scheduled(rebalance, cfg["rebalance"]["schedule"]):
-                    notes = []  # a seed file signals can't read is a warning here; the ledger's first run refuses it
-                    holdings = None if replay else load_holdings(cfg, now, known_symbols(cfg, md, iso(now.date()), notes))
-                    for line in notes:
-                        log.warning(line)
-                    report.lines += notes
+                    holdings = None if replay else load_holdings(cfg, now, md)
                     stored = stored_universes(cfg, rebalance) if replay else None
                     targets = build_targets(cfg, md, cal, log, report, rebalance, row, now, holdings, stored)
     except Gate as g:
