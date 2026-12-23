@@ -30,5 +30,5 @@ knows DuckDB (`duckdb_store.py` and `migrations.py`). The home is outside the re
   project, and the analyst, risk and market images install it.
 - Schema changes are numbered migrations; a reader refuses a store behind the newest one until an update migrates it.
 - The under-a-second full load holds on Linux (about 1 s with other test suites running), but not on Windows: a Windows 11
-  laptop took 3.7 s alone (QA, 23 Dec 2026). The test's limit is 1.5 s on Linux and 5 s on Windows, as a guard against
-  regressions; Beast's own time is not measured yet.
+  laptop took 3.7 s, and on a later run 5.2 s, alone (QA, 23 Dec 2026). The test's limit is 1.5 s on Linux and 10 s on
+  Windows, as a guard against regressions; Beast's own time is not measured yet.

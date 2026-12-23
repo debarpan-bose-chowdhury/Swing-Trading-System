@@ -312,17 +312,17 @@ or scripts.
 
 ### Locks (WAF: reliability)
 
-A lock is a file that holds the owner's process id from the moment it exists: the id is written to a temp file next to it,
-which is then linked to the lock's name (renamed on Windows), and that fails if the lock exists. So a run killed while taking
-the lock leaves at most its temp file (`.<lock>.<pid>.<thread>.tmp`), never an empty lock that keeps later runs busy. A disk
-that can't hard-link (FAT, some network mounts) refuses the link with a permission error, read as busy; the data folders are
-on local disks. A lock whose process is gone is taken over, under a guard file made the same way (`<lock>.takeover`, holding
-the taker's process id) and only if it still holds the id judged stale, with a warning naming that id. So is a lock whose live
-process started more than 2 s after the lock was last written: it can't have written it, so the id was reused after a restart
-(CONVENTIONS §3). The start is Windows' creation time, which a clock step can't move; where it can't be read (off Windows, no
-access) a live id stays busy. A guard whose process is gone, or was reused, is removed the same way, with a warning. No
-`fcntl`, so it works on Windows. The study lock is taken once per command and fails at once (exit 2). The ledger lock is taken
-for every read and add and waits up to 10 seconds.
+A lock is a file that holds the owner's process id from the moment it exists: the id is written to a temp file next to it, which
+is then linked to the lock's name (renamed on Windows), and that fails if the lock exists. So a run killed while taking the lock
+leaves at most its temp file (`.<lock>.<pid>.<thread>.tmp`, removed by the next run to take the lock), never an empty lock that
+keeps later runs busy. A disk that can't hard-link (FAT, some network mounts) refuses the link with a permission error, read as
+busy; the data folders are on local disks. A lock whose process is gone is taken over, under a guard file made the same way
+(`<lock>.takeover`, holding the taker's process id) and only if it still holds the id judged stale, with a warning naming that
+id. So is a lock whose live process started more than 2 s after the lock was last written: it can't have written it, so the id
+was reused after a restart (CONVENTIONS §3). The start is Windows' creation time, which a clock step can't move; where it can't
+be read (off Windows, no access) a live id stays busy. A guard whose process is gone, or was reused, is removed the same way,
+with a warning. No `fcntl`, so it works on Windows. The study lock is taken once per command and fails at once (exit 2). The
+ledger lock is taken for every read and add and waits up to 10 seconds.
 
 ### Recorded conditions (WAF: reliability)
 

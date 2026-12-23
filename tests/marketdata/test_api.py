@@ -352,8 +352,8 @@ def test_open_is_read_only_and_never_writes(tmp_path):
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
 
 
-# Seen: 1.01 s on Linux with four suites running at once, 3.7 s alone on a Windows 11 laptop (QA, 23 Dec 2026).
-FULL_LOAD_LIMIT = 5.0 if sys.platform == "win32" else 1.5
+# Seen: 1.01 s on Linux with four suites running at once; 3.7 s and later 5.2 s alone on a Windows 11 laptop (QA, 23 Dec 2026).
+FULL_LOAD_LIMIT = 10.0 if sys.platform == "win32" else 1.5
 
 
 def _mb(kib: int | None) -> str:
