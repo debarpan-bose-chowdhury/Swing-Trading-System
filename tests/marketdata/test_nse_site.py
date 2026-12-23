@@ -85,14 +85,48 @@ def test_market_caps_from_the_pr_zip():
     assert session.calls == [REPORTS, PR_ZIP]
 
 
+def test_market_caps_come_from_the_archive_host():
+    """On Beast (22 Dec 2026) the reports named the nsearchives.nseindia.in host for the PR zip, where every download timed out:
+    another nsearchives host is replaced by the archive host every other NSE file comes from; any other address is kept."""
+    src, _ = site()
+    entry = {"displayName": "Bhavcopy (PR)(zip)", "fileActlName": "PR080724.zip", "tradingDate": "08-Jul-2024"}
+    for path, url in [("https://nsearchives.nseindia.in/archives/equities/bhavcopy/pr/", PR_ZIP), (PR_ZIP.rsplit("/", 1)[0], PR_ZIP),
+                      ("http://nsearchives.nseindia.in/pr/", "http://nsearchives.nseindia.in/pr/PR080724.zip"),
+                      ("https://example.com/pr/", "https://example.com/pr/PR080724.zip")]:
+        assert src._pr_url([{**entry, "filePath": path}], "2024-07-08") == url
+    assert src._pr_url({"PreviousDay": [{**entry, "filePath": "https://x.nseindia.com/a/"}]}, "2024-07-09") == "https://x.nseindia.com/a/PR080724.zip"
+
+
+def test_market_caps_take_the_entry_for_the_day_asked():
+    """On Beast (22 Dec 2026) the reports listed PreviousDay's PR zip ahead of CurrentDay's: the entry whose tradingDate is the day
+    asked is taken, wherever it is listed."""
+    previous = PR_ZIP.replace("PR080724", "PR050724")
+    member = pr_zip().replace(b"MCAP08072024", b"MCAP05072024")
+    src, session = site(urls={previous: member}, now=at_ist("2024-07-08 21:00"))
+    assert set(src.caps("2024-07-05").date) == {"2024-07-05"} and session.calls == [REPORTS, previous]
+    src, session = site()
+    assert set(src.caps("2024-07-08").date) == {"2024-07-08"} and session.calls == [REPORTS, PR_ZIP]
+
+
 def test_market_caps_for_another_day():
-    src, _ = site(now=at_ist("2024-07-09 21:00"))
-    with pytest.raises(NotPublished):
+    src, session = site(now=at_ist("2024-07-09 21:00"))
+    with pytest.raises(NotPublished, match="PR zip is for 2024-07-08, not 2024-07-09"):
         src.caps("2024-07-09")  # the reports still point at 8 July's file
+    assert session.calls == [REPORTS], "the zip named for another day isn't downloaded"
     src, _ = site(now=at_ist("2024-07-09 22:30"))
     with pytest.raises(SourceError, match="2024-07-08") as err:
         src.caps("2024-07-09")
     assert not isinstance(err.value, NotPublished)
+    unnamed = json.loads(fixture("daily_reports.json"))
+    for item in (i for v in unnamed.values() if isinstance(v, list) for i in v):
+        if "(PR)" in str(item.get("displayName")):
+            item["fileActlName"] = "pr.zip"
+    unnamed_zip = PR_ZIP.rsplit("/", 1)[0] + "/pr.zip"
+    src, session = site(urls={REPORTS: json.dumps(unnamed).encode(), unnamed_zip: pr_zip()})  # no date in the zip's name: downloaded
+    assert len(src.caps("2024-07-08")) == 2 and session.calls == [REPORTS, unnamed_zip]
+    src, _ = site(urls={PR_ZIP: pr_zip().replace(b"MCAP08072024", b"MCAP07072024")})  # the zip's name and its mcap file disagree
+    with pytest.raises(NotPublished, match="mcap file is for 2024-07-07"):
+        src.caps("2024-07-08")
     no_pr = json.dumps({"CurrentDay": [{"displayName": "Other", "filePath": "x", "fileActlName": "y"}]}).encode()
     src, _ = site(urls={REPORTS: no_pr})
     with pytest.raises(SourceError, match="Bhavcopy \\(PR\\)"):

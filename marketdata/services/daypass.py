@@ -33,7 +33,7 @@ from marketdata.core.validate import too_many_rejects
 from marketdata.errors import NotPublished
 from marketdata.services.history import DORMANT_AFTER, next_session, shift
 from marketdata.services.routing import DayBars, Fetched, Router
-from marketdata.services.run import Run, StepFailed
+from marketdata.services.run import Progress, Run, StepFailed
 from marketdata.services.steps import store_instruments
 from marketdata.storage.duckdb_store import Writer
 
@@ -84,7 +84,9 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
     empty: list[tuple[str, DayBars | None]] = []
     skipped, rolled, outage = set(), [], []
     last, last_rows, newest, seen, before, refused = None, None, None, None, None, set()
+    progress = Progress("dailyBars", len(days))
     for day in days:
+        progress.tick(day)
         p = shift(run.calendar, day, 1)
         alive: set[str] = set()
         if last_rows is not None and (last == p or p in skipped):

@@ -10,6 +10,7 @@ the mark. After a crash or power cut the next run closes it and sets the run fai
 """
 
 import logging
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -19,6 +20,7 @@ from types import TracebackType
 
 from marketdata.config import CalendarRef, SourceSet, orders
 from marketdata.core.calendar import IST
+from marketdata.core.models import Instrument
 from marketdata.core.validate import DAY_SYMBOL, Rejection
 from marketdata.errors import BUSY, FAILED, GATE, OK, Busy
 from marketdata.providers.http import CallRecord
@@ -34,6 +36,23 @@ PERSISTED = ("login refused",)
 CLEAR_HINT = "fix its credentials (ANGEL_* for smartapi), then clear the refusal: python -m marketdata clear-refusal {source}"
 
 log = logging.getLogger("marketdata.run")
+PROGRESS_SECONDS = 60.0  # a long pass logs where it is at most this often
+
+
+class Progress:
+    """Logs "<label>: <n> of <total> (<detail>)" at most every PROGRESS_SECONDS and when the last item starts, so a pass of hours
+    shows in the log where it is. n counts the items started (tick comes before each item's work)."""
+
+    def __init__(self, label: str, total: int, clock: Callable[[], float] = time.monotonic):
+        self.label, self.total, self.clock = label, total, clock
+        self.done, self.last = 0, clock()
+
+    def tick(self, detail: str = "") -> None:
+        self.done += 1
+        now = self.clock()
+        if self.done == self.total or now - self.last >= PROGRESS_SECONDS:
+            self.last = now
+            log.info("%s: %d of %d%s", self.label, self.done, self.total, f" ({detail})" if detail else "")
 
 
 @dataclass
@@ -106,6 +125,7 @@ class Run:
         self.failed: list[str] = []
         self.notes: list[str] = []
         self.counts: Counter = Counter()  # issues logged, by kind
+        self.refused_before: set[Instrument] = set()  # the instruments the store refused at the last steps.store_instruments: tried apart next time
         self.stored = False  # a step committed data
         self.ended = False  # finish_run has set the run's status and ended its mark
         store.start_run(self.run_id)  # readers see the store is being written until finish()
@@ -181,13 +201,16 @@ class Run:
 
     def step(self, name: str, fn: Callable[[], None]) -> None:
         """Run one step; an Exception fails only this step (recorded, the run goes on). Busy and BaseException end the run."""
+        log.info("step %s: started", name)
+        began = time.monotonic()
         try:
             fn()
+            log.info("step %s: done in %.0f s", name, time.monotonic() - began)
         except Busy:
             raise
         except Exception as exc:  # one step's failure must not stop the others
             reason = f"{type(exc).__name__}: {exc}"[:300]
-            log.warning("step %s failed: %s", name, reason)
+            log.warning("step %s failed after %.0f s: %s", name, time.monotonic() - began, reason)
             self.failed.append(f"{name}: {reason}")
             try:
                 with self.write(None, data=False) as w:

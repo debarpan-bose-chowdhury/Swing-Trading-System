@@ -395,6 +395,7 @@ def test_totp_secret_clean_up():
     assert totp(" gezd gnbv-gy3t\tqojq\ngezd-gnbv gy3t qojq ", 59) == "287082"
 
 
+@pytest.mark.skipif(not hasattr(__import__("time"), "tzset"), reason="time.tzset exists only on Unix")
 def test_timestamps_without_an_offset_are_ist(monkeypatch):
     import time as time_mod
 

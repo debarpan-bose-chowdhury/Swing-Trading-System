@@ -10,6 +10,7 @@ from marketdata.config import load_config
 from marketdata.core.models import Action, Instrument
 from marketdata.errors import NotPublished, SourceError
 from marketdata.services.run import next_run_id
+from marketdata.services.steps import upsert_apart
 from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import Store
 from tests.marketdata.fakes import BRIEF, FIRST, INDICES, NEW, OLD, RENAMED, FakeYahoo, Market, isin, ist, seed, sources
@@ -331,3 +332,46 @@ def test_refused_instrument_rows_dont_fail_the_day(tmp_path, cfg):
     assert BRIEF not in set(store.instruments("equity").symbol)
     assert len(store.issues().query("kind == 'instrument_refused' and symbol == @BRIEF")) >= 1
     assert pd.Series(stock_dates(store, "S00")).iloc[-1] == "2026-12-14"
+
+
+class _Refuser:
+    """A writer whose upsert_instruments refuses a batch holding a bad symbol, counting the calls."""
+
+    def __init__(self, bad):
+        self.bad, self.calls = set(bad), []
+
+    def upsert_instruments(self, batch):
+        self.calls.append(len(batch))
+        hit = [i.symbol for i in batch if i.symbol in self.bad]
+        if hit:
+            raise ValueError(f"{hit[0]}: another security of a stored issuer")
+        return {i.symbol: n for n, i in enumerate(batch)}
+
+
+def test_a_refused_instrument_costs_a_few_upserts_not_one_a_stock():
+    """After one refusal the day pass upserted each of ~1,900 stocks alone, each rebuilding the symbol index: minutes a session. The
+    refusal is now found by halving, and the next session tries it apart, after one upsert of the rest."""
+    day = [Instrument(symbol=f"S{i:04d}", kind="equity") for i in range(1900)]
+    w = _Refuser({"S1234"})
+    stored, refused = upsert_apart(w, day, set())
+    assert stored == {i.symbol for i in day} - {"S1234"}
+    assert {i.symbol: r for i, r in refused.items()} == {"S1234": "S1234: another security of a stored issuer"}
+    assert len(w.calls) <= 2 * 11 + 1  # halving 1,900 down to one: about log2(1,900) levels, two upserts each
+    w.calls.clear()
+    stored, again = upsert_apart(w, day, set(refused))
+    assert w.calls == [1899, 1] and again == refused and len(stored) == 1899
+
+
+def test_upsert_apart_on_the_store_leaves_out_only_the_refused_and_writes_nothing_of_them(tmp_path):
+    store = Store.open(tmp_path / "home", read_only=False)
+    with store.hold(), write(store) as w:
+        w.upsert_instruments([Instrument("AAA", "equity", isin="INE111A01011"), Instrument("BBB", "equity", isin="INE222B01012")])
+    clash = [Instrument("AAA", "equity", isin="INE111A02019"), Instrument("BBB", "equity", isin="INE222B02010")]  # same issuers, other securities
+    day = [Instrument(f"S{i:03d}", "equity") for i in range(40)] + clash
+    for suspects in (set(), set(clash)):  # a first session, then the next, trying yesterday's refusals apart
+        with store.hold(), write(store, "2026-12-10") as w:
+            stored, refused = upsert_apart(w, day, suspects)
+        assert set(refused) == set(clash) and all("give it its own symbol" in r for r in refused.values())
+        assert stored == {f"S{i:03d}" for i in range(40)}
+    held = store.instruments("equity")
+    assert len(held) == 42 and set(held[held.symbol.isin(["AAA", "BBB"])]["isin"]) == {"INE111A01011", "INE222B01012"}

@@ -1,3 +1,5 @@
-{"CurrentDay": [{"displayName": "Full Bhavcopy and Security Deliverable data", "filePath": "https://nsearchives.nseindia.com/products/content/", "fileActlName": "sec_bhavdata_full_08072024.csv"},
-                {"displayName": "Bhavcopy (PR)(zip)", "filePath": "https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/", "fileActlName": "PR080724.zip"}],
- "PreviousDay": [], "FutureDay": []}
+{"PreviousDay": [{"displayName": "Bhavcopy (PR)(zip)", "filePath": "https://nsearchives.nseindia.in/archives/equities/bhavcopy/pr/", "fileActlName": "PR050724.zip", "tradingDate": "05-Jul-2024"}],
+ "FutureDay": [],
+ "CurrentDay": [{"displayName": "Full Bhavcopy and Security Deliverable data", "filePath": "https://nsearchives.nseindia.com/products/content/", "fileActlName": "sec_bhavdata_full_08072024.csv", "tradingDate": "08-Jul-2024"},
+                {"displayName": "Bhavcopy (PR)(zip)", "filePath": "https://nsearchives.nseindia.in/archives/equities/bhavcopy/pr/", "fileActlName": "PR080724.zip", "tradingDate": "08-Jul-2024"}],
+ "currentDate": "08-Jul-2024", "previousDate": "05-Jul-2024", "futureDate": "09-Jul-2024"}
