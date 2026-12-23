@@ -74,7 +74,7 @@ def _run(strategy: Strategy, ctx: SessionContext, data_status: str | None, check
     ctx._record("plan", plan)
     if not plan.runs:
         durations["total"] = round(time.perf_counter() - began, 6)
-        return Decision(plan, checks=tuple(checks.ran), durations=durations, warnings=tuple(ctx.warnings))
+        return Decision(plan, checks=tuple(checks.ran), durations=durations, warnings=tuple(ctx.warnings), facts=ctx.facts)
     held = {h.ticker: int(h.qty) for h in ctx.holdings}
     for t, q in held.items():
         trail.note(t, held_qty=q)
@@ -82,11 +82,13 @@ def _run(strategy: Strategy, ctx: SessionContext, data_status: str | None, check
     ranked: Ranked | None = None
     if plan.rebalance:
         universe = section("universe", Universe)
+        ctx._record("universe", universe)
         _note_universe(trail, universe)
         checks.require(bool(universe.members), "EMPTY_UNIVERSE", f"no stock eligible on {ctx.day}", f"{len(universe.members)} eligible")
         scores = section("score", pd.Series, universe)
         _check_scores(checks, trail, scores, universe)
         ranked = section("rank", Ranked, scores, universe)
+        ctx._record("ranked", ranked)
         _note_ranked(checks, trail, ranked, scores)
 
     exits = section("exits", ExitPlan)
@@ -115,7 +117,7 @@ def _run(strategy: Strategy, ctx: SessionContext, data_status: str | None, check
         ctx.warn(f"NO_STOP: {t} is held with no stop")
     durations["orders"] = round(time.perf_counter() - start, 6)
     durations["total"] = round(time.perf_counter() - began, 6)
-    return Decision(plan, tuple(orders), stops, trail.rows(), tuple(checks.ran), durations, tuple(ctx.warnings), cash_reason)
+    return Decision(plan, tuple(orders), stops, trail.rows(), tuple(checks.ran), durations, tuple(ctx.warnings), cash_reason, ctx.facts)
 
 
 class _Sections:

@@ -245,9 +245,11 @@ class Decision(_Reduce):
     durations: Mapping[str, float] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
     cash_reason: str = ""  # set when a rebalance day ends in cash by the strategy's choice (the report shows it)
+    facts: Mapping[str, object] = field(default_factory=dict)  # what the sections reported (ctx.report), for the record and the report
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stops", _frozen(self.stops))
         object.__setattr__(self, "durations", _frozen(self.durations))
+        object.__setattr__(self, "facts", _frozen(self.facts))
         for name in ("orders", "trail", "checks", "warnings"):
             object.__setattr__(self, name, tuple(getattr(self, name)))

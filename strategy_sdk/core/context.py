@@ -19,7 +19,7 @@ import pandas as pd
 
 from strategy_sdk.core.errors import LookaheadRefused
 from strategy_sdk.core.state import StrategyState
-from strategy_sdk.core.types import ExitPlan, RunPlan
+from strategy_sdk.core.types import ExitPlan, Ranked, RunPlan, Universe
 
 Mode = Literal["live", "paper", "shadow", "backtest"]
 MODES = ("live", "paper", "shadow", "backtest")
@@ -124,6 +124,28 @@ class SessionContext:
     def exits_plan(self) -> ExitPlan | None:
         """The exits section's answer for this session (None before it ran)."""
         return self._session.get("exits")
+
+    @property
+    def eligible(self) -> Universe | None:
+        """The universe section's answer for this session (None before it ran, and on a day without a rebalance)."""
+        return self._session.get("universe")
+
+    @property
+    def ranked(self) -> Ranked | None:
+        """The rank section's answer for this session (None before it ran, and on a day without a rebalance): the exits section
+        reads it to sell what is no longer picked."""
+        return self._session.get("ranked")
+
+    def report(self, key: str, value: object) -> None:
+        """A fact of the day for the record and the report (the market regime, for one): plain JSON, one value per key."""
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"report: key must be text (got {key!r})")
+        self._session.setdefault("facts", {})[key] = value
+
+    @property
+    def facts(self) -> dict[str, object]:
+        """What the sections reported this session."""
+        return dict(self._session.get("facts", {}))
 
     def _record(self, key: str, value: object) -> None:
         """The pipeline's hook: keep what a section decided for the later sections."""

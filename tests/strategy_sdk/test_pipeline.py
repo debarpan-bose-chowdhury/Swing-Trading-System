@@ -526,3 +526,30 @@ def test_odd_target_values(target, check, message):
 def test_numpy_stops_are_prices():
     d = run_session(book(targets=(Target("AAA", "All", shares=1, stop=np.float32(100.0)),)), context(day=DAY), None)
     assert d.orders[0].stop == 100.0 and isinstance(d.orders[0].stop, float)
+
+
+def test_sections_see_the_days_universe_and_picks_and_report_facts():
+    seen = {}
+
+    class Looks(Minimal):
+        def exits(self, ctx):
+            seen.update(eligible=ctx.eligible, ranked=ctx.ranked)
+            ctx.report("regime", "BULL")
+            return ExitPlan()
+
+    d = run_session(Looks(), context(day=DAY), None)
+    assert set(seen["eligible"].members) == {"AAA", "BBB", "CCC"} and len(seen["ranked"].rows) == 3
+    assert dict(d.facts) == {"regime": "BULL"}
+    ctx = context(day=DAY)
+    assert ctx.eligible is None and ctx.ranked is None and ctx.facts == {}
+    with pytest.raises(ValueError, match="report: key must be text"):
+        ctx.report("", 1)
+
+
+def test_facts_reach_a_day_the_schedule_skips():
+    class Skips(Minimal):
+        def schedule(self, ctx):
+            ctx.report("why", "holiday")
+            return RunPlan(False, False, None)
+
+    assert dict(run_session(Skips(), context(day=DAY), None).facts) == {"why": "holiday"}
