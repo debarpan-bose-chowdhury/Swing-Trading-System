@@ -111,7 +111,7 @@ class SurveillanceTests(unittest.TestCase):
     def test_the_placeholder_is_fresh_and_flags_nothing(self):
         s = risk_facts.surveillance(surv_proxy.no_surveillance(DAYS[3]), DAYS[3], Cal())
         self.assertEqual((s.asof, s.age_days, s.entry_blocked, dict(s.band_pct)), (DAYS[3], 0, frozenset(), {}))
-        self.assertEqual({k: set(v) for k, v in s.exit_lists.items()}, {"GSM": set(), "T2T": set()})
+        self.assertEqual({k: set(v) for k, v in s.exit_lists.items()}, {"ASM": set(), "GSM": set(), "T2T": set()})
 
     def test_the_proxy_dict_as_exit_lists_entry_blocks_and_bands(self):
         d = surv_proxy.no_surveillance(DAYS[3])

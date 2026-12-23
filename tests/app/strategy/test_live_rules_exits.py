@@ -242,7 +242,7 @@ class CapReductionTests(MonitorEnv):
         monitor.reduce_to_cap(ctx, [mk], caps, 700000.0, cands, {})
         self.assertEqual(dict(cands), {})
         self.assertTrue(any(w.startswith("CAP_NOT_REACHED") for w in ctx.warnings))
-        ctx = self.context()  # no limits: no minimum, so the 14 shares are trimmed
+        ctx = self.context(lim=limits(700000.0, min_adjust=0.0))  # no minimum: the 14 shares are trimmed
         monitor.reduce_to_cap(ctx, [mk], caps, 700000.0, cands, {})
         self.assertEqual([c["qty"] for c in cands["DEF"]], [14])
 

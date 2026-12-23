@@ -419,7 +419,8 @@ class _Checker:
         return None
 
     def levels(self, doc: object) -> tuple[tuple[float, float], ...] | None:
-        """1 to 6 levels, drawdowns strictly rising, invested shares strictly falling, only the last at 0."""
+        """1 to 6 levels, drawdowns strictly rising, invested shares strictly falling, the last (and only the last) at 0: the last
+        rung locks until a restartFrom, and a restart is only from 0% invested (ADR 0008)."""
         path = "drawdown.levels"
         if not isinstance(doc, list) or not 1 <= len(doc) <= MAX_LEVELS:
             self.bad(path, f"must hold 1 to {MAX_LEVELS} levels")
@@ -449,6 +450,8 @@ class _Checker:
                 self.bad(_join(where, "maxInvestedPct"), f"must be below the level before ({prev_inv})")
             elif inv == 0 and i < len(doc) - 1:
                 self.bad(_join(where, "maxInvestedPct"), "only the last level may be 0")
+            elif inv not in (None, 0) and i == len(doc) - 1:
+                self.bad(_join(where, "maxInvestedPct"), "the last level must be 0 (it locks until a restartFrom)")
             prev_dd, prev_inv = dd if dd is not None else prev_dd, inv if inv is not None else prev_inv
             if dd is not None and inv is not None:
                 out.append((dd, inv))

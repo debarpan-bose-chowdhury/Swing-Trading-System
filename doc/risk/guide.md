@@ -13,8 +13,8 @@ Contents: 1 What it does · 2 Install · 3 RISK_HOME · 4 account.json, key by k
 ## 1. What it does
 
 - **It reviews every order.** The live strategy, each paper strategy, the shadow portfolio and every backtest send their orders
-  through the same review (`risk.core`). Each order comes out APPROVED, TRIMMED (fewer shares, and the rule that cut it) or
-  REFUSED (and the rule that stopped it).
+  through the same review (`risk.core`). Each order comes out APPROVED, TRIMMED (fewer shares, and the rule that cut it),
+  REFUSED (and the rule that stopped it) or MERGED (a strategy sell inside the risk manager's larger sell of the same stock).
 - **It sells on its own.** A held stock on an exit list (GSM, trade-for-trade) is sold whole; when more is invested than the
   drawdown cap allows, the riskiest holdings are sold first. Those orders carry a reason starting `RISK_` and go out even when the
   strategy wanted to buy or hold the stock (ADR 0006).
@@ -124,7 +124,7 @@ is listed at once. A half-saved file is refused as not valid JSON; it is never r
 | `liquidity.advDays` | whole number ≥ 1 (`20`) | Sessions the average traded value (median of close × volume) is taken over | `LIQUIDITY` |
 | `liquidity.maxParticipationPct` | a fraction per bucket | A buy is at most this share of that average; no average known is no buy | `LIQUIDITY` |
 | `surveillance.blockEntryBandPct` | 2, 5, 10 or 20 (percent, not a fraction) | No buy of a stock whose price band is this or tighter | `SURVEILLANCE` |
-| `surveillance.exitOn` | list of `"GSM"`, `"T2T"` | A held stock on one of these lists is sold whole (any list, ASM included, blocks a buy) | `RISK_SURVEILLANCE` |
+| `surveillance.exitOn` | list of `"GSM"`, `"T2T"` | A held stock on one of these lists is sold whole (GSM, T2T and ASM from stage 1 block a buy; ASM stage 0 is NSE's unreadable stage) | `RISK_SURVEILLANCE` |
 | `surveillance.maxListAgeDays` | whole number ≥ 0 (`3`) | Trading days the newest stored lists may be old; older (or none) refuses every buy and makes no surveillance sell | `NO_SURVEILLANCE_DATA` |
 | `doNotTrade` | NSE symbols in capitals (`["M&M"]`) | Never bought | `DO_NOT_TRADE` |
 
@@ -157,7 +157,7 @@ later lock starts after it, so you set a new date for the next one. Leave it `nu
 signal file (`limits.drawdown.lockedSince`; `ladder.flatLocked` is true while locked).
 
 **Steps (`"kind": "steps"`).** The old ladder, kept for comparison runs: `levels` is 1 to 6 rungs of
-`{"drawdownPct": ..., "maxInvestedPct": ...}` (drawdowns rising, invested shares falling, only the last may be 0),
+`{"drawdownPct": ..., "maxInvestedPct": ...}` (drawdowns rising, invested shares falling, the last must be 0: it locks until a `restartFrom`),
 `reRiskAfterWeeks` and `rungsPerWeek` (whole numbers ≥ 1), and the optional `restartFrom`. It steps down at once; on a weekly
 rebalance day, once `reRiskAfterWeeks` ISO weeks have passed since the last rung change, it steps up `rungsPerWeek` rungs, never
 above what the drawdown allows; the last rung locks flat, and a restart resets the peak and resumes on the second-last rung. It has
@@ -267,8 +267,9 @@ Per portfolio and day, in this order:
    holdings left after the strategy's sells are worth more than the invested cap × NAV, the excess is sold: holdings with no
    stop first (largest first), then by rupees at risk down to the stop, ties going to the smaller cap bucket, then the ticker;
    whole stocks while they fit the excess, then one trim if it reaches the top-up minimum, else a warning `CAP_NOT_REACHED`.
-   The reason names the cap that binds: `RISK_DRAWDOWN`, `RISK_VOLATILITY` or `RISK_INVESTED_CAP`. A strategy order on the same
-   stock is refused `RISK_OVERRIDE`, unless it is a sell at least as large, which goes out instead.
+   The reason names the cap that binds: `RISK_DRAWDOWN`, `RISK_VOLATILITY` or `RISK_INVESTED_CAP`. A strategy buy of the same
+   stock is refused `RISK_OVERRIDE`; a strategy sell at least as large goes out instead, a smaller one is `MERGED`
+   (`MERGED_INTO_RISK_SELL`: its shares are part of the risk sell).
 3. **The strategy's sells.** Only the strategy part is sold, at most what it holds (`HELD_QTY` trims, `OWN_PART` and `NOT_HELD`
    refuse).
 4. **The strategy's buys,** in its order of priority, through the checks in this order: `TRADING_STATE`, `NO_CAPITAL`,

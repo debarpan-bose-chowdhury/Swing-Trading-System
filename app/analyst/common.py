@@ -63,20 +63,29 @@ def live_values(accepted) -> tuple[type, dict]:
     """(class, values) of the live strategy of an accepted account (risk.api.accepted()): its class by name, a version its pin
     matches and its accepted values file, shape-checked (app.strategy.configs.check_shape, the one check the live run uses too).
     ValueError naming the account entry otherwise."""
-    from app.strategy import configs, registry  # here: the strategies import this module
-    from risk.core.account import pin_matches
+    from app.strategy import configs  # here: the strategies import this module
 
     ref = accepted.account.live
-    try:
-        cls = registry.strategy_class(ref.strategy)
-    except ValueError as e:
-        raise ValueError(f"account.json live.strategy: {e}") from None
-    if not pin_matches(ref.pin, cls.version):
-        raise ValueError(f"account.json live.pin {ref.pin} does not match {ref.strategy} version {cls.version}: the pin and the "
-                         "strategy's version must agree (change the pin and accept, or run the pinned version)")
+    cls = pinned_class(ref, "live")
     values = json.loads(json.dumps(dict(accepted.values[ref.values])))  # a plain copy of the accepted (read-only) mapping
     configs.check_shape(values, cls, f"{ref.values} (live)")
     return cls, values
+
+
+def pinned_class(ref, where: str) -> type:
+    """The strategy class an account entry (risk.api's StrategyRef) names, by name, when its version matches the entry's pin.
+    ValueError naming the entry (where: "live", "paper[0]", ...) for an unknown strategy or a pin the version does not match."""
+    from app.strategy import registry  # here: the strategies import this module
+    from risk.core.account import pin_matches
+
+    try:
+        cls = registry.strategy_class(ref.strategy)
+    except ValueError as e:
+        raise ValueError(f"account.json {where}.strategy: {e}") from None
+    if not pin_matches(ref.pin, cls.version):
+        raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {cls.version}: the pin and the "
+                         "strategy's version must agree (change the pin and accept, or run the pinned version)")
+    return cls
 
 
 def _int(v, minimum: int) -> bool:

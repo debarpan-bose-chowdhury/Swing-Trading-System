@@ -12,6 +12,7 @@ from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
 from portfolio.sim import SimLedger
+from tests.app.live_helpers import limits
 from tests.backtest.helpers import CAPITAL, LOOSE_MIN, Engine, account
 
 
@@ -94,6 +95,6 @@ class ViewPortfolio(ViewEnv):
 
     def test_a_view_without_a_portfolio_says_so(self):
         feed = Feed(self.data)
-        view = loop.View(feed.at(self.days[401]), 0.0, self.md.calendar(), {}, lambda: None, list)
+        view = loop.View(feed.at(self.days[401]), 0.0, self.md.calendar(), {}, lambda: None, list, limits=lambda: limits(1_000_000.0))
         with self.assertRaisesRegex(RuntimeError, "without a portfolio"):
             view.portfolio()

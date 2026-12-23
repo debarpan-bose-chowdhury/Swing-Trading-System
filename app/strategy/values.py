@@ -74,7 +74,3 @@ def merge_part(base: dict, values: dict, part: str) -> dict:
     _insert(out, values.get(part, {}), part)
     return out
 
-
-def merge(base_risk: dict, base_analyst: dict, values: dict) -> tuple[dict, dict]:
-    """(risk, analyst): copies of the base configs with the values file's subtrees inserted (merge_part of each)."""
-    return merge_part(base_risk, values, "risk"), merge_part(base_analyst, values, "analyst")

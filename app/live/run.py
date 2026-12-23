@@ -54,14 +54,14 @@ from app.shared import market, record
 from app.shared.clock import IST, iso
 from app.shared.files import read_json_or_none, write_json
 from app.shared.market import Calendar, MarketData, trading_days_between
-from app.strategy import configs, registry
+from app.strategy import configs
 from app.strategy.context import Account, Context, load_state, save_state
 from app.strategy.live_rules import exits
 from app.strategy.live_rules.rules import decide, raw_stops
 from app.strategy.live_rules.strategy import LiveRules, buy_stop
 from portfolio.api import Event, RunRecord, check_cash_flows
 from risk import api as risk_api
-from risk.core.account import StrategyRef, pin_matches
+from risk.core.account import StrategyRef
 from risk.errors import Refused
 
 DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -178,16 +178,10 @@ def plans(cfg: dict, accepted: risk_api.Accepted) -> list[Plan]:
     refs = [("live", accepted.account.live, record.LIVE)]
     refs += [(f"paper[{i}]", ref, f"{PAPER}-{ref.strategy}") for i, ref in enumerate(accepted.account.paper)]
     for where, ref, portfolio in refs:
-        try:
-            cls = registry.strategy_class(ref.strategy)
-        except ValueError as e:
-            raise ValueError(f"account.json {where}.strategy: {e}") from None
+        cls = analyst_common.pinned_class(ref, where)
         if not (isinstance(cls, type) and issubclass(cls, LiveRules)):
             raise ValueError(f"account.json {where}.strategy: {ref.strategy} is not a live_rules strategy (a LiveRules subclass); the "
                              "live stage runs live_rules' decide, so only such a strategy can run live or on paper")
-        if not pin_matches(ref.pin, cls.version):
-            raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {cls.version}: the pin and "
-                             "the strategy's version must agree (change the pin and accept, or run the pinned version)")
         r, a = strategy_configs(cfg, cls, copy.deepcopy(dict(accepted.values[ref.values])), f"{ref.values} ({where})")
         out.append(Plan(portfolio, ref, cls, r, a, where))
     return out
@@ -238,12 +232,13 @@ def run_day(cfg: dict, md: MarketData, plan: Plan, ctx: Context, pf: Account, fl
     stops = raw_stops(held)
     facts = risk_api.facts_for(plan.portfolio, ctx.asof, stops, account=account, candidates=sorted(selected),
                                bucket_rules=bucket_rules(cfg), charges_cfg=charges_cfg(cfg), md=md)
-    ctx.limits = functools.cache(lambda: risk_api.limits(account, facts))  # View.limits(): the room on the review's own facts
+    session_caps = risk_api.caps(account, facts)  # the drawdown replay once, for both limits and the review
+    ctx.limits = functools.cache(lambda: risk_api.limits(account, facts, session_caps))  # View.limits(): the room on the review's facts
     out = decide(ctx, pf, st, pf.navs, flows, bench, regimes, run_id, untracked)
     same_nav(plan.portfolio, facts, out["nav_row"])
     proposal = [risk_api.ProposedOrder(a["ticker"], a["side"], int(a["qty"]), a["reason"], a["priority"], buy_stop(a, out["stops"]))
                 for a in out["signal"]["actions"]]
-    review = risk_api.review(account, proposal, facts)
+    review = risk_api.review(account, proposal, facts, session_caps)
     sig = live_signal.reviewed(out["signal"], review, account, facts, analyst_common.account_of(accepted))
     if differ := stops_differ(stops, out["stops"]):
         ctx.log.warning("%s: decide's stops differ from the stops the review's facts used for %s", plan.portfolio, ", ".join(differ))
@@ -259,10 +254,15 @@ def stops_differ(used: dict[str, float], decided: dict[str, float]) -> list[str]
                   if t not in used or t not in decided or not math.isclose(used[t], decided[t], rel_tol=1e-9, abs_tol=1e-6))
 
 
-def context(cfg: dict, plan: Plan, md: MarketData, cal: Calendar, log: logging.Logger, asof: str, buckets_of: dict, surv: dict,
+def context(plan: Plan, md: MarketData, cal: Calendar, log: logging.Logger, asof: str, buckets_of: dict, surv: dict,
             rebalance: bool, targets: dict | None, last_good: str | None) -> Context:
     return Context(plan.risk, asof, cal, md, log, buckets_of, last_good=last_good, rebalance=rebalance, targets=targets, surv=surv,
-                   reader=market.history)
+                   reader=market.history, limits=_limits_unset)
+
+
+def _limits_unset():  # noqa: ANN202 - never returns
+    """The shared context's limits until run_day sets the portfolio's own (each portfolio has its own facts)."""
+    raise RuntimeError("the risk manager's limits are set per portfolio by run_day")
 
 
 def regime_now(cfg: dict, asof: str, T: dict | None) -> tuple[dict, list[str]]:
@@ -376,7 +376,7 @@ def run_paper(cfg: dict, plan: Plan, md: MarketData, cal: Calendar, asof_d: date
     started = open_paper(plan, asof)
     lines = go_live(plan, asof, rec_id, now, log)
     T, regimes, rebalance = paper_targets(cfg, plan, md, cal, log, asof_d, now)
-    ctx = context(cfg, plan, md, cal, log, asof, live.buckets_of, live.surv, rebalance, T, live.last_good)
+    ctx = context(plan, md, cal, log, asof, live.buckets_of, live.surv, rebalance, T, live.last_good)
     folder = paper_root(cfg, plan)
     pf = shadow.apply(ctx, rec_id, name=plan.portfolio, folder=folder, carry=shadow.carry_over_days(cfg))
     with record.open_record(plan.portfolio) as rec:
@@ -471,7 +471,7 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     lead, papers = strategies[0], strategies[1:]
     status = read_json_or_none(risk / "risk_status.json") or {}
     rebalance = cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, lead.analyst["rebalance"]["schedule"])
-    ctx = context(cfg, lead, md, cal, log, asof, {}, None, rebalance, None, (status.get("run") or {}).get("lastGoodAsOf"))
+    ctx = context(lead, md, cal, log, asof, {}, None, rebalance, None, (status.get("run") or {}).get("lastGoodAsOf"))
     ctx.record = live
     try:
         T, notes = check_gate(cfg, md, cal, asof, now, ctx)
@@ -552,7 +552,8 @@ def paper_error(e: Exception) -> str:
 
 
 def review_lines(sig: dict) -> list[str]:
-    """The review in a few lines: verdict counts, the risk sells and what was refused or trimmed, the caps in force."""
+    """The review in a few lines: verdict counts, the risk sells and what was refused, trimmed or merged into a risk sell, the caps
+    in force."""
     counts = Counter(v["status"] for v in sig["verdicts"])
     lim = sig["limits"]
     lines = [f"Risk review (account v{sig['account']['version']}, {lim['tradingState']}): "
@@ -560,9 +561,9 @@ def review_lines(sig: dict) -> list[str]:
              + f"; invested cap {lim['investedCapPct']:.0%}, drawdown cap {sig['ladder']['maxInvestedPct']:.0%}, heat {sig['exposure']['heatPct']:.0%}"]
     if sig["riskSells"]:
         lines.append("Risk sells: " + ", ".join(f"{s['ticker']} {s['qty']} {s['reason']}" for s in sig["riskSells"]))
-    cut = [v for v in sig["verdicts"] if v["status"] in ("REFUSED", "TRIMMED")]
+    cut = [v for v in sig["verdicts"] if v["status"] in ("REFUSED", "TRIMMED", "MERGED")]
     if cut:
-        lines.append("Refused or trimmed: " + ", ".join(f"{v['ticker']} {v['side']} {v['status']} {v['rule']} {v['qtyIn']}->{v['qtyOut']}"
+        lines.append("Refused, trimmed or merged: " + ", ".join(f"{v['ticker']} {v['side']} {v['status']} {v['rule']} {v['qtyIn']}->{v['qtyOut']}"
                                                         for v in cut))
     return lines
 

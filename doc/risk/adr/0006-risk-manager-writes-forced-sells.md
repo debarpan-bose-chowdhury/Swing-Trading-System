@@ -19,8 +19,8 @@ orders automatically.
   whole (`RISK_SURVEILLANCE`); then, while invested after the strategy's approved sells is above the invested cap × NAV, the
   riskiest holdings (no stop first, then rupees at risk to the stop; ties smaller bucket, then ticker), whole names then one trim
   of at least the top-up minimum (`RISK_DRAWDOWN`, `RISK_VOLATILITY` or `RISK_INVESTED_CAP`).
-- A risk sell replaces any strategy order on its ticker (`RISK_OVERRIDE`), except a strategy sell at least as large, which is
-  made instead.
+- A risk sell replaces any strategy buy on its ticker (`RISK_OVERRIDE`); a strategy sell at least as large is made instead, and a
+  smaller one is merged into the risk sell (status `MERGED`, rule `MERGED_INTO_RISK_SELL`).
 - The live signal file lists them as actions like any other (`detail.riskManager: true`) and again in `riskSells`; Deba places
   them by hand with the rest. In a backtest the engine fills them at the next open.
 - Never sold by a risk sell: the own part (warned `OWN_PART_FLAGGED`), and a holding with no close today (warned `NO_ROW`). Halted

@@ -54,7 +54,7 @@ def reviewed(sig: dict, review: Review, account: Account, facts: Facts, accepted
     actions = []
     for o in review.orders:
         if o.ticker in risk and o.side == "SELL":
-            close = facts.closes.get(o.ticker) or (positions.get(o.ticker) or {}).get("closeInr") or 0.0
+            close = facts.closes[o.ticker]  # the risk manager sells only a priced holding: a missing close is a broken invariant
             n = o.qty * close
             bucket = (positions.get(o.ticker) or {}).get("bucket") or facts.bucket.get(o.ticker, FALLBACK_BUCKET)
             actions.append({"ticker": o.ticker, "bucket": bucket, "side": "SELL", "kind": "EXIT" if o.qty >= held[o.ticker].qty else "TRIM",

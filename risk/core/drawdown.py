@@ -68,8 +68,8 @@ class Stepper:
     def state(self) -> CapState:
         """The cap after the last day stepped (100% before any)."""
         if self.rule.kind == "cushion":
-            cap = 0.0 if self._locked else self._cap
-            return CapState(cap, self._dd, self._peak, self._locked, self._since, None, _reason(cap))
+            # locked only when the cap reached 0, and the cap is not recomputed while locked: _cap is 0 then
+            return CapState(self._cap, self._dd, self._peak, self._locked, self._since, None, _reason(self._cap))
         cap = self.rule.levels[self._rung - 1][1] if self._rung else 1.0
         return CapState(cap, self._dd, self._peak, self._locked, self._since, self._rung, _reason(cap))
 

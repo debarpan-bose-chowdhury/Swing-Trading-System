@@ -40,8 +40,9 @@ def md_home(tmp_path_factory, fake):
     build(home, LAST, market=fake)
     store = Store.open(home, read_only=False, now=lambda: ist(LAST))
     with store.write(None, 2) as w:
-        w.upsert_surveillance(pd.DataFrame({"date": [LAST] * 4, "list": ["GSM", "T2T", "BAND", "BAND"], "symbol": ["S05", "S06", "S07", "S08"],
-                                            "stage": ["1", "BE", "5", "20"]}), "nse_site")
+        w.upsert_surveillance(pd.DataFrame({"date": [LAST] * 6, "list": ["GSM", "T2T", "BAND", "BAND", "ASM", "ASM"],
+                                            "symbol": ["S05", "S06", "S07", "S08", "S10", "S11"],
+                                            "stage": ["1", "BE", "5", "20", "1", "0"]}), "nse_site")  # ASM as the provider stores it
         w.upsert_surveillance(pd.DataFrame({"date": [EARLIER], "list": ["ASM"], "symbol": ["S11"], "stage": ["1"]}), "nse_site")
     store.finish_run(2, "ok")
     store.close()
@@ -139,7 +140,8 @@ def test_buckets_come_from_the_stores_live_caps(record, md):
 def test_surveillance_lists_by_name_with_bands_and_age(record, md):
     s = facts(record, md).surveillance
     assert (s.asof, s.age_days) == (LAST, 0)
-    assert dict(s.exit_lists) == {"ASM": frozenset({"S10"}), "GSM": frozenset({"S05"}), "T2T": frozenset({"S06"})}
+    assert dict(s.exit_lists) == {"ASM": frozenset({"S10", "S11"}), "GSM": frozenset({"S05"}), "T2T": frozenset({"S06"})}
+    # ASM blocks entry from stage 1 (S11's stage 0 is NSE's unreadable stage), the backtest's rule too (Surveillance.of)
     assert s.entry_blocked == frozenset({"S05", "S06", "S10"}) and dict(s.band_pct) == {"S07": 5.0, "S08": 20.0}
     older = market.surveillance(md.as_of("2026-12-11"), "2026-12-11")
     assert (older.asof, older.age_days, dict(older.exit_lists)) == (EARLIER, 1, {"ASM": frozenset({"S11"})})

@@ -58,7 +58,7 @@ def decide(ctx: Context, pf: Account, st: dict, navs: pd.DataFrame, flows: list[
     else:
         holds, deferred = tax_deferral.deferrals(ctx, held, st, cands, None)
     sells = exits.resolve(cands, by)
-    buys, blocked = sizing.buys(ctx, held, sells, st["cooldown"], tgts, topups, value, pf.cash, caps)
+    buys, blocked = sizing.buys(ctx, held, sells, st["cooldown"], tgts, topups, value, caps)
 
     c, actions = cfg["costs"], []
     for t, s in sells.items():

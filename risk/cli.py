@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from risk.core.account import Account, AccountError, StrategyRef
-from risk.errors import FAILED, OK, Refused, exit_code, parser
+from risk.errors import FAILED, OK, Refused, parser
 from risk.home import ACCOUNT, Accepted, NotAccepted, changed_files, current_files, files_hash, last_accepted, resolve_home
 from risk.store.sqlite import REPO, AcceptedVersion, RiskStore
 
@@ -59,11 +59,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return COMMANDS[command](args, home, now or datetime.now(IST))
     except (AccountError, Refused) as e:
         print(e, file=sys.stderr)
-        return exit_code(e)
+        return FAILED
     except Exception as e:  # one line first, then the traceback (the commands keep no log file)
         print(f"risk {command} failed: {type(e).__name__}: {e}", file=sys.stderr)
         traceback.print_exc()
-        return exit_code(e)
+        return FAILED
 
 
 # --- accept ----------------------------------------------------------------------------------------------------------------------

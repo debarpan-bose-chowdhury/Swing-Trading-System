@@ -175,6 +175,16 @@ class RiskStore:
                                 " ORDER BY version_no DESC LIMIT 1").fetchone()
         return None if row is None else _version(row)
 
+    def verified_accepted(self) -> tuple[list[str], AcceptedVersion | None]:
+        """verify() and accepted() in one read transaction: the version handed back is one the check saw (an accept between the
+        two reads is never handed back unverified)."""
+        self._con.execute("BEGIN")
+        try:
+            return self.verify(), self.accepted()
+        finally:
+            if self._con.in_transaction:
+                self._con.execute("ROLLBACK")  # nothing was written: ending the read
+
     def verify(self) -> list[str]:
         """The record's problems, one line each (none when it verifies): a row whose hash or link does not match, version numbers
         that do not run 1, 2, 3, an accepted row whose files hash is not its texts', a table whose last row is not the last head

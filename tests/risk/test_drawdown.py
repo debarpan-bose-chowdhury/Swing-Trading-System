@@ -274,7 +274,7 @@ def rules(twr, seed):
     for r in (None, restart):
         out += [cushion(restart=r), cushion(restart=r, multiplier=1.5), Drawdown("cushion", 0.15, 5.0, (), None, None, r)]
         out += [Drawdown("steps", None, None, LEVELS, weeks, rungs, r) for weeks in (0, 1, 2) for rungs in (1, 2)]
-        out += [Drawdown("steps", None, None, ((0.05, 0.6), (0.12, 0.3)), 1, 1, r)]  # no 0% rung: never locks
+        out += [Drawdown("steps", None, None, ((0.05, 0.6), (0.12, 0.3)), 1, 1, r)]  # no 0% rung (the parser refuses it; core still locks its last rung)
     return out
 
 
@@ -305,6 +305,8 @@ def test_the_random_series_reach_locks_restarts_and_step_ups():
         for rule in rules(twr, seed):
             states = stepped(rule, twr, fridays)
             locked = any(s.locked for s in states)
+            if rule.kind == "cushion":  # locked only at a cap of 0, kept while locked: state() reads its own cap
+                assert all(s.cap == 0.0 for s in states if s.locked)
             restarted = any(a.locked and not b.locked for a, b in zip(states, states[1:], strict=False))
             seen[f"{rule.kind} lock"] |= locked
             seen[f"{rule.kind} restart"] |= restarted

@@ -110,15 +110,13 @@ def reduce_to_cap(ctx: Context, held: list[dict], caps: dict, nav: float, cands:
 
 
 def min_adjust(ctx: Context) -> float:
-    """The risk manager's minimum adjustment in rupees (View.limits()); 0 without limits."""
-    lim = ctx.limits()
-    return 0.0 if lim is None else lim.min_adjust_inr
+    """The risk manager's minimum adjustment in rupees (View.limits())."""
+    return ctx.limits().min_adjust_inr
 
 
 def min_new(ctx: Context) -> float:
-    """The risk manager's minimum new order in rupees (View.limits()); 0 without limits."""
-    lim = ctx.limits()
-    return 0.0 if lim is None else lim.min_new_inr
+    """The risk manager's minimum new order in rupees (View.limits())."""
+    return ctx.limits().min_new_inr
 
 
 def resolve(cands: dict, held: dict) -> dict:

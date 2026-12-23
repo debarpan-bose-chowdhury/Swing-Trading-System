@@ -6,7 +6,7 @@
     result = api.review(accepted.account, proposal, facts)     # every order approved, trimmed or refused, plus risk sells
     api.record_review("live", asof, run_id, result)             # appended to RISK_HOME/risk.sqlite (or home=...)
 
-review and limits are risk.core.manager's; facts_for reads the portfolio record and the market data store through the adapters.
+caps, review and limits are risk.core.manager's; facts_for reads the portfolio record and the market data store through the adapters.
 The caller passes what risk does not own: the cap bucket rules (the metadata config's filter block) and the portfolio config that
 names the cost rates, so risk never reads app config."""
 
@@ -20,24 +20,19 @@ from pathlib import Path
 from risk.adapters import marketdata as market
 from risk.adapters.portfolio import Charges, Record
 from risk.core.account import Account
-from risk.core.manager import LimitsView, Review, Verdict, limits, review
+from risk.core.manager import LimitsView, Review, Verdict, caps, limits, review
 from risk.core.ports import Facts, Holding, ProposedOrder, Surveillance
 from risk.home import Accepted, NotAccepted, require_accepted, resolve_home
 from risk.store.sqlite import REPO, RiskStore
 
 __all__ = ["Accepted", "Account", "Facts", "Holding", "LimitsView", "NotAccepted", "ProposedOrder", "Review", "Surveillance", "Verdict",
-           "accepted", "facts_for", "limits", "load_accepted", "record_review", "review", "review_json"]
+           "accepted", "caps", "facts_for", "limits", "record_review", "review", "review_json"]
 
 
 def accepted(home: Path | None = None) -> Accepted:
     """The accepted version in force at home (default: RISK_HOME, checked): NotAccepted when account.json or a values file is not
     exactly the last version accepted with `python -m risk accept`; Refused when RISK_HOME is unset or not allowed."""
     return require_accepted(_home(home))
-
-
-def load_accepted(home: Path | None = None) -> Account:
-    """The accepted Account (accepted(home).account)."""
-    return accepted(home).account
 
 
 def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | None], *, account: Account, candidates: Iterable[str] = (),
@@ -50,7 +45,7 @@ def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | No
     weekly rebalance dates; charges from charges_cfg (the portfolio config naming costsFile and segmentCosts). md: an open
     MarketData (default: opened read-only here and closed after); home_record: the record's home (default: the configured one)."""
     with Record(portfolio, home_record, upto=asof) as record, (nullcontext(md) if md is not None else market.open_market()) as store:
-        held, _ = record.tickers()
+        held = record.tickers()
         tickers = held | frozenset(candidates)
         view = store.as_of(asof)
         with store.reading():

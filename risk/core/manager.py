@@ -20,12 +20,13 @@ SIDES = ("SELL", "BUY")  # processing order of the strategy's sides; any other s
 
 @dataclass(frozen=True)
 class Verdict:
-    """What became of one order: qty_in as proposed, qty_out as approved (0 when refused); rule names the check that bound; reason
+    """What became of one order: qty_in as proposed, qty_out as approved (0 when refused, and when MERGED: a strategy sell the risk
+    manager's larger sell of the ticker includes, rule MERGED_INTO_RISK_SELL); rule names the check that bound; reason
     is the order's own (RISK_* for a risk sell, kept when halted refuses it; None when a malformed order's is not text)."""
 
     ticker: str
     side: str
-    status: Literal["APPROVED", "TRIMMED", "REFUSED", "RISK_SELL"]
+    status: Literal["APPROVED", "TRIMMED", "REFUSED", "RISK_SELL", "MERGED"]
     rule: str | None
     qty_in: int
     qty_out: int
@@ -117,8 +118,8 @@ def review(account: Account, proposal: Sequence[ProposedOrder], facts: Facts, se
             qty, rule = 0, "BAD_ORDER"
         elif halted:
             qty, rule = 0, "TRADING_STATE"
-        elif order.ticker in forced:
-            qty, rule = 0, "RISK_OVERRIDE"
+        elif order.ticker in forced:  # a smaller strategy sell is part of the risk sell; any other order is overridden
+            qty, rule = 0, "MERGED_INTO_RISK_SELL" if order.side == "SELL" else "RISK_OVERRIDE"
         elif order.side == "SELL":
             qty, rule = _strategy_sell(order, state)
         else:
@@ -131,7 +132,7 @@ def review(account: Account, proposal: Sequence[ProposedOrder], facts: Facts, se
                 state.buy(approved)
             state.orders += 1
             orders.append(approved)
-        status = "REFUSED" if not qty else "APPROVED" if qty == order.qty else "TRIMMED"
+        status = "MERGED" if rule == "MERGED_INTO_RISK_SELL" else "REFUSED" if not qty else "APPROVED" if qty == order.qty else "TRIMMED"
         verdicts.append(Verdict(order.ticker, order.side, status, rule, order.qty, qty,
                                 order.reason if isinstance(order.reason, str) else None))
     return Review(tuple(orders), tuple(verdicts), view, tuple(state.warnings))

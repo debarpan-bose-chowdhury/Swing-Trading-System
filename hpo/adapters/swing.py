@@ -204,20 +204,16 @@ def changed_overrides(base_risk: dict, base_analyst: dict, risk: dict, analyst: 
     return {"risk": _diff(base_risk, risk, "risk"), "analyst": _diff(base_analyst, analyst, "analyst")}
 
 
-def owned_only(cls: type, base: tuple[dict, dict], tried: tuple[dict, dict]) -> tuple[dict, dict]:
-    """tried, the (risk, analyst) a try's settings gave, when they changed nothing outside the class's own values (its
-    STRATEGY_KEYS: the configs without those subtrees, app.strategy.values.remove, are equal before and after). ValueError
-    otherwise: checked here for every strategy, whatever its apply_params checks itself, so no try reaches an account limit
-    (account.json's) or another config key."""
-    if strategy_values.remove(*tried, cls) != strategy_values.remove(*base, cls):
+def apply_owned(cls: type, params: dict, risk: dict, analyst: dict) -> tuple[dict, dict]:
+    """cls.apply_params(params, risk, analyst): the (risk, analyst) a try's settings give, when they changed nothing outside the
+    class's own values (its STRATEGY_KEYS: the configs without those subtrees, app.strategy.values.remove, are equal before and
+    after). ValueError otherwise: checked here for every strategy, whatever its apply_params checks itself, so no try reaches an
+    account limit (account.json's) or another config key."""
+    tried = cls.apply_params(params, risk, analyst)
+    if strategy_values.remove(*tried, cls) != strategy_values.remove(risk, analyst, cls):
         raise ValueError(f"{cls.name}: the settings changed a config key outside the strategy's values (its STRATEGY_KEYS); an "
                          "account limit is account.json's")
     return tried
-
-
-def apply_owned(cls: type, params: dict, risk: dict, analyst: dict) -> tuple[dict, dict]:
-    """cls.apply_params(params, risk, analyst), refused when it changed anything outside the class's own values (owned_only)."""
-    return owned_only(cls, (risk, analyst), cls.apply_params(params, risk, analyst))
 
 
 def candidate_overrides(strategy: str, overlays: list[str], params: dict) -> dict:

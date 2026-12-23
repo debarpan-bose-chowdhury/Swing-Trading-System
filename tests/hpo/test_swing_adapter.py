@@ -187,7 +187,7 @@ class _Leaky:
 
 
 def test_every_strategy_s_try_is_held_to_its_own_values():
-    """owned_only/apply_owned: a try that changed nothing outside the class's STRATEGY_KEYS passes and gives apply_params' configs;
+    """apply_owned: a try that changed nothing outside the class's STRATEGY_KEYS passes and gives apply_params' configs;
     one that changed another key is refused naming the class, for any class (here one that does not check it itself)."""
     risk = {"stops": {"atrPeriod": 20}, "costs": {"sttPct": 0.001}}
     analyst = {"selector": {"keepRank": 0}, "costs": {"sttPct": 0.001}}

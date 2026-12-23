@@ -1,7 +1,8 @@
-"""The import boundary (CONVENTIONS §7, design §4): risk/core is pure (the standard library and risk.core only); nothing in risk/
-imports app, backtest or hpo; the portfolio record and the market data store are read only through their public APIs, only in
-risk/adapters/ (the portfolio adapter also uses the portfolio core's NAV and index rule and its view rule, so each rule has one implementation);
-pandas only in the market data adapter; no strategy under app/strategy/ imports risk."""
+"""The risk manager's own import rules (CONVENTIONS §7, design §4); that risk/ imports nothing from app, backtest or hpo, and the
+portfolio and market data only through their public surfaces, is test_conventions.test_layers'. Here: risk/core is pure (the
+standard library and risk.core only); the portfolio record and the market data store are read only in risk/adapters/, each in its
+own adapter (the portfolio adapter also uses the portfolio core's NAV and index rule and its view rule, so each rule has one
+implementation); pandas only in the market data adapter; no strategy under app/strategy/ imports risk."""
 
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ PKG = REPO / "risk"
 SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache"}
 ONLY_IN = {"portfolio.api": "adapters/portfolio.py", "portfolio.core.valuation": "adapters/portfolio.py", "portfolio.core.view": "adapters/portfolio.py",
            "marketdata.api": "adapters/marketdata.py", "pandas": "adapters/marketdata.py"}
+KEPT = {m.split(".")[0] for m in ONLY_IN}  # packages risk/ may import only where ONLY_IN says
 
 
 def package_files(root: Path) -> list[Path]:
@@ -28,12 +30,11 @@ def core_breaks(names: set[str]) -> set[str]:
 
 
 def package_breaks(rel: str, names: set[str]) -> set[str]:
-    """Imports of risk/<rel> outside the allowlist: the standard library, risk itself and what ONLY_IN allows in that one file. A
+    """Imports of risk/<rel> of the portfolio, the market data store or pandas that ONLY_IN does not allow in that one file. A
     bare parent package (`portfolio`, `marketdata`) is the parent of a `from … import` and is judged by the names it brings in."""
     allowed = tuple(m for m, only in ONLY_IN.items() if only == rel)
     parents = {p for m in allowed for p in (".".join(m.split(".")[:i]) for i in range(1, len(m.split("."))))}
-    return {n for n in names if not (n.split(".")[0] in sys.stdlib_module_names or within(n, "risk") or n in parents
-                                     or any(within(n, m) for m in allowed))}
+    return {n for n in names if n.split(".")[0] in KEPT and not (n in parents or any(within(n, m) for m in allowed))}
 
 
 def strategy_breaks(names: set[str]) -> set[str]:
@@ -75,8 +76,6 @@ def test_checker_sees_bad_imports():
     assert pkg("api.py", "from risk.adapters import portfolio\nfrom risk.core.manager import review\nimport json\n") == set()
     assert pkg("api.py", "from portfolio.api import open_portfolio\nimport marketdata.api\nimport pandas\n") == {
         "portfolio.api", "portfolio.api.open_portfolio", "marketdata.api", "pandas"}
-    assert pkg("cli.py", "from app.cli import Busy\nimport backtest.run\nfrom hpo.core import files\n") == {
-        "app.cli", "app.cli.Busy", "backtest.run", "hpo.core", "hpo.core.files"}
     assert pkg("adapters/portfolio.py", "from portfolio.api import open_portfolio\nfrom portfolio.core.valuation import nav_row\n") == set()
     assert pkg("adapters/portfolio.py", "from portfolio.store.sqlite import SqliteStore\nimport marketdata.api\n") == {
         "portfolio.store.sqlite", "portfolio.store.sqlite.SqliteStore", "marketdata.api"}

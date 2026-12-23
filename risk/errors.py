@@ -1,7 +1,7 @@
-"""The risk manager command line's exit codes (CLAUDE.md's table), the three exceptions that end a run with one of them, the
-argument parser and the mapping from an exception to its exit code: its copy of app/cli.py (the risk manager imports nothing from
-app/, standalone like the portfolio, ADR portfolio-0011; tests/app/test_conventions.py checks the copy keeps app's codes). Imports
-only the standard library."""
+"""The risk manager command line's exit codes (CLAUDE.md's table: it takes no lock and waits on nothing, so only 0 and 1), the
+exception that ends a run refused and the argument parser: its copy of app/cli.py's (the risk manager imports nothing from app/,
+standalone like the portfolio, ADR portfolio-0011; tests/app/test_conventions.py checks the copy keeps app's codes). Imports only
+the standard library."""
 
 import argparse
 import sys
@@ -9,15 +9,6 @@ from typing import NoReturn
 
 OK = 0
 FAILED = 1
-BUSY = 2
-GATE = 3
-
-class Busy(Exception):
-    """Another run holds the run lock (exit 2)."""
-
-
-class Gate(Exception):
-    """A run precondition is not met yet; the scheduler's next repeat tries again (exit 3)."""
 
 
 class Refused(Exception):
@@ -35,12 +26,3 @@ def parser(prog: str, **kwargs) -> argparse.ArgumentParser:
     """An argparse parser for the command prog: an unknown flag or a missing argument exits 1 with the usage; --help exits 0.
     kwargs go to argparse.ArgumentParser."""
     return _Parser(prog=prog, **kwargs)
-
-
-def exit_code(error: BaseException) -> int:
-    """The exit code of a run that error ended: Busy 2, Gate 3, anything else 1."""
-    if isinstance(error, Busy):
-        return BUSY
-    if isinstance(error, Gate):
-        return GATE
-    return FAILED

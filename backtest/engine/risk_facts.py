@@ -63,17 +63,19 @@ class Series:
 
 def surveillance(s: dict | None, asof: str, cal: Calendar) -> Surveillance:
     """The backtest's surveillance dict (data: asm {LT, ST: ticker -> stage}, gsm ticker -> stage, t2t tickers, bandPct ticker ->
-    band) as the review reads it: exit lists GSM and T2T, entry blocked on ASM stage 1 or more, GSM or T2T, bands by ticker; age in
-    cal's trading days from the lists' day to asof (risk_facts' module docstring)."""
+    band) as the stored lists, read by the one rule (Surveillance.of); age in cal's trading days from the lists' day to asof
+    (risk_facts' module docstring)."""
     data = (s or {}).get("data")
     if not data:
-        return Surveillance(None, MappingProxyType({}), frozenset(), MappingProxyType({}), None)
-    gsm, t2t = frozenset(data.get("gsm", {})), frozenset(data.get("t2t", ()))
-    asm = frozenset(t for term in data.get("asm", {}).values() for t, stage in term.items() if stage >= 1)
+        return Surveillance.of(None, {}, None)
+    asm: dict[str, int] = {}
+    for term in data.get("asm", {}).values():
+        for t, stage in term.items():
+            asm[t] = max(asm.get(t, 0), stage)
+    lists = {"ASM": asm, "GSM": data.get("gsm", {}), "T2T": dict.fromkeys(data.get("t2t", ()), ""), "BAND": data.get("bandPct", {})}
     day = data.get("asOf") or asof
     age = len(cal.sessions_between(day, asof)) if day < asof else 0
-    return Surveillance(day, MappingProxyType({"GSM": gsm, "T2T": t2t}), asm | gsm | t2t,
-                        MappingProxyType({t: float(b) for t, b in data.get("bandPct", {}).items()}), age)
+    return Surveillance.of(day, lists, age)
 
 
 def _close(feed: Feed, t: str, asof: str) -> float | None:

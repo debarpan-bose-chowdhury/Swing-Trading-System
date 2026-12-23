@@ -190,7 +190,8 @@ class OverlayFiles(unittest.TestCase):
     def test_drawdown_comparison_accounts_differ_from_the_default_only_in_their_rule(self):
         """backtest/config/accounts/compare_drawdown (the Beast comparison that picks the drawdown numbers, guide §5): none never
         binds (as no_drawdown), steps is Deba's draft ladder (10/15/20/25% drawdown -> 75/50/25/0% invested, a rung back up every
-        week after two weeks), cushion is the default rule itself, cushion_vol20 adds the volatility cap at 20% over 60 days. Each
+        week after two weeks), cushion is the default rule itself, cushion_m5 the same with multiplier 5 (100% invested until about a
+        12.5% drawdown), cushion_vol20 adds the volatility cap at 20% over 60 days. Each
         is default.json with only those keys replaced (steps replaces the whole drawdown block: the cushion keys are unknown there)."""
         folder = CONFIGS / "accounts"
         default = json.loads((folder / "default.json").read_text(encoding="utf-8"))
@@ -200,6 +201,7 @@ class OverlayFiles(unittest.TestCase):
         meant = {"none.json": config.deep_merge(default, {"drawdown": {"maxDrawdownPct": 0.99, "multiplier": 100.0}}),
                  "steps.json": {**copy.deepcopy(default), "drawdown": steps},
                  "cushion.json": default,
+                 "cushion_m5.json": config.deep_merge(default, {"drawdown": {"multiplier": 5.0}}),
                  "cushion_vol20.json": config.deep_merge(default, {"volatilityCap": {"targetPct": 0.20, "windowDays": 60}})}
         self.assertEqual(default["drawdown"], {"kind": "cushion", "maxDrawdownPct": 0.30, "multiplier": 3.33, "restartFrom": None})
         self.assertIsNone(default["volatilityCap"]["targetPct"])  # the vol cap is off in every file but cushion_vol20

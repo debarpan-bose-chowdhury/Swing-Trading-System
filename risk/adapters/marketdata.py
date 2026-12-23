@@ -11,7 +11,6 @@ import pandas as pd
 from marketdata.api import MarketData
 from risk.core.ports import Surveillance
 
-BAND = "BAND"  # the price band list (stage: the band in percent); every other list names stocks under surveillance
 NO_LISTS = Surveillance(asof=None, exit_lists=MappingProxyType({}), entry_blocked=frozenset(), band_pct=MappingProxyType({}), age_days=None)
 
 
@@ -26,9 +25,9 @@ class Prices:
     adv_value: Mapping[str, float]
 
 
-def open_market(home=None) -> MarketData:  # noqa: ANN001 - a Path or None, as MarketData.open takes it
-    """The store, read-only (its configured home when home is None)."""
-    return MarketData.open(home)
+def open_market() -> MarketData:
+    """The store at its configured home, read-only."""
+    return MarketData.open()
 
 
 def prices(view: MarketData, tickers: Iterable[str], asof: str, adv_days: int) -> Prices:
@@ -59,19 +58,16 @@ def buckets(view: MarketData, rules: Mapping, tickers: Iterable[str]) -> Mapping
 
 
 def surveillance(view: MarketData, asof: str) -> Surveillance:
-    """The newest stored lists on or before asof: each list but BAND by name (exit lists and entry blocks: a name on any of them),
-    BAND as ticker -> band percent; age_days is trading days from the lists' day to asof (0 on the day). No lists: NO_LISTS."""
+    """The newest stored lists on or before asof, read by the one rule (Surveillance.of); age_days is trading days from the lists'
+    day to asof (0 on the day). No lists: NO_LISTS."""
     rows = view.surveillance()
     if rows.empty:
         return NO_LISTS
     day = str(rows.date.max())
     rows = rows[rows.date == day]  # a stored day holds every list, so a list with only older rows was empty that day
-    on = rows[rows.list != BAND]
-    lists = {str(name): frozenset(map(str, group.symbol)) for name, group in on.groupby("list")}
-    band = rows[rows.list == BAND]
-    band_pct = {str(s): float(v) for s, v in zip(band.symbol, pd.to_numeric(band.stage, errors="coerce"), strict=True) if pd.notna(v)}
+    lists = {str(name): dict(zip(map(str, g.symbol), g.stage, strict=True)) for name, g in rows.groupby("list")}
     age = len(view.calendar().sessions_between(day, asof)) if day < asof else 0
-    return Surveillance(day, MappingProxyType(lists), frozenset().union(*lists.values()), MappingProxyType(band_pct), age)
+    return Surveillance.of(day, lists, age)
 
 
 def rebalance_days(view: MarketData, start: str, asof: str) -> frozenset[str]:

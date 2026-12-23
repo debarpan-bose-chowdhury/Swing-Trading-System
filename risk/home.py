@@ -3,6 +3,7 @@ the gate every run passes (require_accepted): the files must be the last version
 it hands back (Accepted) is parsed from the accepted texts in the record, so a caller never reads the files again after the check.
 Nothing here writes account.json or a values file."""
 
+import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,7 @@ from types import MappingProxyType
 
 from risk.core.account import Account, AccountError, parse_account, parse_values
 from risk.errors import Refused
-from risk.store.sqlite import VARIABLE, AcceptedVersion, RiskStore, check_home, files_hash
+from risk.store.sqlite import FILE, VARIABLE, AcceptedVersion, RiskStore, check_home, files_hash
 
 ACCOUNT = "account.json"
 ENCODING = "utf-8-sig"  # the owner edits on Windows: Notepad may save a byte order mark
@@ -88,14 +89,13 @@ def require_accepted(home: Path) -> Accepted:
         raise NotAccepted("nothing accepted yet: run python -m risk accept")
     try:
         with RiskStore.open(home) as store:
-            problems = store.verify()
-            if problems:
-                raise NotAccepted(f"{store.path} does not verify ({problems[0]}): run python -m risk verify")
-            last = store.accepted()
-    except NotAccepted:
-        raise
+            problems, last = store.verified_accepted()
     except Refused as exc:
         raise NotAccepted(str(exc)) from None
+    except sqlite3.Error as exc:  # locked past the busy timeout, or a page that does not read
+        raise NotAccepted(f"{Path(home) / FILE}: sqlite cannot read it ({exc}); nothing used: run python -m risk verify") from None
+    if problems:
+        raise NotAccepted(f"{Path(home) / FILE} does not verify ({problems[0]}): run python -m risk verify")
     if last is None:
         raise NotAccepted("nothing accepted yet: run python -m risk accept")
     if last.sha256 != files_hash(text, values):

@@ -1,8 +1,7 @@
 """live_rules' sizing: weekly targets from the Analyst's selected names (risk-based, capped), KEEP resizing, DROPs and BUY funding.
 
 The caps and minimums that size a target are the risk manager's (ctx.limits(), View.limits()): name cap, invested cap, heat and
-cash room, minimum orders. Without limits (no risk manager wired) a target is sized uncapped and with no minimum; the risk manager's
-review still trims or refuses each order."""
+cash room, minimum orders; the risk manager's review still trims or refuses each order."""
 
 import math
 
@@ -42,7 +41,7 @@ def invested_room(ctx: Context, nav: float, caps: dict) -> float:
     """Rupees the book may hold: the regime cap x NAV, and at most the risk manager's invested cap x its base."""
     lim = ctx.limits()
     own = caps["finalCap"] * nav
-    return own if lim is None else min(own, lim.invested_cap_pct * lim.base_inr)
+    return min(own, lim.invested_cap_pct * lim.base_inr)
 
 
 def targets(ctx: Context, nav: float, caps: dict) -> list[dict]:
@@ -61,8 +60,8 @@ def targets(ctx: Context, nav: float, caps: dict) -> list[dict]:
             ctx.warn(f"UNKNOWN_BUCKET:{b}")
             continue
         lo, hi = sc["clampPct"][b]
-        cap = math.inf if lim is None else lim.name_cap_inr.get(b, math.inf)
-        if T["buckets"][b]["selected"] and lim is not None and lim.min_new_inr > cap:
+        cap = lim.name_cap_inr.get(b, math.inf)
+        if T["buckets"][b]["selected"] and lim.min_new_inr > cap:
             ctx.warn(f"MIN_ORDER_ABOVE_NAME_CAP:{b}")  # no new order in this bucket can reach the minimum: the book sits in cash
         names = []
         for pick in sorted(T["buckets"][b]["selected"], key=lambda x: x["rank"]):
@@ -120,10 +119,10 @@ def stop_close(ctx: Context, ticker: str, day: str) -> float:
 
 
 def buys(
-    ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tgts: list[dict], topups: dict, nav: float, cash: float, caps: dict
+    ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tgts: list[dict], topups: dict, nav: float, caps: dict
 ) -> tuple[list, list]:
     """BUY actions in funding order and blocked intents. Each buy is the least of its target, the cash left (the risk manager's
-    cash room, else the cash, plus this run's sale proceeds), the invested room and the heat room (the risk manager's, plus what
+    cash room plus this run's sale proceeds), the invested room and the heat room (the risk manager's, plus what
     this run's sales free); it is dropped below the risk manager's minimum order."""
     if not tgts:
         return [], []
@@ -131,14 +130,12 @@ def buys(
     by_ticker = {p["ticker"]: p for p in held}
     left = {t: p["qty"] - sells[t]["qty"] if t in sells else p["qty"] for t, p in by_ticker.items()}
     proceeds = sum(s["qty"] * by_ticker[t]["close"] - costs.sell_charges(c, s["qty"] * by_ticker[t]["close"]) for t, s in sells.items())
-    avail = (cash if lim is None else lim.cash_room_inr) + proceeds
+    avail = lim.cash_room_inr + proceeds
     invested = sum(left[t] * p["close"] for t, p in by_ticker.items())
     room = invested_room(ctx, nav, caps)
-    heat = None
-    if lim is not None:
-        freed = sum(s["qty"] * p["close"] * max(p["adj"] - p["stop"], 0) / p["adj"] for t, s in sells.items()
-                    if (p := by_ticker[t])["stop"] is not None and p["adj"] > 0)
-        heat = lim.heat_room_inr + freed
+    freed = sum(s["qty"] * p["close"] * max(p["adj"] - p["stop"], 0) / p["adj"] for t, s in sells.items()
+                if (p := by_ticker[t])["stop"] is not None and p["adj"] > 0)
+    heat = lim.heat_room_inr + freed
     cool = cooldown.set_index("ticker")
     actions, blocked = [], []
     for x in tgts:
@@ -154,9 +151,8 @@ def buys(
                 blocked.append({"ticker": t, "intent": kind, "reason": "COOLDOWN"})
                 continue
         target = x["n"] if kind == "ENTRY" else topups[t]
-        limits = {"TARGET": target, "INSUFFICIENT_CASH": avail - costs.buy_charges(c, max(avail, 0.0)), "EXPOSURE_CAP": room - invested}
-        if heat is not None:
-            limits["HEAT_CAP"] = heat / x["s"]
+        limits = {"TARGET": target, "INSUFFICIENT_CASH": avail - costs.buy_charges(c, max(avail, 0.0)), "EXPOSURE_CAP": room - invested,
+                  "HEAT_CAP": heat / x["s"]}
         bound = min(limits, key=limits.get)  # TARGET first on a tie
         n = max(0.0, limits[bound])
         qty = math.floor(n / x["close"])

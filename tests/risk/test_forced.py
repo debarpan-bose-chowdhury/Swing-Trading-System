@@ -145,7 +145,7 @@ def test_a_cap_cut_on_a_name_the_strategy_partly_sells_is_one_sell_of_both():
     # 300,000 invested, cap 150,000: the strategy sells 1,000 of AAA, the cut 500 more of the 2,000 left
     rv = review(account(maxInvestedPct=0.15), [sell("AAA", 1000)], facts(holdings=[held("AAA", 3000, stop=None)]))
     assert rv.verdicts == (Verdict("AAA", "SELL", "RISK_SELL", "RISK_INVESTED_CAP", 1500, 1500, "RISK_INVESTED_CAP"),
-                           Verdict("AAA", "SELL", "REFUSED", "RISK_OVERRIDE", 1000, 0, "EXIT"))
+                           Verdict("AAA", "SELL", "MERGED", "MERGED_INTO_RISK_SELL", 1000, 0, "EXIT"))
     assert risk_sells(rv) == [("AAA", 1500, "RISK_INVESTED_CAP")]
 
 

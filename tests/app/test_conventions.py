@@ -203,14 +203,13 @@ def test_the_portfolios_copies_keep_apps_exit_codes_and_charges():
 
 
 def test_the_risk_managers_copy_keeps_apps_exit_codes():
-    """risk/errors.py is the standalone risk manager's copy of app/cli.py's exit codes, exceptions, parser and mapping (standalone
-    like the portfolio, ADR portfolio-0011): the same codes, the same mapping, and the parser's usage error is 1 and --help 0."""
+    """risk/errors.py is the standalone risk manager's copy of app/cli.py's exit codes it uses (0 and 1: it takes no lock and
+    waits on nothing) and parser (standalone like the portfolio, ADR portfolio-0011): the same codes, and the parser's usage error
+    is 1 and --help 0."""
     from app import cli
     from risk import errors
 
-    assert (errors.OK, errors.FAILED, errors.BUSY, errors.GATE) == (cli.OK, cli.FAILED, cli.BUSY, cli.GATE)
-    assert [errors.exit_code(e("x")) for e in (errors.Busy, errors.Gate, errors.Refused, ValueError)] == [2, 3, 1, 1]
-    assert [cli.exit_code(e("x")) for e in (cli.Busy, cli.Gate, cli.Refused, ValueError)] == [2, 3, 1, 1]
+    assert (errors.OK, errors.FAILED) == (cli.OK, cli.FAILED)
     for argv, code in ((["--bogus"], errors.FAILED), (["--help"], errors.OK)):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit) as done:
             errors.parser("risk").parse_args(argv)

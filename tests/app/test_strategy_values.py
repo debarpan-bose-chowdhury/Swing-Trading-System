@@ -19,6 +19,11 @@ LIVE_RULES_KEYS = (("risk", "stops"), ("risk", "sizing.riskPerPositionPct"), ("r
                    ("analyst", "regime"), ("analyst", "composition"), ("analyst", "rebalance"))
 
 
+def merge(base_risk: dict, base_analyst: dict, vals: dict) -> tuple[dict, dict]:
+    """(risk, analyst): copies of the base configs with the values file's subtrees inserted (values.merge_part of each)."""
+    return values.merge_part(base_risk, vals, "risk"), values.merge_part(base_analyst, vals, "analyst")
+
+
 def at(cfg: dict, path: str):
     node = cfg
     for part in path.split("."):
@@ -54,12 +59,12 @@ class SplitMergeTests(unittest.TestCase):
                 # what is left of the risk config is derived (the cap buckets, the Analyst's costs): every risk setting is the strategy's
                 self.assertEqual(set(base_risk), {"buckets", "costs"})
                 self.assertFalse(set(base_analyst) & {"strategies", "selector", "regime", "composition", "rebalance"})
-                self.assertEqual(values.merge(base_risk, base_analyst, split), (risk, analyst))
+                self.assertEqual(merge(base_risk, base_analyst, split), (risk, analyst))
 
     def test_merge_with_no_values_is_a_copy_of_the_base(self):
         risk, analyst = live_configs()
         for empty in ({}, {"risk": {}, "analyst": {}}):
-            got_risk, got_analyst = values.merge(risk, analyst, empty)
+            got_risk, got_analyst = merge(risk, analyst, empty)
             self.assertEqual((got_risk, got_analyst), (risk, analyst))
             self.assertIsNot(got_risk, risk)
             got_risk["sizing"]["riskPerPositionPct"] = 0.5
@@ -73,12 +78,12 @@ class SplitMergeTests(unittest.TestCase):
                  (values.split(risk, analyst, LiveRules), "risk.stops"))
         for vals, path in cases:
             with self.subTest(path), self.assertRaisesRegex(ValueError, re.escape(path)):
-                values.merge(risk, analyst, vals)
+                merge(risk, analyst, vals)
 
     def test_merge_refuses_a_part_other_than_risk_or_analyst(self):
         risk, analyst = live_configs()
         with self.assertRaisesRegex(ValueError, "live"):
-            values.merge(risk, analyst, {"risk": {}, "live": {}})
+            merge(risk, analyst, {"risk": {}, "live": {}})
 
     def test_split_names_a_missing_strategy_key(self):
         risk, analyst = live_configs()
@@ -91,7 +96,7 @@ class SplitMergeTests(unittest.TestCase):
         split = values.split(risk, analyst, LiveRules)
         base_risk, base_analyst = values.remove(risk, analyst, LiveRules)
         before = copy.deepcopy((base_risk, base_analyst, split))
-        merged_risk, _ = values.merge(base_risk, base_analyst, split)
+        merged_risk, _ = merge(base_risk, base_analyst, split)
         merged_risk["stops"]["atrPeriod"] = -1
         self.assertEqual((base_risk, base_analyst, split), before)
 

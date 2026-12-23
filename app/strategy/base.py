@@ -100,11 +100,11 @@ class View(Protocol):
     def portfolio(self) -> PortfolioView:
         """The portfolio core's read-only view of the session (portfolio.core.view): holdings with lots, unrealised P&L and days
         held, cash (rounded to paise), realised P&L and fees, exposure by bucket, open orders, Deba's own holdings apart. In a
-        backtest its twr_index and drawdown are None (the NAV rows are the strategy's own)."""
+        backtest its twr_index and peak_index are None (the NAV rows are the strategy's own)."""
         ...
 
-    def limits(self) -> LimitsLike | None:
-        """The risk manager's room for this portfolio today; None where none is wired yet (a strategy must cope)."""
+    def limits(self) -> LimitsLike:
+        """The risk manager's room for this portfolio today."""
         ...
 
 

@@ -385,3 +385,9 @@ def test_an_integer_past_pythons_digit_limit_is_refused_not_a_crash():
     """Regression: an integer of more than 4,300 digits raised ValueError from int() instead of an AccountError."""
     text = json.dumps(body(capitalCapInr=0)).replace('"capitalCapInr": 0', '"capitalCapInr": ' + "1" * 5000)
     assert refused(text) == ["capitalCapInr: number too large"]
+
+
+def test_steps_last_level_must_be_zero():
+    dd = copy.deepcopy(STEPS)
+    dd["levels"] = dd["levels"][:3]
+    assert refused(body(drawdown=dd)) == ["drawdown.levels[2].maxInvestedPct: the last level must be 0 (it locks until a restartFrom)"]

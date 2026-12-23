@@ -34,21 +34,14 @@ def stored(home) -> list[tuple[str, str, str, str]]:
         return con.execute("SELECT portfolio, asof, run_id, review_json FROM reviews ORDER BY seq").fetchall()
 
 
-def test_load_accepted_reads_the_given_home(tmp_path):
-    home = make_home(tmp_path)
-    accept(home)
-    assert api.load_accepted(home) == api.accepted(home).account and api.accepted(home).version_no == 1
-    assert api.load_accepted(home).live.strategy == "live_rules"
-
-
-def test_load_accepted_defaults_to_risk_home(tmp_path, monkeypatch):
+def test_accepted_defaults_to_risk_home(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     accept(home)
     monkeypatch.setenv("RISK_HOME", str(home))
-    assert api.load_accepted().live.pin == "1.0.x"
+    assert api.accepted().account.live.pin == "1.0.x" and api.accepted().version_no == 1
     monkeypatch.delenv("RISK_HOME")
     with pytest.raises(Refused, match="RISK_HOME is not set"):
-        api.load_accepted()
+        api.accepted()
 
 
 def test_a_changed_account_is_not_accepted(tmp_path):
@@ -56,7 +49,7 @@ def test_a_changed_account_is_not_accepted(tmp_path):
     accept(home)
     edit_account(home, tradingState="halted")
     with pytest.raises(api.NotAccepted, match="account.json changed since accepted version 1"):
-        api.load_accepted(home)
+        api.accepted(home)
 
 
 def test_review_json_is_canonical_and_whole():

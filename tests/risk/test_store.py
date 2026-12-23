@@ -11,7 +11,7 @@ import pytest
 
 from risk import home as home_module
 from risk.core.account import Account, AccountError
-from risk.errors import Refused, exit_code
+from risk.errors import Refused
 from risk.home import Accepted, NotAccepted, current_files, files_hash, require_accepted, resolve_home
 from risk.store import sqlite as sqlite_store
 from risk.store.sqlite import FILE, RiskStore
@@ -64,12 +64,6 @@ def test_a_home_under_the_folder_onedrive_syncs_is_refused(tmp_path):
     synced = tmp_path / "Sync"
     with pytest.raises(Refused, match="outside OneDrive"):
         resolve_home({"RISK_HOME": str(synced / "risk"), "OneDriveConsumer": str(synced)}, REPO)
-
-
-def test_refusals_exit_1():
-    with pytest.raises(Refused) as err:
-        resolve_home({}, REPO)
-    assert exit_code(err.value) == 1
 
 
 # --- the current files ---------------------------------------------------------------------------------------------------------
@@ -411,7 +405,7 @@ def test_a_store_file_sqlite_cannot_read_is_refused_naming_it(tmp_path):
     for readonly in (True, False):
         with pytest.raises(Refused, match=r"risk\.sqlite: sqlite cannot open it \(file is not a database\)") as err:
             RiskStore.open(home, readonly=readonly)
-        assert str(home / FILE) in str(err.value) and exit_code(err.value) == 1
+        assert str(home / FILE) in str(err.value)
     with pytest.raises(NotAccepted, match="file is not a database"):
         require_accepted(home)
 
@@ -425,6 +419,29 @@ def test_a_locked_store_is_refused_naming_it(tmp_path, monkeypatch):
     try:
         with pytest.raises(Refused, match=r"risk\.sqlite: sqlite cannot open it \(database is locked\)"):
             RiskStore.open(home)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_a_store_locked_after_it_opened_is_not_accepted(tmp_path, monkeypatch):
+    """verify and the accepted read run in one read transaction; sqlite's error there (locked past the busy timeout) is
+    NotAccepted, so the live run mails ACCOUNT_NOT_ACCEPTED instead of failing with a traceback."""
+    home = make_home(tmp_path)
+    accept_current(home)
+    monkeypatch.setattr(sqlite_store, "_BUSY_MS", 0)
+    holder = sqlite3.connect(home / FILE, isolation_level=None)
+    opened = RiskStore.open
+
+    def open_then_lock(h, readonly=True):
+        store = opened(h, readonly)
+        holder.execute("BEGIN EXCLUSIVE")
+        return store
+
+    monkeypatch.setattr(RiskStore, "open", open_then_lock)
+    try:
+        with pytest.raises(NotAccepted, match=r"risk\.sqlite: sqlite cannot read it \(database is locked\)"):
+            require_accepted(home)
     finally:
         holder.execute("ROLLBACK")
         holder.close()
@@ -473,7 +490,7 @@ def test_nothing_accepted_yet_is_not_accepted(tmp_path):
     home = make_home(tmp_path)
     with pytest.raises(NotAccepted, match="python -m risk accept") as err:
         require_accepted(home)
-    assert isinstance(err.value, Refused) and exit_code(err.value) == 1
+    assert isinstance(err.value, Refused)
 
 
 def test_a_changed_account_after_accept_is_not_used(tmp_path):

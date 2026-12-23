@@ -29,11 +29,12 @@ def test_halted_refuses_every_order_and_shows_the_risk_sells_it_would_make():
     assert rv.limits.trading_state == "halted"
 
 
-@pytest.mark.parametrize("order", [buy("DDD", 300), sell("DDD", 100)])
-def test_a_risk_sell_overrides_any_strategy_order_on_the_same_ticker(order):
+@pytest.mark.parametrize(("order", "status", "rule"), [(buy("DDD", 300), "REFUSED", "RISK_OVERRIDE"),
+                                                      (sell("DDD", 100), "MERGED", "MERGED_INTO_RISK_SELL")])
+def test_a_risk_sell_overrides_a_buy_and_takes_in_a_smaller_sell_on_the_same_ticker(order, status, rule):
     rv = review(account(), [order], facts(holdings=[held("DDD", 200)], surv=GSM_DDD))
     assert rv.verdicts == (Verdict("DDD", "SELL", "RISK_SELL", "RISK_SURVEILLANCE", 200, 200, "RISK_SURVEILLANCE"),
-                           Verdict("DDD", order.side, "REFUSED", "RISK_OVERRIDE", order.qty, 0, order.reason))
+                           Verdict("DDD", order.side, status, rule, order.qty, 0, order.reason))
     assert rv.orders == (ProposedOrder("DDD", "SELL", 200, "RISK_SURVEILLANCE", 0, None),)
 
 

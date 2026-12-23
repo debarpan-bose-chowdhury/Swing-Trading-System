@@ -52,10 +52,9 @@ class Record:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def tickers(self) -> tuple[frozenset[str], frozenset[str]]:
-        """(the strategy part's tickers, the own part's tickers) held now."""
-        book = self._the_book()
-        return frozenset(book.positions("strategy")), frozenset(book.positions("own"))
+    def tickers(self) -> frozenset[str]:
+        """The strategy part's tickers held now."""
+        return frozenset(self._the_book().positions("strategy"))
 
     def strategy_part(self, asof: str, closes: Mapping[str, float], last: Mapping[str, float]) -> StrategyPart:
         """The strategy part on asof, valued at closes (ticker -> the session's close), else last (ticker -> the last close before

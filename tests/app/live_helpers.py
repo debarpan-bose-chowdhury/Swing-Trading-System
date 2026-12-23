@@ -360,7 +360,9 @@ class Env(unittest.TestCase):
         return [d for d in self.days if d <= asof]
 
     def context(self, asof=None, targets=None, last_good=None, rebalance=None, lim: Limits | None = None) -> Context:
-        """The Context of a run on asof; lim: the risk manager's limits the strategy reads (None: no risk manager wired in)."""
+        """The Context of a run on asof; lim: the risk manager's limits the strategy reads (default: limits(700000.0), Deba's
+        account.json for the default portfolio's cash)."""
+        lim = limits(700000.0) if lim is None else lim
         asof = asof or self.asof
         md = self.md
         cal = market.calendar(md)

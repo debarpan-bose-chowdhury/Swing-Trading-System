@@ -32,7 +32,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
-from functools import partial
+from functools import cache, partial
 
 import pandas as pd
 
@@ -72,26 +72,21 @@ class Result:
 class View:
     """The strategy's read-only view of one session (app.strategy.base.View): the feed's as-of data, the ledger's book and the
     session's cash, the broker's open orders, portfolio(), the portfolio core's view of the session (built only when called), and
-    limits(), the risk manager's room before any order (built only when called; None when the View was built without one).
+    limits(), the risk manager's room before any order (built only when called).
     Data reads are the as-of view's slices; nothing is copied here."""
 
     __slots__ = ("asof", "rebalance", "store", "cash", "cal", "surveillance", "members", "panels", "bench_close", "index_closes",
                  "book", "open_orders", "portfolio", "limits")
 
     def __init__(self, a: AsOf, cash: float, cal: Calendar, surveillance: dict, book: Callable[[], pd.DataFrame],
-                 open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] | None = None,
-                 limits: Callable[[], LimitsView | None] | None = None):
+                 open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] | None = None, *,
+                 limits: Callable[[], LimitsView]):
         d = date.fromisoformat(a.asof)
         self.asof, self.store, self.cash, self.cal, self.surveillance = a.asof, a.store, cash, cal, surveillance
         self.rebalance = cal.live_rebalance_date(d) == d
         self.members, self.panels, self.bench_close, self.index_closes = a.members, a.panels, a.bench_close, a.index_closes
         self.book, self.open_orders, self.portfolio = book, open_orders, portfolio or _no_portfolio
-        self.limits = limits or _no_limits
-
-
-def _no_limits() -> None:
-    """A View built without the risk manager's limits."""
-    return None
+        self.limits = limits
 
 
 def _no_portfolio() -> PortfolioView:
@@ -251,9 +246,9 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessi
         a, surv = feed.at(asof), surveillance(asof)
         book = risk_facts.session(feed, ledger, asof, cash, guard.series, cal)
         surv_facts, members = risk_facts.surveillance(surv, asof, cal), a.members()
-        limits = _once(partial(guard.limits, feed, book, members, surv_facts, stops))
+        limits = cache(partial(guard.limits, feed, book, members, surv_facts, stops))  # built once, if asked
         decision = strategy.on_session(View(a, cash, cal, surv, ledger.book, broker.open_orders,
-                                            portfolio_view(ledger, feed, asof, broker.open_orders), limits))
+                                            portfolio_view(ledger, feed, asof, broker.open_orders), limits=limits))
         stops = dict(decision.stops)
         carried = _carried(decision.orders, broker.pending())
         review = guard.review(feed, book, members, surv_facts, _proposal(decision.orders, carried, stops), stops)
@@ -281,15 +276,3 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessi
     result.fills = pd.DataFrame(ledger.fills, columns=FILL_COLS)
     result.reasons = list(ledger.reasons)
     return result
-
-
-def _once[T](build: Callable[[], T]) -> Callable[[], T]:
-    """build, called at most once (the strategy may ask for its limits more than once a session)."""
-    done: list[T] = []
-
-    def get() -> T:
-        if not done:
-            done.append(build())
-        return done[0]
-
-    return get

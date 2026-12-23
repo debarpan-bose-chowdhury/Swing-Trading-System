@@ -70,13 +70,6 @@ class TargetTests(Env):
         xs = sizer.targets(self.context(targets=self.targets({"SmallCap": ["ABC", "DEF", "MID"]}, top_n=3), lim=limits(NAV)), NAV, caps)
         self.assertAlmostEqual(sum(x["n"] for x in xs), NAV * 0.10)
 
-    def test_without_limits_the_risk_target_is_uncapped(self):
-        ctx = self.context(targets=self.targets({"SmallCap": ["ABC"]}))
-        x, = sizer.targets(ctx, NAV, self.caps)
-        self.assertAlmostEqual(x["n"], 0.0125 * NAV / 0.18)  # 8,750 / 0.18 = 48,611, no name cap
-        self.assertEqual(x["limitedBy"], "RISK_TARGET")
-        self.assertFalse([w for w in ctx.warnings if w.startswith("MIN_ORDER_ABOVE_NAME_CAP")])
-
     def test_funding_order_is_bucket_weight_then_rank(self):
         xs = self.build({"SmallCap": ["DEF", "ABC"], "MidCap": ["MID"]}, comp={"LargeCap": 0, "MidCap": 0.6, "SmallCap": 0.4})
         self.assertEqual([x["ticker"] for x in xs], ["MID", "DEF", "ABC"])
@@ -122,7 +115,7 @@ class StuckInCashTests(Env):
     def entries(self, lim):
         ctx = self.context(targets=self.targets({"LargeCap": ["BIG"]}, comp={"LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2}), lim=lim)
         tgts = sizer.targets(ctx, self.NAV, self.caps)
-        return sizer.buys(ctx, [], {}, COOL, tgts, {}, self.NAV, self.NAV, self.caps)
+        return sizer.buys(ctx, [], {}, COOL, tgts, {}, self.NAV, self.caps)
 
     def test_the_fixed_rupee_minimum_blocked_every_buy(self):
         actions, blocked = self.entries(limits(self.NAV, invested=0.5, min_new=25000.0, min_adjust=10000.0))
@@ -161,7 +154,7 @@ class FundingTests(Env):
         lim = lim or limits(nav, cash)
         self.ctx = self.context(lim=lim) if self.ctx.store is not self.md or lim != self.lim else self.ctx
         self.lim = lim
-        return sizer.buys(self.ctx, list(held), sells or {}, cool, tgts, topups or {}, nav, cash, caps or self.caps)
+        return sizer.buys(self.ctx, list(held), sells or {}, cool, tgts, topups or {}, nav, caps or self.caps)
 
     def blocked(self, tgts, **kw):
         _, blocked = self.buys(tgts, **kw)
@@ -224,11 +217,6 @@ class FundingTests(Env):
         self.assertEqual(self.blocked([tgt()], held=held, lim=lim), [("ABC", "ENTRY", "HEAT_CAP")])
         sells = {"XYZ": {"qty": 1000, "reason": "STOP", "kind": "EXIT", "detail": {}, "priority": 1}}
         self.assertEqual(len(self.buys([tgt()], held=held, sells=sells, lim=lim)[0]), 1)  # the sale frees its 150,000
-
-    def test_without_limits_only_target_cash_and_the_regime_cap_bind(self):
-        ctx = self.context()  # no risk manager: no heat cap, no buffer, no minimum order
-        (a,), blocked = sizer.buys(ctx, [], {}, COOL, [tgt(n=2500.0)], {}, NAV, 2400.0, self.caps)
-        self.assertEqual((a["qty"], a["detail"]["limitedBy"], blocked), (9, "INSUFFICIENT_CASH", []))
 
     def test_cooldown_blocks_until_released_and_above_the_stop_close(self):
         self.price("ABC", closes=[240.0 if d == "2026-09-10" else 250.0 for d in self.days])

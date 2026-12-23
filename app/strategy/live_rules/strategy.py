@@ -25,7 +25,7 @@ from app.shared.record import NAV_COLS
 from app.strategy import configs
 from app.strategy import values as strategy_values
 from app.strategy.base import Decision, Order, View
-from app.strategy.context import TABLES, Account, Context, no_limits
+from app.strategy.context import TABLES, Account, Context
 from app.strategy.live_rules import rules, tunables
 from app.strategy.tunable import LinearConstraint, TunableParam, read_value, unowned, write_paths
 
@@ -259,7 +259,7 @@ class LiveRules:
         T = self.targets(view) if rebalance else None
         regimes = self.regimes(view)
         ctx = Context(self.risk, asof, view.cal, view.store, LOG, view.members(), last_good=self._last_good, surv=view.surveillance,
-                      rebalance=rebalance, targets=T, limits=getattr(view, "limits", no_limits))
+                      rebalance=rebalance, targets=T, limits=view.limits)
         navs = self._navs()
         pf = Account("backtest", NO_PATH, navs, NO_PATH, view.book(), view.cash)
         out = rules.decide(ctx, pf, dict(self.state), navs, None, view.bench_close(), regimes, f"backtest-{asof}", [])

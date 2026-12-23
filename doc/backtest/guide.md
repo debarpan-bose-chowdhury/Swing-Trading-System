@@ -196,7 +196,7 @@ copy whose `minOrder` is lower (`--account FILE`).
 
 ### 5.1 Drawdown rule comparison
 
-`--compare` runs overlays under one account, so the drawdown rules are compared with one run per account file. The four files in
+`--compare` runs overlays under one account, so the drawdown rules are compared with one run per account file. The five files in
 `backtest/config/accounts/compare_drawdown/` are `default.json` with only `drawdown` (and, in `cushion_vol20`, `volatilityCap`) changed; a test keeps them so:
 
 | File | Drawdown rule |
@@ -204,23 +204,29 @@ copy whose `minOrder` is lower (`--account FILE`).
 | `none.json` | a cushion that never binds (99% / 100, as `no_drawdown.json`) |
 | `steps.json` | steps: 10/15/20/25% drawdown -> 75/50/25/0% invested, a rung back up per week after 2 weeks |
 | `cushion.json` | the default cushion: max drawdown 30%, multiplier 3.33 |
+| `cushion_m5.json` | the cushion with multiplier 5 |
 | `cushion_vol20.json` | the cushion plus the volatility cap: 20% a year over 60 days |
 
-On Beast, from the repo folder (cmd), one after the other or in four windows:
+The multiplier sets where the cushion starts to sell: cap = m × (30% − drawdown) ÷ (1 − drawdown), so with 3.33 (3.33 × 30% just
+under 1) any dip below a new high cuts the cap under 100% and makes small sells often, while with 5 the cap stays at 100% until
+about a 12.5% drawdown.
+
+On Beast, from the repo folder (cmd), one after the other or in five windows:
 
 ```
 uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/none.json
 uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/steps.json
 uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/cushion.json
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/cushion_m5.json
 uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/cushion_vol20.json
 ```
 
 Each prints its summary line (post-tax CAGR, max drawdown, excess over the benchmark, windows won) and writes its own
-`run_*.json` and `.html` (the account's SHA-256 is in the config hash, so the four never share a name). The table of the four
+`run_*.json` and `.html` (the account's SHA-256 is in the config hash, so the five never share a name). The table of the five
 newest runs, each named by its account file:
 
 ```
-uv run --project backtest python -c "import json,glob,os; [print(r['manifest']['account']['path'], r['metrics']['postTax']['cagr'], r['metrics']['postTax']['maxDrawdown'], r['metrics']['postTax']['sharpe'], len(r['restarts']), len(r['fills'])) for r in (json.load(open(f, encoding='utf-8')) for f in sorted(glob.glob('backtest/data/runs/run_*.json'), key=os.path.getmtime)[-4:])]"
+uv run --project backtest python -c "import json,glob,os; [print(r['manifest']['account']['path'], r['metrics']['postTax']['cagr'], r['metrics']['postTax']['maxDrawdown'], r['metrics']['postTax']['sharpe'], len(r['restarts']), len(r['fills'])) for r in (json.load(open(f, encoding='utf-8')) for f in sorted(glob.glob('backtest/data/runs/run_*.json'), key=os.path.getmtime)[-5:])]"
 ```
 
 Columns: account, post-tax CAGR, max drawdown, Sharpe, owner restarts, fills. Each report's HTML says how often the simulated owner
@@ -228,7 +234,7 @@ restarted a 0% lock. That restart is `backtest.json`'s `drawdownRestart` (on, af
 your own `restartFrom` lifts a lock. `none` never locks, so it is not affected; `steps` locks at 25% and the cushion at 30%, and
 each restart takes the peak afresh, so a later fall is measured from the new peak. With the restart off (an overlay with
 `{"drawdownRestart": {"enabled": false}}`) a locked run stays in cash to the end, which shows the cost of never restarting
-but makes the locking rules look worse than an owner who acts would be. Compare the four with the same setting, and check the
+but makes the locking rules look worse than an owner who acts would be. Compare the five with the same setting, and check the
 restart count before reading the CAGR. Pick the numbers on the runs to the holdout start; never open the holdout for this.
 
 ## 6. The holdout

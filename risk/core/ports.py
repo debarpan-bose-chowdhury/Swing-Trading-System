@@ -1,8 +1,10 @@
 """What the review reads: the strategy's proposed orders and one portfolio's facts for one session, built by the adapters from the
 portfolio record and the market data store. risk/core reads nothing else, so a backtest and the live stage hand it the same shapes."""
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Literal, Protocol
 
 
@@ -46,6 +48,32 @@ class Surveillance:
     entry_blocked: frozenset[str]
     band_pct: Mapping[str, float]
     age_days: int | None
+
+    @classmethod
+    def of(cls, asof: str | None, lists: Mapping[str, Mapping[str, object]], age_days: int | None) -> "Surveillance":
+        """The one surveillance rule, from the lists as stored (list name -> symbol -> stage: a stage number for ASM and GSM, the
+        series for T2T, the band percent for BAND): each list but BAND is an exit list by name; every name on one blocks entry,
+        but an ASM name only from stage 1 (the old live rule; the store keeps stage 0 when NSE's stage is unreadable); BAND gives
+        ticker -> band percent (a band that is not a number is left out)."""
+        on = {name: frozenset(rows) for name, rows in lists.items() if name != BAND}
+        blocked = {t for name, names in on.items() if name != "ASM" for t in names}
+        blocked.update(t for t, stage in lists.get("ASM", {}).items() if int(stage) >= 1)
+        return cls(asof, MappingProxyType(on), frozenset(blocked), MappingProxyType(_bands(lists.get(BAND, {}))), age_days)
+
+
+BAND = "BAND"  # the price band list; every other list names stocks under surveillance
+
+
+def _bands(rows: Mapping[str, object]) -> dict[str, float]:
+    out = {}
+    for t, v in rows.items():
+        try:
+            band = float(v)
+        except (TypeError, ValueError):
+            continue
+        if not math.isnan(band):
+            out[t] = band
+    return out
 
 
 @dataclass(frozen=True)

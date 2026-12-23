@@ -27,8 +27,8 @@ the NAV above its 20-day low, manual restart from flat) was rechecked:
 - An optional volatility cap (`volatilityCap.targetPct`, off by default): target ÷ realised yearly volatility.
 - The invested cap is the lowest of `maxInvestedPct`, the drawdown cap and the volatility cap.
 - The numbers are Deba's, in account.json (the default copy: 30% and 3.33). The stepped ladder stays as `drawdown.kind: "steps"`
-  (without the regime condition, ADR 0011) for comparison; `backtest/config/accounts/compare_drawdown/` holds none, steps, cushion
-  and cushion with the volatility cap, to be run on Beast to pick the numbers (backtest guide §5.1).
+  (without the regime condition, ADR 0011) for comparison; `backtest/config/accounts/compare_drawdown/` holds none, steps, cushion,
+  cushion with multiplier 5 and cushion with the volatility cap, to be run on Beast to pick the numbers (backtest guide §5.1).
 
 ## Consequences
 

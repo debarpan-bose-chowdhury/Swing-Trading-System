@@ -80,9 +80,9 @@ def test_view_is_read_only():
     assert "A" in v.holdings()
 
 
-def test_index_peak_and_drawdown():
+def test_index_and_peak():
     v = view_of(book(), "2025-07-01", {}, [{"twr_index": 1.0}, {"twr_index": 1.2}, {"twr_index": 0.9}])
-    assert (v.twr_index, v.peak_index, v.drawdown_from_peak) == (0.9, 1.2, pytest.approx(0.9 / 1.2 - 1))
+    assert (v.twr_index, v.peak_index) == (0.9, 1.2)
 
 
 def test_realised_pnl_and_fees_only_of_the_strategy_part():

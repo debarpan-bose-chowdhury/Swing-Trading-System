@@ -57,11 +57,6 @@ def _ascending_through(dates: pd.Series, asof: str) -> bool:
         return False
 
 
-def no_limits() -> None:
-    """No risk manager's limits (a run without one wired in): a strategy sizes uncapped and with no minimum."""
-    return None
-
-
 @dataclass
 class Context:
     """Everything one Run knows about the world at asOf (shared by the actual and the shadow portfolio)."""
@@ -81,7 +76,7 @@ class Context:
     cache: dict = field(default_factory=dict)
     reader: Callable[[Any, str, str, str], pd.DataFrame] = history  # (store, ticker, since, asof) -> rows in COLS
     record: Any = None  # the live portfolio record (portfolio.api.Portfolio), read-only; None before its first sync
-    limits: Callable[[], Any] = no_limits  # the risk manager's room: View.limits (app.strategy.base.LimitsLike) or no_limits
+    limits: Callable[[], Any] = field(kw_only=True)  # the risk manager's room: View.limits (app.strategy.base.LimitsLike)
 
     def warn(self, text: str) -> None:
         if text not in self.warnings:

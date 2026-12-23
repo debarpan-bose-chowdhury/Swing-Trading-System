@@ -25,6 +25,7 @@ from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeC
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
 from portfolio.sim import SimLedger
+from tests.app.live_helpers import limits
 from tests.backtest.helpers import PitStore, bars, weekdays
 
 COSTS = common.load_base()["costs"]  # read before any test changes the working directory
@@ -194,7 +195,7 @@ class ShadowParity(unittest.TestCase):
         seen, prev = {"fills": 0, "NO_OPEN": 0, "SHORTFALL": 0}, None
         for i, day in enumerate(self.days[:-1]):
             self.store.asof = day
-            ctx = Context(self.cfg, day, None, self.store, LOG, {})
+            ctx = Context(self.cfg, day, None, self.store, LOG, {}, limits=lambda: limits(100000.0))
             pf = shadow.apply(ctx, f"run-{day}")
             new, warns, cash = session(broker, ledger, day, OpenOnly(feed))
 

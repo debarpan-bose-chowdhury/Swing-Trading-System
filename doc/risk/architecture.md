@@ -9,8 +9,8 @@ the [decision records](adr/). The design it was built from (Dec 22, 2026, decisi
 
 `risk/` is an independent guard between every strategy and the orders. For one portfolio and one session it takes the
 strategy's proposed orders and the facts (the portfolio record's strategy part, the market data store's closes, average traded
-value, cap buckets and surveillance lists) and returns a review: every order APPROVED, TRIMMED or REFUSED with the rule that
-bound, plus its own sells. It reads only `account.json` and its values files in `RISK_HOME`, as last accepted with
+value, cap buckets and surveillance lists) and returns a review: every order APPROVED, TRIMMED, REFUSED or MERGED (into a risk
+sell) with the rule that bound, plus its own sells. It reads only `account.json` and its values files in `RISK_HOME`, as last accepted with
 `python -m risk accept`. It holds no strategy rule (ADR 0001) and places no order (ADR 0006).
 
 ### Quality goals
@@ -83,12 +83,12 @@ risk/                      its own uv project (pyproject.toml, uv.lock; ADR 0009
     checks.py              State (the strategy part during a review), one class per check, CHECKS in order, run_chain
     forced.py              the risk manager's own sells: surveillance exits, then the invested-cap cut, riskiest first
     manager.py             caps, limits (LimitsView), review (Review with Verdicts)
-    ports.py               ProposedOrder, Holding, Surveillance, Facts, ChargeModel
+    ports.py               ProposedOrder, Holding, Surveillance (and its one rule, Surveillance.of), Facts, ChargeModel
   store/sqlite.py          RISK_HOME/risk.sqlite: accepted versions and reviews, append-only, hash chains, triggers; check_home
   adapters/portfolio.py    the strategy part on a day (NAV, cash, quantities, own tickers, index) and the record's charges
   adapters/marketdata.py   closes, last closes, ADV, buckets, surveillance lists and their age, weekly rebalance days
   home.py                  RISK_HOME, the current files, require_accepted (the gate every run passes)
-  api.py                   the one entry point: accepted, load_accepted, facts_for, limits, review, review_json, record_review
+  api.py                   the one entry point: accepted, facts_for, caps, limits, review, review_json, record_review
   cli.py, __main__.py      python -m risk accept | status [--json] | verify | check | show-limits [--portfolio NAME]
   errors.py                exit codes, Refused, the parser (a copy of app/cli.py's)
 ```
@@ -108,8 +108,8 @@ There is no risk image: `Dockerfile.live` copies `risk/` and sets `RISK_HOME=/da
 3. **Risk sells** (`forced.py`), unless halted refuses them: surveillance exits on the strategy part (only with fresh lists), then
    the cut of invested − cap × NAV, after the strategy's approved sells, riskiest first (no stop first by value, then rupees at
    risk, ties smaller bucket then ticker), whole names then at most one trim that reaches the top-up minimum. A strategy sell at
-   least as large as a risk sell on the same ticker is made instead of it; any other strategy order on that ticker is refused
-   `RISK_OVERRIDE`.
+   least as large as a risk sell on the same ticker is made instead of it; a smaller one is `MERGED` into the risk sell
+   (`MERGED_INTO_RISK_SELL`, its shares sold under the risk sell); a buy on that ticker is refused `RISK_OVERRIDE`.
 4. **Strategy sells,** then **buys** in priority order through `CHECKS`.
 5. **Verdicts** in processing order: risk sells, then sells, buys and malformed sides, each by priority, then by place in the
    proposal.
@@ -121,7 +121,7 @@ There is no risk image: `Dockerfile.live` copies `risk/` and sets `RISK_HOME=/da
 | 1 | `TradingState` | `TRADING_STATE` | the state is not active |
 | 2 | `NoCapital` | `NO_CAPITAL` | NAV ≤ 0 |
 | 3 | `DoNotTrade` | `DO_NOT_TRADE` | the ticker is in `doNotTrade` |
-| 4 | `SurveillanceEntry` | `SURVEILLANCE`, `NO_SURVEILLANCE_DATA` | on any list or a band ≤ `blockEntryBandPct`; lists stale or undated |
+| 4 | `SurveillanceEntry` | `SURVEILLANCE`, `NO_SURVEILLANCE_DATA` | on GSM or T2T, on ASM from stage 1, or a band ≤ `blockEntryBandPct`; lists stale or undated |
 | 5 | `NoStop` | `NO_STOP` | the buy has no stop |
 | 6 | `NoPrice` | `NO_PRICE` | no close today |
 | 7 | `BadStop` | `BAD_STOP` | stop not finite, below 0 or not below the close |
@@ -135,7 +135,7 @@ There is no risk image: `Dockerfile.live` copies `risk/` and sets `RISK_HOME=/da
 | 15 | `MaxOrdersPerDay` | `MAX_ORDERS_PER_DAY` | past the day's count (buys only) |
 
 Outside the chain: `BAD_ORDER` (a side other than BUY or SELL, an empty ticker, a quantity not a whole number above 0, a repeat
-ticker), `RISK_OVERRIDE`, and for strategy sells `HELD_QTY` (trimmed to held), `OWN_PART`, `NOT_HELD`. A new limit is a new class
+ticker), `RISK_OVERRIDE`, `MERGED_INTO_RISK_SELL`, and for strategy sells `HELD_QTY` (trimmed to held), `OWN_PART`, `NOT_HELD`. A new limit is a new class
 in `CHECKS` and a key in the schema (open/closed); `tests/risk/test_checks.py` keeps the order documented.
 
 `limits(account, facts)` is the room after today's risk sells and before any strategy order: what `View.limits()` gives a
@@ -282,21 +282,15 @@ environment and checks its lock (`.github/workflows/build.yml`).
 
 - **Tamper evidence, not proof.** Someone who rewrites `risk.sqlite` whole (every hash, head and trigger) gets a file that
   verifies; the outside anchor is the signal files' version and sha256. A trigger added by hand is not reported (only missing or
-  changed ones are). `verify` and the read of the last accepted version are two reads, not one transaction.
+  changed ones are).
 - **No automatic backup of RISK_HOME.** The live run's housekeeping backs up `app/data/risk`, not `risk.sqlite`; the guide asks
   Deba to copy it after each accept.
-- **Two drawdown figures.** `risk/core/drawdown.py` computes the peak and drawdown itself because `risk/core` imports only the
-  standard library, while the portfolio view has its own `drawdown_from_peak` for what a strategy reads. CONVENTIONS asks for
-  one implementation per rule (drawdown among them); this pair is not yet recorded as an exception there. The index (the input)
-  has one implementation.
 - **show-limits** prints the accepted limits only; the day's rupee figures need the record and the store, and are in the signal
   file's `limits`.
-- **The live run still refuses an old `ladder_state.json`** in the risk folder (from before the portfolio record); the reason no
-  longer applies (no ladder state is kept), but removing the check changes behaviour, so it stays until reviewed.
-- **ASM entries of any stage block buys** (every stored list but the price band blocks entry); the old rule blocked from stage 1.
+- **The live run refuses an old `ladder_state.json`** (`app/live/run.py` `stale_state`): a one-time migration check. It guards the
+  old `app/risk` `state/` files (the ladder state and its CSVs) from before the portfolio record, which would otherwise sit next to
+  a record whose NAV index starts again at 1.0. Delete the check, and this line, after the first live run on Beast.
 - **`Accepted.values` inner objects are plain dicts**: a caller could change its own copy; the live run deep-copies before use.
-- **The merged sell's verdict reads `REFUSED RISK_OVERRIDE`** for the strategy's share of a sell the risk manager made larger; the
-  shares are sold, under the risk sell.
 - **`.claude/settings.local.json`** still allows the commands of the deleted package; it is Deba's permission file to edit.
 
 ## 12. History
