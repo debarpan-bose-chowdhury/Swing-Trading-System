@@ -199,6 +199,7 @@ def _acquire(path: Path, key: Path, stale_after_hours: float | None) -> None:
             raise Busy(f"busy: {path} can't be created ({error}); another run may be holding or removing it") from None
         if created:
             _HELD.add(key)
+            _remove_dead_temps(path)
             return
         try:
             text = path.read_text(encoding="utf-8")
@@ -275,7 +276,8 @@ def _write_own_pid(fd: int) -> None:
 def _create_holding_own_pid(path: Path) -> bool:
     """Create path holding this process's id in one step, so no crash or kill leaves it empty: the id is written to a
     temporary file next to it, which is then linked to path (renamed on Windows, where a rename never replaces a file).
-    False when path exists. A kill before the link leaves only the temporary file (`.<name>.<pid>.<thread>.tmp`)."""
+    False when path exists. A kill before the link leaves only the temporary file (`.<name>.<pid>.<thread>.tmp`), which
+    the next run to take the lock removes."""
     temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         _write_own_pid(os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY))
@@ -289,6 +291,17 @@ def _create_holding_own_pid(path: Path) -> bool:
         with suppress(OSError):  # already gone after a rename
             temp.unlink()
     return True
+
+
+def _remove_dead_temps(path: Path) -> None:
+    """Remove the temp files that runs killed while taking the lock at path, or its take-over guard, left beside it: those
+    named after a process that has ended. A live process's temp file is its attempt in progress and stays."""
+    named = re.compile(re.escape(f".{path.name}") + r"(?:\.takeover)?\.([0-9]{1,10})\.[0-9]+\.tmp")
+    for temp in path.parent.glob(f".{path.name}.*.tmp"):
+        found = named.fullmatch(temp.name)
+        if found and int(found[1]) != os.getpid() and not _running(int(found[1])):
+            with suppress(OSError):
+                temp.unlink()
 
 
 def _holder_named(text: str) -> str:
