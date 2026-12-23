@@ -19,7 +19,7 @@ import pandas as pd
 from app.risk.nav import NAV_COLS
 from backtest import tax
 from backtest.engine import evaluation, loop, report
-from backtest.engine.ledger import FILL_COLS
+from portfolio.sim import FILL_COLS
 from tests.backtest.helpers import repo_config, weekdays
 
 EVIL = "<script>alert(1)</script>"

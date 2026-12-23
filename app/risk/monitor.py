@@ -12,15 +12,16 @@ import numpy as np
 import pandas as pd
 
 from app.risk import stops, surveil
-from app.risk.common import Context, Portfolio, anniversary, is_date, min_order
+from app.risk.common import Account, Context, is_date, min_order
 from app.shared.clock import iso
+from portfolio.core.lots import anniversary
 
 PRIORITY = {"STOP": 1, "SURVEILLANCE": 2, "LADDER": 3, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4,
             "DROP_UNKNOWN_REGIME": 4, "DROP_DEFERRED_RELEASED": 4, "REBALANCE_TRIM": 5}
 BUY_PRIORITY = 6
 
 
-def holdings(ctx: Context, pf: Portfolio, st: dict) -> tuple[list[dict], pd.DataFrame]:
+def holdings(ctx: Context, pf: Account, st: dict) -> tuple[list[dict], pd.DataFrame]:
     """One dict per book row (prices, stop, breach) and the updated positions table (track_start per held ticker)."""
     asof, sc = ctx.asof, ctx.cfg["stops"]
     old = st["positions"].set_index("ticker")

@@ -20,7 +20,7 @@ from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
-from backtest.engine.ledger import FILL_COLS, Ledger
+from portfolio.sim import FILL_COLS, SimLedger
 from tests.backtest.helpers import BUCKETS, CAPITAL, Engine, Membership, digest, stored
 
 GOLDEN = json.loads((Path(__file__).parent / "golden.json").read_text(encoding="utf-8"))["cases"]  # read before the cwd changes
@@ -51,7 +51,7 @@ class Changing:
         return b"changing"
 
 
-def assert_same(t: unittest.TestCase, case: str, new: loop.Result, ledger: Ledger) -> None:
+def assert_same(t: unittest.TestCase, case: str, new: loop.Result, ledger: SimLedger) -> None:
     """The new run equals the old engine's stored run `case` (the old assert_same's checks, the same tolerances)."""
     old = GOLDEN[case]
     nav = stored(old["nav"])
@@ -189,7 +189,7 @@ class DelistGrace(Engine):
         series[ticker] = series[ticker][keep(series[ticker].Date)].reset_index(drop=True)
         return pit.PitData(series, self.data.index.copy(), self.data.buckets)
 
-    def assert_valued_at_last_close(self, r: loop.Result, ledger: Ledger, data: pit.PitData, day: str) -> None:
+    def assert_valued_at_last_close(self, r: loop.Result, ledger: SimLedger, data: pit.PitData, day: str) -> None:
         row = r.nav.iloc[-1]
         self.assertEqual(row.date, day)
         closes = {t: float(df[df.Date <= day].Close.iloc[-1]) for t, df in data.series.items()}
@@ -275,7 +275,7 @@ class Wiring(Engine):
                 return Decision(orders, {"date": view.asof, "cash": view.cash}, ["W"])
 
         feed, cal = Feed(self.data), self.md.calendar()
-        ledger, strategy = Ledger(CAPITAL, paise=True), BuyOnce()
+        ledger, strategy = SimLedger(CAPITAL, paise=True), BuyOnce()
         sessions = clock.sessions(cal, feed, self.start, self.days[405], compat=False)
         calls = []
         r = loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal,
@@ -301,7 +301,7 @@ class Wiring(Engine):
 
         feed, cal = Feed(self.data), self.md.calendar()
         sessions = clock.sessions(cal, feed, self.start, self.days[403], compat=False)
-        r = loop.run(feed, Idle(), Broker(5, Models(self.risk["costs"])), Ledger(CAPITAL, paise=True), sessions, None,
+        r = loop.run(feed, Idle(), Broker(5, Models(self.risk["costs"])), SimLedger(CAPITAL, paise=True), sessions, None,
                      surv_proxy.no_surveillance, cal)
         self.assertEqual(len(r.fills), 0)
         self.assertEqual(list(r.fills.columns), FILL_COLS)

@@ -34,6 +34,7 @@ cd Swing-Trading-System
 ```bash
 uv sync --python 3.12              # creates .venv from uv.lock, test tools included (3.12 or later)
 uv sync --project marketdata       # the market data module's own environment
+uv sync --project portfolio        # the portfolio's own environment (its scheduled task runs this one's python)
 source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix every command below with `uv run`
 ```
 
@@ -41,8 +42,10 @@ source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix 
 
 ```bash
 uv run pytest tests/app             # offline: NSE and the broker are faked (the same in cmd)
+uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio -q   # offline: the broker is faked
 uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q
-for m in app.analyst.signals app.analyst.ledger \
+uv run --project portfolio python -m portfolio check || echo "FAILED: portfolio"
+for m in app.analyst.signals \
          app.risk.run app.risk.surveillance app.risk.evaluate; do
   python -m $m --check || echo "FAILED: $m"
 done
@@ -51,14 +54,15 @@ done
 The same check loop in cmd (in a `.bat` file, write `%%m` for `%m`):
 
 ```bat
-for %m in (app.analyst.signals app.analyst.ledger app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
+python -m portfolio check || echo FAILED: portfolio
+for %m in (app.analyst.signals app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
 ```
 
-`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `app.analyst.ledger`: `seed_positions.csv`; `app.risk.run`: `cash_flows.csv`, so it exits 1 until you add the `OPENING` row in section 6) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
+`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.risk.run`: `cash_flows.csv`) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
-Only needed for the Angel One ledger/probe and SmartAPI market data (`ANGEL_*`) and for digest emails (`SMTP_*`).
+Only needed for the portfolio sync, the broker probe and SmartAPI market data (`ANGEL_*`) and for digest emails (`SMTP_*`).
 
 ```bash
 cp .env.example .env     # .env is git-ignored
@@ -73,12 +77,15 @@ A value that is blank or still looks like `<set at deployment>` counts as unset.
 Set `MARKETDATA_HOME` to a folder outside OneDrive and outside the repo (default `~/.marketdata` on Linux, `C:\MarketData` on
 Windows). The store refuses a home inside the repo.
 
+Set `PORTFOLIO_HOME` the same way for the portfolio record (default `~/.portfolio` on Linux, `C:\Portfolio` on Windows); it too
+must be outside OneDrive and outside the repo (`doc/portfolio/guide.md` section 2).
+
 ## 6. Configure (`app/config/`)
 
-1. `analyst.json`: the committed file holds the owner's values. Set `capital.floatingCapitalInr` to your own capital and check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
+1. `analyst.json`: the committed file holds the owner's values. Check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
 2. `risk.json`: check the limits against your capital (minimum order, name caps, heat cap). Its `surveillance.sources` is no longer read: the lists come from the market data store.
-3. `cash_flows.csv`: header-only; add an `OPENING` row. Header: `date,type,amount_inr,note`.
-4. `seed_positions.csv`: add existing holdings if any.
+3. `cash_flows.csv`: header-only; add an `OPENING` row before the first portfolio sync. Header: `date,type,amount_inr,note`.
+4. `seed_positions.csv`: add existing holdings if any, with `part` `own` on the ones that are not the strategy's (`doc/portfolio/guide.md` section 4).
 5. `mail.*` in `analyst.json` and `risk.json`, and in a market data overlay file named by `MARKETDATA_CONFIG` (`doc/marketdata/guide.md` section 11): optional.
 
 ## 7. Run the pipeline
@@ -92,7 +99,8 @@ uv run --project marketdata python -m marketdata update     # daily, after 20:00
 uv run --project marketdata python -m marketdata status     # what is stored and why it is behind
 
 # Risk / analyst
-python -m app.analyst.ledger            # optional, needs ANGEL_* (read-only broker client)
+python -m portfolio sync               # the daily broker sync; needs ANGEL_* (read-only broker client); scheduled by: python -m portfolio schedule --install
+python -m portfolio status              # the record: last sync, both parts, cash, whether it verifies
 python -m app.risk.surveillance         # daily, after the update
 python -m app.analyst.signals           # Fridays
 python -m app.risk.run

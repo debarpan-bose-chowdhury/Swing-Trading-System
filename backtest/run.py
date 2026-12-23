@@ -61,9 +61,9 @@ from backtest.engine import analyzer, clock, evaluation, loop, report
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
-from backtest.engine.ledger import Ledger
 from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
 from marketdata.core.calendar import Calendar
+from portfolio.sim import SimLedger
 
 ENGINE_VERSION = "1"
 PACKAGES = ("numpy", "pandas", "pyarrow")
@@ -370,7 +370,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     divs = _dividends(md, sorted(full.series), before)
     print(f"[{plan.label}] {config.strategy_label(cfg)} {sessions[0]} .. {sessions[-1]}: {len(sessions)} sessions", flush=True)
     r = loop.run(feed, strategy, Broker(config.carry_over_days(cfg, risk), models, risk["liquidity"]["advDays"]),
-                 Ledger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"]), sessions, divs, surv_proxy.surveillance_for(data, cfg), cal,
+                 SimLedger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"]), sessions, divs, surv_proxy.surveillance_for(data, cfg), cal,
                  delist_grace=cfg["ledger"]["delistGraceSessions"], haircut=cfg["ledger"]["writeOffShare"], progress=_progress(plan.label))
     if r.nav.empty or r.nav.nav.isna().any():
         raise ValueError(f"strategy {cfg['strategy']['name']} records no NAV (its decisions' nav_row has no 'nav' on "

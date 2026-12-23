@@ -11,14 +11,15 @@ Each session, in this order:
 6. record: NAV row, warnings (each distinct warning counted once per session; BENCH_GAP:<date> on a session whose index close the
    clock carried forward), optional signal.
 
-With compat components (Ledger paise=False, delist_grace=0, every execution model off, compat sessions, LiveRules) a run equals
+With compat components (SimLedger paise=False, delist_grace=0, every execution model off, compat sessions, LiveRules) a run equals
 the old engine (backtest/replay.py, removed after the parity run on Beast) exactly: tests/backtest/engine/test_golden.py compares it
 with that engine's stored output, tests/backtest/engine/golden.json.
 """
 
+import math
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 
 import pandas as pd
@@ -27,8 +28,9 @@ from app.risk import nav
 from app.strategy.base import Order, Strategy
 from backtest.engine.broker import Broker
 from backtest.engine.feed import AsOf, Feed
-from backtest.engine.ledger import FILL_COLS, Ledger
 from marketdata.core.calendar import Calendar
+from portfolio.core.view import OpenOrder, PortfolioView
+from portfolio.sim import FILL_COLS, SimLedger
 
 
 @dataclass
@@ -45,26 +47,49 @@ class Result:
 
 class View:
     """The strategy's read-only view of one session (app.strategy.base.View): the feed's as-of data, the ledger's book and the
-    session's cash, the broker's open orders. Data reads are the as-of view's slices; nothing is copied here."""
+    session's cash, the broker's open orders, and portfolio(), the portfolio core's view of the session (built only when called).
+    Data reads are the as-of view's slices; nothing is copied here."""
 
     __slots__ = ("asof", "rebalance", "store", "cash", "cal", "surveillance", "members", "panels", "bench_close", "index_closes",
-                 "book", "open_orders")
+                 "book", "open_orders", "portfolio")
 
     def __init__(self, a: AsOf, cash: float, cal: Calendar, surveillance: dict, book: Callable[[], pd.DataFrame],
-                 open_orders: Callable[[], list[Order]]):
+                 open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] | None = None):
         d = date.fromisoformat(a.asof)
         self.asof, self.store, self.cash, self.cal, self.surveillance = a.asof, a.store, cash, cal, surveillance
         self.rebalance = cal.live_rebalance_date(d) == d
         self.members, self.panels, self.bench_close, self.index_closes = a.members, a.panels, a.bench_close, a.index_closes
-        self.book, self.open_orders = book, open_orders
+        self.book, self.open_orders, self.portfolio = book, open_orders, portfolio or _no_portfolio
 
 
-def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: Ledger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
+def _no_portfolio() -> PortfolioView:
+    raise RuntimeError("this View was built without a portfolio")
+
+
+def portfolio_view(ledger: SimLedger, feed: Feed, asof: str, open_orders: Callable[[], list[Order]]) -> Callable[[], PortfolioView]:
+    """The ledger's portfolio view of asof, built when the strategy asks for it. Holdings are valued at the session's raw Close,
+    else at the last finite Close before it (no look-ahead), else at cost. Its open orders are the broker's queue (with no
+    execution window: the broker keeps those). Its cash is the book's, rounded to paise; View.cash is the figure before that
+    rounding that the old engine handed the strategy, so the two may differ by less than a paisa. Its twr_index and drawdown are
+    None: the NAV rows are the strategy's own."""
+
+    def build() -> PortfolioView:
+        held = list(ledger.positions())
+        closes = {t: c for t in held if (b := feed.bar(t, asof)) is not None and math.isfinite(c := b["Close"])}
+        last = {t: c for t in held if t not in closes and (c := feed.prev_close(t, asof)) is not None and math.isfinite(c)}
+        pv = ledger.view(asof, closes, last=last)
+        orders = tuple(OpenOrder("", o.ticker, o.side, o.qty, "", "", o.reason) for o in open_orders())
+        return replace(pv, _orders=orders)
+
+    return build
+
+
+def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
         delist_grace: int = 5, haircut: float = 0.0, progress=None, keep_signals: bool = False) -> Result:
     """Simulate `sessions` (ascending ISO dates, from clock.sessions) and return what happened.
 
     dividends: backtest.dividends.Dividends or None. surveillance: callable(asof) -> the surveillance dict the strategy sees.
-    delist_grace / haircut: Ledger.delist's grace (in sessions; compat 0) and write-off haircut. progress: optional
+    delist_grace / haircut: SimLedger.delist's grace (in sessions; compat 0) and write-off haircut. progress: optional
     callable(done, total, asof), called about once per percent of the sessions and on the last one.
     """
     result = Result(pd.DataFrame(), pd.DataFrame())
@@ -76,7 +101,8 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: Ledger, sessions
         result.delisted += ledger.delist(asof, feed, delist_grace, haircut, sessions)
         fill_warnings = broker.fill(asof, feed, ledger)
         cash = ledger.close_session()
-        decision = strategy.on_session(View(feed.at(asof), cash, cal, surveillance(asof), ledger.book, broker.open_orders))
+        decision = strategy.on_session(View(feed.at(asof), cash, cal, surveillance(asof), ledger.book, broker.open_orders,
+                                            portfolio_view(ledger, feed, asof, broker.open_orders)))
         sig = decision.signal
         if sig is not None:
             execution_date = sig["executionDate"]

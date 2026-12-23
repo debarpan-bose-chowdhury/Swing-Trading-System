@@ -1,4 +1,5 @@
-"""Shadow portfolio: start copy, fills at the next Open with slippage and charges, shortfall, missing Open, independence, idempotence."""
+"""Shadow portfolio (the record's `shadow`): start copy, fills at the next Open with slippage and charges, shortfall, missing Open,
+store dividends, independence, idempotence."""
 
 import json
 import unittest
@@ -6,8 +7,9 @@ import unittest
 import pandas as pd
 
 from app.analyst import costs
-from app.analyst.ledger import read_fills
 from app.risk import shadow
+from app.shared import record
+from marketdata.core.models import Action
 from tests.app.risk_helpers import FRIDAY, THURSDAY, Env
 
 
@@ -38,12 +40,26 @@ class ApplyEnv(Env):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"signals_{asof}.json").write_text(json.dumps(signal(asof, execution, actions)))
 
+    runs = 0
+
     def apply(self, asof=FRIDAY):
         ctx = self.context(asof=asof)
-        return shadow.apply(ctx), ctx
+        ApplyEnv.runs += 1
+        return shadow.apply(ctx, f"test-run-{ApplyEnv.runs}"), ctx
 
     def fills(self):
-        return read_fills(self.risk / "shadow" / "fills.csv")
+        return shadow_fills()
+
+    def fresh_record(self):
+        for f in self.home.glob("portfolio.sqlite*"):
+            f.unlink()
+        self.write_record()
+
+
+def shadow_fills():
+    """The shadow's Buy and Sell events in force, as the old fills.csv columns (SIMULATED reads as FILL)."""
+    with record.open_record(record.SHADOW) as r:
+        return record.fills_frame(r, r.book())
 
 
 class SeedTests(ApplyEnv):
@@ -143,7 +159,17 @@ class FillTests(ApplyEnv):
         second, _ = self.apply()
         self.assertEqual((len(self.fills()), second.cash), (len(fills), cash))
         pd.testing.assert_frame_equal(first.book.reset_index(drop=True), second.book.reset_index(drop=True))
-        self.assertEqual(len(pd.read_csv(self.risk / "shadow/cash.csv")), 2)  # start row + Friday
+        with record.open_record(record.SHADOW) as r:
+            self.assertTrue(r.store.verify().ok)
+
+    def test_shadow_gets_dividends(self):
+        self.seed()
+        self.store_actions.append(Action("XYZ", FRIDAY, "dividend", None, 5.0, "test"))
+        self.changed()
+        pf, _ = self.apply()
+        self.assertEqual(pf.cash, 100000.0 + 40 * 5.0)
+        pf, _ = self.apply()  # a rerun of the day adds it once
+        self.assertEqual(pf.cash, 100000.0 + 40 * 5.0)
 
     def test_old_signal_files_are_not_replayed(self):
         self.seed()
@@ -177,8 +203,8 @@ class ShadowRunTests(Env):
         self.assertEqual(state["shadowStartDate"], THURSDAY)
         sig = json.loads((self.risk / "shadow/signals/signals_2026-09-24.json").read_text())
         self.assertEqual([(a["ticker"], a["reason"]) for a in sig["actions"]], [("XYZ", "STOP")])  # the shadow stops out too
-        row = pd.read_csv(self.risk / "nav/nav_shadow.csv").iloc[0]
-        self.assertEqual((row.nav, row.twr_index), (pd.read_csv(self.risk / "nav/nav_actual.csv").nav[0], 1.0))
+        row = self.nav_rows("shadow").iloc[0]
+        self.assertEqual((row.nav, row.twr_index), (self.nav_rows().nav[0], 1.0))
 
     def test_the_stop_signal_fills_at_the_next_open(self):
         self.run_risk(self.now)
@@ -209,7 +235,7 @@ class ShadowRunTests(Env):
         self.cfg["shadow"]["enabled"] = False
         self.assertEqual(self.run_risk(self.now).status(), "ok")
         self.assertFalse((self.risk / "shadow").exists())
-        self.assertFalse((self.risk / "nav/nav_shadow.csv").exists())
+        self.assertTrue(self.nav_rows("shadow").empty)
 
     def test_shadow_warnings_go_to_the_digest_not_the_actual_signal_file(self):
         self.run_risk(self.now)
@@ -222,7 +248,7 @@ class ShadowRunTests(Env):
         self.assertNotIn("SHADOW_NO_OPEN:XYZ", self.signals()["warnings"])
 
     def fills_df(self):
-        return read_fills(self.risk / "shadow/fills.csv")
+        return shadow_fills()
 
 
 class CarryOverDays(ApplyEnv):
@@ -232,6 +258,7 @@ class CarryOverDays(ApplyEnv):
 
     def test_h9_a_signal_older_than_the_carry_over_is_dropped(self):
         for days, filled in ((7, True), (3, False)):
+            self.fresh_record()
             self.seed()
             self.cfg["shadow"]["carryOverDays"] = days
             self.signals_file("2026-09-18", FRIDAY, [act("XYZ", "SELL", 40)])  # 7 calendar days old on Friday 09-25

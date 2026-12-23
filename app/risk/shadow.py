@@ -1,105 +1,118 @@
-"""Shadow portfolio: follows every signal exactly. Simulated fills (previous signals at the next raw Open plus slippage and
-charges) are kept in the Ledger's fills layout, and the book is replayed from them, so a rerun of a day is idempotent."""
+"""Shadow portfolio: follows every signal exactly, as the portfolio `shadow` in the record. Its fills (previous signals at the
+next raw Open plus slippage and charges, app.risk.fills) are SIMULATED Buy and Sell events; it gets the market data store's
+dividends, splits and bonus issues like the live record, so the live-against-shadow comparison stays fair. A rerun of a day
+reverses that day's earlier fills first, so it is idempotent."""
 
-import math
-from datetime import date
+import hashlib
+import uuid
+from datetime import date, timedelta
 from pathlib import Path
 
-import pandas as pd
+from app.risk.common import CARRY_OVER_DAYS, Account, Context, is_date, read_json_or_none, risk_dir
+from app.risk.fills import fill_action
+from app.shared import record
+from portfolio.adapters.marketdata import StoreActions
+from portfolio.api import Event, RunRecord, action_grace_days
 
-from app.analyst import costs
-from app.analyst.ledger import FILL_COLS, read_fills, replay
-from app.risk.common import CARRY_OVER_DAYS, Context, Portfolio, is_date, read_json_or_none, read_table, risk_dir
-from app.shared.files import write_csv
-
-LOOKBACK_DAYS = CARRY_OVER_DAYS  # the shadow.carryOverDays default
+COMMAND = "shadow"
 
 
 def carry_over_days(cfg: dict) -> int:
-    return cfg.get("shadow", {}).get("carryOverDays", LOOKBACK_DAYS)
+    return cfg.get("shadow", {}).get("carryOverDays", CARRY_OVER_DAYS)
 
 
 def root(cfg: dict) -> Path:
     return risk_dir(cfg) / "shadow"
 
 
-def portfolio(cfg: dict, book: pd.DataFrame, cash: float) -> Portfolio:
+def account(cfg: dict, book, cash: float, navs) -> Account:
     r = root(cfg)
-    return Portfolio("shadow", r / "state", risk_dir(cfg) / "nav" / "nav_shadow.csv", r / "signals", book, cash)
+    return Account("shadow", r / "state", navs, r / "signals", book, cash)
 
 
-def seed(cfg: dict, actual: Portfolio, asof: str) -> None:
-    """Start: copy the actual book (as SEED / UNKNOWN fills keeping entry dates) and cash."""
-    rows = [{"fill_key": f"seed-{r.ticker}", "trade_date": r.entry_date if is_date(r.entry_date) else asof, "ticker": r.ticker,
-             "broker_symbol": r.ticker, "side": "BUY", "qty": int(r.qty), "price": float(r.avg_price), "fill_time": "", "order_id": "",
-             "run_id": "shadow-start", "kind": "SEED" if is_date(r.entry_date) else "UNKNOWN"} for r in actual.book.itertuples()]
-    write_csv(pd.DataFrame(rows, columns=FILL_COLS), root(cfg) / "fills.csv")
-    write_csv(pd.DataFrame([{"date": asof, "cash": round(actual.cash, 2)}]), root(cfg) / "cash.csv")
+def start_day_of(rec) -> str | None:
+    return next((e.day for e in rec.events() if e.key == "OPEN"), None)
 
 
-def fill_action(c: dict, action: dict, open_price: float | None, cash: float, held: int,
-                bps: float | None = None) -> tuple[dict | None, str | None]:
-    """Fill one action at open_price plus slippage and charges; pure. A sell is capped at held, a buy shrinks until it and its charges
-    fit in cash. Returns ({qty, price (rounded to 4), charges, cash_delta (from the unrounded price)} or None, warning or None).
-    bps overrides the slippage fraction (the backtest's size-based model); None is the bucket's fixed costs.slippage."""
-    t, side = action["ticker"], action["side"]
-    if open_price is None or not math.isfinite(open_price) or open_price <= 0:
-        return None, f"SHADOW_NO_OPEN:{t}"
-    if bps is None:
-        bps = costs.slippage(c, action["bucket"], 1.0)
-    price = open_price * (1 + bps) if side == "BUY" else open_price * (1 - bps)
-    qty, warning = int(action["qty"]), None
-    if side == "SELL":
-        qty = min(qty, held)
-    else:
-        qty = min(qty, math.floor(cash / price))
-        while qty and qty * price + costs.buy_charges(c, qty * price) > cash:
-            qty -= 1
-        if qty < action["qty"]:
-            warning = f"SHADOW_SHORTFALL:{t}"
-    if qty <= 0:
-        return None, warning
-    n = qty * price
-    charges = costs.sell_charges(c, n) if side == "SELL" else costs.buy_charges(c, n)
-    return {"qty": qty, "price": round(price, 4), "charges": charges, "cash_delta": n - charges if side == "SELL" else -(n + charges)}, warning
+def start_day() -> str | None:
+    """The day the shadow portfolio was started (its OPEN cash flow), or None when the record holds no shadow yet."""
+    with record.open_record(record.SHADOW) as rec:
+        return start_day_of(rec)
 
 
-def apply(ctx: Context) -> Portfolio:
-    """Apply the previous run's shadow signals at asOf's Open; returns the shadow portfolio valued from its replayed book."""
+def seed(cfg: dict, actual: Account, asof: str) -> None:
+    """Start: the actual book (SEED buys keeping their entry dates, UNKNOWN where none is known; no cash moves) and its cash. Only
+    for a record with no shadow yet (start_day() is None); the run id is unique, so a start the run then fails after is not
+    retried (the next run sees start_day() set)."""
+    events = [Event(record.SHADOW, "strategy", asof, "CashFlow", "OPEN", {"type": "OPENING", "amount": round(actual.cash, 2)}, "MANUAL")]
+    for r in actual.book.itertuples():
+        known = is_date(r.entry_date)
+        events.append(Event(record.SHADOW, "strategy", r.entry_date if known else asof, "Buy", f"SEED-strategy-{r.ticker}",
+                            {"ticker": r.ticker, "qty": int(r.qty), "price": float(r.avg_price), "charges": 0.0, "cashDelta": 0.0},
+                            "SEED" if known else "UNKNOWN"))
+    run = RunRecord(f"shadow-start-{asof}-{uuid.uuid4().hex[:6]}", COMMAND, asof, asof, "ok", {"day": asof, "start": True})
+    with record.open_record(record.SHADOW, readonly=False) as rec:
+        rec.record(events, run)
+
+
+def _last_day(rec) -> str | None:
+    days = [r.summary.get("day") for r in rec.runs(COMMAND) if r.summary.get("day")]
+    return max(days) if days else None
+
+
+def apply(ctx: Context, run_id: str) -> Account:
+    """Apply the store's corporate actions since the last shadow day and the earlier shadow signals at asOf's Open; returns the
+    shadow account valued from its book."""
     cfg, asof, c = ctx.cfg, ctx.asof, ctx.cfg["costs"]
-    r, carry = root(cfg), carry_over_days(cfg)
-    fills = read_fills(r / "fills.csv")
-    fills = fills[~((fills.trade_date == asof) & (fills.kind == "FILL"))]  # a rerun starts from the state before today's fills
-    cash_rows = read_table(r / "cash.csv", ["date", "cash"])
-    before = cash_rows[cash_rows.date < asof]
-    cash = float((before if len(before) else cash_rows).cash.astype(float).iloc[-1 if len(before) else 0])
-    held = {t: int(q) for t, q in replay(fills)[0].set_index("ticker").qty.items()} if len(fills) else {}
-    new = []
-    files = sorted(f for f in (r / "signals").glob("signals_*.json") if "superseded" not in f.name)
-    for f in files:
-        sig = read_json_or_none(f)
-        if not sig or sig["asOf"] >= asof or sig["executionDate"] > asof or (date.fromisoformat(asof) - date.fromisoformat(sig["asOf"])).days > carry:
-            continue
-        for a in sig["actions"]:
-            t, side = a["ticker"], a["side"]
-            if any(x["ticker"] == t and x["side"] == side and x["trade_date"] >= sig["executionDate"] for x in new) or (
-                    (fills.ticker == t) & (fills.side == side) & (fills.trade_date >= sig["executionDate"]) & (fills.kind == "FILL")).any():
-                continue  # already executed (a STOP repeats daily until the position is gone)
-            df = ctx.hist(t)
-            op = float(df.Open.iloc[-1]) if len(df) and df.Date.iloc[-1] == asof else float("nan")
-            fill, warning = fill_action(c, a, op, cash, held.get(t, 0))
-            if warning:
-                ctx.warn(warning)
-            if fill is None:
+    carry, tag = carry_over_days(cfg), hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
+    new: list[tuple[str, str]] = []
+    summary = {"day": asof}
+
+    def build(rec) -> list[Event]:
+        new.clear()  # what this build adds (build runs once, under the writer lock)
+        book = rec.book()
+        events: list[Event] = []
+        today = record.day_events(rec, book, asof, ("SIM",))
+        if today:  # a rerun starts from the state before today's fills
+            events.append(Event(record.SHADOW, "strategy", asof, "Reverse", f"REV-SIM-{asof}-{tag}", {"keys": today}, "SIMULATED"))
+        last = _last_day(rec)
+        held_names = {t for part in ("strategy", "own") for t in book.positions(part)}
+        if last is not None and last < asof:  # a window back, as the live sync: the store can learn of an action a day or more late
+            since = max(start_day_of(rec) or last, min(last, (date.fromisoformat(asof) - timedelta(days=action_grace_days())).isoformat()))
+            known = {e.key for e in rec.events()}
+            events += [e for e in StoreActions(ctx.store, record.SHADOW).actions(held_names, since, asof) if e.key not in known]
+        book = rec.preview(events)
+        done = record.fills_frame(rec, book)
+        cash, held = book.cash, {t: p.qty for t, p in book.positions("strategy").items()}
+        files = sorted(f for f in (root(cfg) / "signals").glob("signals_*.json") if "superseded" not in f.name)
+        for f in files:
+            sig = read_json_or_none(f)
+            if not sig or sig["asOf"] >= asof or sig["executionDate"] > asof or (date.fromisoformat(asof) - date.fromisoformat(sig["asOf"])).days > carry:
                 continue
-            qty = fill["qty"]
-            cash += fill["cash_delta"]
-            held[t] = held.get(t, 0) + (qty if side == "BUY" else -qty)
-            new.append({"fill_key": f"shadow-{asof}-{t}-{side}", "trade_date": asof, "ticker": t, "broker_symbol": t, "side": side, "qty": qty,
-                        "price": fill["price"], "fill_time": "", "order_id": "", "run_id": f"shadow-{asof}", "kind": "FILL"})
-    fills = pd.concat([fills, pd.DataFrame(new, columns=FILL_COLS)], ignore_index=True) if new else fills
-    write_csv(fills.astype({"qty": "int64"}), r / "fills.csv")
-    cash_rows = cash_rows[cash_rows.date != asof]
-    write_csv(pd.concat([cash_rows, pd.DataFrame([{"date": asof, "cash": round(cash, 2)}])], ignore_index=True).sort_values("date"), r / "cash.csv")
-    book = replay(fills)[0] if len(fills) else pd.DataFrame(columns=["ticker", "qty", "avg_price", "entry_date", "entry_source"])
-    return portfolio(cfg, book, cash)
+            for a in sig["actions"]:
+                t, side = a["ticker"], a["side"]
+                if any(x == (t, side) for x in new) or (
+                        (done.ticker == t) & (done.side == side) & (done.trade_date >= sig["executionDate"]) & (done.kind == "FILL")).any():
+                    continue  # already executed (a STOP repeats daily until the position is gone)
+                df = ctx.hist(t)
+                op = float(df.Open.iloc[-1]) if len(df) and df.Date.iloc[-1] == asof else float("nan")
+                fill, warning = fill_action(c, a, op, cash, held.get(t, 0))
+                if warning:
+                    ctx.warn(warning)
+                if fill is None:
+                    continue
+                qty = fill["qty"]
+                cash += fill["cash_delta"]
+                held[t] = held.get(t, 0) + (qty if side == "BUY" else -qty)
+                new.append((t, side))
+                events.append(Event(record.SHADOW, "strategy", asof, "Buy" if side == "BUY" else "Sell", f"SIM-{asof}-{t}-{side}-{tag}",
+                                    {"ticker": t, "qty": qty, "price": fill["price"], "charges": fill["charges"], "cashDelta": fill["cash_delta"]},
+                                    "SIMULATED"))
+        summary["fills"] = len(new)  # the run row is appended after build returns
+        return events
+
+    with record.open_record(record.SHADOW, readonly=False) as rec:
+        rec.record_with(build, RunRecord(f"{run_id}-shadow", COMMAND, asof, asof, "ok", summary))
+        book = rec.book()
+        navs = record.nav_history(rec.book(upto=asof))
+    return account(cfg, record.book_frame(book), book.cash, navs)

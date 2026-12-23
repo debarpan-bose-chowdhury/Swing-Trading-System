@@ -17,7 +17,7 @@ at the next session's open. TradingView's strategy tester, by default, fills an 
 ## Decision
 
 Orders a strategy returns on a session fill at the open of their execution date (the next session when the strategy gives no
-signal date). The fill is `app.risk.shadow.fill_action`, the one pure function the live shadow book also uses: the raw open
+signal date). The fill is `app.risk.fills.fill_action`, the one pure function the live shadow book also uses: the raw open
 plus the bucket's fixed slippage, Angel One charges from `app.analyst.costs`, a sell cut to what is held, a buy shrunk until it
 and its charges fit in cash. An order with no usable open is retried each session for `fill.carryOverDays` calendar days (null
 means the live `shadow.carryOverDays`, 7), then dropped.

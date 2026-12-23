@@ -30,7 +30,6 @@ RESTART_RUNG_OFFSET = 1  # ladder.restartRungOffset: a restart resumes this many
 CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
 TRADING_DAYS_PER_YEAR = 252  # evaluator.tradingDaysPerYear
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-FLOW_TYPES = ("OPENING", "DEPOSIT", "WITHDRAWAL", "DIVIDEND", "OTHER")
 TABLES = {  # state/*.csv layouts (all strings on disk): name -> (file, columns)
     "positions": ("positions.csv", ["ticker", "bucket", "track_start", "track_source", "last_seen"]),
     "cooldown": ("cooldown.csv", ["ticker", "trigger_date", "release_after"]),
@@ -207,14 +206,6 @@ def trading_days_between(cal: market.Calendar, a: str, b: str) -> int:
     return len(cal.days(date.fromisoformat(a) + timedelta(days=1), date.fromisoformat(b))) if a < b else 0
 
 
-def anniversary(d: date) -> date:
-    """Same day one year later (29 Feb becomes 28 Feb)."""
-    try:
-        return d.replace(year=d.year + 1)
-    except ValueError:
-        return d.replace(year=d.year + 1, day=28)
-
-
 def iso_week(d: str) -> str:
     y, w, _ = date.fromisoformat(d).isocalendar()
     return f"{y}-W{w:02d}"
@@ -280,6 +271,7 @@ class Context:
     warnings: list = field(default_factory=list)
     cache: dict = field(default_factory=dict)
     reader: Callable[[Any, str, str, str], pd.DataFrame] = history  # (store, ticker, since, asof) -> rows in COLS
+    record: Any = None  # the live portfolio record (portfolio.api.Portfolio), read-only; None before its first sync
 
     def warn(self, text: str) -> None:
         if text not in self.warnings:
@@ -304,12 +296,13 @@ class Context:
 
 
 @dataclass
-class Portfolio:
-    """The actual book or the shadow book: where its state lives and what it holds."""
+class Account:
+    """The actual or the shadow strategy account: where the risk run keeps its state, and the book and cash it reads from the
+    portfolio record (the strategy part) for the day."""
 
     name: str
     state: Path
-    nav_file: Path
+    navs: pd.DataFrame  # its NAV history up to the day (the record's Valued events)
     signals: Path
     book: pd.DataFrame
     cash: float

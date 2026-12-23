@@ -6,6 +6,7 @@ from typing import Literal, Protocol
 import pandas as pd
 
 from app.shared.market import Calendar
+from portfolio.core.view import PortfolioView
 
 
 @dataclass(frozen=True)
@@ -69,11 +70,17 @@ class View(Protocol):
         ...
 
     def book(self) -> pd.DataFrame:
-        """Open positions, with the columns of app.analyst.ledger.BOOK_COLS."""
+        """Open positions, with the columns of app.shared.record.BOOK_COLS (the strategy part of the portfolio record)."""
         ...
 
     def open_orders(self) -> list[Order]:
         """Orders placed earlier that have not filled yet."""
+        ...
+
+    def portfolio(self) -> PortfolioView:
+        """The portfolio core's read-only view of the session (portfolio.core.view): holdings with lots, unrealised P&L and days
+        held, cash (rounded to paise), realised P&L and fees, exposure by bucket, open orders, Deba's own holdings apart. In a
+        backtest its twr_index and drawdown are None (the NAV rows are the strategy's own)."""
         ...
 
 

@@ -36,13 +36,13 @@ from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
-from backtest.engine.ledger import Ledger
 from backtest.parity import PICK_KEYS
 from marketdata.api import MarketData
 from marketdata.config import load_config as market_config
 from marketdata.core.models import BAR_COLS, Action, Instrument
 from marketdata.storage import migrations
 from marketdata.storage.duckdb_store import Store as MarketStore
+from portfolio.sim import SimLedger
 
 REPO = Path(__file__).resolve().parents[2]
 APP_CFG = common.load_config()  # read before the tests change the working directory
@@ -82,6 +82,11 @@ class PitStore:
 
     def read_archive(self, key: str) -> pd.DataFrame:
         return pd.DataFrame(columns=COLS)
+
+    def actions(self, tickers, start=None, end=None, basis="raw") -> pd.DataFrame:
+        """No corporate actions: the synthetic series are unadjusted, so the shadow (portfolio.adapters.marketdata.StoreActions)
+        books none."""
+        return pd.DataFrame(columns=["ticker", "ex_date", "kind", "amount", "ratio"])
 
 
 def digest(x) -> str:
@@ -329,7 +334,7 @@ class World(unittest.TestCase):
 
 class Engine(World):
     """The synthetic world plus a risk config whose files live in the temp working directory, and new(): the new engine with compat
-    components (the per-bucket window unless single_path, Ledger paise=False, every execution model off, compat sessions)."""
+    components (the per-bucket window unless single_path, SimLedger paise=False, every execution model off, compat sessions)."""
 
     def setUp(self):
         super().setUp()
@@ -342,10 +347,10 @@ class Engine(World):
         self.start, self.end = self.days[400], self.days[560]  # the rising market turns down inside this window
 
     def new(self, data: pit.PitData | None = None, *, single_path: bool = False, end=END, divs=None, haircut: float = 0.0,
-            grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None) -> tuple[loop.Result, Ledger]:
+            grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None) -> tuple[loop.Result, SimLedger]:
         data = data or self.data
         feed, cal = Feed(data), self.md.calendar()
-        ledger = Ledger(CAPITAL, paise=False)
+        ledger = SimLedger(CAPITAL, paise=False)
         broker = Broker(shadow.carry_over_days(self.risk), Models(self.risk["costs"]))
         strategy = strategy or LiveRules(self.risk, self.cfg, restart_after, single_path)
         sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end, compat=True)

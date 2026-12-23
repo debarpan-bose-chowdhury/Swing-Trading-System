@@ -1,11 +1,13 @@
-"""Realised-gain tax estimate per financial year from trading_journal.csv (an estimate, not tax advice)."""
+"""Realised-gain tax estimate per financial year from the realised lot pieces of the portfolio record (app.shared.record.journal_frame:
+one row per lot piece, each with its own buy date, so long or short term goes by each lot). An estimate, not tax advice."""
 
 from datetime import date
 
 import numpy as np
 import pandas as pd
 
-from app.risk.common import anniversary, is_date
+from app.risk.common import is_date
+from portfolio.core.lots import anniversary, holding_is_long
 
 NOTE = ("Estimate only, not tax advice. Surcharge, loss carry-forward, indexation, business-income treatment and the renumbered "
         "sections of the Income-tax Act 2025 are not modelled.")
@@ -17,11 +19,6 @@ def fy(day: str) -> str:
     """Financial year (April to March) of an ISO date, e.g. 2026-10-02 -> '2026-27'."""
     start = int(day[:4]) - (int(day[5:7]) < 4)
     return f"{start}-{(start + 1) % 100:02d}"
-
-
-def holding_is_long(entry: str, exit_: str) -> bool:
-    """Held more than 12 months."""
-    return date.fromisoformat(exit_) > anniversary(date.fromisoformat(entry))
 
 
 def _tax(st: float, lt: float, rates: dict) -> dict:

@@ -13,9 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-import pandas as pd
-
-from app.analyst import common, costs, ledger, signals
+from app.analyst import common, costs, signals
 from app.cli import Gate
 from app.shared import market
 from app.shared.clock import IST
@@ -72,7 +70,6 @@ class ValidationTests(unittest.TestCase):
 
     def test_rebalance_capital_and_costs(self):
         self.bad(lambda c: c["rebalance"].update(schedule="daily"))
-        self.bad(lambda c: c["capital"].update(floatingCapitalInr=-1))
         self.bad(lambda c: c["costs"].update(sttPct=-0.1))
         self.bad(lambda c: c["costs"]["brokerage"].update(pct="x"))
 
@@ -181,17 +178,15 @@ class RunStageTests(unittest.TestCase):
         self.assertEqual(code, 0)
         send.assert_not_called()
 
-    def test_a_store_the_update_holds_is_a_gate_in_every_stage(self):
+    def test_a_store_the_update_holds_is_a_gate(self):
         """marketdata's Busy on a stage's first read exits 3 (retried) without a status or mail, never 1 (review I5)."""
         md = make_store(self.root, [bars("AAA", weekdays("2026-09-01", "2026-10-01"))], holidays=["2026-10-02"])
         self.addCleanup(md.close)
-        stages = (lambda c, now, log, report, a: ledger.run(c, now, log, report, a, broker=object(), md=md),
-                  lambda c, now, log, report, a: signals.run(c, now, log, report, argparse.Namespace(as_of=None, force=False), md))  # fmt: skip
-        for n, fn in enumerate(stages):
-            with self.subTest(n), patch.object(type(md), "calendar", side_effect=Busy("held")):
-                code, send = self.run_stage(fn)
-            self.assertEqual(code, 3)
-            send.assert_not_called()
+        stage = lambda c, now, log, report, a: signals.run(c, now, log, report, argparse.Namespace(as_of=None, force=False), md)  # noqa: E731 - the stage as run_stage takes it
+        with patch.object(type(md), "calendar", side_effect=Busy("held")):
+            code, send = self.run_stage(stage)
+        self.assertEqual(code, 3)
+        send.assert_not_called()
         self.assertFalse((self.root / "app/data/analyst/analyst_status.json").exists())
 
     def test_no_store_exits_1_with_one_line_naming_the_path_and_the_backfill(self):
@@ -205,7 +200,7 @@ class RunStageTests(unittest.TestCase):
         with patch.dict(os.environ, {"MARKETDATA_HOME": str(home)}), patch("app.stage.datetime") as dt, \
                 patch("app.shared.mailer.send") as send, contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:  # fmt: skip
             dt.now.return_value = NOW
-            common.run_stage("ledger", ledger.run, argv=[])
+            common.run_stage("signals", lambda c, now, log, report, a: market.open_market().calendar(), argv=[])
         line = f"no market data store at {home / 'marketdata.duckdb'}: run python -m marketdata backfill first"
         self.assertEqual(cm.exception.code, 1)
         self.assertIn(f"FATAL: {line}", send.call_args.args[2])
@@ -231,92 +226,6 @@ class RunStageTests(unittest.TestCase):
         code, _ = self.run_stage(lambda *a: None)
         self.assertEqual(code, 0)
 
-
-
-class KnownSymbolsTests(unittest.TestCase):
-    """The symbols the Stock Analyst tracks: today's live buckets, the ledger's tickers, the kept targets' picks and the seed rows until
-    the first ledger run, not every stock the store holds (review I2; review 2 I-A)."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        (self.root / "config.json").write_text(META, encoding="utf-8")
-        self.cfg = {"paths": {"analyst": str(self.root / "analyst"), "metadataConfig": str(self.root / "config.json"),
-                              "seed": str(self.root / "seed.csv")}}  # fmt: skip
-        days = weekdays("2026-09-01", "2026-09-25")
-        caps = pd.DataFrame({"symbol": ["AAA", "BBB", "OUT"], "date": ["2026-09-01", "2026-09-01", "2026-09-01"],
-                             "market_cap": [3e12, 2e11, 2e11]})  # fmt: skip
-        later = pd.DataFrame({"symbol": ["AAA", "BBB"], "date": "2026-09-22", "market_cap": [3e12, 2e11]})  # OUT left the buckets
-        self.md = make_store(self.root, [bars(t, days) for t in ("AAA", "BBB", "OUT", "HELD", "PERSONAL")], caps=pd.concat([caps, later]))
-        self.addCleanup(self.md.close)
-
-    def ledger_files(self, book=(), fills=()):
-        folder = self.root / "analyst/ledger"
-        folder.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({"ticker": list(book), "qty": 1, "avg_price": 1.0}).to_csv(folder / "book.csv", index=False)
-        pd.DataFrame({"ticker": list(fills), "side": "BUY"}).to_csv(folder / "fills.csv", index=False)
-
-    def test_todays_live_buckets(self):
-        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-21"), {"AAA", "BBB", "OUT"})
-        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB"})  # a stock outside every bucket is not
-
-    def test_the_ledgers_book_and_fills_stay_tracked_after_leaving_the_buckets(self):
-        self.ledger_files(book=["OUT"], fills=["HELD"])
-        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT", "HELD"})  # PERSONAL: untracked
-
-    def targets(self, day, picks, status="ok", name=None):
-        folder = self.root / "analyst/targets"
-        folder.mkdir(parents=True, exist_ok=True)
-        t = {"status": status, "rebalanceDate": day, "buckets": {b: {"selected": [{"ticker": p} for p in ps]} for b, ps in picks.items()}}
-        (folder / (name or f"targets_{day}.json")).write_text(json.dumps(t), encoding="utf-8")
-
-    def test_the_kept_targets_picks_stay_tracked_after_leaving_the_buckets(self):
-        """A pick bought on the execution day stays tracked when the ledger first records it on a day its stock has left the daily caps
-        buckets (review 2 I-A): every selected ticker of a kept targets file counts, a superseded one too; a file not ok doesn't."""
-        self.targets("2026-09-18", {"SmallCap": ["OUT"], "MidCap": ["AAA"]})
-        self.targets("2026-09-11", {"SmallCap": ["HELD"]}, name="targets_2026-09-11.superseded_220000.json")
-        self.targets("2026-09-04", {"SmallCap": ["PERSONAL"]}, status="failed")
-        (self.root / "analyst/targets/targets_2026-08-28.json").write_text("{not json", encoding="utf-8")
-        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT", "HELD"})
-
-    def test_seed_rows_are_tracked_until_the_first_ledger_run_is_done(self):
-        (self.root / "seed.csv").write_text("ticker,qty,entry_date,entry_price\nOUT ,10,2026-08-01,100\n,1,2026-08-01,1\n", encoding="utf-8")
-        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT"})
-        (self.root / "analyst").mkdir()
-        (self.root / "analyst/seed.done").write_text("2026-09-25", encoding="utf-8")
-        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB"})
-
-    def test_a_seed_row_the_store_does_not_know_is_not_tracked(self):
-        """A hand-typed seed row counts only when the store holds its symbol: a typo stays untracked, so the ledger's first run skips
-        and names it rather than booking a SEED buy and an ESTIMATED sell for a trade that never happened (review 3 I-C)."""
-        (self.root / "seed.csv").write_text("ticker,qty,entry_date,entry_price\nLEFTT,10,2026-08-01,100\nOUT,10,2026-08-01,100\n", encoding="utf-8")
-        self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25"), {"AAA", "BBB", "OUT"})
-
-    def test_a_malformed_seed_file_is_a_note_for_signals_and_an_error_for_the_ledger(self):
-        """An empty seed file, or one without a ticker column, adds no rows and one note naming it when the caller takes notes (signals);
-        without notes (the ledger's first run) it raises a ValueError naming the file (review 3 m3)."""
-        for text in ("", "symbol,qty\nOUT,10\n"):
-            with self.subTest(text=text):
-                (self.root / "seed.csv").write_text(text, encoding="utf-8")
-                notes = []
-                self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25", notes), {"AAA", "BBB"})
-                self.assertEqual(len(notes), 1)
-                self.assertIn(str(self.root / "seed.csv"), notes[0])
-                with self.assertRaisesRegex(ValueError, "seed file"):
-                    common.known_symbols(self.cfg, self.md, "2026-09-25")
-
-    def test_a_seed_file_open_in_another_program_is_a_note_for_signals_and_an_error_for_the_ledger(self):
-        """Final review M-3: Excel holding the seed file makes the read raise PermissionError (an OSError), which escaped the
-        ValueError handler, so Signals failed instead of warning."""
-        (self.root / "seed.csv").write_text("ticker,qty\nOUT,10\n", encoding="utf-8")
-        with patch.object(common.pd, "read_csv", side_effect=PermissionError(13, "Permission denied")):
-            notes = []
-            self.assertEqual(common.known_symbols(self.cfg, self.md, "2026-09-25", notes), {"AAA", "BBB"})
-            self.assertEqual(len(notes), 1)
-            self.assertIn(f"the seed file {self.root / 'seed.csv'} can't be read (Permission denied)", notes[0])
-            with self.assertRaisesRegex(ValueError, "seed file .* can't be read"):
-                common.known_symbols(self.cfg, self.md, "2026-09-25")
 
 
 class ExposedNumberValidation(unittest.TestCase):

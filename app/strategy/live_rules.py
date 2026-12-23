@@ -23,14 +23,14 @@ from app.analyst import regime, selector
 from app.risk import common as risk_common
 from app.risk import nav
 from app.risk import run as risk_run
-from app.risk.common import TABLES, Context, Portfolio
+from app.risk.common import TABLES, Account, Context
 from app.shared.market import rebalance_dates
 from app.strategy import live_rules_tunables
 from app.strategy.base import Decision, Order, View
 from app.strategy.tunable import LinearConstraint, TunableParam, read_value, write_paths
 
 LOG = logging.getLogger(__name__)
-NO_PATH = Path("-")  # decide() reads and writes no file; the Portfolio's paths are never used
+NO_PATH = Path("-")  # decide() reads and writes no file; the Account's paths are never used
 UNKNOWN = {"raw": "Unknown", "active": "Unknown"}
 STR = pd.Series(["x"]).dtype  # the dtype pandas infers for a column of text
 
@@ -263,9 +263,10 @@ class LiveRules:
             self.restarts.append(asof)
         ctx = Context(cfg, asof, view.cal, view.store, LOG, view.members(), last_good=self._last_good, surv=view.surveillance,
                       rebalance=rebalance, targets=T)
-        pf = Portfolio("backtest", NO_PATH, NO_PATH, NO_PATH, view.book(), view.cash)
-        out = risk_run.decide(ctx, pf, dict(self.state), self._navs(), None, view.bench_close(), regimes, f"backtest-{asof}", [])
-        # what save_state / upsert_nav and the next load would give back: tables as text, '' for missing
+        navs = self._navs()
+        pf = Account("backtest", NO_PATH, navs, NO_PATH, view.book(), view.cash)
+        out = risk_run.decide(ctx, pf, dict(self.state), navs, None, view.bench_close(), regimes, f"backtest-{asof}", [])
+        # what save_state and the next load would give back: tables as text, '' for missing
         self.state = {name: out["state"][name].fillna("").astype(str) for name in TABLES} | {"ladder": out["state"]["ladder"]}
         lad = self.state["ladder"]
         if lad and lad.get("flatLocked") and lad.get("flatLockedSince") == asof:

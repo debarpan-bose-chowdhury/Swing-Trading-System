@@ -72,7 +72,7 @@ flowchart LR
 |---|---|
 | Market data module (`marketdata/`) | Prices, the `^NSEI` index, the point-in-time universe, dividends, the Nifty 50 TRI and the calendar, read through its read API in `backtest/data.py`. |
 | Stock Analyst (`app/analyst`) | Its config (composition, strategies, regime, selector, costs) and code (regime, selector, costs), used in memory. |
-| Risk Manager (`app/risk`) | `decide()`, the stop and sizing code, `shadow.fill_action`, the evaluator's metrics. |
+| Risk Manager (`app/risk`) | `decide()`, the stop and sizing code, `fills.fill_action`, the evaluator's metrics. |
 | Strategy layer (`app/strategy`) | The `Strategy` protocol and registry. |
 
 ### Technical context
@@ -151,8 +151,8 @@ flowchart TB
 | `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `data.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored; compat returns the index's own dates and carries nothing. |
 | `feed.py` | Point-in-time market data. | Built once from `PitData`; `at(asof)` gives an `AsOf` view whose `store` has the two tiers the live code reads (`read_fresh`: the last 400 calendar days, `read_archive`: older), both `iloc` slices cut at the session; `open`, `bar`, `prev_close`, `adv_value` (strictly before the session), `has_row`, `last_date`, `last_close`, `bench_close`. |
 | `broker.py` | The order queue and the fill at each session's open. | Order lifetime `fill.carryOverDays`; oldest submission first; a ticker and side fills at most once per session; remainders from the cap or a lock, replaced by a new order of the same ticker and side (ADR 8). |
-| `execution.py` | Fill models. | `execute()` wraps `app.risk.shadow.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
-| `ledger.py` | Cash, positions, fills, dividends, write-offs. | Paise rounding per fill or once a session (ADR 11); positions settle at `close_session()`, buys first; `delist()` with a grace and a write-off share (ADR 15); no I/O. |
+| `execution.py` | Fill models. | `execute()` wraps `app.risk.fills.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
+| `portfolio/sim.py` (`SimLedger`, outside this folder) | Cash, positions, fills, dividends, write-offs, through the portfolio core's book (`doc/portfolio/`). | Paise rounding per fill or once a session (ADR 11); positions settle at `close_session()`, buys first; `delist()` with a grace and a write-off share (ADR 15); no I/O. |
 | `loop.py` | The day loop. | Wires feed, ledger and broker to a strategy; builds the strategy's `View`; returns a `Result` (NAV, fills, reasons, warnings, dividends, write-offs, restarts). |
 | `analyzer.py` | Metrics. | Return and risk metrics from `app.risk.evaluator.perf`, drawdown spells, TradingView-style extras, trade figures from FIFO round trips, benchmark comparison, per-year returns, stress windows. |
 | `evaluation.py` | Windows, holdout, verdict. | `windows()`, `Holdout` (the holdout file), `verdict()`. |

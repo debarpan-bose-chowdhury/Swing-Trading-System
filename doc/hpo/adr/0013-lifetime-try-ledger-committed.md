@@ -21,8 +21,10 @@ It starts with the designs already run by hand on this data (`seed-ledger`): `li
 the 8 overlays in `backtest/config/ablate/`, and `simple` alone, with `simple_keep30.json` and with `simple_no_small.json`.
 `shipped.json` changes nothing, so it gives the same key as no overlay: 11 keys in all (8 for `live_rules`, 3 for `simple`).
 On 14 Dec 2026 the minimum-order change (pull request 32: the minimum is the lower of the rupee amount and a share of
-NAV) gave `live_rules` new keys. The ledger only grows, so both sets are kept: 16 for `live_rules`. Counting the
-old designs again under the new rules may count a few more looks than were run, which only makes the check stricter.
+NAV) gave `live_rules` new keys. The ledger only grows, so both sets are kept: 16 for `live_rules`. On 21 Dec 2026 the
+removal of config keys no code read (the portfolio rebuild) gave every design new keys again: 24 for `live_rules`, 6 for
+`simple`. Counting the old designs again under the new keys may count a few more looks than were run, which only makes the
+check stricter.
 
 ## Consequences
 
