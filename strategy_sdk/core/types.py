@@ -115,12 +115,14 @@ class Ranked(_Reduce):
 
 @dataclass(frozen=True)
 class Exit(_Reduce):
-    """A sell of a holding: qty None sells it all; reason is the strategy's code (STOP, DROP, ...); lower priority goes first."""
+    """A sell of a holding: qty None sells it all; reason is the strategy's code (STOP, DROP, ...); lower priority goes first;
+    group is the holding's group for the order (empty: the group the session gave it, else 'held')."""
 
     reason: str
     qty: int | None = None
     priority: int = 9
     detail: Mapping[str, object] = field(default_factory=dict)
+    group: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "detail", _frozen(self.detail))
