@@ -7,6 +7,10 @@ Date: 2026-12-12
 Accepted (12 Dec 2026). The TradingView behaviour cited here is from TradingView's documentation, not checked against
 its trades.
 
+Amended by risk ADRs 0005 and 0012 (22 Dec 2026): `app/risk/` was split, so the fill is now `app.shared.fills.fill_action` and
+the shadow book `app/live/shadow.py`; and every order is reviewed by the risk manager between the decision and the fill, queued
+orders again each session. The fill rule itself is unchanged.
+
 ## Context
 
 A daily strategy decides after the close. Filling at that same close assumes a trade at a price that was only known once the

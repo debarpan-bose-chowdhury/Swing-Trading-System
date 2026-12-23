@@ -1,4 +1,4 @@
 {
-  "_note": "Ablation: no heat cap (risk.json heat.capPct 0.12 lifted to 1.0).",
-  "overrides": {"risk": {"heat": {"capPct": 1.0}}}
+  "_note": "Ablation: no heat cap (the account's heatCapPct 0.12 lifted to 1.0, accounts/no_heat_cap.json).",
+  "account": "backtest/config/accounts/no_heat_cap.json"
 }

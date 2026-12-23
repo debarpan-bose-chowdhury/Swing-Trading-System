@@ -107,7 +107,7 @@ class CliWorld(tr.Runner):
     """The runner tests' synthetic world (holdout pinned at days[560]) with a small live_rules study file in it."""
 
     def study(self, name: str = "tiny", **fields) -> str:
-        data = {"name": name, "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 4000}},
+        data = {"name": name, "strategy": "live_rules", "params": {"stops.atrMultiplier": {"low": 2.5, "high": 3.5}},
                 "goal": "postTax.cagr", "sampler": "grid", "tries": 3, "seed": 1, "workers": 1} | fields
         path = Path("hpo/studies") / f"{name}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,7 +208,7 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertFalse(Path("backtest/holdout.json").exists())
 
     def test_check_refuses_an_unknown_setting(self):
-        study = self.study(params={"sizing.minNewOrderInr": {}, "noSuchSetting": {}})
+        study = self.study(params={"stops.atrMultiplier": {}, "noSuchSetting": {}})
         code, out, err = call("--check", study)
         self.assertEqual((code, out, err), (1, "", "error: unknown settings: noSuchSetting\n"))
 
@@ -376,13 +376,13 @@ def test_a_missing_upstream_input_exits_3_in_one_line(fake, monkeypatch):
 
 
 def test_holdout_command():
-    spec = load_study(STUDIES / "live_rules_sizing_v1.json")
-    candidate = Path("hpo/data/live_rules_sizing_v1/candidate.json")
+    spec = load_study(STUDIES / "simple_core_v1.json")
+    candidate = Path("hpo/data/simple_core_v1/candidate.json")
     first = SWING.holdout_command(spec, candidate, openings=0)
-    assert first == ("uv run --project backtest python -m backtest.run --overlay backtest/config/compare/pit_0.json "
-                     "--overlay hpo/data/live_rules_sizing_v1/candidate.json --strategy live_rules --open-holdout")
+    assert first == ("uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json "
+                     "--overlay hpo/data/simple_core_v1/candidate.json --strategy simple --open-holdout")
     again = SWING.holdout_command(spec, candidate, openings=1)
-    assert again == first + ' --reopen-holdout "hpo study live_rules_sizing_v1"'
+    assert again == first + ' --reopen-holdout "hpo study simple_core_v1"'
 
 
 @pytest.mark.parametrize("opened", [0, 1])
@@ -648,7 +648,7 @@ def test_help_returns_0():
 
 
 def test_arguments_are_quoted_for_a_shell(tmp_path):
-    spec = load_study(STUDIES / "live_rules_sizing_v1.json")
+    spec = load_study(STUDIES / "simple_core_v1.json")
     for odd in ("a b", "a&b", "a^b", "a|b", "100%", "a<b", "a>b", "(a)", "a;b"):
         command = SWING.holdout_command(replace(spec, overlays=(f"cfg/{odd}.json",)), Path("hpo/data/x/candidate.json"), openings=0)
         assert f'--overlay "cfg/{odd}.json" ' in command, odd
@@ -687,15 +687,13 @@ def test_errors_are_one_line(fake, tmp_path):
 
 # --- the shipped files -------------------------------------------------------------------------------------------------
 def test_examples_valid():
-    sizing = load_study(STUDIES / "live_rules_sizing_v1.json")
-    assert (sizing.strategy, sizing.overlays, list(sizing.params)) == (
-        "live_rules", ("backtest/config/compare/pit_0.json",), ["sizing.minNewOrderInr", "sizing.minAdjustmentInr"])
-    assert sizing.caps["postTax.maxDrawdown"] == {"min": -0.35}
-    assert {"exposure.investedShare", "exposure.longestCashSessions"} <= set(sizing.caps)  # the default caps are kept
+    """The shipped studies. live_rules_sizing_v1 (the two minimum orders) is retired: minimum orders are account.json's."""
+    assert sorted(path.name for path in STUDIES.glob("*.json")) == ["simple_core_v1.json"]
     simple = load_study(STUDIES / "simple_core_v1.json")
     assert (simple.strategy, simple.overlays, list(simple.params)) == (
         "simple", ("backtest/config/simple.json",), ["topN", "lookback", "keepRank", "volAdjustDays"])
-    for spec in (sizing, simple):
+    assert {"exposure.investedShare", "exposure.longestCashSessions"} <= set(simple.caps)  # the default caps are kept
+    for spec in (simple,):
         assert (spec.goal, spec.sampler, spec.tries, spec.seed, spec.workers) == ("windows.medianExcess", "tpe", 120, 1, 8)
         check_overlays(spec.strategy, list(spec.overlays))
         limits, space = study_spaces(spec, SwingTunable())

@@ -1,7 +1,7 @@
 """live_rules: the app's own targets (`python -m app.analyst.signals --as-of`) through LiveRules.targets on every rebalance date of the
-synthetic world, the compat and single selection paths, and a session-by-session run that equals the old engine's stored run
-(tests/backtest/engine/golden.json) day for day, with and without the owner's restart, and the same sessions run through the app's own
-state files and commit()."""
+synthetic world, the compat and single selection paths, and a session-by-session run under the risk manager that equals the stored
+run (tests/backtest/engine/golden.json) day for day, with and without the simulated owner's restart, and the same sessions run
+through the app's own state files and commit()."""
 
 import copy
 import json
@@ -15,18 +15,17 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import regime
-from app.risk import common as risk_common
-from app.risk import nav
-from app.risk import run as risk_run
-from app.risk.common import TABLES, Account
+from app.live import run as live_run
 from app.shared.clock import IST
-from app.strategy.live_rules import LiveRules
+from app.shared.record import NAV_COLS
+from app.strategy.context import TABLES, Account
+from app.strategy.live_rules import LiveRules, rules
 from backtest import pit, surv_proxy
 from backtest.engine.feed import Feed
 from marketdata.core.calendar import Calendar, rebalance_dates
 from portfolio.sim import SimLedger
-from tests.backtest.engine.test_golden import assert_same
-from tests.backtest.helpers import BUCKETS, RISK_CFG, Engine, Membership, World, digest
+from tests.backtest.engine.test_golden import GOLDEN, assert_same
+from tests.backtest.helpers import BUCKETS, RISK_CFG, Engine, Membership, World, account, digest
 
 HERE = Path(__file__).parent
 OLD_TARGETS = json.loads((HERE / "old_core.json").read_text(encoding="utf-8"))["targets"]  # read before the cwd changes
@@ -49,7 +48,7 @@ class TargetsCase(World):
         self.assertEqual(self.risk["buckets"], list(BUCKETS))
 
     def rules(self, single_path: bool = False) -> LiveRules:
-        return LiveRules(self.risk, self.cfg, None, single_path)
+        return LiveRules(self.risk, self.cfg, single_path)
 
     def at(self, d: str, feed: Feed | None = None) -> SimpleNamespace:
         return view_at(feed or self.feed, self.cal, d)
@@ -218,17 +217,16 @@ class Recording(LiveRules):
 
 
 class Sessions(Engine):
-    """LiveRules driven one session at a time by the engine in compat equals the old engine's stored run (golden.json) day for day,
-    and each Decision agrees with the signal it carries."""
+    """LiveRules driven one session at a time by the engine in compat, under the risk manager, equals the stored run (golden.json)
+    day for day, and each Decision agrees with the signal it carries."""
 
-    def run_rules(self, restart_after: int | None = None, end: str | None = None):
-        lr = Recording(self.risk, self.cfg, restart_after, single_path=False)
-        r, ledger = self.new(strategy=lr, end=end or self.end, keep_signals=True)
+    def run_rules(self, end: str | None = None, **kw):
+        lr = Recording(self.risk, self.cfg, single_path=False)
+        r, ledger = self.new(strategy=lr, end=end or self.end, keep_signals=True, **kw)
         return lr, r, ledger
 
     def assert_same(self, case: str, lr: LiveRules, r, ledger) -> None:
         assert_same(self, case, r, ledger)
-        self.assertEqual(lr.restarts, r.restarts)
         for dec, sig in zip(lr.decisions, r.signals, strict=True):
             self.assertEqual(dec.warnings, sig["warnings"])
             self.assertEqual([(o.ticker, o.bucket, o.side, o.qty, o.reason, o.priority) for o in dec.orders],
@@ -241,49 +239,40 @@ class Sessions(Engine):
         self.assertGreater(len(r.fills), 10)  # not vacuous: it trades, sells and buys
         self.assertEqual(set(r.fills.side), {"BUY", "SELL"})
         self.assertTrue(any(s["weekly"]["included"] for s in r.signals))
-        self.assertGreaterEqual(len({s["ladder"]["rung"] for s in r.signals}) + len({s["regime"]["active"] for s in r.signals}), 3)
+        self.assertGreaterEqual(len({s["regime"]["active"] for s in r.signals}), 2)
 
-    def tighten_ladder(self) -> None:
-        self.risk["ladder"]["levels"] = [{"drawdownPct": d, "maxInvestedPct": m} for d, m in ((0.004, 0.75), (0.008, 0.5), (0.012, 0.25), (0.016, 0.0))]
-        risk_common.validate(self.risk, "run")
+    def test_stops_for_every_held_ticker_and_on_every_buy(self):
+        """Decision.stops holds every held ticker with a stop, in raw price (close x adjusted stop / adjusted close); every BUY
+        carries a stop: the entry stop for a new name, the held stop for a top-up; sells carry none."""
+        lr, r, _ = self.run_rules()
+        buys = 0
+        for dec, sig in zip(lr.decisions, r.signals, strict=True):
+            with self.subTest(sig["asOf"]):
+                with_stop = {p["ticker"]: p for p in sig["positions"] if p["stopPrice"] is not None}
+                self.assertEqual(set(dec.stops), set(with_stop))
+                for t, p in with_stop.items():  # stopDistancePct is (adj - stop) / adj, rounded to 4 places
+                    self.assertAlmostEqual(dec.stops[t], p["closeInr"] * (1 - p["stopDistancePct"]), delta=p["closeInr"] * 1e-4)
+                for o, a in zip(dec.orders, sig["actions"], strict=True):
+                    if o.side == "SELL":
+                        self.assertIsNone(o.stop)
+                        continue
+                    buys += 1
+                    self.assertIsNotNone(o.stop)
+                    self.assertGreater(o.stop, 0)
+                    self.assertLess(o.stop, a["refPriceInr"])
+                    if a["kind"] == "ENTRY":
+                        self.assertEqual(o.stop, a["detail"]["stopPriceAtEntry"])
+                    else:
+                        self.assertEqual(o.stop, dec.stops[o.ticker])
+        self.assertGreater(buys, 5)  # not vacuous
+        self.assertTrue(any(dec.stops for dec in lr.decisions))
 
-    def test_restart_counts_the_sessions_it_has_seen(self):
-        self.tighten_ladder()
-        self.risk["sizing"].update(minNewOrderPct=None, minAdjustmentPct=None)  # the old replay was recorded with the rupee-only minimum
-        lr, r, ledger = self.run_rules(restart_after=20, end=self.days[850])
+    def test_the_owner_restart_run_equals_the_stored_run(self):
+        case = GOLDEN["ownerRestart"]["inputs"]
+        lr, r, ledger = self.run_rules(end=case["end"], acct=account(drawdown=case["drawdown"]), restart_after=case["restartAfter"])
         self.assert_same("ownerRestart", lr, r, ledger)
-        locked = [s["asOf"] for s in r.signals if s["ladder"]["flatLocked"]]
-        self.assertTrue(locked and lr.restarts, "the tightened ladder must flat-lock and restart in this world")
-        self.assertGreaterEqual(self.days.index(lr.restarts[0]) - self.days.index(locked[0]), 20)
-        self.assertIs(next(s for s in r.signals if s["asOf"] == lr.restarts[0])["ladder"]["flatLocked"], False)  # in effect that day
-
-    def test_without_a_restart_a_flat_locked_ladder_only_sells(self):
-        self.tighten_ladder()
-        lr, r, _ = self.run_rules(end=self.days[850])
-        locked = [s["asOf"] for s in r.signals if s["ladder"]["flatLocked"]]
-        self.assertTrue(locked, "the tightened ladder must flat-lock in this world")
-        self.assertEqual(lr.restarts, [])
-        after = r.fills[r.fills.trade_date > locked[0]]
-        self.assertTrue((after.side == "SELL").all())
-
-    def test_the_restart_rule_waits_for_the_lock_age_and_the_regime_recovery(self):
-        lr = LiveRules(self.risk, self.cfg, 20, single_path=False)
-        weeks = self.risk["ladder"]["reRisk"]["consecutiveWeeks"]
-        good = list(self.risk["ladder"]["reRisk"]["regimes"])[:1] * weeks
-        bad = good[:-1] + ["BEAR"]
-        self.assertNotIn("BEAR", self.risk["ladder"]["reRisk"]["regimes"])
-        lr.state["ladder"], lr._lock, lr._sessions = {"flatLocked": True, "flatLockedSince": self.days[10]}, (self.days[10], 5), 25
-        self.assertTrue(lr._restart_due(good))
-        self.assertFalse(lr._restart_due(["WEAK"] + bad))  # the regime has not recovered
-        self.assertFalse(lr._restart_due(good[:-1]))  # not enough weeks of history
-        lr._sessions = 24
-        self.assertFalse(lr._restart_due(good))  # 19 sessions since the lock: too soon
-        lr._sessions = 25
-        lr._lock = (self.days[9], 5)
-        self.assertFalse(lr._restart_due(good))  # the lock this strategy saw is not the ladder's current one
-        for ladder in (None, {"flatLocked": False, "flatLockedSince": None}, {"flatLocked": True, "flatLockedSince": None}):
-            lr.state["ladder"], lr._lock = ladder, (self.days[10], 5)
-            self.assertFalse(lr._restart_due(good), ladder)
+        self.assertTrue(r.restarts)
+        self.assertFalse(hasattr(lr, "restarts"))  # the restart is the simulated owner's, in the loop: the strategy has no ladder
 
 
 class ThroughFiles(Engine):
@@ -297,30 +286,30 @@ class ThroughFiles(Engine):
         """decide() replaced, for the run inside the `with`, by one that reads and commits its state through `folder` (inside the
         cwd: the app refuses paths outside it) and keeps the NAV rows as the record would (one per day), and records, per session,
         LiveRules' in-memory state and NAV history beside what the files and the kept rows gave."""
-        real = risk_run.decide
+        real = rules.decide
         self.kept_navs: list[dict] = []
 
         def decide(ctx, pf, st, navs, flows, bench, regimes, run_id, untracked):
-            kept = pd.DataFrame(self.kept_navs, columns=nav.NAV_COLS)
+            kept = pd.DataFrame(self.kept_navs, columns=NAV_COLS)
             ref = Account(pf.name, folder / "state", kept, folder / "signals", pf.book, pf.cash)
-            on_disk = risk_run.load_state(ref.state)
+            on_disk = live_run.load_state(ref.state)
             sessions.append((ctx.asof, st, navs, on_disk, kept))
             out = real(ctx, ref, on_disk, kept, flows, bench, regimes, run_id, untracked)
-            risk_run.commit(ref, out, datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
+            live_run.commit(ref, out, out["signal"], datetime.fromisoformat(ctx.asof).replace(hour=21, tzinfo=IST))  # the session's evening
             self.kept_navs = [r for r in self.kept_navs if r["date"] != ctx.asof] + [out["nav_row"]]
             return out
 
-        return patch.object(risk_run, "decide", decide)
+        return patch.object(rules, "decide", decide)
 
     def assert_same_state(self, memory: dict, on_disk: dict, msg: str) -> None:
         for name in TABLES:  # row labels aside: decide()'s tables keep the labels of the rows it kept, a load numbers them from 0
             pd.testing.assert_frame_equal(memory[name].reset_index(drop=True), on_disk[name], obj=f"{msg} {name}")
-        self.assertEqual(memory["ladder"], on_disk["ladder"], msg)
+        self.assertEqual(set(memory), set(on_disk), msg)
 
     def check(self) -> tuple[list, object]:
-        fast = LiveRules(self.risk, self.cfg, None, single_path=False)
+        fast = LiveRules(self.risk, self.cfg, single_path=False)
         r_fast, _ = self.new(strategy=fast, keep_signals=True)
-        slow, sessions, folder = LiveRules(self.risk, self.cfg, None, single_path=False), [], Path("reference")
+        slow, sessions, folder = LiveRules(self.risk, self.cfg, single_path=False), [], Path("reference")
         with self.through_files(folder, sessions):
             r_slow, _ = self.new(strategy=slow, keep_signals=True)
         self.assertEqual(len(sessions), len(r_fast.nav))
@@ -336,8 +325,8 @@ class ThroughFiles(Engine):
             self.assert_same_state(st, on_disk, asof)
             # the values must agree; the record's history has its own dtypes (all float, an Int64 rung)
             pd.testing.assert_frame_equal(navs, navs_on_disk, check_dtype=False, obj=f"{asof} nav")
-        self.assert_same_state(fast.state, risk_run.load_state(folder / "state"), "after the last session")
-        pd.testing.assert_frame_equal(fast._navs(), pd.DataFrame(self.kept_navs, columns=nav.NAV_COLS), check_dtype=False,
+        self.assert_same_state(fast.state, live_run.load_state(folder / "state"), "after the last session")
+        pd.testing.assert_frame_equal(fast._navs(), pd.DataFrame(self.kept_navs, columns=NAV_COLS), check_dtype=False,
                                       obj="nav after the last session")
         self.assertEqual(sorted(p.name for p in (folder / "signals").glob("signals_*.json")), [f"signals_{s['asOf']}.json" for s in r_slow.signals])
         return sessions, r_fast
@@ -345,7 +334,7 @@ class ThroughFiles(Engine):
     def test_in_memory_run_equals_the_run_through_the_apps_commit(self):
         sessions, r = self.check()
         self.assertGreater(len(r.fills), 10)  # the comparison is not vacuous
-        self.assertGreaterEqual(len({s["ladder"]["rung"] for s in r.signals}) + len({s["regime"]["active"] for s in r.signals}), 3)
+        self.assertGreaterEqual(len({s["regime"]["active"] for s in r.signals}), 2)
         self.assertTrue(any(len(on_disk["positions"]) for _, _, _, on_disk, _ in sessions))  # the state tables round-trip rows, not only headers
 
 

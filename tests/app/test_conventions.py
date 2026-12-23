@@ -4,6 +4,7 @@ on every suppression and the network guard in every suite. Reads files and parse
 packages, so it runs in the root suite and covers app, backtest, hpo and marketdata."""
 
 import ast
+import contextlib
 import io
 import json
 import re
@@ -11,13 +12,15 @@ import sys
 import tokenize
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
-# The docs that describe the repo as it is, with the analyst and risk TDDs, whose claims about the shipped files must hold too.
+# The docs that describe the repo as it is, with the analyst TDD, whose claims about the shipped files must hold too.
 # ADRs and doc/backtest/history.md are records as written.
 DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
         "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/portfolio/guide.md",
-        "doc/portfolio/architecture.md", "doc/Stock_Analyst_TDD.md",
-        "doc/Risk_Manager_TDD.md"]
+        "doc/portfolio/architecture.md", "doc/risk/guide.md", "doc/risk/architecture.md", "doc/strategy/live_rules.md",
+        "doc/Stock_Analyst_TDD.md"]
 # Files allowed to write directly (CONVENTIONS §3), each with its reason.
 RAW_WRITERS = {
     "app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file",
@@ -86,7 +89,7 @@ def _claims(doc: str, n: int, line: str) -> list[str]:
             found.append(f"{where}: a pytest command that names no test path")
         found += [f"{where}: {a}: no such path" for i, a in enumerate(args)  # tests/<component> is a placeholder
                   if (a.startswith("tests/") or (i and args[i - 1] == "-c")) and "<" not in a and not (REPO / a.split("::")[0]).exists()]
-    for m in re.finditer(r"`((?:app|backtest|hpo|portfolio)(?:\.[A-Za-z_]\w*)+)", line):
+    for m in re.finditer(r"`((?:app|backtest|hpo|portfolio|risk)(?:\.[A-Za-z_]\w*)+)", line):
         name = m.group(1)
         if name.rsplit(".", 1)[1] not in FILE_SUFFIXES and not _resolves(name):
             found.append(f"{where}: `{name}` is not a module or a name defined in one")
@@ -97,8 +100,7 @@ def test_doc_claims():
     """The docs say nothing false about the shipped files (no "ships with" values, no test counts, the placeholders flag only
     as a refusal, the calendar not empty) and every command and code name they give exists (D-15, SE-3). The calendar is the
     market data store's now, not a shipped file."""
-    for name in ("analyst.json", "risk.json"):
-        assert isinstance(json.loads((REPO / "app/config" / name).read_text(encoding="utf-8"))["placeholders"], bool), name
+    assert isinstance(json.loads((REPO / "app/config/analyst.json").read_text(encoding="utf-8"))["placeholders"], bool)  # its one place
     problems = []
     for doc in DOCS:
         for n, line in enumerate((REPO / doc).read_text(encoding="utf-8").splitlines(), 1):
@@ -151,7 +153,7 @@ def test_raw_writes():
     """app/, backtest/, marketdata/ and portfolio/ write only through app/fileio.py or its copies, marketdata/files.py and
     portfolio/files.py (atomic, retried, named in errors), apart from RAW_WRITERS (CONVENTIONS §3)."""
     found = []
-    for top in ("app", "backtest", "marketdata", "portfolio"):
+    for top in ("app", "backtest", "marketdata", "portfolio", "risk"):  # risk writes only its SQLite file, through sqlite3
         for f in sorted((REPO / top).rglob("*.py")):
             path = f.relative_to(REPO).as_posix()
             if path not in RAW_WRITERS and ".venv" not in f.parts:
@@ -190,15 +192,29 @@ def test_the_portfolios_copies_keep_apps_exit_codes_and_charges():
     cost formula (ADR portfolio-0011): the same codes, and the same charges for both sides on a spread of order values."""
     from app import cli
     from app.analyst import costs
-    from app.analyst.common import load_config
+    from app.analyst.common import load_base
     from portfolio import errors
     from portfolio.core import charges
 
     assert (errors.OK, errors.FAILED, errors.BUSY, errors.GATE) == (cli.OK, cli.FAILED, cli.BUSY, cli.GATE)
     assert [errors.exit_code(e("x")) for e in (errors.Busy, errors.Gate, errors.Refused, ValueError)] == [2, 3, 1, 1]
-    c = load_config()["costs"]
+    c = load_base()["costs"]
     for n in (0.0, 1.0, 99.5, 2_000.0, 20_000.0, 123_456.78, 5_000_000.0):
         assert (charges.buy_charges(c, n), charges.sell_charges(c, n)) == (costs.buy_charges(c, n), costs.sell_charges(c, n)), n
+
+
+def test_the_risk_managers_copy_keeps_apps_exit_codes():
+    """risk/errors.py is the standalone risk manager's copy of app/cli.py's exit codes it uses (0 and 1: it takes no lock and
+    waits on nothing) and parser (standalone like the portfolio, ADR portfolio-0011): the same codes, and the parser's usage error
+    is 1 and --help 0."""
+    from app import cli
+    from risk import errors
+
+    assert (errors.OK, errors.FAILED) == (cli.OK, cli.FAILED)
+    for argv, code in ((["--bogus"], errors.FAILED), (["--help"], errors.OK)):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit) as done:
+            errors.parser("risk").parse_args(argv)
+        assert done.value.code == code
 
 def _sources(*tops: str) -> list[tuple[str, str]]:
     """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
@@ -231,29 +247,30 @@ def _layer_breaks(path: str, source: str) -> list[str]:
     if path == "app/cli.py":
         bad = {n for n in names if n.split(".")[0] not in sys.stdlib_module_names}
     elif top == "app":  # app imports none of the others, unless the Dockerfiles copy that package
-        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata", "portfolio"} - copied}
-    elif top == "backtest":
-        bad = {n for n in names if n.split(".")[0] == "hpo"}
+        bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo", "marketdata", "portfolio", "risk"} - copied}
+    elif top == "backtest":  # the risk manager through its pure core only (risk.adapters and risk.api read the live record and store)
+        bad = {n for n in names if n.split(".")[0] == "hpo" or (n.split(".")[0] == "risk" and n != "risk" and not _within(n, ("risk.core",)))}
     elif top == "marketdata":  # at most app.cli and app.fileio
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"} or (n.split(".")[0] == "app" and not _within(n, ("app.cli", "app.fileio")))}
-    elif top == "portfolio":  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
+    elif top in ("portfolio", "risk"):  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
         bad = {n for n in names if n.split(".")[0] in {"app", "backtest", "hpo"}
                or (n.split(".")[0] == "marketdata" and n != "marketdata" and not _within(n, ("marketdata.api",)))}
     else:
         bad = set()
-    if top in ("app", "backtest", "hpo"):  # the portfolio through its public API, adapters, simulator and pure core only
+    if top in ("app", "backtest", "hpo", "risk"):  # the portfolio through its public API, adapters, simulator and pure core only
         bad |= {n for n in names if n.split(".")[0] == "portfolio" and n != "portfolio"
                 and not _within(n, ("portfolio.api", "portfolio.adapters", "portfolio.sim", "portfolio.core"))}
     return [f"{path}: imports {n}" for n in sorted(bad)]
 
 
 def test_layers():
-    """Imports go one way, hpo -> backtest -> app; app/cli.py is stdlib only; marketdata/ uses at most app.cli and app.fileio;
+    """Imports go one way, hpo -> backtest -> app; backtest reaches the risk manager through risk.core only; app/cli.py is stdlib
+    only; marketdata/ uses at most app.cli and app.fileio;
     portfolio/ nothing from app, backtest or hpo and marketdata only through marketdata.api (its own rules are in
     tests/portfolio/test_boundary.py); the
     others reach the portfolio through portfolio.api, its adapters, its simulator and its pure core, never its store, services or
     config."""
-    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") for b in _layer_breaks(path, source)] == []
+    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk") for b in _layer_breaks(path, source)] == []
 
 
 def test_layers_catch_what_they_check():
@@ -264,13 +281,18 @@ def test_layers_catch_what_they_check():
            ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/x.py", "from app.cli import Busy"), ("marketdata/x.py", "from app import shared"),
            ("portfolio/x.py", "from marketdata.errors import Busy"), ("portfolio/x.py", "from marketdata.services import schedule"),
            ("app/x.py", "from portfolio.store import replay"), ("app/x.py", "from portfolio import config"),
-           ("backtest/x.py", "import portfolio.services.sync")]
+           ("backtest/x.py", "import portfolio.services.sync"), ("risk/x.py", "from app.cli import Busy"), ("risk/x.py", "import backtest"),
+           ("risk/x.py", "from hpo.core import files"), ("risk/x.py", "from portfolio.store.sqlite import SqliteStore"),
+           ("risk/x.py", "from marketdata.storage import lock"), ("backtest/x.py", "from risk import api"),
+           ("backtest/x.py", "import risk.adapters.portfolio")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
     good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
             ("portfolio/x.py", "from portfolio.errors import Busy"), ("portfolio/x.py", "from marketdata.api import Busy, MarketData"),
             ("marketdata/x.py", "from app.fileio import write_text_atomic"),
-            ("app/x.py", "from portfolio.api import Event, open_portfolio"), ("backtest/x.py", "from portfolio.core.lots import Lot")]
+            ("app/x.py", "from portfolio.api import Event, open_portfolio"), ("backtest/x.py", "from portfolio.core.lots import Lot"),
+            ("risk/x.py", "from risk.errors import Refused"), ("risk/x.py", "from portfolio.api import open_portfolio"),
+            ("backtest/x.py", "from risk.core.manager import review")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
 
@@ -289,7 +311,7 @@ def _literal_exits(path: str, source: str) -> list[str]:
 
 def test_no_literal_exit():
     """Exit codes come from app/cli.py (CONVENTIONS §1): no sys.exit(<int>) or SystemExit(<int>) anywhere else."""
-    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio") if path != "app/cli.py"
+    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk") if path != "app/cli.py"
             for e in _literal_exits(path, source)] == []
 
 
@@ -315,7 +337,7 @@ def _suppressions_without_reason(path: str, source: str) -> list[str]:
 
 def test_exceptions_have_reasons():
     """Every suppression gives its reason at the site: a `# noqa: <CODE> <reason>` comment, or a reason in an allowlist here."""
-    assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "tests")
+    assert [s for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk", "tests")
             for s in _suppressions_without_reason(path, source)] == []
     assert all(isinstance(reason, str) and reason.strip() for reason in RAW_WRITERS.values())
 
@@ -330,7 +352,7 @@ def test_exceptions_have_reasons_catch_what_they_check():
 def test_suites_use_netguard():
     """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
     suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")))
-    assert [s.name for s in suites] == ["app", "backtest", "hpo", "marketdata", "portfolio"]
+    assert [s.name for s in suites] == ["app", "backtest", "hpo", "marketdata", "portfolio", "risk"]
     for suite in suites:
         conftest = suite / "conftest.py"
         assert conftest.is_file(), suite
@@ -342,7 +364,7 @@ def test_every_image_with_marketdata_finds_the_store_at_the_market_images_path()
     user created with --no-create-home."""
     home = re.compile(r"^\s*(?:ENV\s+)?MARKETDATA_HOME=(\S+)", re.M)
     images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY marketdata ", f.read_text(encoding="utf-8"), re.M)}
-    assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.risk", "Dockerfile.portfolio"} <= set(images)
+    assert {"Dockerfile.market", "Dockerfile.analyst", "Dockerfile.live", "Dockerfile.portfolio"} <= set(images)
     assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/marketdata"] for name in images}
 
 
@@ -351,7 +373,7 @@ def test_every_image_with_the_portfolio_finds_the_record_at_one_path():
     never in the home of a user created with --no-create-home."""
     home = re.compile(r"^\s*(?:ENV\s+)?PORTFOLIO_HOME=(\S+)", re.M)
     images = {f.name: f.read_text(encoding="utf-8") for f in REPO.glob("Dockerfile*") if re.search(r"^COPY portfolio ", f.read_text(encoding="utf-8"), re.M)}
-    assert {"Dockerfile.analyst", "Dockerfile.risk", "Dockerfile.portfolio"} <= set(images)
+    assert {"Dockerfile.analyst", "Dockerfile.live", "Dockerfile.portfolio"} <= set(images)
     assert {name: home.findall(text) for name, text in images.items()} == {name: ["/data/portfolio"] for name in images}
 
 

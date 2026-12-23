@@ -21,7 +21,7 @@ from portfolio.api import Busy as RecordBusy  # the standalone portfolio's own B
 
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
 FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
-LOGS = Path("app/data/logs")  # where a stage logs until its config is read (every shipped config names this folder)
+LOGS = Path("app/data/logs")  # where a stage logs until its config is read (analyst.json names this folder for every stage)
 
 
 @dataclass(frozen=True)

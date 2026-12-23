@@ -1,5 +1,5 @@
 """The engine's broker: with every model off it fills as the old engine's fills.execute did (its output stored in old_core.json) and
-as the live shadow portfolio's app.risk.shadow.apply does; with the volume cap or a circuit lock the rest spills to later sessions
+as the live shadow portfolio's app.live.shadow.apply does; with the volume cap or a circuit lock the rest spills to later sessions
 as a remainder that a new order replaces, so a STOP re-issued daily never oversells."""
 
 import json
@@ -14,20 +14,21 @@ import numpy as np
 import pandas as pd
 
 from app.analyst import common, costs
-from app.risk import shadow
-from app.risk.common import Account, Context
+from app.live import shadow
 from app.shared import record
 from app.shared.market import COLS
 from app.strategy.base import Order
+from app.strategy.context import Account, Context
 from backtest import pit
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
 from portfolio.sim import SimLedger
+from tests.app.live_helpers import limits
 from tests.backtest.helpers import PitStore, bars, weekdays
 
-COSTS = common.load_config()["costs"]  # read before any test changes the working directory
+COSTS = common.load_base()["costs"]  # read before any test changes the working directory
 DAYS = weekdays("2024-01-01", 40)  # DAYS[0] is a Monday
 CAPITAL = 100000.0
 OFF = Models(COSTS)
@@ -140,7 +141,7 @@ class CostParity(unittest.TestCase):
 
 
 class ShadowParity(unittest.TestCase):
-    """Models off, the broker and ledger equal the live shadow portfolio (app.risk.shadow.apply on its files) day by day, on scripted
+    """Models off, the broker and ledger equal the live shadow portfolio (app.live.shadow.apply on its files) day by day, on scripted
     signals: fills, book, cash and warnings."""
 
     BUCKETS = {"LargeCap": ["L1", "L2"], "MidCap": ["M1", "M2"], "SmallCap": ["S1", "S2", "S3"]}
@@ -194,7 +195,7 @@ class ShadowParity(unittest.TestCase):
         seen, prev = {"fills": 0, "NO_OPEN": 0, "SHORTFALL": 0}, None
         for i, day in enumerate(self.days[:-1]):
             self.store.asof = day
-            ctx = Context(self.cfg, day, None, self.store, LOG, {})
+            ctx = Context(self.cfg, day, None, self.store, LOG, {}, limits=lambda: limits(100000.0))
             pf = shadow.apply(ctx, f"run-{day}")
             new, warns, cash = session(broker, ledger, day, OpenOnly(feed))
 

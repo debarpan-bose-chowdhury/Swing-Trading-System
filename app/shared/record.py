@@ -113,7 +113,7 @@ def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, 
     tag = _tag(run_id)
     execution = signal["executionDate"]
     expires = (date.fromisoformat(execution) + timedelta(days=carry_days)).isoformat()
-    intent_source = "SIMULATED" if record.name == SHADOW else "MANUAL"
+    intent_source = "MANUAL" if record.name == LIVE else "SIMULATED"  # the shadow and the paper portfolios are simulated
     run_id = f"{run_id}-{record.name}"  # the events carry their run row's id
 
     def build(rec: Record) -> list[Event]:
@@ -129,7 +129,8 @@ def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, 
                             {"closes": priced, "positionsValue": float(nav_row["positions_value"]), "nav": float(nav_row["nav"]),
                              "flow": float(nav_row["flow"]), "twrIndex": float(nav_row["twr_index"]), "cash": float(nav_row["cash"]),
                              "benchClose": float(nav_row["bench_close"]), "activeRegime": str(nav_row["active_regime"]),
-                             "rung": int(nav_row["rung"]), "rebalance": bool(rebalance)}, "MANUAL", run_id))
+                             "rung": None if nav_row.get("rung") is None else int(nav_row["rung"]), "rebalance": bool(rebalance)},
+                            "MANUAL", run_id))
         return events
 
     return record.record_with(build, RunRecord(run_id, "risk", started, finished, "ok", {"day": asof, "actions": len(pairs)}))

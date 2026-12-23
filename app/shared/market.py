@@ -8,7 +8,7 @@ gate (busy_as), and NoStore (no store yet), which no retry fixes."""
 import functools
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -117,3 +117,22 @@ def missing(md: MarketData, day: str, now: datetime) -> list[str]:
     if not st.stale and (last is None or last < day):
         lines.append(f"market data holds stock bars through {last or 'no session'}, not {day} yet")
     return lines
+
+
+# --- trading-day arithmetic ---------------------------------------------------------------------------------------
+def next_trading_day(cal: Calendar, day: date) -> date:
+    day += timedelta(days=1)
+    while not cal.is_trading_day(day):
+        day += timedelta(days=1)
+    return day
+
+
+def add_trading_days(cal: Calendar, day: date, n: int) -> date:
+    for _ in range(n):
+        day = next_trading_day(cal, day)
+    return day
+
+
+def trading_days_between(cal: Calendar, a: str, b: str) -> int:
+    """Trading days in (a, b]."""
+    return len(cal.days(date.fromisoformat(a) + timedelta(days=1), date.fromisoformat(b))) if a < b else 0

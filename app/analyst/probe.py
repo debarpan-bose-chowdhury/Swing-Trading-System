@@ -9,7 +9,7 @@ import sys
 
 from app import cli
 from app.analyst import secrets
-from app.analyst.common import check_stage, load_config
+from app.analyst.common import check_stage, load_base
 from portfolio.adapters.angelone import BROKER_SECRETS, EXPECTED, AngelOne, BrokerError, LoginFailed
 
 
@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     log = logging.getLogger("analyst.probe")
     try:
-        broker = AngelOne(load_config(), secrets.load(BROKER_SECRETS), log)
+        broker = AngelOne(load_base(), secrets.load(BROKER_SECRETS), log)
         broker.login()
     except (ValueError, LoginFailed) as e:
         print(f"probe: FAILED {e}", file=sys.stderr)

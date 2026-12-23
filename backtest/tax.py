@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 
 import pandas as pd
 
-from app.risk.tax import fy
+from app.report.tax import fy
 from portfolio.core.lots import Lot, holding_is_long, reduce_fifo
 
 

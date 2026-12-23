@@ -1,8 +1,10 @@
 """Plain-data tunable settings of a strategy: a setting's hard limits and the config paths it writes, linear constraints between
 settings, and the helpers that write and read those paths in a risk or analyst config.
 
-A path is dotted: "*" matches every key at that level, a number indexes a list ("ladder.levels.0.drawdownPct"). Nothing here
-imports the HPO engine; as_plain gives the plain shape it reads.
+A path is dotted: "*" matches every key at that level, a number indexes a list ("stops.clampPct.LargeCap.0"). A setting writes
+only the strategy's own values (owned: inside its class's STRATEGY_KEYS, app/strategy/values.py), never an account limit, which
+is account.json's. The target names stay "risk" and "analyst", the two parts of a values file. Nothing here imports the HPO
+engine; as_plain gives the plain shape it reads.
 """
 
 from dataclasses import dataclass
@@ -102,6 +104,23 @@ def read_value(cfg: dict, paths) -> Any:
     if any(v != values[0] for v in values[1:]):
         raise ValueError(f"{', '.join(paths)} disagree: " + ", ".join(f"{where}={v!r}" for where, v in found.items()))
     return values[0]
+
+
+def owned(target: str, path: str, strategy_keys) -> bool:
+    """True when the dotted path of config target lies inside one of strategy_keys' (config, dotted path) subtrees, matched
+    literally: a "*" where a key's path names a key matches nothing, so a path that may reach outside the subtree is not owned."""
+    segs = path.split(".")
+    for part, key in strategy_keys:
+        head = key.split(".")
+        if part == target and segs[:len(head)] == head and len(segs) >= len(head):
+            return True
+    return False
+
+
+def unowned(params, strategy_keys) -> list[str]:
+    """"<key> -> <target>.<path>" for every path of params that is not a strategy value (owned): an account limit (name caps,
+    heat, cash buffer, minimum orders, drawdown) is account.json's, and a tunable setting never writes it."""
+    return [f"{p.key} -> {p.target}.{path}" for p in params for path in p.paths if not owned(p.target, path, strategy_keys)]
 
 
 def as_plain(params, constraints) -> tuple[list[dict], list[dict]]:

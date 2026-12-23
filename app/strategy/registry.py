@@ -12,7 +12,7 @@ CLASSES: dict[str, type] = {"live_rules": LiveRules, "simple": Simple}
 def _builder(cls: type) -> Callable[[dict], Strategy]:
     def build(cfg: dict) -> Strategy:
         s = cfg["strategy"]
-        return cls(cfg["risk"], cfg["analyst"], s.get("restartAfter"), s.get("singlePath", True))
+        return cls(cfg["risk"], cfg["analyst"], s.get("singlePath", True))
 
     return build
 

@@ -18,10 +18,12 @@
 
 --signals
   Each stored app/data/risk/signals/signals_<asOf>.json is checked for: the regime against the backtest's regime for that day, the
-  weekly flag against the rebalance rule, the execution date, and the exposure caps against risk.json. The portfolio-dependent parts
-  (book, NAV, ladder state, actions) depend on your real account and are NOT compared.
+  weekly flag against the rebalance rule, the execution date, and the exposure caps against the strategy's regime caps. The
+  portfolio-dependent parts (book, NAV, ladder state, actions) depend on your real account and are NOT compared.
 
-Both sides read the same market data store (backtest.data.open_market: MARKETDATA_HOME, read-only).
+The strategy's settings are live_rules' default values (app/strategy/live_rules/values.json, live_configs): the backtest never
+reads RISK_HOME, so where the accepted live values differ from them, so may the targets. Both sides read the same market data
+store (backtest.data.open_market: MARKETDATA_HOME, read-only).
 
 Exit codes: 0 ok, 1 a parity mismatch or failure, 3 inputs missing.
 """
@@ -43,10 +45,10 @@ from app.analyst import common as analyst_common
 from app.analyst import regime, selector, signals
 from app.cli import Gate
 from app.fileio import read_json, write_text_atomic
-from app.risk import common as risk_common
-from app.risk.common import iso
+from app.live import common as live_common
 from app.shared import market
-from app.shared.clock import IST
+from app.shared.clock import IST, iso
+from app.strategy import configs as strategy_configs
 from app.strategy.live_rules import LiveRules
 from backtest import config
 from backtest import data as bt_data
@@ -74,7 +76,7 @@ class Backtest:
 
     def __init__(self, data: PitData, acfg: dict, cal: Calendar):
         self.data, self.feed, self.cal = data, Feed(data), cal
-        self.rules = LiveRules({"buckets": list(data.buckets)}, acfg, None, single_path=False)  # targets() reads only the buckets
+        self.rules = LiveRules({"buckets": list(data.buckets)}, acfg, single_path=False)  # targets() reads only the buckets
         close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
         h = regime.regime_history(close, acfg["regime"]["persistenceWeeks"], regime.windows_of(acfg), **regime.shape_of(acfg))
         h = h[[self.cal.live_rebalance_date(date.fromisoformat(d)) == date.fromisoformat(d) for d in h.date]]
@@ -286,11 +288,32 @@ def check_signals(rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
             problems.append(f"executionDate {s['executionDate']} live vs {ex} backtest")
         cap = rcfg["exposure"]["regimeCap"].get(s["regime"]["active"], 1.0)
         if s["exposure"]["regimeCap"] != cap:
-            problems.append(f"regimeCap {s['exposure']['regimeCap']} live vs {cap} in risk.json")
-        if abs(s["exposure"]["finalCap"] - min(s["exposure"]["regimeCap"], s["exposure"]["ladderCap"])) > 1e-9:
-            problems.append("finalCap is not the lower of regimeCap and ladderCap")
+            problems.append(f"regimeCap {s['exposure']['regimeCap']} live vs {cap} in the strategy's values")
+        problems += cap_problems(s)
         rows.append({"date": d, "status": "DIFF" if problems else "MATCH", "detail": problems})
     return {"rows": rows}
+
+
+def cap_problems(s: dict) -> list[str]:
+    """The exposure caps of one stored signal. Schema 2 (the live run under the risk manager): finalCap is the lower of regimeCap
+    and the review's invested cap (limits.investedCapPct), which is never above the drawdown cap (ladderCap). Schema 1: finalCap is
+    the lower of regimeCap and ladderCap, or regimeCap alone in a file written while the live run had no risk manager (ladderCap
+    null)."""
+    ex, problems = s["exposure"], []
+    if s.get("schemaVersion", 1) >= 2:
+        invested, ladder = (s.get("limits") or {}).get("investedCapPct"), ex.get("ladderCap")
+        if invested is None or ladder is None:
+            return ["a schema-2 signal without limits.investedCapPct or exposure.ladderCap"]
+        if invested > ladder + 1e-9:
+            problems.append(f"the invested cap {invested} is above the drawdown cap (ladderCap) {ladder}")
+        want, what = min(ex["regimeCap"], invested), "the lower of regimeCap and limits.investedCapPct"
+    elif ex.get("ladderCap") is None:
+        want, what = ex["regimeCap"], "regimeCap (no ladderCap in this file)"
+    else:
+        want, what = min(ex["regimeCap"], ex["ladderCap"]), "the lower of regimeCap and ladderCap"
+    if ex.get("finalCap") is None or abs(ex["finalCap"] - want) > 1e-9:
+        problems.append(f"finalCap {ex.get('finalCap')} is not {what}")
+    return problems
 
 
 def summarize(name: str, part: dict) -> list[str]:
@@ -306,6 +329,14 @@ def summarize(name: str, part: dict) -> list[str]:
             lines.append(f"  {r['date']} {r['status']} ({tag}) {detail}"[:400])
             lines += [f"    {x}" for x in r.get("explain", [])]
     return lines
+
+
+def live_configs() -> tuple[dict, dict]:
+    """(analyst, risk): live_rules' configs on its default values (the values a backtest runs with; the backtest never reads
+    RISK_HOME), the risk config's paths.risk live.json's risk folder."""
+    risk, analyst = strategy_configs.build(strategy_configs.default_values(LiveRules))
+    risk["paths"] = {"risk": live_common.load_config("parity")["paths"]["risk"]}
+    return analyst, risk
 
 
 def inputs(acfg: dict, rcfg: dict) -> dict:
@@ -333,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         cfg = config.load()
-        acfg, rcfg = analyst_common.load_config(), risk_common.load_config("run")
+        acfg, rcfg = live_configs()
         found = inputs(acfg, rcfg)
         print(
             f"parity: stored live targets {found['storedTargets']}, stored live signals {found['storedSignals']}, regime history file "

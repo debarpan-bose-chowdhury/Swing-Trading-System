@@ -123,6 +123,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--overlay FILE` | Deep-merge a partial `backtest.json` over the config; repeatable, merged in order (a later file wins). |
 | `--set KEY=VALUE` | Edit one key of the live risk or analyst config in memory, after the overlays; repeatable. |
 | `--strategy NAME` | The strategy to run (default `strategy.name`). When it changes the class away from the config's `strategy.name`, the run's label is NAME, not an overlay's `strategy.label`. |
+| `--account FILE` | Review every order against this account.json instead of `backtest.json`'s `account` (`backtest/config/accounts/default.json`); its SHA-256 is in the run's manifest and config hash. |
 | `--start D`, `--end D` | First and last simulated day (ISO dates). Default start: `window.start`, else the first known regime. Default end: the day before the holdout start. |
 | `--open-holdout` | Run through the end of the data and score the holdout (recorded, see section 6). |
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
@@ -148,19 +149,20 @@ Shipped overlays:
 | `backtest/config/compat.json` | The old engine's behaviour: `engine.compat: true`, `ledger.paise: false`, `ledger.delistGraceSessions: 0`. |
 | `backtest/config/compare/pit_0.json`, `pit_50.json`, `pit_100.json` | Point-in-time universe with a write-off share of 0, 0.5 and 1.0. |
 | `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. |
-| `backtest/config/simple.json` | The simple design (monthly 12-1 momentum over volatility, 10 names a bucket, no ATR stops, heat cap, ladder or BEAR cap). |
+| `backtest/config/simple.json` | The simple design (monthly 12-1 momentum over volatility, 10 names a bucket, no ATR stops or BEAR cap; the account's limits, heat and drawdown caps included, still apply). |
 | `backtest/config/simple_keep30.json`, `simple_no_small.json` | Stacked on `simple.json`: hold while in the top 30; no small caps. |
-| `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_ladder`, `no_stops`, `no_ladder_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`). |
+| `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_drawdown`, `no_stops`, `no_drawdown_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`; `no_drawdown` and `no_heat_cap` name an account copy in `backtest/config/accounts/`). |
 
 The simple design and its variants are settings of the `live_rules` strategy, but each sets its own `strategy.label`
 (`simple`, `simple_keep30`, `simple_no_small`; a stacked file's label wins), so their runs, files and holdout entries carry that
 label, not `live_rules` (section 6).
 
-`--set` edits the live configs only: `risk.<path>=value` or `analyst.<path>=value`. The value is read as JSON (numbers,
+`--set` edits the strategy's settings only (its values file's `risk.<path>=value` or `analyst.<path>=value`); an account limit
+(minimum order, name caps, heat cap, drawdown) is changed with an account copy and `--account FILE`. The value is read as JSON (numbers,
 `true`/`false`, `null`, lists, objects), otherwise as text. Examples:
 
 ```
---set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500
+--set risk.sizing.riskPerPositionPct=0.01
 --set analyst.selector.momentumSkipDays=21
 ```
 
@@ -188,8 +190,52 @@ uv run --project backtest python -m backtest.run --overlay backtest/config/simpl
 
 An argument with a wildcard (`*` or `?`) is refused (cmd passes it on unexpanded): give the folder or list the files. A path that
 does not exist is refused by name. `--overlay` takes files only. Two cases may not share a file name. `--compare` never opens the holdout and does not take `--losses`. If a case makes no
-fills, the table says so: the live sizing minimums may stop every order at the backtest's capital; re-run with lower
-minimums (`--set risk.sizing.minNewOrderInr=3000 --set risk.sizing.minAdjustmentInr=1500`).
+fills, the table says so: the account's minimum orders may stop every order at the backtest's capital; re-run with an account
+copy whose `minOrder` is lower (`--account FILE`).
+
+
+### 5.1 Drawdown rule comparison
+
+`--compare` runs overlays under one account, so the drawdown rules are compared with one run per account file. The five files in
+`backtest/config/accounts/compare_drawdown/` are `default.json` with only `drawdown` (and, in `cushion_vol20`, `volatilityCap`) changed; a test keeps them so:
+
+| File | Drawdown rule |
+|---|---|
+| `none.json` | a cushion that never binds (99% / 100, as `no_drawdown.json`) |
+| `steps.json` | steps: 10/15/20/25% drawdown -> 75/50/25/0% invested, a rung back up per week after 2 weeks |
+| `cushion.json` | the default cushion: max drawdown 30%, multiplier 3.33 |
+| `cushion_m5.json` | the cushion with multiplier 5 |
+| `cushion_vol20.json` | the cushion plus the volatility cap: 20% a year over 60 days |
+
+The multiplier sets where the cushion starts to sell: cap = m × (30% − drawdown) ÷ (1 − drawdown), so with 3.33 (3.33 × 30% just
+under 1) any dip below a new high cuts the cap under 100% and makes small sells often, while with 5 the cap stays at 100% until
+about a 12.5% drawdown.
+
+On Beast, from the repo folder (cmd), one after the other or in five windows:
+
+```
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/none.json
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/steps.json
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/cushion.json
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/cushion_m5.json
+uv run --project backtest python -m backtest.run --account backtest/config/accounts/compare_drawdown/cushion_vol20.json
+```
+
+Each prints its summary line (post-tax CAGR, max drawdown, excess over the benchmark, windows won) and writes its own
+`run_*.json` and `.html` (the account's SHA-256 is in the config hash, so the five never share a name). The table of the five
+newest runs, each named by its account file:
+
+```
+uv run --project backtest python -c "import json,glob,os; [print(r['manifest']['account']['path'], r['metrics']['postTax']['cagr'], r['metrics']['postTax']['maxDrawdown'], r['metrics']['postTax']['sharpe'], len(r['restarts']), len(r['fills'])) for r in (json.load(open(f, encoding='utf-8')) for f in sorted(glob.glob('backtest/data/runs/run_*.json'), key=os.path.getmtime)[-5:])]"
+```
+
+Columns: account, post-tax CAGR, max drawdown, Sharpe, owner restarts, fills. Each report's HTML says how often the simulated owner
+restarted a 0% lock. That restart is `backtest.json`'s `drawdownRestart` (on, after 126 sessions), not a live rule: live, only
+your own `restartFrom` lifts a lock. `none` never locks, so it is not affected; `steps` locks at 25% and the cushion at 30%, and
+each restart takes the peak afresh, so a later fall is measured from the new peak. With the restart off (an overlay with
+`{"drawdownRestart": {"enabled": false}}`) a locked run stays in cash to the end, which shows the cost of never restarting
+but makes the locking rules look worse than an owner who acts would be. Compare the five with the same setting, and check the
+restart count before reading the CAGR. Pick the numbers on the runs to the holdout start; never open the holdout for this.
 
 ## 6. The holdout
 
@@ -266,7 +312,7 @@ starting capital.
 
 Labels say which modelling choices produced the numbers, so two reports can be compared: the holdout state, the universe
 (point-in-time with its residual bias, or today's names "biased upward"), charges at current Angel One rates, tax simplifications
-and whether the tax table is confirmed, the owner's ladder restart, surveillance, the engine mode (calendar or compat sessions,
+and whether the tax table is confirmed, the owner's drawdown restart, surveillance, the engine mode (calendar or compat sessions,
 paise rounding, delisting grace, write-off share, selection path), the realism models, split-adjusted prices, that windows are
 cut from one run, the benchmark (TRI or price index), that the verdict's tax is not like for like (the verdict line above),
 "No dividends file" when it applies, index rows on days the calendar calls closed, and trading days the index has no row for
@@ -284,7 +330,8 @@ cut from one run, the benchmark (TRI or price index), that the verdict's tax is 
 | `SHADOW_SHORTFALL:<name>` | A buy cost more than the cash after charges and was cut to what cash covered. |
 | `INDEX_ROW_ON_CLOSED_DAY:<date>` | The index has a row on a day the NSE calendar calls closed (not simulated). |
 | `BENCH_GAP:<date>` | The Nifty index has no row for this trading day; the previous close was used (for the price-index benchmark, the regime and the NAV row; a stored TRI keeps its own dates). The day is still simulated. A label lists the dates. Gaps before the run's start are carried too but are not sessions, so they raise no warning. More than 5 in a row that reach the run stop it. |
-| `ATR_UNAVAILABLE`, `LIQUIDITY`, `CAP_NOT_REACHED` | Raised by the live rules: no ATR stop that session; a sell above the liquidity limit; a cap needed a trim below the minimum order size. |
+| `ATR_UNAVAILABLE`, `CAP_NOT_REACHED` | Raised by the live rules or the risk manager: no ATR stop that session; a cap needed a trim below the minimum order size. |
+| `REFUSED:<rule>`, `TRIMMED:<rule>`, `RISK_SELL:<reason>` | The risk manager's verdicts, counted per order: an order refused or cut by that check, or one of its own sells (`doc/risk/guide.md` section 10). |
 
 ## 8. Adding a strategy
 
@@ -294,7 +341,9 @@ A strategy implements the protocol in `app/strategy/base.py`: a `name`, a `versi
 `index_closes()`, `book()` (the open positions) and `open_orders()`. The `Decision` holds the orders, the NAV row, warnings and
 an optional signal (whose `executionDate` sets when the orders fill; without one they fill at the next session's open).
 
-The strategy owns all of its rules: ranking, exits, sizing, ladder, risk cap, surveillance blocks. The engine adds none. The NAV
+The strategy owns its own rules: ranking, exits, sizing. The account's limits (drawdown cap, heat, name caps, cash buffer,
+minimum orders, liquidity, surveillance) are the risk manager's: every order it sends is reviewed against the run's account file
+(`doc/risk/`), and `view.limits()` shows the room left. The engine adds nothing else. The NAV
 row must carry `nav` (the run stops otherwise); `positions_value` feeds the exposure figure and `bench_close` the price-index
 line.
 
@@ -347,7 +396,7 @@ and run it with an overlay such as `{"strategy": {"name": "hold_one", "ticker": 
 
 `backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. An overlay key that
 `backtest.json` does not have, at any depth, is refused as `<file>: <key>: unknown key`; so is an `overrides` key (or a `--set`
-path) that the live `risk.json` or `analyst.json` does not have, apart from the selector keys with a default (`volAdjustDays`,
+path) that the strategy's configs (its default values file with `analyst.json`) do not have, apart from the selector keys with a default (`volAdjustDays`,
 `keepRank`, `rankers`). An overlay may add `strategy.label`, new `stress` periods and a `_note` at any depth.
 
 | Block | Key | Default | Meaning |
@@ -372,10 +421,11 @@ path) that the live `risk.json` or `analyst.json` does not have, apart from the 
 | | `holdoutFile` | `"backtest/holdout.json"` | Where the holdout start and openings are kept. |
 | `tax` | `schedule` | 3 dated rows (2008-04-01, 2018-04-01, 2024-07-23) | STCG, LTCG, LTCG exemption and cess by sale date. |
 | | `confirmed` | `true` | Reports call the schedule a draft while false. |
-| `ladder` | `autoRestart.enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a flat-locked ladder after that many sessions and a BULL/TREND recovery (not the live rule; labelled). |
+| `account` | path | `backtest/config/accounts/default.json` | The account.json every order is reviewed against (`--account FILE` wins); its SHA-256 is in the config hash. Its values paths are not read. |
+| `drawdownRestart` | `enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a drawdown cap locked at 0% after that many sessions (the account's `restartFrom` set to that day; not the live rule; labelled). See 5.1. |
 | `stress` | named spans | 2008 crisis, 2013 taper and 2015-16, 2020 COVID, 2022 hikes and 2024 election | Spans reported in the stress table. |
 | `surv` | `proxy`, `circuit`, `thin` | `false`, thresholds `null` | The surveillance proxy (section 2.5). |
-| `overrides` | `risk`, `analyst` | `{}` | In-memory edits of `app/config/risk.json` and `analyst.json` (`app/config` is never written). Costs: `overrides.analyst.costs`. |
+| `overrides` | `risk`, `analyst` | `{}` | In-memory edits of the strategy's settings (its default values file, e.g. `app/strategy/live_rules/values.json`) and of `analyst.json`'s costs (nothing is written). Costs: `overrides.analyst.costs`. |
 | `universe` | `mode` | `"pit"` | `"pit"` (point-in-time) or `"today"` (today's names). |
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope (section 2.1). |
 | | `excludePattern` | `-RE\d*$` | A regular expression: names that match are left out of the universe. |
@@ -397,11 +447,11 @@ path) that the live `risk.json` or `analyst.json` does not have, apart from the 
 | `<file>: <key>: unknown key` (or `--set: <key>: unknown key`) | A misspelt or removed key: fix it, or drop it (section 9). Charges and slippage are the analyst's costs (`overrides.analyst.costs`); circuit locks are `execution.circuitBandPct` (ADR 9). |
 | `execution.slippage: model sqrt needs k ...` | Give `k` in bps for every bucket. |
 | `unknown strategy '<name>'; known: ...` | Register the strategy (section 8) or fix `strategy.name`. |
-| `--set expects risk.<path>=value or analyst.<path>=value` | `--set` edits the live configs only; change backtest keys in an overlay. |
+| `--set expects risk.<path>=value or analyst.<path>=value` | `--set` edits the strategy's settings only; change backtest keys in an overlay and account limits in an account copy (`--account`). |
 | `regime.minRows: the index has <n> rows up to the first session ...` | Start later; the message names the first possible day. |
 | `--compare: two overlays share a file name` | Rename one overlay. |
-| A case or run with 0 fills (`--compare` prints a WARNING naming the case) | The orders fall under the live minimum order size for the capital; see the next row, and lower the minimums for that run with `--set` (section 5). |
-| A run stops trading and sits in cash for years (flat NAV, no fills) | Not an engine fault: the live rules can get stuck. After a drop of 15% or more the ladder caps investment at 50%; with about ₹3 lakh that budget split across the picks gives orders under `sizing.minNewOrderInr` (₹25,000), so every buy is `BELOW_MIN_NOTIONAL`. Once the book is all cash the NAV cannot rise, the drawdown stays above 15% and the ladder never steps back. The Beast run of 13 Dec 2026 hit this on the calendar clock from April 2013; compat avoided it only because it held stocks when it crossed 15%. To see how a run behaves without it, lower the minimum for that run (`--set risk.sizing.minNewOrderInr=...`); the live value is unchanged. |
+| A case or run with 0 fills (`--compare` prints a WARNING naming the case) | The orders fall under the account's minimum order size for the capital; see the next row, and lower the minimums for that run with an account copy (`--account`, section 5). |
+| A run stops trading and sits in cash for years (flat NAV, no fills) | Not an engine fault. Under the drawdown cap a run that falls to the account's maximum drawdown is locked flat until the owner restarts it; with `drawdownRestart` off nothing restarts it. Check the report's owner restarts and the `RISK_SELL:RISK_DRAWDOWN` count. Under the old ladder (Beast run of 13 Dec 2026, from April 2013) a drop of 15% or more also left orders under the ₹25,000 minimum, so nothing was bought and the ladder never stepped back; the cushion rule and the NAV-share minimum fix that (risk ADR 0008). To see a smaller minimum, use an account copy with a lower `minOrder` (`--account`). |
 | `strategy <name> records no NAV` | The strategy's `nav_row` lacks `nav`. |
 | `risk buckets ... differ from the universe buckets` | The risk config's buckets and the analyst composition (with overrides) must name the same buckets. |
 | A run refused for a hole in the TRI | The stored TRI misses more than 5 sessions in a row inside the run's span; import a CSV with the full history (`python -m marketdata import-tri FILE`). |

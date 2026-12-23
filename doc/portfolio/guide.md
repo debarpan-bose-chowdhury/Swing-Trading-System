@@ -34,7 +34,7 @@ else `C:\Portfolio` on Windows (`~/.portfolio` elsewhere).
 ```
 C:\Portfolio\
   portfolio.sqlite       the record (events, runs, snapshots); never edit it by hand
-  writer.lock            held while a sync, risk run or export writes
+  writer.lock            held while a sync, live run or export writes
   backups\               portfolio_<date>.sqlite after each sync (backupRetentionDays kept, the newest always)
   exports\               the Excel copies (section 7)
   inputs\                notes.csv, moves.csv, corrections.csv (section 6)
@@ -75,7 +75,7 @@ environment or the market data module's credentials file (the one `MARKETDATA_CR
 
 ## 4. First sync on Beast
 
-The record starts fresh: nothing is imported from the old `app/data/analyst/ledger` files, and the risk run's own history
+The record starts fresh: nothing is imported from the old `app/data/analyst/ledger` files, and the live run's own history
 starts again with it.
 
 1. Pull the branch and update the environments, in the repository folder (the portfolio has its own, ADR 0011; the app's
@@ -91,7 +91,7 @@ starts again with it.
    (section 6).
 3. Put one `OPENING` row in `app/config/cash_flows.csv`: the strategy's cash on the first day.
 4. If an old risk history exists, move the folders `app\data\risk\state` and `app\data\risk\shadow` out of the risk folder (the
-   risk run refuses to continue their ladder state on the new record). Old `nav_actual.csv` and `nav_shadow.csv` files are no
+   live run refuses to start while an old `ladder_state.json` from before the record is there). Old `nav_actual.csv` and `nav_shadow.csv` files are no
    longer read: the NAV history is the record's.
 5. Check the inputs (no network, no writes):
    ```
@@ -137,7 +137,7 @@ portfolio\.venv\Scripts\python.exe -m portfolio sync
 portfolio\.venv\Scripts\python.exe -m portfolio sync --force
 ```
 
-`--force` syncs a day again; nothing is added twice. The risk run waits for a good sync of its day: it is a gate (exit 3,
+`--force` syncs a day again; nothing is added twice. The live run waits for a good sync of its day: it is a gate (exit 3,
 retried) until the sync for that day is ok or partial.
 
 ## 6. Your input files
@@ -243,7 +243,7 @@ A failed fetch makes the run partial, never half written: the next run catches u
 
 ## 10. When something is wrong
 
-- **Exit 2 (busy):** another sync, risk run or export holds `writer.lock`. Wait for it; the scheduled retry runs again.
+- **Exit 2 (busy):** another sync, live run or export holds `writer.lock`. Wait for it; the scheduled retry runs again.
 - **Exit 3 (gate):** the market data store is missing or its update holds it. Run `python -m marketdata update`, or wait.
 - **`verify` fails:** a row was changed by hand or the file is damaged. Every command refuses to write until it verifies.
   With nothing running, copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
@@ -267,8 +267,9 @@ with open_portfolio("live") as p:          # read-only by default
 ```
 
 The live run records which strategy runs the live portfolio, and from when, with `p.go_live(strategy, version, day, run)`
-(ADR 0013): only a change is recorded. `p.live_strategy()` and `python -m portfolio status` show it; each paper strategy's
-portfolio keeps its own.
+(ADR 0013): only a change is recorded. The day is the accepted entry's `since` when that is later than the recorded go-live
+(or none is recorded), otherwise the run day; a `since` after the run day stops the run. `p.live_strategy()` and
+`python -m portfolio status` show it; each paper strategy's portfolio keeps its own (its `since`, else its first run day).
 
 `app.shared.record` is the live app's one meeting point with it. The backtest uses `portfolio.sim.SimLedger`, which folds the
 same core's book with no store.

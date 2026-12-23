@@ -8,8 +8,8 @@ from unittest import mock
 import numpy as np
 
 from app.analyst import common, rankers, selector
-from app.risk import sizer
 from app.shared import market
+from app.strategy.live_rules import sizing as sizer
 from tests.app.test_analyst_selector import CFG, RD, STRATEGY, names, panel, pick, rising, sel
 
 

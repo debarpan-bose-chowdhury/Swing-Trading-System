@@ -1,0 +1,4 @@
+{
+  "_note": "Ablation: no drawdown cap (a cushion at 99% drawdown with multiplier 100 never binds before 98.99%, accounts/no_drawdown.json).",
+  "account": "backtest/config/accounts/no_drawdown.json"
+}

@@ -1,5 +1,6 @@
-"""Strategy-side tunables: live_rules' 43 settings, the simple strategy's 8, path writing and reading,
-applying a parameter set through the app's validators, and the simple design's fixed settings."""
+"""Strategy-side tunables: live_rules' 29 settings, the simple strategy's 7, path writing and reading,
+applying a parameter set through the app's validators, and the simple design's fixed settings. No study tunes an account limit
+(name caps, heat, cash buffer, minimum orders, drawdown): those are account.json's."""
 
 import ast
 import copy
@@ -8,8 +9,9 @@ import unittest
 from pathlib import Path
 
 from app.strategy.live_rules import LiveRules
+from app.strategy.registry import CLASSES
 from app.strategy.simple import Simple
-from app.strategy.tunable import LinearConstraint, TunableParam, as_plain, read_value, write_paths
+from app.strategy.tunable import LinearConstraint, TunableParam, as_plain, owned, read_value, unowned, write_paths
 from tests.app.strategy_helpers import OVERLAYS, live_configs, overlaid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,7 +59,7 @@ class PlainShapeTests(unittest.TestCase):
         self.assertEqual(str(LinearConstraint({"a": 1.0}, 0.2, None)), "0.2 <= a")
 
     def test_both_strategies_give_plain_data(self):
-        for cls, count in ((LiveRules, 43), (Simple, 8)):
+        for cls, count in ((LiveRules, 29), (Simple, 7)):
             items, constraints = as_plain(*cls.tunables())
             self.assertEqual(len(items), count)
             for item in items:
@@ -86,26 +88,65 @@ class LiveRulesTests(unittest.TestCase):
 
     def test_apply_validates(self):
         risk, analyst = live_configs()
-        with self.assertRaises(ValueError) as ctx:
-            LiveRules.apply_params({"sizing.minAdjustmentInr": 15000, "sizing.minNewOrderInr": 2000}, risk, analyst)
-        self.assertEqual(str(ctx.exception), "live_rules: constraint sizing.minAdjustmentInr - sizing.minNewOrderInr <= 0 not met (total 13000)")
-        for bad in ({"no.such": 1}, {"sizing.minNewOrderInr": 30500}, {"selector.lookback.BULL": 70}):
+        for bad in ({"no.such": 1}, {"sizing.riskPerPositionPct": 0.03}, {"selector.lookback.BULL": 70},
+                    {"sizing.minNewOrderInr": 25000}, {"ladder.drawdown1": 0.1}, {"sizing.heatCap": 0.12}):  # account keys are no tunables
             with self.subTest(values=bad), self.assertRaises(ValueError):
                 LiveRules.apply_params(bad, risk, analyst)
-        with self.assertRaises(ValueError) as ctx:  # the app's own rule: ladder drawdowns ascending
-            LiveRules.apply_params({"ladder.drawdown1": 0.14, "ladder.drawdown2": 0.11}, risk, analyst)
-        self.assertIn("ladder.levels", str(ctx.exception))
+
+    def test_no_account_limit_is_tunable(self):
+        account = ("nameCap", "heatCap", "cashBuffer", "minNewOrder", "minAdjustment", "ladder.")
+        self.assertEqual([p.key for cls in (LiveRules, Simple) for p in cls.tunables()[0] if any(a in p.key for a in account)], [])
+        self.assertEqual([p.key for cls in (LiveRules, Simple) for p in cls.tunables()[0]
+                          if p.target == "risk" and p.paths[0].split(".")[0] not in ("stops", "sizing", "cooldown")], [])
+
+    def test_every_tunable_writes_only_the_strategy_s_values(self):
+        """Every registered strategy's settings write inside its STRATEGY_KEYS (its values file), so none reaches an account limit."""
+        for name, cls in CLASSES.items():
+            with self.subTest(strategy=name):
+                self.assertEqual(unowned(cls.tunables()[0], cls.STRATEGY_KEYS), [])
+
+    def test_owned_matches_the_subtrees_literally(self):
+        keys = (("risk", "stops"), ("risk", "sizing.riskPerPositionPct"), ("analyst", "strategies"))
+        self.assertTrue(owned("risk", "stops.clampPct.LargeCap.0", keys) and owned("risk", "sizing.riskPerPositionPct", keys))
+        self.assertTrue(owned("analyst", "strategies.*.*.top_n", keys))
+        for target, path in (("analyst", "stops.atrPeriod"), ("risk", "sizing"), ("risk", "sizing.nameCapPct.LargeCap"),
+                             ("risk", "*.atrPeriod"), ("risk", "stopsX.atrPeriod"), ("risk", "gate.maxMissingShare")):
+            with self.subTest(path=f"{target}.{path}"):
+                self.assertFalse(owned(target, path, keys))
+
+    def test_a_setting_that_targets_an_account_limit_or_another_config_key_is_refused(self):
+        """A tunable whose path is not a strategy value (an old account limit, or a live config key the strategy doesn't own) is
+        refused before anything is written, even when the path exists in the config."""
+        risk, analyst = live_configs()
+        for param in (TunableParam("sizing.nameCap.LargeCap", "risk", ("sizing.nameCapPct.LargeCap",), "float", 0.05, 0.2, 0.01),
+                      TunableParam("heat", "risk", ("heat.capPct",), "float", 0.05, 0.2, 0.01),
+                      TunableParam("gate", "risk", ("gate.maxMissingShare",), "float", 0.0, 0.2, 0.05)):
+            sneaky = type("Sneaky", (LiveRules,), {"tunables": classmethod(lambda cls, p=param: ((*LiveRules.tunables()[0], p), ()))})
+            with self.subTest(param=param.key), self.assertRaisesRegex(ValueError, "outside the strategy's values .*account"):
+                sneaky.apply_params({}, risk, analyst)
+
+    def test_a_write_outside_the_strategy_s_values_is_refused(self):
+        """A class whose own writing reaches a key outside its values (here analyst.json's signal retries) fails the try, naming why."""
+        risk, analyst = live_configs()
+
+        class Sneaky(LiveRules):
+            @classmethod
+            def _write(cls, values, cfgs):
+                super()._write(values, cfgs)
+                cfgs["analyst"]["signals"]["retryEveryMinutes"] = 5
+
+        with self.assertRaisesRegex(ValueError, "outside the strategy's values"):
+            Sneaky.apply_params({"stops.atrPeriod": 15}, risk, analyst)
 
     def test_apply_writes_copies_and_leaves_the_inputs_alone(self):
         risk, analyst = live_configs()
         before = copy.deepcopy((risk, analyst))
-        new_risk, new_analyst = LiveRules.apply_params({"selector.lookback.TREND": 189, "stops.clamp.MidCap.hi": 0.25, "ladder.drawdown2": 0.17,
-                                                        "sizing.minNewOrderInr": 30000, "sizing.minAdjustmentInr": 15000}, risk, analyst)
+        new_risk, new_analyst = LiveRules.apply_params({"selector.lookback.TREND": 189, "stops.clamp.MidCap.hi": 0.25,
+                                                        "sizing.riskPerPositionPct": 0.015}, risk, analyst)
         self.assertEqual((risk, analyst), before)
         self.assertEqual({new_analyst["strategies"]["TREND"][b]["lookback"] for b in ("LargeCap", "MidCap", "SmallCap")}, {189})
         self.assertEqual(new_risk["stops"]["clampPct"]["MidCap"], [0.14, 0.25])
-        self.assertEqual(new_risk["ladder"]["levels"][1]["drawdownPct"], 0.17)
-        self.assertEqual((new_risk["sizing"]["minNewOrderInr"], new_risk["sizing"]["minAdjustmentInr"]), (30000, 15000))
+        self.assertEqual(new_risk["sizing"]["riskPerPositionPct"], 0.015)
         self.assertEqual(new_analyst["strategies"]["BULL"], analyst["strategies"]["BULL"])
 
     def test_apply_raises_min_rows_with_the_slowest_regime_window(self):
@@ -127,7 +168,6 @@ class SimpleTests(unittest.TestCase):
             ("keepRank", "analyst", ("selector.keepRank",), "int", 10, 40, 5),
             ("largeShare", "analyst", ("composition.LargeCap",), "float", 0.4, 0.7, 0.1),
             ("smallShare", "analyst", ("composition.SmallCap",), "float", 0.0, 0.3, 0.1),
-            ("nameCap", "risk", ("sizing.nameCapPct.*",), "float", 0.05, 0.2, 0.01),
         ])
         self.assertEqual(constraints, (LinearConstraint({"topN": 1.0, "keepRank": -1.0}, None, 0.0),
                                        LinearConstraint({"largeShare": 1.0, "smallShare": 1.0}, 0.5, 0.8)))
@@ -140,7 +180,7 @@ class SimpleTests(unittest.TestCase):
             with self.subTest(overlays=names):
                 values = Simple.read_params(*overlaid(*names))
                 self.assertEqual(values, {"topN": 10, "lookback": 231, "momentumSkipDays": 21, "volAdjustDays": 126, "keepRank": 20,
-                                          "largeShare": 0.5, "smallShare": 0.2, "nameCap": 0.1} | expected[names])
+                                          "largeShare": 0.5, "smallShare": 0.2} | expected[names])
                 for p in params:
                     self.assertTrue(p.contains(values[p.key]), f"{p.key}={values[p.key]}")
                 self.assertTrue(all(c.holds(values) for c in constraints))
@@ -160,7 +200,7 @@ class SimpleTests(unittest.TestCase):
     def test_every_fixed_setting_of_simple_json_is_checked(self):
         """Each leaf simple.json sets that is not a tunable's path is fixed: changing it alone fails check_fixed, naming it."""
         over = json.loads((OVERLAYS / "simple.json").read_text(encoding="utf-8"))["overrides"]
-        tunable = {"top_n", "lookback", "momentumSkipDays", "volAdjustDays", "keepRank", "nameCapPct"}
+        tunable = {"top_n", "lookback", "momentumSkipDays", "volAdjustDays", "keepRank"}
         base, checked = overlaid("simple.json"), 0
         for target, i in (("risk", 0), ("analyst", 1)):
             for path, value in leaves(over[target]):
@@ -175,7 +215,7 @@ class SimpleTests(unittest.TestCase):
                     Simple.check_fixed(*cfgs)
                 self.assertIn(".".join(path[:2]), str(ctx.exception))  # wildcard entries name the concrete key from the third part
                 checked += 1
-        self.assertEqual(checked, 31)
+        self.assertEqual(checked, 25)
 
     def test_simple_small_share_zero(self):
         risk, analyst = overlaid("simple.json")
@@ -199,12 +239,12 @@ class SimpleTests(unittest.TestCase):
 
     def test_simple_apply_writes_only_what_it_is_given(self):
         risk, analyst = overlaid("simple.json")
-        new_risk, new_analyst = Simple.apply_params({"keepRank": 15, "nameCap": 0.12, "lookback": 273}, risk, analyst)
+        new_risk, new_analyst = Simple.apply_params({"keepRank": 15, "lookback": 273}, risk, analyst)
         self.assertEqual(new_analyst["selector"]["keepRank"], 15)
-        self.assertEqual(new_risk["sizing"]["nameCapPct"], {"LargeCap": 0.12, "MidCap": 0.12, "SmallCap": 0.12})
+        self.assertEqual(new_risk, risk)
         self.assertEqual({new_analyst["strategies"][r][b]["lookback"] for r in REGIMES for b in ("LargeCap", "MidCap", "SmallCap")}, {273})
         self.assertEqual(new_analyst["composition"], analyst["composition"])
-        self.assertEqual(Simple.read_params(new_risk, new_analyst) | {"keepRank": 20, "nameCap": 0.1, "lookback": 231}, Simple.read_params(risk, analyst))
+        self.assertEqual(Simple.read_params(new_risk, new_analyst) | {"keepRank": 20, "lookback": 231}, Simple.read_params(risk, analyst))
 
     def test_simple_constraints_refuse(self):
         risk, analyst = overlaid("simple.json")
@@ -215,9 +255,9 @@ class SimpleTests(unittest.TestCase):
     def test_constructor_refuses_a_non_simple_config(self):
         risk, analyst = live_configs()
         with self.assertRaises(ValueError):
-            Simple(risk, analyst, None)
-        built = Simple(*overlaid("simple.json"), None)
-        self.assertEqual((built.name, built.version), ("simple", "1"))
+            Simple(risk, analyst)
+        built = Simple(*overlaid("simple.json"))
+        self.assertEqual((built.name, built.version), ("simple", "0.3.0"))
         self.assertIsInstance(built, LiveRules)
 
 

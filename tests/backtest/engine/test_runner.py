@@ -18,13 +18,14 @@ import pytest
 
 from app.strategy import registry
 from app.strategy.base import Decision
+from app.strategy.live_rules import LiveRules
 from backtest import config
 from backtest import data as bt_data
 from backtest import run as runner
 from backtest.engine import loop, report
 from backtest.engine.evaluation import Holdout
 from marketdata.core.models import Action
-from tests.backtest.helpers import BUCKETS, World, repo_config
+from tests.backtest.helpers import ACCOUNT_DOC, BUCKETS, World, repo_config
 
 REPO = Path(__file__).resolve().parents[3]
 SHIPPED_HOLDOUT = REPO / "backtest/holdout.json"
@@ -48,7 +49,8 @@ class Runner(World):
         shutil.copytree(REPO / "backtest/config", "backtest/config")  # the compat and compare overlays, at their paths from the repo root
         self.calendar([])
         self.cfg = repo_config()  # today's names: the synthetic tree has no point-in-time layer
-        self.cfg["overrides"]["risk"] = {"sizing": {"minNewOrderInr": 3000, "minAdjustmentInr": 1500}}
+        self.cfg["account"] = self.account_file("acct/low_minimum.json", minOrder={"newInr": 3000, "adjustInr": 1500, "newPctOfNav": 0.03,
+                                                                                    "adjustPctOfNav": 0.015})
         self.cfg["tax"]["confirmed"] = True
         self.cfg["evaluation"]["holdoutFile"] = "hold/holdout.json"  # relative to the temp working directory
         self.hfile = Path("hold/holdout.json").resolve()
@@ -57,6 +59,13 @@ class Runner(World):
         loader = patch("backtest.config.load", side_effect=lambda *a, **k: copy.deepcopy(self.cfg))
         loader.start()
         self.addCleanup(loader.stop)
+
+    @staticmethod
+    def account_file(path: str, **changes) -> str:
+        """An account copy at path (inside the temp working directory) with top-level keys replaced; returns the path."""
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps({**copy.deepcopy(ACCOUNT_DOC), **changes}), encoding="utf-8")
+        return path
 
     def tri(self, first: int = 0, last: int = 899) -> None:
         """The store's Nifty 50 TRI over days[first] .. days[last] (any earlier one replaced): the price index scaled (an opening
@@ -273,15 +282,18 @@ class HoldoutLock(Runner):
 
 class Cli(Runner):
     def test_overlays_stack_in_order(self):
-        Path("a.json").write_text(json.dumps({"ledger": {"delistGraceSessions": 3}, "overrides": {"risk": {"sizing": {"minNewOrderInr": 1111}}}}))
+        Path("a.json").write_text(json.dumps({"ledger": {"delistGraceSessions": 3}, "overrides": {"risk": {"sizing": {"riskPerPositionPct": 0.011}}}}))
         Path("b.json").write_text(json.dumps({"ledger": {"delistGraceSessions": 7}}))
         ab = runner.load_config(["a.json", "b.json"])
         self.assertEqual(ab["ledger"]["delistGraceSessions"], 7)
         self.assertEqual(runner.load_config(["b.json", "a.json"])["ledger"]["delistGraceSessions"], 3)
         self.assertEqual(ab["ledger"]["paise"], True)  # a deep merge: the rest of the block stays
-        self.assertEqual(ab["overrides"]["risk"]["sizing"]["minNewOrderInr"], 1111)
-        after = runner.load_config(["a.json", "b.json"], ["risk.sizing.minNewOrderInr=2222"])
-        self.assertEqual(after["overrides"]["risk"]["sizing"]["minNewOrderInr"], 2222)  # --set comes after the overlays
+        self.assertEqual(ab["overrides"]["risk"]["sizing"]["riskPerPositionPct"], 0.011)
+        after = runner.load_config(["a.json", "b.json"], ["risk.sizing.riskPerPositionPct=0.022"])
+        self.assertEqual(after["overrides"]["risk"]["sizing"]["riskPerPositionPct"], 0.022)  # --set comes after the overlays
+        Path("acct.json").write_text(json.dumps({"account": "x/over.json"}))
+        self.assertEqual(runner.load_config(["acct.json"])["account"], "x/over.json")  # an overlay may name another account
+        self.assertEqual(runner.load_config(["acct.json"], account="y/cli.json")["account"], "y/cli.json")  # --account comes last
         self.assertEqual(runner.load_config(strategy="other")["strategy"], {"name": "other", "singlePath": True})
         code, _, err = self.main("--overlay", "a.json", "--overlay", "b.json", "--start", self.days[400], "--strategy", "nope")
         self.assertEqual(code, 1)
@@ -321,7 +333,8 @@ class Cli(Runner):
 
     def test_compare_warns_on_a_case_with_no_fills(self):
         Path("cases").mkdir()
-        Path("cases/idle.json").write_text(json.dumps({"overrides": {"risk": {"sizing": {"minNewOrderInr": 10**9, "minNewOrderPct": None}}}}))
+        self.account_file("cases/idle_account.json", tradingState="halted")
+        Path("cases/idle.json").write_text(json.dumps({"account": "cases/idle_account.json"}))
         code, out, err = self.main("--compare", "cases/idle.json", "--start", self.days[400], "--workers", "1")
         self.assertEqual(code, 0, err)
         self.assertIn("WARNING: 0 fills in idle: those figures are cash", out)
@@ -334,11 +347,12 @@ class Cli(Runner):
         [path] = self.runs()
         r = json.loads(path.read_text())
         m = r["manifest"]
-        self.assertEqual(set(m), {"gitCommit", "configHash", "dataHash", "strategy", "strategyClass", "strategyVersion", "engineVersion", "python",
-                                  "packages", "start", "end", "wallSeconds"})
+        self.assertEqual(set(m), {"gitCommit", "configHash", "dataHash", "account", "strategy", "strategyClass", "strategyVersion", "engineVersion",
+                                  "python", "packages", "start", "end", "wallSeconds"})
+        self.assertEqual(m["account"], {"path": self.cfg["account"], "sha256": config.load_account(self.cfg)[1]})
         self.assertEqual(set(m["packages"]), {"numpy", "pandas", "pyarrow"})
         self.assertEqual((m["strategy"], m["strategyClass"], m["strategyVersion"], m["engineVersion"]),
-                         ("live_rules", "live_rules", "1", runner.ENGINE_VERSION))  # no strategy.label: the label is the name
+                         ("live_rules", "live_rules", "1.0.0", runner.ENGINE_VERSION))  # no strategy.label: the label is the name
         self.assertTrue(path.name.startswith(f"run_live_rules_{self.days[400]}_{self.days[559]}_"))
         self.assertEqual((m["start"], m["end"]), (self.days[400], self.days[559]))
         self.assertEqual(len(m["configHash"]), 16)
@@ -356,7 +370,7 @@ class Cli(Runner):
         self.assertTrue(r["headline"].startswith("Verdict: windows: "))
         page = path.with_suffix(".html").read_text(encoding="utf-8")
         self.assertIn(f"<title>{runner.report.e(r['headline'])}</title>", page)
-        self.assertIn('<p class="sub">live_rules (version 1) · ', page)  # the label heads the line under the verdict
+        self.assertIn('<p class="sub">live_rules (version 1.0.0) · ', page)  # the label heads the line under the verdict
         self.assertIn(f"run: wrote {path.with_suffix('.html')}", out)
         self.assertEqual(r["holdout"], "not opened")
         self.assertEqual(r["verdict"]["holdout"], "not opened")
@@ -559,12 +573,13 @@ class StartChecks(Runner):
     def test_a_strategy_without_nav_is_an_error(self):
         class NoNav:
             name, version = "no_nav", "1"
+            STRATEGY_KEYS, DEFAULT_VALUES = LiveRules.STRATEGY_KEYS, LiveRules.DEFAULT_VALUES  # live_rules' settings (app_configs reads them)
 
             def on_session(self, view):
                 return Decision([], {"date": view.asof, "cash": view.cash}, [])
 
         self.cfg["strategy"]["name"] = "no_nav"
-        with patch.dict(registry.STRATEGIES, {"no_nav": lambda cfg: NoNav()}):
+        with patch.dict(registry.STRATEGIES, {"no_nav": lambda cfg: NoNav()}), patch.dict(registry.CLASSES, {"no_nav": NoNav}):
             with self.assertRaisesRegex(ValueError, "strategy no_nav records no NAV"):
                 self.simulate(end=self.days[405])
 
@@ -641,7 +656,7 @@ class StrategyLabel(Runner):
         r = json.loads(path.read_text())
         self.assertEqual((r["manifest"]["strategy"], r["manifest"]["strategyClass"]), ("simple", "live_rules"))
         self.assertIn("opened 1 time(s) so far for strategy 'simple'", r["labels"][0])
-        self.assertIn('<p class="sub">simple (live_rules, version 1) · ', path.with_suffix(".html").read_text(encoding="utf-8"))
+        self.assertIn('<p class="sub">simple (live_rules, version 1.0.0) · ', path.with_suffix(".html").read_text(encoding="utf-8"))
         self.assertIn("run: simple ", out)
         self.tri()  # an opening needs the TRI
         before = self.hfile.read_bytes()
@@ -783,7 +798,7 @@ class Help(unittest.TestCase):
 
     def test_an_overlay_turns_the_auto_restart_off(self):
         with tempfile.TemporaryDirectory(dir=REPO) as tmp:  # an overlay must be inside the working directory or the repository
-            Path(tmp, "o.json").write_text(json.dumps({"ladder": {"autoRestart": {"enabled": False}}}))
+            Path(tmp, "o.json").write_text(json.dumps({"drawdownRestart": {"enabled": False}}))
             cfg = runner.load_config([str(Path(tmp, "o.json"))])
         self.assertIsNone(config.restart_after(cfg))
 

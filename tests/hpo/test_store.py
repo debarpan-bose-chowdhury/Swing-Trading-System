@@ -32,8 +32,8 @@ def _result(dates=("2020-01-01", "2020-01-02", "2020-01-03"), values=(0.01, -0.0
 
 def test_round_trip(tmp_path):
     store = TrialStore(tmp_path)
-    store.asked_batch([(0, {"sizing.minNewOrderInr": 3000, "exit.atrMult": 2.5})], batch=0)
-    store.asked_batch([(1, {"sizing.minNewOrderInr": 4000, "exit.atrMult": 3.0})], batch=0)
+    store.asked_batch([(0, {"selector.minAdvCr": 10, "exit.atrMult": 2.5})], batch=0)
+    store.asked_batch([(1, {"selector.minAdvCr": 15, "exit.atrMult": 3.0})], batch=0)
     store.finished(0, "ok", 0.1234567890123456, _result(), None)
 
     records = TrialStore(tmp_path).records()
@@ -42,11 +42,11 @@ def test_round_trip(tmp_path):
     first, second = records
     assert first["metrics"] == METRICS
     assert first["value"] == 0.1234567890123456
-    assert first["params"] == {"sizing.minNewOrderInr": 3000, "exit.atrMult": 2.5}
+    assert first["params"] == {"selector.minAdvCr": 10, "exit.atrMult": 2.5}
     assert (first["batch"], first["plateau"], first["trades"], first["tryKey"], first["lookbackSessions"]) == (0, False, 42, "abc123", 250)
     assert first["manifest"] == {"engine": "v2", "seed": 7}
     assert first["error"] is None
-    assert second["params"] == {"sizing.minNewOrderInr": 4000, "exit.atrMult": 3.0}
+    assert second["params"] == {"selector.minAdvCr": 15, "exit.atrMult": 3.0}
     assert (second["value"], second["metrics"], second["trades"]) == (None, None, None)
     assert "event" not in first and isinstance(first["at"], str)
 
