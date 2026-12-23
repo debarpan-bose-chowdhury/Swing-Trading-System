@@ -1,0 +1,35 @@
+import pytest
+
+from strategy_sdk import Decision, Exit, ExitPlan, Ranked, RankRow, RunPlan, StrategyCheckFailed, Target, Universe
+
+
+def test_universe_groups_sorted_and_frozen():
+    u = Universe({"BBB": "Mid", "AAA": "Large", "CCC": "Mid"}, {"DDD": "too new"}, "test")
+    assert u.groups() == {"Large": ["AAA"], "Mid": ["BBB", "CCC"]} and u.left_out["DDD"] == "too new"
+    with pytest.raises(TypeError):
+        u.members["EEE"] = "Small"
+
+
+def test_ranked_picked():
+    r = Ranked((RankRow("AAA", "All", 2.0, 1, "kept"), RankRow("BBB", "All", 1.0, 2, "new"), RankRow("CCC", "All", 0.5, 3, "out")))
+    assert [x.ticker for x in r.picked()] == ["AAA", "BBB"]
+
+
+def test_exit_and_target_details_frozen():
+    plan = ExitPlan({"AAA": Exit("STOP", detail={"stop": 90.0})}, {"AAA": 90.0})
+    t = Target("AAA", "All", weight=0.5, detail={"why": "top"})
+    for frozen in (plan.sells, plan.stops, plan.sells["AAA"].detail, t.detail):
+        with pytest.raises(TypeError):
+            frozen["x"] = 1
+
+
+def test_decision_frozen_maps():
+    d = Decision(RunPlan(True, False, "2026-02-03"), stops={"AAA": 90.0}, durations={"score": 0.1})
+    with pytest.raises(TypeError):
+        d.stops["BBB"] = 1.0
+    assert d.plan.execute_at == "open" and d.orders == ()
+
+
+def test_check_failed_carries_code_and_detail():
+    e = StrategyCheckFailed("MISSING_PRICE", "AAA on 2026-02-02")
+    assert (e.check, e.detail, str(e)) == ("MISSING_PRICE", "AAA on 2026-02-02", "MISSING_PRICE: AAA on 2026-02-02")
