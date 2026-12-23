@@ -1,0 +1,39 @@
+"""The Strategy SDK's one entry point (design 6.4) for the live run, the backtest, HPO, risk accept and the Engine to come.
+
+    home = api.home()                                   # STRATEGY_HOME, checked
+    api.discover(home)                                  # every strategy: name, version, fingerprint, settings, or its problem
+    loaded = api.load("momentum_rotation", home, settings_file)
+    api.fingerprint("momentum_rotation", home)          # what risk accept records and the run compares
+    decision = api.run_session(loaded.strategy, ctx)    # one session (strategy_sdk.core.pipeline)
+    api.settings_space(loaded.cls)                      # the settings and ranges HPO searches
+
+The data and portfolio adapters (open_day, the backtest runner) join in later build steps."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from strategy_sdk.core.fingerprint import fingerprint as _fingerprint
+from strategy_sdk.core.params import Param
+from strategy_sdk.core.pipeline import run_session
+from strategy_sdk.core.strategy import Strategy
+from strategy_sdk.loader import Found, HomeRefused, Loaded, discover, folder_of, load, read_settings, resolve_home
+
+__all__ = ["Found", "HomeRefused", "Loaded", "discover", "fingerprint", "home", "load", "read_settings", "run_session",
+           "settings_space"]
+
+
+def home(env: Mapping[str, str] | None = None) -> Path:
+    """STRATEGY_HOME from env (default: the process's), checked: HomeRefused naming the problem."""
+    return resolve_home(env)
+
+
+def fingerprint(name: str, home: Path) -> str:
+    """The named strategy's fingerprint (sha256 over its folder's files)."""
+    return _fingerprint(folder_of(name, home))
+
+
+def settings_space(cls: type[Strategy]) -> dict[str, Param]:
+    """The strategy's declared settings, each with its range and step: what HPO searches."""
+    return dict(cls.params)

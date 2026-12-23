@@ -1,8 +1,9 @@
 """python -m risk: the owner's commands for account.json. Exit codes are the repo's (risk.errors, a copy of app.cli; CLAUDE.md):
 0 done or nothing to do, 1 failed, refused or not accepted.
 
-    accept            validate account.json and its values files, show the change against the last accepted version, ask for a
-                      typed yes at the console and record the files as the next version (there is no flag that skips the question)
+    accept            validate account.json and its values files, take each named strategy's code fingerprint from the Strategy
+                      SDK (STRATEGY_HOME), show the change against the last accepted version, ask for a typed yes at the console
+                      and record the files and fingerprints as the next version (there is no flag that skips the question)
     status [--json]   the accepted version in force (live and paper strategies, trading state) and whether the files still match it
     verify            walk the record's hash chains; exit 1 also when the files differ from the last accepted version
     check             RISK_HOME, imports and the files read as a run reads them: no network, no writes
@@ -21,9 +22,23 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from risk.core.account import Account, AccountError, StrategyRef
+from risk.adapters.strategies import fingerprints
+from risk.core.account import Account, AccountError, StrategyRef, parse_account
 from risk.errors import FAILED, OK, Refused, parser
-from risk.home import ACCOUNT, Accepted, NotAccepted, changed_files, current_files, files_hash, last_accepted, resolve_home
+from risk.home import (
+    ACCOUNT,
+    Accepted,
+    NotAccepted,
+    changed_files,
+    code_entries,
+    current_files,
+    files_hash,
+    files_match,
+    last_accepted,
+    resolve_home,
+    split_entries,
+    strategy_names,
+)
 from risk.store.sqlite import REPO, AcceptedVersion, RiskStore
 
 PROMPT = "Type yes to accept: "
@@ -55,7 +70,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         build_parser().print_usage(sys.stderr)
         return FAILED
     try:
-        home = resolve_home(os.environ if env is None else env, REPO)
+        args.env = os.environ if env is None else env  # accept reads STRATEGY_HOME through the Strategy SDK
+        home = resolve_home(args.env, REPO)
         return COMMANDS[command](args, home, now or datetime.now(IST))
     except (AccountError, Refused) as e:
         print(e, file=sys.stderr)
@@ -71,6 +87,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 def cmd_accept(args: argparse.Namespace, home: Path, now: datetime) -> int:
     text, values = current_files(home)  # AccountError or Refused: nothing recorded
+    values = {**values, **code_entries(fingerprints(strategy_names(parse_account(text)), args.env))}
     problems = _problems(home)
     if problems:  # refused before the question: a write would be refused after it
         raise Refused(f"{home / 'risk.sqlite'} does not verify ({problems[0]}): run python -m risk verify; nothing recorded")
@@ -106,7 +123,7 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
     last, problems = last_accepted(home), _problems(home)
     account = last.account if last else None
     try:
-        match = last is not None and last.sha256 == files_hash(*current_files(home))
+        match = last is not None and _matches(home, last)
     except (AccountError, Refused):
         match = False
     doc = {"home": str(home), "acceptedVersion": last.version_no if last else None, "acceptedAt": last.accepted_at if last else None,
@@ -139,7 +156,7 @@ def cmd_verify(args: argparse.Namespace, home: Path, now: datetime) -> int:
     else:
         try:
             text, values = current_files(home)
-            changed = changed_files(last.account_text, last.values, text, values)
+            changed = changed_files(last.account_text, split_entries(last.values)[0], text, values)
             if changed:
                 problems.append(f"{', '.join(changed)} changed since accepted version {last.version_no}: run python -m risk accept")
         except (AccountError, Refused) as exc:
@@ -160,8 +177,8 @@ def cmd_check(args: argparse.Namespace, home: Path, now: datetime) -> int:
     print(f"check ok: {home}: {ACCOUNT} and {len(values)} values file{'' if len(values) == 1 else 's'} read")
     if last is None:
         print("not accepted yet: run python -m risk accept before a run")
-    elif last.sha256 != files_hash(text, values):
-        print(f"{', '.join(changed_files(last.account_text, last.values, text, values))} changed since accepted version"
+    elif not files_match(last, text, values):
+        print(f"{', '.join(changed_files(last.account_text, split_entries(last.values)[0], text, values))} changed since accepted version"
               f" {last.version_no}: run python -m risk accept before a run")
     else:
         print(f"accepted version {last.version_no}: a run uses it")
@@ -238,6 +255,11 @@ def _ref(ref: StrategyRef) -> dict[str, object]:
     if ref.start_capital_inr is not None:
         doc["startCapitalInr"] = ref.start_capital_inr
     return doc
+
+
+def _matches(home: Path, last: Accepted) -> bool:
+    version = _accepted(home)
+    return version is not None and version.version_no == last.version_no and files_match(version, *current_files(home))
 
 
 def _accepted(home: Path) -> AcceptedVersion | None:

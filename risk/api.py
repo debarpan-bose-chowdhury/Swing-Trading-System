@@ -22,17 +22,23 @@ from risk.adapters.portfolio import Charges, Record
 from risk.core.account import Account
 from risk.core.manager import LimitsView, Review, Verdict, caps, limits, review
 from risk.core.ports import Facts, Holding, ProposedOrder, Surveillance
-from risk.home import Accepted, NotAccepted, require_accepted, resolve_home
+from risk.home import Accepted, NotAccepted, require_accepted, require_code, resolve_home
 from risk.store.sqlite import REPO, RiskStore
 
 __all__ = ["Accepted", "Account", "Facts", "Holding", "LimitsView", "NotAccepted", "ProposedOrder", "Review", "Surveillance", "Verdict",
-           "accepted", "caps", "facts_for", "limits", "record_review", "review", "review_json"]
+           "accepted", "caps", "code_check", "facts_for", "limits", "record_review", "review", "review_json"]
 
 
 def accepted(home: Path | None = None) -> Accepted:
     """The accepted version in force at home (default: RISK_HOME, checked): NotAccepted when account.json or a values file is not
     exactly the last version accepted with `python -m risk accept`; Refused when RISK_HOME is unset or not allowed."""
     return require_accepted(_home(home))
+
+
+def code_check(accepted: Accepted, fingerprints: Mapping[str, str]) -> None:
+    """NotAccepted naming each strategy the account runs whose code fingerprint (from the Strategy SDK: strategy -> sha256) is not
+    the one recorded at accept: the live, paper and shadow runs call it before a session, and stop with exit 1 on it."""
+    require_code(accepted, fingerprints)
 
 
 def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | None], *, account: Account, candidates: Iterable[str] = (),

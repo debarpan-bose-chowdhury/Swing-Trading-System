@@ -251,12 +251,15 @@ def _layer_breaks(path: str, source: str) -> list[str]:
         bad = {n for n in names if n.split(".")[0] == "hpo" or (n.split(".")[0] == "risk" and n != "risk" and not _within(n, ("risk.core",)))}
     elif top == "marketdata":  # at most app.cli and app.fileio
         bad = {n for n in names if n.split(".")[0] in {"backtest", "hpo"} or (n.split(".")[0] == "app" and not _within(n, ("app.cli", "app.fileio")))}
-    elif top in ("portfolio", "risk"):  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
-        bad = {n for n in names if n.split(".")[0] in {"app", "backtest", "hpo"}
+    elif top in ("portfolio", "risk", "strategy_sdk"):  # standalone (ADR portfolio-0011): nothing from app, backtest or hpo; marketdata only through marketdata.api
+        bad = {n for n in names if n.split(".")[0] in {"app", "backtest", "hpo"} | ({"risk"} if top == "strategy_sdk" else set())
                or (n.split(".")[0] == "marketdata" and n != "marketdata" and not _within(n, ("marketdata.api",)))}
     else:
         bad = set()
-    if top in ("app", "backtest", "hpo", "risk"):  # the portfolio through its public API, adapters, simulator and pure core only
+    if top in ("app", "backtest", "hpo", "risk"):  # the Strategy SDK through its package, its API and its pure core only
+        bad |= {n for n in names if n.split(".")[0] == "strategy_sdk" and n != "strategy_sdk"
+                and not _within(n, ("strategy_sdk.api", "strategy_sdk.core"))}
+    if top in ("app", "backtest", "hpo", "risk", "strategy_sdk"):  # the portfolio through its public API, adapters, simulator and pure core only
         bad |= {n for n in names if n.split(".")[0] == "portfolio" and n != "portfolio"
                 and not _within(n, ("portfolio.api", "portfolio.adapters", "portfolio.sim", "portfolio.core"))}
     return [f"{path}: imports {n}" for n in sorted(bad)]
@@ -269,7 +272,8 @@ def test_layers():
     tests/portfolio/test_boundary.py); the
     others reach the portfolio through portfolio.api, its adapters, its simulator and its pure core, never its store, services or
     config."""
-    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk") for b in _layer_breaks(path, source)] == []
+    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk", "strategy_sdk")
+            for b in _layer_breaks(path, source)] == []
 
 
 def test_layers_catch_what_they_check():
@@ -351,7 +355,7 @@ def test_exceptions_have_reasons_catch_what_they_check():
 def test_suites_use_netguard():
     """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
     suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")))
-    assert [s.name for s in suites] == ["app", "backtest", "hpo", "marketdata", "portfolio", "risk"]
+    assert [s.name for s in suites] == ["app", "backtest", "hpo", "marketdata", "portfolio", "risk", "strategy_sdk"]
     for suite in suites:
         conftest = suite / "conftest.py"
         assert conftest.is_file(), suite

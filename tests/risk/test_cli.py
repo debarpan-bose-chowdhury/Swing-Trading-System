@@ -13,7 +13,7 @@ from risk import cli
 from risk.home import current_files
 from risk.store.sqlite import FILE, RiskStore
 from tests.cli_run import tree
-from tests.risk.homes import edit_account, make_home
+from tests.risk.homes import edit_account, make_home, make_strategies
 
 
 @pytest.fixture
@@ -22,8 +22,8 @@ def home(tmp_path):
 
 
 @pytest.fixture
-def env(home):
-    return {"RISK_HOME": str(home)}
+def env(home, tmp_path):
+    return {"RISK_HOME": str(home), "STRATEGY_HOME": str(make_strategies(tmp_path))}
 
 
 def answer(monkeypatch, text):

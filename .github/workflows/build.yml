@@ -31,6 +31,7 @@ jobs:
           uv lock --check --project marketdata
           uv lock --check --project portfolio
           uv lock --check --project risk
+          uv lock --check --project strategy_sdk
       - name: Ruff
         run: |
           uv sync --frozen --no-build --no-install-project --no-install-local
@@ -52,6 +53,9 @@ jobs:
           - suite: risk
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project risk
             pytest: uv run --frozen --no-sync --project risk pytest -c risk/pyproject.toml tests/risk
+          - suite: strategy_sdk
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project strategy_sdk
+            pytest: uv run --frozen --no-sync --project strategy_sdk pytest -c strategy_sdk/pyproject.toml tests/strategy_sdk
           - suite: backtest
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
             pytest: uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/backtest
