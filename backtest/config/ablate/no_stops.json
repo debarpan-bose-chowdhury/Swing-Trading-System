@@ -1,27 +1,15 @@
 {
   "_note": "Ablation: no stops (clamped 90-95% away), sized by the name caps (sizing reads the stop width, so risk per position 10%) and no heat cap (it reads the stop distance too: accounts/no_heat_cap.json).",
   "account": "backtest/config/accounts/no_heat_cap.json",
-  "overrides": {
-    "risk": {
-      "stops": {
-        "clampPct": {
-          "LargeCap": [
-            0.9,
-            0.95
-          ],
-          "MidCap": [
-            0.9,
-            0.95
-          ],
-          "SmallCap": [
-            0.9,
-            0.95
-          ]
-        }
-      },
-      "sizing": {
-        "riskPerPositionPct": 0.1
-      }
+  "strategy": {
+    "params": {
+      "stop_largecap_low": 0.9,
+      "stop_largecap_high": 0.95,
+      "stop_midcap_low": 0.9,
+      "stop_midcap_high": 0.95,
+      "stop_smallcap_low": 0.9,
+      "stop_smallcap_high": 0.95,
+      "risk_per_position": 0.1
     }
   }
 }

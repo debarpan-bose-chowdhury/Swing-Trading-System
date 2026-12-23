@@ -1,7 +1,7 @@
 {
   "start": null,
   "strategies": {
-    "live_rules": [
+    "momentum_rotation.regime_weekly": [
       {
         "date": "2026-12-12",
         "version": null,
@@ -10,7 +10,7 @@
         "result": null
       }
     ],
-    "simple": [
+    "momentum_rotation.vol_adjusted_monthly": [
       {
         "date": "2026-12-12",
         "version": null,

@@ -27,6 +27,10 @@ from backtest import config, run
 from backtest import data as bt_data
 from backtest.engine import analyzer
 
+# The yardstick's own regime and group shares, fixed here so it stays independent of the strategy under test
+YARDSTICK_REGIME = {"persistenceWeeks": 4, "windows": (50, 200, 63)}
+YARDSTICK_COMPOSITION = {"LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2}
+
 
 def charges(c: dict, side: str, n: float) -> float:
     """Broker schedule written out again (not app.analyst.costs): brokerage min(flat, pct) floored, exchange + SEBI + IPFT, GST on
@@ -191,16 +195,16 @@ def _check(a: argparse.Namespace) -> int:
             print(f"xcheck: {flag} {day} is on or after the holdout start {hstart}: the holdout is locked (only backtest.run "
                   "--open-holdout opens it)", file=sys.stderr)
             return cli.FAILED
-    risk, analyst = config.app_configs(cfg)
     data = bt_data.load_pit(md, cfg, hstart)  # adjusted as of the day before the holdout start, as a locked run's
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
-    history = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))
-    start = a.start or run.first_known_regime(data.index, analyst)
+    history = regime.regime_history(close, YARDSTICK_REGIME["persistenceWeeks"], YARDSTICK_REGIME["windows"])
+    known = history[history.active_regime != "Unknown"]
+    start = a.start or (str(known.date.iloc[0]) if len(known) else str(data.index.Date.iloc[0]))
     end = a.end or data.index.Date.iloc[-1]
-    c, cap = risk["costs"], cfg["capital"]["inr"]
+    c, cap = config.deep_merge(config.base_costs(), cfg.get("costs", {})), cfg["capital"]["inr"]
     rows = {"Nifty 50 (price)": stats(close.loc[start:end])}
     for s in SPECS:
-        rows[s.name] = stats(momentum(data, history, analyst["composition"], c, start, end, cap, s))
+        rows[s.name] = stats(momentum(data, history, YARDSTICK_COMPOSITION, c, start, end, cap, s))
         print(f"{s.name}: {rows[s.name]}", flush=True)
     print(json.dumps(rows, indent=1))
     return cli.OK

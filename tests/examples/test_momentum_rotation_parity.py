@@ -28,7 +28,7 @@ class SameTrades(Engine):
         self.check(self.twin(copy.deepcopy(self.risk), copy.deepcopy(self.cfg)))
 
     def test_vol_adjusted_monthly_matches_simple(self):
-        overlay = json.loads((REPO / "backtest/config/simple.json").read_text(encoding="utf-8"))["overrides"]
+        overlay = json.loads((REPO / "tests/examples/fixtures/simple_overrides.json").read_text(encoding="utf-8"))["overrides"]
         risk, analyst = configs.deep_merge(copy.deepcopy(self.risk), overlay.get("risk", {})), configs.deep_merge(copy.deepcopy(self.cfg), overlay["analyst"])
         Simple.check_fixed(risk, analyst)
         self.check(self.twin(risk, analyst))

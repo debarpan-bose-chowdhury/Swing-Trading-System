@@ -56,7 +56,7 @@ META = Path("app/config/config.json").read_text(encoding="utf-8")
 ANALYST = json.dumps(json.loads(Path("app/config/analyst.json").read_text(encoding="utf-8")) | {"paths": {
     "analyst": "data/analyst", "market": "data/market", "metadataConfig": "config/config.json", "calendar": "config/nse_calendar.json",
     "logs": "data/logs"}})
-SIMPLE = json.loads(Path("backtest/config/simple.json").read_text(encoding="utf-8"))["overrides"]  # the simple design's settings
+SIMPLE = json.loads(Path("tests/examples/fixtures/simple_overrides.json").read_text(encoding="utf-8"))["overrides"]  # the simple design's settings
 ACCOUNT = {  # Deba's draft numbers (risk plan, account.json schema v1), live_rules live, no paper strategy unless a test adds one
     "version": 1,
     "live": {"strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": None},
@@ -165,7 +165,7 @@ class Env(unittest.TestCase):
     # --- the risk manager's home ---
     def values_of(self, strategy: str) -> dict:
         """A strategy's values file: its default values (app.strategy.configs.default_values); simple's with the simple design's
-        overlay (backtest/config/simple.json) over them."""
+        overlay (tests/examples/fixtures/simple_overrides.json, the old backtest/config/simple.json) over them."""
         values = configs.default_values(registry.strategy_class(strategy))
         if strategy == "simple":
             values = {part: _deep(values[part], SIMPLE.get(part, {})) for part in values}

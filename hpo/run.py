@@ -249,7 +249,7 @@ def _write(ctx: _Context, outcome: Outcome) -> None:
         where = "the holdout command is in report.json" if command is not None else f"the {ctx.spec.engine} engine has no holdout command"
         note = (f"Candidate of hpo study {ctx.spec.name} (strategy {ctx.spec.strategy}): try {best['number']}'s settings, which passed "
                 f"the four checks. Stack it after the study's overlays ({', '.join(ctx.spec.overlays) or 'none'}); {where}.")
-        write_text_atomic(candidate, json.dumps({"_note": note, "overrides": ctx.setup.candidate(best["params"])}, indent=2) + "\n")
+        write_text_atomic(candidate, json.dumps({"_note": note, **ctx.setup.candidate(best["params"])}, indent=2) + "\n")
     else:
         candidate.unlink(missing_ok=True)
     _write_report(ctx, outcome, command)

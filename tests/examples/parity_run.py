@@ -4,7 +4,7 @@ removes the old strategy):
     uv run --project backtest python -m tests.examples.parity_run --settings regime_weekly
     uv run --project backtest python -m tests.examples.parity_run --settings vol_adjusted_monthly
 
-It runs the backtest exactly as `python -m backtest.run` does (vol_adjusted_monthly with the simple overlay), with the holdout
+It runs the backtest exactly as `python -m backtest.run` does (with --overlay backtest/config/<settings>.json), with the holdout
 locked (the run ends the day before the holdout starts), and at every session runs examples/momentum_rotation beside today's
 strategy (tests.examples.parity.Twin). Writes parity_<settings>.json (every difference: day, what, old, new) to --out and prints a
 summary. Exit 0 when nothing differs, 1 when something does. Writes nothing else: no run file, and the holdout is not pinned."""
@@ -19,9 +19,10 @@ from unittest.mock import patch
 
 from backtest import data as bt_data
 from backtest import run
-from tests.examples.parity import REPO, Twin, home_with_sample, load_sample, params_from_configs
+from strategy_sdk import api as sdk
+from tests.examples.parity import REPO, Twin, home_with_sample, load_sample, old_configs, params_from_configs
 
-OVERLAYS = {"regime_weekly": [], "vol_adjusted_monthly": [str(REPO / "backtest/config/simple.json")]}
+OVERLAYS = {"regime_weekly": [], "vol_adjusted_monthly": [str(REPO / "backtest/config/vol_adjusted_monthly.json")]}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,9 +40,13 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         home = home_with_sample(Path(tmp))
 
-        def build(cfg_, risk, analyst):
-            twins.append(Twin(risk, analyst, load_sample(home, params_from_configs(risk, analyst))))
-            return twins[-1]
+        risk, analyst = old_configs(args.settings)
+
+        def build(cfg_, setup):
+            twin = Twin(risk, analyst, load_sample(home, params_from_configs(risk, analyst)))
+            twin.runner = sdk.backtest_runner(twin.sdk)  # the engine asks it for the first ready day
+            twins.append(twin)
+            return twin
 
         with patch.object(run, "build_strategy", build):
             run.simulate(plan, md=md)

@@ -1,14 +1,44 @@
 {
-  "_note": "Ablation: 12-1 momentum (252-session lookback, 21-session skip), 5 names a bucket, the same in every regime.",
-  "overrides": {
-    "analyst": {
-      "strategies": {
-        "BULL": {"LargeCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "MidCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "SmallCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}},
-        "TREND": {"LargeCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "MidCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "SmallCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}},
-        "WEAK": {"LargeCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "MidCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "SmallCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}},
-        "BEAR": {"LargeCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "MidCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}, "SmallCap": {"top_n": 5, "lookback": 252, "stock_trend_ma": 150}}
-      },
-      "selector": {"momentumSkipDays": 21}
+  "_note": "Ablation: 12-1 momentum (252-session lookback, 21-session skip), 5 stocks a group, the same in every regime.",
+  "strategy": {
+    "params": {
+      "bull_largecap_top_n": 5,
+      "bull_largecap_lookback": 252,
+      "bull_largecap_trend_ma": 150,
+      "bull_midcap_top_n": 5,
+      "bull_midcap_lookback": 252,
+      "bull_midcap_trend_ma": 150,
+      "bull_smallcap_top_n": 5,
+      "bull_smallcap_lookback": 252,
+      "bull_smallcap_trend_ma": 150,
+      "trend_largecap_top_n": 5,
+      "trend_largecap_lookback": 252,
+      "trend_largecap_trend_ma": 150,
+      "trend_midcap_top_n": 5,
+      "trend_midcap_lookback": 252,
+      "trend_midcap_trend_ma": 150,
+      "trend_smallcap_top_n": 5,
+      "trend_smallcap_lookback": 252,
+      "trend_smallcap_trend_ma": 150,
+      "weak_largecap_top_n": 5,
+      "weak_largecap_lookback": 252,
+      "weak_largecap_trend_ma": 150,
+      "weak_midcap_top_n": 5,
+      "weak_midcap_lookback": 252,
+      "weak_midcap_trend_ma": 150,
+      "weak_smallcap_top_n": 5,
+      "weak_smallcap_lookback": 252,
+      "weak_smallcap_trend_ma": 150,
+      "bear_largecap_top_n": 5,
+      "bear_largecap_lookback": 252,
+      "bear_largecap_trend_ma": 150,
+      "bear_midcap_top_n": 5,
+      "bear_midcap_lookback": 252,
+      "bear_midcap_trend_ma": 150,
+      "bear_smallcap_top_n": 5,
+      "bear_smallcap_lookback": 252,
+      "bear_smallcap_trend_ma": 150,
+      "momentum_skip_days": 21
     }
   }
 }

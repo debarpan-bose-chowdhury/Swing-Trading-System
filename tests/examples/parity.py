@@ -6,6 +6,7 @@ quantities and stops. LiveRules' decision drives the engine, so both always deci
 market-data port over the backtest's point-in-time data. params_from_configs turns live_rules' two configs into the sample's
 settings. The old strategy is deleted with the cleanup step: this module goes with it, and its findings are kept in the PR."""
 
+import json
 import math
 import os
 import shutil
@@ -226,6 +227,20 @@ def _order(o) -> tuple:
 
 def _same(a, b) -> bool:
     return (a is None and b is None) or (a is not None and b is not None and math.isclose(a, b, rel_tol=0, abs_tol=0))
+
+
+SIMPLE_OVERRIDES = Path(__file__).parent / "fixtures" / "simple_overrides.json"  # today's simple overlay, kept for the comparison
+
+
+def old_configs(settings: str) -> tuple[dict, dict]:
+    """Today's (risk, analyst) configs for one of the sample's settings: LiveRules' defaults, with the simple overlay's overrides for
+    vol_adjusted_monthly (tests/examples/fixtures/simple_overrides.json, the old backtest/config/simple.json)."""
+    from app.strategy import configs  # noqa: PLC0415 - today's strategy, only for the comparison
+
+    overrides = {"risk": {}, "analyst": {}}
+    if settings == "vol_adjusted_monthly":
+        overrides = json.loads(SIMPLE_OVERRIDES.read_text(encoding="utf-8"))["overrides"]
+    return configs.build(configs.default_values(LiveRules), overrides)
 
 
 def load_sample(home: Path, params: dict):

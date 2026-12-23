@@ -66,7 +66,7 @@ def test_the_settings_files_are_todays_two_configs():
     from tests.examples.parity import params_from_configs
 
     risk, analyst = configs.build(configs.default_values(LiveRules))
-    overlay = json.loads((SAMPLE.parents[1] / "backtest/config/simple.json").read_text(encoding="utf-8"))["overrides"]
+    overlay = json.loads((SAMPLE.parents[1] / "tests/examples/fixtures/simple_overrides.json").read_text(encoding="utf-8"))["overrides"]
     monthly = params_from_configs(configs.deep_merge(risk, overlay["risk"]), configs.deep_merge(analyst, overlay["analyst"]))
     for name, want in (("regime_weekly", params_from_configs(risk, analyst)), ("vol_adjusted_monthly", monthly)):
         got = json.loads((SAMPLE / "settings" / f"{name}.json").read_text(encoding="utf-8"))["params"]

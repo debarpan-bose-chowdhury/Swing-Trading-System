@@ -236,8 +236,10 @@ def use_market(case: unittest.TestCase, home: Path) -> Market:
 
 def bt_config(app_config: str = "app/config", mode: str = "today") -> dict:
     """The parts of a backtest config backtest.data.load_pit reads."""
-    return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None},
-            "paths": {"appConfig": app_config}, "overrides": {}, "strategy": {"name": "live_rules", "singlePath": True}}
+    return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None,
+                         "groups": ["LargeCap", "MidCap", "SmallCap"]},
+            "paths": {"appConfig": app_config}, "costs": {},
+            "strategy": {"name": "momentum_rotation", "settings": "regime_weekly", "params": {}}}
 
 
 class TreeCase(unittest.TestCase):
