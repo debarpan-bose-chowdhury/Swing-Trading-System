@@ -6,10 +6,12 @@ An entry is plain JSON (text, numbers, booleans), so the signal file can hold it
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from types import MappingProxyType
 
 FIELDS = ("ticker", "group", "universe", "held_qty", "price", "score", "rank", "status", "rank_reason", "exit", "exit_qty",
-          "target_weight", "target_shares", "target_reason", "order_side", "order_qty", "order_reason", "skipped", "stop")
+          "exit_detail", "target_weight", "target_shares", "target_reason", "target_detail", "order_side", "order_qty",
+          "order_reason", "skipped", "note", "stop")
 
 
 class Trail:
@@ -41,6 +43,10 @@ def _plain(v: object) -> object:
     """Numbers as Python numbers (NaN as None, so the file stays JSON), everything else as given."""
     if v is None or isinstance(v, (str, bool)):
         return v
+    if isinstance(v, Mapping):
+        return {str(k): _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
     try:
         f = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):

@@ -134,14 +134,17 @@ class Exit(_Reduce):
 
 @dataclass(frozen=True)
 class ExitPlan(_Reduce):
-    """The exits section's answer: sells by ticker, and the stop (raw price, rupees) of every holding that has one."""
+    """The exits section's answer: sells by ticker, the stop (raw price, rupees) of every holding that has one, and a note per
+    ticker for the trail on what the exits decided but did not sell (a tax-deferral hold, for one)."""
 
     sells: Mapping[str, Exit] = field(default_factory=dict)
     stops: Mapping[str, float] = field(default_factory=dict)
+    notes: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sells", _frozen(self.sells))
         object.__setattr__(self, "stops", _frozen(self.stops))
+        object.__setattr__(self, "notes", _frozen(self.notes))
 
 
 @dataclass(frozen=True)
@@ -168,8 +171,9 @@ class Target(_Reduce):
 
 @dataclass(frozen=True)
 class NoTradeBand(_Reduce):
-    """Skip a change smaller than max(relative x current value, absolute_pct x portfolio value), and never trade below floor_pct of
-    the portfolio's value. All three are fractions; 0 turns that part off."""
+    """Leave a held stock as it is when the change its target asks for is at most max(relative x target weight, absolute_pct,
+    floor_pct) of the portfolio's value. All three are fractions; 0 turns that part off. A new stock and a target of 0 shares are
+    never banded (minimum order sizes are the risk manager's)."""
 
     relative: float = 0.0
     absolute_pct: float = 0.0
@@ -179,13 +183,16 @@ class NoTradeBand(_Reduce):
 @dataclass(frozen=True)
 class Targets(_Reduce):
     """The weights section's answer: a target for every stock the strategy wants to hold after the session. A holding the targets
-    leave out is kept as it is (the exits section sells; the weights section only sizes). band: None trades every change."""
+    leave out is kept as it is (the exits section sells; the weights section only sizes). band: None trades every change. notes: a
+    note per ticker for the trail on why a stock has no target (a cooldown, for one)."""
 
     items: tuple[Target, ...]
     band: NoTradeBand | None = None
+    notes: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "items", tuple(self.items))
+        object.__setattr__(self, "notes", _frozen(self.notes))
         seen = [t.ticker for t in self.items]
         twice = sorted({t for t in seen if seen.count(t) > 1})
         if twice:

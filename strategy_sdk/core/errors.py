@@ -15,13 +15,15 @@ class StrategyCheckFailed(Exception):
     """A check before or after a session failed (design S13): that strategy sends no signals that day. `check` is the check's
     code (for the email and the signal file), `detail` names the stock or the value that failed it."""
 
-    def __init__(self, check: str, detail: str, checks: tuple = (), trail: tuple = (), durations: dict | None = None) -> None:
+    def __init__(self, check: str, detail: str, checks: tuple = (), trail: tuple = (), durations: dict | None = None,
+                 warnings: tuple = ()) -> None:
         super().__init__(f"{check}: {detail}")
         self.check = check
         self.detail = detail
         self.checks = checks  # every check run before this one failed, and this one (for the email and the report)
         self.trail = trail  # the trail as far as the session got
         self.durations = dict(durations or {})
+        self.warnings = tuple(warnings)  # the session's warnings so far
 
 
 class LookaheadRefused(Exception):

@@ -48,7 +48,7 @@ def test_rebalance_day_buys_the_picks():
         ("AAA", "BUY", math.floor(50000 / CLOSE.AAA), "TARGET", 1.0), ("BBB", "BUY", math.floor(50000 / CLOSE.BBB), "TARGET", 1.0)]
     assert all(c.passed for c in d.checks) and set(codes(d)) >= {"DATA_NOT_READY", "SHORT_HISTORY", "EMPTY_UNIVERSE", "BAD_SCORE",
                                                                   "EMPTY_SCORE", "BAD_EXIT", "MISSING_PRICE", "MISSING_STOP", "EMPTY_DECISION"}
-    assert set(d.durations) == {"schedule", "universe", "score", "rank", "exits", "weights", "orders"}
+    assert set(d.durations) == {"checks", "schedule", "universe", "score", "rank", "exits", "weights", "orders", "total"}
     rows = {r["ticker"]: r for r in d.trail}
     assert rows["CCC"]["status"] == "out" and rows["AAA"]["order_side"] == "BUY" and rows["AAA"]["universe"] == "in"
     assert list(rows["AAA"]) == [f for f in FIELDS if f in rows["AAA"]]
@@ -60,7 +60,7 @@ def test_a_day_the_schedule_skips_returns_the_plan_alone():
             return RunPlan(False, False, None, reason="not today")
 
     d = run_session(Weekly(), context(day=DAY), None)
-    assert d.plan.reason == "not today" and d.orders == () and d.trail == () and set(d.durations) == {"schedule"}
+    assert d.plan.reason == "not today" and d.orders == () and d.trail == () and set(d.durations) == {"checks", "schedule", "total"}
 
 
 class DailyCheck(Minimal):
@@ -117,19 +117,54 @@ def test_target_matching_holdings_makes_no_order():
     assert d.orders == ()
 
 
-def test_no_trade_band_and_floor_drop_small_changes():
+def test_no_trade_band_leaves_small_changes_to_held_stocks():
     hold = [Holding("AAA", 100), Holding("BBB", 100)]
     s = book(targets=(Target("AAA", "All", shares=101, stop=100.0), Target("BBB", "All", shares=150, stop=100.0),
                       Target("CCC", "All", shares=1, stop=100.0)), band=NoTradeBand(relative=0.05, floor_pct=0.002))
     d = run_session(s, context(day=DAY, holdings=hold), None)
-    assert [(o.ticker, o.qty) for o in d.orders] == [("BBB", 50)]
-    rows = {r["ticker"]: r for r in d.trail}
-    assert rows["AAA"]["skipped"].startswith("below the floor") and rows["CCC"]["skipped"].startswith("below the floor")
-    relative = book(targets=(Target("AAA", "All", shares=101, stop=100.0),), band=NoTradeBand(relative=0.05))
-    d = run_session(relative, context(day=DAY, holdings=hold), None)
-    assert d.orders == () and "no-trade band" in {r["ticker"]: r for r in d.trail}["AAA"]["skipped"]
+    assert [(o.ticker, o.qty) for o in d.orders] == [("BBB", 50), ("CCC", 1)]  # a new stock is never banded
+    assert "no-trade band" in {r["ticker"]: r for r in d.trail}["AAA"]["skipped"]
     absolute = book(targets=(Target("AAA", "All", shares=110, stop=100.0),), band=NoTradeBand(absolute_pct=0.2))
     assert run_session(absolute, context(day=DAY, holdings=hold), None).orders == ()
+
+
+def test_band_edge_counts_as_inside_and_full_sales_are_never_banded():
+    hold = [Holding("AAA", 100)]
+    gap = 10 * CLOSE.AAA / 100000  # ten shares as a share of the portfolio
+    edge = book(targets=(Target("AAA", "All", shares=110, stop=100.0),), band=NoTradeBand(absolute_pct=gap))
+    assert run_session(edge, context(day=DAY, holdings=hold), None).orders == ()
+    out = book(targets=(Target("AAA", "All", shares=0),), band=NoTradeBand(absolute_pct=0.5))
+    assert [(o.side, o.qty) for o in run_session(out, context(day=DAY, holdings=hold), None).orders] == [("SELL", 100)]
+
+
+def test_weight_trims_round_down_like_buys():
+    # 100 held at 122 = 12,200; a 10% weight of 100,000 = 10,000: the gap of 2,200 is 18.03 shares, so 18 are sold, not 19
+    d = run_session(book(targets=(Target("AAA", "All", weight=0.1),)), context(day=DAY, holdings=[Holding("AAA", 100)]), None)
+    assert [(o.side, o.qty) for o in d.orders] == [("SELL", 18)]
+    exact = book(targets=(Target("AAA", "All", weight=CLOSE.AAA * 10 / 100000, stop=1.0),))
+    assert [(o.side, o.qty) for o in run_session(exact, context(day=DAY), None).orders] == [("BUY", 10)]  # no lost share to rounding
+
+
+def test_equal_priorities_keep_the_strategys_order():
+    s = book(targets=(Target("CCC", "All", shares=1, stop=1.0), Target("AAA", "All", shares=1, stop=1.0),
+                      Target("BBB", "All", shares=1, stop=1.0, priority=1)))
+    assert [o.ticker for o in run_session(s, context(day=DAY), None).orders] == ["BBB", "CCC", "AAA"]
+
+
+def test_decision_stops_include_new_buys():
+    s = book(exit_plan=ExitPlan(stops={"AAA": 100.0}), targets=(Target("BBB", "All", shares=1, stop=99.0),))
+    d = run_session(s, context(day=DAY, holdings=[Holding("AAA", 1)]), None)
+    assert dict(d.stops) == {"AAA": 100.0, "BBB": 99.0} and d.warnings == ()
+
+
+def test_notes_and_details_reach_the_trail():
+    s = book(exit_plan=ExitPlan({"AAA": Exit("STOP", detail={"stop": 99.5})}, notes={"BBB": "DEFERRED: tax"}),
+             targets=(Target("CCC", "All", shares=1, stop=1.0, detail={"rank": 1}),), )
+    s = type("N", (type(s),), {"weights": lambda self, ctx, r, e: Targets(self.targets, notes={"DDD": "COOLDOWN"})})()
+    d = run_session(s, context(day=DAY, holdings=[Holding("AAA", 1), Holding("BBB", 1)]), None)
+    rows = {r["ticker"]: r for r in d.trail}
+    assert rows["AAA"]["exit_detail"] == {"stop": 99.5} and rows["BBB"]["note"] == "DEFERRED: tax"
+    assert rows["CCC"]["target_detail"] == {"rank": 1} and rows["DDD"]["note"] == "COOLDOWN"
 
 
 def test_partial_exit_then_matching_target():
@@ -260,10 +295,22 @@ def test_bad_target_weights(targets, message):
     assert (e.check, e.detail) == ("BAD_TARGET", message)
 
 
-def test_target_on_a_stock_the_exits_sell():
+def test_the_exit_wins_over_a_target_that_would_buy_back():
     s = book(exit_plan=ExitPlan({"AAA": Exit("STOP")}), targets=(Target("AAA", "All", shares=5, stop=1.0),))
+    d = run_session(s, context(day=DAY, holdings=[Holding("AAA", 10)]), None)
+    assert [(o.side, o.qty, o.reason) for o in d.orders] == [("SELL", 10, "STOP")]
+    assert {r["ticker"]: r for r in d.trail}["AAA"]["skipped"] == "exit STOP sells it today"
+
+
+def test_target_selling_more_than_its_exit():
+    s = book(exit_plan=ExitPlan({"AAA": Exit("REDUCE", qty=4)}), targets=(Target("AAA", "All", shares=3),))
     e = failed(s, holdings=[Holding("AAA", 10)])
-    assert (e.check, e.detail) == ("BAD_TARGET", "AAA: a target of 5 shares and an exit (STOP) leaving 0")
+    assert (e.check, e.detail) == ("BAD_TARGET", "AAA: a target of 3 shares sells more than its exit (REDUCE), which leaves 6")
+
+
+def test_share_target_worth_more_than_the_portfolio():
+    e = failed(book(targets=(Target("AAA", "All", shares=1000, stop=1.0),)))
+    assert e.check == "BAD_TARGET" and "worth more than the portfolio" in e.detail
 
 
 def test_no_nav():
@@ -274,14 +321,25 @@ def test_no_nav():
 def test_missing_price():
     closes = panel()
     closes.loc[DAY, "BBB"] = np.nan
-    e = failed(Quiet(), holdings=[Holding("BBB", 1)], market=Market({"close": closes}, pd.Series([1.0] * len(DAYS), index=DAYS)))
-    assert (e.check, e.detail) == ("MISSING_PRICE", f"no close on {DAY} for BBB")
+    e = failed(book(targets=(Target("BBB", "All", shares=1, stop=1.0),), score=lambda self, ctx, u: pd.Series({"AAA": 1.0})),
+               market=Market({"close": closes}, pd.Series([1.0] * len(DAYS), index=DAYS)))
+    assert (e.check, e.detail) == ("MISSING_PRICE", f"no close on {DAY} for BBB, which a target needs")
 
 
-def test_missing_price_when_the_day_has_no_row():
-    closes = panel().loc[:"2026-01-30"]
-    e = failed(Quiet(), holdings=[Holding("BBB", 1)], market=Market({"close": closes}, pd.Series(dtype=float)))
-    assert e.check == "MISSING_PRICE"
+def test_held_stock_without_a_price_only_warns():
+    closes = panel()
+    closes.loc[DAY, "BBB"] = np.nan
+    d = run_session(Quiet(), context(day=DAY, holdings=[Holding("BBB", 1)], market=Market({"close": closes}, pd.Series(dtype=float))), None)
+    assert d.orders == () and f"NO_PRICE: BBB is held with no close on {DAY}" in d.warnings
+
+
+def test_held_stocks_without_a_row_or_a_number_only_warn():
+    gone = Market({"close": panel().loc[:"2026-01-30"]}, pd.Series(dtype=float))
+    assert run_session(Quiet(), context(day=DAY, holdings=[Holding("BBB", 1)], market=gone), None).warnings[0].startswith("NO_PRICE")
+    closes = panel().astype(object)
+    closes.loc[DAY, "AAA"] = "halted"
+    halted = Market({"close": closes}, pd.Series(dtype=float))
+    assert run_session(Quiet(), context(day=DAY, holdings=[Holding("AAA", 1)], market=halted), None).warnings[0].startswith("NO_PRICE")
 
 
 @pytest.mark.parametrize("stop, shown", [(None, "None"), (500.0, "500.0"), (0.0, "0.0")])
@@ -344,22 +402,31 @@ def test_later_sections_see_the_plan_and_exits():
 # --- the parts -------------------------------------------------------------------------------------------------------------
 
 
-def test_checks_refuse_unknown_codes_and_every_code_is_tested():
+def test_checks_refuse_unknown_codes():
     with pytest.raises(ValueError, match="unknown check"):
         Checks().passed("MADE_UP")
-    tested = {"DATA_NOT_READY", "SECTION_ERROR", "LOOKAHEAD", "SHORT_HISTORY", "EMPTY_UNIVERSE", "EMPTY_SCORE", "BAD_SCORE",
-              "BAD_EXIT", "BAD_TARGET", "NO_NAV", "MISSING_PRICE", "MISSING_STOP", "EMPTY_DECISION"}
-    assert tested == set(CODES)
+
+
+def test_every_check_has_a_failing_case_here():
+    import inspect
+    import re
+    import sys
+
+    source = inspect.getsource(sys.modules[__name__]).replace(inspect.getsource(test_every_check_has_a_failing_case_here), "")
+    lines = [ln for ln in source.splitlines() if ".check" in ln or "match=" in ln or "check, message" in ln or '"' in ln and "_ERROR" in ln]
+    asserted = {c for ln in lines for c in re.findall(r'"([A-Z_]{4,})', ln)}
+    assert set(CODES) <= asserted, sorted(set(CODES) - asserted)
 
 
 def test_trail_keeps_plain_values():
     t = Trail()
-    t.note("AAA", score=np.float64(1.23456789), held_qty=np.int64(5), price=float("nan"), rank_reason="x", stop=None)
+    t.note("AAA", score=np.float64(1.23456789), held_qty=np.int64(5), price=float("nan"), rank_reason="x", stop=None,
+           exit_detail={"lots": (1, np.int64(2))})
     t.note("AAA", status="new")
     t.note("BBB", group=object())
     row = t.rows()[0]
     assert dict(row) == {"ticker": "AAA", "held_qty": 5, "price": None, "score": 1.234568, "status": "new", "rank_reason": "x",
-                         "stop": None}
+                         "exit_detail": {"lots": [1, 2]}, "stop": None}
     assert isinstance(t.rows()[1]["group"], str) and "AAA" in t and t.group("ZZZ") == ""
     with pytest.raises(KeyError, match="unknown fields colour"):
         t.note("AAA", colour="red")
@@ -376,8 +443,71 @@ def test_lookahead_refused_is_exported():
     assert issubclass(LookaheadRefused, Exception)
 
 
-def test_missing_price_when_the_close_is_not_a_number():
-    closes = panel().astype(object)
-    closes.loc[DAY, "AAA"] = "halted"
-    e = failed(Quiet(), holdings=[Holding("AAA", 1)], market=Market({"close": closes}, pd.Series(dtype=float)))
-    assert (e.check, e.detail) == ("MISSING_PRICE", f"no close on {DAY} for AAA")
+# --- errors outside the sections and odd values ----------------------------------------------------------------------------
+
+
+class Remembering(Quiet):
+    def exits(self, ctx):
+        ctx.state["cooldown"] = {"AAA": DAY}
+        return ExitPlan()
+
+
+def test_a_data_port_error_is_a_failed_day_with_the_state_put_back():
+    class Broken(Market):
+        def panel(self, field_name, tickers, start, end):
+            raise KeyError("store closed")
+
+    ctx = context(day=DAY, holdings=[Holding("AAA", 1)], market=Broken())
+    with pytest.raises(StrategyCheckFailed) as e:
+        run_session(Remembering(), ctx, None)
+    assert (e.value.check, e.value.detail) == ("SESSION_ERROR", "KeyError: 'store closed'") and dict(ctx.state) == {}
+    assert "total" in e.value.durations
+
+
+def test_lookahead_at_the_price_read():
+    leaky = Market({"close": panel()}, pd.Series(dtype=float), leak=True)
+    e = failed(Remembering(), holdings=[Holding("AAA", 1)], market=leaky)
+    assert e.check == "LOOKAHEAD" and e.detail.startswith("session: panel close")
+
+
+def test_failure_carries_the_warnings():
+    class Warns(Book):
+        def exits(self, ctx):
+            ctx.warn("SOMETHING_ODD")
+            return ExitPlan()
+
+    assert failed(Warns()).warnings == ("SOMETHING_ODD",)
+
+
+def test_a_strategy_raising_an_unknown_check():
+    class Picky(Minimal):
+        def universe(self, ctx):
+            raise StrategyCheckFailed("MY_CHECK", "too quiet")
+
+    e = failed(Picky())
+    assert (e.check, e.detail) == ("SECTION_ERROR", "universe: MY_CHECK: too quiet") and not e.checks[-1].passed
+
+
+@pytest.mark.parametrize("plan, message", [
+    (ExitPlan({"AAA": Exit("STOP", priority="1")}), "exits: AAA priority '1' is not a whole number"),
+    (ExitPlan({"AAA": Exit("STOP", group=None)}), "exits: AAA group None is not text"),
+])
+def test_odd_exit_values(plan, message):
+    e = failed(book(exit_plan=plan), holdings=[Holding("AAA", 10)])
+    assert (e.check, e.detail) == ("SECTION_ERROR", message)
+
+
+@pytest.mark.parametrize("target, check, message", [
+    (Target("AAA", None, shares=1, stop=1.0), "SECTION_ERROR", "weights: AAA group None is not text"),
+    (Target("AAA", "All", shares=1, stop=1.0, priority=1.5), "SECTION_ERROR", "weights: AAA priority 1.5 is not a whole number"),
+    (Target("AAA", "All", weight=True, stop=1.0), "BAD_TARGET", "AAA: weight True is not 0 to 1"),
+    (Target("AAA", "All", shares=1, stop=True), "MISSING_STOP", "AAA: a buy at 122.00 with stop True (needs a price above 0, below the close)"),
+])
+def test_odd_target_values(target, check, message):
+    e = failed(book(targets=(target,)))
+    assert (e.check, e.detail) == (check, message)
+
+
+def test_numpy_stops_are_prices():
+    d = run_session(book(targets=(Target("AAA", "All", shares=1, stop=np.float32(100.0)),)), context(day=DAY), None)
+    assert d.orders[0].stop == 100.0 and isinstance(d.orders[0].stop, float)
