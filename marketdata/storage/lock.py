@@ -5,25 +5,25 @@ because it imports nothing from app (ADR marketdata-0005), and tests/hpo/test_fi
 three. The file holds its owner's process id from the moment it exists: the id is written and fsynced to a temporary file beside
 it, which is then linked to the lock's name (renamed on Windows); both fail when the lock exists, as O_EXCL does. So a run killed
 while taking the lock can't leave an empty one that blocks every write until a restart (QA, 23 Dec 2026); a kill at that moment
-leaves at most `.writer.lock.<pid>.<thread>.tmp`, which nothing reads. A lock whose process is alive is never taken over, whatever
-its age or the clock says; given staleAfterHours, a live lock older than that is named with its age in the Busy, as a run that may
-be stuck (Task Scheduler's time limit ends a stuck scheduled run, and its lock is then stale). A lock whose process has ended,
-that holds this process's id without this process holding it, or that holds no process id and was written before the machine last
-started (a lock an older version left, or one made where it couldn't be made whole) is stale and is taken over, with a warning
-naming the old holder. A lock holding no process id written since the start is busy until removed by hand: an older version or a
-person left it, and it can't be told from a live one. The before-boot test reads the wall clock, which a time sync can step
-forward, so it never overrules a live process. A live process that started after the lock was last written (more than two seconds
-after, for timestamp resolution) can't have written it: its id was reused (a power cut during an update, then a restart; on
-Windows ids are reused freely), so that lock is stale too, with a warning. The start time is Windows' creation time
-(GetProcessTimes), a stamp taken when the process started, so a clock step since can't move it; where it can't be read (not
-Windows, no access, the process is gone) a live process stays busy. A holder's own lock is never newer than its start, and
-refresh() never moves it back. A take-over runs under a guard file created exclusively (`<lock>.takeover`) that holds the taker's
-process id, and removes the lock only if it still holds the text judged stale, so two runs meeting one stale lock can't both end
-up holding it. A guard left behind is judged as a lock is: one whose process has ended or whose process id was reused, or holding
-no process id and written before the start, is removed with a warning; a live one, or one holding no process id written since the
-start, is busy. What the lock file holds is only ever logged or raised as a checked int (a process id of at most ten digits), so a
-forged lock file can't forge log lines. Never os.kill(pid, 0) on Windows: there it calls TerminateProcess and kills the process;
-Windows asks OpenProcess and GetExitCodeProcess instead.
+leaves at most a `.writer.lock.<pid>.<thread>.tmp` (or `.writer.lock.takeover.<pid>.<thread>.tmp`), which nothing reads; a disk
+that can't link refuses with PermissionError, read as Busy. A lock whose process is alive is never taken over, whatever its age or
+the clock says; given staleAfterHours, a live lock older than that is named with its age in the Busy, as a run that may be stuck
+(Task Scheduler's time limit ends a stuck scheduled run, and its lock is then stale). A lock whose process has ended, that holds
+this process's id without this process holding it, or that holds no process id and was written before the machine last started (a
+lock an older version left) is stale and is taken over, with a warning naming the old holder. A lock holding no process id written
+since the start is busy until removed by hand: an older version or a person left it, and it can't be told from a live one. The
+before-boot test reads the wall clock, which a time sync can step forward, so it never overrules a live process. A live process
+that started after the lock was last written (more than two seconds after, for timestamp resolution) can't have written it: its id
+was reused (a power cut during an update, then a restart; on Windows ids are reused freely), so that lock is stale too, with a
+warning. The start time is Windows' creation time (GetProcessTimes), a stamp taken when the process started, so a clock step since
+can't move it; where it can't be read (not Windows, no access, the process is gone) a live process stays busy. A holder's own lock
+is never newer than its start, and refresh() never moves it back. A take-over runs under a guard file created exclusively
+(`<lock>.takeover`) that holds the taker's process id, and removes the lock only if it still holds the text judged stale, so two
+runs meeting one stale lock can't both end up holding it. A guard left behind is judged as a lock is: one whose process has ended
+or whose process id was reused, or holding no process id and written before the start, is removed with a warning; a live one, or
+one holding no process id written since the start, is busy. What the lock file holds is only ever logged or raised as a checked
+int (a process id of at most ten digits), so a forged lock file can't forge log lines. Never os.kill(pid, 0) on Windows: there it
+calls TerminateProcess and kills the process; Windows asks OpenProcess and GetExitCodeProcess instead.
 """
 
 import logging
