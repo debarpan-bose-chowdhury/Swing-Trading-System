@@ -320,3 +320,23 @@ def test_the_template_runs_a_session(home):
     d = run_session(loaded.strategy, ctx, None)
     assert d.plan.rebalance and {o.ticker for o in d.orders if o.side == "BUY"} and "AAA" in d.stops
     assert DAYS[0] in days
+
+
+# --- an accepted settings document (the daily run) ---------------------------------------------------------------------------
+
+
+def test_load_document_builds_the_strategy_from_an_accepted_document(home):
+    write(home, "rotation")
+    loaded = api.load_document("rotation", home, {"strategy": "rotation", "params": {"top_n": 4}}, "values/x.json (live)")
+    assert loaded.strategy.p.top_n == 4 and loaded.fingerprint == api.fingerprint("rotation", home)
+
+
+@pytest.mark.parametrize("doc, message", [
+    ([1], "values/x.json \\(live\\): must be an object with exactly strategy and params \\(got list\\)"),
+    ({"strategy": "other", "params": {}}, "values/x.json \\(live\\): is for 'other', not rotation"),
+    ({"strategy": "rotation", "params": {"top_n": 0}}, "rotation \\(values/x.json \\(live\\)\\): top_n"),
+])
+def test_load_document_refuses_what_a_settings_file_refuses(home, doc, message):
+    write(home, "rotation")
+    with pytest.raises(SettingsInvalid, match=message):
+        api.load_document("rotation", home, doc, "values/x.json (live)")

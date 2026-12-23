@@ -11,7 +11,7 @@ risk run's own cash used to, and are split across its rows in proportion to valu
 rows add up to the group's charge exactly.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 
 def _side(c: Mapping, n: float, buy: bool) -> float:
@@ -29,6 +29,16 @@ def buy_charges(c: Mapping, n: float) -> float:
 def sell_charges(c: Mapping, n: float) -> float:
     """Sell side including the DP charge (one sell per scrip per day)."""
     return _side(c, n, False) + c["dpSellInr"] * (1 + c["dpGstPct"])
+
+
+def order_charges(c: Mapping) -> Callable[[str, float], float]:
+    """The NSE delivery charges of one order (side BUY or SELL, notional in rupees) under cost model c: what a strategy counts when
+    it sizes its buys (the Strategy SDK's ctx.charge), in a backtest and in the daily run alike."""
+
+    def charge(side: str, n: float) -> float:
+        return buy_charges(c, n) if side == "BUY" else sell_charges(c, n)
+
+    return charge
 
 
 def segment_charges(c: Mapping, rates: Mapping, side: str, n: float, orders: int, exchange: str) -> float:

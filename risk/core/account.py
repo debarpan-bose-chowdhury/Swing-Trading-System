@@ -54,6 +54,13 @@ class StrategyRef:
     since: str | None
     start_capital_inr: float | None
 
+    @property
+    def label(self) -> str:
+        """The entry's name: the strategy and its settings file's name (momentum_rotation.regime_weekly), as a backtest labels a
+        run of the same strategy and settings. One strategy can run live with one settings file and on paper with another."""
+        stem = re.split(r"[\\/]", self.values)[-1].removesuffix(".json")
+        return f"{self.strategy}.{stem}"
+
 
 @dataclass(frozen=True)
 class Drawdown:
@@ -368,7 +375,9 @@ class _Checker:
         return StrategyRef(name, pin, values, since, capital)
 
     def paper(self, doc: object, live: StrategyRef | None) -> tuple[StrategyRef, ...] | None:
-        """The paper strategies: names unique and none the live strategy."""
+        """The paper entries: each label (strategy and settings file) once, and none the live entry's. A paper entry may run the live
+        strategy with another settings file (the live strategy on regime_weekly, the same strategy on paper with
+        vol_adjusted_monthly)."""
         if not isinstance(doc, list):
             self.bad("paper", "must be a list")
             return None
@@ -376,13 +385,12 @@ class _Checker:
         for i, entry in enumerate(doc):
             path = f"paper[{i}]"
             ref = self.ref(entry, path, paper=True)
-            name = entry.get("strategy") if isinstance(entry, dict) else None
-            if isinstance(name, str) and name:
-                if name in seen:
-                    self.bad(_join(path, "strategy"), f"{name} is already a paper strategy")
-                elif live is not None and name == live.strategy:
-                    self.bad(_join(path, "strategy"), f"{name} is the live strategy")
-                seen.add(name)
+            if ref is not None:
+                if ref.label in seen:
+                    self.bad(path, f"{ref.label} (strategy and settings file) is already a paper entry")
+                elif live is not None and ref.label == live.label:
+                    self.bad(path, f"{ref.label} is the live entry (the same strategy and settings file)")
+                seen.add(ref.label)
             refs.append(ref)
         return None if None in refs else tuple(refs)
 

@@ -618,3 +618,20 @@ def test_an_empty_universe_without_a_reason_fails():
     with pytest.raises(StrategyCheckFailed) as e:
         run_session(NoneToday(), context(day=DAY), None)
     assert e.value.check == "EMPTY_UNIVERSE"
+
+
+class AtClose(Minimal):
+    def schedule(self, ctx):
+        return RunPlan(True, True, ctx.day, "close")
+
+
+@pytest.mark.parametrize("mode", ["live", "paper", "shadow"])
+def test_orders_at_the_close_fail_a_daily_run(mode):
+    e = failed(AtClose(), mode=mode)
+    assert (e.check, e.detail) == ("CLOSE_NOT_LIVE", f"orders planned at the close of {DAY} in a {mode} run, which starts after the close")
+
+
+def test_orders_at_the_close_run_in_a_backtest_and_the_open_passes_the_check_in_a_daily_run():
+    assert "CLOSE_NOT_LIVE" not in codes(run_session(AtClose(), context(day=DAY, mode="backtest")))
+    d = run_session(Minimal(), context(day=DAY, mode="live"))
+    assert next(c for c in d.checks if c.code == "CLOSE_NOT_LIVE").passed

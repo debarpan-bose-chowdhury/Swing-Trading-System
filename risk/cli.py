@@ -7,7 +7,7 @@
     status [--json]   the accepted version in force (live and paper strategies, trading state) and whether the files still match it
     verify            walk the record's hash chains; exit 1 also when the files differ from the last accepted version
     check             RISK_HOME, imports and the files read as a run reads them: no network, no writes
-    show-limits [--portfolio NAME]   the accepted account's static limits for live (default) or a paper strategy
+    show-limits [--portfolio NAME]   the accepted account's static limits for live (default) or a paper entry
 --check (before a command, or alone) is check. Nothing here writes account.json or a values file; only accept writes, to
 <RISK_HOME>/risk.sqlite.
 """
@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("verify", help="check the record's hash chains and that the files are the last accepted version")
     sub.add_parser("check", help="the home and the files only: no network, no writes")
     sl = sub.add_parser("show-limits", help="the accepted account's limits for one portfolio")
-    sl.add_argument("--portfolio", default=LIVE, metavar="NAME", help="live (default) or a paper strategy's name")
+    sl.add_argument("--portfolio", default=LIVE, metavar="NAME", help="live (default) or a paper entry's label (strategy.settings, as status lists it)")
     return p
 
 
@@ -157,7 +157,7 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
     live = account.live
     print(f"live: {live.strategy} {live.pin} since {live.since}")
     for p in account.paper:
-        print(f"paper: {p.strategy} {p.pin} start capital ₹{p.start_capital_inr:,.0f}")
+        print(f"paper: {p.label} ({p.strategy} {p.pin}, settings {p.values}) start capital ₹{p.start_capital_inr:,.0f}")
     print(f"trading state: {account.trading_state}")
     return OK
 
@@ -210,10 +210,10 @@ def cmd_show_limits(args: argparse.Namespace, home: Path, now: datetime) -> int:
     if last is None:
         raise NotAccepted("nothing accepted yet: run python -m risk accept")
     a = last.account
-    names = [LIVE, *(p.strategy for p in a.paper)]
+    names = [LIVE, *(p.label for p in a.paper)]
     if args.portfolio not in names:
         raise Refused(f"show-limits: no portfolio {args.portfolio!r} in accepted version {last.version_no}: one of {', '.join(names)}")
-    ref = a.live if args.portfolio == LIVE else next(p for p in a.paper if p.strategy == args.portfolio)
+    ref = a.live if args.portfolio == LIVE else next(p for p in a.paper if p.label == args.portfolio)
     print("\n".join(limit_lines(a, ref, args.portfolio, last)))
     return OK
 
@@ -266,7 +266,7 @@ def _buckets(caps: Mapping[str, float]) -> str:
 
 
 def _ref(ref: StrategyRef) -> dict[str, object]:
-    doc: dict[str, object] = {"strategy": ref.strategy, "pin": ref.pin, "values": ref.values}
+    doc: dict[str, object] = {"label": ref.label, "strategy": ref.strategy, "pin": ref.pin, "values": ref.values}
     if ref.since is not None:
         doc["since"] = ref.since
     if ref.start_capital_inr is not None:

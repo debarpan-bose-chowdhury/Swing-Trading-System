@@ -1,8 +1,9 @@
 """Shadow portfolio (the record's `shadow`): start copy, fills at the next Open with slippage and charges, shortfall, missing Open,
-store dividends, independence, idempotence."""
+store dividends, independence, idempotence; and through the daily run, the shadow following the live entry with its own memory."""
 
 import json
 import unittest
+from types import SimpleNamespace
 
 import pandas as pd
 
@@ -10,6 +11,7 @@ from app.analyst import costs
 from app.live import shadow
 from app.shared import record
 from marketdata.core.models import Action
+from tests.app.daily_helpers import DailyEnv, settings
 from tests.app.live_helpers import FRIDAY, THURSDAY, Env
 
 
@@ -32,8 +34,11 @@ class ApplyEnv(Env):
         self.price("NEW", opens=[100.0] * (len(self.days) - 1) + [100.0], base=100.0)
 
     def seed(self, cash=100000.0, book=(("XYZ", 40, 200.0, "2026-01-05"),)):
-        actual = self.portfolio(book=pd.DataFrame(list(book), columns=["ticker", "qty", "avg_price", "entry_date"]).assign(entry_source="FILLS"), cash=cash)
-        shadow.seed(self.cfg, actual, THURSDAY)
+        """The live record's strategy part holds book with cash, and the shadow starts from it on Thursday."""
+        self.flows([("2026-01-01", "OPENING", cash)])
+        self.book(list(book))
+        with record.open_record(record.LIVE) as live:
+            shadow.seed(live.book(upto=THURSDAY), THURSDAY)
 
     def signals_file(self, asof, execution, actions):
         folder = self.risk / "shadow" / "signals"
@@ -43,9 +48,11 @@ class ApplyEnv(Env):
     runs = 0
 
     def apply(self, asof=FRIDAY):
-        ctx = self.context(asof=asof)
+        """(the shadow as of asof: its cash and its book in the old book.csv columns, the fills' warnings)."""
         ApplyEnv.runs += 1
-        return shadow.apply(ctx, f"test-run-{ApplyEnv.runs}"), ctx
+        warnings = []
+        book = shadow.apply(self.cfg, self.md, asof, f"test-run-{ApplyEnv.runs}", warnings.append)
+        return SimpleNamespace(cash=book.cash, book=record.book_frame(book)), SimpleNamespace(warnings=warnings)
 
     def fills(self):
         return shadow_fills()
@@ -65,9 +72,9 @@ def shadow_fills():
 class SeedTests(ApplyEnv):
     def test_start_copies_book_with_entry_dates_and_cash(self):
         self.seed(cash=123456.0, book=(("XYZ", 40, 200.0, "2026-01-05"), ("NEW", 10, 90.0, "UNKNOWN")))
-        f = self.fills()
-        self.assertEqual(list(f.kind), ["SEED", "UNKNOWN"])
-        self.assertEqual(list(f.trade_date), ["2026-01-05", THURSDAY])
+        f = self.fills().sort_values("ticker")  # the live book, by ticker: NEW (entry unknown) then XYZ
+        self.assertEqual(list(f.kind), ["UNKNOWN", "SEED"])
+        self.assertEqual(list(f.trade_date), [THURSDAY, "2026-01-05"])
         pf, _ = self.apply(THURSDAY)
         self.assertEqual(pf.cash, 123456.0)
         book = pf.book.set_index("ticker")
@@ -178,77 +185,73 @@ class FillTests(ApplyEnv):
         self.assertEqual(len(pf.book), 1)
 
 
-class ShadowRunTests(Env):
-    """Through Run: the shadow follows every signal one session later, with its own state."""
+class ShadowRunTests(DailyEnv):
+    """Through the daily run: the shadow follows the live entry one session later, on its own book and with its own memory."""
 
     def setUp(self):
         super().setUp()
         self.now = self.set_day(THURSDAY)
         self.buckets(SmallCap=["XYZ"])
         self.surveillance(day=THURSDAY)
-        n = len(self.days_to(THURSDAY))
-        self.price("XYZ", closes=[300.0] * (n - 1) + [245.0], days=self.days_to(THURSDAY))
+        self.price("XYZ", days=self.days_to(THURSDAY))
         self.book([("XYZ", 40, 280.0, "2026-01-05")])
+        self.account(values={"values/tester_daily.json": settings(sell_all=True, top_n=0)})  # sells what it holds, buys nothing
 
     def friday(self):
         self.now = self.set_day(FRIDAY)
         self.surveillance()
-        self.targets({})
-        self.price("XYZ", closes=[300.0] * 398 + [245.0, 241.0], opens=[300.0] * 399 + [240.0])
+        self.price("XYZ", opens=[250.0] * 399 + [240.0])
         self.assertEqual(self.run_risk(self.now).status(), "ok")
 
     def test_first_run_starts_the_shadow_from_the_actual_book_and_records_the_date(self):
         self.assertEqual(self.run_risk(self.now).status(), "ok")
         with record.open_record(record.SHADOW) as r:
             self.assertEqual([e.day for e in r.events() if e.key == "OPEN"], [THURSDAY])  # the shadow's start is the record's
-        sig = json.loads((self.risk / "shadow/signals/signals_2026-09-24.json").read_text())
-        self.assertEqual([(a["ticker"], a["reason"]) for a in sig["actions"]], [("XYZ", "STOP")])  # the shadow stops out too
+        sig = self.shadow_signals(THURSDAY)
+        self.assertEqual([(a["ticker"], a["reason"]) for a in sig["actions"]], [("XYZ", "SELL_ALL")])  # the shadow sells too
+        self.assertEqual((sig["portfolio"], sig["mode"]), ("shadow", "shadow"))
         row = self.nav_rows("shadow").iloc[0]
         self.assertEqual((row.nav, row.twr_index), (self.nav_rows().nav[0], 1.0))
 
-    def test_the_stop_signal_fills_at_the_next_open(self):
+    def test_the_sell_fills_at_the_next_open(self):
         self.run_risk(self.now)
         self.friday()
-        fill = self.fills_df().iloc[-1]
+        fill = shadow_fills().iloc[-1]
         self.assertEqual((fill.side, fill.trade_date, round(float(fill.price), 4)), ("SELL", FRIDAY, round(240 * 0.995, 4)))
-        sig = json.loads((self.risk / "shadow/signals/signals_2026-09-25.json").read_text())
-        self.assertEqual(sig["actions"], [])  # the shadow no longer holds it
-        self.assertEqual(sig["positions"], [])
+        sig = self.shadow_signals(FRIDAY)
+        self.assertEqual((sig["actions"], sig["positions"]), ([], []))  # the shadow no longer holds it
 
-    def test_shadow_state_is_independent_of_the_actual_book(self):
+    def test_the_shadow_never_reads_the_actual_book_after_its_start(self):
         self.run_risk(self.now)
         self.book([("OTHER", 5, 100.0, "2026-09-10")])  # the actual account diverges
         self.price("OTHER", base=100.0)
         self.buckets(SmallCap=["XYZ", "OTHER"])
         self.friday()
-        shadow_sig = json.loads((self.risk / "shadow/signals/signals_2026-09-25.json").read_text())
-        self.assertNotIn("OTHER", [p["ticker"] for p in shadow_sig["positions"]])  # never reads the actual book after the start
-        self.assertEqual(len(pd.read_csv(self.risk / "shadow/state/cooldown.csv")), 1)  # its own cooldown
-        self.assertEqual(pd.read_csv(self.risk / "shadow/state/cooldown.csv").ticker[0], "XYZ")
+        self.assertNotIn("OTHER", [p["ticker"] for p in self.shadow_signals(FRIDAY)["positions"]])
 
-    def test_shadow_has_its_own_state(self):
+    def test_the_shadow_keeps_its_own_memory(self):
         self.run_risk(self.now)
-        self.assertTrue((self.risk / "shadow/state/positions.csv").exists())
-        self.assertFalse((self.risk / "shadow/state/ladder_state.json").exists())  # the drawdown cap is the risk manager's
+        self.friday()
+        self.assertEqual((self.memory("shadow")["after"], self.memory("live")["after"]), ({"runs": 2}, {"runs": 2}))
+        self.assertEqual(self.memory("shadow")["portfolio"], "shadow")
+        self.assertFalse((self.risk / "shadow/state").exists())  # the memory is the SDK's (STRATEGY_HOME/_state), nothing else
 
     def test_shadow_can_be_disabled(self):
         self.cfg["shadow"]["enabled"] = False
         self.assertEqual(self.run_risk(self.now).status(), "ok")
         self.assertFalse((self.risk / "shadow").exists())
         self.assertTrue(self.nav_rows("shadow").empty)
+        self.assertIsNone(self.memory("shadow"))
 
     def test_shadow_warnings_go_to_the_digest_not_the_actual_signal_file(self):
         self.run_risk(self.now)
         self.now = self.set_day(FRIDAY)
         self.surveillance()
-        self.targets({})
-        self.price("XYZ", closes=[300.0] * 398 + [245.0, 241.0], opens=[300.0] * 399 + [0.0])  # no Open on Friday
+        self.price("XYZ", opens=[250.0] * 399 + [0.0])  # no Open on Friday
         report = self.run_risk(self.now)
         self.assertTrue(any("SHADOW_NO_OPEN:XYZ" in line for line in report.lines))
         self.assertNotIn("SHADOW_NO_OPEN:XYZ", self.signals()["warnings"])
-
-    def fills_df(self):
-        return shadow_fills()
+        self.assertIn("SHADOW_NO_OPEN:XYZ", self.shadow_signals(FRIDAY)["warnings"])
 
 
 class CarryOverDays(ApplyEnv):

@@ -8,6 +8,7 @@ StrategyCheckFailed: that strategy sends no signals that day, the caller emails 
 | SESSION_ERROR | something outside the sections stopped the session (a data port error, for one) |
 | LOOKAHEAD | a section was handed data after the run date (a faulty data port) |
 | SHORT_HISTORY | the calendar has fewer sessions up to the day than the strategy's warm-up |
+| CLOSE_NOT_LIVE | a live, paper or shadow day plans its orders at the close: the daily run starts after the close, so they could not fill |
 | EMPTY_UNIVERSE | a rebalance day's universe is empty |
 | EMPTY_SCORE | a rebalance day's universe is not empty but no stock has a score |
 | BAD_SCORE | a score is not a finite number, or scores a stock outside the universe, or repeats one |
@@ -25,8 +26,8 @@ from __future__ import annotations
 from strategy_sdk.core.errors import StrategyCheckFailed
 from strategy_sdk.core.types import Check
 
-CODES = ("DATA_NOT_READY", "SECTION_ERROR", "SESSION_ERROR", "LOOKAHEAD", "SHORT_HISTORY", "EMPTY_UNIVERSE", "EMPTY_SCORE", "BAD_SCORE", "BAD_EXIT",
-         "BAD_TARGET", "NO_NAV", "MISSING_PRICE", "MISSING_STOP", "EMPTY_DECISION")
+CODES = ("DATA_NOT_READY", "SECTION_ERROR", "SESSION_ERROR", "LOOKAHEAD", "SHORT_HISTORY", "CLOSE_NOT_LIVE", "EMPTY_UNIVERSE", "EMPTY_SCORE",
+         "BAD_SCORE", "BAD_EXIT", "BAD_TARGET", "NO_NAV", "MISSING_PRICE", "MISSING_STOP", "EMPTY_DECISION")
 
 
 class Checks:

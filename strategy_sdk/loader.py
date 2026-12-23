@@ -167,13 +167,26 @@ def load_class(name: str, home: Path) -> type[Strategy]:
 def load(name: str, home: Path, settings: str | Path | Mapping[str, object] | None = None) -> Loaded:
     """The named strategy, loaded and built with its settings (a settings file's path, its params as a mapping, or None for the
     declared defaults)."""
+    cls, folder, code_print = _checked_class(name, home)
+    params = read_settings(settings, cls) if isinstance(settings, (str, Path)) else settings
+    return Loaded(cls(params), cls, folder, code_print)
+
+
+def load_document(name: str, home: Path, doc: object, where: str) -> Loaded:
+    """The named strategy built with a settings document already read ({"strategy": name, "params": {...}}, as the risk manager
+    keeps an accepted values file): checked as a settings file is, SettingsInvalid naming where."""
+    cls, folder, code_print = _checked_class(name, home)
+    return Loaded(cls(check_settings(doc, cls, where)), cls, folder, code_print)
+
+
+def _checked_class(name: str, home: Path) -> tuple[type[Strategy], Path, str]:
+    """(class, folder, fingerprint taken before the import); StrategyInvalid when the folder changed while it loaded."""
     folder = folder_of(name, home)
     code_print = fingerprint(folder)
     cls = load_class(name, home)
     if fingerprint(folder) != code_print:
         raise StrategyInvalid(f"{name}: its folder changed while it loaded; load it again")
-    params = read_settings(settings, cls) if isinstance(settings, (str, Path)) else settings
-    return Loaded(cls(params), cls, folder, code_print)
+    return cls, folder, code_print
 
 
 def read_settings(path: str | Path, cls: type[Strategy]) -> dict[str, object]:
@@ -188,12 +201,18 @@ def read_settings(path: str | Path, cls: type[Strategy]) -> dict[str, object]:
         raise SettingsInvalid(f"{where}: cannot be read ({e})") from None
     except json.JSONDecodeError as e:
         raise SettingsInvalid(f"{where}: not valid JSON (line {e.lineno}, column {e.colno}: {e.msg})") from None
-    if not isinstance(doc, dict) or set(doc) != {"strategy", "params"}:
-        keys = sorted(doc) if isinstance(doc, dict) else type(doc).__name__
+    return check_settings(doc, cls, where)
+
+
+def check_settings(doc: object, cls: type[Strategy], where: str) -> dict[str, object]:
+    """The params of a settings document for cls: exactly strategy (cls's name) and params, each param declared, of its type and in
+    its range; SettingsInvalid naming where and the key."""
+    if not isinstance(doc, Mapping) or set(doc) != {"strategy", "params"}:
+        keys = sorted(doc) if isinstance(doc, Mapping) else type(doc).__name__
         raise SettingsInvalid(f"{where}: must be an object with exactly strategy and params (got {keys})")
     if doc["strategy"] != cls.name:
         raise SettingsInvalid(f"{where}: is for {doc['strategy']!r}, not {cls.name}")
-    if not isinstance(doc["params"], dict):
+    if not isinstance(doc["params"], Mapping):
         raise SettingsInvalid(f"{where}: params must be an object")
     Settings.build(cls.params, doc["params"], where=f"{cls.name} ({where})")
     return dict(doc["params"])

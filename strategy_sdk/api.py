@@ -8,23 +8,35 @@
     api.settings_space(loaded.cls)                      # the settings and ranges HPO searches
     runner = api.backtest_runner(loaded.strategy)       # session after session for one portfolio, memory kept (backtest, HPO)
 
-The live run's day data adapter (open_day) joins in a later build step."""
+The daily run (live, shadow and each paper entry) loads a strategy with the settings document the risk manager accepted, and keeps
+each portfolio's memory in STRATEGY_HOME/_state between days:
+
+    loaded = api.load_document("momentum_rotation", home, accepted_values_doc, "values/regime_weekly.json (live)")
+    store = api.StateStore(home)
+    saved = store.load("live", loaded.name, day)          # memory and last stops for the day (a rerun starts from before it)
+    runner = api.daily_runner(loaded.strategy, "live", "live", saved)
+    ...                                                   # the session; then, once the day's signals are written:
+    store.save("live", loaded.name, loaded.strategy.version, day, saved.state, runner.state, saved.stops, decision.stops)
+
+The caller's adapter gives the market data (a MarketPort over the market data layer), the holdings, cash and NAV."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
 
+from strategy_sdk.core.context import Mode
 from strategy_sdk.core.errors import StrategyInvalid
 from strategy_sdk.core.fingerprint import fingerprint as _fingerprint
 from strategy_sdk.core.params import Param
 from strategy_sdk.core.pipeline import run_session
 from strategy_sdk.core.strategy import MAX_WARMUP_DAYS, Strategy
-from strategy_sdk.loader import Found, HomeRefused, Loaded, discover, folder_of, load, read_settings, resolve_home
+from strategy_sdk.loader import Found, HomeRefused, Loaded, check_settings, discover, folder_of, load, load_document, read_settings, resolve_home
 from strategy_sdk.runner import SessionRunner
+from strategy_sdk.store import Saved, StateStore
 
-__all__ = ["Found", "HomeRefused", "Loaded", "SessionRunner", "backtest_runner", "discover", "fingerprint", "home", "load", "read_settings", "run_session",
-           "settings_space"]
+__all__ = ["Found", "HomeRefused", "Loaded", "Saved", "SessionRunner", "StateStore", "backtest_runner", "check_settings", "daily_runner",
+           "discover", "fingerprint", "history_sessions", "home", "load", "load_document", "read_settings", "run_session", "settings_space"]
 
 
 def home(env: Mapping[str, str] | None = None) -> Path:
@@ -55,3 +67,10 @@ def history_sessions(strategy: Strategy) -> int:
 def backtest_runner(strategy: Strategy, portfolio: str = "backtest") -> SessionRunner:
     """A runner for a backtest or an HPO try: one portfolio, the strategy's memory kept across sessions, mode backtest."""
     return SessionRunner(strategy, portfolio, "backtest")
+
+
+def daily_runner(strategy: Strategy, portfolio: str, mode: Mode, saved: Saved) -> SessionRunner:
+    """A runner for one day of the daily run (mode live, paper or shadow) with the memory the store gave for that day."""
+    if mode == "backtest":
+        raise ValueError("daily_runner is for the live, paper and shadow runs: a backtest uses backtest_runner")
+    return SessionRunner(strategy, portfolio, mode, saved.state)

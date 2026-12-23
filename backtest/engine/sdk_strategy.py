@@ -7,7 +7,7 @@ panels of adjusted closes and traded value, each stock's own bars, the regime in
 checks fail places no orders; the engine records the failed check as a warning (CHECK_FAILED:<code>) and keeps the holdings' last
 stops for the risk review, and the run goes on: the strategy decides again the next session."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 
@@ -110,14 +110,6 @@ class Held:
     value: float = 0.0
 
 
-def costs_charges(cost_cfg: Mapping) -> Callable[[str, float], float]:
-    """The portfolio's NSE delivery charges on one order (side, rupees): what the strategy counts when it sizes its buys."""
-    def charge(side: str, value: float) -> float:
-        return portfolio_charges.buy_charges(cost_cfg, value) if side == "BUY" else portfolio_charges.sell_charges(cost_cfg, value)
-
-    return charge
-
-
 class SdkStrategy:
     """The engine's Strategy (app.strategy.base.Strategy) over an SDK runner. data: the run's PitData (None: the one behind each
     View's store)."""
@@ -125,7 +117,7 @@ class SdkStrategy:
     def __init__(self, runner: SessionRunner, cost_cfg: Mapping, data=None) -> None:  # noqa: ANN001 - backtest.pit.PitData
         self.runner, self.data = runner, data
         self.name, self.version = runner.strategy.name, runner.strategy.version
-        self.charges = costs_charges(cost_cfg)
+        self.charges = portfolio_charges.order_charges(cost_cfg)
         self.navs: list[dict] = []
         self.stops: dict[str, float] = {}
         self.checks_failed = 0

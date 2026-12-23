@@ -276,11 +276,22 @@ def test_strategy_refs_are_checked():
     ])
 
 
-def test_paper_names_are_unique_and_differ_from_live():
+def test_paper_entries_are_unique_by_strategy_and_settings_and_differ_from_live():
     entry = {"strategy": "simple", "pin": "0.3.x", "values": "values/simple.json", "startCapitalInr": 100000}
     shadow = dict(entry, strategy="live_rules", pin="1.0.x", values="values/live_rules.json")
-    assert sorted(refused(body(paper=[entry, entry, shadow]))) == ["paper[1].strategy: simple is already a paper strategy",
-                                                                   "paper[2].strategy: live_rules is the live strategy"]
+    assert sorted(refused(body(paper=[entry, entry, shadow]))) == [
+        "paper[1]: simple.simple (strategy and settings file) is already a paper entry",
+        "paper[2]: live_rules.live_rules is the live entry (the same strategy and settings file)"]
+
+
+def test_paper_may_run_the_live_strategy_with_other_settings():
+    other = {"strategy": "live_rules", "pin": "1.0.x", "values": "values/other.json", "startCapitalInr": 100000}
+    same_name = dict(other, values="values/more/other.json")  # another folder, the same file name: the same label
+    account = parse_account(json.dumps(body(paper=[other])))
+    assert [p.label for p in account.paper] == ["live_rules.other"]
+    assert account.live.label == "live_rules.live_rules"
+    assert account.strategies == ("live_rules",)  # the code lock is per strategy: one fingerprint
+    assert refused(body(paper=[other, same_name])) == ["paper[1]: live_rules.other (strategy and settings file) is already a paper entry"]
 
 
 def test_every_problem_is_in_one_error():
