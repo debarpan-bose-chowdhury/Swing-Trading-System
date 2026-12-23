@@ -221,8 +221,8 @@ def test_two_runs_meeting_one_stale_lock_never_both_hold_it(impl, tmp_path, monk
 
 
 def test_a_take_over_guard_holding_no_process_id_is_busy_and_names_it(impl, tmp_path):
-    """A guard holding no process id (one being written, or one an older version left) may be a live take-over: the stale lock
-    then stays until the guard is removed."""
+    """A guard holding no process id (one an older version, or a person, left) may be a live take-over: the stale lock then
+    stays until the guard is removed."""
     path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
     path.write_text(str(dead_pid()), encoding="utf-8")
     guard.touch()
@@ -284,6 +284,50 @@ def test_a_lock_holding_no_process_id_is_busy_and_kept(impl, tmp_path, text):
     with pytest.raises(impl.Busy, match="holds no process id; remove it if no run is going"), impl.locks.exclusive_lock(path):
         pass
     assert path.read_text(encoding="utf-8") == text
+
+
+KILLED_WHILE_TAKING = """import importlib, os, sys
+locks = importlib.import_module(sys.argv[1])
+locks._write_own_pid = lambda fd: os._exit(9)  # killed while writing its id
+with locks.exclusive_lock(sys.argv[2]):
+    pass
+"""
+
+
+def test_a_run_killed_while_taking_the_lock_leaves_no_empty_lock(impl, tmp_path):
+    """QA on pull request 30 (same cause as #37 item 19): the lock was created empty and the id written after it, so a run
+    killed in between (Task Scheduler's time limit, a closed console) left an empty lock that kept every later run busy. The
+    lock now holds the id from the moment it exists: a kill leaves only the temp file, and the next run takes the lock."""
+    path = tmp_path / ".lock"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    child = subprocess.run([sys.executable, "-c", KILLED_WHILE_TAKING, impl.locks.__name__, str(path)], env=env, timeout=60, check=False)
+    assert child.returncode == 9
+    assert not path.exists()
+    with impl.locks.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    left = [p.name for p in tmp_path.iterdir()]  # the killed run's temp file, named after it, is all that is left
+    assert len(left) == 1 and re.fullmatch(r"\.\.lock\.[0-9]+\.[0-9]+\.tmp", left[0]), left
+
+
+def test_a_lock_that_could_not_be_written_is_not_created(impl, tmp_path, monkeypatch):
+    def full(fd):
+        os.close(fd)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(impl.locks, "_write_own_pid", full)
+    with pytest.raises(OSError, match="No space left"), impl.locks.exclusive_lock(tmp_path / ".lock"):
+        pass
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_lock_that_could_not_be_named_leaves_no_temp_file(impl, tmp_path, monkeypatch):
+    def refused(*args):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(impl.locks.os, "rename" if os.name == "nt" else "link", refused)
+    with pytest.raises(OSError, match="Input/output error"), impl.locks.exclusive_lock(tmp_path / ".lock"):
+        pass
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_waiting_gives_up_with_the_last_busy(impl, tmp_path):

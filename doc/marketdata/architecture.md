@@ -167,15 +167,17 @@ store behind the newest migration refuses with "run python -m marketdata update 
 
 ### One writer, many readers
 
-- **Writer lock.** The update, the backfill, `verify`, `import-tri` and `clear-refusal` take `<home>/writer.lock` (created with
-  `O_CREAT | O_EXCL`, fsynced), which holds the writer's process id. It follows the repo's lock contract (CONVENTIONS §3; its
+- **Writer lock.** The update, the backfill, `verify`, `import-tri` and `clear-refusal` take `<home>/writer.lock`, which holds the writer's
+  process id from the moment it exists: the id is written and fsynced to a temporary file beside it, which is then linked
+  (renamed on Windows) to the lock's name, and that fails when the lock exists. A run killed while taking it leaves at most
+  that temporary file, never an empty lock (QA, 23 Dec 2026). It follows the repo's lock contract (CONVENTIONS §3; its
   own copy in `storage/lock.py`, run through `tests/hpo/test_fileio_contract.py`). A second writer gets `Busy` (exit 2). A lock
   whose process is alive is never taken over, whatever its age: past `lock.staleAfterHours` (6) the `Busy` names its age, as a
   run that may be stuck (Task Scheduler ends a scheduled run after 4 hours, and its lock is then stale). A lock whose process
   has ended is taken over at once, with a warning in the run log, and so is one whose live process started more than 2 s after
   the lock was last written (its id was reused after a restart; read from Windows' creation time, so off Windows such a lock
-  stays busy; `refresh()` never dates the lock back, so a writer's own lock never reads that way); one holding no process id (a power cut between create and
-  write, or a JSON lock from a version before 20 Dec 2026) is taken over once the machine has restarted since it was written,
+  stays busy; `refresh()` never dates the lock back, so a writer's own lock never reads that way); one holding no process id (a lock from a version before
+  23 Dec 2026, such as a JSON lock from before 20 Dec 2026) is taken over once the machine has restarted since it was written,
   and until then is busy, to be removed by hand if no run is going. A take-over runs under `<home>/writer.lock.takeover`. The
   lock knows only this machine's processes: one home is written from one machine.
 - **Writes.** A write is one transaction: all of its rows land or none do. A day's bars are one write.
