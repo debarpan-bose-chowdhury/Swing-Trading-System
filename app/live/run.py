@@ -48,6 +48,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from time import monotonic
 
 from app import fileio
 from app.cli import Gate
@@ -75,6 +76,7 @@ NAV_TOLERANCE_INR = 0.01  # the record's Valued NAV and the review's facts.nav: 
 PAPER = "paper"
 CHECK_FAILED = "check_failed"  # a signal file whose session failed a check: written with the risk sells, the day done (DONE)
 DONE = ("ok", CHECK_FAILED)  # a day whose live signal file has one of these is done: a rerun needs --force
+RUN_BUDGET_S = 300  # design: the daily run gives its signals within 5 minutes; the digest says how long it took against this
 SCHEMA_VERSION = live_signal.SCHEMA_VERSION
 
 
@@ -507,6 +509,7 @@ def check_config(cfg: dict, now: datetime) -> None:
 
 
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:  # noqa: ANN001 - argparse.Namespace
+    began = monotonic()
     md = md or market.open_market()
     with market.busy_as(Gate):  # before the calendar the day isn't known: a store the update holds is a plain retry
         cal = market.calendar(md)
@@ -532,6 +535,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     try:
         with market.busy_as(Gate), md.reading():  # one connection and one snapshot for the whole run; the update waits the seconds it takes
             run_on(cfg, md, cal, asof_d, now, log, report, accepted, strategies, home)
+        if "signalsFile" in report.block:
+            report.lines.append(run_time_line(report, monotonic() - began))
     except Gate as g:  # the store held at the snapshot's start (run_on settles its own gates): the final attempt's rule all the same
         if not final_attempt(cfg, now, asof_d):
             raise
@@ -610,6 +615,14 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
         log.warning("housekeeping failed: %r", e)
         lines.append("Backup/purge failed; see the log")
     report.lines += digest(lead, sig, lines)
+
+
+def run_time_line(report: Report, seconds: float) -> str:
+    """The run's time against the budget (kept in the run's block as runSeconds), from the start of the run to its last file."""
+    report.block["runSeconds"] = round(seconds, 1)
+    if seconds <= RUN_BUDGET_S:
+        return f"Run time: {seconds:.0f}s, within the {RUN_BUDGET_S // 60}-minute budget"
+    return f"Run time: {seconds:.0f}s, over the {RUN_BUDGET_S // 60}-minute budget (the signals are written; the session times are above)"
 
 
 def paper_error(e: Exception) -> str:

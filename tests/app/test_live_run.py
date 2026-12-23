@@ -160,6 +160,27 @@ class AccountGate(LiveEnv):
         self.assertEqual([a["ticker"] for a in self.signals()["actions"]], ["ABC"])
 
 
+class RunTime(LiveEnv):
+    """The digest says how long the run took against the 5-minute budget (design: signals within 5 minutes)."""
+
+    def test_a_run_within_the_budget_says_so_and_keeps_its_seconds(self):
+        report = self.ok()
+        self.assertIn(f"Run time: {report.block['runSeconds']:.0f}s, within the 5-minute budget", report.lines)
+
+    def test_a_run_over_the_budget_says_so_and_still_writes_its_signals(self):
+        with patch.object(run, "monotonic", side_effect=[0.0, run.RUN_BUDGET_S + 12.0]):
+            report = self.ok()
+        self.assertEqual(report.block["runSeconds"], run.RUN_BUDGET_S + 12.0)
+        self.assertIn("Run time: 312s, over the 5-minute budget (the signals are written; the session times are above)", report.lines)
+        self.assertIsNotNone(self.signals())
+
+    def test_a_run_that_writes_no_signals_reports_no_run_time(self):
+        self.ok()
+        report = self.run_risk()  # the day is done: nothing new
+        self.assertNotIn("runSeconds", report.block)
+        self.assertFalse([line for line in report.lines if line.startswith("Run time")])
+
+
 class Review(LiveEnv):
     def t2t_holding(self):
         """XYZ held (10 shares) and picked again, on the day's T2T list: the strategy tops it up, the risk manager sells it."""
