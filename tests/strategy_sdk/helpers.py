@@ -37,7 +37,7 @@ class Market:
         self.calls.append(("panel", field_name, start, end))
         f = self.panels[field_name]
         if tickers is not None:
-            f = f[list(tickers)]
+            f = f.reindex(columns=list(tickers))  # as the store does: a column per symbol asked, NaN without bars
         out = f[(f.index <= end) & ((f.index >= start) if start else True)]
         return pd.concat([out, f[f.index > end].iloc[:1]]) if self.leak else out
 
