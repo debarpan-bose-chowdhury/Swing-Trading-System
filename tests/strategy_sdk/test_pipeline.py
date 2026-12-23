@@ -356,7 +356,22 @@ def test_buy_uses_the_holdings_stop_when_the_target_has_none():
 
 def test_empty_decision():
     e = failed(book(targets=()))
-    assert (e.check, e.detail) == ("EMPTY_DECISION", "no orders and nothing held after a rebalance with stocks eligible")
+    assert (e.check, e.detail) == ("EMPTY_DECISION",
+                                   "no orders and nothing held after a rebalance with stocks eligible, and no reason given for holding cash")
+
+
+def test_cash_with_a_reason_is_a_decision():
+    s = type("C", (Book,), {"weights": lambda self, ctx, r, e: Targets((), cash_reason="regime BEAR allows no stocks")})()
+    d = run_session(s, context(day=DAY), None)
+    assert d.orders == () and d.cash_reason == "regime BEAR allows no stocks"
+    assert next(c for c in d.checks if c.code == "EMPTY_DECISION").detail == "in cash: regime BEAR allows no stocks"
+    with pytest.raises(ValueError, match="cash_reason must be text"):
+        Targets((), cash_reason=None)
+
+
+def test_cash_reason_is_ignored_when_something_is_bought():
+    s = type("C", (Book,), {"weights": lambda self, ctx, r, e: Targets((Target("AAA", "All", shares=1, stop=1.0),), cash_reason="x")})()
+    assert run_session(s, context(day=DAY), None).cash_reason == ""
 
 
 # --- failure keeps nothing -------------------------------------------------------------------------------------------------

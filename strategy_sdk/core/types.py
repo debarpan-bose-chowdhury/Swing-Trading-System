@@ -182,17 +182,22 @@ class NoTradeBand(_Reduce):
 
 @dataclass(frozen=True)
 class Targets(_Reduce):
-    """The weights section's answer: a target for every stock the strategy wants to hold after the session. A holding the targets
+    """The weights section's answer: a target for every stock the strategy wants to hold after the session. A rebalance day that
+    ends with no orders and nothing held fails EMPTY_DECISION unless cash_reason says why holding only cash is the strategy's
+    choice (Deba, Dec 23: allow cash with a reason). A holding the targets
     leave out is kept as it is (the exits section sells; the weights section only sizes). band: None trades every change. notes: a
     note per ticker for the trail on why a stock has no target (a cooldown, for one)."""
 
     items: tuple[Target, ...]
     band: NoTradeBand | None = None
     notes: Mapping[str, str] = field(default_factory=dict)
+    cash_reason: str = ""  # why the strategy holds only cash today (a regime with no allowance, every pick in cooldown, ...)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "items", tuple(self.items))
         object.__setattr__(self, "notes", _frozen(self.notes))
+        if not isinstance(self.cash_reason, str):
+            raise ValueError(f"Targets: cash_reason must be text (got {self.cash_reason!r})")
         seen = [t.ticker for t in self.items]
         twice = sorted({t for t in seen if seen.count(t) > 1})
         if twice:
@@ -239,6 +244,7 @@ class Decision(_Reduce):
     checks: tuple[Check, ...] = ()
     durations: Mapping[str, float] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    cash_reason: str = ""  # set when a rebalance day ends in cash by the strategy's choice (the report shows it)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stops", _frozen(self.stops))

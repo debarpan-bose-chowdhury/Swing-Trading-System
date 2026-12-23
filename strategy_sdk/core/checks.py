@@ -17,7 +17,7 @@ StrategyCheckFailed: that strategy sends no signals that day, the caller emails 
 | NO_NAV | weight targets on a portfolio whose value is not above 0 |
 | MISSING_PRICE | a stock an order needs has no price on the run date (a held stock without one, and no order, only warns) |
 | MISSING_STOP | a buy without a stop, or with a stop not below its price |
-| EMPTY_DECISION | a rebalance day with a non-empty universe ends with no orders and nothing held |
+| EMPTY_DECISION | a rebalance day ends with no orders and nothing held, and the strategy gives no reason for holding cash |
 """
 
 from __future__ import annotations

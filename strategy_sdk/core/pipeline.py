@@ -103,16 +103,19 @@ def _run(strategy: Strategy, ctx: SessionContext, data_status: str | None, check
     for o in orders:
         after[o.ticker] = after.get(o.ticker, 0) + (o.qty if o.side == "BUY" else -o.qty)
     after = {t: q for t, q in after.items() if q > 0}
+    cash_reason = ""
     if plan.rebalance:
-        checks.require(bool(orders or after), "EMPTY_DECISION", "no orders and nothing held after a rebalance with stocks eligible",
-                       f"{len(orders)} orders, {len(after)} held after")
+        cash_reason = targets.cash_reason if targets is not None and not (orders or after) else ""
+        checks.require(bool(orders or after or cash_reason), "EMPTY_DECISION",
+                       "no orders and nothing held after a rebalance with stocks eligible, and no reason given for holding cash",
+                       f"in cash: {cash_reason}" if cash_reason else f"{len(orders)} orders, {len(after)} held after")
     stops = {t: float(s) for t, s in exits.stops.items() if t in after}
     stops.update({o.ticker: o.stop for o in orders if o.side == "BUY" and o.stop is not None and o.ticker not in stops})
     for t in sorted(set(after) - set(stops)):
         ctx.warn(f"NO_STOP: {t} is held with no stop")
     durations["orders"] = round(time.perf_counter() - start, 6)
     durations["total"] = round(time.perf_counter() - began, 6)
-    return Decision(plan, tuple(orders), stops, trail.rows(), tuple(checks.ran), durations, tuple(ctx.warnings))
+    return Decision(plan, tuple(orders), stops, trail.rows(), tuple(checks.ran), durations, tuple(ctx.warnings), cash_reason)
 
 
 class _Sections:
