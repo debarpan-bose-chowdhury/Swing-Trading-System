@@ -16,8 +16,8 @@ import pandas as pd
 from app.strategy.base import Decision, Order, View
 from portfolio.core import charges as portfolio_charges
 from portfolio.core.valuation import nav_row
-from strategy_sdk import StrategyCheckFailed
-from strategy_sdk.runner import SessionRunner
+from strategy_sdk.api import SessionRunner
+from strategy_sdk.core.errors import StrategyCheckFailed
 
 FIELDS = {"close": "Close", "open": "Open", "high": "High", "low": "Low", "volume": "Volume", "adj_close": "AdjClose"}
 INDEX_NAME = "NIFTY 50"  # the one index a run loads (backtest.data.INDEX_NAME: the benchmark), the only one ctx.index gives
@@ -177,7 +177,7 @@ class SdkStrategy:
         regime = facts.get("regime")
         return {"active_regime": regime.get("active") if isinstance(regime, dict) else None, "rung": None}
 
-    def _signal(self, view: View, plan, facts: Mapping, checks, warnings: list, orders: list, failed: str,  # noqa: ANN001
+    def _signal(self, view: View, plan, facts: Mapping, checks, warnings: list, orders: list, failed: str,  # noqa: ANN001 - plan is a RunPlan or None
                 nav: float) -> dict:
         execute_on = plan.execute_on if plan is not None and plan.execute_on else \
             view.cal.execution_date(date.fromisoformat(view.asof)).isoformat()

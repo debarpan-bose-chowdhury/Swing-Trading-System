@@ -24,8 +24,10 @@ ALLOWED: dict[str, str] = {}
 
 
 def leaves(node, prefix: str = "") -> set[str]:
-    """The dotted key paths of every leaf of a JSON object (a list or a value is a leaf; "_note" text is not a setting)."""
-    if not isinstance(node, dict) or not node:
+    """The dotted key paths of every leaf of a JSON object (a list or a value is a leaf; "_note" text is not a setting, and an empty
+    object sets nothing: backtest.json's costs {} and strategy.params {} are where an overlay may change the cost model or a
+    setting, not a second copy of them)."""
+    if not isinstance(node, dict):
         return {prefix} if prefix else set()
     out: set[str] = set()
     for key, value in node.items():

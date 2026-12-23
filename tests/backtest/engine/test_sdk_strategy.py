@@ -9,8 +9,11 @@ import pandas as pd
 import pytest
 
 from app.strategy.live_rules import LiveRules
-from backtest.engine.sdk_strategy import SdkStrategy
-from strategy_sdk import api
+from backtest import data as bt_data
+from backtest import run
+from backtest.engine.sdk_strategy import INDEX_NAME, UNIVERSE_KIND, PitMarket, SdkStrategy
+from marketdata.core.calendar import Calendar
+from strategy_sdk import Decision, RunPlan, api
 from tests.backtest.engine.test_golden import CASES, GOLDEN
 from tests.backtest.helpers import Engine
 from tests.examples.parity import home_with_sample, load_sample, params_from_configs
@@ -87,15 +90,12 @@ class _Runner:
         return day
 
     def plan(self, day):
-        from strategy_sdk import RunPlan  # noqa: PLC0415
 
         self.asked += 1
         return RunPlan(True, False, day, ready=self.first is not None and day >= self.days[self.first])
 
 
 def _first_ready(first, n=300):
-    from backtest import run  # noqa: PLC0415
-    from marketdata.core.calendar import Calendar  # noqa: PLC0415
 
     index, runner = _index(n), _Runner(first)
     runner.days = list(index.Date)
@@ -110,7 +110,6 @@ def test_first_ready_finds_the_first_ready_row_by_bisection():
 
 
 def test_first_ready_refuses_a_strategy_never_ready_and_an_empty_index():
-    from backtest import run  # noqa: PLC0415
 
     with pytest.raises(run.Refused, match="never ready on the index \\(300 rows"):
         _first_ready(None)
@@ -119,8 +118,6 @@ def test_first_ready_refuses_a_strategy_never_ready_and_an_empty_index():
 
 
 def test_a_backtest_market_gives_only_the_index_and_universe_it_loaded():
-    from backtest import data as bt_data  # noqa: PLC0415
-    from backtest.engine.sdk_strategy import INDEX_NAME, UNIVERSE_KIND, PitMarket  # noqa: PLC0415
 
     assert INDEX_NAME == bt_data.INDEX_NAME
     view = SimpleNamespace(members=lambda: {"LargeCap": {"B", "A"}}, panels=lambda: (pd.DataFrame(), pd.DataFrame()))
@@ -136,7 +133,6 @@ def test_a_backtest_market_gives_only_the_index_and_universe_it_loaded():
 
 def test_a_session_after_the_start_that_is_not_ready_is_warned():
     """RunPlan.ready must stay true once reached: an engine session whose plan says otherwise carries NOT_READY."""
-    from strategy_sdk import Decision, RunPlan  # noqa: PLC0415
 
     class Once:
         strategy = SimpleNamespace(name="s", version="1.0.0")

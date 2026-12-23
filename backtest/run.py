@@ -68,8 +68,8 @@ from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
 from backtest.engine.sdk_strategy import PitMarket, SdkStrategy
 from marketdata.core.calendar import Calendar
 from portfolio.sim import SimLedger
-from strategy_sdk import StrategyCheckFailed
 from strategy_sdk import api as sdk
+from strategy_sdk.core.errors import StrategyCheckFailed
 
 ENGINE_VERSION = "1"
 PACKAGES = ("numpy", "pandas", "pyarrow")

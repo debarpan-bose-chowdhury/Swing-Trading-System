@@ -44,8 +44,8 @@ from hpo.core.ports import TrialResult
 from hpo.core.runner import in_sample_end, study_spaces
 from hpo.core.study import StudySpec
 from hpo.engines import Setup, shell_arg
-from strategy_sdk import SettingsInvalid, StrategyInvalid
 from strategy_sdk import api as sdk
+from strategy_sdk.core.errors import SettingsInvalid, StrategyInvalid
 
 REPO = Path(__file__).resolve().parents[2]  # the checkout this adapter runs from
 CASH_SHARE = 0.05  # a session with less than this share of the NAV invested counts as in cash

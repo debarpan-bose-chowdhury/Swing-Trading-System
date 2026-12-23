@@ -12,7 +12,7 @@ from app.strategy.live_rules import LiveRules
 from app.strategy.registry import CLASSES
 from app.strategy.simple import Simple
 from app.strategy.tunable import LinearConstraint, TunableParam, as_plain, owned, read_value, unowned, write_paths
-from tests.app.strategy_helpers import OVERLAYS, live_configs, overlaid
+from tests.app.strategy_helpers import OLD_OVERLAYS, live_configs, overlaid
 
 ROOT = Path(__file__).resolve().parents[2]
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR")
@@ -199,7 +199,7 @@ class SimpleTests(unittest.TestCase):
 
     def test_every_fixed_setting_of_simple_json_is_checked(self):
         """Each leaf simple.json sets that is not a tunable's path is fixed: changing it alone fails check_fixed, naming it."""
-        over = json.loads((OVERLAYS / "simple.json").read_text(encoding="utf-8"))["overrides"]
+        over = json.loads((OLD_OVERLAYS / "simple.json").read_text(encoding="utf-8"))["overrides"]
         tunable = {"top_n", "lookback", "momentumSkipDays", "volAdjustDays", "keepRank"}
         base, checked = overlaid("simple.json"), 0
         for target, i in (("risk", 0), ("analyst", 1)):
