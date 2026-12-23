@@ -206,6 +206,7 @@ class Day:
     out: dict
     review: risk_api.Review
     signal: dict
+    rebalance: bool  # the day published a buy list (it had targets): the record's routing reads it (portfolio.core.routing)
 
 
 def charges_cfg(cfg: dict) -> dict:
@@ -244,7 +245,7 @@ def run_day(cfg: dict, md: MarketData, plan: Plan, ctx: Context, pf: Account, fl
         ctx.log.warning("%s: decide's stops differ from the stops the review's facts used for %s", plan.portfolio, ", ".join(differ))
         sig["warnings"].append("STOPS_DIFFER:" + ",".join(differ))
     out["nav_row"] |= {"rung": review.limits.drawdown.rung}
-    return Day(plan, pf, out, review, sig)
+    return Day(plan, pf, out, review, sig, ctx.targets is not None)
 
 
 def stops_differ(used: dict[str, float], decided: dict[str, float]) -> list[str]:
@@ -297,7 +298,7 @@ def record_day(cfg: dict, day: Day, rec_id: str, now: datetime) -> None:
     closes = {p["ticker"]: p["closeInr"] for p in sig["positions"]}
     with record.open_record(day.plan.portfolio, readonly=False) as writer:
         record.record_signal(writer, sig["asOf"], sig, day.out["nav_row"], closes, rec_id, shadow.carry_over_days(cfg),
-                             now.isoformat(timespec="seconds"), datetime.now(IST).isoformat(timespec="seconds"))
+                             now.isoformat(timespec="seconds"), datetime.now(IST).isoformat(timespec="seconds"), rebalance=day.rebalance)
     risk_api.record_review(day.plan.portfolio, sig["asOf"], rec_id, day.review)
 
 

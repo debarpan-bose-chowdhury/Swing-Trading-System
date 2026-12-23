@@ -16,7 +16,8 @@ then had to estimate the day's trades from the holdings. Market data solved the 
 ## Decision
 
 `python -m portfolio schedule --install` installs the Windows Task Scheduler task "Portfolio Sync", laid out as market data's:
-daily at 16:30 IST (`--at` moves it, up to 23:00) and every 30 minutes until 23:30, at start-up and at log-on, missed starts run as soon as the PC is back,
+daily at 16:30 IST (`--at` moves it, up to 23:00) and every 30 minutes until 23:30, once more at 23:58 (amended 23 Dec
+2026: after the MCX and NCO close, ADR 0012), at start-up and at log-on, missed starts run as soon as the PC is back,
 no second instance while one runs, restart on failure, run whether or not Deba is logged on. Its action is
 `.venv\Scripts\python.exe -m portfolio sync --scheduled` in the repository folder (amended by ADR 0011: the portfolio
 environment's own `portfolio\.venv\Scripts\python.exe`).
@@ -33,7 +34,9 @@ The Ledger stage is removed: one task, one entry point. Its settings in `app/con
 
 ## Consequences
 
-- A day is synced if the PC is on at any point between 16:30 and 23:30 (or at start-up or log-on in that window).
+- A day is synced if the PC is on at any point between 16:30 and 23:58 (or at start-up or log-on in that window).
+- A sync by hand before the 15:30 close is recorded as partial (amended 23 Dec 2026), so the evening's scheduled sync still
+  runs and reads the rest of the day.
 - A day the PC is off all evening is still estimated from the holdings the next day (the tradebook holds only the current day).
 - `analyst_status.json` no longer has a ledger part; the risk run already reads the record's last good sync, not that file.
 - Deba removes the old Ledger task once (`schtasks /Delete /TN "<its name>"`) and installs the new one.

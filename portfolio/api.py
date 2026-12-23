@@ -134,10 +134,10 @@ def charges(cfg: Mapping | None = None):  # noqa: ANN201 - core.charges.Charges,
     """The cost model the sync charges fills with: NSE delivery from the configured costsFile, every other segment from the
     config's segmentCosts; ValueError when the costsFile has no costs block."""
     from portfolio.core.charges import Charges
-    from portfolio.files import read_json
+    from portfolio.files import located, read_json
 
     cfg = cfg if cfg is not None else config.load_config()
-    costs = read_json(Path(cfg["costsFile"]))
+    costs = read_json(located(cfg["costsFile"]))
     if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
         raise ValueError(f"{cfg['costsFile']}: no costs block")
     return Charges(costs["costs"], cfg["segmentCosts"])

@@ -26,4 +26,10 @@ strategy's.
 
 - One strategy part; no cash moves between parts. A move of shares is an external flow at the day's close, so the TWR does
   not jump.
-- A sale with no open sell order is booked from the strategy part and flagged SELL_WITHOUT_SIGNAL.
+- Sales are split as buys are (QA, 23 Dec 2026), fill by fill and oldest fill first: the strategy part up to what its open
+  sell orders still ask for, then the own part up to what it holds, then the rest from the strategy part, flagged
+  SELL_WITHOUT_SIGNAL when no sell order names it. So the strategy's exit and a sale of Deba's own shares on the same day,
+  in one fill or two, each reach their own part, and the own part is never sold for a strategy's order.
+- The buy window ends only on a rebalance day: the risk run marks its Valued event `rebalance: true` on a day with weekly
+  targets, so a daily valuation does not close the window early. A Valued event written before that flag existed is not a
+  rebalance day, so an older intent's window runs to its expiry.

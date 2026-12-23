@@ -20,6 +20,7 @@ import logging
 import os
 import random
 import re
+import string
 import threading
 import time
 from collections.abc import Iterator
@@ -83,6 +84,27 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def loads_unique(text: str | bytes) -> object:
     """json.loads, raising DuplicateName for an object that names a key twice (at any depth)."""
     return json.loads(text, object_pairs_hook=_unique)
+
+
+def located(path: str | Path) -> Path:
+    """The existing file or folder at path, its name rebuilt from the file system's own listing: links resolved, then each
+    name looked up from the root down, so what comes back names only what is there. The portfolio reads a file the settings
+    name through it (ADR 0011). FileNotFoundError when a part does not exist; ValueError for a path with no drive or root
+    (a network share)."""
+    real = Path(os.path.realpath(path))
+    windows = os.name == "nt"
+    roots = [f"{c}:\\" for c in string.ascii_uppercase] if windows else ["/"]
+    found = next((r for r in roots if r.casefold() == real.anchor.casefold()), None)
+    if found is None:
+        raise ValueError(f"{path}: only a path on a local drive can be read")
+    here = found
+    for name in real.parts[1:]:
+        with os.scandir(here) as entries:
+            match = next((e.path for e in entries if e.name == name or (windows and e.name.casefold() == name.casefold())), None)
+        if match is None:
+            raise FileNotFoundError(f"{path}: no such file")
+        here = match
+    return Path(here)
 
 
 def read_json(path: Path) -> object:

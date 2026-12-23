@@ -102,10 +102,11 @@ def day_events(record: Record, book: Book, asof: str, prefixes: Iterable[str]) -
 
 
 def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, closes: Mapping[str, float], run_id: str,
-                  carry_days: int, started: str, finished: str) -> list[Event]:
+                  carry_days: int, started: str, finished: str, rebalance: bool = False) -> list[Event]:
     """The day's Intents (one per signal action: it expires carry_days after its execution date) and its Valued event, in one
-    append; an earlier run of the same day is reversed first (a forced rerun), so only the newest day's orders stay open. The
-    earlier run is read under the writer lock, so a sync cannot write in between."""
+    append. rebalance: the day published a buy list (its Valued event says so, and a stock that list leaves out stops taking the
+    strategy part's buys a trading day later: portfolio.core.routing). An earlier run of the same day is reversed first (a forced
+    rerun), so only the newest day's orders stay open. The earlier run is read under the writer lock, so a sync cannot write in between."""
     pairs = [(a["ticker"], a["side"]) for a in signal["actions"]]
     if len(set(pairs)) != len(pairs):
         raise ValueError(f"the signal for {asof} names a ticker and side twice: {sorted(p for p in set(pairs) if pairs.count(p) > 1)}")
@@ -128,7 +129,8 @@ def record_signal(record: Record, asof: str, signal: Mapping, nav_row: Mapping, 
                             {"closes": priced, "positionsValue": float(nav_row["positions_value"]), "nav": float(nav_row["nav"]),
                              "flow": float(nav_row["flow"]), "twrIndex": float(nav_row["twr_index"]), "cash": float(nav_row["cash"]),
                              "benchClose": float(nav_row["bench_close"]), "activeRegime": str(nav_row["active_regime"]),
-                             "rung": None if nav_row.get("rung") is None else int(nav_row["rung"])}, "MANUAL", run_id))
+                             "rung": None if nav_row.get("rung") is None else int(nav_row["rung"]), "rebalance": bool(rebalance)},
+                            "MANUAL", run_id))
         return events
 
     return record.record_with(build, RunRecord(run_id, "risk", started, finished, "ok", {"day": asof, "actions": len(pairs)}))

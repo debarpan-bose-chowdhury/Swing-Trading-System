@@ -85,13 +85,22 @@ class Charges:
         orders = len({str(r.get("order_id") or i) for i, r in enumerate(rows)})
         return segment_charges(self.c, rates, side, whole, orders, exchange)
 
-    def group(self, side: str, rows: Sequence[Mapping]) -> list[float]:
+    def group(self, side: str, rows: Sequence[Mapping], booked: Sequence[float | None] | None = None) -> list[float]:
         """The charges of each row (qty, price, and segment, exchange, order_id when not NSE delivery) of one (ticker, day, side)
-        group, in order."""
-        values = [int(r["qty"]) * float(r["price"]) for r in rows]
-        if not values:
-            return []
+        group, in order, shared by value. booked: for each row the charges already recorded for it, or None for a new row (a sync
+        rerun the same day, after more fills of the group came in): a booked row keeps its charges, and the new rows share the
+        group's total less what is booked, not below 0, so the day's charges still add up and the stored fills stay as they were."""
+        booked = list(booked) if booked is not None else [None] * len(rows)
+        if len(booked) != len(rows):
+            raise ValueError(f"booked: {len(booked)} entries for {len(rows)} rows")
+        new = [i for i, b in enumerate(booked) if b is None]
+        if not new:
+            return [float(b) for b in booked]
+        left = max(0.0, self.group_total(side, rows) - sum(float(b) for b in booked if b is not None))
+        values = [int(rows[i]["qty"]) * float(rows[i]["price"]) for i in new]
         whole = sum(values)
-        total = self.group_total(side, rows)
-        shares = [total * v / whole for v in values[:-1]] if whole > 0 else [0.0] * (len(values) - 1)
-        return [*shares, total - sum(shares)]
+        shares = [left * v / whole for v in values[:-1]] if whole > 0 else [0.0] * (len(values) - 1)
+        out = [float(b) if b is not None else 0.0 for b in booked]
+        for i, share in zip(new, [*shares, left - sum(shares)], strict=True):
+            out[i] = share
+        return out
