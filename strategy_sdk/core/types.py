@@ -59,15 +59,22 @@ class RunPlan(_Reduce):
 @dataclass(frozen=True)
 class Universe(_Reduce):
     """The universe section's answer: eligible tickers with their group (a size group such as LargeCap, or any label the
-    strategy uses), and every ticker it considered but left out, with the reason (the trail shows both)."""
+    strategy uses), and every ticker it considered but left out, with the reason (the trail shows both). An empty universe fails
+    EMPTY_UNIVERSE unless empty_reason says why none is eligible: what a rebalance day does then is each strategy's choice (Deba,
+    Dec 23), so score and rank are skipped and the exits and weights run with nothing ranked."""
 
     members: Mapping[str, str]
     left_out: Mapping[str, str] = field(default_factory=dict)
     source: str = ""
+    empty_reason: str = ""  # why no stock is eligible today, when that is the strategy's own answer (Deba, Dec 23: per strategy)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "members", _frozen(self.members))
         object.__setattr__(self, "left_out", _frozen(self.left_out))
+        if not isinstance(self.empty_reason, str):
+            raise ValueError(f"Universe: empty_reason must be text (got {self.empty_reason!r})")
+        if self.members and self.empty_reason:
+            raise ValueError("Universe: empty_reason is for a universe with no stock in it")
         both = sorted(set(self.members) & set(self.left_out))
         if both:
             raise ValueError(f"Universe: {', '.join(both)} both in and left out")

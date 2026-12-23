@@ -101,3 +101,31 @@ def test_charge_asks_the_callers_estimate():
     assert ctx.charge("SELL", 1000) == 2.0 and ctx.charge("BUY", 1000) == 1.0
     with pytest.raises(ValueError, match="BUY or SELL"):
         ctx.charge("HOLD", 1)
+
+
+def test_report_keeps_plain_json_and_hands_out_copies():
+    ctx = context()
+    ctx.report("regime", {"active": "BULL", "weeks": [1, 2]})
+    got = ctx.facts
+    got["regime"]["active"] = "BEAR"
+    assert ctx.facts["regime"] == {"active": "BULL", "weeks": [1, 2]}
+    for bad in (float("nan"), {1, 2}, object()):
+        with pytest.raises(ValueError, match="plain JSON"):
+            ctx.report("x", bad)
+
+
+def test_bars_of_an_unknown_stock_are_empty():
+    class Empty(Market):
+        def bars(self, ticker, start, end):
+            return pd.DataFrame()
+
+    assert context(market=Empty()).bars("ZZZ").empty
+
+
+def test_an_unsorted_index_is_still_cut():
+    class Unsorted(Market):
+        def panel(self, field_name, tickers, start, end):
+            return pd.DataFrame({"AAA": [1.0, 2.0]}, index=["2026-02-03", "2026-01-30"])  # out of order, the first after the day
+
+    with pytest.raises(LookaheadRefused, match="2026-02-03"):
+        context(day="2026-02-02", market=Unsorted()).prices("close")

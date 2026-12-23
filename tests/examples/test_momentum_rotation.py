@@ -45,7 +45,8 @@ class Ctx(SimpleNamespace):
 
     def bars(self, ticker, since=None, days=None):
         f = self.frames.get(ticker, bars([]))
-        return f[f.index >= since] if since else f
+        f = f[f.index >= since] if since else f
+        return f.iloc[-days:] if days else f
 
     def charge(self, side, value):
         return 0.0
@@ -57,6 +58,19 @@ def test_both_settings_files_load(sample):
         assert got.rules.clamp["LargeCap"] == ((0.1, 0.18) if name == "regime_weekly" else (0.9, 0.95))
     doc = json.loads((SAMPLE / "settings" / "vol_adjusted_monthly.json").read_text(encoding="utf-8"))
     assert doc["params"]["schedule"] == "monthly" and doc["params"]["keep_rank"] == 20
+
+
+def test_the_settings_files_are_todays_two_configs():
+    from app.strategy import configs
+    from app.strategy.live_rules import LiveRules
+    from tests.examples.parity import params_from_configs
+
+    risk, analyst = configs.build(configs.default_values(LiveRules))
+    overlay = json.loads((SAMPLE.parents[1] / "backtest/config/simple.json").read_text(encoding="utf-8"))["overrides"]
+    monthly = params_from_configs(configs.deep_merge(risk, overlay["risk"]), configs.deep_merge(analyst, overlay["analyst"]))
+    for name, want in (("regime_weekly", params_from_configs(risk, analyst)), ("vol_adjusted_monthly", monthly)):
+        got = json.loads((SAMPLE / "settings" / f"{name}.json").read_text(encoding="utf-8"))["params"]
+        assert {k: v for k, v in got.items() if k != "regime_index"} == want, name
 
 
 def test_settings_that_cannot_work_are_refused(sample):
@@ -178,3 +192,22 @@ def test_the_stop_on_a_day_without_a_bar(sample):
     path = st.stop_path(bars(days), days[5], 3.0, 0.1, 0.2, 20)
     assert st.stop_at(path, "2024-06-15") is None and st.stop_at(path, DAY) == path.stop[-1]
     assert st.first_breach(path, None, DAY) is None
+
+
+def test_with_nothing_eligible_the_day_still_rebalances_and_says_why(sample):
+    s = sample.cls()
+    days = [d.isoformat() for d in pd.bdate_range(end=DAY, periods=30).date]
+    panel = pd.DataFrame({"AAA": np.linspace(100, 110, 30)}, index=days)
+    ctx = Ctx(prices=lambda field, tickers, days=None: panel.reindex(columns=tickers).iloc[-days:] * (1e7 if field == "value" else 1),
+              universe=lambda kind: {"LargeCap": ["AAA"]})
+    ctx.scratch.update(regime={"active": "BULL"}, groups=["LargeCap"])
+    u = s.universe(ctx)
+    assert u.members == {} and u.left_out == {"AAA": "not enough history"} and "LargeCap" in u.empty_reason
+
+
+def test_a_zero_price_is_bad_data_not_a_pick(sample):
+    days = [d.isoformat() for d in pd.bdate_range(end=DAY, periods=40).date]
+    adj = pd.DataFrame({"AAA": np.linspace(100, 110, 40), "BBB": np.linspace(100, 110, 40)}, index=days)
+    adj.iloc[-31, 0] = 0.0  # the start of AAA's 30-session lookback: an infinite return
+    g = sample.select.gates(adj, adj * 1e7, DAY, 30, 0, 0, 0, 20, "median", 10.0)
+    assert not g.complete["AAA"] and g.complete["BBB"]

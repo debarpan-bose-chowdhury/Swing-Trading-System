@@ -573,3 +573,48 @@ def test_scratch_carries_a_sections_work_to_a_later_section():
             return super().weights(ctx, ranked, exits)
 
     assert run_session(Shares(), context(day=DAY), None).orders
+
+
+def test_a_failed_day_keeps_what_was_reported():
+    class Fails(Minimal):
+        def schedule(self, ctx):
+            ctx.report("regime", "BEAR")
+            raise ValueError("boom")
+
+    with pytest.raises(StrategyCheckFailed) as e:
+        run_session(Fails(), context(day=DAY), None)
+    assert e.value.facts == {"regime": "BEAR"}
+
+
+def test_an_empty_universe_with_a_reason_still_runs_the_exits_and_weights():
+    seen = {}
+
+    class NoneToday(Minimal):
+        def universe(self, ctx):
+            return Universe({}, {"AAA": "short history"}, empty_reason="not enough history yet")
+
+        def score(self, ctx, universe):
+            raise AssertionError("not scored")
+
+        def exits(self, ctx):
+            seen["ranked"] = ctx.ranked
+            return ExitPlan({"AAA": Exit("DROP")}, {"AAA": 90.0})
+
+        def weights(self, ctx, ranked, exits):
+            seen["weights"] = ranked
+            return Targets((), cash_reason="nothing eligible")
+
+    d = run_session(NoneToday(), context(day=DAY, holdings=[Holding("AAA", 5)]), None)
+    assert seen["ranked"].rows == () and seen["weights"].rows == ()
+    assert [(o.ticker, o.side, o.reason) for o in d.orders] == [("AAA", "SELL", "DROP")]
+    assert any(c.code == "EMPTY_UNIVERSE" and c.passed and "not enough history yet" in c.detail for c in d.checks)
+
+
+def test_an_empty_universe_without_a_reason_fails():
+    class NoneToday(Minimal):
+        def universe(self, ctx):
+            return Universe({})
+
+    with pytest.raises(StrategyCheckFailed) as e:
+        run_session(NoneToday(), context(day=DAY), None)
+    assert e.value.check == "EMPTY_UNIVERSE"

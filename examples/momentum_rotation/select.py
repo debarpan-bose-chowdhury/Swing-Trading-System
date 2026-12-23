@@ -4,6 +4,7 @@ that lets a held stock keep its place while it still ranks near the top."""
 
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 CRORE = 1e7
@@ -48,7 +49,7 @@ def gates(adj: pd.DataFrame, value: pd.DataFrame, day: str, lookback: int, trend
         rank_by = momentum / vol.where(vol > 0)
     traded = value[hist.columns].tail(liq_days)
     adv = getattr(traded, statistic)() / CRORE
-    complete = trend.notna() & rank_by.notna() & (traded.notna().sum() >= liq_days)
+    complete = trend.notna() & np.isfinite(rank_by) & (traded.notna().sum() >= liq_days)  # a zero price is bad data, not a pick
     liquid = adv >= min_adv_cr
     frame = pd.DataFrame({"momentum": momentum, "price": hist.iloc[-1], "trendMa": trend, "rankBy": rank_by, "adv": adv})
     return Gates(hist, frame, has_row, complete, liquid, False)

@@ -109,6 +109,9 @@ class PitMarket:
         if s is None:
             return pd.DataFrame(columns=list(FIELDS))
         dates = s.Date.to_numpy(str)
+        if not (dates[1:] > dates[:-1]).all():  # as the live stage's reader: the last row of a date, in date order
+            s = s.drop_duplicates("Date", keep="last").sort_values("Date")
+            dates = s.Date.to_numpy(str)
         lo = 0 if start is None else int(dates.searchsorted(start, side="left"))
         hi = int(dates.searchsorted(end, side="right"))
         rows = s.iloc[lo:hi]
@@ -181,8 +184,15 @@ class Twin:
             new = run_session(self.sdk, ctx, None)
         except StrategyCheckFailed as e:
             self.diffs.append(Diff(view.asof, "failed", [_order(o) for o in old.orders], f"{e.check}: {e.detail}"))
+            self.state.clear()
+            self.state.update(old_state(self.old))  # carry on from today's strategy's memory, so later differences are their own
             return old
         self.compare(view.asof, old, new, {h.ticker for h in holdings})
+        mine, theirs = {k: self.state.get(k) for k in STATE}, old_state(self.old)
+        if mine != theirs:
+            self.diffs.append(Diff(view.asof, "state", theirs, mine))
+            self.state.clear()
+            self.state.update(theirs)
         return old
 
     def compare(self, day, old, new, held):
@@ -196,6 +206,18 @@ class Twin:
         stops = {t: s for t, s in new.stops.items() if t in held}
         if set(stops) != set(old.stops) or any(not _same(old.stops[t], stops[t]) for t in old.stops):
             self.diffs.append(Diff(day, "stops", dict(old.stops), stops))
+
+
+STATE = ("positions", "cooldown", "deferred", "last_good")
+
+
+def old_state(old: LiveRules) -> dict:
+    """LiveRules' memory (its three tables and the last session it ran) in the sample's form."""
+    def table(name: str) -> dict:
+        frame = old.state[name]
+        return {r["ticker"]: {k: v for k, v in r.items() if k != "ticker"} for r in frame.to_dict("records")}
+
+    return {"positions": table("positions"), "cooldown": table("cooldown"), "deferred": table("deferred"), "last_good": old._last_good}
 
 
 def _order(o) -> tuple:

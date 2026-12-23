@@ -33,3 +33,12 @@ def test_decision_frozen_maps():
 def test_check_failed_carries_code_and_detail():
     e = StrategyCheckFailed("MISSING_PRICE", "AAA on 2026-02-02")
     assert (e.check, e.detail, str(e)) == ("MISSING_PRICE", "AAA on 2026-02-02", "MISSING_PRICE: AAA on 2026-02-02")
+
+
+def test_an_empty_reason_is_text_for_an_empty_universe_only():
+    from strategy_sdk import Universe
+    assert Universe({}, empty_reason="warming up").empty_reason == "warming up"
+    with pytest.raises(ValueError, match="no stock in it"):
+        Universe({"AAA": "All"}, empty_reason="x")
+    with pytest.raises(ValueError, match="must be text"):
+        Universe({}, empty_reason=1)

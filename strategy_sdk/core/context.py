@@ -4,11 +4,15 @@ Every read is cut at ctx.day: the market port is reachable only through the cont
 the day and refuse a frame or series that comes back with a later row (LookaheadRefused), so a strategy cannot see the future even
 through a faulty adapter. The context is frozen: a strategy cannot move ctx.day or swap the port. It also holds the portfolio's
 holdings, cash and NAV (from the portfolio layer: the strategy never computes NAV, design S2), the risk manager's room (limits)
-when the caller has it, the strategy's saved memory (state) and what earlier sections of the same session decided (plan,
-exits_plan, which only the pipeline sets). The ports are Protocols, so the core imports nothing but the standard library and pandas."""
+when the caller has it, the caller's charge estimate (charge), the strategy's saved memory (state), what earlier sections of the
+same session decided (plan, eligible, ranked, exits_plan, which only the pipeline sets), the day's facts for the record (report,
+facts: plain JSON) and a scratch space a section leaves working values in for a later section of the same session (scratch,
+never saved). Reads: prices (a panel by field), bars (one stock's own rows), index, universe, sessions. The ports are Protocols,
+so the core imports nothing but the standard library and pandas."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -148,12 +152,16 @@ class SessionContext:
         """A fact of the day for the record and the report (the market regime, for one): plain JSON, one value per key."""
         if not isinstance(key, str) or not key:
             raise ValueError(f"report: key must be text (got {key!r})")
-        self._session.setdefault("facts", {})[key] = value
+        try:
+            plain = json.loads(json.dumps(value, allow_nan=False))
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"report {key}: the value must be plain JSON ({e})") from None
+        self._session.setdefault("facts", {})[key] = plain
 
     @property
     def facts(self) -> dict[str, object]:
-        """What the sections reported this session."""
-        return dict(self._session.get("facts", {}))
+        """What the sections reported this session (a copy)."""
+        return json.loads(json.dumps(self._session.get("facts", {})))
 
     def _record(self, key: str, value: object) -> None:
         """The pipeline's hook: keep what a section decided for the later sections."""
@@ -187,6 +195,8 @@ class SessionContext:
         if days is not None and (not isinstance(days, int) or isinstance(days, bool) or days < 1):
             raise ValueError(f"bars: days must be a whole number from 1 (got {days!r})")
         frame = self._market.bars(ticker, since, self.day)
+        if frame.empty and not len(frame.columns):
+            frame = pd.DataFrame(columns=list(BARS), index=pd.Index([], dtype=object))
         self._cut(frame.index, f"bars {ticker}")
         missing = [c for c in BARS if c not in frame.columns]
         if missing:
@@ -241,6 +251,6 @@ class SessionContext:
 
     def _cut(self, index: pd.Index, what: str) -> None:
         if len(index):
-            last = max(_iso(v) for v in index)
+            last = _iso(index[-1]) if index.is_monotonic_increasing else max(_iso(v) for v in index)
             if last > self.day:
                 raise LookaheadRefused(f"{what}: a row after {self.day} ({last}) reached the strategy")

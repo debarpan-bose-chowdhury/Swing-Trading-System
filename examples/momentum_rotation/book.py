@@ -53,8 +53,9 @@ def iso_minus(day: str, days: int) -> str:
 
 def history(ctx, ticker: str, since: str | None = None) -> pd.DataFrame:
     """One stock's bars up to the day: the rows of the last FRESH_DAYS calendar days, or every row when the stock's first row in
-    that span is after `since`. Read once a session and kept, reading further back when a later call needs it, so the ATR always
-    starts from the same row whichever part of the strategy asks first (its value then matches to the last bit)."""
+    that span is after `since`. Kept for the session and read again only when a later call asks for an earlier `since`, as the
+    live stage's reader did, so with the same calls in the same order the ATR starts from the same row and matches it to the
+    last bit (a rolling mean's last digits depend on where it started)."""
     since = since or iso_minus(ctx.day, DEFAULT_SINCE_DAYS)
     cache = ctx.scratch.setdefault("history", {})
     got = cache.get(ticker)

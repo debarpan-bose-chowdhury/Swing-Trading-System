@@ -16,7 +16,7 @@ class StrategyCheckFailed(Exception):
     code (for the email and the signal file), `detail` names the stock or the value that failed it."""
 
     def __init__(self, check: str, detail: str, checks: tuple = (), trail: tuple = (), durations: dict | None = None,
-                 warnings: tuple = ()) -> None:
+                 warnings: tuple = (), facts: dict | None = None) -> None:
         super().__init__(f"{check}: {detail}")
         self.check = check
         self.detail = detail
@@ -24,6 +24,7 @@ class StrategyCheckFailed(Exception):
         self.trail = trail  # the trail as far as the session got
         self.durations = dict(durations or {})
         self.warnings = tuple(warnings)  # the session's warnings so far
+        self.facts = dict(facts or {})  # what the sections reported before it failed (the regime, for one)
 
 
 class LookaheadRefused(Exception):

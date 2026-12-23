@@ -2,8 +2,10 @@
 
     schedule -> (rebalance days) universe -> score -> rank -> exits -> (rebalance days) weights -> orders
 
-A day the schedule does not run returns the plan alone. A day that runs but does not rebalance runs only the exits (stops and sells),
-so holdings are watched every day while buys wait for the rebalance. Every section's answer is checked (checks.py) and noted in the
+A day the schedule does not run returns the plan alone. A universe with no stock in it fails EMPTY_UNIVERSE unless the strategy
+gives its reason (Universe.empty_reason): score and rank are then skipped and the exits and weights run with nothing ranked.
+A day that runs but does not rebalance runs only the exits (stops and sells), so holdings are watched every day while buys wait
+for the rebalance. Every section's answer is checked (checks.py) and noted in the
 trail (trace.py); the seconds each step took go back with the decision. On any failure the strategy's memory (ctx.state) is put back
 as it was before the session, and StrategyCheckFailed carries the checks, the trail and the warnings so far.
 
@@ -57,6 +59,7 @@ def run_session(strategy: Strategy, ctx: SessionContext, data_status: str | None
         ctx.state.update(saved)
         durations["total"] = round(time.perf_counter() - start, 6)
         e.checks, e.trail, e.durations, e.warnings = tuple(checks.ran), trail.rows(), dict(durations), tuple(ctx.warnings)
+        e.facts = ctx.facts
         raise
     raise AssertionError("unreachable")  # pragma: no cover - every branch above returns or raises
 
@@ -85,12 +88,17 @@ def _run(strategy: Strategy, ctx: SessionContext, data_status: str | None, check
         universe = section("universe", Universe)
         ctx._record("universe", universe)
         _note_universe(trail, universe)
-        checks.require(bool(universe.members), "EMPTY_UNIVERSE", f"no stock eligible on {ctx.day}", f"{len(universe.members)} eligible")
-        scores = section("score", pd.Series, universe)
-        _check_scores(checks, trail, scores, universe)
-        ranked = section("rank", Ranked, scores, universe)
+        if universe.members or not universe.empty_reason:
+            checks.require(bool(universe.members), "EMPTY_UNIVERSE", f"no stock eligible on {ctx.day}",
+                           f"{len(universe.members)} eligible")
+            scores = section("score", pd.Series, universe)
+            _check_scores(checks, trail, scores, universe)
+            ranked = section("rank", Ranked, scores, universe)
+            _note_ranked(checks, trail, ranked, scores)
+        else:
+            checks.passed("EMPTY_UNIVERSE", f"none eligible, by the strategy's choice: {universe.empty_reason}")
+            ranked = Ranked(())
         ctx._record("ranked", ranked)
-        _note_ranked(checks, trail, ranked, scores)
 
     exits = section("exits", ExitPlan)
     ctx._record("exits", exits)

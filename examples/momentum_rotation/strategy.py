@@ -15,6 +15,7 @@ reads its room from ctx.limits to size its buys, and the risk manager reviews ev
 from datetime import date
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 
 from strategy_sdk import Exit, ExitPlan, Param, Ranked, RankRow, RunPlan, SettingsInvalid, Strategy, StrategyCheckFailed, Target, Targets, Universe
@@ -185,13 +186,19 @@ class MomentumRotation(Strategy):
         return ctx.scratch["members"]
 
     def universe(self, ctx: SessionContext) -> Universe:
-        """Each group the regime buys in, as of the day: a stock needs a row today, the full history and enough trading."""
+        """Each group the regime buys in, as of the day: a stock needs a row today, the full history and enough trading. With none
+        eligible (early in the data, for one), the day still rebalances: holdings not picked are sold as today's strategy does."""
         p, members, active = self.p, self._members(ctx), ctx.scratch["regime"]["active"]
         rows, seen, kept, left = self.rows_needed(), set(), {}, {}
         found = {}
         for b in ctx.scratch["groups"]:
             g = self.group(active, b)
-            names = [t for t in members.get(b, ()) if t not in seen]
+            names = []
+            for t in members.get(b, ()):
+                if t in seen:
+                    ctx.warn(f"TWO_GROUPS:{t}")  # a stock is ranked in its first group only
+                else:
+                    names.append(t)
             seen.update(names)
             adj, value = select.window(ctx, names, rows)
             gate = select.gates(adj, value, ctx.day, g["lookback"], g["trend_ma"], p.momentum_skip_days, p.vol_adjust_days,
@@ -207,7 +214,8 @@ class MomentumRotation(Strategy):
                 else:
                     kept[t] = b
         ctx.scratch["gates"] = found
-        return Universe(kept, left, source=f"{UNIVERSE} on {ctx.day}, {active} market")
+        why = "" if kept else f"no stock in {', '.join(ctx.scratch['groups'])} has a row today, the full history and enough trading"
+        return Universe(kept, left, source=f"{UNIVERSE} on {ctx.day}, {active} market", empty_reason=why)
 
     def score(self, ctx: SessionContext, universe: Universe) -> pd.Series:
         """Each stock's ranking value: momentum (per unit of volatility when vol_adjust_days is set), or in a regime ranked by
@@ -217,8 +225,9 @@ class MomentumRotation(Strategy):
             if self.p[f"ranker_{active.lower()}"] == "bear_composite":
                 score, tier = select.bear_scores(gates[b].hist, names, self.bear_weights(), self.bear_windows(),
                                                  self.p.bear_confirm_threshold)
-                tiers.update(tier.to_dict())
-                out.append(score)
+                keep = np.isfinite(score)  # a zero price makes a return infinite: bad data, not a score
+                tiers.update(tier[keep].to_dict())
+                out.append(score[keep])
             else:
                 out.append(gates[b].frame.rankBy[names])
         ctx.scratch["tiers"] = tiers
@@ -300,6 +309,8 @@ class MomentumRotation(Strategy):
     def _drop_reason(self, active: str, bucket: str) -> str:
         if active == regime.UNKNOWN:
             return "UNKNOWN_REGIME"
+        if bucket not in BUCKETS:
+            return "NO_ALLOCATION"
         g = self.group(active, bucket)
         return "NOT_SELECTED" if g and g["top_n"] > 0 and self.shares().get(bucket, 0) > 0 else "NO_ALLOCATION"
 
@@ -314,7 +325,7 @@ class MomentumRotation(Strategy):
         items = []
         for b in bought:
             t, now = b["ticker"], held[b["ticker"]]["qty"] if b["ticker"] in held else 0
-            stop = b["stop"] if b["kind"] == "ENTRY" else raw.get(t, b["close"] * (1 - b["s"]))
+            stop = b["stop"] if b["kind"] == "ENTRY" else raw.get(t, round(b["close"], 2) * (1 - round(b["s"], 4)))
             items.append(Target(t, b["bucket"], shares=now + b["qty"], reason=b["kind"], priority=book.BUY_PRIORITY, stop=stop,
                                 detail=b["detail"]))
         notes = {x["ticker"]: f"{x['intent'].lower()} not bought: {x['reason']}" for x in blocked}
