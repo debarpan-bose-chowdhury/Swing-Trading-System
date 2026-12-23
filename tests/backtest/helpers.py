@@ -97,6 +97,15 @@ class PitStore:
     def read_archive(self, key: str) -> pd.DataFrame:
         return pd.DataFrame(columns=COLS)
 
+    def as_of(self, asof: str) -> "PitStore":
+        """The store as known on asof, for app.shared.market.history (the shadow's Open read)."""
+        self.asof = asof
+        return self
+
+    def frame_compat(self, ticker: str, since: str | None) -> pd.DataFrame:
+        df = self.read_fresh(ticker)
+        return (df if since is None else df[df.Date >= since]).reset_index(drop=True)
+
     def actions(self, tickers, start=None, end=None, basis="raw") -> pd.DataFrame:
         """No corporate actions: the synthetic series are unadjusted, so the shadow (portfolio.adapters.marketdata.StoreActions)
         books none."""
@@ -236,8 +245,10 @@ def use_market(case: unittest.TestCase, home: Path) -> Market:
 
 def bt_config(app_config: str = "app/config", mode: str = "today") -> dict:
     """The parts of a backtest config backtest.data.load_pit reads."""
-    return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None},
-            "paths": {"appConfig": app_config}, "overrides": {}, "strategy": {"name": "live_rules", "singlePath": True}}
+    return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None,
+                         "groups": ["LargeCap", "MidCap", "SmallCap"]},
+            "paths": {"appConfig": app_config}, "costs": {},
+            "strategy": {"name": "momentum_rotation", "settings": "regime_weekly", "params": {}}}
 
 
 class TreeCase(unittest.TestCase):

@@ -1,0 +1,9 @@
+{
+  "_note": "vol_adjusted_monthly that holds longer: stacked on vol_adjusted_monthly.json, a held stock stays while it ranks in the top 30 (not 20). Test it with: python -m backtest.run --overlay backtest/config/vol_adjusted_monthly.json --overlay backtest/config/vol_adjusted_monthly_keep30.json --losses",
+  "strategy": {
+    "label": "momentum_rotation.vol_adjusted_monthly_keep30",
+    "params": {
+      "keep_rank": 30
+    }
+  }
+}

@@ -1,7 +1,12 @@
 """RISK_HOME and the owner's files in it: account.json and the values files it names, read as they are now (current_files), and
 the gate every run passes (require_accepted): the files must be the last version accepted with `python -m risk accept`, and what
 it hands back (Accepted) is parsed from the accepted texts in the record, so a caller never reads the files again after the check.
-Nothing here writes account.json or a values file."""
+Nothing here writes account.json or a values file.
+
+The code lock (design S11 of the Strategy SDK): an accepted version also records the fingerprint of every strategy account.json
+names, as an entry "code:<strategy>" beside the values files. The files check compares account.json and the values files only
+(a backtest runs any code); require_code compares the recorded fingerprints with the strategies' current ones before a live, paper
+or shadow run."""
 
 import sqlite3
 from collections.abc import Mapping
@@ -11,13 +16,14 @@ from types import MappingProxyType
 
 from risk.core.account import Account, AccountError, parse_account, parse_values
 from risk.errors import Refused
-from risk.store.sqlite import FILE, VARIABLE, AcceptedVersion, RiskStore, check_home, files_hash
+from risk.store.sqlite import CODE, FILE, VARIABLE, AcceptedVersion, RiskStore, check_home, files_hash
 
 ACCOUNT = "account.json"
+
 ENCODING = "utf-8-sig"  # the owner edits on Windows: Notepad may save a byte order mark
 
-__all__ = ["ACCOUNT", "Accepted", "NotAccepted", "accepted_from", "changed_files", "current_files", "files_hash", "last_accepted",
-           "require_accepted", "resolve_home"]
+__all__ = ["ACCOUNT", "CODE", "Accepted", "NotAccepted", "accepted_from", "changed_files", "code_entries", "current_files", "files_hash",
+           "files_match", "last_accepted", "require_accepted", "require_code", "resolve_home", "split_entries"]
 
 
 @dataclass(frozen=True)
@@ -31,6 +37,7 @@ class Accepted:
     sha256: str
     accepted_at: str
     values: Mapping[str, dict]
+    fingerprints: Mapping[str, str] = MappingProxyType({})  # strategy -> its code fingerprint when accepted (empty before the lock)
 
 
 class NotAccepted(Refused):
@@ -55,6 +62,36 @@ def current_files(home: Path) -> tuple[str, dict[str, str]]:
     return text, {rel: _values_text(Path(home), rel) for rel in parse_account(text).values_files}
 
 
+def code_entries(fingerprints: Mapping[str, str]) -> dict[str, str]:
+    """Fingerprints by strategy as the entries an accepted version records ("code:<strategy>" -> sha256 hex)."""
+    return {f"{CODE}{name}": fp for name, fp in fingerprints.items()}
+
+
+def split_entries(entries: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """An accepted version's entries as (values files by path, fingerprints by strategy)."""
+    files = {k: v for k, v in entries.items() if not k.startswith(CODE)}
+    return files, {k[len(CODE):]: v for k, v in entries.items() if k.startswith(CODE)}
+
+
+def files_match(version: AcceptedVersion, text: str, values: Mapping[str, str]) -> bool:
+    """account.json and its values files are exactly the accepted version's (its recorded fingerprints aside)."""
+    return version.sha256 == files_hash(text, {**values, **code_entries(split_entries(version.values)[1])})
+
+
+def require_code(accepted: Accepted, current: Mapping[str, str]) -> None:
+    """NotAccepted naming each strategy the account runs whose fingerprint now (current: strategy -> fingerprint, from the SDK)
+    is not the one recorded at accept, or that has none recorded."""
+    problems = []
+    for name in accepted.account.strategies:
+        recorded, now = accepted.fingerprints.get(name), current.get(name)
+        if recorded is None:
+            problems.append(f"{name}: no code fingerprint recorded at accepted version {accepted.version_no}")
+        elif now != recorded:
+            problems.append(f"{name}: its code changed since accepted version {accepted.version_no}")
+    if problems:
+        raise NotAccepted("; ".join(problems) + ": review the strategy, then run python -m risk accept")
+
+
 def changed_files(accepted_text: str, accepted_values: Mapping[str, str], text: str, values: Mapping[str, str]) -> list[str]:
     """The files that differ between an accepted version and the current files: account.json first, then values paths sorted."""
     changed = [ACCOUNT] if text != accepted_text else []
@@ -63,8 +100,10 @@ def changed_files(accepted_text: str, accepted_values: Mapping[str, str], text: 
 
 def accepted_from(version: AcceptedVersion) -> Accepted:
     """An accepted version's texts parsed: AccountError or ValueError (naming the file) when one no longer parses."""
-    values = {path: parse_values(text, path) for path, text in version.values.items()}
-    return Accepted(parse_account(version.account_text), version.version_no, version.sha256, version.accepted_at, MappingProxyType(values))
+    files, prints = split_entries(version.values)
+    values = {path: parse_values(text, path) for path, text in files.items()}
+    return Accepted(parse_account(version.account_text), version.version_no, version.sha256, version.accepted_at, MappingProxyType(values),
+                    MappingProxyType(prints))
 
 
 def last_accepted(home: Path) -> Accepted | None:
@@ -98,8 +137,8 @@ def require_accepted(home: Path) -> Accepted:
         raise NotAccepted(f"{Path(home) / FILE} does not verify ({problems[0]}): run python -m risk verify")
     if last is None:
         raise NotAccepted("nothing accepted yet: run python -m risk accept")
-    if last.sha256 != files_hash(text, values):
-        names = ", ".join(changed_files(last.account_text, last.values, text, values))
+    if not files_match(last, text, values):
+        names = ", ".join(changed_files(last.account_text, split_entries(last.values)[0], text, values))
         raise NotAccepted(f"{names} changed since accepted version {last.version_no}: review it, then run python -m risk accept")
     try:
         return accepted_from(last)

@@ -1,0 +1,15 @@
+{
+  "_note": "vol_adjusted_monthly without small caps: stacked on vol_adjusted_monthly.json, 60% LargeCap and 40% MidCap, 10 stocks each, no SmallCap. Test it with: python -m backtest.run --overlay backtest/config/vol_adjusted_monthly.json --overlay backtest/config/vol_adjusted_monthly_no_small.json --losses",
+  "strategy": {
+    "label": "momentum_rotation.vol_adjusted_monthly_no_small",
+    "params": {
+      "bull_smallcap_top_n": 0,
+      "trend_smallcap_top_n": 0,
+      "weak_smallcap_top_n": 0,
+      "bear_smallcap_top_n": 0,
+      "share_largecap": 0.6,
+      "share_midcap": 0.4,
+      "share_smallcap": 0.0
+    }
+  }
+}

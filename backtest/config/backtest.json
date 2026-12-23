@@ -2,7 +2,7 @@
   "window": { "start": null, "end": null },
   "capital": { "inr": 300000 },
   "fill": { "carryOverDays": null },
-  "strategy": { "name": "live_rules", "singlePath": true },
+  "strategy": { "name": "momentum_rotation", "settings": "regime_weekly", "params": {} },
   "account": "backtest/config/accounts/default.json",
   "engine": { "compat": false },
   "ledger": { "paise": true, "delistGraceSessions": 5, "writeOffShare": 0.0 },
@@ -24,14 +24,15 @@
     "circuit": { "movePct": null, "rangePct": null, "window": null, "minHits": null },
     "thin": { "window": null, "minValueInr": null }
   },
-  "overrides": { "risk": {}, "analyst": {} },
+  "costs": {},
   "prep": { "bigMovePct": 0.25, "dividendStepMin": 0.002, "dividendTolerance": 0.05 },
   "universe": {
     "mode": "pit",
     "rankWindow": 120,
     "rankMinObs": 60,
     "scopeTop": 250,
-    "excludePattern": "-RE\\d*$"
+    "excludePattern": "-RE\\d*$",
+    "groups": ["LargeCap", "MidCap", "SmallCap"]
   },
   "compute": { "workers": 8 },
   "paths": { "data": "backtest/data", "appConfig": "app/config", "appData": "app/data" }

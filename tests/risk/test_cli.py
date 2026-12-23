@@ -13,7 +13,7 @@ from risk import cli
 from risk.home import current_files
 from risk.store.sqlite import FILE, RiskStore
 from tests.cli_run import tree
-from tests.risk.homes import edit_account, make_home
+from tests.risk.homes import edit_account, make_home, make_strategies
 
 
 @pytest.fixture
@@ -22,8 +22,8 @@ def home(tmp_path):
 
 
 @pytest.fixture
-def env(home):
-    return {"RISK_HOME": str(home)}
+def env(home, tmp_path):
+    return {"RISK_HOME": str(home), "STRATEGY_HOME": str(make_strategies(tmp_path))}
 
 
 def answer(monkeypatch, text):
@@ -112,15 +112,17 @@ def test_status_json_before_and_after_accept(home, env, monkeypatch, capsys):
     assert cli.main(["status", "--json"], env=env) == 0
     out = json.loads(capsys.readouterr().out)
     assert out == {"home": str(home.resolve()), "acceptedVersion": None, "acceptedAt": None, "verified": True, "filesMatch": False,
-                   "live": None, "paper": [], "tradingState": None}
+                   "codeMatch": None, "code": None, "live": None, "paper": [], "tradingState": None}
     accept(env, monkeypatch)
     capsys.readouterr()
     assert cli.main(["status", "--json"], env=env) == 0
     out = json.loads(capsys.readouterr().out)
     assert {"live", "paper", "tradingState", "acceptedVersion"} <= set(out)
-    assert out["acceptedVersion"] == 1 and out["filesMatch"] is True and out["tradingState"] == "active"
-    assert out["live"] == {"strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": "2026-12-22"}
-    assert out["paper"] == [{"strategy": "simple", "pin": "0.3.x", "values": "values/simple.json", "startCapitalInr": 100000.0}]
+    assert out["acceptedVersion"] == 1 and out["filesMatch"] is True and out["tradingState"] == "active" and out["codeMatch"] is True
+    assert out["live"] == {"label": "live_rules.live_rules", "strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json",
+                           "since": "2026-12-22"}
+    assert out["paper"] == [{"label": "simple.simple", "strategy": "simple", "pin": "0.3.x", "values": "values/simple.json",
+                             "startCapitalInr": 100000.0}]
     edit_account(home, tradingState="halted")
     assert cli.main(["status", "--json"], env=env) == 0
     out = json.loads(capsys.readouterr().out)
@@ -132,7 +134,8 @@ def test_status_lines(home, env, monkeypatch, capsys):
     capsys.readouterr()
     assert cli.main(["status"], env=env) == 0
     out = capsys.readouterr().out
-    assert "accepted version 1" in out and "live: live_rules 1.0.x since 2026-12-22" in out and "paper: simple 0.3.x" in out
+    assert "accepted version 1" in out and "live: live_rules 1.0.x since 2026-12-22" in out \
+        and "paper: simple.simple (simple 0.3.x, settings values/simple.json)" in out
 
 
 def test_verify_is_0_when_the_chain_holds_and_the_files_match(home, env, monkeypatch, capsys):
@@ -211,9 +214,9 @@ def test_show_limits_prints_the_accepted_static_limits(home, env, monkeypatch, c
                  "heat cap: 12% of NAV", "minimum new order: lower of ₹25,000 and 3% of NAV", "name cap: LargeCap 10%, MidCap 8%, SmallCap 6%",
                  "max order: none", "NAV-based rupee figures"):
         assert line in out, line
-    assert cli.main(["show-limits", "--portfolio", "simple"], env=env) == 0
+    assert cli.main(["show-limits", "--portfolio", "simple.simple"], env=env) == 0
     out = capsys.readouterr().out
-    assert "portfolio: simple (paper, simple 0.3.x)" in out and "start capital: ₹100,000" in out
+    assert "portfolio: simple.simple (paper, simple 0.3.x)" in out and "start capital: ₹100,000" in out
 
 
 def test_show_limits_refuses_an_unknown_portfolio_or_nothing_accepted(home, env, monkeypatch, capsys):

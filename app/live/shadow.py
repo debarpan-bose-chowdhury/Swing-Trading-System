@@ -5,17 +5,17 @@ reverses that day's earlier fills first, so it is idempotent."""
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 
 from app.live.common import CARRY_OVER_DAYS, risk_dir
-from app.shared import record
+from app.shared import market, record
 from app.shared.clock import is_date
 from app.shared.files import read_json_or_none
 from app.shared.fills import fill_action
-from app.strategy.context import Account, Context
 from portfolio.adapters.marketdata import StoreActions
-from portfolio.api import Event, RunRecord, action_grace_days
+from portfolio.api import Book, Event, RunRecord, action_grace_days
 
 COMMAND = "shadow"
 
@@ -28,11 +28,6 @@ def root(cfg: dict) -> Path:
     return risk_dir(cfg) / "shadow"
 
 
-def account(cfg: dict, book, cash: float, navs) -> Account:
-    r = root(cfg)
-    return Account("shadow", r / "state", navs, r / "signals", book, cash)
-
-
 def start_day_of(rec) -> str | None:
     return next((e.day for e in rec.events() if e.key == "OPEN"), None)
 
@@ -43,12 +38,12 @@ def start_day() -> str | None:
         return start_day_of(rec)
 
 
-def seed(cfg: dict, actual: Account, asof: str) -> None:
-    """Start: the actual book (SEED buys keeping their entry dates, UNKNOWN where none is known; no cash moves) and its cash. Only
-    for a record with no shadow yet (start_day() is None); the run id is unique, so a start the run then fails after is not
-    retried (the next run sees start_day() set)."""
-    events = [Event(record.SHADOW, "strategy", asof, "CashFlow", "OPEN", {"type": "OPENING", "amount": round(actual.cash, 2)}, "MANUAL")]
-    for r in actual.book.itertuples():
+def seed(live_book: Book, asof: str) -> None:
+    """Start: the live book's strategy part (SEED buys keeping their entry dates, UNKNOWN where none is known; no cash moves) and its
+    cash. Only for a record with no shadow yet (start_day() is None); the run id is unique, so a start the run then fails after is
+    not retried (the next run sees start_day() set)."""
+    events = [Event(record.SHADOW, "strategy", asof, "CashFlow", "OPEN", {"type": "OPENING", "amount": round(live_book.cash, 2)}, "MANUAL")]
+    for r in record.book_frame(live_book).itertuples():
         known = is_date(r.entry_date)
         events.append(Event(record.SHADOW, "strategy", r.entry_date if known else asof, "Buy", f"SEED-strategy-{r.ticker}",
                             {"ticker": r.ticker, "qty": int(r.qty), "price": float(r.avg_price), "charges": 0.0, "cashDelta": 0.0},
@@ -68,18 +63,21 @@ def _last_day(rec, name: str = record.SHADOW) -> str | None:
     return max(days) if days else None
 
 
-def apply(ctx: Context, run_id: str, name: str = record.SHADOW, folder: Path | None = None, carry: int | None = None,
-          cost_cfg: dict | None = None) -> Account:
+def apply(cfg: dict, md, asof: str, run_id: str, warn: Callable[[str], None], name: str = record.SHADOW,  # noqa: ANN001 - MarketData
+          folder: Path | None = None, carry: int | None = None, cost_cfg: dict | None = None) -> Book:
     """Apply the store's corporate actions since the portfolio's last simulated day and its earlier signals (folder/signals) at
-    asOf's Open; returns the account (folder/state, folder/signals) valued from its book as of the end of asOf. name, folder, carry and cost_cfg
-    default to the shadow's (record SHADOW, root(cfg), shadow.carryOverDays, the config's costs); a paper portfolio of the live
-    run passes its own."""
-    cfg, asof = ctx.cfg, ctx.asof
+    asOf's Open (md: the market data store; warn: where a fill's warning goes); returns the portfolio's book as of the end of asOf.
+    name, folder, carry and cost_cfg default to the shadow's (record SHADOW, root(cfg), shadow.carryOverDays, the config's costs); a
+    paper portfolio of the live run passes its own."""
     c = cost_cfg if cost_cfg is not None else cfg["costs"]
     folder = folder if folder is not None else root(cfg)
     carry, tag = carry if carry is not None else carry_over_days(cfg), hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
     new: list[tuple[str, str]] = []
     summary = {"day": asof}
+
+    def open_of(ticker: str) -> float:
+        df = market.history(md, ticker, asof, asof)
+        return float(df.Open.iloc[-1]) if len(df) and df.Date.iloc[-1] == asof else float("nan")
 
     def build(rec) -> list[Event]:
         new.clear()  # what this build adds (build runs once, under the writer lock)
@@ -93,7 +91,7 @@ def apply(ctx: Context, run_id: str, name: str = record.SHADOW, folder: Path | N
         if last is not None and last < asof:  # a window back, as the live sync: the store can learn of an action a day or more late
             since = max(start_day_of(rec) or last, min(last, (date.fromisoformat(asof) - timedelta(days=action_grace_days())).isoformat()))
             known = {e.key for e in rec.events()}
-            events += [e for e in StoreActions(ctx.store, name).actions(held_names, since, asof) if e.key not in known]
+            events += [e for e in StoreActions(md, name).actions(held_names, since, asof) if e.key not in known]
         book = rec.preview(events)
         done = record.fills_frame(rec, book)
         cash, held = book.cash, {t: p.qty for t, p in book.positions("strategy").items()}
@@ -107,11 +105,9 @@ def apply(ctx: Context, run_id: str, name: str = record.SHADOW, folder: Path | N
                 if any(x == (t, side) for x in new) or (
                         (done.ticker == t) & (done.side == side) & (done.trade_date >= sig["executionDate"]) & (done.kind == "FILL")).any():
                     continue  # already executed (a STOP repeats daily until the position is gone)
-                df = ctx.hist(t)
-                op = float(df.Open.iloc[-1]) if len(df) and df.Date.iloc[-1] == asof else float("nan")
-                fill, warning = fill_action(c, a, op, cash, held.get(t, 0))
+                fill, warning = fill_action(c, a, open_of(t), cash, held.get(t, 0))
                 if warning:
-                    ctx.warn(warning)
+                    warn(warning)
                 if fill is None:
                     continue
                 qty = fill["qty"]
@@ -126,6 +122,4 @@ def apply(ctx: Context, run_id: str, name: str = record.SHADOW, folder: Path | N
 
     with record.open_record(name, readonly=False) as rec:
         rec.record_with(build, RunRecord(f"{run_id}-{name}", _command(name), asof, asof, "ok", summary))
-        book = rec.book(upto=asof)  # as the live run's book: a rerun of an earlier day sees nothing recorded for later days
-        navs = record.nav_history(book)
-    return Account(name, folder / "state", navs, folder / "signals", record.book_frame(book), book.cash)
+        return rec.book(upto=asof)  # as the live run's book: a rerun of an earlier day sees nothing recorded for later days

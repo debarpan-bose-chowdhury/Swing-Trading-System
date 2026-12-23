@@ -1,0 +1,6 @@
+{
+  "_note": "momentum_rotation with its vol_adjusted_monthly settings (was the simple design): monthly 12-1 month momentum divided by 6-month volatility, 10 stocks a group (50/30/20), a held stock stays while it ranks in the top 20, the same rules in every regime, stops so wide they rarely trigger. Test it with: python -m backtest.run --overlay backtest/config/vol_adjusted_monthly.json --losses",
+  "strategy": {
+    "settings": "vol_adjusted_monthly"
+  }
+}

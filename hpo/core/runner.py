@@ -143,7 +143,7 @@ def study_spaces(spec: StudySpec, tunable: Tunable) -> tuple[SearchSpace, Search
     """The strategy's limits for the tuned settings (untuned ones fixed at their defaults), and the study's box within them."""
     try:
         limits = space_from_plain(*tunable.space(spec.strategy)).subset(list(spec.params), fixed=tunable.defaults(spec.strategy, list(spec.overlays)))
-        return limits, limits.narrow(spec.params)
+        return limits, limits.narrow({name: {k: v for k, v in entry.items() if k in ("low", "high")} for name, entry in spec.params.items()})
     except SpaceError as error:
         raise StudyError(str(error)) from error
 

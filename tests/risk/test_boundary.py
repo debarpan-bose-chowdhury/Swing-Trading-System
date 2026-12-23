@@ -2,7 +2,8 @@
 portfolio and market data only through their public surfaces, is test_conventions.test_layers'. Here: risk/core is pure (the
 standard library and risk.core only); the portfolio record and the market data store are read only in risk/adapters/, each in its
 own adapter (the portfolio adapter also uses the portfolio core's NAV and index rule and its view rule, so each rule has one
-implementation); pandas only in the market data adapter; no strategy under app/strategy/ imports risk."""
+implementation); pandas only in the market data adapter; the Strategy SDK (fingerprints for the code lock) only in its adapter; no
+strategy under app/strategy/ imports risk."""
 
 import sys
 from pathlib import Path
@@ -13,7 +14,8 @@ REPO = Path(__file__).resolve().parents[2]
 PKG = REPO / "risk"
 SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache"}
 ONLY_IN = {"portfolio.api": "adapters/portfolio.py", "portfolio.core.valuation": "adapters/portfolio.py", "portfolio.core.view": "adapters/portfolio.py",
-           "marketdata.api": "adapters/marketdata.py", "pandas": "adapters/marketdata.py"}
+           "marketdata.api": "adapters/marketdata.py", "pandas": "adapters/marketdata.py",
+           "strategy_sdk.api": "adapters/strategies.py", "strategy_sdk.core.errors": "adapters/strategies.py"}
 KEPT = {m.split(".")[0] for m in ONLY_IN}  # packages risk/ may import only where ONLY_IN says
 
 

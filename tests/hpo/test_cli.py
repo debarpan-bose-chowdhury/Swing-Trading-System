@@ -21,7 +21,7 @@ from backtest import data as bt_data
 from hpo import engines
 from hpo import run as cli
 from hpo.adapters.swing import ENGINE as SWING
-from hpo.adapters.swing import SwingTunable, check_overlays, overlay_try_key
+from hpo.adapters.swing import SwingTunable, check_overlays
 from hpo.core import runner
 from hpo.core.gate import CHECK_LABELS, GateResult
 from hpo.core.runner import study_spaces
@@ -34,6 +34,10 @@ from tests.hpo.fakes import FakeEvaluator, FakeGuard
 
 REPO = Path(__file__).resolve().parents[2]
 STUDIES = REPO / "hpo/studies"
+STRATEGY = "momentum_rotation"  # backtest.json's strategy, as a study names it: its lifetime tries are counted per strategy
+MONTHLY_STUDY = "vol_adjusted_monthly_core_v1"
+TOP_N = [f"{r}_{g}_top_n" for r in ("bull", "trend", "weak", "bear") for g in ("largecap", "midcap", "smallcap")]
+LOOKBACK = [n.replace("top_n", "lookback") for n in TOP_N]
 
 
 def call(*argv: str) -> tuple[int, str, str]:
@@ -104,10 +108,10 @@ def check_acceptance(test, folder: Path, ledger: Path, strategy: str, study: str
 
 # --- the synthetic world -----------------------------------------------------------------------------------------------
 class CliWorld(tr.Runner):
-    """The runner tests' synthetic world (holdout pinned at days[560]) with a small live_rules study file in it."""
+    """The runner tests' synthetic world (holdout pinned at days[560]) with a small momentum_rotation study file in it."""
 
     def study(self, name: str = "tiny", **fields) -> str:
-        data = {"name": name, "strategy": "live_rules", "params": {"stops.atrMultiplier": {"low": 2.5, "high": 3.5}},
+        data = {"name": name, "strategy": STRATEGY, "params": {"atr_multiplier": {"low": 2.5, "high": 3.5}},
                 "goal": "postTax.cagr", "sampler": "grid", "tries": 3, "seed": 1, "workers": 1} | fields
         path = Path("hpo/studies") / f"{name}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -125,8 +129,8 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertFalse(Path("hpo/data").exists())
         self.assertIn(f"holdout starts {self.hstart}", out)
         self.assertIn(f"to {self.days[559]}", out)
-        self.assertIn("lifetime tries for live_rules: 0", out)
-        self.assertIn("study tiny: engine swing, strategy live_rules", out)
+        self.assertIn(f"lifetime tries for {STRATEGY}: 0", out)
+        self.assertIn(f"study tiny: engine swing, strategy {STRATEGY}", out)
         self.assertIn("tries: 3", out)
 
     def test_review_focus_4_busy(self):
@@ -155,7 +159,7 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual((rep["exitCode"], rep["summary"]["holdoutOpenings"]), (code, 0))
         self.assertTrue((folder / "report.html").exists())
         self.assertEqual((folder / "candidate.json").exists(), code == 0)
-        lifetime = TryLedger(Path("hpo/tries.json")).count("live_rules")
+        lifetime = TryLedger(Path("hpo/tries.json")).count(STRATEGY)
         self.assertEqual(lifetime, len({r["tryKey"] for r in records}))
         self.assertEqual(TrialStore(folder).conditions()["inSampleEnd"], self.days[559])
         state = files(folder / "returns")
@@ -190,35 +194,35 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual(TrialStore(folder).records(), records)
 
     def test_acceptance_e2e(self):
-        """A live_rules study on the swing engine with one worker: stopped after the first batch, resumed, finished, gated (with
+        """A momentum_rotation study on the swing engine with one worker: stopped after the first batch, resumed, finished, gated (with
         a plateau run) and reported; the holdout file is unchanged and the holdout is never opened. Each backtest takes seconds
         here, so the study is the smallest that still does all of that: two tries (two batches), both within the caps (the
-        gate needs two), on a box of two points whose best has one neighbour left to run. regime.smaSlow's high limit (250)
+        gate needs two), on a box of two points whose best has one neighbour left to run. regime_sma_slow's high limit (400)
         also starts the study later, so each backtest is shorter. The 12-try flow runs on the fake engine in
         test_acceptance_spawn_pool. The goal is postTax.cagr because the synthetic world's span is too short for the yearly
         windows, so windows.medianExcess has no value there."""
-        study = self.study("acceptance", params={"regime.smaSlow": {"low": 200, "high": 225}}, goal="postTax.cagr",
+        study = self.study("acceptance", params={"regime_sma_slow": {"low": 200, "high": 201}}, goal="postTax.cagr",
                            sampler="tpe", tries=2)
         holdout = self.hfile.read_bytes()
         folder = Path("hpo/data/acceptance")
-        check_acceptance(self, folder, Path("hpo/tries.json"), "live_rules", study, workers=1, tries=2)
+        check_acceptance(self, folder, Path("hpo/tries.json"), STRATEGY, study, workers=1, tries=2)
         self.assertEqual(TrialStore(folder).conditions()["study"]["engine"], "swing")
         self.assertEqual(self.hfile.read_bytes(), holdout)
         self.assertEqual(json.loads(holdout)["strategies"], {})
         self.assertFalse(Path("backtest/holdout.json").exists())
 
     def test_check_refuses_an_unknown_setting(self):
-        study = self.study(params={"stops.atrMultiplier": {}, "noSuchSetting": {}})
+        study = self.study(params={"atr_multiplier": {}, "noSuchSetting": {}})
         code, out, err = call("--check", study)
         self.assertEqual((code, out, err), (1, "", "error: unknown settings: noSuchSetting\n"))
 
-    def test_check_refuses_an_overlay_that_undoes_a_fixed_setting(self):
-        weekly = Path("weekly.json")
-        weekly.write_text(json.dumps({"overrides": {"analyst": {"rebalance": {"schedule": "weekly"}}}}), encoding="utf-8")
-        study = self.study(strategy="simple", params={"topN": {}}, overlays=["backtest/config/simple.json", weekly.as_posix()])
+    def test_check_refuses_overlays_that_give_invalid_settings(self):
+        out_of_range = Path("keep99.json")
+        out_of_range.write_text(json.dumps({"strategy": {"params": {"keep_rank": 99}}}), encoding="utf-8")
+        study = self.study(params={"atr_multiplier": {}}, overlays=[out_of_range.as_posix()])
         code, out, err = call("--check", study)
         self.assertEqual(code, 1)
-        self.assertEqual(err, "error: simple: analyst.rebalance.schedule must be 'monthly' (got 'weekly')\n")
+        self.assertRegex(err, r"^error: momentum_rotation: with the overlays .* the settings are invalid: .*keep_rank")
 
     def test_a_tri_short_of_the_span_is_refused_before_any_try(self):
         self.tri(last=340)
@@ -376,13 +380,13 @@ def test_a_missing_upstream_input_exits_3_in_one_line(fake, monkeypatch):
 
 
 def test_holdout_command():
-    spec = load_study(STUDIES / "simple_core_v1.json")
-    candidate = Path("hpo/data/simple_core_v1/candidate.json")
+    spec = load_study(STUDIES / f"{MONTHLY_STUDY}.json")
+    candidate = Path(f"hpo/data/{MONTHLY_STUDY}/candidate.json")
     first = SWING.holdout_command(spec, candidate, openings=0)
-    assert first == ("uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json "
-                     "--overlay hpo/data/simple_core_v1/candidate.json --strategy simple --open-holdout")
+    assert first == ("uv run --project backtest python -m backtest.run --overlay backtest/config/vol_adjusted_monthly.json "
+                     f"--overlay hpo/data/{MONTHLY_STUDY}/candidate.json --open-holdout")
     again = SWING.holdout_command(spec, candidate, openings=1)
-    assert again == first + ' --reopen-holdout "hpo study simple_core_v1"'
+    assert again == first + f' --reopen-holdout "hpo study {MONTHLY_STUDY}"'
 
 
 @pytest.mark.parametrize("opened", [0, 1])
@@ -648,7 +652,7 @@ def test_help_returns_0():
 
 
 def test_arguments_are_quoted_for_a_shell(tmp_path):
-    spec = load_study(STUDIES / "simple_core_v1.json")
+    spec = load_study(STUDIES / f"{MONTHLY_STUDY}.json")
     for odd in ("a b", "a&b", "a^b", "a|b", "100%", "a<b", "a>b", "(a)", "a;b"):
         command = SWING.holdout_command(replace(spec, overlays=(f"cfg/{odd}.json",)), Path("hpo/data/x/candidate.json"), openings=0)
         assert f'--overlay "cfg/{odd}.json" ' in command, odd
@@ -687,42 +691,44 @@ def test_errors_are_one_line(fake, tmp_path):
 
 # --- the shipped files -------------------------------------------------------------------------------------------------
 def test_examples_valid():
-    """The shipped studies. live_rules_sizing_v1 (the two minimum orders) is retired: minimum orders are account.json's."""
-    assert sorted(path.name for path in STUDIES.glob("*.json")) == ["simple_core_v1.json"]
-    simple = load_study(STUDIES / "simple_core_v1.json")
-    assert (simple.strategy, simple.overlays, list(simple.params)) == (
-        "simple", ("backtest/config/simple.json",), ["topN", "lookback", "keepRank", "volAdjustDays"])
-    assert {"exposure.investedShare", "exposure.longestCashSessions"} <= set(simple.caps)  # the default caps are kept
-    for spec in (simple,):
+    """The shipped studies: simple_core_v1 renamed for momentum_rotation's vol_adjusted_monthly settings, its topN and lookback
+    each a tie over the twelve settings (regime x size group) they set before. live_rules_sizing_v1 (the two minimum orders) is
+    retired: minimum orders are account.json's."""
+    assert sorted(path.name for path in STUDIES.glob("*.json")) == [f"{MONTHLY_STUDY}.json"]
+    monthly = load_study(STUDIES / f"{MONTHLY_STUDY}.json")
+    assert (monthly.strategy, monthly.overlays, list(monthly.params)) == (
+        STRATEGY, ("backtest/config/vol_adjusted_monthly.json",), ["top_n", "lookback", "keep_rank", "vol_adjust_days"])
+    assert (monthly.params["top_n"]["settings"], monthly.params["lookback"]["settings"]) == (TOP_N, LOOKBACK)
+    assert {"exposure.investedShare", "exposure.longestCashSessions"} <= set(monthly.caps)  # the default caps are kept
+    for spec in (monthly,):
         assert (spec.goal, spec.sampler, spec.tries, spec.seed, spec.workers) == ("windows.medianExcess", "tpe", 120, 1, 8)
-        check_overlays(spec.strategy, list(spec.overlays))
-        limits, space = study_spaces(spec, SwingTunable())
+        tunable = SwingTunable({name: tuple(e["settings"]) for name, e in spec.params.items() if e.get("settings")})
+        check_overlays(spec.strategy, list(spec.overlays), tunable)
+        limits, space = study_spaces(spec, tunable)
         assert space.names() == limits.names()
 
 
-def test_seed_ledger_idempotent(tmp_path):
+def test_seed_ledger_carries_the_old_names_tries_and_is_idempotent(tmp_path):
     ledger = tmp_path / "tries.json"
+    old = TryLedger(ledger)
+    old.add("live_rules", ["a" * 64, "b" * 64])
+    old.add("simple", ["b" * 64, "c" * 64])
     code, out, err = call("seed-ledger", "--ledger", str(ledger))
     assert (code, err) == (0, "")
     first = ledger.read_bytes()
     assert call("seed-ledger", "--ledger", str(ledger))[0] == 0
     assert ledger.read_bytes() == first
     assert first.endswith(b"\n") and b"\r" not in first
-    data = json.loads(first)
-    assert set(data["strategies"]) == {"live_rules", "simple"}
-    assert len(data["strategies"]["simple"]) == 3
-    assert len(data["strategies"]["live_rules"]) == 8  # no overlay and ablate/shipped.json are one design
-    assert overlay_try_key("live_rules", ["backtest/config/ablate/shipped.json"]) == overlay_try_key("live_rules", [])
-    assert data["strategies"]["live_rules"] == sorted(data["strategies"]["live_rules"])
-    assert "live_rules" in out and "simple" in out
+    data = json.loads(first)["strategies"]
+    assert data[STRATEGY] == sorted({"a" * 64, "b" * 64, "c" * 64})  # one count for the strategy: a design tried twice counts once
+    assert (len(data["live_rules"]), len(data["simple"])) == (2, 2)  # the old names keep their tries
+    assert "momentum_rotation carries live_rules: 2 tries" in out and "momentum_rotation carries simple: 2 tries" in out
 
 
-def test_the_committed_ledger_holds_the_seeds(tmp_path):
-    ledger = tmp_path / "tries.json"
-    call("seed-ledger", "--ledger", str(ledger))
-    committed = json.loads((REPO / "hpo/tries.json").read_text(encoding="utf-8"))["strategies"]
-    for strategy, keys in json.loads(ledger.read_text(encoding="utf-8"))["strategies"].items():
-        assert set(keys) <= set(committed[strategy])
+def test_the_committed_ledger_counts_every_past_try_under_momentum_rotation():
+    committed = {k: set(v) for k, v in json.loads((REPO / "hpo/tries.json").read_text(encoding="utf-8"))["strategies"].items()}
+    assert committed[STRATEGY] == committed["live_rules"] | committed["simple"]
+    assert len(committed[STRATEGY]) == 74
 
 
 def test_acceptance_spawn_pool(fake, tmp_path):

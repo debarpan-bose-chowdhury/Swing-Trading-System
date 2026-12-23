@@ -7,8 +7,8 @@
   resume STUDY    carry a stopped or crashed study on, or extend it to more tries, then gate it
   gate STUDY      judge the study again without searching (only plateau runs it doesn't hold yet are run)
   report STUDY    rebuild the report from the store, running nothing
-  seed-ledger     add the designs already run by hand, with every registered engine, to the lifetime ledger (idempotent;
-                  reads configs only)
+  seed-ledger     add the designs already run by hand, with every registered engine, to the lifetime ledger, and copy the
+                  tries of the names a strategy replaced under its name (idempotent; reads configs and the ledger only)
 
 STUDY is a study file's path or the name of one in hpo/studies/. The study file's "engine" names the backtest engine that
 runs it (default swing, the engine of backtest/run.py); hpo/engines.py lists the engines and imports only the one a study
@@ -249,7 +249,7 @@ def _write(ctx: _Context, outcome: Outcome) -> None:
         where = "the holdout command is in report.json" if command is not None else f"the {ctx.spec.engine} engine has no holdout command"
         note = (f"Candidate of hpo study {ctx.spec.name} (strategy {ctx.spec.strategy}): try {best['number']}'s settings, which passed "
                 f"the four checks. Stack it after the study's overlays ({', '.join(ctx.spec.overlays) or 'none'}); {where}.")
-        write_text_atomic(candidate, json.dumps({"_note": note, "overrides": ctx.setup.candidate(best["params"])}, indent=2) + "\n")
+        write_text_atomic(candidate, json.dumps({"_note": note, **ctx.setup.candidate(best["params"])}, indent=2) + "\n")
     else:
         candidate.unlink(missing_ok=True)
     _write_report(ctx, outcome, command)
@@ -282,6 +282,13 @@ def _seed_ledger(args: argparse.Namespace) -> int:
     for name in ENGINES:
         engine = load_engine(name)
         with _refusing(engine.errors):
+            for strategy, old_names in getattr(engine, "carried_over", dict)().items():  # the tries of the names it replaced
+                for old in old_names:
+                    keys = ledger.keys(old)
+                    print(f"{strategy} carries {old}: {len(keys)} tries")
+                    if keys:
+                        ledger.add(strategy, keys)
+                strategies.add(strategy)
             for strategy, label, key in engine.seeds():
                 print(f"{strategy} {label}: {key[:12]}")
                 ledger.add(strategy, [key])

@@ -301,8 +301,8 @@ class AccountOption(Engine):
         self.assertEqual(default["account"], "backtest/config/accounts/default.json")
         _, default_sha = config.load_account(default)
         self.assertNotEqual(sha, default_sha)
-        risk, analyst = {"a": 1}, {"b": 2}
-        self.assertNotEqual(config.config_hash(cfg, risk, analyst, sha), config.config_hash(cfg, risk, analyst, default_sha))
+        run = config.setup(cfg)
+        self.assertNotEqual(config.config_hash(cfg, run, sha), config.config_hash(cfg, run, default_sha))
 
     def test_a_bad_account_file_is_refused_naming_the_key(self):
         Path("acct").mkdir()

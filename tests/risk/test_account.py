@@ -265,22 +265,33 @@ def test_strategy_refs_are_checked():
              {"strategy": "simple", "pin": "0.3.x", "values": "values/simple.txt"}]
     assert sorted(refused(body(live=live, paper=paper))) == sorted([
         "live.pin: must be x.y.z or x.y.x (e.g. 1.0.x)",
-        "live.values: must be a .json path under values/ inside RISK_HOME (relative, no ..)",
+        "live.values: must be a .json path under values/ inside RISK_HOME (relative, no ..), its name of letters, digits, _ and -",
         "live.startCapitalInr: not allowed on live (its capital is the account's NAV)",
         "live.since: missing",
         "paper[0].strategy: must be a strategy name (letters, digits, _)",
-        "paper[0].values: must be a .json path under values/ inside RISK_HOME (relative, no ..)",
+        "paper[0].values: must be a .json path under values/ inside RISK_HOME (relative, no ..), its name of letters, digits, _ and -",
         "paper[0].startCapitalInr: must be > 0",
-        "paper[1].values: must be a .json path under values/ inside RISK_HOME (relative, no ..)",
+        "paper[1].values: must be a .json path under values/ inside RISK_HOME (relative, no ..), its name of letters, digits, _ and -",
         "paper[1].startCapitalInr: missing",
     ])
 
 
-def test_paper_names_are_unique_and_differ_from_live():
+def test_paper_entries_are_unique_by_strategy_and_settings_and_differ_from_live():
     entry = {"strategy": "simple", "pin": "0.3.x", "values": "values/simple.json", "startCapitalInr": 100000}
     shadow = dict(entry, strategy="live_rules", pin="1.0.x", values="values/live_rules.json")
-    assert sorted(refused(body(paper=[entry, entry, shadow]))) == ["paper[1].strategy: simple is already a paper strategy",
-                                                                   "paper[2].strategy: live_rules is the live strategy"]
+    assert sorted(refused(body(paper=[entry, entry, shadow]))) == [
+        "paper[1]: simple.simple (strategy and settings file, case ignored) is already a paper entry",
+        "paper[2]: live_rules.live_rules is the live entry (the same strategy and settings file, case ignored)"]
+
+
+def test_paper_may_run_the_live_strategy_with_other_settings():
+    other = {"strategy": "live_rules", "pin": "1.0.x", "values": "values/other.json", "startCapitalInr": 100000}
+    same_name = dict(other, values="values/more/other.json")  # another folder, the same file name: the same label
+    account = parse_account(json.dumps(body(paper=[other])))
+    assert [p.label for p in account.paper] == ["live_rules.other"]
+    assert account.live.label == "live_rules.live_rules"
+    assert account.strategies == ("live_rules",)  # the code lock is per strategy: one fingerprint
+    assert refused(body(paper=[other, same_name])) == ["paper[1]: live_rules.other (strategy and settings file, case ignored) is already a paper entry"]
 
 
 def test_every_problem_is_in_one_error():
@@ -349,15 +360,15 @@ def test_every_nse_price_band_is_accepted(band):
 def test_values_files_live_under_values(path):
     doc = body()
     doc["live"]["values"] = path
-    assert refused(doc) == ["live.values: must be a .json path under values/ inside RISK_HOME (relative, no ..)"]
+    assert refused(doc) == ["live.values: must be a .json path under values/ inside RISK_HOME (relative, no ..), its name of letters, digits, _ and -"]
 
 
 def test_values_under_values_must_still_stay_inside():
     doc = body()
     doc["live"]["values"] = "values/../../secret.json"
     doc["paper"][0]["values"] = "values/simple.txt"
-    assert sorted(refused(doc)) == ["live.values: must be a .json path under values/ inside RISK_HOME (relative, no ..)",
-                                    "paper[0].values: must be a .json path under values/ inside RISK_HOME (relative, no ..)"]
+    rule = "must be a .json path under values/ inside RISK_HOME (relative, no ..), its name of letters, digits, _ and -"
+    assert sorted(refused(doc)) == [f"live.values: {rule}", f"paper[0].values: {rule}"]
 
 
 def test_nullable_fields_say_or_null():
@@ -391,3 +402,18 @@ def test_steps_last_level_must_be_zero():
     dd = copy.deepcopy(STEPS)
     dd["levels"] = dd["levels"][:3]
     assert refused(body(drawdown=dd)) == ["drawdown.levels[2].maxInvestedPct: the last level must be 0 (it locks until a restartFrom)"]
+
+
+@pytest.mark.parametrize("values", ["values/my file.json", "values/a.b.json", "values/é.json", "values/.json"])
+def test_a_settings_file_name_that_would_make_an_unsafe_label_is_refused(values):
+    """An entry's label (strategy.settings) names a paper portfolio, its folder and its memory file: letters, digits, _ and - only."""
+    other = {"strategy": "live_rules", "pin": "1.0.x", "values": values, "startCapitalInr": 100000}
+    assert refused(body(paper=[other])) == ["paper[0].values: must be a .json path under values/ inside RISK_HOME (relative, no ..), its "
+                                            "name of letters, digits, _ and -"]
+
+
+def test_paper_labels_that_differ_only_in_case_are_one_entry():
+    """Windows folders ignore case: paper-live_rules.Other and paper-live_rules.other would share one."""
+    a = {"strategy": "live_rules", "pin": "1.0.x", "values": "values/Other.json", "startCapitalInr": 100000}
+    b = dict(a, values="values/other.json")
+    assert refused(body(paper=[a, b])) == ["paper[1]: live_rules.other (strategy and settings file, case ignored) is already a paper entry"]

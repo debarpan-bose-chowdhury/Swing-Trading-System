@@ -21,6 +21,15 @@ def make_home(root: Path, account: dict | None = None, bom: bool = False) -> Pat
     return home
 
 
+def make_strategies(root: Path, names: tuple[str, ...] = ("live_rules", "simple")) -> Path:
+    """root/strategies, a STRATEGY_HOME with a folder per named strategy (risk accept only fingerprints the files)."""
+    home = root / "strategies"
+    for name in names:
+        (home / name).mkdir(parents=True, exist_ok=True)
+        (home / name / "strategy.py").write_text(f"# {name}\n", encoding="utf-8")
+    return home
+
+
 def edit_account(home: Path, **changes: object) -> None:
     """Rewrites home's account.json with top-level keys replaced."""
     doc = json.loads((home / "account.json").read_text(encoding="utf-8-sig"))

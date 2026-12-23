@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import shutil
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -19,6 +20,7 @@ from marketdata.errors import Busy
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store import sqlite as pstore
+from tests.app.daily_helpers import DailyEnv
 from tests.app.live_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
@@ -332,7 +334,9 @@ class PositionRowTests(Env):
         self.assertEqual(evaluator.positions_rows(FRIDAY, [{**held[0], "ticker": "NONE"}], self.md, history), [])
 
 
-class EvaluateStageTests(JournalEnv):
+class EvaluateStageTests(JournalEnv, DailyEnv):
+    """After a daily run on the Strategy SDK (tests.app.daily_helpers' tester, holding XYZ and picking it again)."""
+
     def setUp(self):
         super().setUp()
         self.now = datetime(2026, 9, 25, 22, 30, tzinfo=IST)
@@ -340,7 +344,6 @@ class EvaluateStageTests(JournalEnv):
         self.price("XYZ")
         self.book([("XYZ", 40, 200.0, "2026-01-05")])
         self.surveillance()
-        self.targets({"SmallCap": ["XYZ"]})
         self.assertEqual(self.run_risk().status(), "ok")
         self.nav_history()
 
@@ -387,6 +390,7 @@ class EvaluateStageTests(JournalEnv):
         self.assertEqual(report.block["statsFile"], "reports/stats_2026-09-25.json")
 
     def test_statistics_only_on_the_stats_day(self):
+        shutil.rmtree(self.strategy_home() / "_state")  # setUp ran Friday: a run of Thursday after it would start from later memory
         self.set_day(THURSDAY)
         self.price("XYZ", days=self.days_to(THURSDAY))
         self.surveillance(day=THURSDAY)
@@ -451,7 +455,7 @@ class EvaluateStageTests(JournalEnv):
         self.assertIn("missing in: shadow", report.error)
 
     def test_evaluate_never_touches_signals_or_state(self):
-        before = {p: p.read_bytes() for p in (self.risk / "signals").iterdir()} | {p: p.read_bytes() for p in (self.risk / "state").iterdir()}
+        before = {p: p.read_bytes() for folder in (self.risk / "signals", self.strategy_home() / "_state") for p in folder.iterdir()}
         self.go()
         after = {p: p.read_bytes() for p in before}
         self.assertEqual(before, after)

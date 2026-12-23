@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-strategy-sdk"
+version = "0.1.0"
+description = "Strategy SDK for the Swing-Trading-System: building blocks for buy, sell and hold signals and their timing (personal use)"
+requires-python = ">=3.12"
+# strategy_sdk/core needs the standard library, numpy and pandas. The adapters import marketdata.api and portfolio.api, so this env
+# carries the portfolio env's dependencies (portfolio/pyproject.toml), as risk/ does.
+dependencies = ["duckdb>=2,<3", "pandas>=3.0", "numpy", "pyarrow>=20", "requests>=2.31", "yfinance>=1.7"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
+
+[tool.uv]
+# Same versions as the root uv.lock, portfolio/uv.lock and risk/uv.lock: this env reads the store and the record the other envs write.
+constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1", "requests==2.34.2", "yfinance==1.7.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/strategy_sdk"]
+pythonpath = [".."]
+addopts = "--strict-markers"
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
+
+[tool.setuptools]
+packages = []

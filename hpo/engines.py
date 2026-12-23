@@ -1,5 +1,5 @@
 """Engines chosen by name. An engine is what the CLI needs to run a study on one backtest engine: the study's Setup (the
-core's three ports, the in-sample start, the candidate's overrides and a fingerprint of the configs), the command that opens
+core's three ports, the in-sample start, the candidate overlay and a fingerprint of the configs), the command that opens
 the holdout for a candidate, the designs already run by hand and the engine's own refusals. ENGINES maps each name a study
 file may give to "module:attribute"; load_engine imports only the engine asked for, so the CLI never imports an engine a
 study doesn't use. A study that names no engine runs on DEFAULT. shell_arg is the quoting rule for the commands an engine
@@ -21,7 +21,8 @@ SHELL_SPECIAL = set('&^|%<>()";')
 
 @dataclass(frozen=True)
 class Setup:
-    """What a study needs from the engine: its ports, its in-sample start, the overrides a set of settings changes and the
+    """What a study needs from the engine: its ports, its in-sample start, the candidate overlay a set of settings gives (the
+    keys written into candidate.json beside its note) and the
     fingerprint of the configs, data and code it runs on (a change refuses a resume)."""
 
     tunable: Tunable
