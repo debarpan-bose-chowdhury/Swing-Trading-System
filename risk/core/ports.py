@@ -57,8 +57,16 @@ class Surveillance:
         ticker -> band percent (a band that is not a number is left out)."""
         on = {name: frozenset(rows) for name, rows in lists.items() if name != BAND}
         blocked = {t for name, names in on.items() if name != "ASM" for t in names}
-        blocked.update(t for t, stage in lists.get("ASM", {}).items() if int(stage) >= 1)
+        blocked.update(t for t, stage in lists.get("ASM", {}).items() if _stage(stage) >= 1)
         return cls(asof, MappingProxyType(on), frozenset(blocked), MappingProxyType(_bands(lists.get(BAND, {}))), age_days)
+
+
+def _stage(value: object) -> int:
+    """An ASM stage as a number; a stage that is not a whole number reads as 0 (unreadable), so one odd row can't stop the review."""
+    try:
+        return int(str(value).strip())
+    except ValueError:
+        return 0
 
 
 BAND = "BAND"  # the price band list; every other list names stocks under surveillance

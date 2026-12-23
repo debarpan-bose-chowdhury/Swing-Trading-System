@@ -2,6 +2,7 @@
 chain that verify walks; a changed account.json or values file is not used until accepted."""
 
 import json
+import os
 import re
 import sqlite3
 from datetime import UTC, datetime
@@ -526,3 +527,11 @@ def test_a_tampered_store_is_not_accepted(tmp_path):
     tamper(home, "UPDATE accepted SET accepted_at = 'x'")
     with pytest.raises(NotAccepted, match="python -m risk verify"):
         require_accepted(home)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes are POSIX only")
+def test_a_new_store_is_readable_by_its_owner_only(tmp_path):
+    home = make_home(tmp_path)
+    with RiskStore.open(home, readonly=False):
+        pass
+    assert (home / sqlite_store.FILE).stat().st_mode & 0o777 == 0o600

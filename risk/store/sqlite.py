@@ -121,13 +121,16 @@ class RiskStore:
         if readonly and not path.is_file():
             raise Refused(f"no risk record at {path}: nothing accepted yet, run python -m risk accept")
         if not readonly:
-            home.mkdir(parents=True, exist_ok=True)
+            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        new = not path.exists()
         con = None
         try:
             if readonly:
                 con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None)
             else:
                 con = sqlite3.connect(path, isolation_level=None)
+                if new:
+                    os.chmod(path, 0o600)  # it holds every accepted account and review: owner only (no effect on Windows)
             con.execute(f"PRAGMA busy_timeout={_BUSY_MS}")
             store = cls(con, path, readonly)
             store._schema()

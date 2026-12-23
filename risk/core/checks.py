@@ -26,7 +26,7 @@ def shares(rupees: float, price: float) -> int:
 
 def heat_per_share(holding: Holding) -> float:
     """Rupees at risk per share of a priced holding: down to its stop, or the whole close when it has none."""
-    assert holding.close is not None
+    _require(holding.close is not None, "a holding without a close")
     return holding.close if holding.stop is None else max(holding.close - holding.stop, 0.0)
 
 
@@ -123,7 +123,7 @@ class State:
     def buy(self, order: ProposedOrder) -> None:
         """Adds an approved buy: its value, its risk down to the stop, and its cost with charges."""
         close = self.close(order.ticker)
-        assert close is not None and order.stop is not None
+        _require(close is not None and order.stop is not None, "an order without a close or a stop")
         notional = order.qty * close
         self.held[order.ticker] = self.held.get(order.ticker, 0) + order.qty
         self.invested += notional
@@ -141,7 +141,7 @@ class Check(Protocol):
 
 def _price(order: ProposedOrder, state: State) -> float:
     close = state.close(order.ticker)
-    assert close is not None  # NO_PRICE ran first
+    _require(close is not None, "no close: NO_PRICE runs first")
     return close
 
 
@@ -207,7 +207,7 @@ class BadStop:
 
     def apply(self, order: ProposedOrder, state: State) -> tuple[int, str | None]:
         stop = order.stop
-        assert stop is not None  # NO_STOP ran first
+        _require(stop is not None, "no stop: NO_STOP runs first")
         good = math.isfinite(stop) and 0 <= stop < _price(order, state)
         return (order.qty, None) if good else (0, self.name)
 
@@ -238,7 +238,7 @@ class HeatCap:
     name = "HEAT_CAP"
 
     def apply(self, order: ProposedOrder, state: State) -> tuple[int, str | None]:
-        assert order.stop is not None
+        _require(order.stop is not None, "an order without a stop")
         per_share = _price(order, state) - order.stop
         return _cut(order.qty, shares(state.account.heat_cap_pct * state.base - state.heat, per_share), self.name)
 
@@ -319,3 +319,9 @@ def run_chain(order: ProposedOrder, state: State, checks: tuple[Check, ...] = CH
         if qty == 0:
             break
     return qty, rule
+
+
+def _require(ok: bool, what: str) -> None:
+    """An invariant the check order guarantees, kept under python -O (assert would be dropped)."""
+    if not ok:
+        raise RuntimeError(f"risk review invariant broken: {what}")

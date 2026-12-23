@@ -419,7 +419,9 @@ def stale_state(cfg: dict, live) -> list[Path]:
 
 
 def check_config(cfg: dict, now: datetime) -> None:
-    """`--check`: the portfolio's cash-flow file read as its sync reads it."""
+    """`--check`: the accepted account (pin, sha and values, as the run checks them) and the portfolio's cash-flow file read as its
+    sync reads it."""
+    plans(cfg, risk_api.accepted())
     check_cash_flows(iso(now.date()))
 
 

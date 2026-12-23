@@ -212,3 +212,9 @@ def test_facts_for_leaves_out_what_the_record_holds_for_a_later_day(record, md):
                                                                 "cashDelta": -20.0}, "FILL")], run(7))
     after = facts(record, md)
     assert (after.nav, after.cash, after.holdings) == (before.nav, before.cash, before.holdings)
+
+
+def test_an_asm_stage_that_is_not_a_number_reads_as_unreadable_and_does_not_stop_the_review():
+    from risk.core.ports import Surveillance
+    surv = Surveillance.of("2026-12-22", {"ASM": {"AAA": "II", "BBB": "2"}, "GSM": {}}, 0)
+    assert "BBB" in surv.entry_blocked and "AAA" not in surv.entry_blocked

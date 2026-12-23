@@ -54,6 +54,11 @@ class AccountGate(LiveEnv):
         self.assertFalse((self.risk / "signals").exists())
         self.assertEqual(len(self.nav_rows()), 0)
 
+    def test_check_refuses_an_account_that_is_not_accepted(self):
+        self.account(accept=False, tradingState="sellsOnly")
+        with self.assertRaises(Refused):
+            run.check_config({}, NOW)
+
     def test_an_account_changed_since_it_was_accepted_stops_the_run_with_the_mail_line(self):
         self.account(accept=False, tradingState="sellsOnly")
         report = self.run_risk()
