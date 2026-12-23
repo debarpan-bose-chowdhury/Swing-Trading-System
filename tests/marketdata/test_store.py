@@ -476,7 +476,7 @@ def test_holds_lock_while_the_hold_is_open_and_not_taken_over(store):
     assert not store.holds_lock()
 
 
-def test_two_thousand_symbols_a_year_well_under_five_seconds(store):
+def test_two_thousand_symbols_a_year_are_written_and_read_fast(store):
     symbols = [f"S{i:04d}" for i in range(2000)]
     days = weekdays("2020-01-01", 250)
     n = len(symbols) * len(days)
@@ -505,7 +505,7 @@ def test_two_thousand_symbols_a_year_well_under_five_seconds(store):
     took = time.perf_counter() - start
     logging.getLogger(__name__).warning("2,000 x 250 write + read: %.2f s", took)  # shown with the test's result
     assert len(got) == n
-    assert took < 5.0, f"{took:.2f} s"  # about 1.3 s here; the loose bound keeps a busy Beast from flaking
+    assert took < 10.0, f"{took:.2f} s"  # about 1.3 s alone; 6.2 s seen on Windows with other suites running (QA, 23 Dec 2026)
 
 
 # ---------------------------------------------------------------- review fixes: ids, kinds, links and merges

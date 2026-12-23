@@ -1,6 +1,8 @@
 """marketdata/files.py, the module's copy of app/fileio.py's writer and JSON reader (CONVENTIONS §3): what the shared contract
 (tests/hpo/test_fileio_contract.py) tests on app.fileio alone, tested here on marketdata's copy."""
 
+import re
+
 import pytest
 
 from marketdata import files
@@ -28,6 +30,6 @@ def test_a_write_refused_for_good_says_the_file_is_open_in_another_program(tmp_p
 
     monkeypatch.setattr(files.os, "replace", denied)
     monkeypatch.setattr(files.time, "sleep", lambda seconds: None)
-    with pytest.raises(PermissionError, match=f"^{tmp_path / 'a.csv'} is open in another program$"):
+    with pytest.raises(PermissionError, match=f"^{re.escape(str(tmp_path / 'a.csv'))} is open in another program$"):
         files.write_text_atomic(tmp_path / "a.csv", "x")
     assert list(tmp_path.iterdir()) == []
