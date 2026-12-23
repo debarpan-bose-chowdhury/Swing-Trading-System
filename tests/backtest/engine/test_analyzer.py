@@ -1,21 +1,18 @@
 """The analyzer's metrics (hand-computed and against the old report on the golden run, stored in golden.json), the buy-and-hold tax
 and the TRI import."""
 
-import json
 import math
 import statistics
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
 import pandas as pd
 
 from app.risk import evaluator
-from backtest import prep, tax
+from backtest import tax
 from backtest.engine import analyzer
 from backtest.engine.ledger import FILL_COLS
 from tests.backtest.engine.test_golden import GOLDEN, stored
-from tests.backtest.helpers import Engine, TreeCase, repo_config, weekdays
+from tests.backtest.helpers import Engine, repo_config
 
 SCHEDULE = repo_config()["tax"]["schedule"]
 DAYS6 = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
@@ -232,76 +229,6 @@ class BuyAndHoldTax(unittest.TestCase):
                                            capital=100000.0)
         self.assertAlmostEqual(short.iloc[-1], 110000.0 - round(0.15 * 10000 * 1.04, 2), places=6)
 
-
-class BenchmarkImport(TreeCase):
-    def setUp(self):
-        super().setUp()
-        self.cfg = repo_config()
-        self.out = Path("backtest/data/benchmark/nifty50_tri.parquet")
-
-    def write(self, dates: list[str], header=("Date", "Total Returns Index"), fmt="%d %b %Y") -> Path:
-        rows = [f"{pd.Timestamp(d).strftime(fmt)},\"{1000 + i:,.2f}\"" for i, d in enumerate(dates)]
-        path = Path("tri.csv")
-        path.write_text(",".join(header) + "\n" + "\n".join(reversed(rows)) + "\n", encoding="utf-8")
-        return path
-
-    def main(self, path: Path) -> int:
-        with patch("backtest.config.load", return_value=self.cfg):
-            return prep.main(["--benchmark", str(path)])
-
-    def test_imports_a_niftyindices_csv(self):
-        days = weekdays("2020-01-01", 20)
-        for header, fmt in ((("Date", "Total Returns Index"), "%d %b %Y"), ((" date ", "TotalReturnsIndex"), "%d-%b-%Y"),
-                            (("Date", "CLOSE"), "%Y-%m-%d")):
-            self.out.unlink(missing_ok=True)
-            self.assertEqual(self.main(self.write(days, header, fmt)), 0)
-            df = pd.read_parquet(self.out)
-            self.assertEqual(list(df.columns), ["Date", "Close"])
-            self.assertEqual(list(df.Date), days)  # ascending ISO text, though the file is newest first
-            self.assertEqual(df.Close.dtype, float)
-            self.assertEqual(df.Close.iloc[-1], 1019.0)
-
-    def test_total_returns_column_is_preferred_over_close(self):
-        days = weekdays("2020-01-01", 10)
-        rows = [f"{pd.Timestamp(d).strftime('%d %b %Y')},{500 + i},{2000 + i}" for i, d in enumerate(days)]
-        path = Path("both.csv")
-        path.write_text("Date,Close,Total Returns Index\n" + "\n".join(rows) + "\n", encoding="utf-8")
-        with self.assertLogs("backtest.prep", "INFO") as logs:
-            self.assertEqual(self.main(path), 0)
-        self.assertEqual(list(pd.read_parquet(self.out).Close), [2000.0 + i for i in range(10)])
-        self.assertTrue(any("'Total Returns Index'" in line for line in logs.output))
-
-    def test_benchmark_import_rejects_gaps(self):
-        days = weekdays("2020-01-01", 30)
-        cut = days[:3] + days[10:]  # 2020-01-03, then 2020-01-15: 7 weekday sessions missing
-        with self.assertLogs("backtest.prep", "ERROR") as logs:
-            self.assertEqual(self.main(self.write(cut)), 1)
-        self.assertIn("2020-01-03", logs.output[0])
-        self.assertIn("2020-01-15", logs.output[0])
-        self.assertIn("weekdays", logs.output[0])  # the temp calendar has no holidays: checked against weekdays, and it says so
-        self.assertFalse(self.out.exists())
-
-    def test_gap_counts_trading_sessions_of_the_calendar_when_it_covers_the_span(self):
-        Path("app/config/nse_calendar.json").write_text(json.dumps({"holidays": ["2020-01-10"], "specialSessions": []}))
-        days = weekdays("2020-01-01", 30)
-        six = days[:3] + days[9:]  # 2020-01-03 then 2020-01-14: six weekdays missing, one a holiday -> five sessions
-        self.assertEqual(self.main(self.write(six)), 0)
-        self.assertEqual(len(pd.read_parquet(self.out)), len(six))
-        self.out.unlink()
-        Path("app/config/nse_calendar.json").write_text(json.dumps({"holidays": [], "specialSessions": []}))
-        with self.assertLogs("backtest.prep", "ERROR") as logs:
-            self.assertEqual(self.main(self.write(six)), 1)  # the same file against weekdays: six missing
-        self.assertIn("2020-01-03 and 2020-01-14", logs.output[0])
-
-    def test_unreadable_files_are_refused(self):
-        p = Path("bad.csv")
-        p.write_text("When,Price\n01 Jan 2020,1\n", encoding="utf-8")
-        self.assertEqual(self.main(p), 1)
-        p.write_text("Date,Close\n01 Jan 2020,1\n01 Jan 2020,2\n", encoding="utf-8")
-        self.assertEqual(self.main(p), 1)
-        p.write_text("Date,Close\n2020/01/01,1\n", encoding="utf-8")
-        self.assertEqual(self.main(p), 1)
-        self.assertFalse(self.out.exists())
 
 
 if __name__ == "__main__":

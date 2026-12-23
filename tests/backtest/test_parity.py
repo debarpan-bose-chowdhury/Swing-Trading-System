@@ -11,10 +11,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.cli import Gate
-from app.market.tradingcal import Calendar
 from app.risk.common import iso
+from backtest import data as bt_data
 from backtest import parity
-from tests.backtest.helpers import REPO, World
+from marketdata.core.models import Action
+from tests.backtest.helpers import BUCKETS, REPO, World, bt_config, bucket_caps
 
 
 class Helpers(unittest.TestCase):
@@ -52,7 +53,7 @@ class Helpers(unittest.TestCase):
 class OnTheSyntheticWorld(World):
     def setUp(self):
         super().setUp()
-        self.tg = parity.Backtest(self.data, self.cfg)
+        self.tg = parity.Backtest(self.data, self.cfg, self.md.calendar())
         self.replay = lambda acfg, d: self.live(d)
 
     def test_the_backtest_matches_the_apps_replay_on_recent_and_older_dates(self):
@@ -60,10 +61,43 @@ class OnTheSyntheticWorld(World):
         self.assertEqual(len(part["rows"]), 8)
         self.assertEqual({r["status"] for r in part["rows"]}, {"MATCH"}, part["rows"])
 
+    def test_a_dividend_or_split_after_the_replayed_dates_is_not_a_difference(self):
+        """Regression: the replay compared absolute price and trendMa, but the app adjusts as known on the rebalance date and the
+        backtest's data as known on the store's newest day, so any pick with a later dividend or split was a DIFF (exit 1)."""
+        late = self.days[-1]  # after every replayed rebalance date but the newest, which knows it too
+        acts = []
+        for i, s in enumerate(sorted(self.data.series)):
+            close = float(self.frames[s].Close.iloc[-2])
+            acts.append(Action(s, late, "split", 2.0, None, "test") if i % 2 else Action(s, late, "dividend", None, round(0.05 * close, 2), "test"))
+        self.market.write(actions=acts)
+        tg = parity.Backtest(bt_data.load_pit(self.md, bt_config("config"), None), self.cfg, self.md.calendar())
+        d = [x for x, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"][-2]
+        mine, live = tg.build(d), self.live(d)
+        picked = [(p, q) for b in mine["buckets"] for p, q in zip(mine["buckets"][b]["selected"], live["buckets"][b]["selected"], strict=True)]
+        self.assertTrue(picked and all(p["price"] != q["price"] for p, q in picked))  # the levels do differ: the test bites
+        part = parity.check_targets(self.cfg, tg, 4, 4, self.replay)
+        self.assertEqual({r["status"] for r in part["rows"]}, {"MATCH"}, part["rows"])
+
+    def test_the_price_to_trend_ratio_still_catches_a_real_difference(self):
+        a = {"regime": {"raw": "BULL", "active": "BULL"}, "composition": {"LargeCap": 1.0},
+             "buckets": {"LargeCap": {"strategy": {}, "selected": [{"ticker": "A", "rank": 1, "momentum": 0.2, "price": 110.0, "trendMa": 100.0}]}}}
+        b = copy.deepcopy(a)
+        b["buckets"]["LargeCap"]["selected"][0].update(price=55.0, trendMa=50.0)  # the same ratio on another scale
+        self.assertEqual(parity.diff(a, b, parity.REPLAY_TOL), ([], 0.0))
+        b["buckets"]["LargeCap"]["selected"][0]["trendMa"] = 50.01
+        out, _ = parity.diff(a, b, parity.REPLAY_TOL)
+        self.assertEqual(len(out), 1)
+        self.assertIn("A price/trendMa", out[0])
+        c = copy.deepcopy(a)
+        c["buckets"]["LargeCap"]["selected"][0].update(price=1.0, trendMa=0.0)  # no trend test: the price is not compared
+        d = copy.deepcopy(c)
+        d["buckets"]["LargeCap"]["selected"][0]["price"] = 2.0
+        self.assertEqual(parity.diff(c, d, parity.REPLAY_TOL)[0], [])
+
     def test_a_different_config_is_caught(self):
         other = copy.deepcopy(self.cfg)
         other["strategies"]["BULL"]["LargeCap"]["top_n"] = 1
-        part = parity.check_targets(self.cfg, parity.Backtest(self.data, other), 6, 0, self.replay)
+        part = parity.check_targets(self.cfg, parity.Backtest(self.data, other, self.md.calendar()), 6, 0, self.replay)
         self.assertIn("DIFF", {r["status"] for r in part["rows"]})
 
     def test_a_refused_replay_is_reported_not_counted_as_a_mismatch(self):
@@ -84,7 +118,7 @@ class OnTheSyntheticWorld(World):
         with (patch.object(parity.config, "load", return_value={"paths": {"data": str(out)}, "universe": {}}),
               patch.object(parity.analyst_common, "load_config", return_value=self.cfg),
               patch.object(parity.risk_common, "load_config", return_value={"paths": {"risk": str(self.root / "data/risk")}}),
-              patch.object(parity.prep, "load_pit", return_value=self.data), patch.object(parity, "live_replay", side_effect=KeyError("x")),
+              patch.object(parity.bt_data, "load_pit", return_value=self.data), patch.object(parity, "live_replay", side_effect=KeyError("x")),
               contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err)):
             code = parity.main(["--targets", "--recent", "1", "--spread", "0"])
         self.assertEqual(code, 1)
@@ -107,7 +141,7 @@ class OnTheSyntheticWorld(World):
         self.assertEqual([r["status"] for r in rows], ["DIFF"])
 
     def test_stored_signals_are_checked_for_regime_rebalance_rule_execution_date_and_caps(self):
-        cal = Calendar(self.cfg["paths"]["calendar"])
+        cal = self.md.calendar()
         d = [x for x, a in zip(self.tg.dates, self.tg.active, strict=True) if a != "Unknown" and date.fromisoformat(x).weekday() == 4][-1]  # a full week
         mine, _ = self.tg.regimes(d)
         rcfg = {"paths": {"risk": str(self.root / "data/risk")}, "exposure": {"regimeCap": {mine["active"]: 0.8}}}
@@ -139,7 +173,7 @@ class OnTheSyntheticWorld(World):
 class Cli(World):
     def test_check_lists_the_inputs_and_returns_ok_without_comparing(self):
         shutil.copytree(REPO / "backtest/config", "backtest/config")
-        shutil.copytree(REPO / "app/config", "app/config")
+        shutil.copytree(REPO / "app/config", "app/config", dirs_exist_ok=True)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = parity.main(["--check"])
@@ -149,19 +183,18 @@ class Cli(World):
 
 class Universe(World):
     def test_a_replay_uses_the_newest_bucket_file_unless_the_apps_own_date_rule_is_asked_for(self):
-        storage = Path(self.cfg["paths"]["upstreamStorage"])
-        for f in list(storage.glob("*_*.csv")):  # every bucket file is now dated after the dates replayed
-            b = f.stem.rsplit("_", 1)[0]
-            f.rename(storage / f"{b}_2030-01-01.csv")
-        tg = parity.Backtest(self.data, self.cfg)
+        tg = parity.Backtest(self.data, self.cfg, self.md.calendar())
         d = [x for x, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"][-1]
-        got = parity.live_replay(self.cfg, d)
+        self.market.clear("market_caps").write(caps=bucket_caps(BUCKETS, self.days[-1]))  # the only caps are dated after d
+        md = self.market.open()
+        self.assertLess(d, self.days[-1])
+        got = parity.live_replay(md, self.cfg, d)
         self.assertEqual(parity.diff(tg.build(d), got, 1e-9)[0], [])
-        with self.assertRaisesRegex(ValueError, "bucket file on or before"):
-            parity.live_replay(self.cfg, d, app_universe=True)
+        with self.assertRaisesRegex(ValueError, "no market caps on or before"):
+            parity.live_replay(md, self.cfg, d, app_universe=True)
 
     def test_pick_gaps_and_their_explanation_name_the_cause(self):
-        tg = parity.Backtest(self.data, self.cfg)
+        tg = parity.Backtest(self.data, self.cfg, self.md.calendar())
         d = [x for x, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"][-1]
         mine = tg.build(d)
         live = copy.deepcopy(mine)
@@ -171,6 +204,7 @@ class Universe(World):
         self.assertEqual(list(gaps), [bucket])
         only_mine, only_live = gaps[bucket]
         self.assertEqual(only_live, ["GONE"])
-        lines = parity.explain_gaps(gaps, tg, self.cfg, d)
-        self.assertTrue(any("live-only GONE: in the backtest universe NO" in x for x in lines), lines)
-        self.assertTrue(any(f"backtest-only {only_mine[0]}: in the file of the day yes" in x for x in lines), lines)
+        lines = parity.explain_gaps(gaps, tg, self.md, bt_data.live_rules("config"), d)
+        self.assertTrue(any("live-only GONE: in the backtest universe NO; store unknown" in x for x in lines), lines)
+        self.assertTrue(any(f"backtest-only {only_mine[0]}: in the buckets of the day yes; store active" in x for x in lines), lines)
+        self.assertTrue(any(f"newest market caps {self.days[0]}; newest on or before {d}: {self.days[0]}" in x for x in lines), lines)

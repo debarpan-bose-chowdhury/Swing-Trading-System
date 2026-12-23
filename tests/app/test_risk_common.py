@@ -13,9 +13,12 @@ from unittest.mock import patch
 
 from app import stage as stage_module
 from app.cli import Gate
-from app.market.common import IST
-from app.risk import common
+from app.risk import common, evaluate, surveillance
+from app.risk import run as risk_run
 from app.risk.common import Report
+from app.shared import market
+from app.shared.clock import IST
+from marketdata.errors import Busy
 from tests.app.risk_helpers import Env
 from tests.pids import dead_pid
 
@@ -53,6 +56,11 @@ class ShippedConfigTests(unittest.TestCase):
     def test_check_fails_on_a_missing_config(self):
         with patch.object(common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(stage_module.check_stage(common.COMPONENT, "run"), 1)
+
+    def test_check_fails_on_a_market_data_config_that_does_not_load(self):
+        with patch.dict(os.environ, {"MARKETDATA_CONFIG": "app/config/missing.json"}), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(stage_module.check_stage(common.COMPONENT, "run"), 1)
+        self.assertIn("check FAILED", err.getvalue())
 
     def test_the_shipped_cash_flow_template_is_header_only(self):
         self.assertEqual(Path("app/config/cash_flows.csv").read_text().strip(), "date,type,amount_inr,note")
@@ -155,18 +163,11 @@ class ValidationTests(Env):
         self.bad(lambda c: c["liquidity"]["maxParticipationPct"].update(SmallCap=2), "liquidity")
         self.bad(lambda c: c["liquidity"].update(advDays=0), "liquidity")
 
-    def test_surveillance_sources_are_only_required_by_the_surveillance_stage(self):
-        cfg = copy.deepcopy(self.cfg)
+    def test_surveillance_sources_are_required_by_no_stage(self):
+        cfg = copy.deepcopy(self.cfg)  # the lists come from the market data store: the stage no longer downloads them
         cfg["surveillance"]["sources"] = dict.fromkeys(("asm", "gsm", "t2t", "bands"), "<set after probe>")
-        common.validate(cfg, "run")
-        common.validate(cfg, "evaluate")
-        with self.assertRaisesRegex(ValueError, "surveillance.sources.asm"):
-            common.validate(cfg, "surveillance")
-        cfg["surveillance"]["sources"] = {n: {"url": f"https://x/{n}", "format": "csv", "symbolColumn": "S"} for n in ("asm", "gsm", "t2t", "bands")}
-        common.validate(cfg, "surveillance")
-        cfg["surveillance"]["sources"]["gsm"]["format"] = "xml"
-        with self.assertRaisesRegex(ValueError, "surveillance.sources.gsm"):
-            common.validate(cfg, "surveillance")
+        for stage in ("run", "evaluate", "surveillance"):
+            common.validate(cfg, stage)
 
     def test_surveillance_rules(self):
         self.bad(lambda c: c["surveillance"].update(staleExitDays=-1), "staleExitDays")
@@ -183,7 +184,7 @@ class ValidationTests(Env):
         self.bad(lambda c: c["gate"].update(maxLedgerLagTradingDays=-1), "gate")
 
     def test_evaluator(self):
-        self.bad(lambda c: c["evaluator"].update(benchmark="^NSEBANK"), "benchmark")  # not in this tree's indices.json
+        self.bad(lambda c: c["evaluator"].update(benchmark="^NOPE"), "benchmark")  # not an index the market data store holds
         self.bad(lambda c: c["evaluator"].update(riskFreeRatePct=-1), "riskFreeRatePct")
 
 
@@ -194,7 +195,7 @@ class RunStageTests(Env):
         super().setUp()
         Path("config/risk.json").write_text(json.dumps(self.cfg))
         self.mails = []
-        for patcher in (patch.object(common, "CONFIG_PATH", "config/risk.json"), patch("app.market.mailer.send", side_effect=self.mail)):
+        for patcher in (patch.object(common, "CONFIG_PATH", "config/risk.json"), patch("app.shared.mailer.send", side_effect=self.mail)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -235,6 +236,31 @@ class RunStageTests(Env):
         self.assertEqual((self.mails, (self.risk / "risk_status.json").exists()), ([], False))
         self.assertFalse((self.risk / ".lock").exists())
 
+    def test_a_store_the_update_holds_is_a_gate_in_every_stage(self):
+        """marketdata's Busy on a stage's first read exits 3 (retried) without a status or mail, never 1 (review I5)."""
+        md = self.md
+        for fn in (surveillance.run, risk_run.run, evaluate.run):
+            with self.subTest(fn.__module__), patch.object(type(md), "calendar", side_effect=Busy("held")):
+                self.assertEqual(self.stage(lambda cfg, now, log, report, args, fn=fn: fn(cfg, now, log, report, args, md=md)), 3)
+        self.assertEqual((self.mails, (self.risk / "risk_status.json").exists()), ([], False))
+
+    def test_no_store_exits_1_with_one_line_naming_the_path_and_the_backfill(self):
+        """A missing store is one plain line in the digest and on the console, still exit 1: no scheduler retry fixes it (review
+        I3); the traceback goes to the log file alone (CONVENTIONS §4)."""
+        home = self.root / "no-store-yet"
+        home.mkdir()
+        market.open_market.cache_clear()
+        self.addCleanup(market.open_market.cache_clear)
+        out = io.StringIO()
+        with patch.dict(os.environ, {"MARKETDATA_HOME": str(home)}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            self.assertEqual(self.stage(surveillance.run), 1)
+        line = f"no market data store at {home / 'marketdata.duckdb'}: run python -m marketdata backfill first"
+        self.assertIn(f"FATAL: {line}", self.mails[0][1])
+        self.assertIn(line, out.getvalue())
+        logs = "".join(f.read_text(encoding="utf-8") for f in Path(self.cfg["paths"]["logs"]).glob("*.log"))
+        self.assertIn(line, logs)
+        self.assertNotIn("Traceback", out.getvalue())
+
     def test_busy_exits_2_and_leaves_the_other_lock_alone(self):
         """A live lock is never taken over, even 7 hours old (P1-1: the age alone used to decide)."""
         self.risk.mkdir(parents=True, exist_ok=True)
@@ -242,7 +268,7 @@ class RunStageTests(Env):
         lock.write_text(str(os.getppid()))
         old = time.time() - 7 * 3600
         os.utime(lock, (old, old))
-        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400):
+        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400), patch("app.fileio._started", return_value=time.time() - 30 * 86400):
             self.assertEqual(self.stage(lambda *a: None), 2)
         self.assertEqual(lock.read_text(), str(os.getppid()))
 

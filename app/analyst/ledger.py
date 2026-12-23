@@ -17,11 +17,12 @@ import pandas as pd
 
 from app.analyst import journal, secrets
 from app.analyst.broker import BROKER_SECRETS, EXPECTED, Broker, BrokerError, LoginFailed
-from app.analyst.common import Report, run_stage, tracked_symbol
+from app.analyst.common import Report, known_symbols, run_stage, tracked_symbol
 from app.fileio import write_text_atomic
-from app.market import registry
-from app.market.common import iso, read_json_or_none, write_csv
-from app.market.tradingcal import Calendar
+from app.shared import market
+from app.shared.clock import iso
+from app.shared.files import read_json_or_none, write_csv
+from app.shared.market import Calendar, MarketData
 
 FILL_COLS = ["fill_key", "trade_date", "ticker", "broker_symbol", "side", "qty", "price", "fill_time", "order_id", "run_id", "kind"]
 BOOK_COLS = ["ticker", "qty", "avg_price", "entry_date", "entry_source", "last_reconciled"]
@@ -255,17 +256,17 @@ def last_known_ltp(analyst: Path, today: str, known) -> Callable[[str], float | 
 
 
 # --- run ---------------------------------------------------------------------------------------------------------
-def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, broker: Broker | None = None) -> None:
+def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, broker: Broker | None = None, md: MarketData | None = None) -> None:
     today, analyst = iso(now.date()), Path(cfg["paths"]["analyst"])
-    cal = Calendar(cfg["paths"]["calendar"])
+    md = md or market.open_market()
+    cal = market.calendar(md)
     status = (read_json_or_none(analyst / "analyst_status.json") or {}).get("ledger", {})
     if not args.force and (not cal.is_trading_day(today) or (status.get("runDate") == today and status.get("status") == "ok")):
         log.info("%s: not a trading day or already done; nothing to do", today)
         report.quiet = True
         return
     run_id = f"ledger-{now.isoformat(timespec='seconds')}"
-    reg = registry.load(Path(cfg["paths"]["market"]) / "registry.csv")
-    known, ignore = reg.index, set(cfg["capital"]["ignoreSymbols"])
+    known, ignore = known_symbols(cfg, md, today), set(cfg["capital"]["ignoreSymbols"])
     lines, fetched, failed = report.lines, {}, []
 
     broker = broker or Broker(cfg, secrets.load(BROKER_SECRETS), log)

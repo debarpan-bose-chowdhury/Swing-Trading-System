@@ -40,3 +40,9 @@ rewritten. Today's live rules become the default strategy (`app/strategy/live_ru
   `compat.json` plus `compare/today.json` or `compare/pit_0.json` (0% write-off); pass meant final NAV within 0.1% and the same
   trade count. Both pairs matched: final NAV ratio 1.0, the same fills (552 on today's names, 450 point-in-time), nothing written
   off. A full run took about 3 minutes.
+
+## Note (2026-12-15): the data pipeline moved to the market data module
+
+The offline data pipeline this decision kept (`bhav`, `links`, `adjust`, `pituniverse`, `universe`, `prep`) was later deleted. The
+backtest now reads prices, the universe, dividends and the TRI from the market data store through `backtest/data.py`
+(`doc/marketdata/`). `surv_proxy` and `dividends` remain; the `--check` and `--scan` stages are `python -m backtest.checks`.

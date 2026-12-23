@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from app.analyst import costs
-from app.market.common import write_csv
+from app.shared.files import write_csv
 
 COLS = ["trade_id", "ticker", "qty", "entry_date", "entry_price", "exit_date", "exit_price", "pl", "pl_pct", "est_charges",
         "net_pl", "source", "entry_source", "auto_hash", "run_id", "notes", "reason", "tags"]

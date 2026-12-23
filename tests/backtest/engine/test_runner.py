@@ -18,11 +18,12 @@ import pytest
 
 from app.strategy import registry
 from app.strategy.base import Decision
-from backtest import config, pit, prep
+from backtest import config
+from backtest import data as bt_data
 from backtest import run as runner
-from backtest.dividends import Dividends
 from backtest.engine import loop, report
 from backtest.engine.evaluation import Holdout
+from marketdata.core.models import Action
 from tests.backtest.helpers import BUCKETS, World, repo_config
 
 REPO = Path(__file__).resolve().parents[3]
@@ -58,15 +59,19 @@ class Runner(World):
         self.addCleanup(loader.stop)
 
     def tri(self, first: int = 0, last: int = 899) -> None:
-        """An imported Nifty 50 TRI over days[first] .. days[last]: the price index scaled (an opening needs one)."""
-        idx = pit.PitData.load(self.data_dir, list(BUCKETS)).index
+        """The store's Nifty 50 TRI over days[first] .. days[last] (any earlier one replaced): the price index scaled (an opening
+        needs one)."""
+        idx = self.frames["^NSEI"]
         idx = idx[(idx.Date >= self.days[first]) & (idx.Date <= self.days[last])]
-        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({"Date": idx.Date, "Close": idx.Close * 1.5}).to_parquet(path, index=False)
+        self.market.clear("tri").write(tri=pd.DataFrame({"Date": idx.Date, "Close": idx.Close * 1.5}))
 
     def calendar(self, holidays: list[str]) -> None:
-        Path("app/config/nse_calendar.json").write_text(json.dumps({"holidays": ["2021-01-01", *holidays], "specialSessions": []}))
+        """The store's trading calendar: 2021-01-01 and these days are holidays."""
+        self.market.clear("calendar").write(holidays=["2021-01-01", *holidays])
+
+    def load(self, before: str | None = None):
+        """backtest.data.load_pit of the run's config on the store (every row, or cut before `before`)."""
+        return bt_data.load_pit(self.market.open(), self.cfg, before)
 
     @staticmethod
     def pin(path: Path, start: str | None) -> None:
@@ -89,17 +94,20 @@ class Runner(World):
         return sorted(Path("backtest/data/runs").glob("*.json"))
 
     def poison_from(self, day: str) -> None:
-        """Every stored row dated on or after `day`, prices and index, made absurd (x37 prices, volume 1, index x0.05)."""
-        for f in Path(self.data_dir, "market").rglob("fresh/*.csv"):
-            df = pd.read_csv(f, dtype={"Ticker": str, "Date": str})
+        """Every stored row dated on or after `day`, prices and index, made absurd (x37 prices, volume 1, index x0.05), written to
+        the store over the clean rows."""
+        late_rows = []
+        for t, df in self.frames.items():
             late = df.Date >= day
-            self.assertTrue(late.any())
-            if f.stem == pit.INDEX_KEY:
-                df.loc[late, "Close"] *= 0.05
+            self.assertTrue(late.any(), t)
+            bad = df[late].copy()
+            if t == "^NSEI":
+                bad["Close"] *= 0.05
             else:
-                df.loc[late, ["Open", "High", "Low", "Close", "AdjClose"]] *= 37.0
-                df.loc[late, "Volume"] = 1
-            df.to_csv(f, index=False)
+                bad[["Open", "High", "Low", "Close", "AdjClose"]] *= 37.0
+                bad["Volume"] = 1
+            late_rows.append(bad)
+        self.market.write(late_rows)
 
 
 class HoldoutLock(Runner):
@@ -123,14 +131,32 @@ class HoldoutLock(Runner):
         self.assertNotEqual(clean_open["metrics"], hit_open["metrics"])  # not vacuous: an opened run does read the poisoned rows
         self.assertEqual(clean_open["manifest"]["end"], self.days[620])
 
+    def test_a_split_or_dividend_on_or_after_the_holdout_start_leaves_a_locked_run_unchanged(self):
+        """A locked run's prices and dividends are adjusted with the actions known on the day before the holdout start: a split on it
+        and a dividend after it, in every stock, change no fill, NAV, dividend credit or data hash. An opened run's prices move."""
+        opened = self.cfg | {"evaluation": {**self.cfg["evaluation"], "holdoutFile": "hold/open.json"}}
+        self.pin(Path("hold/open.json"), self.hstart)
+        self.tri()
+        stocks = [s for names in BUCKETS.values() for s in names]
+        self.market.write(actions=[Action(s, self.days[450], "dividend", None, 2.0, "test") for s in stocks])  # in sample: credited
+        clean = self.simulate()
+        clean_open = self.simulate(opened, end=self.days[620], open_holdout=True)
+        self.market.write(actions=[a for s in stocks for a in (Action(s, self.hstart, "split", 2.0, None, "test"),
+                                                               Action(s, self.days[600], "dividend", None, 3.0, "test"))])
+        self.assertEqual(plain(self.simulate()), plain(clean))
+        self.assertGreater(len(clean["fills"]), 5)
+        self.assertNotEqual(self.simulate(opened, end=self.days[620], open_holdout=True)["manifest"]["dataHash"], clean_open["manifest"]["dataHash"])
+
     def test_simulate_with_preloaded_data(self):
-        """Preloaded data replaces the load and goes through the same holdout cut; the caller's data is left as it was."""
+        """Preloaded data replaces the load and goes through the same holdout cut; the caller's data is left as it was. A locked run
+        takes only data loaded with its holdout start (adjusted as of the day before it): data that holds later rows is refused."""
         plan = runner.validate(self.cfg, self.days[400], None)
         clean = runner.simulate(plan)
-        self.assertEqual(plain(runner.simulate(plan, data=prep.load_pit(plan.cfg))), plain(clean))
+        self.assertEqual(plain(runner.simulate(plan, data=self.load(self.hstart))), plain(clean))
+        with self.assertRaisesRegex(ValueError, "load_pit"):
+            runner.simulate(plan, data=self.load())
         self.poison_from(self.hstart)
-        given = prep.load_pit(plan.cfg)
-        self.assertGreaterEqual(given.index.Date.iloc[-1], self.hstart)  # the preloaded frame holds holdout days
+        given = self.load(self.hstart)
         series, index, buckets = {t: df.copy() for t, df in given.series.items()}, given.index.copy(), copy.deepcopy(given.buckets)
         with patch.object(runner.loop, "run", wraps=runner.loop.run) as engine:
             hit = runner.simulate(plan, data=given)
@@ -145,7 +171,7 @@ class HoldoutLock(Runner):
         pd.testing.assert_frame_equal(given.index, index)
         self.assertEqual(given.buckets, buckets)
         self.assertEqual(plain(runner.simulate(plan, data=given)), plain(clean))  # a second try on the same object: nothing carried over
-        mismatched = prep.load_pit(plan.cfg)
+        mismatched = self.load(self.hstart)
         mismatched.membership = object()  # a point-in-time universe given to a static-mode config
         with self.assertRaisesRegex(ValueError, "universe.mode"):
             runner.simulate(plan, data=mismatched)
@@ -235,7 +261,7 @@ class HoldoutLock(Runner):
             code, _, err = self.main("--start", self.days[400], "--open-holdout")
         self.assertEqual(code, 1, err)
         self.assertIn("--open-holdout needs the Nifty 50 TRI", err)
-        self.assertIn("prep --benchmark FILE", err)
+        self.assertIn("python -m marketdata import-tri FILE", err)
         for m in (sim, check_open, record):
             m.assert_not_called()
         self.assertEqual(self.hfile.read_bytes(), before)
@@ -316,7 +342,7 @@ class Cli(Runner):
         self.assertTrue(path.name.startswith(f"run_live_rules_{self.days[400]}_{self.days[559]}_"))
         self.assertEqual((m["start"], m["end"]), (self.days[400], self.days[559]))
         self.assertEqual(len(m["configHash"]), 16)
-        cut = runner.cut_data(pit.PitData.load(self.data_dir, list(BUCKETS)), self.hstart)
+        cut = runner.cut_data(self.load(), self.hstart)
         self.assertEqual(m["dataHash"], cut.data_hash())
         self.assertGreaterEqual(m["wallSeconds"], 0)
         self.assertTrue(m["gitCommit"])
@@ -383,12 +409,8 @@ class Benchmark(Runner):
         self.assertIn(runner.PRICE_BENCH_LABEL, r["labels"])
         self.assertIn(report.VERDICT_TAX_LABEL, r["labels"])  # the verdict's tax asymmetry is disclosed on every run
 
-    def test_the_imported_tri_is_the_benchmark(self):
-        idx = pit.PitData.load(self.data_dir, list(BUCKETS)).index
-        tri = pd.DataFrame({"Date": idx.Date, "Close": idx.Close * 1.5})  # same shape as the price index, scaled
-        path = Path("backtest/data/benchmark/nifty50_tri.parquet")
-        path.parent.mkdir(parents=True)
-        tri.to_parquet(path, index=False)
+    def test_the_stored_tri_is_the_benchmark(self):
+        self.tri()  # same shape as the price index, scaled
         self.cfg["evaluation"].update(windowYears=1, stepYears=1)
         r = self.simulate(start=self.days[230])
         self.assertEqual(r["benchmark"], "tri")
@@ -401,7 +423,7 @@ class Benchmark(Runner):
 
 
 class TriCoverage(Runner):
-    """An imported TRI that does not cover the run's span (beyond prep.BENCHMARK_MAX_GAP sessions at either end) is refused before
+    """A stored TRI that does not cover the run's span (beyond bt_data.BENCHMARK_MAX_GAP sessions at either end) is refused before
     the holdout is checked, opened, pinned or recorded, and before anything is simulated; --check fails on it too."""
 
     def refused(self, *argv: str) -> str:
@@ -411,7 +433,7 @@ class TriCoverage(Runner):
             code, _, err = self.main(*argv)
         self.assertEqual(code, 1, err)
         self.assertIn("does not cover the run's span", err)
-        self.assertIn("prep --benchmark", err)
+        self.assertIn("python -m marketdata import-tri FILE", err)
         for m in (sim, check_open, record):
             m.assert_not_called()
         self.assertEqual(self.hfile.read_bytes(), before)
@@ -438,8 +460,24 @@ class TriCoverage(Runner):
         self.assertIn(f"20 session(s) before its first row {self.days[420]}", err)
         self.refused("--start", self.days[400], "--open-holdout")
 
+    def test_a_gap_inside_the_tri_longer_than_benchmark_max_gap_is_refused(self):
+        """No source checks the TRI for gaps (import-tri, the update, the backfill): the run refuses more than BENCHMARK_MAX_GAP
+        sessions in a row missing inside its span, and names the first such gap; a shorter gap, or one outside the span, passes."""
+        n, idx = bt_data.BENCHMARK_MAX_GAP, self.frames["^NSEI"]
+
+        def holed(*holes: range) -> None:
+            missing = {self.days[i] for r in holes for i in r}
+            self.market.clear("tri").write(tri=pd.DataFrame({"Date": idx.Date, "Close": idx.Close * 1.5})[~idx.Date.isin(missing)])
+
+        holed(range(450, 451 + n), range(500, 501 + n))  # two gaps of n + 1 inside the locked run's days[400] .. days[559]
+        err = self.refused("--start", self.days[400])
+        self.assertIn(f"{n + 1} session(s) in a row missing from {self.days[450]} to {self.days[450 + n]}", err)
+        self.assertNotIn(self.days[500], err)  # the first gap is named
+        holed(range(450, 450 + n), range(300, 320))  # n inside the span; a long gap before the run's start is not its concern
+        self.assertEqual(self.simulate()["benchmark"], "tri")
+
     def test_a_gap_within_benchmark_max_gap_is_accepted(self):
-        n = prep.BENCHMARK_MAX_GAP
+        n = bt_data.BENCHMARK_MAX_GAP
         self.tri(400 + n, 559 - n)  # the locked run spans days[400] .. days[559]
         r = self.simulate()
         self.assertEqual(r["benchmark"], "tri")
@@ -459,13 +497,12 @@ class CircuitLocks(Runner):
 
     def lock(self, ticker: str, day: str) -> None:
         """Make `ticker`'s stored bar on `day` flat (Open = High = Low = Close) 20% above the previous close: an upper circuit."""
-        [f] = [f for f in Path(self.data_dir, "market").rglob("fresh/*.csv") if f.stem == ticker]
-        df = pd.read_csv(f, dtype={"Ticker": str, "Date": str})
+        df = self.frames[ticker]
         [i] = df.index[df.Date == day]
         price = round(df.Close.iloc[i - 1] * 1.2, 2)
-        df.loc[i, "AdjClose"] *= price / df.Close.iloc[i]
-        df.loc[i, ["Open", "High", "Low", "Close"]] = price
-        df.to_csv(f, index=False)
+        bar = df.loc[[i]].copy()
+        bar[["Open", "High", "Low", "Close", "AdjClose"]] = price
+        self.market.write(bar)
 
     def test_a_set_band_reaches_the_broker_and_a_locked_bar_blocks_the_fill(self):
         first = next(f for f in self.simulate()["fills"] if f["side"] == "BUY")
@@ -476,7 +513,7 @@ class CircuitLocks(Runner):
         self.assertTrue(filled(off), "with locks off the flat bar still fills")
         self.assertNotIn(f"CIRCUIT_LOCK:{t}", off["warnings"]["counts"])
         self.assertIn("circuit locks off", " ".join(off["labels"]))
-        bands = dict.fromkeys(BUCKETS, 20)
+        bands = dict.fromkeys(config.bucket_names(self.cfg), 20)
         self.cfg["execution"]["circuitBandPct"] = bands
         with patch.object(runner, "Broker", wraps=runner.Broker) as broker:
             on = self.simulate()
@@ -487,16 +524,11 @@ class CircuitLocks(Runner):
         self.assertIn("circuit locks on (band", " ".join(on["labels"]))
 
 
-class DividendsFile(Runner):
-    def test_missing_dividends_file_is_labelled(self):
-        """No backtest/data/dividends.csv: the run says so in its labels (Dividends.load marks it), not silently; with the file, no label."""
-        path = Path(self.cfg["paths"]["data"]) / "dividends.csv"
-        self.assertFalse(path.exists())
-        self.assertFalse(Dividends.load(path).found)
+class Dividends(Runner):
+    def test_no_stored_dividends_is_labelled(self):
+        """No dividends in the store for the run's names: the run says so in its labels, not silently; with one, no label."""
         self.assertIn(report.NO_DIVIDENDS_LABEL, self.simulate()["labels"])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({"Ticker": ["L1"], "ExDate": [self.days[450]], "Amount": [1.0]}).to_csv(path, index=False)
-        self.assertTrue(Dividends.load(path).found)
+        self.market.write(actions=[Action("L1", self.days[450], "dividend", None, 1.0, "test")])
         self.assertNotIn(report.NO_DIVIDENDS_LABEL, self.simulate()["labels"])
 
 
@@ -539,16 +571,10 @@ class StartChecks(Runner):
 
 class IndexGaps(Runner):
     """A trading day the stored index lacks (as 2019-02-13 and 2019-03-29 in the real data) is still a session: the previous index
-    close is carried, a BENCH_GAP warning names the day, and more than prep.BENCHMARK_MAX_GAP such days in a row stop the run."""
+    close is carried, a BENCH_GAP warning names the day, and more than bt_data.BENCHMARK_MAX_GAP such days in a row stop the run."""
 
     def drop_index(self, days: list[str]) -> None:
-        dropped = 0
-        for f in Path(self.data_dir, "market").rglob("fresh/*.csv"):
-            if f.stem == pit.INDEX_KEY:
-                df = pd.read_csv(f, dtype={"Ticker": str, "Date": str})
-                dropped += int(df.Date.isin(days).sum())
-                df[~df.Date.isin(days)].to_csv(f, index=False)
-        self.assertEqual(dropped, len(days))
+        self.assertEqual(self.market.drop_bars("^NSEI", days), len(days))
 
     def test_two_isolated_gaps_are_carried_with_bench_gap(self):
         before = self.simulate()
@@ -580,7 +606,7 @@ class IndexGaps(Runner):
         so it raises no BENCH_GAP and no index-gap label; a gap longer than BENCHMARK_MAX_GAP wholly before the start is left as
         stored, and the run that starts after it finishes."""
         before = self.simulate()
-        short, long = [self.days[350]], self.days[200:201 + prep.BENCHMARK_MAX_GAP]
+        short, long = [self.days[350]], self.days[200:201 + bt_data.BENCHMARK_MAX_GAP]
         self.drop_index(short + long)
         r = self.simulate()
         self.assertEqual(r["window"]["sessions"], before["window"]["sessions"])
@@ -590,7 +616,7 @@ class IndexGaps(Runner):
             self.simulate(start=self.days[150])  # a start before the long gap stops on it
 
     def test_more_than_benchmark_max_gap_in_a_row_is_refused(self):
-        n = prep.BENCHMARK_MAX_GAP
+        n = bt_data.BENCHMARK_MAX_GAP
         gap = self.days[450:451 + n]
         self.drop_index(gap)
         with self.assertRaisesRegex(ValueError, f"no benchmark row for {gap[0]} to {gap[-1]}: {n + 1} consecutive trading days"):
@@ -804,9 +830,9 @@ class ConfigBlocks(unittest.TestCase):
 
     def test_a_run_validates_only_what_it_uses(self):
         c = copy.deepcopy(self.cfg)
-        c["bhav"]["from"] = "not a date"
+        c["prep"]["bigMovePct"] = 2
         config.validate(c, config.RUN_SECTIONS)
-        with self.assertRaisesRegex(ValueError, "bhav"):
+        with self.assertRaisesRegex(ValueError, "prep"):
             config.validate(c)
 
 

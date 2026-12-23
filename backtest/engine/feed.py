@@ -7,7 +7,7 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from app.market.common import COLS
+from app.shared.market import COLS
 from backtest.pit import PitData
 
 FRESH_DAYS = 400  # read_fresh holds the rows of the last 400 calendar days up to asof; read_archive the older ones

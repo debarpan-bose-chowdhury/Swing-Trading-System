@@ -1,7 +1,7 @@
 """Probe (manual): fetch the candidate NSE list pages and print the file locations and column names found, never cookies.
 
-Run `python -m app.risk.probe --check-nse` before go-live and after any NSE site change, then copy what it finds into
-`surveillance.sources` in risk.json (url, format, symbolColumn, valueColumn, and filterColumn / filterValues where needed).
+A diagnostic: the lists the Risk Manager uses now come from the market data store (marketdata's nse_site source), so run
+`python -m app.risk.probe --check-nse` when that source's lists look wrong, to see what NSE's pages serve today.
 """
 
 import csv
@@ -11,9 +11,10 @@ import re
 import sys
 
 from app import cli
-from app.metadata.data_source import NseClient
 from app.risk.common import load_config
-from app.risk.surveillance import NSE_HOME
+from app.shared.http import NseClient
+
+NSE_HOME = "https://www.nseindia.com"  # fetched first so the session carries NSE's cookies
 
 # UNVERIFIED candidate pages (NSE blocks scripted requests and no file location was confirmed in the research pass).
 CANDIDATES = {

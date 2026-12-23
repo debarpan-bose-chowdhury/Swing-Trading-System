@@ -109,10 +109,6 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(ladder.caps(c, "Unknown", 0)["finalCap"], 1.0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ExposedLadderNumbers(unittest.TestCase):
     def setUp(self):
         self.c = cfg()
@@ -148,3 +144,7 @@ class ExposedLadderNumbers(unittest.TestCase):
                 c["ladder"]["restartRungOffset"] = offset
             _, info = go(s, 0.80, "2026-09-10", c)
             self.assertEqual(info["rung"], rung, offset)
+
+
+if __name__ == "__main__":
+    unittest.main()
