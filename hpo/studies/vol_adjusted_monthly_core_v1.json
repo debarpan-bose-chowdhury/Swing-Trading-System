@@ -1,6 +1,6 @@
 {
   "name": "vol_adjusted_monthly_core_v1",
-  "strategy": "momentum_rotation.vol_adjusted_monthly",
+  "strategy": "momentum_rotation",
   "overlays": [
     "backtest/config/vol_adjusted_monthly.json"
   ],

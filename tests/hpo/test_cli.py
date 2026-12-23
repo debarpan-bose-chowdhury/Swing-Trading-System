@@ -34,7 +34,7 @@ from tests.hpo.fakes import FakeEvaluator, FakeGuard
 
 REPO = Path(__file__).resolve().parents[2]
 STUDIES = REPO / "hpo/studies"
-WEEKLY = "momentum_rotation.regime_weekly"  # backtest.json's strategy and settings, as a study names them (the run's label)
+STRATEGY = "momentum_rotation"  # backtest.json's strategy, as a study names it: its lifetime tries are counted per strategy
 MONTHLY_STUDY = "vol_adjusted_monthly_core_v1"
 TOP_N = [f"{r}_{g}_top_n" for r in ("bull", "trend", "weak", "bear") for g in ("largecap", "midcap", "smallcap")]
 LOOKBACK = [n.replace("top_n", "lookback") for n in TOP_N]
@@ -111,7 +111,7 @@ class CliWorld(tr.Runner):
     """The runner tests' synthetic world (holdout pinned at days[560]) with a small momentum_rotation study file in it."""
 
     def study(self, name: str = "tiny", **fields) -> str:
-        data = {"name": name, "strategy": WEEKLY, "params": {"atr_multiplier": {"low": 2.5, "high": 3.5}},
+        data = {"name": name, "strategy": STRATEGY, "params": {"atr_multiplier": {"low": 2.5, "high": 3.5}},
                 "goal": "postTax.cagr", "sampler": "grid", "tries": 3, "seed": 1, "workers": 1} | fields
         path = Path("hpo/studies") / f"{name}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,8 +129,8 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertFalse(Path("hpo/data").exists())
         self.assertIn(f"holdout starts {self.hstart}", out)
         self.assertIn(f"to {self.days[559]}", out)
-        self.assertIn(f"lifetime tries for {WEEKLY}: 0", out)
-        self.assertIn(f"study tiny: engine swing, strategy {WEEKLY}", out)
+        self.assertIn(f"lifetime tries for {STRATEGY}: 0", out)
+        self.assertIn(f"study tiny: engine swing, strategy {STRATEGY}", out)
         self.assertIn("tries: 3", out)
 
     def test_review_focus_4_busy(self):
@@ -159,7 +159,7 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         self.assertEqual((rep["exitCode"], rep["summary"]["holdoutOpenings"]), (code, 0))
         self.assertTrue((folder / "report.html").exists())
         self.assertEqual((folder / "candidate.json").exists(), code == 0)
-        lifetime = TryLedger(Path("hpo/tries.json")).count(WEEKLY)
+        lifetime = TryLedger(Path("hpo/tries.json")).count(STRATEGY)
         self.assertEqual(lifetime, len({r["tryKey"] for r in records}))
         self.assertEqual(TrialStore(folder).conditions()["inSampleEnd"], self.days[559])
         state = files(folder / "returns")
@@ -205,7 +205,7 @@ class TestCliOnTheSyntheticWorld(CliWorld):
                            sampler="tpe", tries=2)
         holdout = self.hfile.read_bytes()
         folder = Path("hpo/data/acceptance")
-        check_acceptance(self, folder, Path("hpo/tries.json"), WEEKLY, study, workers=1, tries=2)
+        check_acceptance(self, folder, Path("hpo/tries.json"), STRATEGY, study, workers=1, tries=2)
         self.assertEqual(TrialStore(folder).conditions()["study"]["engine"], "swing")
         self.assertEqual(self.hfile.read_bytes(), holdout)
         self.assertEqual(json.loads(holdout)["strategies"], {})
@@ -222,7 +222,7 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         study = self.study(params={"atr_multiplier": {}}, overlays=[out_of_range.as_posix()])
         code, out, err = call("--check", study)
         self.assertEqual(code, 1)
-        self.assertRegex(err, r"^error: momentum_rotation.regime_weekly: with the overlays .* the settings are invalid: .*keep_rank")
+        self.assertRegex(err, r"^error: momentum_rotation: with the overlays .* the settings are invalid: .*keep_rank")
 
     def test_a_tri_short_of_the_span_is_refused_before_any_try(self):
         self.tri(last=340)
@@ -697,7 +697,7 @@ def test_examples_valid():
     assert sorted(path.name for path in STUDIES.glob("*.json")) == [f"{MONTHLY_STUDY}.json"]
     monthly = load_study(STUDIES / f"{MONTHLY_STUDY}.json")
     assert (monthly.strategy, monthly.overlays, list(monthly.params)) == (
-        "momentum_rotation.vol_adjusted_monthly", ("backtest/config/vol_adjusted_monthly.json",), ["top_n", "lookback", "keep_rank", "vol_adjust_days"])
+        STRATEGY, ("backtest/config/vol_adjusted_monthly.json",), ["top_n", "lookback", "keep_rank", "vol_adjust_days"])
     assert (monthly.params["top_n"]["settings"], monthly.params["lookback"]["settings"]) == (TOP_N, LOOKBACK)
     assert {"exposure.investedShare", "exposure.longestCashSessions"} <= set(monthly.caps)  # the default caps are kept
     for spec in (monthly,):
@@ -708,29 +708,27 @@ def test_examples_valid():
         assert space.names() == limits.names()
 
 
-def test_seed_ledger_idempotent(tmp_path):
+def test_seed_ledger_carries_the_old_names_tries_and_is_idempotent(tmp_path):
     ledger = tmp_path / "tries.json"
+    old = TryLedger(ledger)
+    old.add("live_rules", ["a" * 64, "b" * 64])
+    old.add("simple", ["b" * 64, "c" * 64])
     code, out, err = call("seed-ledger", "--ledger", str(ledger))
     assert (code, err) == (0, "")
     first = ledger.read_bytes()
     assert call("seed-ledger", "--ledger", str(ledger))[0] == 0
     assert ledger.read_bytes() == first
     assert first.endswith(b"\n") and b"\r" not in first
-    data = json.loads(first)
-    monthly = "momentum_rotation.vol_adjusted_monthly"
-    assert set(data["strategies"]) == {WEEKLY, monthly, f"{monthly}_keep30", f"{monthly}_no_small"}
-    assert [len(data["strategies"][k]) for k in (monthly, f"{monthly}_keep30", f"{monthly}_no_small")] == [1, 1, 1]
-    assert len(data["strategies"][WEEKLY]) == 8  # no overlay and ablate/shipped.json are one design
-    assert data["strategies"][WEEKLY] == sorted(data["strategies"][WEEKLY])
-    assert WEEKLY in out and monthly in out
+    data = json.loads(first)["strategies"]
+    assert data[STRATEGY] == sorted({"a" * 64, "b" * 64, "c" * 64})  # one count for the strategy: a design tried twice counts once
+    assert (len(data["live_rules"]), len(data["simple"])) == (2, 2)  # the old names keep their tries
+    assert "momentum_rotation carries live_rules: 2 tries" in out and "momentum_rotation carries simple: 2 tries" in out
 
 
-def test_the_committed_ledger_holds_the_seeds(tmp_path):
-    ledger = tmp_path / "tries.json"
-    call("seed-ledger", "--ledger", str(ledger))
-    committed = json.loads((REPO / "hpo/tries.json").read_text(encoding="utf-8"))["strategies"]
-    for strategy, keys in json.loads(ledger.read_text(encoding="utf-8"))["strategies"].items():
-        assert set(keys) <= set(committed[strategy])
+def test_the_committed_ledger_counts_every_past_try_under_momentum_rotation():
+    committed = {k: set(v) for k, v in json.loads((REPO / "hpo/tries.json").read_text(encoding="utf-8"))["strategies"].items()}
+    assert committed[STRATEGY] == committed["live_rules"] | committed["simple"]
+    assert len(committed[STRATEGY]) == 74
 
 
 def test_acceptance_spawn_pool(fake, tmp_path):

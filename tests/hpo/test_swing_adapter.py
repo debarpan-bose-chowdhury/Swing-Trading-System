@@ -48,6 +48,7 @@ GOAL_KEYS = set(GOALS)
 EXPOSURE_KEYS = {"exposure.investedShare", "exposure.longestCashSessions"}
 WEEKLY = "momentum_rotation.regime_weekly"  # backtest.json's strategy and settings, as a study names them (the run's label)
 MONTHLY = "momentum_rotation.vol_adjusted_monthly"
+STRATEGY = "momentum_rotation"  # as a study names it: its lifetime tries are counted per strategy
 MONTHLY_OVERLAY = "backtest/config/vol_adjusted_monthly.json"
 REGIMES, GROUPS = ("bull", "trend", "weak", "bear"), ("largecap", "midcap", "smallcap")
 TOP_N = tuple(f"{r}_{g}_top_n" for r in REGIMES for g in GROUPS)
@@ -56,7 +57,7 @@ ACCOUNT = "a" * 64  # an account file's SHA-256
 
 
 def test_the_space_is_every_declared_setting():
-    items, constraints = SwingTunable({}).space(WEEKLY)
+    items, constraints = SwingTunable({}).space(STRATEGY)
     declared = sdk.settings_space(sdk.load("momentum_rotation", sdk.home()).cls)
     assert [i["name"] for i in items] == list(declared) and constraints == []
     by = {i["name"]: i for i in items}
@@ -68,7 +69,7 @@ def test_the_space_is_every_declared_setting():
 
 
 def test_a_tie_takes_the_place_of_its_settings():
-    items, _ = SwingTunable(TIES).space(WEEKLY)
+    items, _ = SwingTunable(TIES).space(STRATEGY)
     names = [i["name"] for i in items]
     assert "top_n" in names and not set(TOP_N) & set(names)
     assert next(i for i in items if i["name"] == "top_n") == {"name": "top_n", "kind": "int", "low": 0, "high": 30, "step": 1}
@@ -84,7 +85,7 @@ def test_a_tie_takes_the_place_of_its_settings():
 ])
 def test_a_tie_the_settings_cannot_take_is_refused(ties, message):
     with pytest.raises(ValueError, match=message):
-        SwingTunable(ties).space(WEEKLY)
+        SwingTunable(ties).space(STRATEGY)
 
 
 def test_a_tie_s_range_is_what_all_its_settings_allow():
@@ -117,13 +118,13 @@ def test_a_setting_in_two_ties_or_tuned_alone_too_is_refused():
 
 def test_defaults_are_the_study_s_overlays():
     with pytest.raises(ValueError, match="the space is the study's"):
-        SwingTunable({}, (MONTHLY_OVERLAY,)).defaults(MONTHLY, [])
+        SwingTunable({}, (MONTHLY_OVERLAY,)).defaults(STRATEGY, [])
 
 
 def test_factory_pickles():
-    factory = SwingFactory(WEEKLY, ("o.json",), tuple(TIES.items()))
+    factory = SwingFactory(STRATEGY, ("o.json",), tuple(TIES.items()))
     back = pickle.loads(pickle.dumps(factory))
-    assert (back.strategy, back.overlays, dict(back.ties)) == (WEEKLY, ("o.json",), TIES)
+    assert (back.strategy, back.overlays, dict(back.ties)) == (STRATEGY, ("o.json",), TIES)
 
 
 def test_try_key_is_canonical():
@@ -140,15 +141,11 @@ def test_try_key_is_canonical():
             try_key(WEEKLY, settings, costs, bad)
 
 
-def test_the_seeds_name_each_design_by_its_label_and_see_its_account():
-    """The hand-run designs: the ablations that only swap the account (no_heat_cap, no_drawdown) are designs of their own."""
-    seeds = {where: (label, key) for label, where, key in ENGINE.seeds()}
-    assert seeds["(no overlay)"][0] == WEEKLY and seeds[MONTHLY_OVERLAY][0] == MONTHLY
-    assert seeds[f"{MONTHLY_OVERLAY} + backtest/config/vol_adjusted_monthly_keep30.json"][0] == "momentum_rotation.vol_adjusted_monthly_keep30"
-    plain = seeds["(no overlay)"][1]
-    assert seeds["backtest/config/ablate/no_heat_cap.json"][1] != plain
-    assert seeds["backtest/config/ablate/no_drawdown.json"][1] != plain
-    assert len({key for _, key in seeds.values()}) >= len(seeds) - 1  # ablate/shipped.json is the plain design
+def test_momentum_rotation_carries_the_old_names_tries_and_is_not_seeded_twice():
+    """momentum_rotation counts the tries of live_rules and simple (the names it replaced); its hand-run designs are among them,
+    so seeds() gives none for it."""
+    assert ENGINE.carried_over() == {STRATEGY: ["live_rules", "simple"]}
+    assert ENGINE.seeds() == []
 
 
 @pytest.fixture
@@ -268,7 +265,7 @@ class SwingWorld(tr.Runner):
 
 class TestSwingAdapter(SwingWorld):
     def test_evaluate_synthetic(self):
-        evaluator = SwingFactory(WEEKLY, ())()
+        evaluator = SwingFactory(STRATEGY, ())()
         self.assertIsInstance(evaluator, SwingEvaluator)
         result = evaluator.evaluate({"risk_per_position": 0.015}, self.days[400], self.days[559])
         self.assertIsInstance(result, TrialResult)
@@ -296,14 +293,14 @@ class TestSwingAdapter(SwingWorld):
 
     def test_evaluate_refuses_a_tri_that_does_not_cover_the_span(self):
         self.tri(last=340)
-        evaluator = SwingEvaluator(WEEKLY, [], {})
+        evaluator = SwingEvaluator(STRATEGY, [], {})
         with pytest.raises(backtest_run.Refused, match="TRI"):
             evaluator.evaluate({}, self.days[400], self.days[559])
         self.assertIsNotNone(evaluator.evaluate({}, self.days[230], self.days[330]).metrics["postTax.cagr"])
 
     def test_evaluate_monthly_with_a_tie(self):
         overlays = [MONTHLY_OVERLAY]
-        result = SwingFactory(MONTHLY, tuple(overlays), tuple(TIES.items()))().evaluate({"keep_rank": 25, "top_n": 6}, self.days[400], self.days[559])
+        result = SwingFactory(STRATEGY, tuple(overlays), tuple(TIES.items()))().evaluate({"keep_rank": 25, "top_n": 6}, self.days[400], self.days[559])
         self.assertLessEqual(GOAL_KEYS | EXPOSURE_KEYS, set(result.metrics))
         self.assertEqual(list(result.returns.index), self.days[401:560])
         self.assertEqual(result.manifest["strategy"], MONTHLY)
@@ -313,7 +310,7 @@ class TestSwingAdapter(SwingWorld):
         self.assertEqual(result.try_key, try_key(MONTHLY, run.params, run.costs, backtest_config.load_account(cfg)[1]))
 
     def test_evaluate_applies_the_params(self):
-        evaluator = SwingEvaluator(WEEKLY, [], {})
+        evaluator = SwingEvaluator(STRATEGY, [], {})
         low = evaluator.evaluate({"risk_per_position": 0.005}, self.days[400], self.days[480])
         high = evaluator.evaluate({"risk_per_position": 0.025}, self.days[400], self.days[480])
         self.assertNotEqual(low.try_key, high.try_key)
@@ -338,57 +335,57 @@ class TestSwingAdapter(SwingWorld):
         guard = SwingGuard([])
         expected = (pd.Timestamp(self.days[-1]) - pd.Timedelta(days=730)).date().isoformat()
         self.assertEqual(guard.first_locked_day(), expected)
-        self.assertEqual(guard.openings(WEEKLY), 0)
-        evaluator = SwingEvaluator(WEEKLY, [], {})
+        self.assertEqual(guard.openings(STRATEGY), 0)
+        evaluator = SwingEvaluator(STRATEGY, [], {})
         result = evaluator.evaluate({}, self.days[300], self.days[340])
         self.assertLess(result.returns.index[-1], expected)
         self.assertEqual(self.hfile.read_bytes(), before)
         self.hfile.write_text(json.dumps({"start": self.hstart, "strategies": {WEEKLY: [{"date": "2026-12-12"}]}}))
         before = self.hfile.read_bytes()
-        self.assertEqual((guard.first_locked_day(), guard.openings(WEEKLY), guard.openings(MONTHLY)), (self.hstart, 1, 0))
+        self.assertEqual((guard.first_locked_day(), guard.openings(STRATEGY)), (self.hstart, 1))  # keyed by the run's label
+        self.assertEqual(SwingGuard([MONTHLY_OVERLAY]).openings(STRATEGY), 0)
         self.assertEqual(self.hfile.read_bytes(), before)
 
     def test_defaults_read_the_overlaid_settings(self):
         tunable = SwingTunable({})
-        defaults = tunable.defaults(WEEKLY, [])
+        defaults = tunable.defaults(STRATEGY, [])
         self.assertEqual((defaults["risk_per_position"], defaults["regime_sma_slow"]), (0.0125, 200))
         over = self.overlay("risk", {"strategy": {"params": {"risk_per_position": 0.02}}})
-        self.assertEqual(tunable.defaults(WEEKLY, [over])["risk_per_position"], 0.02)
-        monthly = SwingTunable(TIES).defaults(MONTHLY, [MONTHLY_OVERLAY])
+        self.assertEqual(tunable.defaults(STRATEGY, [over])["risk_per_position"], 0.02)
+        monthly = SwingTunable(TIES).defaults(STRATEGY, [MONTHLY_OVERLAY])
         self.assertEqual((monthly["top_n"], monthly["keep_rank"], monthly["vol_adjust_days"]), (10, 20, 126))
 
     def test_a_tie_whose_settings_differ_is_refused(self):
         """regime_weekly holds a different top_n per regime and group: a tie over them has no one starting value."""
         with pytest.raises(ValueError, match="the tie top_n's settings differ"):
-            check_overlays(WEEKLY, [], SwingTunable(TIES))
-        check_overlays(MONTHLY, [MONTHLY_OVERLAY], SwingTunable(TIES))
+            check_overlays(STRATEGY, [], SwingTunable(TIES))
+        check_overlays(STRATEGY, [MONTHLY_OVERLAY], SwingTunable(TIES))
 
     def test_invalid_settings_are_named_as_such(self):
         out = self.overlay("out", {"strategy": {"params": {"keep_rank": 99}}})
         with pytest.raises(ValueError, match="the settings are invalid: .*keep_rank"):
-            check_overlays(WEEKLY, [out], SwingTunable({}))
+            check_overlays(STRATEGY, [out], SwingTunable({}))
         shares = self.overlay("shares", {"strategy": {"params": {"share_largecap": 0.9}}})
         with pytest.raises(ValueError, match="the settings are invalid: .*share"):
-            check_overlays(WEEKLY, [shares], SwingTunable({}))
+            check_overlays(STRATEGY, [shares], SwingTunable({}))
         inside = self.overlay("inside", {"strategy": {"params": {"risk_per_position": 0.02}}})
-        check_overlays(WEEKLY, [inside], SwingTunable({}))  # an overlay may set a tuned setting: the study's starting point
+        check_overlays(STRATEGY, [inside], SwingTunable({}))  # an overlay may set a tuned setting: the study's starting point
 
     def test_an_overlay_cannot_move_the_holdout(self):
         """backtest.run.load_config refuses an overlay that moves the holdout, so neither the guard nor check_overlays sees one."""
         moved = self.overlay("moved", {"evaluation": {"holdoutFile": "elsewhere.json", "holdoutDays": 5}})
-        for refused in (lambda: SwingGuard([moved]), lambda: check_overlays(WEEKLY, [moved], SwingTunable({}))):
+        for refused in (lambda: SwingGuard([moved]), lambda: check_overlays(STRATEGY, [moved], SwingTunable({}))):
             with pytest.raises(ValueError, match="moved.json: evaluation.holdoutFile: an overlay can't move the holdout"):
                 refused()
 
-    def test_the_study_s_strategy_is_the_run_s_label(self):
-        """The backtest keys holdout openings by the run's label, so a study names that label: another is refused."""
+    def test_the_study_s_strategy_is_the_strategy_its_overlays_run(self):
+        """A study counts its tries under the strategy's name; overlays that run another strategy are refused, a label is not."""
+        other = self.overlay("other", {"strategy": {"name": "other"}})
+        with pytest.raises(ValueError, match="the overlays run the strategy 'other'"):
+            check_overlays(STRATEGY, [other], SwingTunable({}))
         labelled = self.overlay("labelled", {"strategy": {"label": "renamed"}})
-        with pytest.raises(ValueError, match="the overlays run 'renamed'"):
-            check_overlays(WEEKLY, [labelled], SwingTunable({}))
-        with pytest.raises(ValueError, match="the overlays run 'momentum_rotation.regime_weekly'"):
-            check_overlays(MONTHLY, [], SwingTunable({}))
-        check_overlays("renamed", [labelled], SwingTunable({}, (labelled,)))
-        self.assertIn("keep_rank", [i["name"] for i in SwingTunable({}, (labelled,)).space("renamed")[0]])
+        check_overlays(STRATEGY, [labelled], SwingTunable({}, (labelled,)))
+        self.assertIn("keep_rank", [i["name"] for i in SwingTunable({}, (labelled,)).space(STRATEGY)[0]])
 
     def edit_close(self, day: int, ticker: str = "L1") -> None:
         """Change one stored close of ticker on days[day]."""
@@ -403,7 +400,7 @@ class TestSwingAdapter(SwingWorld):
         self.market.write(tri=tri[tri.Date == self.days[day]].assign(Close=lambda d: d.Close * factor))
 
     def test_the_fingerprint_sees_in_sample_data_dividends_tri_and_code_not_later_rows(self):
-        study = load_study_text({"name": "fp", "strategy": WEEKLY, "params": {"atr_multiplier": {}}, "tries": 1})
+        study = load_study_text({"name": "fp", "strategy": STRATEGY, "params": {"atr_multiplier": {}}, "tries": 1})
         self.tri()
         self.market.write(actions=[Action("L1", self.days[300], "dividend", None, 2.0, "test")])
         first = ENGINE.build_setup(study).fingerprint
@@ -439,15 +436,15 @@ class TestSwingAdapter(SwingWorld):
         a split on the holdout start and a dividend after it leave the data hash, the in-sample dividends (their share basis
         included), the study's fingerprint and a try as they were, though the uncut series (an opened run's) moves with them."""
         cfg = backtest_run.load_config([])
-        study = load_study_text({"name": "later", "strategy": WEEKLY, "params": {"atr_multiplier": {}}, "tries": 1})
+        study = load_study_text({"name": "later", "strategy": STRATEGY, "params": {"atr_multiplier": {}}, "tries": 1})
         self.market.write(actions=[Action("L1", self.days[300], "dividend", None, 2.0, "test")])  # in sample: a later split must not rescale it
         inputs, fingerprint = swing.in_sample_inputs(cfg, self.hstart), ENGINE.build_setup(study).fingerprint
-        tried = SwingEvaluator(WEEKLY, [], {}).evaluate({}, self.days[400], self.days[559])
+        tried = SwingEvaluator(STRATEGY, [], {}).evaluate({}, self.days[400], self.days[559])
         uncut = bt_data.load_pit(self.market.open(), cfg, None).series["L1"]
         self.market.write(actions=[Action("L1", self.hstart, "split", 2.0, None, "test"), Action("L1", self.days[700], "dividend", None, 3.0, "test")])
         self.assertEqual(swing.in_sample_inputs(cfg, self.hstart), inputs)
         self.assertEqual(ENGINE.build_setup(study).fingerprint, fingerprint)
-        again = SwingEvaluator(WEEKLY, [], {}).evaluate({}, self.days[400], self.days[559])
+        again = SwingEvaluator(STRATEGY, [], {}).evaluate({}, self.days[400], self.days[559])
         self.assertEqual(again.manifest["dataHash"], tried.manifest["dataHash"])
         self.assertEqual((again.trades, again.metrics), (tried.trades, tried.metrics))
         pd.testing.assert_series_equal(again.returns, tried.returns, check_exact=True)
@@ -459,7 +456,7 @@ class TestSwingAdapter(SwingWorld):
         """A study run on this checkout won't resume on one whose backtest/tax.py differs by a comment."""
         study = Path("hpo/studies/tiny.json")
         study.parent.mkdir(parents=True)
-        study.write_text(json.dumps({"name": "tiny", "strategy": WEEKLY, "params": {"atr_multiplier": {"low": 2.5, "high": 3.5}},
+        study.write_text(json.dumps({"name": "tiny", "strategy": STRATEGY, "params": {"atr_multiplier": {"low": 2.5, "high": 3.5}},
                                      "goal": "postTax.cagr", "sampler": "grid", "tries": 1, "seed": 1, "workers": 1}), encoding="utf-8")
 
         def call(command: str) -> tuple[int, str]:
@@ -491,7 +488,7 @@ class TestSwingAdapter(SwingWorld):
         overlay = self.overlay("acct", {"account": account.as_posix()})
         study = Path("hpo/studies/acct.json")
         study.parent.mkdir(parents=True)
-        study.write_text(json.dumps({"name": "acct", "strategy": WEEKLY, "overlays": [overlay],
+        study.write_text(json.dumps({"name": "acct", "strategy": STRATEGY, "overlays": [overlay],
                                      "params": {"atr_multiplier": {"low": 2.5, "high": 3.5}},
                                      "goal": "postTax.cagr", "sampler": "grid", "tries": 1, "seed": 1, "workers": 1}), encoding="utf-8")
 
@@ -527,7 +524,7 @@ class TestSwingAdapter(SwingWorld):
     def test_in_sample_start_takes_the_latest_first_ready_day(self):
         """The start is the latest first ready day over the probes: a slower regime average starts later."""
         tunable = SwingTunable({})
-        limits = space_from_plain(*tunable.space(WEEKLY))
+        limits = space_from_plain(*tunable.space(STRATEGY))
         index = backtest_run.index_frame(self.market.open())
         index = index[index.Date < self.hstart]
         cfg, cal = backtest_run.load_config([]), self.market.open().calendar()
@@ -537,12 +534,12 @@ class TestSwingAdapter(SwingWorld):
             return backtest_run.first_ready(index, backtest_run.build_strategy(cfg, run), cal, cfg["capital"]["inr"])
 
         slow = limits.subset(["regime_sma_slow", "atr_multiplier"])
-        self.assertEqual(in_sample_start(WEEKLY, [], self.hstart, slow, tunable, {"regime_sma_slow", "atr_multiplier"}),
+        self.assertEqual(in_sample_start(STRATEGY, [], self.hstart, slow, tunable, {"regime_sma_slow", "atr_multiplier"}),
                          max(first({}), first({"regime_sma_slow": 400})))
         narrowed = slow.narrow({"regime_sma_slow": {"high": 175}})
-        self.assertLess(in_sample_start(WEEKLY, [], self.hstart, narrowed, tunable, {"regime_sma_slow"}),
-                        in_sample_start(WEEKLY, [], self.hstart, slow, tunable, {"regime_sma_slow"}))
-        self.assertEqual(in_sample_start(WEEKLY, [], self.hstart, slow, tunable, set()), first({}))  # nothing tuned: the defaults
+        self.assertLess(in_sample_start(STRATEGY, [], self.hstart, narrowed, tunable, {"regime_sma_slow"}),
+                        in_sample_start(STRATEGY, [], self.hstart, slow, tunable, {"regime_sma_slow"}))
+        self.assertEqual(in_sample_start(STRATEGY, [], self.hstart, slow, tunable, set()), first({}))  # nothing tuned: the defaults
         self.assertEqual(list(swing._probes(slow, {"regime_sma_slow"})), [{}, {"regime_sma_slow": 50}, {"regime_sma_slow": 400},
                                                                           {"regime_sma_slow": 50}, {"regime_sma_slow": 400}])
 
@@ -550,18 +547,18 @@ class TestSwingAdapter(SwingWorld):
 class TestSetup(SwingWorld):
     def test_the_start_comes_from_the_strategy_s_limits_not_the_narrowed_box(self):
         """Plateau neighbours one step outside the study's box must start after their own first ready day too."""
-        study = {"name": "slow", "strategy": WEEKLY, "params": {"regime_sma_slow": {}, "atr_multiplier": {}}, "tries": 1}
+        study = {"name": "slow", "strategy": STRATEGY, "params": {"regime_sma_slow": {}, "atr_multiplier": {}}, "tries": 1}
         wide = ENGINE.build_setup(load_study_text(study)).start
         narrowed = ENGINE.build_setup(load_study_text(study | {"params": {"regime_sma_slow": {"high": 175}, "atr_multiplier": {}}})).start
         self.assertEqual(narrowed, wide)
 
     def test_a_study_with_a_tie_builds_and_its_candidate_writes_the_tie_out(self):
-        study = load_study_text({"name": "tied", "strategy": MONTHLY, "overlays": [MONTHLY_OVERLAY], "tries": 1,
+        study = load_study_text({"name": "tied", "strategy": STRATEGY, "overlays": [MONTHLY_OVERLAY], "tries": 1,
                                  "params": {"top_n": {"settings": list(TOP_N), "low": 5, "high": 15}, "keep_rank": {}}})
         setup = ENGINE.build_setup(study)
         self.assertEqual(setup.candidate({"top_n": 8, "keep_rank": 4}), {"strategy": {"params": dict.fromkeys(TOP_N, 8) | {"keep_rank": 4}}})
         self.assertEqual(setup.factory.ties, (("top_n", TOP_N),))
-        self.assertEqual(setup.tunable.defaults(MONTHLY, [MONTHLY_OVERLAY])["top_n"], 10)
+        self.assertEqual(setup.tunable.defaults(STRATEGY, [MONTHLY_OVERLAY])["top_n"], 10)
         command = ENGINE.holdout_command(study, Path("hpo/data/tied/candidate.json"), 0)
         self.assertEqual(command, f"uv run --project backtest python -m backtest.run --overlay {MONTHLY_OVERLAY} "
                                   "--overlay hpo/data/tied/candidate.json --open-holdout")

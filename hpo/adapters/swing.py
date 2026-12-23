@@ -7,8 +7,11 @@ candidate overlay of a set of settings, the study's in-sample start and the chec
 ENGINE puts it together for the CLI (hpo/engines.py registers it as "swing"): the study's setup, the backtest command that opens the
 holdout for a candidate, and the designs already run by hand.
 
-A study names its strategy by the run's label (backtest.config.strategy_label: NAME.SETTINGS, e.g.
-momentum_rotation.vol_adjusted_monthly), the key of its holdout openings and its lifetime tries. A study setting is one of the
+A study names its strategy by the strategy's name (momentum_rotation): its lifetime tries are counted per strategy, whichever
+settings file a study starts from (Deba, Dec 23: "One count for the strategy"), and hpo/hand_run_designs.json carries the tries of
+the names a strategy replaced (live_rules and simple for momentum_rotation). The overlays choose the settings; the holdout openings
+stay keyed by the run's label (backtest.config.strategy_label: NAME.SETTINGS, e.g. momentum_rotation.vol_adjusted_monthly), as the
+backtest keys them. A study setting is one of the
 strategy's declared settings, or a tie: a name of the study's own with "settings" listing two or more declared settings that take
 one value together (momentum_rotation's top_n in every regime and size group). Which settings a study searches, and which it ties,
 is the study's choice; what each setting means is the strategy's.
@@ -296,7 +299,10 @@ class SwingGuard:
         return self.holdout.peek_start(str(dates.iloc[-1]))[0]
 
     def openings(self, strategy: str) -> int:
-        return self.holdout.openings(strategy)
+        """The holdout openings of the run the overlays give, keyed by its label (strategy names the study's strategy, whose run
+        that is)."""
+        del strategy  # the backtest keys openings by the run's label, which the overlays choose
+        return self.holdout.openings(config.strategy_label(self.cfg))
 
 
 def _number(value) -> float | None:
@@ -376,6 +382,7 @@ class SwingEvaluator:
     def __init__(self, strategy: str, overlays: list[str], ties: Mapping[str, tuple[str, ...]], md=None):
         self.strategy, self.overlays, self.tunable = strategy, list(overlays), SwingTunable(dict(ties), tuple(overlays))
         self.cfg = backtest_run.load_config(self.overlays)
+        self.label = config.strategy_label(self.cfg)  # the run's label: its holdout key and part of each try's key
         self.md = md or bt_data.open_market()
         guard = SwingGuard(self.overlays, self.md)
         self.locked, self.openings = guard.first_locked_day(), guard.openings(strategy)
@@ -386,7 +393,7 @@ class SwingEvaluator:
     def _plan(self, cfg: dict, start: str, end: str) -> backtest_run.Plan:
         """backtest.run.validate's checks for a locked run (the run sections, the stored TRI covering the span), without pinning."""
         _check_run(cfg, self.tri, self.index_dates, start, end)
-        return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.strategy}", prior_openings=self.openings)
+        return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.label}", prior_openings=self.openings)
 
     def evaluate(self, params: dict, start: str, end: str) -> TrialResult:
         """One try: the settings over the study's (ties written into each of their settings). A combination the strategy refuses
@@ -401,7 +408,7 @@ class SwingEvaluator:
         curves = result["curves"]
         curve = pd.Series(curves["navPostTax"], index=pd.Index(curves["dates"], name="date"), dtype=float)
         return TrialResult(returns=curve.pct_change().iloc[1:], metrics=_metrics(result, curve, kept[0][0].nav), trades=len(result["trades"]),
-                           try_key=try_key(self.strategy, run.params, run.costs, result["manifest"]["account"]["sha256"]),
+                           try_key=try_key(self.label, run.params, run.costs, result["manifest"]["account"]["sha256"]),
                            lookback_sessions=sdk.history_sessions(run.strategy), manifest=result["manifest"])
 
 
@@ -450,14 +457,14 @@ def in_sample_start(strategy: str, overlays: list[str], locked: str, space, tuna
 
 
 def check_overlays(strategy: str, overlays: list[str], tunable: SwingTunable) -> None:
-    """ValueError when with the overlays applied the run's label is not the study's strategy (a study's holdout entry and lifetime
-    tries are its label's), the settings are invalid (the SDK checks every value against its declaration and the strategy's own
+    """ValueError when with the overlays applied the strategy is not the study's (a study counts its lifetime tries under its
+    strategy's name), the settings are invalid (the SDK checks every value against its declaration and the strategy's own
     checks), or a tie's settings hold different values (the study's starting point would be ambiguous). An overlay that changes
     where the holdout is is refused by backtest.run.load_config. An unknown tuned setting is refused by the study's space."""
     cfg = backtest_run.load_config(overlays)  # refuses an overlay that moves the holdout
-    if config.strategy_label(cfg) != strategy:
-        raise ValueError(f"{strategy}: the overlays run {config.strategy_label(cfg)!r}; a study's strategy is the run's label "
-                         "(NAME.SETTINGS, or strategy.label)")
+    if cfg["strategy"]["name"] != strategy:
+        raise ValueError(f"{strategy}: the overlays run the strategy {cfg['strategy']['name']!r}; a study's strategy is the name of the "
+                         "strategy its overlays run (they choose its settings)")
     try:
         tunable.defaults(strategy, overlays)
     except (SettingsInvalid, StrategyInvalid) as error:
@@ -502,15 +509,24 @@ class SwingEngine:
         return command + (f' --reopen-holdout "hpo study {spec.name}"' if openings else "")
 
     def seeds(self) -> list[tuple[str, str, str]]:
-        """The designs already run by hand on this data, as hpo/hand_run_designs.json lists them (stacks of overlays):
-        (run label, the overlays, the try key)."""
-        designs = json.loads(DESIGNS.read_text(encoding="utf-8"))["designs"]
+        """The designs already run by hand on this data, as hpo/hand_run_designs.json lists them (stacks of overlays): (strategy
+        name, the overlays, the try key). A strategy that carries the tries of the names it replaced (carried_over) gets no seeds:
+        its hand-run designs are among those tries already, and seeding them again under new keys would count them twice."""
+        doc = json.loads(DESIGNS.read_text(encoding="utf-8"))
         out = []
-        for overlays in designs:
+        for overlays in doc["designs"]:
             cfg = backtest_run.load_config(list(overlays))
+            name = cfg["strategy"]["name"]
+            if name in doc.get("carriedOver", {}):
+                continue
             run, label = config.setup(cfg), config.strategy_label(cfg)
-            out.append((label, " + ".join(overlays) or "(no overlay)", try_key(label, run.params, run.costs, config.load_account(cfg)[1])))
+            out.append((name, " + ".join(overlays) or "(no overlay)", try_key(label, run.params, run.costs, config.load_account(cfg)[1])))
         return out
+
+    def carried_over(self) -> dict[str, list[str]]:
+        """{strategy: the names it replaced}: the seed-ledger command copies those names' tries under the strategy, so its lifetime
+        count keeps every design tried before the rename (hpo/hand_run_designs.json's carriedOver)."""
+        return {k: list(v) for k, v in json.loads(DESIGNS.read_text(encoding="utf-8")).get("carriedOver", {}).items()}
 
 
 ENGINE = SwingEngine()

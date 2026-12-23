@@ -1,5 +1,11 @@
 {
-  "_note": "The designs already run by hand on this data (each a stack of backtest overlays; [] is backtest.json alone). python -m hpo.run seed-ledger counts each in the lifetime try ledger under its run label, so a study's deflated Sharpe sees them.",
+  "_note": "The designs already run by hand on this data (each a stack of backtest overlays; [] is backtest.json alone), and the names whose lifetime tries a strategy carries: momentum_rotation replaced live_rules and simple, and counts all their tries (Deba, Dec 23: one count for the strategy). python -m hpo.run seed-ledger copies the carried tries and seeds the designs of any strategy that carries none.",
+  "carriedOver": {
+    "momentum_rotation": [
+      "live_rules",
+      "simple"
+    ]
+  },
   "designs": [
     [],
     [
