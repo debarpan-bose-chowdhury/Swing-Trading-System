@@ -6,6 +6,10 @@ Date: 2026-12-12
 
 Accepted (12 Dec 2026).
 
+Amended by risk ADRs 0001 and 0005 (22 Dec 2026): `decide()` now lives in `app/strategy/live_rules/rules.py` and the live call
+is `app.live.run`; the loop also receives the account and its charge model, and the risk manager's review is injected the
+same way (no patching).
+
 ## Context
 
 The old engine ran the live `app.risk.run.decide()` by swapping `load_state` and `read_nav` process-wide with

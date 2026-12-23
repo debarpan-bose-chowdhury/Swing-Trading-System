@@ -325,8 +325,10 @@ Sharpe check uses its count. It only grows.
 - It was started with the designs already run by hand: `live_rules` with no overlay and with each overlay in
   `backtest/config/ablate/` (8 distinct; `shipped.json` is the same as no overlay), and `simple`, `simple_keep30` and
   `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys, and the removal
-  of unread keys from `analyst.json` and `risk.json` on 21 Dec 2026 gave every design new keys again; the committed ledger
-  keeps every set (24 for `live_rules`, 6 for `simple`), so the deflated Sharpe check counts each design more than once,
+  of unread keys from `analyst.json` and the old risk config on 21 Dec 2026 gave every design new keys again, and so did the
+  risk manager on 22 Dec 2026 (x.y.z strategy versions, the account limits leaving the strategy's settings, the account file's
+  SHA-256 in every key); the committed ledger keeps every set (56 for `live_rules`, 18 for `simple` after that change), so the
+  deflated Sharpe check counts each design more than once,
   which only makes it stricter. On a fresh ledger this adds the current designs only (8 for `live_rules`): the keys from
   before a change cannot be made again. It is safe to repeat and adds nothing already there:
 

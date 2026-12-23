@@ -262,7 +262,8 @@ Exit codes follow the repo's one table in [CLAUDE.md, "Exit codes"](../../CLAUDE
 Bars, indices, actions and the TRI can always be caught up: NSE keeps its day files for years and the other sources serve
 any past day. Two lists can't: NSE serves the market-cap file and the surveillance lists for the newest session only. For a
 missed day the store keeps the last known list, logs the day as a `gap` issue, and `status` shows gaps from the last 30 days.
-The Risk Manager then treats the surveillance list as stale, as its `staleExitDays` setting says.
+The risk manager then treats the lists as stale once they are older than account.json's `surveillance.maxListAgeDays`: it
+refuses every buy (`NO_SURVEILLANCE_DATA`) and makes no surveillance sell.
 
 ### Backfill
 

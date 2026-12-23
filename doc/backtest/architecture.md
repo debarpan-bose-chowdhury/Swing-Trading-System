@@ -72,8 +72,9 @@ flowchart LR
 |---|---|
 | Market data module (`marketdata/`) | Prices, the `^NSEI` index, the point-in-time universe, dividends, the Nifty 50 TRI and the calendar, read through its read API in `backtest/data.py`. |
 | Stock Analyst (`app/analyst`) | Its config (composition, strategies, regime, selector, costs) and code (regime, selector, costs), used in memory. |
-| Risk Manager (`app/risk`) | `decide()`, the stop and sizing code, `fills.fill_action`, the evaluator's metrics. |
-| Strategy layer (`app/strategy`) | The `Strategy` protocol and registry. |
+| Live stage (`app/live`, `app/shared`, `app/report`) | The fill (`app.shared.fills.fill_action`), the signal's risk figures (`app.live.signal.risk_figures`), the evaluator's metrics. |
+| Risk manager (`risk/`) | `risk.core` only: the account schema (`--account FILE`, `account` in the config), `manager.review` and `manager.limits` on every session, the drawdown `Stepper`; the facts come from `backtest/engine/risk_facts.py` (`doc/risk/architecture.md`). |
+| Strategy layer (`app/strategy`) | The `Strategy` protocol and registry; `live_rules`' `decide()`, stops and sizing. |
 
 ### Technical context
 
@@ -151,7 +152,7 @@ flowchart TB
 | `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `data.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored; compat returns the index's own dates and carries nothing. |
 | `feed.py` | Point-in-time market data. | Built once from `PitData`; `at(asof)` gives an `AsOf` view whose `store` has the two tiers the live code reads (`read_fresh`: the last 400 calendar days, `read_archive`: older), both `iloc` slices cut at the session; `open`, `bar`, `prev_close`, `adv_value` (strictly before the session), `has_row`, `last_date`, `last_close`, `bench_close`. |
 | `broker.py` | The order queue and the fill at each session's open. | Order lifetime `fill.carryOverDays`; oldest submission first; a ticker and side fills at most once per session; remainders from the cap or a lock, replaced by a new order of the same ticker and side (ADR 8). |
-| `execution.py` | Fill models. | `execute()` wraps `app.risk.fills.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
+| `execution.py` | Fill models. | `execute()` wraps `app.shared.fills.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
 | `portfolio/sim.py` (`SimLedger`, outside this folder) | Cash, positions, fills, dividends, write-offs, through the portfolio core's book (`doc/portfolio/`). | Paise rounding per fill or once a session (ADR 11); positions settle at `close_session()`, buys first; `delist()` with a grace and a write-off share (ADR 15); no I/O. |
 | `loop.py` | The day loop. | Wires feed, ledger and broker to a strategy; builds the strategy's `View`; returns a `Result` (NAV, fills, reasons, warnings, dividends, write-offs, restarts). |
 | `analyzer.py` | Metrics. | Return and risk metrics from `app.report.evaluator.perf`, drawdown spells, TradingView-style extras, trade figures from FIFO round trips, benchmark comparison, per-year returns, stress windows. |
@@ -168,7 +169,7 @@ flowchart TB
 | `backtest/data.py`, `pit.py` | Read the market data store (prices, index, point-in-time membership, dividends, TRI; cut before the holdout for a locked run) into `PitData`. |
 | `backtest/dividends.py`, `surv_proxy.py`, `checks.py` | Dividends loader, the surveillance proxy (off by default), calendar check and anomaly scan. |
 | `backtest/parity.py`, `xcheck.py`, `diagnose.py`, `bench.py`, `workers.py` | Parity with the live app's stored files, an independent accounting check and momentum baseline, the trade-by-trade loss report (`--losses`), the offline speed benchmark, one-thread process workers. |
-| `app/strategy/` | `base.py` (protocols), `registry.py` (`STRATEGIES`, `strategy_for`), `live_rules/` (the default strategy: `strategy.py`, `rules.py` with `decide()`, stops, sizing, exits, ladder, tax deferral, tunables). |
+| `app/strategy/` | `base.py` (protocols), `registry.py` (`STRATEGIES`, `strategy_for`), `live_rules/` (the default strategy: `strategy.py`, `rules.py` with `decide()`, stops, sizing, exits, tax deferral, tunables; `doc/strategy/live_rules.md`). |
 
 ## 6. Runtime view
 
@@ -192,7 +193,7 @@ sequenceDiagram
     L->>L: dividends, delist, broker fills at open, close session
     L->>S: on_session(View)
     S-->>L: Decision(orders, nav_row, warnings, signal)
-    L->>L: queue orders, record NAV and warnings
+    L->>L: risk manager reviews new and queued orders, queue them, record NAV and warnings
   end
   L-->>R: Result
   R->>R: tax, post-tax curve, windows, holdout block, verdict
@@ -206,9 +207,13 @@ sequenceDiagram
 2. `ledger.delist`: write off names whose series ended more than `ledger.delistGraceSessions` sessions ago; warn
    `DELIST_GRACE:<ticker>` for every other held name without a row on the session (grace > 0).
 3. `broker.fill`: queued orders fill at the session's open through `execution.execute`; then `ledger.close_session()`.
-4. `strategy.on_session(View)`: for `live_rules`, weekly targets on rebalance days, then the live `decide()`.
-5. `broker.submit`: the orders for their execution date.
-6. Record the NAV row, warnings (each distinct warning counted once per session) and the signal.
+4. Owner restart: with `drawdownRestart` on, a drawdown cap locked at 0% for `afterSessions` sessions gets the account's
+   `restartFrom` set to the session (risk ADR 0011).
+5. `strategy.on_session(View)`: for `live_rules`, weekly targets on rebalance days, then the live `decide()`; `View.limits()` is
+   the risk manager's room before any order.
+6. The risk manager's review (`risk.core.manager.review`) of the new orders and every order still queued (risk ADR 0012); its
+   result replaces the queue and the approved new orders and risk sells go to `broker.submit` for their execution date.
+7. Record the NAV row, warnings (each distinct warning counted once per session, each verdict counted per order) and the signal.
 
 ### Compare
 
@@ -254,9 +259,10 @@ file) and a warnings table grouped by kind with what each kind means.
 
 ### Configuration
 
-`backtest/config/backtest.json` is the base; overlay files deep-merge over it in order; `--set` edits the live configs in
-memory (`risk.<path>` or `analyst.<path>`, added to `overrides`). The manifest's config hash covers the merged backtest config
-and the risk and analyst configs as used.
+`backtest/config/backtest.json` is the base; overlay files deep-merge over it in order; `--set` edits the strategy's settings in
+memory (`risk.<path>` or `analyst.<path>` of its values, added to `overrides`); `--account FILE` (or an overlay's `account`) names
+the account.json every order is reviewed against. The manifest's config hash covers the merged backtest config, the strategy's
+risk and analyst configs as used and the account file's SHA-256.
 
 ### Well-Architected pillars (cross-cutting)
 
@@ -301,7 +307,7 @@ and the risk and analyst configs as used.
 | Correctness | A STOP is re-issued while the volume cap spills a sale. | Never more is sold than held; the remainder is not doubled (broker test). |
 | Honesty | A run without `--open-holdout`. | Nothing on or after the holdout start is read or simulated, also through the strategy's history reads (runner test). |
 | Reproducibility | Two runs with the same manifest. | Identical results (determinism test). |
-| Reproducibility | The compat profile on synthetic data. | NAV rows, fills and cash equal the old engine's stored results exactly (golden test, `tests/backtest/engine/golden.json`, written by the old engine at commit 80f3d02 before it was deleted; it is never regenerated); the parity run on Beast on 13 Dec 2026 (final NAV within 0.1%, the same trade count) passed before the old engine was deleted, as ADR 1 records. |
+| Reproducibility | The day loop on synthetic data. | NAV rows, fills and cash equal the stored results exactly (golden test, `tests/backtest/engine/golden.json`, first written by the old engine at commit 80f3d02 and re-baselined once, in a `moves-results:` commit, when the risk manager joined the loop; `oldEngine.static` keeps the old engine's run); the parity run on Beast on 13 Dec 2026 (final NAV within 0.1%, the same trade count) passed before the old engine was deleted, as ADR 1 records. |
 | Speed | A full 2008 to 2026 point-in-time default run on Beast. | Under 15 minutes. Measured on Beast on 13 Dec 2026: about 3 minutes for 2008-07-25 to 2024-12-10 (the span before the holdout). |
 
 ### Well-Architected pillars (quality)
@@ -323,7 +329,7 @@ and the risk and analyst configs as used.
 | The verdict's tax is not like for like (ADR 13). | The benchmark is taxed as if sold at each window or holdout end (`buy_and_hold_after_tax`), but the strategy's post-tax curve (`tax.post_tax_curve`) is charged only the tax realised by each 31 March, so its unrealised gains and the current year's realised tax are not charged at a window end. This tilts pass/fail toward the strategy: small for short holds, larger for long ones. | Disclosed on every report (beside the windows and the holdout, and as a label) and in the guide. The proper fix: value the strategy as if liquidated at each window's start and end (tax on its open lots and on the year's realised gains), as the benchmark is. |
 | No calibrated `k` for square-root slippage (ADR 10). | Size-based slippage is a modelling choice per study. | The report names `k`. |
 | A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row that reach the run stop a default run (one wholly before its start does not). | Each carried day is a `BENCH_GAP` warning and is listed in a label; `backtest.checks --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, start after it, or use the compat engine for that run. |
-| The live rules can get stuck in cash (not an engine fault). | After a drop of 15% or more, a small account's orders fall under the fixed ₹25,000 minimum, nothing is bought, the NAV stays flat and the ladder never steps back; the run then shows years of flat NAV. | Seen on Beast (calendar clock, from April 2013) and described in the guide's troubleshooting; changing the live minimum is a live-trading decision outside this engine. |
+| The old ladder could get stuck in cash (not an engine fault). | After a drop of 15% or more, a small account's orders fell under the fixed ₹25,000 minimum, nothing was bought, the NAV stayed flat and the ladder never stepped back (its step up needed the NAV above its 20-day low); the run showed years of flat NAV. | Seen on Beast (calendar clock, from April 2013). The risk manager's cushion rule re-risks as the index recovers, the steps kind lost the NAV-minimum condition, and the minimum order is the lower of the rupee figure and a NAV share (risk ADRs 0008 and 0011); a cap locked at 0% still waits for the owner's restart, simulated by `drawdownRestart`. |
 | Rolling windows come from one continuous run. | Windows are not independent tests. | Stated on every report; the holdout is the out-of-sample test. |
 | Holdout lock depends on the committed file. | Editing or deleting `backtest/holdout.json` resets it. | The file is committed, so changes show in git history. |
 | Charges at today's rates for all years; tax simplified. | Older years' costs are approximate. | Labelled on every report. |
@@ -352,4 +358,4 @@ and the risk and analyst configs as used.
 | Holdout | The last 730 days of data, locked until opened with `--open-holdout`; its start is pinned in `backtest/holdout.json`. |
 | Verdict | Pass only if the strategy beats the taxed benchmark on the holdout and in at least `evaluation.windowPassShare` of the windows. |
 | Manifest | The run's provenance block in the JSON report. |
-| Flat-lock, owner restart | The live drawdown ladder's last rung stops all buying until someone restarts it; `ladder.autoRestart` simulates that owner. |
+| Flat-lock, owner restart | The drawdown cap's 0% lock stops all buying until the owner restarts it (account.json `drawdown.restartFrom`); `drawdownRestart` simulates that owner. |

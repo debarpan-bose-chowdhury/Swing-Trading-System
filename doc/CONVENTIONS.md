@@ -66,7 +66,7 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
 
 ## 7. Layout and layers
 
-- **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`, `portfolio`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
+- **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
 - **Import direction.** One way: `hpo` → `backtest` → `app`.
   - `app` imports none of the others, unless the Dockerfiles copy that package.
   - `app/cli.py` imports only the stdlib; `app/fileio.py` only the stdlib and `app.cli` (for `Busy`).
@@ -121,10 +121,10 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
 
 ## 12. Packaging and locks
 
-- Today: four uv projects (the root, `backtest`, `hpo`, `marketdata`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
+- Today: six uv projects (the root, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
 - **Lock conflicts.** Never hand-merge a lock: take either side, then `uv lock`.
 - **Installs.** Nothing is built from source, so no setup script runs. CI installs with `uv sync --frozen --no-build --no-install-project --no-install-local` and runs with `uv run --frozen --no-sync`; Docker uses `uv sync --frozen` with `UV_NO_BUILD=1` and installs only the app (`--no-dev --no-install-project`).
-- **uv version.** 0.11.32, the version that wrote the four locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
+- **uv version.** 0.11.32, the version that wrote the locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
 
 *Check:* `uv lock --check` in CI; the image smoke job.
 
