@@ -22,7 +22,7 @@ class ProbeTests(unittest.TestCase):
         h = dict.fromkeys(broker.EXPECTED["holdings"], "1")
         p = dict.fromkeys(broker.EXPECTED["positions"], "1")
         t = dict.fromkeys(broker.EXPECTED["tradebook"], "1")
-        return [ok([h]), ok([p]), ok([t]), ok({"net": "1.0"})]
+        return [ok([h]), ok([p]), ok([t]), ok({"net": "1.0", **dict.fromkeys(broker.EXPECTED["funds"], "1.0")})]  # the cash check reads availablecash
 
     def test_lists_field_names_and_types_but_never_values(self):
         problems, lines = self.run_probe(self.good())
