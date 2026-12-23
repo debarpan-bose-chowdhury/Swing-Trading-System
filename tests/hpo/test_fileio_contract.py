@@ -291,7 +291,8 @@ with locks.exclusive_lock(sys.argv[2]):
 def test_a_run_killed_while_taking_the_lock_leaves_no_empty_lock(impl, tmp_path):
     """QA on pull request 30 (same cause as #37 item 19): the lock was created empty and the id written after it, so a run
     killed in between (Task Scheduler's time limit, a closed console) left an empty lock that kept every later run busy. The
-    lock now holds the id from the moment it exists: a kill leaves only the temp file, and the next run takes the lock."""
+    lock now holds the id from the moment it exists: a kill leaves only the temp file, and the next run takes the lock and
+    removes that file."""
     path = tmp_path / ".lock"
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
     child = subprocess.run([sys.executable, "-c", KILLED_WHILE_TAKING, impl.locks.__name__, str(path)], env=env, timeout=60, check=False)
@@ -299,8 +300,20 @@ def test_a_run_killed_while_taking_the_lock_leaves_no_empty_lock(impl, tmp_path)
     assert not path.exists()
     with impl.locks.exclusive_lock(path):
         assert path.read_text(encoding="utf-8") == str(os.getpid())
-    left = [p.name for p in tmp_path.iterdir()]  # the killed run's temp file, named after it, is all that is left
-    assert len(left) == 1 and re.fullmatch(r"\.\.lock\.[0-9]+\.[0-9]+\.tmp", left[0]), left
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_taking_the_lock_removes_temp_files_of_ended_runs_only(impl, tmp_path):
+    """QA re-run on Windows: 40 random kills left 14 temp files beside the lock. The run that takes the lock now removes
+    those of ended processes, its take-over guard's included; a live process's temp file is its attempt in progress."""
+    dead, live = dead_pid(), os.getppid()
+    ended = [tmp_path / f"..lock.{dead}.7.tmp", tmp_path / f"..lock.takeover.{dead}.7.tmp"]
+    kept = [tmp_path / f"..lock.{live}.7.tmp", tmp_path / f".other.{dead}.7.tmp", tmp_path / "..lock.notes.tmp"]
+    for temp in ended + kept:
+        temp.write_text(str(dead), encoding="utf-8")
+    with impl.locks.exclusive_lock(tmp_path / ".lock"):
+        pass
+    assert sorted(tmp_path.iterdir()) == sorted(kept)
 
 
 def test_a_lock_that_could_not_be_written_is_not_created(impl, tmp_path, monkeypatch):

@@ -5,8 +5,8 @@ because it imports nothing from app (ADR marketdata-0005), and tests/hpo/test_fi
 three. The file holds its owner's process id from the moment it exists: the id is written and fsynced to a temporary file beside
 it, which is then linked to the lock's name (renamed on Windows); both fail when the lock exists, as O_EXCL does. So a run killed
 while taking the lock can't leave an empty one that blocks every write until a restart (QA, 23 Dec 2026); a kill at that moment
-leaves at most a `.writer.lock.<pid>.<thread>.tmp` (or `.writer.lock.takeover.<pid>.<thread>.tmp`), which nothing reads; a disk
-that can't link refuses with PermissionError, read as Busy. A lock whose process is alive is never taken over, whatever its age or
+leaves at most a `.writer.lock.<pid>.<thread>.tmp` (or `.writer.lock.takeover.<pid>.<thread>.tmp`), which the next run to take the
+lock removes; a disk that can't link refuses with PermissionError, read as Busy. A lock whose process is alive is never taken over, whatever its age or
 the clock says; given staleAfterHours, a live lock older than that is named with its age in the Busy, as a run that may be stuck
 (Task Scheduler's time limit ends a stuck scheduled run, and its lock is then stale). A lock whose process has ended, that holds
 this process's id without this process holding it, or that holds no process id and was written before the machine last started (a
@@ -179,6 +179,7 @@ def _acquire(path: Path, key: Path, stale_after_hours: float | None, alive: Call
             raise Busy(f"{path} can't be created ({error}); another run may be holding or removing it") from None
         if created:
             _HELD.add(key)
+            _remove_dead_temps(path, alive)
             return
         try:
             text = path.read_text(encoding="utf-8")
@@ -249,8 +250,8 @@ def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -
 def _create_holding_own_pid(path: Path) -> bool:
     """Create path holding this process's id in one step, so no crash or kill leaves it empty: the id is written to a
     temporary file next to it, which is then linked to path (renamed on Windows, where a rename never replaces a file).
-    False when path exists. A kill before the link leaves only the temporary file (`.<name>.<pid>.<thread>.tmp`), which nothing
-    reads; on any other failure it is removed. As app.fileio's (the repo's lock contract)."""
+    False when path exists. A kill before the link leaves only the temporary file (`.<name>.<pid>.<thread>.tmp`), which the
+    next run to take the lock removes; on any other failure it is removed. As app.fileio's (the repo's lock contract)."""
     temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         _write_own_pid(os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY))
@@ -264,6 +265,17 @@ def _create_holding_own_pid(path: Path) -> bool:
         with suppress(OSError):  # already gone after a rename
             temp.unlink()
     return True
+
+
+def _remove_dead_temps(path: Path, alive: Callable[[int], bool] | None) -> None:
+    """Remove the temp files that runs killed while taking the lock at path, or its take-over guard, left beside it: those
+    named after a process that has ended. A live process's temp file is its attempt in progress and stays."""
+    named = re.compile(re.escape(f".{path.name}") + r"(?:\.takeover)?\.([0-9]{1,10})\.[0-9]+\.tmp")
+    for temp in path.parent.glob(f".{path.name}.*.tmp"):
+        found = named.fullmatch(temp.name)
+        if found and int(found[1]) != os.getpid() and not _live(int(found[1]), alive):
+            with suppress(OSError):
+                temp.unlink()
 
 
 def _write_own_pid(fd: int) -> None:
