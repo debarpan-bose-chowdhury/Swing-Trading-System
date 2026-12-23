@@ -66,17 +66,20 @@ class FakeBroker:
 class FakeMarket:
     def __init__(self, closes=None, actions=(), holidays=()):
         self.closes_by = closes or {}  # (ticker, day) -> close
-        self.acts, self.holidays = list(actions), set(holidays)
+        self.acts, self.holidays, self.special = list(actions), set(holidays), set()
 
     def is_trading_day(self, day):
-        return date.fromisoformat(day).weekday() < 5 and day not in self.holidays
+        return day in self.special or (date.fromisoformat(day).weekday() < 5 and day not in self.holidays)
+
+    def is_special_day(self, day):
+        return day in self.special
 
     def symbols(self):
         return frozenset({"AAA", "BBB", "CCC", "BAJAJ-AUTO"})
 
     def next_trading_day(self, day):
         d = date.fromisoformat(day) + timedelta(days=1)
-        while not self.is_trading_day(d.isoformat()):
+        while d.weekday() >= 5 or self.is_special_day(d.isoformat()) or not self.is_trading_day(d.isoformat()):
             d += timedelta(days=1)
         return d.isoformat()
 

@@ -153,3 +153,49 @@ def test_a_backfill_that_raises_outside_a_step_ends_its_running_mark(tmp_path, c
         run_backfill(cfg, "2026-09-07", "2026-09-11", src, store, now=ist(LAST), env={})
     assert store.running() == {}
     assert store.runs(1).iloc[0].status == "failed" and "OSError: disk full" in store.runs(1).iloc[0].error
+
+
+def test_a_long_backfill_logs_each_step_and_where_its_passes_are(tmp_path, cfg, monkeypatch, caplog):
+    """A fill of hours logged nothing between its start and its summary; it now logs each step's start and end, and each pass's
+    count at most every PROGRESS_SECONDS and on its last item."""
+    monkeypatch.setattr("marketdata.services.run.PROGRESS_SECONDS", 0.0)
+    store, market, src = setup(tmp_path)
+    days = [d for d in market.sessions if "2026-08-24" <= d <= "2026-09-11"]
+    with caplog.at_level("INFO", logger="marketdata.run"):
+        r = run_backfill(cfg, days[0], days[-1], src, store, now=ist(LAST), env={})
+    assert r.status == "ok"
+    lines = [rec.getMessage() for rec in caplog.records if rec.name == "marketdata.run"]
+    for step in ("calendar", "dailyBars", "stockBars", "indexBars", "corporateActions"):
+        assert f"step {step}: started" in lines and any(m.startswith(f"step {step}: done in ") for m in lines), step
+    assert f"dailyBars: {len(days)} of {len(days)} ({days[-1]})" in lines
+    assert any(m.startswith("dailyBars: 1 of ") for m in lines)
+
+
+def test_progress_logs_at_most_every_interval_and_on_the_last_item(caplog):
+    from marketdata.services.run import Progress
+
+    clock = iter([0.0, 10.0, 70.0, 80.0, 90.0]).__next__
+    with caplog.at_level("INFO", logger="marketdata.run"):
+        p = Progress("pass", 4, clock=clock)
+        for item in "abcd":
+            p.tick(item)
+    assert [rec.getMessage() for rec in caplog.records] == ["pass: 2 of 4 (b)", "pass: 4 of 4 (d)"]
+
+
+def test_a_failed_step_logs_how_long_it_ran_and_no_done_line(tmp_path, cfg, monkeypatch, caplog):
+    from marketdata.services import backfill
+    from marketdata.services.run import StepFailed
+
+    def fail(run, start):
+        raise StepFailed("no source reaches it")
+
+    monkeypatch.setattr(backfill, "reach_check", fail)
+    store, market, src = setup(tmp_path)
+    days = [d for d in market.sessions if "2026-09-07" <= d <= "2026-09-11"]
+    with caplog.at_level("INFO", logger="marketdata.run"):
+        r = run_backfill(cfg, days[0], days[-1], src, store, now=ist(LAST), env={})
+    lines = [rec.getMessage() for rec in caplog.records if rec.name == "marketdata.run"]
+    assert r.status != "ok"
+    assert "step dailyBarsReach: started" in lines
+    assert any(m.startswith("step dailyBarsReach failed after ") and m.endswith(" s: StepFailed: no source reaches it") for m in lines)
+    assert not any(m.startswith("step dailyBarsReach: done") for m in lines)

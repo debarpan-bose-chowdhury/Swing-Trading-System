@@ -63,16 +63,17 @@ def run(argv: list[str]) -> int:
     client = NseClient({"maxRetries": cfg["surveillance"]["maxRetries"], "backoffSeconds": cfg["surveillance"]["backoffSeconds"]})
     try:
         client.get(NSE_HOME)  # picks up the session cookies (never printed)
-    except Exception as e:
-        print(f"NSE home page not reachable: {e!r}")
-        return 1
+    except Exception as e:  # the home page itself often answers 403 (marketdata/providers/http.py): the sources still answer
+        print(f"NSE home page not reachable ({type(e).__name__}); checking the sources anyway")
     targets = dict(CANDIDATES) | {f"url{i}": u for i, u in enumerate(args.url, 1)}
+    failed = 0
     for name, url in targets.items():
         try:
             print(*describe(name, client.get(url)), sep="\n")
         except Exception as e:
             print(f"{name}: failed {url}: {type(e).__name__}")
-    return 0
+            failed += 1
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

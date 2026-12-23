@@ -8,11 +8,12 @@ sees the old file or the new one, never a part. On Windows a reader that still h
 moment, so a PermissionError is retried with a short, growing pause, then refused as "<path> is open in another program"; the
 temp file is removed on any failure. read_json names the file in every error and refuses a key named twice in one object.
 
-The lock is a file created exclusively that holds its owner's process id. A lock whose process is alive is never taken over,
+The lock is a file that holds its owner's process id from the moment it exists (written to a temp file, then linked to the
+lock's name, which fails if the lock exists), so a run killed while taking it leaves no empty lock. A lock whose process is alive is never taken over,
 whatever its age or the clock says; one whose process is gone, that holds this process's id without this process holding it,
 or that holds no process id and was written before the machine last started (an old-format lock) is stale and is taken over.
 A live process that started after the lock was last written (more than two seconds after) can't have written it: its id was
-reused, so that lock is stale too, with a warning. A take-over runs under a guard file created exclusively (`<lock>.takeover`)
+reused, so that lock is stale too, with a warning. A take-over runs under a guard file made the same way (`<lock>.takeover`)
 and removes the lock only if it still holds the text judged stale. Imports only the standard library and portfolio.errors."""
 
 import json
@@ -20,6 +21,7 @@ import logging
 import os
 import random
 import re
+import string
 import threading
 import time
 from collections.abc import Iterator
@@ -83,6 +85,27 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def loads_unique(text: str | bytes) -> object:
     """json.loads, raising DuplicateName for an object that names a key twice (at any depth)."""
     return json.loads(text, object_pairs_hook=_unique)
+
+
+def located(path: str | Path) -> Path:
+    """The existing file or folder at path, its name rebuilt from the file system's own listing: links resolved, then each
+    name looked up from the root down, so what comes back names only what is there. The portfolio reads a file the settings
+    name through it (ADR 0011). FileNotFoundError when a part does not exist; ValueError for a path with no drive or root
+    (a network share)."""
+    real = Path(os.path.realpath(path))
+    windows = os.name == "nt"
+    roots = [f"{c}:\\" for c in string.ascii_uppercase] if windows else ["/"]
+    found = next((r for r in roots if r.casefold() == real.anchor.casefold()), None)
+    if found is None:
+        raise ValueError(f"{path}: only a path on a local drive can be read")
+    here = found
+    for name in real.parts[1:]:
+        with os.scandir(here) as entries:
+            match = next((e.path for e in entries if e.name == name or (windows and e.name.casefold() == name.casefold())), None)
+        if match is None:
+            raise FileNotFoundError(f"{path}: no such file")
+        here = match
+    return Path(here)
 
 
 def read_json(path: Path) -> object:
@@ -159,20 +182,11 @@ def exclusive_lock(path: Path, wait: float = 0.0, stale_after_hours: float | Non
 def _acquire(path: Path, key: Path, stale_after_hours: float | None) -> None:
     for _ in range(3):
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            pass
+            created = _create_holding_own_pid(path)
         except PermissionError as error:
             raise Busy(f"busy: {path} can't be created ({error}); another run may be holding or removing it") from None
-        else:
+        if created:
             _HELD.add(key)
-            try:
-                _write_own_pid(fd)
-            except BaseException:
-                _HELD.discard(key)
-                with suppress(OSError):
-                    path.unlink()  # ours, created just above: never leave an empty lock behind
-                raise
             return
         try:
             text = path.read_text(encoding="utf-8")
@@ -196,14 +210,13 @@ def _take_over(path: Path, text: str) -> None:
     _clear_guard); when it is stale it is removed instead and the caller tries again."""
     guard = path.with_name(path.name + ".takeover")
     try:
-        fd = os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        _clear_guard(path, guard)
-        return
+        created = _create_holding_own_pid(guard)
     except PermissionError as error:
         raise Busy(f"busy: {guard} can't be created ({error}); another run may be taking {path} over") from None
+    if not created:
+        _clear_guard(path, guard)
+        return
     try:
-        _write_own_pid(fd)
         if path.read_text(encoding="utf-8") != text:
             return  # a newer run took the lock since it was judged stale: it keeps it
         path.unlink()
@@ -219,7 +232,7 @@ def _take_over(path: Path, text: str) -> None:
 def _clear_guard(path: Path, guard: Path) -> None:
     """Remove a take-over guard that a crash or a killed run left: one whose process has ended or started after the guard was
     written (a reused id), or holding no process id and written before the last boot. A live one is another run's take-over,
-    and one holding no process id written since the boot may be one being written, so both are busy."""
+    and one holding no process id written since the boot was left by an older version or by hand, so both are busy."""
     # shortcut: read, then delete. Two runs that find the same dead guard at the same moment can both clear it and both
     # take the lock over; it needs a crash inside a take-over and then two runs starting together. Recorded in
     # doc/hpo/architecture.md section 11.
@@ -246,6 +259,25 @@ def _write_own_pid(fd: int) -> None:
         f.write(str(os.getpid()))
         f.flush()
         os.fsync(f.fileno())
+
+
+def _create_holding_own_pid(path: Path) -> bool:
+    """Create path holding this process's id in one step, so no crash or kill leaves it empty: the id is written to a
+    temporary file next to it, which is then linked to path (renamed on Windows, where a rename never replaces a file).
+    False when path exists. A kill before the link leaves only the temporary file (`.<name>.<pid>.<thread>.tmp`)."""
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        _write_own_pid(os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY))
+        if os.name == "nt":
+            os.rename(temp, path)
+        else:
+            os.link(temp, path)
+    except FileExistsError:
+        return False
+    finally:
+        with suppress(OSError):  # already gone after a rename
+            temp.unlink()
+    return True
 
 
 def _holder_named(text: str) -> str:

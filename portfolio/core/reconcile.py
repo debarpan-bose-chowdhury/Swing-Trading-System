@@ -10,8 +10,8 @@ Quantities decide, over both parts together. A gap is one of:
   partial sale is not verified yet), else the last LTP, else the broker's average. It is split as a buy fill is
   (routing.split_buy) on the sync's day: the trade's own day is unknown, so shares bought while the stock was listed but
   found days later may land in the own part (moves.csv moves them).
-- MISSED_SELL: a `Sell` ESTIMATED at the last known LTP (the book's average when none); from the strategy part first when an
-  open SELL intent names the ticker, otherwise from the own part first. A later Correct event replaces the estimate.
+- MISSED_SELL: a `Sell` ESTIMATED at the last known LTP (the book's average when none), split as a sale fill is
+  (routing.split_sell): the strategy part up to its open SELL intents, then the own part, then the strategy part. A later Correct event replaces the estimate.
 - A split or bonus the broker and the store meet at different times (ADR 0009). The depository credits the new shares a day or
   more after the ex-date, and the store can learn of an action a day or more late, so the two can disagree for a while:
   - AWAITING_CREDIT: the record has applied a split or bonus of the last `grace_days` (its ex-date) that explains the gap and
@@ -38,7 +38,7 @@ from datetime import date
 from portfolio.core.book import Book
 from portfolio.core.events import Event
 from portfolio.core.instruments import expired, is_delivery, is_derivative, is_option
-from portfolio.core.routing import NextDay, has_intent, split_buy
+from portfolio.core.routing import NextDay, split_buy, split_sell
 
 Bar = tuple[float, float, float]  # the day's low, high and close
 TOLERANCE = 0.01  # the holding's value at the broker within 1% of the book's: a corporate action, not a trade
@@ -146,16 +146,11 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
             where = " and ".join(f"{n} in the {part} part" for part, n in parts)
             lines.append(f"{'UNSEEDED' if unknown else 'MISSED_BUY'} {t}: book {bq} -> broker {oq}, {extra} share(s) at {price:.2f}, {where}")
             continue
-        left = bq - oq
         price = last_ltp(t) or ba
-        order = ("strategy", "own") if t not in ignore and has_intent(book, "SELL", t, day) else ("own", "strategy")
-        for part in order:
-            take = min(left, book.held(t, part))
-            if take <= 0:
-                continue
+        parts, _ = split_sell(book, t, day, bq - oq, ignore)  # as a fill would be: the strategy part up to its sell orders, then own
+        for part, take in parts:
             events.append(Event(book.portfolio, part, day, "Sell", f"ADJ-{day}-{t}-ESTIMATED-{part}-{oq}", {"ticker": t, "qty": take,
                                 "price": price, "charges": 0.0, "cashDelta": take * price}, "ESTIMATED", run_id))
-            left -= take
         lines.append(f"MISSED_SELL {t}: book {bq} -> broker {oq}, {bq - oq} share(s) booked at an estimated {price:.2f}; "
                      "correct it from the contract note (corrections.csv)")
     return events, lines, held_back, waiting

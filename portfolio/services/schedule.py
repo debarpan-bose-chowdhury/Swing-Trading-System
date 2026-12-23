@@ -3,7 +3,8 @@ own copy of market data's layout (marketdata/services/schedule.py, its ADR 0004)
 marketdata.api from marketdata (ADR 0011), so tests/portfolio/test_schedule.py checks this copy on its own.
 
 One task, "Portfolio Sync": daily at `--at` IST (16:30 by default; the start boundary carries +05:30) and every 30 minutes until
-23:30, at computer start-up and at log-on; StartWhenAvailable (a start missed while the PC was off runs when it can), WakeToRun,
+23:30, once more at 23:58 (after MCX's and NCO's 23:55 close: the tradebook is gone at midnight), at computer start-up and at
+log-on; StartWhenAvailable (a start missed while the PC was off runs when it can), WakeToRun,
 LogonType S4U, IgnoreNew, ExecutionTimeLimit PT4H, RestartOnFailure every PT30M up to 6 times, battery rules off. The action runs
 the portfolio environment's own Python, `<repo>\\portfolio\\.venv\\Scripts\\python.exe -m portfolio sync --scheduled`, in the repo
 root, never `uv run`. --scheduled exits 0 when the run is busy, not ready or before syncAfter, so Task Scheduler only restarts a
@@ -30,7 +31,8 @@ TASK_NAME = "Portfolio Sync"
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 COMMAND = ["-m", "portfolio", "sync", "--scheduled"]
 FIRST_DAY = date(2026, 1, 1)  # the daily trigger's start boundary: a past day, so the first start after install already runs
-SYNC_UNTIL = 23 * 60 + 30  # the last retry, 23:30 IST: the day's tradebook is gone at midnight
+SYNC_UNTIL = 23 * 60 + 30  # the last half-hourly retry, 23:30 IST
+LAST_CALL = "23:58"  # one more run after the latest session close (MCX, NCO 23:55); the day's tradebook is gone at midnight
 BOOT_DELAY, LOGON_DELAY = "PT5M", "PT2M"  # let the network come up before the run
 SETTINGS = {
     "MultipleInstancesPolicy": "IgnoreNew",
@@ -94,8 +96,8 @@ def repeat(at: str) -> dict[str, str]:
 def task_xml(python_cmd: list[str], repo: PurePath, at: str = "16:30", *, user: str | None = None) -> str:
     """The task's XML (a str whose declaration says UTF-16, the encoding install writes it in). python_cmd: the argv that starts
     Python in the portfolio environment (python_cmd()); the task appends -m portfolio sync --scheduled and runs it in repo. at:
-    HH:MM IST of the daily trigger, repeated every 30 minutes until 23:30. user: the principal (DOMAIN\\user; None leaves it to
-    schtasks, which registers the caller)."""
+    HH:MM IST of the daily trigger, repeated every 30 minutes until 23:30 (and a second daily trigger at LAST_CALL). user: the
+    principal (DOMAIN\\user; None leaves it to schtasks, which registers the caller)."""
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
         raise ValueError(f"at must be HH:MM (24-hour, IST), got {at!r}")
     if not python_cmd:
@@ -106,7 +108,7 @@ def task_xml(python_cmd: list[str], repo: PurePath, at: str = "16:30", *, user: 
     every = repeat(at)
     h, _, m = every["Duration"].removeprefix("PT").removesuffix("M").partition("H")  # PT7H or PT6H30M
     span = f"{h} hours" + (f" {m} minutes" if m and int(m) else "")
-    what = f"at {at} IST and every 30 minutes for {span}, at start-up and at log-on"
+    what = f"at {at} IST and every 30 minutes for {span}, at {LAST_CALL}, at start-up and at log-on"
     _sub(info, "Description", f"Portfolio daily sync with Angel One (python -m portfolio sync): {what}; each run catches up.")
     triggers = _sub(task, "Triggers")
     daily = _sub(triggers, "CalendarTrigger")
@@ -116,6 +118,10 @@ def task_xml(python_cmd: list[str], repo: PurePath, at: str = "16:30", *, user: 
     _sub(daily, "StartBoundary", f"{FIRST_DAY.isoformat()}T{at}:00+05:30")
     _sub(daily, "Enabled", "true")
     _sub(_sub(daily, "ScheduleByDay"), "DaysInterval", "1")
+    last = _sub(triggers, "CalendarTrigger")  # after the commodity close, past the half-hourly retries
+    _sub(last, "StartBoundary", f"{FIRST_DAY.isoformat()}T{LAST_CALL}:00+05:30")
+    _sub(last, "Enabled", "true")
+    _sub(_sub(last, "ScheduleByDay"), "DaysInterval", "1")
     boot = _sub(triggers, "BootTrigger")
     _sub(boot, "Enabled", "true")
     _sub(boot, "Delay", BOOT_DELAY)

@@ -238,6 +238,7 @@ def build_sources(
     from marketdata.providers import smartapi  # the providers load here, so a reader of config (the read API) loads none
     from marketdata.providers.http import HttpClient
     from marketdata.providers.niftyindices import NiftyIndices
+    from marketdata.providers.niftyindices import body_error as tri_body_error
     from marketdata.providers.nse_files import NseFiles
     from marketdata.providers.nse_site import NseSite
     from marketdata.providers.yahoo import Yahoo, recorded_download
@@ -248,8 +249,8 @@ def build_sources(
         built.buckets[name] = TokenBucket(limits(cfg, name), clock=clock, sleep=sleep)
         built.breakers[name] = Breaker(trip)
 
-    def client(name: str, headers: dict | None = None):
-        return HttpClient(name, built.buckets[name], built.breakers[name], on_call, headers or {}, session=session)
+    def client(name: str, headers: dict | None = None, body_error: Callable[[object], str | None] | None = None):
+        return HttpClient(name, built.buckets[name], built.breakers[name], on_call, headers or {}, session=session, body_error=body_error)
 
     nse = cfg["nseFiles"]
     cache = nse.get("cacheDir")
@@ -274,5 +275,5 @@ def build_sources(
         built.registry["smartapi"] = smartapi.SmartApi(http, env, limits=limits(cfg, "smartapi"), sleep=sleep)
     yahoo_download = download if on_call is None else recorded_download(on_call, download, clock)  # yfinance's calls reach on_call too
     built.registry["yahoo"] = Yahoo(yahoo_download, built.buckets["yahoo"], built.breakers["yahoo"], limits=limits(cfg, "yahoo"))
-    built.registry["niftyindices"] = NiftyIndices(client("niftyindices"), limits=limits(cfg, "niftyindices"))
+    built.registry["niftyindices"] = NiftyIndices(client("niftyindices", body_error=tri_body_error), limits=limits(cfg, "niftyindices"))
     return built

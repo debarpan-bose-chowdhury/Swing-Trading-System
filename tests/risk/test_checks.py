@@ -2,7 +2,7 @@
 
 import pytest
 
-from risk.core.checks import CHECKS
+from risk.core.checks import CHECKS, NameCap, State
 from risk.core.manager import Verdict, review
 from risk.core.ports import ProposedOrder
 from tests.risk.factory import Rate, account, buy, facts, held, sell, surveillance
@@ -211,3 +211,33 @@ def test_max_orders_per_day_counts_strategy_sells_but_never_refuses_them():
     rv = review(account(maxOrdersPerDay=1), [sell("BBB", 300), sell("CCC", 300, priority=2), buy("AAA", 300)], f)
     assert [(v.ticker, v.status, v.rule) for v in rv.verdicts] == [
         ("BBB", "APPROVED", None), ("CCC", "APPROVED", None), ("AAA", "REFUSED", "MAX_ORDERS_PER_DAY")]
+
+
+# --- an approved buy shrinks the room of the buys after it (State.buy; QA mutation pass) ------------------------------
+def test_an_approved_buy_uses_up_the_invested_room_of_the_next_buy():
+    rv = review(account(maxInvestedPct=0.15), [buy("AAA", 1000, priority=1), buy("BBB", 1000, priority=2)], facts())
+    assert verdict(rv, "AAA") == Verdict("AAA", "BUY", "APPROVED", None, 1000, 1000, "ENTRY")  # 100,000 of the 150,000 cap
+    assert verdict(rv, "BBB") == Verdict("BBB", "BUY", "TRIMMED", "INVESTED_CAP", 1000, 500, "ENTRY")  # 50,000 left
+
+
+def test_an_approved_buy_adds_its_risk_down_to_the_stop_to_the_heat_of_the_next_buy():
+    proposal = [buy("AAA", 1000, stop=30.0, priority=1), buy("BBB", 1000, stop=30.0, priority=2)]
+    rv = review(account(), proposal, facts())  # heat cap 120,000; AAA takes 1000 x 70 = 70,000
+    assert verdict(rv, "AAA") == Verdict("AAA", "BUY", "APPROVED", None, 1000, 1000, "ENTRY")
+    assert verdict(rv, "BBB") == Verdict("BBB", "BUY", "TRIMMED", "HEAT_CAP", 1000, 714, "ENTRY")  # 50,000 // 70
+
+
+def test_an_approved_buy_spends_its_cost_and_its_charges_from_the_cash_room_of_the_next_buy():
+    low_minimum = {"newInr": 1000, "adjustInr": 1000, "newPctOfNav": 0.03, "adjustPctOfNav": 0.015}
+    f = facts(cash=50_000.0, charges=Rate(buy=0.01))  # room 30,000; AAA costs 10,000 + 100 charges
+    rv = review(account(minOrder=low_minimum), [buy("AAA", 100, priority=1), buy("BBB", 250, priority=2)], f)
+    assert verdict(rv, "AAA") == Verdict("AAA", "BUY", "APPROVED", None, 100, 100, "ENTRY")
+    assert verdict(rv, "BBB") == Verdict("BBB", "BUY", "TRIMMED", "CASH", 250, 197, "ENTRY")  # 19,900 // 101
+
+
+def test_an_approved_buy_adds_to_the_holding_the_name_cap_counts():
+    """A second buy of one ticker in a proposal is BAD_ORDER, so the holding a buy adds is checked on the state itself."""
+    state = State.start(account(), facts(), 1.0)
+    state.buy(buy("AAA", 600))
+    assert state.held["AAA"] == 600
+    assert NameCap().apply(buy("AAA", 600), state) == (400, "NAME_CAP")  # LargeCap 10% of 1,000,000 at 100 = 1000 shares

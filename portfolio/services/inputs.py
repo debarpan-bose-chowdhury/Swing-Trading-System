@@ -45,6 +45,8 @@ def _rows(path: Path, cols: tuple[str, ...], optional: tuple[str, ...] = ()) -> 
         text = path.read_text(encoding="utf-8-sig")  # NOSONAR: as above, a file the owner names in their own settings
     except OSError as e:
         raise ValueError(f"{path}: can't be read ({e}); is it open in Excel?") from e
+    except UnicodeDecodeError:  # Excel's plain "CSV (Comma delimited)" writes the Windows code page
+        raise ValueError(f"{path}: not UTF-8 text; in Excel use Save As > CSV UTF-8 (Comma delimited)") from None
     reader = csv.DictReader(io.StringIO(text))
     header = [h.strip() for h in (reader.fieldnames or [])]
     if missing := [c for c in cols if c not in header]:

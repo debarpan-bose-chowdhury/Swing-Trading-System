@@ -171,6 +171,21 @@ class OverlayFiles(unittest.TestCase):
             with self.subTest(f.relative_to(accounts_dir).as_posix()):
                 config.load_account({"account": str(f)})
 
+    def test_an_account_hashes_the_same_with_crlf_line_endings(self):
+        """A Windows checkout (core.autocrlf) must give the HPO try keys and config hash a Linux checkout gives."""
+        default = Path("backtest/config/accounts/default.json")
+        lf = default.read_bytes().replace(b"\r\n", b"\n")
+        with tempfile.TemporaryDirectory(dir=".") as tmp:  # load_account reads only inside the working directory or the repo
+            paths = {}
+            for name, raw in (("lf", lf), ("crlf", lf.replace(b"\n", b"\r\n")), ("bom", b"\xef\xbb\xbf" + lf)):
+                paths[name] = Path(tmp) / f"{name}.json"
+                paths[name].write_bytes(raw)
+            _, sha_lf = config.load_account({"account": str(paths["lf"])})
+            _, sha_crlf = config.load_account({"account": str(paths["crlf"])})
+            _, sha_bom = config.load_account({"account": str(paths["bom"])})
+        self.assertEqual(sha_lf, sha_crlf)
+        self.assertEqual(sha_lf, sha_bom)
+
     def test_ablation_accounts_differ_from_the_default_only_where_meant(self):
         """Each account copy is default.json with its ablated keys replaced and nothing else, so a change to the default reaches the
         copies' runs too (a copy that drifts fails here): no_drawdown makes the cushion bind only near a 99% drawdown, no_heat_cap

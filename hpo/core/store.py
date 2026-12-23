@@ -2,12 +2,13 @@
 appended and synced, a batch's asked lines in one append; returns/<number>.parquet holds a finished try's daily post-tax
 returns, written atomically (hpo.core.files); conditions.json holds the in-sample span and caps the tries are scored under,
 written atomically. records() folds the events into one record per try. exclusive_lock
-is the run lock: a file created exclusively that holds the owner's process id; a lock whose process is gone, that holds
-this process's id without this process holding it, or whose live process started after the lock was last written (more than
-two seconds after: a reused id after a restart, read from Windows' creation time, which a clock step can't move; where that
-can't be read a live process stays busy), is taken over, under a guard file created exclusively (`<lock>.takeover`) and
-only if it still holds the text judged stale, with a warning naming the old holder. Given a wait, it retries a busy lock until
-the wait runs out, except one this process already holds."""
+is the run lock: a file that holds the owner's process id from the moment it exists (linked from a temp file, so a run
+killed while taking it leaves no empty lock); a lock whose process is gone, that holds this process's id without this process
+holding it, or whose live process started after the lock was last written (more than two seconds after: a reused id after a
+restart, read from Windows' creation time, which a clock step can't move; where that can't be read a live process stays busy),
+is taken over, under a guard file made the same way (`<lock>.takeover`) and only if it still holds the text judged stale, with
+a warning naming the old holder. Given a wait, it retries a busy lock until the wait runs out, except one this process already
+holds."""
 
 import io
 import json
@@ -78,20 +79,11 @@ def exclusive_lock(path: Path, wait: float = 0.0) -> Iterator[None]:
 def _acquire(path: Path, key: Path) -> None:
     for _ in range(3):
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            pass
+            created = _create_holding_own_pid(path)
         except PermissionError as error:
             raise Busy(f"busy: {path} can't be created ({error}); another run may be holding or removing it") from None
-        else:
+        if created:
             _HELD.add(key)
-            try:
-                _write_own_pid(fd)
-            except BaseException:
-                _HELD.discard(key)
-                with suppress(OSError):
-                    path.unlink()  # ours, created just above: never leave an empty lock behind
-                raise
             return
         try:
             text = path.read_text(encoding="utf-8")
@@ -114,14 +106,13 @@ def _take_over(path: Path, text: str) -> None:
     _clear_guard); when it is stale it is removed instead and the caller tries again."""
     guard = path.with_name(path.name + ".takeover")
     try:
-        fd = os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        _clear_guard(path, guard)
-        return
+        created = _create_holding_own_pid(guard)
     except PermissionError as error:
         raise Busy(f"busy: {guard} can't be created ({error}); another run may be taking {path} over") from None
+    if not created:
+        _clear_guard(path, guard)
+        return
     try:
-        _write_own_pid(fd)
         if path.read_text(encoding="utf-8") != text:
             return  # a newer run took the lock since it was judged stale: it keeps it
         path.unlink()
@@ -136,8 +127,8 @@ def _take_over(path: Path, text: str) -> None:
 
 def _clear_guard(path: Path, guard: Path) -> None:
     """Remove a take-over guard that a crash or a killed run left: one whose process has ended or started after the guard was
-    written (a reused id). A live one is another run's
-    take-over, and one holding no process id may be one being written, so both are busy."""
+    written (a reused id). A live one is another run's take-over, and one holding no process id was left by an older version or
+    by hand, so both are busy."""
     # shortcut: read, then delete. Two runs that find the same dead guard at the same moment can both clear it and both
     # take the lock over; it needs a crash inside a take-over and then two runs starting together. Recorded in
     # doc/hpo/architecture.md section 11.
@@ -163,6 +154,25 @@ def _write_own_pid(fd: int) -> None:
         f.write(str(os.getpid()))
         f.flush()
         os.fsync(f.fileno())
+
+
+def _create_holding_own_pid(path: Path) -> bool:
+    """Create path holding this process's id in one step, so no crash or kill leaves it empty: the id is written to a
+    temporary file next to it, which is then linked to path (renamed on Windows, where a rename never replaces a file).
+    False when path exists. A kill before the link leaves only the temporary file (`.<name>.<pid>.<thread>.tmp`)."""
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        _write_own_pid(os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY))
+        if os.name == "nt":
+            os.rename(temp, path)
+        else:
+            os.link(temp, path)
+    except FileExistsError:
+        return False
+    finally:
+        with suppress(OSError):  # already gone after a rename
+            temp.unlink()
+    return True
 
 
 def _holder(path: Path) -> int | None:

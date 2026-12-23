@@ -308,7 +308,7 @@ class AccountOption(Engine):
         Path("acct").mkdir()
         bad = Path("acct/bad.json")
         bad.write_text(json.dumps({**copy.deepcopy(ACCOUNT_DOC), "heatCap": 0.1}), encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "(?s)acct/bad.json.*unknown key: heatCap"):
+        with self.assertRaisesRegex(ValueError, r"(?s)acct[/\\]bad\.json.*unknown key: heatCap"):
             config.load_account({"account": str(bad)})
         half = Path("acct/half.json")
         half.write_text('{"version": 1, "live":', encoding="utf-8")

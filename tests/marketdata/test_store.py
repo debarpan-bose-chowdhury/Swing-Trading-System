@@ -110,6 +110,28 @@ def test_rename_keeps_one_id(store):
     assert inst.symbol.tolist() == ["NEWNAME"] and inst.listed.tolist() == ["2010-01-04"]  # the earliest listing stays
 
 
+def test_an_etf_whose_isin_changed_keeps_its_series(store):
+    """A fund's ISIN changes on a scheme merger while its symbol stays (ICICIGOLD on the 2007 fill): the same fund house's new ISIN
+    is the same ETF, so its bars go on one series. A company's other security under its symbol is still refused, and another fund
+    house's ISIN still takes a new id."""
+    with store.write("2020-01-01", 1) as w:
+        etf = w.upsert_instruments([equity("ICICIGOLD", isin="INF109KC1NT3")])["ICICIGOLD"]
+        w.upsert_bars(bars("ICICIGOLD", weekdays("2020-01-01", 2)))
+    with store.write("2020-01-03", 2) as w:
+        again = w.upsert_instruments([equity("ICICIGOLD", isin="INF109KB1WY5")])["ICICIGOLD"]
+        w.upsert_bars(bars("ICICIGOLD", ["2020-01-03"]))
+    assert again == etf and store.instruments("equity")["isin"].tolist() == ["INF109KB1WY5"]
+    assert len(store.bars([etf], None, None)) == 3
+    with store.write("2020-01-06", 3) as w:
+        other = w.upsert_instruments([equity("ICICIGOLD", isin="INF200KA1FS1")])["ICICIGOLD"]  # another fund house
+        assert other != etf
+        w.upsert_instruments([equity("ACME", isin="INE111A01011")])
+        with pytest.raises(ValueError, match="give it its own symbol"):
+            w.upsert_instruments([equity("ACME", isin="INE111A02019")])
+    moved = store.issues(kinds=["fund_house_changed"])
+    assert list(moved.symbol) == ["ICICIGOLD"] and "INF200KA1FS1" in moved.detail.iloc[0]
+
+
 def test_link_after_both_exist_merges_into_one_series(store):
     with store.write(None, 1) as w:
         ids = w.upsert_instruments([equity("OLDNAME"), equity("NEWNAME", listed="2020-02-03")])
@@ -454,7 +476,7 @@ def test_holds_lock_while_the_hold_is_open_and_not_taken_over(store):
     assert not store.holds_lock()
 
 
-def test_two_thousand_symbols_a_year_well_under_five_seconds(store):
+def test_two_thousand_symbols_a_year_are_written_and_read_fast(store):
     symbols = [f"S{i:04d}" for i in range(2000)]
     days = weekdays("2020-01-01", 250)
     n = len(symbols) * len(days)
@@ -483,7 +505,7 @@ def test_two_thousand_symbols_a_year_well_under_five_seconds(store):
     took = time.perf_counter() - start
     logging.getLogger(__name__).warning("2,000 x 250 write + read: %.2f s", took)  # shown with the test's result
     assert len(got) == n
-    assert took < 5.0, f"{took:.2f} s"  # about 1.3 s here; the loose bound keeps a busy Beast from flaking
+    assert took < 10.0, f"{took:.2f} s"  # about 1.3 s alone; 6.2 s seen on Windows with other suites running (QA, 23 Dec 2026)
 
 
 # ---------------------------------------------------------------- review fixes: ids, kinds, links and merges

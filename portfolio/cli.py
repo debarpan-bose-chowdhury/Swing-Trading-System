@@ -24,7 +24,7 @@ from pathlib import Path
 
 from portfolio import config
 from portfolio.errors import FAILED, OK, Busy, Gate, Refused, exit_code, parser
-from portfolio.files import read_json, write_text_atomic
+from portfolio.files import located, read_json, write_text_atomic
 
 IST = timezone(timedelta(hours=5, minutes=30))
 LOGGED = ("sync", "export")  # the commands that write: each keeps <home>/logs/portfolio_<command>_<IST date>.log
@@ -160,10 +160,10 @@ def _mail(cfg: dict, env, report, now: datetime) -> None:
     lines = [*report.lines, *([f"FATAL: {report.error}"] if report.error else [])]
     digest = hashlib.sha256(json.dumps([now.date().isoformat(), report.status(), lines]).encode()).hexdigest()
     try:
-        if state.is_file() and (read_json(state) or {}).get("digest") == digest:
+        if state.is_file() and (read_json(located(state)) or {}).get("digest") == digest:
             log.info("the same status and lines as the last mail; not mailed again")
             return
-        mail = (read_json(Path(cfg["mailFile"])) or {}).get("mail")
+        mail = (read_json(located(cfg["mailFile"])) or {}).get("mail")
         sent = send_mail(mail, f"[Portfolio] sync {report.status().upper()} {now.date().isoformat()}",
                          "\n".join([f"Run date: {now.date().isoformat()}", *lines]), os.environ if env is None else env)
         if sent:  # an unsent mail (not set, or SMTP down) leaves the state, so the next run tries again

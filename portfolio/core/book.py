@@ -117,9 +117,10 @@ class Book:
         return max(found, key=lambda e: (e.day, e.key)) if found else None
 
     def dropped_on(self, intent: Event) -> str | None:
-        """The first signal day (a day with a valuation) after the intent's own whose list no longer names its ticker, or None. A
-        later listing would be a newer intent, so the first signal day after the governing one is the day it left the list."""
-        later = sorted(d for d in self.valuations if d > intent.day)
+        """The first rebalance day after the intent's own (a Valued event marked `rebalance`: the day a buy list is published),
+        or None. A later listing of the ticker would be a newer intent, so the first rebalance day after the governing one is the
+        day it left the list. A daily valuation with no new list (no `rebalance`) leaves the window open."""
+        later = sorted(d for d, v in self.valuations.items() if d > intent.day and v.get("rebalance") is True)
         return later[0] if later else None
 
     # --- writing -----------------------------------------------------------------------------------------------

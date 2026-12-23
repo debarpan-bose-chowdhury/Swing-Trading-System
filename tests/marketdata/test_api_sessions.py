@@ -87,7 +87,7 @@ def test_a_reader_that_meets_a_write_waits_then_reads_the_committed_state(tmp_pa
 
         monkeypatch.setattr(duckdb_store.duckdb, "connect", connect)
         got = md.bars(None, LAST, LAST)
-        assert refused and "lock" in refused[0].lower()
+        assert refused and any(s in refused[0].lower() for s in ("lock", "being used by another process"))  # Linux, Windows
         assert child.wait(30) == 0 and child.stdout.read().split() == ["committed"]
         assert len(got) == (market.bars.date == LAST).sum()  # the whole day, never part of it
     finally:

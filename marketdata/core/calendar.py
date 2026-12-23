@@ -18,12 +18,18 @@ class Calendar:
             raise ValueError(f"calendar status must be one of {STATUSES}: {len(bad)} bad entries, e.g. {sample}")
         self.holidays = {d for d, s in days.items() if s == "holiday"}
         self.open = {d for d, s in days.items() if s != "holiday"}
+        self.special = {d for d, s in days.items() if s == "special"}  # a special session (Muhurat, a weekend session): its own hours
 
     def is_trading_day(self, day: date | str) -> bool:
         day = date.fromisoformat(str(day))
         if day.isoformat() in self.open:
             return True
         return day.weekday() < 5 and day.isoformat() not in self.holidays
+
+    def is_special_day(self, day: date | str) -> bool:
+        """Whether day has a special session (status "special"), whose hours may differ from the normal day's, such as the
+        evening Muhurat session."""
+        return date.fromisoformat(str(day)).isoformat() in self.special
 
     def days(self, start: date, end: date) -> list[date]:
         return [start + timedelta(n) for n in range((end - start).days + 1) if self.is_trading_day(start + timedelta(n))]

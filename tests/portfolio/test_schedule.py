@@ -32,8 +32,10 @@ def test_task_xml_settings():
     root = parsed(xml)
     assert root.tag == f"{{{NS['t']}}}Task" and root.get("version") == "1.2"
     triggers = list(root.find("t:Triggers", NS))
-    assert [t.tag.split("}")[1] for t in triggers] == ["CalendarTrigger", "BootTrigger", "LogonTrigger"]
-    daily = triggers[0]
+    assert [t.tag.split("}")[1] for t in triggers] == ["CalendarTrigger", "CalendarTrigger", "BootTrigger", "LogonTrigger"]
+    daily, last = triggers[0], triggers.pop(1)
+    assert text(last, "t:StartBoundary").endswith("T23:58:00+05:30")  # after MCX and NCO close at 23:55
+    assert [c.tag.split("}")[1] for c in last] == ["StartBoundary", "Enabled", "ScheduleByDay"]
     assert text(daily, "t:StartBoundary").endswith("T16:30:00+05:30")  # IST, whatever the PC's own time zone
     assert [c.tag.split("}")[1] for c in daily] == ["Repetition", "StartBoundary", "Enabled", "ScheduleByDay"]
     assert text(daily, "t:Repetition/t:Interval") == "PT30M" and text(daily, "t:Repetition/t:Duration") == "PT7H0M"  # to 23:30
@@ -54,11 +56,14 @@ def test_task_xml_settings():
 
 
 def test_the_layout_is_market_datas_but_for_the_command_and_its_window():
-    """The copy keeps market data's settings: only the command, the start, the retry window and the description differ."""
+    """The copy keeps market data's settings: only the command, the start, the retry window, the description and the 23:58 run differ."""
     marketdata = pytest.importorskip("marketdata.services.schedule")  # in the portfolio's own environment market data's copy is there too
 
     def masked(xml: str) -> list[str]:
         root = parsed(xml)
+        calendar = root.findall("t:Triggers/t:CalendarTrigger", NS)
+        if len(calendar) == 2:  # ours only: the run after the commodity close
+            root.find("t:Triggers", NS).remove(calendar[1])
         for path in ("t:RegistrationInfo/t:Description", "t:Actions/t:Exec/t:Command", "t:Actions/t:Exec/t:Arguments",
                      "t:Triggers/t:CalendarTrigger/t:Repetition/t:Duration", "t:Triggers/t:CalendarTrigger/t:StartBoundary"):
             root.find(path, NS).text = "-"

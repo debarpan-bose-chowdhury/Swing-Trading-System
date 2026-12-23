@@ -40,7 +40,7 @@ record could not explain, and the owner's own trading had no journal. The record
   changes no NAV.
 - **Evening sessions.** Currency (to 17:00), NCDEX (to 21:00) and MCX (to 23:55) trade after the sync's 16:30 start. While
   the record holds such a contract or the day has such a fill, the run is partial before that close, so the scheduled sync
-  runs again every 30 minutes until 23:30 and reads the later fills (the tradebook is the day's only).
+  runs again every 30 minutes until 23:30, and at 23:58, and reads the later fills (the tradebook is the day's only).
 - **Charges.** NSE delivery stays the costsFile's model (the strategy's own sizing model, `app/config/analyst.json`). Every
   other segment comes from the portfolio config's `segmentCosts`, Angel One's published rates
   (angelone.in/exchange-transaction-charges, read 22 Dec 2026), which hold only what differs: the exchange charge by
@@ -57,8 +57,10 @@ record could not explain, and the owner's own trading had no journal. The record
   until such a trade happens).
 - BSE delivery and intraday use the A and B group exchange rate; other BSE groups (and BSE stock options) differ slightly.
   NCDEX agricultural futures are charged CTT though they pay none. Charges are worked out per ticker, side and exchange.
-- An MCX fill between 23:30 (the task's last retry) and 23:55 reaches the record the next day, as a CONTRACT_GAP at an
-  estimated price; a contract opened and closed after 23:30 never does. Each currency and commodity fill also gets a
+- The task runs once more at 23:58, after MCX's and NCO's 23:55 close (QA, 23 Dec 2026). That run reads the tradebook even
+  on a day already synced `ok`, and syncs again only when it has a fill the record does not hold, so a first MCX trade after
+  23:30 is recorded the same day. A trade made after 23:58 reaches the record the next day as a CONTRACT_GAP at an estimated
+  price, and one opened and closed after 23:58 never does. Each currency and commodity fill also gets a
   CHECK_UNITS line until the units are confirmed.
 - A BSE fill whose symbol the store does not know is recorded under its BSE symbol (a BSE_SYMBOL line names it): a stock
   whose BSE symbol differs from its NSE one then shows twice until the reader maps them by ISIN.

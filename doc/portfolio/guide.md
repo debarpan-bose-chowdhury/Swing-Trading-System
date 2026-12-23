@@ -116,8 +116,9 @@ portfolio\.venv\Scripts\python.exe -m portfolio schedule --install
 portfolio\.venv\Scripts\python.exe -m portfolio schedule --show
 ```
 
-The task "Portfolio Sync" runs daily at 16:30 IST and every 30 minutes until 23:30, at start-up and at log-on; a start missed
-while the PC was off runs as soon as it is back. So the day is synced if the PC is on at any point that evening. `--at 17:00`
+The task "Portfolio Sync" runs daily at 16:30 IST and every 30 minutes until 23:30, once more at 23:58, at start-up and at
+log-on; a start missed while the PC was off runs as soon as it is back. The 23:58 run looks at the tradebook even after a good
+sync and records any trade made since, such as an MCX trade after 23:30. So the day is synced if the PC is on at any point that evening. `--at 17:00`
 moves the start; `schedule --remove` deletes the task. The old Ledger stage is gone: delete its task in Task Scheduler
 (`schtasks /Delete /TN "<its name>"`).
 
@@ -221,12 +222,16 @@ start.
 | `AWAITING_STORE` | Angel One shows a new quantity at the same value (a split or bonus) and the store has no action for it yet; nothing booked | Nothing; the store usually catches up within days |
 | `INFERRED_SPLIT` | The store still had nothing after `actionGraceDays`, so a split at Angel One's ratio was booked (source BROKER_AVG); if the store later has the action, the sync replaces this one with it | Nothing; check the ratio if it looks odd |
 | `UNPRICED` | A missing buy with no usable price; nothing booked | Look at the ticker |
-| `SELL_WITHOUT_SIGNAL` | A sale with no open sell order, booked from the strategy part | Move it back with `moves.csv` if it was yours |
+| `SELL_WITHOUT_SIGNAL` | A sale with no open sell order and more than your own part holds; the rest is booked from the strategy part | Move it back with `moves.csv` if it was yours |
 | `EXPIRED` | A contract reached its expiry; closed at Angel One's last price (0 if none) as an ESTIMATED trade | Add the settlement price in `corrections.csv` |
 | `CONTRACT_GAP` | Angel One's net position in a contract differs from the record; booked as an ESTIMATED trade at the last price | Add the real price in `corrections.csv` |
 | `CONTRACT_UNPRICED` | A contract gap with no known price; nothing booked | Look at the contract |
 | `INTRADAY_SHORT_OPEN` | Shares sold intraday and not bought back by the day's end | Check with Angel One |
 | `EVENING SESSION open` | You hold a currency or commodity contract, or traded one today, and its exchange is still open; the run is partial and the task runs again | Nothing |
+| `NSE HOLIDAY` | NSE is closed but Angel One's tradebook had trades (MCX or NCO trade some holiday evenings); they were synced, and the run stays partial so each scheduled run syncs again until 23:58 | Nothing |
+| `SPECIAL SESSION today` | The calendar has a special session today (such as Muhurat in the evening); the run stays partial so each scheduled run syncs again until 23:58 | Nothing |
+| `TRADING SESSION open` | A sync run before the 15:30 close (by hand); the run is partial, so the evening's scheduled sync still reads the rest of the day | Nothing |
+| `HOLDINGS NOT READ` | Angel One's holdings or positions reply has a value the sync can't read; the day's fills are recorded, reconciliation waits; the run is partial | Nothing if it clears on the next run; tell Claude if it repeats |
 | `CHECK_UNITS` | A currency or commodity fill, recorded with its quantity as units | Check the contract note once; tell Claude if it counts lots |
 | `BSE_SYMBOL` | A BSE delivery fill under a symbol the store does not know; recorded on its own, valued at Angel One's price | Tell Claude if it is an NSE stock under another name |
 | `TRADES NOT RECORDED` | Fills on an exchange the sync does not know; the run is partial | Tell Claude, and book them by hand until then |

@@ -284,9 +284,10 @@ exit list: not sold, your call), `CAP_NOT_REACHED:<rupees>`, `NO_CAPITAL`.
 ## 11. Recovery
 
 - **`verify` fails, or a run says the record does not verify.** `risk.sqlite` was edited by hand or damaged. Every write is
-  refused and the live run stops until it verifies. Nothing restores it for you: there is no automatic backup of RISK_HOME, so
-  keep a copy of `risk.sqlite` after each accept (`copy %RISK_HOME%\risk.sqlite D:\Backup\`). With no run going, put the good copy
-  back and run `verify`. With no copy: move the damaged file out of RISK_HOME (keep it), then `python -m risk accept`, which starts
+  refused and the live run stops until it verifies. Every accept and every live run's review leaves a copy in
+  `%RISK_HOME%\backups\risk_<day>.sqlite` (kept 30 days, the newest always), and a failed `verify` names the newest one. With no
+  run going, copy it over `%RISK_HOME%\risk.sqlite` and run `verify`; reviews recorded after that copy are lost (the signal files
+  keep them). With no copy: move the damaged file out of RISK_HOME (keep it), then `python -m risk accept`, which starts
   a new record at version 1. The signal files already written keep the old version number and hash, so the history is not lost.
 - **Restarting after a 0% lock.** Section 5: set `drawdown.restartFrom`, accept, and the next run buys again.
 - **A paper strategy failed.** The live signals are written; the run is marked partial and the digest names the paper strategy and

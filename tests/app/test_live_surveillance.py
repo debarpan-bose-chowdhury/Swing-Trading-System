@@ -175,24 +175,29 @@ class ProbeTests(unittest.TestCase):
         with patch.object(probe, "NseClient", Client), contextlib.redirect_stdout(out):
             code = probe.run(["--check-nse", "--url", "https://x.test/extra.csv"])
         text = out.getvalue()
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)  # a source failed
         self.assertIn("asm: CSV columns: Symbol, Stage", text)
         self.assertIn("gsm: failed", text)
         self.assertIn("url1: CSV columns", text)
         self.assertNotIn("cookie", text.lower())
 
-    def test_probe_stops_when_the_home_page_is_unreachable(self):
-        class Down:
+    def test_a_refused_home_page_still_checks_every_source(self):
+        class HomeRefused:  # NSE's home page often answers 403 while the sources answer
             def __init__(self, *a, **k):
                 pass
 
             def get(self, url):
-                raise OSError("blocked")
+                if url == probe.NSE_HOME:
+                    raise OSError("HTTP 403")
+                return b"Symbol,Stage\nA,1\n"
 
         out = io.StringIO()
-        with patch.object(probe, "NseClient", Down), contextlib.redirect_stdout(out):
-            self.assertEqual(probe.run(["--check-nse"]), 1)
-        self.assertIn("not reachable", out.getvalue())
+        with patch.object(probe, "NseClient", HomeRefused), contextlib.redirect_stdout(out):
+            self.assertEqual(probe.run(["--check-nse"]), 0)
+        text = out.getvalue()
+        self.assertIn("not reachable", text)
+        for name in probe.CANDIDATES:
+            self.assertIn(f"{name}: CSV columns: Symbol, Stage", text)
 
     def test_describe_unparseable_json_falls_back_to_a_csv_header(self):
         self.assertIn("CSV columns", "\n".join(probe.describe("x", b"{not json")))

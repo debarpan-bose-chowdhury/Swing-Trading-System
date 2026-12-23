@@ -9,7 +9,9 @@ instrument of another issuer (the first seven characters of the ISIN) is never r
 new company gets a new id; where the day files carry no ISIN (before about 2011) the same is told by date: an instrument listed, else
 written, on or after the day a link moved its symbol away is a new company. A face-value split keeps the security (issuer and
 security type, the first nine characters: INE009A01013 -> INE009A01021) and the id; another security of the same issuer under the
-same symbol (rights entitlements, type 20) is refused.
+same symbol (rights entitlements, type 20) is refused. A fund's units (INF) are one security per fund house under a symbol: a
+scheme's ISIN changes on a merger while its symbol stays (_same_security); units of another fund house under the symbol get a new
+id and an issue "fund_house_changed".
 Rows resolve by date: a link old -> new on day L sends rows of the old symbol dated before L to new's instrument, and rows dated on
 or after L to the instrument that now holds the old symbol, if one does. Two instruments holding one symbol split its rows: the
 earlier (by listing; a delisted one whose listing is unknown comes first; else by the day the store first saw it,
@@ -157,7 +159,16 @@ def _same_issuer(a: str | None, b: str | None) -> bool:
     return _same_isin_prefix(a, b, 7)
 
 
+FUND_UNITS = "INF"  # the ISIN prefix of a mutual fund's units (ETFs among them)
+
+
 def _same_security(a: str | None, b: str | None) -> bool:
+    """The first nine characters (_same_isin_prefix), but for a fund's units (INF) the fund house alone (the first seven): a fund's
+    nine-character prefix is shared by its other schemes, and a scheme's ISIN changes on a merger or a plan change while its exchange
+    symbol stays (ICICIGOLD, BSLNIFTY and 26 other ETFs on the 2007 fill), so under one symbol a new ISIN of the same fund house is
+    the same ETF, not another security that needs its own symbol."""
+    if a is not None and b is not None and a.startswith(FUND_UNITS) and b.startswith(FUND_UNITS):
+        return _same_isin_prefix(a, b, 7)
     return _same_isin_prefix(a, b, 9)
 
 
@@ -1127,6 +1138,13 @@ class Writer:
                         raise ValueError(
                             f"{inst.symbol} ({inst.kind}) has the ISIN {inst.isin}, another security of the issuer of {idx.rows[iid]['symbol']}"
                             f" (id {iid}, ISIN {other}): give it its own symbol"
+                        )
+                    if other is not None and inst.isin is not None and other.startswith(FUND_UNITS) and inst.isin.startswith(FUND_UNITS):
+                        self._note(
+                            "fund_house_changed",
+                            f"{inst.symbol}: ISIN {other} (id {iid}) and now {inst.isin}, of another fund house: stored as a new instrument;"
+                            " a scheme moved to another fund house keeps its symbol, so its series is split here",
+                            inst.symbol,
                         )
                     reused, iid = iid, None  # a retired symbol another company now uses
             stored = idx.rows.get(iid) if iid is not None else None

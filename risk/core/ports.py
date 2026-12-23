@@ -64,9 +64,10 @@ class Surveillance:
 def _stage(value: object) -> int:
     """An ASM stage as a number; a stage that is not a whole number reads as 0 (unreadable), so one odd row can't stop the review."""
     try:
-        return int(str(value).strip())
+        number = float(str(value).strip())  # "1", "1.0" and 1.0 are stage 1; "II", "1.5" and NaN read as unreadable
     except ValueError:
         return 0
+    return int(number) if number.is_integer() else 0
 
 
 BAND = "BAND"  # the price band list; every other list names stocks under surveillance

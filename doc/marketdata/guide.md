@@ -94,8 +94,18 @@ md backfill
   update or backfill links it. A wrong row fails the step, naming its line, and the step stores nothing in that run.
   `backtest\config\symbol_map.csv` (the old backtest's table) has no date column and is not read.
 
-Then the TRI. The update fetches it from niftyindices.com. If that fails, download the Nifty 50 TRI history as CSV from
-niftyindices.com by hand and import it:
+- The holiday list NSE serves starts in 2011. For the years before, the backfill treats a weekday with no bar in any day file
+  or index file (while the next session has bars) as a holiday and stores it (step `inferredHolidays`, a "holidays: ...
+  inferred" note). A year from 2011 on is never filled this way, nor one that has a calendar day from a source: a failed
+  download of its list is retried instead.
+- An ETF keeps its symbol when the fund house changes its ISIN (a scheme merger), so a new ISIN of the same fund house under
+  that symbol continues the same series. Another fund house's units under the symbol start a new series, with an issue
+  `fund_house_changed`. A company's other security under one symbol is still refused (`instrument_refused`). A day whose bar
+  was left out that way is asked again, once, by the next backfill.
+
+Then the TRI. The backfill fetches its history from niftyindices.com, and each update then adds the new sessions. The site
+has two addresses for it: the one that answers is asked first from then on, and the log has a warning for each that failed,
+with what it answered. If both fail, download the Nifty 50 TRI history as CSV from niftyindices.com by hand and import it:
 
 ```
 md import-tri <path to the CSV>
@@ -184,8 +194,10 @@ The scheduled task reports busy and behind to Task Scheduler as 0, because a res
 1. **`md status`**: the verdict, the last run and why it is behind or failed.
 2. **The run log**, `<home>\logs\marketdata_<command>_<YYYY-MM-DD>.log` (one file per command and IST day, e.g.
    `marketdata_update_2026-12-14.log`). `update`, `backfill`, `verify`, `import-tri` and `clear-refusal` append to theirs: a
-   "started" line, the progress, the summary, the real exit code (and "reported to Task Scheduler as 0" when that differs), and
-   the traceback of anything unexpected, which the console shows as one line. A config or credentials file that fails to load
+   "started" line, each step's start and end ("step dailyBars: started", "step dailyBars: done in 812 s"), a long pass's
+   count of items started at most once a minute ("dailyBars: 1200 of 4747 (2012-07-03)"), the summary, the real exit code
+   (and "reported to Task Scheduler as 0" when that differs), and the traceback of anything unexpected, which the console
+   shows as one line. A config or credentials file that fails to load
    is logged there too. `check`, `status` and `schedule` write no log: an unexpected error's traceback follows its one line on
    the console (as it does when a log can't be opened), so copy it from there. Older versions wrote
    one `marketdata.log`; it is no longer written and can be deleted.

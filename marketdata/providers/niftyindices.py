@@ -1,14 +1,18 @@
 """niftyindices.com: the Nifty 50 total return index (TRI), from its website and from the hand-downloaded CSV.
 
-No code in the repo calls the website: TRI_URL, the request (a "cinfo" string with name, startDate and endDate as dd-Mon-yyyy) and the
-answer ({"d": "<JSON text of rows with Date and TotalReturnsIndex>"}) follow the site's known historical-data endpoint and are
-unconfirmed until the first live run on Beast. The range is asked a year at a time. import_tri_csv is the fallback, a port of
-the old prep stage's read_benchmark: the same columns, date formats, preference and refusals, with ValueError for its BadInput.
+The request (a "cinfo" string with name, startDate and endDate as dd-Mon-yyyy) follows the site's historical-data endpoint. The
+answer is the rows (Date and TotalReturnsIndex), either as a plain JSON list, as the site answered on Beast on 22 Dec 2026
+(labelled text/html, newest first), or wrapped as {"d": "<JSON text of the rows>"}, the older ASP.NET form. Its address moved: on
+Beast (22 Dec 2026) the old Backpage.aspx address answered with a page, not JSON; maintained clients (BharatFinTrack) use Backpage
+without .aspx. TRI_URLS are tried in order, and the first that answers is asked first from then on. The range is asked a year at a
+time. import_tri_csv is the fallback, a port of the old prep stage's read_benchmark: the same columns, date formats, preference and
+refusals, with ValueError for its BadInput.
 
 The name asked is the index's own (e.g. NIFTY 50); the TRI_COLS frame carries it in the index column.
 """
 
 import json
+import logging
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -16,12 +20,14 @@ from pathlib import Path
 import pandas as pd
 
 from marketdata.core.models import TRI_COLS, SourceLimits
-from marketdata.errors import SourceError
+from marketdata.errors import BodyError, Paused, RateLimited, SourceError
 from marketdata.providers.http import HttpClient
+
+log = logging.getLogger(__name__)
 
 NAME = "niftyindices"
 SITE = "https://www.niftyindices.com"
-TRI_URL = SITE + "/Backpage.aspx/getTotalReturnIndexString"
+TRI_URLS = (SITE + "/Backpage/getTotalReturnIndexString", SITE + "/Backpage.aspx/getTotalReturnIndexString")  # the current address first
 HEADERS = {
     "Content-Type": "application/json; charset=UTF-8",
     "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -44,6 +50,7 @@ class NiftyIndices:
     def __init__(self, http: HttpClient, *, limits: SourceLimits | None = None):
         self.http = http
         self.limits = limits or SourceLimits(calls_per_second=1.0)
+        self.urls = list(TRI_URLS)  # the address that answered moves to the front
 
     def tri(self, name: str, start: str, end: str) -> pd.DataFrame:
         """TRI_COLS for name's total return index, start to end inclusive, ascending."""
@@ -61,17 +68,71 @@ class NiftyIndices:
 
     def _chunk(self, name: str, first: date, stop: date) -> pd.DataFrame:
         info = {"name": name, "startDate": f"{first:%d-%b-%Y}", "endDate": f"{stop:%d-%b-%Y}", "indexName": name}
-        answer = self.http.post_json(TRI_URL, {"cinfo": json.dumps(info).replace('"', "'")}, HEADERS)
-        if not isinstance(answer, dict) or "d" not in answer:
-            raise SourceError(NAME, "TRI answer has no 'd'")
+        answer = self._post({"cinfo": json.dumps(info).replace('"', "'")})
         try:
-            rows = json.loads(answer["d"]) if isinstance(answer["d"], str) else answer["d"]
+            rows = _rows(answer)
             dates = [_date(str(r["Date"])) for r in rows]
             values = pd.to_numeric(pd.Series([str(r["TotalReturnsIndex"]) for r in rows], dtype=object).str.replace(",", ""), errors="coerce")
         except (ValueError, KeyError, TypeError) as exc:
             raise SourceError(NAME, f"TRI answer unreadable: {type(exc).__name__}") from None
         df = _frame(name, dates, values.to_numpy(dtype=float))
         return df[(df.date >= first.isoformat()) & (df.date <= stop.isoformat()) & (df.value > 0)]
+
+    def _post(self, body: dict) -> dict | list:
+        """The answer of the first of self.urls that answers with JSON body_error accepts (a list of objects, or a dict holding "d"); a rate limit
+        or a pause is raised at once (another address won't help). Each failure is logged with the address and what the answer held;
+        when none answers, one SourceError names each."""
+        errors = []
+        for url in list(self.urls):
+            try:
+                answer = self.http.post_json(url, body, HEADERS)
+                error = body_error(answer)  # also checked here, in case the HttpClient was built without the hook
+                if error:
+                    raise BodyError(NAME, error)
+            except (RateLimited, Paused):
+                raise
+            except BodyError as exc:  # the hook's reason is the body's, without the address; "not JSON" already names it
+                http = f" (HTTP {exc.status})" if exc.status and exc.status >= 400 else ""
+                errors.append(exc.reason if exc.reason.startswith("POST ") else f"POST {url}{http}: {exc.reason}")
+                log.warning("TRI address failed: %s", errors[-1])
+                continue
+            except SourceError as exc:  # its reason names the address
+                errors.append(exc.reason)
+                log.warning("TRI address failed: %s", exc.reason)
+                continue
+            if url != self.urls[0]:
+                log.info("TRI address %s answered; it is asked first from now on", url)
+            self.urls.remove(url)
+            self.urls.insert(0, url)
+            return answer
+        raise SourceError(NAME, "; ".join(errors))
+
+
+def body_error(data: object) -> str | None:
+    """HttpClient's body_error hook: None for an answer that carries rows (a list of objects, or a dict holding "d"), else "TRI
+    answer has no rows" and what it holds (its keys and, from an ASP.NET error answer, its Message: the site's own text, on one line and cut
+    short), so the call is recorded as an error."""
+    if isinstance(data, list) and all(isinstance(r, dict) for r in data) or isinstance(data, dict) and "d" in data:
+        return None
+    if isinstance(data, list):
+        return f"TRI answer has no rows (a list of {', '.join(sorted({type(r).__name__ for r in data}))})"
+    if not isinstance(data, dict):
+        return f"TRI answer has no rows (a {type(data).__name__})"
+    keys = ", ".join(sorted(_line(k, 40) for k in data)[:8])
+    message = data.get("Message")
+    return f"TRI answer has no rows (keys {keys}" + (f"; Message: {_line(message, 160)})" if message else ")")
+
+
+def _rows(answer: dict | list) -> list:
+    """The rows of an answer body_error accepted: the list itself, or its "d" (JSON text, or the rows)."""
+    if isinstance(answer, list):
+        return answer
+    return json.loads(answer["d"]) if isinstance(answer["d"], str) else answer["d"]
+
+
+def _line(text: object, cut: int) -> str:
+    """text on one line (a site's text can hold line breaks) and cut to `cut` characters."""
+    return " ".join(str(text).split())[:cut]
 
 
 def import_tri_csv(path: Path, name: str = "NIFTY 50") -> pd.DataFrame:

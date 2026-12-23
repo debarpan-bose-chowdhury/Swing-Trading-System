@@ -133,6 +133,34 @@ def _to_iso(dates: pd.Series, fmt: str) -> pd.Series:
         return pd.to_datetime(dates, format=fmt.replace("%Y", "%y")).dt.strftime("%Y-%m-%d")
 
 
+INDEX_DATE_FORMATS = ("%d-%m-%Y", "%d/%m/%Y")  # the files' own layout first; some years wrote dd/mm/yyyy
+MONTH_FIRST = ("%m-%d-%Y", "%m/%d/%Y")
+
+
+def _file_date(text: pd.Series, day: str) -> None:
+    """Checks that an index file's date column is day (two-digit years too): most files write dd-mm-yyyy, 2014-06-09 and 2015-03-24
+    wrote dd/mm/yyyy, and 2023-04-06 wrote 04-06-2023, month first. Month first is read only when the file's date read day first
+    falls on a weekend (no session: so not another day's file) or isn't a date. ValueError names the dates as read day first when
+    nothing gives day."""
+    first = None
+    for fmt in INDEX_DATE_FORMATS:
+        try:
+            dates = set(_to_iso(text, fmt))
+        except ValueError:
+            continue
+        if dates == {day}:
+            return
+        first = first if first is not None else dates
+    if first is None or all(date.fromisoformat(d).weekday() >= 5 for d in first):
+        for fmt in MONTH_FIRST:
+            try:
+                if set(_to_iso(text, fmt)) == {day}:
+                    return
+            except ValueError:
+                continue
+    raise ValueError(f"index file for {day} holds dates {sorted(first)[:3] if first else sorted(set(text))[:3]}")
+
+
 def _numbers(col: pd.Series) -> np.ndarray:
     return pd.to_numeric(col.str.replace(",", "", regex=False), errors="coerce").to_numpy(np.float64)
 
@@ -178,9 +206,8 @@ def parse_index(text: bytes, day: str) -> pd.DataFrame:
     missing = [v for k, v in INDEX_COLS.items() if k not in ("change", "volume", "turnover") and v not in df.columns]
     if missing:
         raise ValueError(f"columns not found in the index file: {', '.join(missing)} (file has {list(df.columns)[:12]})")
-    dates = _to_iso(df[INDEX_COLS["date"]].str.strip(), "%d-%m-%Y") if len(df) else pd.Series([], dtype=object)
-    if len(df) and set(dates) != {day}:
-        raise ValueError(f"index file for {day} holds dates {sorted(set(dates))[:3]}")
+    if len(df):
+        _file_date(df[INDEX_COLS["date"]].str.strip(), day)
 
     def col(key: str) -> np.ndarray:
         name = INDEX_COLS[key]
