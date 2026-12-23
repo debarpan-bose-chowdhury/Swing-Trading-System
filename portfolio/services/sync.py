@@ -1,15 +1,18 @@
 """The daily sync of the live portfolio with Angel One (design §6.5, steps 1-8). It never places an order: the broker client
 is read-only. One run writes all its events, its run row and the book's snapshot in one transaction, so a crash adds nothing.
 
-1. Under the writer lock; a non-trading day or a day already synced is skipped (unless --force).
+1. Under the writer lock, on now's IST day; a non-trading day or a day already synced is skipped (unless --force). From here
+   any error leaves a failed run row for the risk gate; a run before the 15:30 close is partial (the evening's sync still runs).
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); each raw reply is kept in
    <home>/snapshots/<kind>_<day>.json.
 3. First sync only: SEED buys from the seed file.
 4. Cash flows from cash_flows.csv; corporate actions from the market data store for the held tickers over a window that
    reaches back the grace (ADR 0009); on the first sync, the seeded tickers' actions with that day as their ex-date (the seed
    cannot show them yet). A split or bonus with no lot bought before its ex-date is skipped: it would scale nothing.
-5. Today's fills of every instrument (ADR 0012): delivery shares on NSE or BSE routed to a part; intraday trades and contracts
-   to the own part; charges per (ticker, side) group at the segment's rates, split by value. An intraday buy still open at
+5. Today's fills of every instrument (ADR 0012), oldest fill first: delivery shares on NSE or BSE routed to a part, buys and
+   sales alike split fill by fill (core.routing); intraday trades and contracts to the own part; charges per (ticker, side)
+   group at the segment's rates, split by value (on a rerun the same day a booked fill keeps its charges and the new ones
+   share the rest). An intraday buy still open at
    the day's end was converted to delivery and joins the own part's shares.
 6. Moves and corrections from <home>/inputs.
 7. Contracts that have expired are closed at Angel One's last price (ESTIMATED, for a correction). Reconcile, only when the
@@ -28,7 +31,7 @@ import logging
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from portfolio.adapters.angelone import (
@@ -45,7 +48,7 @@ from portfolio.core import instruments
 from portfolio.core.events import Event
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.reconcile import close_expired, reconcile, reconcile_contracts
-from portfolio.core.routing import route_sell, split_buy
+from portfolio.core.routing import split_buy, split_sell
 from portfolio.files import write_text_atomic
 from portfolio.services import exports, inputs
 from portfolio.store import replay
@@ -54,6 +57,9 @@ from portfolio.store.sqlite import writer_lock
 PORTFOLIO = inputs.PORTFOLIO
 FETCH_ORDER = ("tradebook", "positions", "holdings")
 COMMAND = "sync"
+IST = timezone(timedelta(hours=5, minutes=30))  # the record's days are IST days
+EQUITY_CLOSE = "15:30"  # NSE and BSE equity: a sync before it sees a tradebook that is not final yet
+LAST_TRIGGER = "23:58"  # the scheduled task's last run of the day (services.schedule), after the latest SESSION_CLOSE
 
 
 @dataclass
@@ -95,6 +101,11 @@ class _Run:
         if self.book.pending:
             self.book.close_session()
             self.flags += self.book.flags
+
+
+def _part_keys(key: str) -> tuple[str, ...]:
+    """The keys a fill's events can carry: the fill's own (its first part, the strategy's when split) and the own part's."""
+    return key, f"{key}-OWN"
 
 
 def last_synced(store: EventStore, before: str | None = None) -> str | None:
@@ -210,25 +221,66 @@ def housekeeping(home: Path, today: date, cfg: dict) -> None:
 def sync(cfg: dict, now: datetime, log: logging.Logger, report, args, broker, market, store: EventStore, charges) -> None:
     """One sync of the live portfolio on now's day. broker: AngelOne (or a fake); market: adapters.marketdata.StoreActions;
     charges: core.charges.Charges. The caller opens and closes the store."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("sync: now must carry its time zone (the record's day is the IST day)")
+    now = now.astimezone(IST)
     home, today = Path(cfg["home"]), now.date().isoformat()
     with writer_lock(home):
         _sync(cfg, now, today, home, log, report, args, broker, market, store, charges)
 
 
 def _sync(cfg, now, today, home, log, report, args, broker, market, store, charges) -> None:
-    if not getattr(args, "force", False) and (not market.is_trading_day(today) or synced_ok(store, today)):
-        log.info("%s: not a trading day or already synced; nothing to do", today)
-        report.quiet = True
-        return
     started = now.isoformat(timespec="seconds")
     run_id = f"{COMMAND}-{started}-{uuid.uuid4().hex[:6]}"  # a forced rerun in the same second is its own run
-    known = market.symbols()
     lines = report.lines
 
     def record(events, status: str, summary: dict, snapshot=None) -> list[Event]:
         finished = datetime.now(now.tzinfo).isoformat(timespec="seconds")
         return store.append(events, RunRecord(run_id, COMMAND, started, finished, status, {"day": today, **summary}), snapshot)
 
+    try:  # any error from here on (the store, the broker, a reply, the record) leaves a failed run row for the risk gate
+        if not getattr(args, "force", False) and (not market.is_trading_day(today) or synced_ok(store, today)):
+            log.info("%s: not a trading day or already synced; nothing to do", today)
+            report.quiet = True
+            return
+        known = market.symbols()
+        fetched = _fetch(home, today, started, log, report, broker, record)
+        if fetched is None:
+            return
+        try:
+            fills = tradebook_rows(fetched["tradebook"], today, known) if "tradebook" in fetched else []
+        except ValueError as e:  # the raw reply is kept for the probe and the parser fix
+            report.error = str(e)
+            record([], "failed", {"error": str(e)})
+            return
+        if skipped := unknown_exchanges(fetched.get("tradebook", [])):
+            lines.append(f"TRADES NOT RECORDED on {', '.join(skipped)}: an exchange this sync does not know; book them by hand")
+            report.partial = True
+        # without the day's fills, holdings would turn today's trades into missed ones, and a retry would then book them twice
+        observed = contracts = None
+        try:
+            if "holdings" in fetched and "tradebook" in fetched:
+                observed = observed_positions(fetched["holdings"], fetched.get("positions", []), cfg["observedQtyFields"], known)
+            if "positions" in fetched and "tradebook" in fetched:
+                contracts = observed_contracts(fetched["positions"])
+        except ValueError as e:  # a holdings or positions reply that doesn't read only skips reconciling: the fills still count
+            observed = contracts = None
+            lines.append(f"HOLDINGS NOT READ ({e}): the day's fills are recorded; reconciliation waits for a reply that reads")
+            report.partial = True
+        _record(cfg, today, now.strftime("%H:%M"), home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record)
+    except Exception as e:
+        report.error = report.error or f"{e}" or repr(e)
+        try:  # the risk gate reads this row (unless the run was recorded before the error, in its exports or backup)
+            if not any(r.id == run_id for r in store.runs(COMMAND)):
+                record([], "failed", {"error": report.error})
+        except Exception as again:  # the first error is the one to report
+            log.warning("the failed run row was not written: %r", again)
+        raise
+
+
+def _fetch(home: Path, today: str, started: str, log, report, broker, record) -> dict | None:
+    """endpoint -> rows of each endpoint that answered (each raw reply kept in snapshots/); None when the login failed (its
+    failed run row written). One endpoint's failure, of any kind, leaves it out and the others are still fetched."""
     fetched, failed = {}, []
     try:
         broker.login()
@@ -239,41 +291,23 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
                 failed.append(f"{name} ({e.code})")
                 log.warning("%s fetch failed: %r", name, e.code)
                 continue
+            except LoginFailed:  # a failed re-login mid-fetch fails the run, as the first login does
+                raise
+            except Exception as e:  # noqa: BLE001 - an unexpected reply is that endpoint failing; the others still count
+                failed.append(f"{name} ({type(e).__name__})")
+                log.warning("%s fetch failed: %s", name, type(e).__name__)
+                continue
             snap = {"fetchedAt": started, "endpoint": name, "rows": fetched[name]}
             write_text_atomic(home / "snapshots" / f"{name}_{today}.json", json.dumps(snap))
     except LoginFailed as e:
         report.error = str(e)
         record([], "failed", {"error": str(e)})
-        return
+        return None
     finally:
         broker.logout()
-    lines.append("Fetched: " + ", ".join(n for n in FETCH_ORDER if n in fetched) + (f"; FAILED: {', '.join(failed)}" if failed else ""))
+    report.lines.append("Fetched: " + ", ".join(n for n in FETCH_ORDER if n in fetched) + (f"; FAILED: {', '.join(failed)}" if failed else ""))
     report.partial = bool(failed)
-
-    try:
-        fills = tradebook_rows(fetched["tradebook"], today, known) if "tradebook" in fetched else []
-        # without the day's fills, holdings would turn today's trades into missed ones, and a retry would then book them twice
-        observed = observed_positions(fetched["holdings"], fetched.get("positions", []), cfg["observedQtyFields"], known) \
-            if "holdings" in fetched and "tradebook" in fetched else None
-        contracts = observed_contracts(fetched["positions"]) if "positions" in fetched and "tradebook" in fetched else None
-        if skipped := unknown_exchanges(fetched.get("tradebook", [])):
-            lines.append(f"TRADES NOT RECORDED on {', '.join(skipped)}: an exchange this sync does not know; book them by hand")
-            report.partial = True
-    except ValueError as e:  # the raw reply is kept for the probe and the parser fix
-        report.error = str(e)
-        record([], "failed", {"error": str(e)})
-        return
-
-    try:
-        _record(cfg, today, now.strftime("%H:%M"), home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record)
-    except Exception as e:
-        report.error = f"{e}" or repr(e)
-        try:  # the risk gate reads this row (unless the run was recorded before the error, in its exports or backup)
-            if not any(r.id == run_id for r in store.runs(COMMAND)):
-                record([], "failed", {"error": report.error})
-        except Exception as again:  # the first error is the one to report
-            log.warning("the failed run row was not written: %r", again)
-        raise
+    return fetched
 
 
 def _record(cfg, today, now_hhmm, home, log, report, market, store, charges, fills, observed, contracts, known, run_id, record) -> None:
@@ -333,28 +367,37 @@ def _record(cfg, today, now_hhmm, home, log, report, market, store, charges, fil
 
     ignore = frozenset(cfg["ignoreSymbols"])
     groups: dict[tuple[str, str, str], list[dict]] = {}
-    for f in fills:  # charges per exchange: one order goes to one exchange
-        groups.setdefault((f["ticker"], f["side"], f.get("exchange", "NSE")), []).append(f)
+    for f in sorted(fills, key=lambda f: (f["fill_time"] == "", f["fill_time"], f["key"])):  # oldest first (untimed last): they meet the signal first
+        groups.setdefault((f["ticker"], f["side"], f.get("exchange", "NSE")), []).append(f)  # charges per exchange: an order goes to one
     without_signal = set()
     next_day = market.next_trading_day
     for (ticker, side, _), rows in sorted(groups.items(), key=lambda kv: (kv[0][1] != "BUY", kv[0])):  # buys first, as a session settles
         delivery = instruments.is_delivery(ticker)  # an intraday trade or a contract is always the own part's
-        if side == "SELL":
-            part, flags = route_sell(ticker, today, book, ignore) if delivery else ("own", [])
-            without_signal.update(flags)
-        for f, cost in zip(rows, charges.group(side, rows), strict=True):
-            if f["key"] in run.stored:  # booked by an earlier run today: rebuilt in the parts chosen then, so a changed fact is refused
-                parts = [(run.stored[k].part, int(run.stored[k].get("qty"))) for k in (f["key"], f"{f['key']}-OWN") if k in run.stored]
-            elif side == "BUY":  # a buy above the signal's quantity is split: the strategy part keeps the fill's key, the rest is "<key>-OWN"
-                parts = split_buy(book, ticker, today, f["qty"], next_day, ignore) if delivery else [("own", f["qty"])]
+        # a fill an earlier run today booked keeps its parts and charges (its facts are still compared); new fills share the rest
+        booked = [sum(float(run.stored[k].get("charges")) for k in _part_keys(f["key"]) if k in run.stored) if f["key"] in run.stored else None
+                  for f in rows]
+        for f, cost in zip(rows, charges.group(side, rows, booked), strict=True):
+            if f["key"] in run.stored:  # rebuilt as booked then, so a changed fact (quantity, price, time, order) is refused
+                parts = [(run.stored[k].part, int(run.stored[k].get("qty")), float(run.stored[k].get("charges")))
+                         for k in _part_keys(f["key"]) if k in run.stored]
+                if sum(n for _, n, _ in parts) != f["qty"]:
+                    raise ValueError(f"event {f['key']!r} of {PORTFOLIO!r} is already recorded with other values: nothing written "
+                                     f"(the record has {sum(n for _, n, _ in parts)} shares, Angel One now reports {f['qty']})")
             else:
-                parts = [(part, f["qty"])]
-            lead = cost if len(parts) == 1 else round(cost * parts[0][1] / f["qty"], 2)
+                if not delivery:
+                    split = [("own", f["qty"])]
+                elif side == "BUY":  # above the signal's quantity: the strategy part keeps the fill's key, the rest is "<key>-OWN"
+                    split = split_buy(book, ticker, today, f["qty"], next_day, ignore)
+                else:
+                    split, flags = split_sell(book, ticker, today, f["qty"], ignore)
+                    without_signal.update(flags)
+                lead = cost if len(split) == 1 else round(cost * split[0][1] / f["qty"], 2)
+                parts = [(p, n, lead if i == 0 else cost - lead) for i, (p, n) in enumerate(split)]
             # NSE delivery fills keep their payload as before (a same-day rerun across this change compares equal)
             extra = {} if (f.get("segment"), f.get("exchange")) in (("DELIVERY", "NSE"), (None, None)) else \
                 {k: f[k] for k in ("exchange", "segment", "expiry") if f.get(k)}
-            for i, (p, n) in enumerate(parts):
-                share, value = (lead if i == 0 else cost - lead), n * f["price"]
+            for i, (p, n, share) in enumerate(parts):
+                value = n * f["price"]
                 run.add(Event(PORTFOLIO, p, today, "Buy" if side == "BUY" else "Sell", f["key"] if i == 0 else f"{f['key']}-{p.upper()}",
                               {"ticker": ticker, "qty": n, "price": f["price"], "charges": share,
                                "cashDelta": -(value + share) if side == "BUY" else value - share, "fillTime": f["fill_time"],
@@ -404,10 +447,14 @@ def _record(cfg, today, now_hhmm, home, log, report, market, store, charges, fil
     else:
         lines.append("Holdings or tradebook not fetched: reconciliation skipped; a retry today, or the next sync, reconciles")
     late = evening_open(run.book, fills, now_hhmm)
-    if late:  # their tradebook is final only after their own close: the scheduled sync runs again until 23:30
-        lines.append(f"EVENING SESSION open on {', '.join(late)}: trades after this sync are read by the next one today (until 23:30); "
-                     "any after that reach the record as a gap the next day")
-    report.partial = report.partial or bool(held_back) or observed is None or bool(late)
+    if late:  # their tradebook is final only after their own close: the scheduled sync runs again until LAST_TRIGGER
+        lines.append(f"EVENING SESSION open on {', '.join(late)}: trades after this sync are read by the next one today (until "
+                     f"{LAST_TRIGGER}); any after that reach the record as a gap the next day")
+    early = now_hhmm < EQUITY_CLOSE
+    if early:  # a sync by hand in market hours: partial, so the evening's scheduled sync still runs and reads the rest of the day
+        lines.append(f"TRADING SESSION open: synced at {now_hhmm} IST, before the {EQUITY_CLOSE} close; the evening's sync reads the "
+                     "rest of the day's trades")
+    report.partial = report.partial or bool(held_back) or observed is None or bool(late) or early
     gaps = [d for d in _days_between(prev, today) if market.is_trading_day(d)] if prev else []
     if gaps:
         lines.append("Trading days with no sync (their fills were never fetched; reconcile books them): " + ", ".join(gaps))

@@ -102,8 +102,8 @@ that the lot quantities add up to the position after every session.
 ## 6. The daily sync
 
 `portfolio.services.sync.sync`, under the writer lock, called by `python -m portfolio sync`. Its own Task Scheduler task
-(`python -m portfolio schedule`, ADR 0010) runs `sync --scheduled` daily from 16:30 IST every 30 minutes until 23:30, at
-start-up and at log-on, so a day is synced at least once if the PC is on that evening; the CLI mails the lines.
+(`python -m portfolio schedule`, ADR 0010) runs `sync --scheduled` daily from 16:30 IST every 30 minutes until 23:30, once more at
+23:58 (after MCX's 23:55 close), at start-up and at log-on, so a day is synced at least once if the PC is on that evening; the CLI mails the lines.
 
 1. Skip a non-trading day or a day already synced (unless forced).
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply.
@@ -117,10 +117,14 @@ start-up and at log-on, so a day is synced at least once if the PC is on that ev
    (`core/routing.py`): a buy is the strategy part's while the stock is on
    its buy list and for 1 trading day after the signal that drops it, up to the quantity the newest listing asks for; shares above that,
    and any buy with no listing, are your own part's (a fill split in two keeps its key for the strategy share and adds
-   `-OWN` for the rest). A sale comes from the strategy part when an open sell order names it, else from your own part if it
-   holds it, else from the strategy part, flagged. Intraday trades (`INTRADAY:<symbol>`) and contracts
+   `-OWN` for the rest). A sale is split the same way, fill by fill: the strategy
+   part up to what its open sell orders still ask for (and no more than it holds), then your own part up to what it holds,
+   then the rest from the strategy part, flagged SELL_WITHOUT_SIGNAL when no sell order names it. Fills are routed oldest
+   first, by fill time, whatever order Angel One lists them in. A buy list ends a stock's buy window only on a rebalance day
+   (a Valued event with `rebalance: true`, which the risk run writes on a day with weekly targets), not on a daily valuation. Intraday trades (`INTRADAY:<symbol>`) and contracts
    (`<exchange>:<tradingsymbol>`) go to your own part and may go short; an intraday buy left open was converted to delivery
-   and joins your own part's shares. Charges per (ticker, day, side) group at the segment's rates, split by value. A missed
+   and joins your own part's shares. Charges per (ticker, day, side) group at the segment's rates, split by value; on a second run the same
+   day, a fill already booked keeps its charges and the new fills share the group's total less what is booked (not below 0). A missed
    buy found by reconcile is routed the same way.
 6. Moves and corrections from the input files.
 7. Contracts that have expired are closed at Angel One's last price, ESTIMATED (`close_expired`); open contracts are

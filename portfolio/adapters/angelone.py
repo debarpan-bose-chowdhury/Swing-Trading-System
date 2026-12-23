@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import random
 import re
 import struct
@@ -98,8 +99,10 @@ class AngelOne:
             data = r.json()
         except ValueError:
             raise BrokerError("RATE_LIMITED" if RATE_TEXT in r.text.lower() else f"HTTP_{r.status_code}", route) from None
-        if not isinstance(data, dict) or not data.get("status"):
-            raise BrokerError(str((data or {}).get("errorcode") or f"HTTP_{r.status_code}"), route)
+        if not isinstance(data, dict):  # JSON but not an object (a list, a text, a number): not a SmartAPI reply
+            raise BrokerError("NOT_AN_OBJECT", route)
+        if not data.get("status"):
+            raise BrokerError(str(data.get("errorcode") or f"HTTP_{r.status_code}"), route)
         return data.get("data")
 
     def _call(self, route: str, body: dict | None = None):
@@ -155,10 +158,16 @@ class AngelOne:
 
     # --- read endpoints --------------------------------------------------------------------------------------
     def _rows(self, route: str) -> list[dict]:
+        """The reply's rows: a list of objects, or a getAllHolding-style object with its list under "holdings"; no data is no rows.
+        Anything else is BrokerError NOT_A_LIST, so the sync counts that endpoint as failed and still fetches the others."""
         data = self._call(route)
         if isinstance(data, dict) and isinstance(data.get("holdings"), list):  # getAllHolding-style wrapper
             data = data["holdings"]
-        return list(data or [])
+        if data is None or data == "":
+            return []
+        if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+            raise BrokerError("NOT_A_LIST", route)
+        return data
 
     def holdings(self) -> list[dict]:
         return self._rows("holdings")
@@ -175,6 +184,41 @@ class AngelOne:
 
 # --- reading the replies ---------------------------------------------------------------------------------------
 SERIES_SUFFIX = re.compile(r"-[A-Z]{2}$")  # Angel One trading symbols carry the series, e.g. TATASTEEL-EQ
+
+
+def number(row: dict, field: str, what: str, *, whole: bool = False, above_zero: bool = True, zero: bool = False) -> float:
+    """row[field] as a finite number: ValueError naming what (the row) and the field for one that is missing, not a number,
+    infinite or NaN, below 0 (or at 0 unless zero), or, when whole, not a whole number. above_zero False allows any sign (a net
+    quantity)."""
+    v = row.get(field)
+    try:
+        if isinstance(v, bool) or v is None or v == "":
+            raise TypeError
+        x = float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what}: {field} is {v!r}, not a number") from None
+    if not math.isfinite(x):
+        raise ValueError(f"{what}: {field} is {v!r}, not a finite number")
+    if above_zero and (x < 0 or (x == 0 and not zero)):
+        raise ValueError(f"{what}: {field} is {v!r}, not a number above 0")
+    if whole and x != int(x):
+        raise ValueError(f"{what}: {field} is {v!r}, not a whole number")
+    return x
+
+
+def text(row: dict, field: str, what: str) -> str:
+    """row[field] as non-empty text: ValueError naming what and the field otherwise."""
+    v = row.get(field)
+    if v is None or isinstance(v, (bool, dict, list)) or not str(v).strip():
+        raise ValueError(f"{what}: {field} is {v!r}, not a name")
+    return str(v).strip()
+
+
+def _fields_on_every_row(kind: str, rows: list[dict]) -> None:
+    """ValueError naming the first row of kind (holdings, positions) that lacks a field the readers rely on (EXPECTED)."""
+    for i, r in enumerate(rows, 1):
+        if missing := [f for f in EXPECTED[kind] if f not in r]:
+            raise ValueError(f"{kind} row {i}: field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
 
 
 def nse_symbol(tradingsymbol: str, known: Container[str]) -> str:
@@ -201,18 +245,25 @@ def tradebook_rows(rows: list[dict], day: str, known: Container[str]) -> list[di
     hash of the order id, time, quantity and price when it has none, so a rerun finds the same fill. Two fills with no id and the
     same order, time, quantity and price get one key and the second is skipped; reconcile then books the shares. A row of an
     exchange this reader does not know is left out (named by the sync's digest through `unknown_exchanges`)."""
-    if rows and (missing := [f for f in EXPECTED["tradebook"] if f not in rows[0]]):
-        raise ValueError(f"tradebook field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
     fills = []
-    for r in rows:
+    for i, r in enumerate(rows, 1):
+        if missing := [f for f in EXPECTED["tradebook"] if f not in r]:  # every row: a later one can lack a field too
+            raise ValueError(f"tradebook row {i}: field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
         exchange = str(r["exchange"]).upper()
         if exchange not in (*instruments.EQUITY_EXCHANGES, *instruments.DERIVATIVE_EXCHANGES):
             continue
+        what = f"tradebook row {i} (fill {r['fillid'] or '-'}, order {r['orderid'] or '-'})"
+        text(r, "tradingsymbol", what)
+        side = str(r["transactiontype"] or "").upper()
+        if side not in ("BUY", "SELL"):
+            raise ValueError(f"{what}: transactiontype is {r['transactiontype']!r}, not BUY or SELL")
         ticker, exchange, delivery = ticker_of(r, known)
-        qty, price, when = int(float(r["fillsize"])), float(r["fillprice"]), str(r["filltime"] or "")
+        price_zero = instruments.is_derivative(ticker)  # an option can trade at 0
+        qty = int(number(r, "fillsize", what, whole=True))
+        price, when = number(r, "fillprice", what, zero=price_zero), str(r["filltime"] or "")
         fid = str(r["fillid"] or "") or hashlib.sha256(f"{r['orderid']}|{when}|{qty}|{price}".encode()).hexdigest()[:16]
         symbol = str(r["tradingsymbol"])
-        fill = {"key": f"FILL-{day}-{fid}", "day": day, "ticker": ticker, "broker_symbol": symbol, "side": str(r["transactiontype"]).upper(),
+        fill = {"key": f"FILL-{day}-{fid}", "day": day, "ticker": ticker, "broker_symbol": symbol, "side": side,
                 "qty": qty, "price": price, "fill_time": f"{day}T{when}+05:30" if len(when) == 8 else "", "order_id": str(r["orderid"] or ""),
                 "exchange": exchange, "segment": instruments.segment(exchange, str(r.get("instrumenttype") or ""), symbol, delivery)}
         if instruments.is_derivative(ticker):
@@ -233,19 +284,20 @@ def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: 
     demat; both parts are recorded). Holdings first; shares bought today that holdings do not show yet come from the DELIVERY
     position's net quantity, NSE and BSE added. qty_fields: the holdings fields that count (`quantity`, and `t1quantity` once
     the T+1 rule is confirmed on the account)."""
-    if holdings and (missing := [f for f in ["tradingsymbol", "averageprice", *qty_fields] if f not in holdings[0]]):
-        raise ValueError(f"holdings field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
     out: dict[str, tuple[int, float]] = {}
-    for h in holdings:
+    for i, h in enumerate(holdings, 1):
+        if missing := [f for f in ["tradingsymbol", "averageprice", *qty_fields] if f not in h]:  # every row, as the tradebook
+            raise ValueError(f"holdings row {i}: field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
         if str(h.get("exchange") or "NSE").upper() not in instruments.EQUITY_EXCHANGES:
             continue
-        t = nse_symbol(str(h["tradingsymbol"]), known)
-        qty = int(sum(float(h.get(f) or 0) for f in qty_fields))
+        what = f"holdings row {i} ({h.get('tradingsymbol')!r})"
+        t = nse_symbol(text(h, "tradingsymbol", what), known)
+        # the first field (quantity) must be a number; a later one (t1quantity) may be empty, which counts as 0
+        qty = int(sum(number(h, f, what, whole=True, zero=True) for n, f in enumerate(qty_fields) if n == 0 or h.get(f) not in (None, "")))
         if qty > 0:
             q0, a0 = out.get(t, (0, 0.0))
-            out[t] = (q0 + qty, (q0 * a0 + qty * float(h["averageprice"])) / (q0 + qty))
-    if positions and (missing := [f for f in EXPECTED["positions"] if f not in positions[0]]):
-        raise ValueError(f"positions field(s) not found: {', '.join(missing)}; run the probe and fix the mapping")
+            out[t] = (q0 + qty, (q0 * a0 + qty * number(h, "averageprice", what, zero=True)) / (q0 + qty))
+    _fields_on_every_row("positions", positions)
     net: dict[str, int] = {}
     bought: dict[str, tuple[int, float]] = {}
     for p in positions:
@@ -253,14 +305,17 @@ def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: 
             continue
         if str(p["producttype"]).upper() not in instruments.DELIVERY_PRODUCTS:
             continue
-        t = nse_symbol(str(p["tradingsymbol"]), known)
+        what = f"positions row {p.get('tradingsymbol')!r}"
+        t = nse_symbol(text(p, "tradingsymbol", what), known)
         if t in out:
             continue
-        qty = int(float(p["netqty"] or 0))
+        qty = int(number(p, "netqty", what, whole=True, above_zero=False))
         net[t] = net.get(t, 0) + qty  # bought on NSE and sold on BSE today nets to what is left, signs and all
         if qty > 0:
             q0, a0 = bought.get(t, (0, 0.0))
-            price = float(p.get("avgnetprice") or p.get("averageprice") or 0)
+            # a buy and a partial sale at a profit the same day can make the net price negative: the first above 0 counts
+            prices = [number(p, f, what, above_zero=False) for f in ("avgnetprice", "averageprice") if p.get(f) not in (None, "")]
+            price = next((x for x in prices if x > 0), 0.0)
             bought[t] = (q0 + qty, (q0 * a0 + qty * price) / (q0 + qty))
     return {**out, **{t: (q, bought[t][1]) for t, q in net.items() if q > 0 and t in bought}}
 
@@ -268,14 +323,18 @@ def observed_positions(holdings: list[dict], positions: list[dict], qty_fields: 
 def observed_contracts(positions: list[dict]) -> dict[str, tuple[int, str]]:
     """<exchange>:<tradingsymbol> -> (net quantity, expiry) of every derivative position the broker reports, short ones below 0.
     A contract squared off today is in the reply at 0."""
+    _fields_on_every_row("positions", positions)
     out: dict[str, tuple[int, str]] = {}
     for p in positions:
         exchange = str(p.get("exchange") or "").upper()
         if exchange not in instruments.DERIVATIVE_EXCHANGES:
             continue
-        t, symbol = instruments.contract(exchange, str(p["tradingsymbol"])), str(p["tradingsymbol"])
+        what = f"positions row {p.get('tradingsymbol')!r}"
+        symbol = text(p, "tradingsymbol", what)
+        t = instruments.contract(exchange, symbol)
+        qty = int(number(p, "netqty", what, whole=True, above_zero=False))
         q0, _ = out.get(t, (0, ""))
-        out[t] = (q0 + int(float(p["netqty"] or 0)), instruments.expiry(p.get("expirydate"), symbol))
+        out[t] = (q0 + qty, instruments.expiry(p.get("expirydate"), symbol))
     return out
 
 
@@ -293,7 +352,7 @@ def last_prices(replies: list[list[dict]], known: Container[str]) -> dict[str, f
             except (TypeError, ValueError):
                 continue
             exchange = str(row.get("exchange") or "NSE").upper()
-            if price < 0 or (price == 0 and exchange not in instruments.DERIVATIVE_EXCHANGES):
+            if not math.isfinite(price) or price < 0 or (price == 0 and exchange not in instruments.DERIVATIVE_EXCHANGES):
                 continue
             name = (instruments.contract(exchange, str(row["tradingsymbol"])) if exchange in instruments.DERIVATIVE_EXCHANGES
                     else nse_symbol(str(row["tradingsymbol"]), known))

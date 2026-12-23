@@ -67,6 +67,9 @@ class GateTests(RunEnv):
         self.assertEqual({e.get("executionDate") for e in book.intents.values()}, {sig["executionDate"]})
         (valued,) = book.valuations.values()
         self.assertEqual((valued.day, valued.get("nav"), valued.get("twrIndex")), (FRIDAY, sig["nav"]["navInr"], sig["nav"]["twrIndex"]))
+        self.assertIs(valued.get("rebalance"), True)  # the day published a buy list: the portfolio's buy window counts it
+        with record.open_record(record.SHADOW) as shadow_record:
+            self.assertIs(next(iter(shadow_record.book().valuations.values())).get("rebalance"), True)
 
     def test_forced_rerun_reverses_the_days_earlier_orders(self):
         self.ok()
@@ -248,6 +251,8 @@ class TargetsTests(RunEnv):
         self.assertEqual([a["reason"] for a in sig["actions"]], ["STOP"])  # stop-outs are never held back
         self.assertTrue(any("no targets for week of 2026-09-25; exits only" in line for line in report.lines))
         self.assertFalse(report.block["weekly"])
+        with record.open_record() as live:  # exits only: no buy list, so no rebalance for the portfolio's buy window
+            self.assertIs(next(iter(live.book().valuations.values())).get("rebalance"), False)
 
     def test_without_targets_the_sizer_does_not_run(self):
         (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()

@@ -332,12 +332,12 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     closes = {p["ticker"]: p["closeInr"] for p in sig["positions"]}
     with record.open_record(record.LIVE, readonly=False) as writer:  # the day's orders and NAV row, before the files that mark the run done
         record.record_signal(writer, asof, sig, out["nav_row"], closes, rec_id, shadow.carry_over_days(cfg), now.isoformat(timespec="seconds"),
-                             datetime.now(IST).isoformat(timespec="seconds"))
+                             datetime.now(IST).isoformat(timespec="seconds"), rebalance=bool(T))
     if shadow_out:
         with record.open_record(record.SHADOW, readonly=False) as writer:
             record.record_signal(writer, asof, shadow_out["signal"], shadow_out["nav_row"],
                                  {p["ticker"]: p["closeInr"] for p in shadow_out["signal"]["positions"]}, f"{rec_id}-signal", shadow.carry_over_days(cfg),
-                                 now.isoformat(timespec="seconds"), datetime.now(IST).isoformat(timespec="seconds"))
+                                 now.isoformat(timespec="seconds"), datetime.now(IST).isoformat(timespec="seconds"), rebalance=bool(T))
         commit(spf, shadow_out, now)
     path = commit(actual, out, now)
     report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), weekly=bool(T), rung=sig["ladder"]["rung"], signalsFile=f"signals/{path.name}")

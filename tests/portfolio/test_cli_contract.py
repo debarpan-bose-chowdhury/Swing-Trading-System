@@ -4,7 +4,7 @@ status exit codes, all against a temporary home."""
 import json
 import socket
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -164,12 +164,13 @@ def fake_adapters(monkeypatch, secrets=True):
 
 def test_sync_through_the_cli_writes_a_log(tmp_path, env, capsys, monkeypatch):
     fake_adapters(monkeypatch)
-    assert cli.main(["sync"], env=env) == 0
+    evening = datetime.now(cli.IST).replace(hour=17, minute=0)  # after the close: a sync in market hours is partial (sync's own tests)
+    assert cli.main(["sync"], env=env, now=evening) == 0
     out = capsys.readouterr().out
     assert "portfolio sync: ok" in out
     logs = list((tmp_path / "home" / "logs").glob("portfolio_sync_*.log"))
     assert len(logs) == 1
-    assert cli.main(["sync"], env=env) == 0 and "nothing to do" in capsys.readouterr().out
+    assert cli.main(["sync"], env=env, now=evening) == 0 and "nothing to do" in capsys.readouterr().out
 
 
 def test_sync_busy_is_2(tmp_path, env, capsys, monkeypatch):

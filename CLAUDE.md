@@ -23,7 +23,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Commands
 - Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop). Every `uv run` command here is the same in cmd and bash; run it from the repo root.
-- Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.risk.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
+- Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, once more at 23:58, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.risk.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
 - Fridays: `app.analyst.signals` 21:30 -> `app.risk.run` 21:45 (daily) -> `app.risk.evaluate` 22:30 (daily)
 - Optional: probes `app.analyst.probe --check-broker`, `app.risk.probe --check-nse` (diagnostic only: the lists come from the store)
 - Replay: `app.analyst.signals --as-of YYYY-MM-DD` (read-only)

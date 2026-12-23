@@ -72,10 +72,17 @@ def test_ticker_gone_from_holdings_is_fully_sold_at_cost_without_an_ltp():
     assert kinds(events) == [("strategy", "Sell", "ESTIMATED", "A", 10, 100.0)]
 
 
-def test_missed_sell_takes_deba_own_shares_first():
+def test_a_missed_sell_with_no_order_takes_deba_own_shares_first():
     b = book(buy("A", 10), buy("A", 4, "own", key="own-A"))
     events, _ = run(b, {"A": (8, 100.0)}, ltp=lambda t: 101.0)
-    assert kinds(events) == [("own", "Sell", "ESTIMATED", "A", 4, 101.0), ("strategy", "Sell", "ESTIMATED", "A", 2, 101.0)]
+    assert kinds(events) == [("strategy", "Sell", "ESTIMATED", "A", 2, 101.0), ("own", "Sell", "ESTIMATED", "A", 4, 101.0)]
+
+
+def test_a_missed_sell_is_split_as_a_fill_is():
+    # the strategy's order for 10 and Deba's own 20 both sold, the fills never seen: each part's estimate is its own shares
+    b = book(buy("A", 10), buy("A", 20, "own", key="own-A"), intent("A", "SELL", qty=10))
+    events, _ = run(b, {"A": (0, 0.0)}, ltp=lambda t: 101.0)
+    assert kinds(events) == [("strategy", "Sell", "ESTIMATED", "A", 10, 101.0), ("own", "Sell", "ESTIMATED", "A", 20, 101.0)]
 
 
 def test_quantities_compared_over_both_parts():
