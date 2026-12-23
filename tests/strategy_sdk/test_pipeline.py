@@ -81,7 +81,7 @@ class DailyCheck(Minimal):
 def test_a_day_without_rebalance_runs_only_the_exits():
     d = run_session(DailyCheck(), context(day=DAY, holdings=[Holding("AAA", 10), Holding("BBB", 5)]), None)
     assert [(o.ticker, o.side, o.qty, o.reason, o.group) for o in d.orders] == [("AAA", "SELL", 10, "STOP", "Large")]
-    assert dict(d.stops) == {"BBB": 110.0}  # AAA is sold, so its stop goes
+    assert dict(d.stops) == {"AAA": 100.0, "BBB": 110.0}  # AAA's sale is reviewed against today's holdings, its stop included
     assert "weights" not in d.durations and "universe" not in d.durations
 
 
@@ -553,3 +553,10 @@ def test_facts_reach_a_day_the_schedule_skips():
             return RunPlan(False, False, None)
 
     assert dict(run_session(Skips(), context(day=DAY), None).facts) == {"why": "holiday"}
+
+
+def test_prices_since_a_day():
+    ctx = context(day=DAY)
+    assert ctx.prices(since="2026-01-28").index[0] == "2026-01-28"
+    with pytest.raises(ValueError, match="give days or since"):
+        ctx.prices(days=2, since="2026-01-28")

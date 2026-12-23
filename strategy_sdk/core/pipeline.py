@@ -12,7 +12,8 @@ the gap from the shares held after the exits is bought in whole shares rounded d
 side overshoots the target. A holding no target names is left as it is: only the exits sell. Where the exits sell a stock, the exit
 wins and a target that would buy it back is dropped. The no-trade band leaves small changes to held stocks alone. Sells go before
 buys; within a side, orders go by priority and then in the strategy's own order (which is how it says what to fund first).
-Decision.stops holds the stop of every stock held after the session: the exits' stops, and each new buy's stop."""
+Decision.stops holds the stop of every stock held when the session runs (the exits' stops, sells included: the risk manager reviews
+today's orders against today's holdings) and each new buy's stop."""
 
 from __future__ import annotations
 
@@ -111,7 +112,7 @@ def _run(strategy: Strategy, ctx: SessionContext, data_status: str | None, check
         checks.require(bool(orders or after or cash_reason), "EMPTY_DECISION",
                        "no orders and nothing held after a rebalance with stocks eligible, and no reason given for holding cash",
                        f"in cash: {cash_reason}" if cash_reason else f"{len(orders)} orders, {len(after)} held after")
-    stops = {t: float(s) for t, s in exits.stops.items() if t in after}
+    stops = {t: float(s) for t, s in exits.stops.items() if t in held}
     stops.update({o.ticker: o.stop for o in orders if o.side == "BUY" and o.stop is not None and o.ticker not in stops})
     for t in sorted(set(after) - set(stops)):
         ctx.warn(f"NO_STOP: {t} is held with no stop")
