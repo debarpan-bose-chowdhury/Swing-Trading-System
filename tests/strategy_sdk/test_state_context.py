@@ -72,3 +72,32 @@ class TestContext:
         ctx.warn("X")
         ctx.warn("X")
         assert ctx.warnings == ["X"] and ctx.held()["AAA"].qty == 5
+
+
+def test_bars_are_one_stocks_own_rows_up_to_the_day():
+    import strategy_sdk.core.context as c
+    fields = {f: panel() for f in c.BARS}
+    fields["close"].loc[DAYS[2], "AAA"] = float("nan")
+    for f in fields.values():
+        f.loc[DAYS[2], "AAA"] = float("nan")
+    ctx = context(day=DAYS[4], market=Market(fields))
+    b = ctx.bars("AAA")
+    assert list(b.columns) == list(c.BARS) and DAYS[2] not in b.index and b.index[-1] == DAYS[4]
+    assert len(ctx.bars("AAA", days=2)) == 2 and ctx.bars("AAA", since=DAYS[3]).index[0] == DAYS[3]
+    with pytest.raises(ValueError, match="give days or since"):
+        ctx.bars("AAA", days=1, since=DAYS[0])
+    with pytest.raises(ValueError, match="whole number"):
+        ctx.bars("AAA", days=0)
+    with pytest.raises(LookaheadRefused):
+        context(day=DAYS[4], market=Market(fields, leak=True)).bars("AAA")
+    del fields["volume"]
+    with pytest.raises(ValueError, match="gave no volume"):
+        context(day=DAYS[4], market=Market(fields)).bars("AAA")
+
+
+def test_charge_asks_the_callers_estimate():
+    assert context().charge("BUY", 1000) == 0.0
+    ctx = context(charges=lambda side, v: v * (0.002 if side == "SELL" else 0.001))
+    assert ctx.charge("SELL", 1000) == 2.0 and ctx.charge("BUY", 1000) == 1.0
+    with pytest.raises(ValueError, match="BUY or SELL"):
+        ctx.charge("HOLD", 1)

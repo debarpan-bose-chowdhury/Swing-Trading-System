@@ -46,6 +46,14 @@ class Market:
         out = f[(f.index <= end) & ((f.index >= start) if start else True)]
         return pd.concat([out, f[f.index > end].iloc[:1]]) if self.leak else out
 
+    def bars(self, ticker, start, end):
+        self.calls.append(("bars", ticker, start, end))
+        cols = {f: self.panels[f][ticker] for f in ("open", "high", "low", "close", "adj_close", "volume") if f in self.panels
+                and ticker in self.panels[f].columns}
+        f = pd.DataFrame(cols).dropna(how="all")
+        out = f[(f.index <= end) & ((f.index >= start) if start else True)]
+        return pd.concat([out, f[f.index > end].iloc[:1]]) if self.leak else out
+
     def index_closes(self, name, start, end):
         s = self.index
         out = s[(s.index <= end) & ((s.index >= start) if start else True)]

@@ -9,7 +9,7 @@ exits_plan, which only the pipeline sets). The ports are Protocols, so the core 
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from types import MappingProxyType
@@ -23,6 +23,8 @@ from strategy_sdk.core.types import ExitPlan, Ranked, RunPlan, Universe
 
 Mode = Literal["live", "paper", "shadow", "backtest"]
 MODES = ("live", "paper", "shadow", "backtest")
+BARS = ("open", "high", "low", "close", "adj_close", "volume")  # a bar's columns (ctx.bars)
+SIDES = ("BUY", "SELL")
 EARLIEST = date(1990, 1, 1)  # the oldest day a session window reaches back to
 
 
@@ -51,6 +53,10 @@ class MarketPort(Protocol):
 
     def panel(self, field_name: str, tickers: Sequence[str] | None, start: str | None, end: str) -> pd.DataFrame:
         """Dates (ISO text index, ascending) by ticker for one field: close, adj_close, open, high, low, volume, value."""
+        ...
+
+    def bars(self, ticker: str, start: str | None, end: str) -> pd.DataFrame:
+        """One stock's own daily rows (only the days it has a row), ISO text index, ascending, with the columns BARS."""
         ...
 
     def index_closes(self, name: str, start: str | None, end: str) -> pd.Series:
@@ -101,6 +107,7 @@ class SessionContext:
     limits: Any = None  # the risk manager's room (risk.core.manager.LimitsView), None when the caller has none
     state: StrategyState = field(default_factory=StrategyState)
     extras: Mapping[str, Any] = field(default_factory=dict)  # read-only facts a caller adds (surveillance lists, ...)
+    charges: Callable[[str, float], float] | None = None  # the portfolio layer's estimate of one order's charges (ctx.charge)
     warnings: list[str] = field(default_factory=list)
     _session: dict = field(default_factory=dict, repr=False)  # what earlier sections decided: set only through _record
 
@@ -170,6 +177,26 @@ class SessionContext:
         frame = self._market.panel(field_name, tickers, since if since is not None else self._start(days), self.day)
         self._cut(frame.index, f"panel {field_name}")
         return frame if days is None else frame.iloc[-days:]
+
+    def bars(self, ticker: str, days: int | None = None, since: str | None = None) -> pd.DataFrame:
+        """One stock's own daily rows up to and including the day (open, high, low, close, adj_close, volume; ISO text index): the
+        last `days` of its rows, or its rows from `since`, or all. Unlike prices(), a day the stock has no row is not in it."""
+        if days is not None and since is not None:
+            raise ValueError("bars: give days or since, not both")
+        if days is not None and (not isinstance(days, int) or isinstance(days, bool) or days < 1):
+            raise ValueError(f"bars: days must be a whole number from 1 (got {days!r})")
+        frame = self._market.bars(ticker, since, self.day)
+        self._cut(frame.index, f"bars {ticker}")
+        missing = [c for c in BARS if c not in frame.columns]
+        if missing:
+            raise ValueError(f"bars {ticker}: the market data gave no {', '.join(missing)}")
+        return frame if days is None else frame.iloc[-days:]
+
+    def charge(self, side: str, value: float) -> float:
+        """The portfolio layer's estimate of the charges on one order of `value` rupees (0 when the caller gave no estimate)."""
+        if side not in SIDES:
+            raise ValueError(f"charge: side must be BUY or SELL (got {side!r})")
+        return 0.0 if self.charges is None else float(self.charges(side, float(value)))
 
     def index(self, name: str, days: int | None = None) -> pd.Series:
         """An index's closes up to and including the day (the last `days` sessions when given)."""
