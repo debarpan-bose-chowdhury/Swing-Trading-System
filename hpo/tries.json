@@ -58,6 +58,25 @@
       "faff2db09ef0ebdb38c40405e9cefab9c12ee00c909e3c9ecf8f8b61456de20c",
       "fbbac68c3da86e02306d1edf8028f33924fd6da1bc8da5094d0132bdebdf9ca9"
     ],
+    "momentum_rotation.regime_weekly": [
+      "01f9f5ff9bf8eb409d6ee9042b165718333e5f4d59085a8e73b0e5cbab9c7bf6",
+      "4ed5cf4a6216df1171ae1cd36526aa8a9ad4268b95905a97197ec8dc2830fae8",
+      "5178b5248d265858a5a105d8d40fea92730755c5a2b6182495807dde8580dbce",
+      "8a7f35ecf746e5fd1ad916e481f498327cf048456da1d91cdc12ac92aff4a4b9",
+      "a0aef5d40fc1bc1dbc1b952677ab5f293ec7f91a005a12fd44f961fd9d439b25",
+      "a650714d1bdf4a0f9be16fde5087a662a7446ec83f98a02643cb6c1b8293f1a3",
+      "a8c582805a7ddf4bf34f053ec734e4715d1d277230a63b1f1264944de98ee2d1",
+      "f06f159d4f3ecc8be1986f1953e012c2919452782efe17034db10b2b058e9994"
+    ],
+    "momentum_rotation.vol_adjusted_monthly": [
+      "e1896cca29a18590bc8a74108a5e209a416e3f9df3d21391b061f79543445e80"
+    ],
+    "momentum_rotation.vol_adjusted_monthly_keep30": [
+      "ba91554a558dc51f0a26177224cc78ddf0a8f35fca8ed1a83658dea5ddbb60e0"
+    ],
+    "momentum_rotation.vol_adjusted_monthly_no_small": [
+      "f2edd4d21a50ff0869f46087e01a43e2cab4667de06faa928d71f3cd7495ea2c"
+    ],
     "simple": [
       "000b430dcf8c03f19251ef708b7151ebcd5f14e445057d6c9c548c4a0d450f6e",
       "069e1c1dc96a982a2f3c48d317e8e7a91826964bcf67a22bff12b71c02cafb37",

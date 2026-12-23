@@ -19,7 +19,7 @@
         "result": null
       }
     ],
-    "simple_keep30": [
+    "momentum_rotation.vol_adjusted_monthly_keep30": [
       {
         "date": "2026-12-12",
         "version": null,
@@ -28,7 +28,7 @@
         "result": null
       }
     ],
-    "simple_no_small": [
+    "momentum_rotation.vol_adjusted_monthly_no_small": [
       {
         "date": "2026-12-12",
         "version": null,

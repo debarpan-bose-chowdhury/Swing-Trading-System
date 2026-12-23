@@ -14,7 +14,8 @@ from backtest.tax import buy_and_hold_after_tax
 from tests.backtest.helpers import REPO, repo_config
 
 SCHEDULE = repo_config()["tax"]["schedule"]
-SEEDED = ["live_rules", "simple", "simple_keep30", "simple_no_small"]
+SEEDED = ["momentum_rotation.regime_weekly", "momentum_rotation.vol_adjusted_monthly", "momentum_rotation.vol_adjusted_monthly_keep30",
+          "momentum_rotation.vol_adjusted_monthly_no_small"]  # live_rules, simple and its two variants, under their new labels
 
 
 def weekdays_between(first: str, last: str) -> list[str]:

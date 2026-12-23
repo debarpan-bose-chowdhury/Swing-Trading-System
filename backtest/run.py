@@ -7,15 +7,18 @@ Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too), 2 
 first).
 
 - --check validates every config section, the compat and compare overlays and everything a run checks before it starts
-  (validate: the app configs, the strategy, the market data store and its index, the sessions), and says where the holdout starts
+  (validate: the strategy and its settings, the market data store and its index, the sessions), and says where the holdout starts
   (read-only: it never pins the start). No network, no writes; exit 3 when an upstream input is missing, as the run would.
 - Every refusal comes before anything is written: validate() checks a run (for --compare every case) and only then pin() pins
   the holdout start.
-- A run simulates one config (backtest.json, then each --overlay in order, then each --set) with the strategy named by
-  strategy.name (or --strategy) and writes backtest/data/runs/run_<label>_<start>_<end>_<confighash>.json and the same name .html
-  (backtest/engine/report.py: the JSON report and one self-contained HTML page). The label is strategy.label, else strategy.name:
-  the holdout key, the manifest's strategy (strategyClass keeps strategy.name) and the strategy the report names under its verdict.
-  --strategy NAME that changes the class away from strategy.name drops an overlay's label, so the label becomes NAME.
+- A run simulates one config (backtest.json, then each --overlay in order, then each --set) with the Strategy SDK strategy named
+  by strategy.name (or --strategy), loaded from STRATEGY_HOME, built with its settings file (strategy.settings: a file in the
+  strategy's settings folder, or a path) and strategy.params over it (--set params.<setting>=value; --set costs.<path>=value edits
+  the cost model). It writes backtest/data/runs/run_<label>_<start>_<end>_<confighash>.json and the same name .html
+  (backtest/engine/report.py: the JSON report and one self-contained HTML page). The label is strategy.label, else
+  NAME.SETTINGS (momentum_rotation.regime_weekly): the holdout key, the manifest's strategy (strategyClass keeps strategy.name) and
+  the strategy the report names under its verdict. --strategy NAME that changes the strategy away from strategy.name drops an
+  overlay's label. With no --start the run starts on the strategy's first ready day (its schedule's RunPlan.ready).
 - Every order the strategy proposes is reviewed by the risk manager (risk.core) against an account.json: backtest.json's
   `account` (backtest/config/accounts/default.json), an overlay's, or --account FILE. Its SHA-256 is in the config hash and the
   manifest; its values paths are not read.
@@ -80,10 +83,10 @@ def load_config(overlays=(), sets=(), strategy: str | None = None, account: str 
     """backtest.json, then each overlay deep-merged in order (a later file wins), then each --set, then --account FILE (the path of
     the account.json the run is reviewed against, over backtest.json's and any overlay's `account`); not validated yet.
 
-    `strategy` (--strategy NAME) sets strategy.name last. When it changes the class away from the config's strategy.name, the
-    config's strategy.label (an overlay's, e.g. simple.json's "simple") is dropped, so the run's label, holdout key and file name
-    become NAME: a label names the class it was set with. To run a class under another label, put both strategy.name and
-    strategy.label in an overlay (--set edits only risk.* and analyst.* keys). An overlay that changes where the holdout is
+    `strategy` (--strategy NAME) sets strategy.name last. When it changes the strategy away from the config's strategy.name, the
+    config's strategy.label (an overlay's, e.g. vol_adjusted_monthly_keep30.json's) is dropped, so the run's label, holdout key and
+    file name become NAME.SETTINGS: a label names the strategy it was set with. To run a strategy under another label, put both
+    strategy.name and strategy.label in an overlay (--set edits only params.* and costs.* keys). An overlay that changes where the holdout is
     (evaluation.holdoutFile or evaluation.holdoutDays) is refused naming the file and the key: only backtest.json sets them."""
     shipped = config.load(sections=())
     cfg = shipped
@@ -181,8 +184,14 @@ def tri_gap(tri: list[str], index: list[str], start: str, end: str) -> str | Non
 
 
 def run_start(cfg: dict, start: str | None, index: pd.DataFrame, strategy: SdkStrategy, cal: Calendar) -> str:
-    """The run's first day: the explicit start, else window.start, else the first known regime of `index`."""
-    return start or cfg["window"]["start"] or first_ready(index, strategy, cal, cfg["capital"]["inr"])
+    """The run's first day: the explicit start, else window.start, else the strategy's first ready day on `index` (first_ready).
+    Refuses a start before that day: the strategy would only sit in cash there, and the report would score days it can't trade."""
+    ready = first_ready(index, strategy, cal, cfg["capital"]["inr"])
+    first = start or cfg["window"]["start"] or ready
+    if first < ready:
+        raise Refused(f"the strategy is not ready until {ready} (its schedule's RunPlan.ready: not enough history before it); "
+                      f"start on or after {ready}")
+    return first
 
 
 # --- one run ------------------------------------------------------------------------------------------------------------

@@ -10,15 +10,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
 import pytest
 
-from app.strategy import registry
 from app.strategy.base import Decision
-from app.strategy.live_rules import LiveRules
 from backtest import config
 from backtest import data as bt_data
 from backtest import run as runner
@@ -29,6 +29,9 @@ from tests.backtest.helpers import ACCOUNT_DOC, BUCKETS, World, repo_config
 
 REPO = Path(__file__).resolve().parents[3]
 SHIPPED_HOLDOUT = REPO / "backtest/holdout.json"
+WEEKLY = "momentum_rotation.regime_weekly"  # backtest.json's strategy and settings: the run's label
+MONTHLY = "momentum_rotation.vol_adjusted_monthly"
+MONTHLY_OVERLAY = "backtest/config/vol_adjusted_monthly.json"
 
 
 def plain(result: dict) -> dict:
@@ -223,15 +226,15 @@ class HoldoutLock(Runner):
         real_write = runner.write
 
         def write(*a, **k):  # the opening is recorded before the result is written
-            self.assertEqual(h.openings("live_rules"), 1)
+            self.assertEqual(h.openings(WEEKLY), 1)
             return real_write(*a, **k)
 
         with patch.object(runner, "write", side_effect=write):
             code, out, err = self.main(*args)
         self.assertEqual(code, 0, err)
-        self.assertEqual(h.openings("live_rules"), 1)
+        self.assertEqual(h.openings(WEEKLY), 1)
         first = json.loads(self.runs()[0].read_text())
-        self.assertTrue(first["labels"][0].startswith("HOLDOUT OPENED: opening 1 for strategy 'live_rules'"))
+        self.assertTrue(first["labels"][0].startswith(f"HOLDOUT OPENED: opening 1 for strategy '{WEEKLY}'"))
         self.assertIn("HOLDOUT OPENED", out)
         self.assertEqual(set(first["holdout"]), {"start", "opening", "reason", "span", "cagr", "benchCagr", "excess"})
         self.assertNotEqual(first["verdict"]["holdout"], "not opened")
@@ -242,12 +245,12 @@ class HoldoutLock(Runner):
         self.assertEqual(code, 1)
         self.assertIn("--reopen-holdout", err)
         sim.assert_not_called()
-        self.assertEqual(h.openings("live_rules"), 1)
+        self.assertEqual(h.openings(WEEKLY), 1)
 
         code, _, err = self.main(*args, "--reopen-holdout", "new data")
         self.assertEqual(code, 0, err)
-        self.assertEqual(h.openings("live_rules"), 2)
-        self.assertEqual(json.loads(self.hfile.read_text())["strategies"]["live_rules"][1]["reason"], "new data")
+        self.assertEqual(h.openings(WEEKLY), 2)
+        self.assertEqual(json.loads(self.hfile.read_text())["strategies"][WEEKLY][1]["reason"], "new data")
         second = [json.loads(p.read_text()) for p in self.runs()][-1]
         self.assertIn("opening 2", second["labels"][0])
         self.assertIn("reason: new data", second["labels"][0])
@@ -282,22 +285,26 @@ class HoldoutLock(Runner):
 
 class Cli(Runner):
     def test_overlays_stack_in_order(self):
-        Path("a.json").write_text(json.dumps({"ledger": {"delistGraceSessions": 3}, "overrides": {"risk": {"sizing": {"riskPerPositionPct": 0.011}}}}))
+        Path("a.json").write_text(json.dumps({"ledger": {"delistGraceSessions": 3}, "strategy": {"params": {"risk_per_position": 0.011}}}))
         Path("b.json").write_text(json.dumps({"ledger": {"delistGraceSessions": 7}}))
         ab = runner.load_config(["a.json", "b.json"])
         self.assertEqual(ab["ledger"]["delistGraceSessions"], 7)
         self.assertEqual(runner.load_config(["b.json", "a.json"])["ledger"]["delistGraceSessions"], 3)
         self.assertEqual(ab["ledger"]["paise"], True)  # a deep merge: the rest of the block stays
-        self.assertEqual(ab["overrides"]["risk"]["sizing"]["riskPerPositionPct"], 0.011)
-        after = runner.load_config(["a.json", "b.json"], ["risk.sizing.riskPerPositionPct=0.022"])
-        self.assertEqual(after["overrides"]["risk"]["sizing"]["riskPerPositionPct"], 0.022)  # --set comes after the overlays
+        self.assertEqual(ab["strategy"]["params"]["risk_per_position"], 0.011)
+        self.assertEqual(ab["strategy"]["settings"], "regime_weekly")
+        after = runner.load_config(["a.json", "b.json"], ["params.risk_per_position=0.022"])
+        self.assertEqual(after["strategy"]["params"]["risk_per_position"], 0.022)  # --set comes after the overlays
         Path("acct.json").write_text(json.dumps({"account": "x/over.json"}))
         self.assertEqual(runner.load_config(["acct.json"])["account"], "x/over.json")  # an overlay may name another account
         self.assertEqual(runner.load_config(["acct.json"], account="y/cli.json")["account"], "y/cli.json")  # --account comes last
-        self.assertEqual(runner.load_config(strategy="other")["strategy"], {"name": "other", "singlePath": True})
+        self.assertEqual(runner.load_config(strategy="other")["strategy"], {"name": "other", "settings": "regime_weekly", "params": {}})
+        Path("old.json").write_text(json.dumps({"overrides": {"risk": {}}}))
+        with self.assertRaisesRegex(ValueError, "old.json: overrides: unknown key"):  # the old strategy's overrides are gone
+            runner.load_config(["old.json"])
         code, _, err = self.main("--overlay", "a.json", "--overlay", "b.json", "--start", self.days[400], "--strategy", "nope")
         self.assertEqual(code, 1)
-        self.assertIn("unknown strategy 'nope'", err)
+        self.assertIn("nope", err)
 
     def test_an_overlay_cannot_move_the_holdout(self):
         """An overlay setting evaluation.holdoutDays (or holdoutFile) moved the holdout a run cuts at and pins; it is refused, naming
@@ -352,8 +359,8 @@ class Cli(Runner):
         self.assertEqual(m["account"], {"path": self.cfg["account"], "sha256": config.load_account(self.cfg)[1]})
         self.assertEqual(set(m["packages"]), {"numpy", "pandas", "pyarrow"})
         self.assertEqual((m["strategy"], m["strategyClass"], m["strategyVersion"], m["engineVersion"]),
-                         ("live_rules", "live_rules", "1.0.0", runner.ENGINE_VERSION))  # no strategy.label: the label is the name
-        self.assertTrue(path.name.startswith(f"run_live_rules_{self.days[400]}_{self.days[559]}_"))
+                         (WEEKLY, "momentum_rotation", "1.0.0", runner.ENGINE_VERSION))  # no strategy.label: NAME.SETTINGS
+        self.assertTrue(path.name.startswith(f"run_{WEEKLY}_{self.days[400]}_{self.days[559]}_"))
         self.assertEqual((m["start"], m["end"]), (self.days[400], self.days[559]))
         self.assertEqual(len(m["configHash"]), 16)
         cut = runner.cut_data(self.load(), self.hstart)
@@ -364,18 +371,20 @@ class Cli(Runner):
                     "config", "curves", "fills", "trades", "costs", "tax", "headline"):
             self.assertIn(key, r)
         self.assertEqual(r["schemaVersion"], 2)
-        self.assertEqual(r["config"]["backtest"]["strategy"]["name"], "live_rules")
+        self.assertEqual(r["config"]["backtest"]["strategy"]["name"], "momentum_rotation")
+        self.assertEqual(set(r["config"]), {"backtest", "strategy", "costs"})
+        self.assertEqual(r["config"]["strategy"]["params"]["schedule"], "weekly")  # every setting the run used
         self.assertEqual(len(r["curves"]["dates"]), r["window"]["sessions"])
         self.assertTrue(r["trades"])
         self.assertTrue(r["headline"].startswith("Verdict: windows: "))
         page = path.with_suffix(".html").read_text(encoding="utf-8")
         self.assertIn(f"<title>{runner.report.e(r['headline'])}</title>", page)
-        self.assertIn('<p class="sub">live_rules (version 1.0.0) · ', page)  # the label heads the line under the verdict
+        self.assertIn(f'<p class="sub">{WEEKLY} (momentum_rotation, version 1.0.0) · ', page)  # the label heads the line under the verdict
         self.assertIn(f"run: wrote {path.with_suffix('.html')}", out)
         self.assertEqual(r["holdout"], "not opened")
         self.assertEqual(r["verdict"]["holdout"], "not opened")
         self.assertTrue(r["labels"][0].startswith("Holdout locked"))
-        self.assertIn("opened 0 time(s) so far for strategy 'live_rules'", r["labels"][0])
+        self.assertIn(f"opened 0 time(s) so far for strategy '{WEEKLY}'", r["labels"][0])
         self.assertIn(runner.TODAY_LABEL, r["labels"])
         self.assertTrue(Path(f"{path.with_suffix('')}_trades.csv").exists())
         self.assertIn("independent accounting check", out)
@@ -399,21 +408,16 @@ class Cli(Runner):
         with self.assertRaisesRegex(ValueError, "writeOffShare"):
             runner.validate(self.cfg, self.days[400], None)
 
-    def test_compat_overlay_forces_the_per_bucket_window_only_on_todays_names(self):
-        risk, analyst = config.app_configs(self.cfg)
+    def test_compat_overlay_validates_and_runs(self):
+        """compat.json (the old engine's ledger quirks) and the default comparison overlays load and validate; a compat run says so.
+        The per-bucket selection window it once forced on today's names belonged to the old strategy code, not to the engine."""
         compat = config.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
-        config.validate(compat)  # compat.json loads and validates as an overlay
+        config.validate(compat)
         for ov in runner.DEFAULT_COMPARE:
             config.validate(config.apply_overlay(self.cfg, str(REPO / ov)))
-        self.assertFalse(runner.build_strategy(compat, risk, analyst).single_path)  # compat on today's names
-        pit_compat = config.deep_merge(compat, {"universe": {"mode": "pit"}})
-        self.assertTrue(runner.build_strategy(pit_compat, risk, analyst).single_path)  # compat point-in-time keeps the config value
-        self.assertTrue(runner.build_strategy(self.cfg, risk, analyst).single_path)  # not compat: the config value
-        off = config.deep_merge(pit_compat, {"strategy": {"singlePath": False}})
-        self.assertFalse(runner.build_strategy(off, risk, analyst).single_path)
         r = self.simulate(compat)
-        self.assertIn("per-bucket window (compat)", " ".join(r["labels"]))
         self.assertIn("compat sessions", " ".join(r["labels"]))
+        self.assertNotIn("per-bucket window", " ".join(r["labels"]))
 
 
 class Benchmark(Runner):
@@ -557,32 +561,28 @@ class StartChecks(Runner):
         self.assertEqual(r["window"]["sessions"], 159)  # 160 index days, one of them closed
         with self.assertRaisesRegex(runner.Refused, f"no sessions between {self.days[500]} and {self.days[499]}"):
             self.simulate(start=self.days[500], end=self.days[499])
-        with self.assertRaisesRegex(runner.Refused, "regime.minRows: the index has 101 rows"):
+        with self.assertRaisesRegex(runner.Refused, "the strategy is not ready until"):  # it would only sit in cash
             self.simulate(start=self.days[100], end=self.days[150])
 
-    def test_risk_buckets_that_differ_from_the_universe_are_refused(self):
-        real = config.app_configs
+    def test_size_groups_that_differ_from_the_universe_are_refused(self):
+        real = config.setup
 
-        def one_bucket(cfg):
-            risk, analyst = real(cfg)
-            return {**risk, "buckets": risk["buckets"][:1]}, analyst
+        def one_group(cfg):
+            return replace(real(cfg), groups=["LargeCap"])
 
-        with patch.object(runner.config, "app_configs", one_bucket), self.assertRaisesRegex(ValueError, "differ from the universe buckets"):
+        with patch.object(runner.config, "setup", one_group), self.assertRaisesRegex(ValueError, "differ from the universe's"):
             self.simulate(end=self.days[405])
 
     def test_a_strategy_without_nav_is_an_error(self):
         class NoNav:
             name, version = "no_nav", "1"
-            STRATEGY_KEYS, DEFAULT_VALUES = LiveRules.STRATEGY_KEYS, LiveRules.DEFAULT_VALUES  # live_rules' settings (app_configs reads them)
 
             def on_session(self, view):
                 return Decision([], {"date": view.asof, "cash": view.cash}, [])
 
-        self.cfg["strategy"]["name"] = "no_nav"
-        with patch.dict(registry.STRATEGIES, {"no_nav": lambda cfg: NoNav()}), patch.dict(registry.CLASSES, {"no_nav": NoNav}):
-            with self.assertRaisesRegex(ValueError, "strategy no_nav records no NAV"):
+        with patch.object(runner, "build_strategy", lambda cfg, run: NoNav()), patch.object(runner, "run_start", lambda *a: a[1]):
+            with self.assertRaisesRegex(ValueError, "records no NAV"):
                 self.simulate(end=self.days[405])
-
 
 class IndexGaps(Runner):
     """A trading day the stored index lacks (as 2019-02-13 and 2019-03-29 in the real data) is still a session: the previous index
@@ -627,7 +627,8 @@ class IndexGaps(Runner):
         self.assertEqual(r["window"]["sessions"], before["window"]["sessions"])
         self.assertFalse(any(k.startswith("BENCH_GAP") for k in r["warnings"]["counts"]))
         self.assertFalse(any(label.startswith("index gaps") for label in r["labels"]))
-        with self.assertRaisesRegex(ValueError, f"no benchmark row for {long[0]} to {long[-1]}"):
+        with (patch.object(runner, "first_ready", lambda *a: self.days[0]),  # as if ready: the gap check, not readiness, is tested
+              self.assertRaisesRegex(ValueError, f"no benchmark row for {long[0]} to {long[-1]}")):
             self.simulate(start=self.days[150])  # a start before the long gap stops on it
 
     def test_more_than_benchmark_max_gap_in_a_row_is_refused(self):
@@ -639,8 +640,8 @@ class IndexGaps(Runner):
 
 
 class StrategyLabel(Runner):
-    """strategy.label (default strategy.name) is the holdout key, the manifest's strategy, the strategy named on the line under the
-    report's verdict and part of the run file name, so the simple designs (which run the live_rules class) meet their entries in the
+    """strategy.label (default NAME.SETTINGS) is the holdout key, the manifest's strategy, the strategy named on the line under the
+    report's verdict and part of the run file name, so momentum_rotation's settings and their variants meet their entries in the
     shipped holdout file."""
 
     def setUp(self):
@@ -648,53 +649,52 @@ class StrategyLabel(Runner):
         seeded = json.loads(SHIPPED_HOLDOUT.read_text(encoding="utf-8")) | {"start": self.hstart}
         self.hfile.write_text(json.dumps(seeded))
 
-    def test_simple_overlay_runs_as_simple_and_cannot_reopen_without_a_reason(self):
-        code, out, err = self.main("--overlay", "backtest/config/simple.json", "--start", self.days[400])
+    def test_the_monthly_overlay_runs_under_its_label_and_cannot_reopen_without_a_reason(self):
+        code, out, err = self.main("--overlay", MONTHLY_OVERLAY, "--start", self.days[400])
         self.assertEqual(code, 0, err)
         [path] = self.runs()
-        self.assertTrue(path.name.startswith(f"run_simple_{self.days[400]}_{self.days[559]}_"))
+        self.assertTrue(path.name.startswith(f"run_{MONTHLY}_{self.days[400]}_{self.days[559]}_"))
         r = json.loads(path.read_text())
-        self.assertEqual((r["manifest"]["strategy"], r["manifest"]["strategyClass"]), ("simple", "live_rules"))
-        self.assertIn("opened 1 time(s) so far for strategy 'simple'", r["labels"][0])
-        self.assertIn('<p class="sub">simple (live_rules, version 1.0.0) · ', path.with_suffix(".html").read_text(encoding="utf-8"))
-        self.assertIn("run: simple ", out)
+        self.assertEqual((r["manifest"]["strategy"], r["manifest"]["strategyClass"]), (MONTHLY, "momentum_rotation"))
+        self.assertTrue(r["config"]["strategy"]["settingsFile"].endswith("vol_adjusted_monthly.json"))
+        self.assertIn(f"opened 1 time(s) so far for strategy '{MONTHLY}'", r["labels"][0])
+        self.assertIn(f'<p class="sub">{MONTHLY} (momentum_rotation, version 1.0.0) · ', path.with_suffix(".html").read_text(encoding="utf-8"))
+        self.assertIn(f"run: {MONTHLY} ", out)
         self.tri()  # an opening needs the TRI
         before = self.hfile.read_bytes()
         with patch.object(runner, "simulate") as sim:
-            code, _, err = self.main("--overlay", "backtest/config/simple.json", "--start", self.days[400], "--end", self.days[580],
-                                     "--open-holdout")
+            code, _, err = self.main("--overlay", MONTHLY_OVERLAY, "--start", self.days[400], "--end", self.days[580], "--open-holdout")
         self.assertEqual(code, 1)
-        self.assertIn("already been opened 1 time(s) for strategy 'simple'", err)
+        self.assertIn(f"already been opened 1 time(s) for strategy '{MONTHLY}'", err)
         self.assertIn("--reopen-holdout", err)
         sim.assert_not_called()
         self.assertEqual(self.hfile.read_bytes(), before)
 
     def test_stacked_designs_take_the_later_label(self):
-        for name in ("simple_keep30", "simple_no_small"):
-            cfg = runner.load_config(["backtest/config/simple.json", f"backtest/config/{name}.json"])
-            self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), (name, "live_rules"))
+        for name in ("vol_adjusted_monthly_keep30", "vol_adjusted_monthly_no_small"):
+            cfg = runner.load_config([MONTHLY_OVERLAY, f"backtest/config/{name}.json"])
+            self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), (f"momentum_rotation.{name}", "momentum_rotation"))
             self.assertEqual(Holdout(self.hfile).openings(config.strategy_label(cfg)), 1)
-        self.assertEqual(config.strategy_label(runner.load_config()), "live_rules")
-        self.assertEqual(config.strategy_label(runner.load_config(strategy="other")), "other")
+        self.assertEqual(config.strategy_label(runner.load_config()), WEEKLY)
+        self.assertEqual(config.strategy_label(runner.load_config([MONTHLY_OVERLAY])), MONTHLY)
+        self.assertEqual(config.strategy_label(runner.load_config(strategy="other")), "other.regime_weekly")
 
-    def test_strategy_flag_that_changes_the_class_drops_the_overlays_label(self):
-        """--strategy NAME that changes the class away from the config's strategy.name runs under the label NAME, not an overlay's
-        label (which named the class it was set with); the same class keeps the label, and an overlay naming both keeps both."""
-        simple = "backtest/config/simple.json"
-        cfg = runner.load_config([simple], strategy="other")
-        self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), ("other", "other"))
+    def test_strategy_flag_that_changes_the_strategy_drops_the_overlays_label(self):
+        """--strategy NAME that changes the strategy away from the config's strategy.name runs under NAME.SETTINGS, not an overlay's
+        label (which named the strategy it was set with); the same strategy keeps the label, and an overlay naming both keeps both."""
+        keep30 = "backtest/config/vol_adjusted_monthly_keep30.json"
+        cfg = runner.load_config([MONTHLY_OVERLAY, keep30], strategy="other")
+        self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), ("other.vol_adjusted_monthly", "other"))
         self.assertNotIn("label", cfg["strategy"])
-        cfg = runner.load_config([simple, "backtest/config/simple_keep30.json"], strategy="other")
-        self.assertEqual(config.strategy_label(cfg), "other")
-        cfg = runner.load_config([simple], strategy="live_rules")  # the class the label was set with: kept
-        self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), ("simple", "live_rules"))
+        cfg = runner.load_config([MONTHLY_OVERLAY, keep30], strategy="momentum_rotation")  # the strategy the label was set with: kept
+        self.assertEqual(config.strategy_label(cfg), "momentum_rotation.vol_adjusted_monthly_keep30")
         Path("both.json").write_text(json.dumps({"strategy": {"name": "other", "label": "other_v2"}}))
         for strategy in (None, "other"):
             cfg = runner.load_config(["both.json"], strategy=strategy)
             self.assertEqual((config.strategy_label(cfg), cfg["strategy"]["name"]), ("other_v2", "other"))
-        self.assertEqual(config.strategy_label(runner.load_config(["both.json"], strategy="live_rules")), "live_rules")
-        cfg = runner.load_config([simple], strategy="other")
-        self.assertEqual(cfg["strategy"]["singlePath"], self.cfg["strategy"]["singlePath"])  # the rest of the block stays
+        self.assertEqual(config.strategy_label(runner.load_config(["both.json"], strategy="momentum_rotation")), WEEKLY)
+        cfg = runner.load_config([MONTHLY_OVERLAY], strategy="other")
+        self.assertEqual(cfg["strategy"]["settings"], "vol_adjusted_monthly")  # the rest of the block stays
 
     def test_label_is_validated(self):
         for bad in ("", "a/b", 3, "two words"):
@@ -705,11 +705,10 @@ class StrategyLabel(Runner):
 
 
 class Designs(Runner):
-    """The simple design overlays reach the live rules: monthly, ten names a bucket, no small caps, keep down to rank 30."""
+    """The vol_adjusted_monthly overlays reach the strategy: monthly, ten names a group, no small caps, keep down to rank 30."""
 
-    def test_the_simple_designs_trade_monthly_and_the_no_small_caps_one_buys_no_small_cap(self):
-        simple = "backtest/config/simple.json"
-        for overlays in ([simple], [simple, "backtest/config/simple_no_small.json"]):
+    def test_the_monthly_designs_trade_monthly_and_the_no_small_caps_one_buys_no_small_cap(self):
+        for overlays in ([MONTHLY_OVERLAY], [MONTHLY_OVERLAY, "backtest/config/vol_adjusted_monthly_no_small.json"]):
             cfg = runner.load_config(overlays)
             kept: list = []
             runner.simulate(runner.validate(cfg, self.days[400], None), kept)
@@ -718,13 +717,13 @@ class Designs(Runner):
             self.assertGreater(len(buys), 0, overlays)
             months = {d[:7] for d in buys.trade_date}
             self.assertLessEqual(len(set(buys.trade_date)), len(months) + 1)  # one rebalance a month (plus at most a carried-over fill)
-            analyst = config.app_configs(cfg)[1]
-            self.assertEqual(analyst["rebalance"]["schedule"], "monthly")
+            params = config.setup(cfg).params
+            self.assertEqual(params["schedule"], "monthly")
             if len(overlays) == 2:
                 self.assertNotIn("SmallCap", set(buys.bucket))
-                self.assertEqual(analyst["composition"]["LargeCap"], 0.6)
-        analyst = config.app_configs(runner.load_config([simple, "backtest/config/simple_keep30.json"]))[1]
-        self.assertEqual((analyst["selector"]["keepRank"], analyst["rebalance"]["schedule"]), (30, "monthly"))
+                self.assertEqual(params["share_largecap"], 0.6)
+        params = config.setup(runner.load_config([MONTHLY_OVERLAY, "backtest/config/vol_adjusted_monthly_keep30.json"])).params
+        self.assertEqual((params["keep_rank"], params["schedule"]), (30, "monthly"))
 
 
 class Progress(unittest.TestCase):
@@ -831,7 +830,7 @@ class ConfigBlocks(unittest.TestCase):
         ok["execution"].update(volumeCapPct={"LargeCap": 1, "SmallCap": 0.5},
                                slippage={"model": "sqrt", "k": {"LargeCap": 5, "MidCap": 10, "SmallCap": 20}})
         config.validate(ok, buckets=buckets)
-        risk = {"buckets": buckets, "costs": {}}
+        risk = SimpleNamespace(groups=buckets, costs={})  # the run setup's size groups and cost model
         m = runner.execution_models(ok, risk)
         self.assertEqual(m.volume_cap.pct, {"LargeCap": 0.01, "SmallCap": 0.005})  # percent in the config, a fraction in the model
         self.assertEqual(m.slippage.k["MidCap"], 10)

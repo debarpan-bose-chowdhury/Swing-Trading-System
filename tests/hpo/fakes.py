@@ -103,7 +103,7 @@ class FakeGuard:
 
 class FakeEngine:
     """The fakes as an engine. The guard, the factory and the fingerprint are attributes a test may swap; the candidate
-    overrides set risk.a; the holdout command is a made-up one that names the candidate and the strategy."""
+    overlay sets overrides.risk.a; the holdout command is a made-up one that names the candidate and the strategy."""
 
     errors = ()
 
@@ -116,7 +116,7 @@ class FakeEngine:
     def build_setup(self, spec) -> Setup:
         self.specs.append(spec)
         return Setup(tunable=FakeTunable(), guard=self.guard, factory=self.factory, start=START,
-                     candidate=lambda params: {"risk": {"a": params["a"]}, "analyst": {}}, fingerprint=self.fingerprint)
+                     candidate=lambda params: {"overrides": {"risk": {"a": params["a"]}, "analyst": {}}}, fingerprint=self.fingerprint)
 
     def holdout_command(self, spec, candidate: Path, openings: int) -> str:
         command = f"fake-backtest --overlay {shell_arg(Path(candidate).as_posix())} --strategy {spec.strategy} --open-holdout"

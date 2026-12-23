@@ -32,6 +32,14 @@ YARDSTICK_REGIME = {"persistenceWeeks": 4, "windows": (50, 200, 63)}
 YARDSTICK_COMPOSITION = {"LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2}
 
 
+def first_known(history: pd.DataFrame, index: pd.DataFrame) -> str:
+    """The yardstick's first day: its first weekly row with a known regime. Refused when the index never gives one."""
+    known = history[history.active_regime != "Unknown"]
+    if known.empty:
+        raise run.Refused(f"the index ({len(index)} rows to {index.Date.iloc[-1]}) never gives a known regime: nothing can be picked")
+    return str(known.date.iloc[0])
+
+
 def charges(c: dict, side: str, n: float) -> float:
     """Broker schedule written out again (not app.analyst.costs): brokerage min(flat, pct) floored, exchange + SEBI + IPFT, GST on
     brokerage and exchange, STT both sides, stamp on buys, DP plus its GST on sells."""
@@ -198,8 +206,7 @@ def _check(a: argparse.Namespace) -> int:
     data = bt_data.load_pit(md, cfg, hstart)  # adjusted as of the day before the holdout start, as a locked run's
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
     history = regime.regime_history(close, YARDSTICK_REGIME["persistenceWeeks"], YARDSTICK_REGIME["windows"])
-    known = history[history.active_regime != "Unknown"]
-    start = a.start or (str(known.date.iloc[0]) if len(known) else str(data.index.Date.iloc[0]))
+    start = a.start or first_known(history, data.index)
     end = a.end or data.index.Date.iloc[-1]
     c, cap = config.deep_merge(config.base_costs(), cfg.get("costs", {})), cfg["capital"]["inr"]
     rows = {"Nifty 50 (price)": stats(close.loc[start:end])}

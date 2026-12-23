@@ -74,7 +74,7 @@ class XcheckHoldout(Runner):
             code, out, err = self.xcheck()
         self.assertEqual(code, 3)
         self.assertIn("xcheck: no NIFTY 50 index in the market data store", err)
-        with patch.object(xcheck.run, "first_known_regime", side_effect=xcheck.run.Refused("never gives a known regime")):
+        with patch.object(xcheck, "first_known", side_effect=xcheck.run.Refused("never gives a known regime")):
             code, out, err = self.xcheck()
         self.assertEqual((code, err), (1, "xcheck: never gives a known regime\n"))
 

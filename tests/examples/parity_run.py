@@ -11,6 +11,7 @@ summary. Exit 0 when nothing differs, 1 when something does. Writes nothing else
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 import time
@@ -32,14 +33,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--end", help="last day (default: the day before the holdout start)")
     p.add_argument("--out", default=".", help="folder for parity_<settings>.json (default: here)")
     args = p.parse_args(argv)
-    cfg = run.load_config(OVERLAYS[args.settings])
-    md = bt_data.open_market()
-    plan = run.validate(cfg, args.start, args.end, md=md)
     twins: list[Twin] = []
     began = time.monotonic()
-    with tempfile.TemporaryDirectory() as tmp:
-        home = home_with_sample(Path(tmp))
-
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"STRATEGY_HOME": str(home_with_sample(Path(tmp)))}):
+        home = Path(os.environ["STRATEGY_HOME"])  # the run loads the sample from this copy too (the settings file it names)
+        cfg = run.load_config(OVERLAYS[args.settings])
+        md = bt_data.open_market()
+        plan = run.validate(cfg, args.start, args.end, md=md)
         risk, analyst = old_configs(args.settings)
 
         def build(cfg_, setup):

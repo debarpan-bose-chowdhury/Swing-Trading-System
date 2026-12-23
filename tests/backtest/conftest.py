@@ -16,7 +16,7 @@ def _no_real_market_data(tmp_path_factory, monkeypatch):
 @pytest.fixture(scope="session")
 def _sample_home(tmp_path_factory):
     """A STRATEGY_HOME with a copy of examples/momentum_rotation (strategies live outside the repository)."""
-    from tests.examples.parity import home_with_sample  # noqa: PLC0415
+    from tests.strategy_home import home_with_sample  # noqa: PLC0415
 
     return home_with_sample(tmp_path_factory.mktemp("strategy-home"))
 

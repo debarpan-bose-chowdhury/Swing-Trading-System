@@ -8,8 +8,6 @@ settings. The old strategy is deleted with the cleanup step: this module goes wi
 
 import json
 import math
-import os
-import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,19 +19,9 @@ from app.strategy.live_rules import LiveRules
 from strategy_sdk import StrategyCheckFailed, StrategyState, run_session
 from strategy_sdk.core.context import SessionContext
 from strategy_sdk.loader import load
+from tests.strategy_home import REPO, SAMPLE, home_with_sample  # noqa: F401 - re-exported for the parity tests
 
-REPO = Path(__file__).resolve().parents[2]
-SAMPLE = REPO / "examples" / "momentum_rotation"
 FIELDS = {"close": "Close", "open": "Open", "high": "High", "low": "Low", "volume": "Volume", "adj_close": "AdjClose"}
-
-
-def home_with_sample(root: Path) -> Path:
-    """A STRATEGY_HOME holding a copy of the sample (strategies live outside the repository): under root, or under PARITY_HOME
-    when set (a folder that outlives the run, for a coverage report of the sample's copy)."""
-    home = Path(os.environ.get("PARITY_HOME", root)) / "strategies"
-    shutil.rmtree(home / "momentum_rotation", ignore_errors=True)
-    shutil.copytree(SAMPLE, home / "momentum_rotation", ignore=shutil.ignore_patterns("__pycache__"))
-    return home
 
 
 def params_from_configs(risk: dict, analyst: dict) -> dict:

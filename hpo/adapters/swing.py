@@ -226,21 +226,23 @@ def _tied_param(tie: str, names: tuple[str, ...], space: Mapping[str, sdk.Param]
 @dataclass(frozen=True)
 class SwingTunable:
     """The strategy's declared settings (strategy_sdk.api.settings_space) under the study's ties, and their values in the
-    settings the study's overlays give. `ties` maps each tie to the declared settings it sets."""
+    settings the study's overlays give. `ties` maps each tie to the declared settings it sets; `overlays` are the study's (they
+    name the strategy whose space this is: backtest.json's strategy.name unless an overlay sets another)."""
 
     ties: Mapping[str, tuple[str, ...]]
+    overlays: tuple[str, ...] = ()
 
     def space(self, strategy: str) -> tuple[list[dict], list[dict]]:
         """Every declared setting, a tie in place of its settings. The SDK declares no constraints between settings: a
         combination the strategy refuses (SettingsInvalid when it is built) is a failed try."""
-        declared = sdk.settings_space(_cls(strategy))
+        declared = sdk.settings_space(_cls(list(self.overlays)))
         tied = {n for names in self.ties.values() for n in names}
         items = [_plain(n, p) for n, p in declared.items() if n not in tied]
         return items + [_tied_param(name, names, declared) for name, names in self.ties.items()], []
 
     def defaults(self, strategy: str, overlays: list[str]) -> dict:
         """The value of every space setting in the settings the overlays give (a tie's: the one value its settings share)."""
-        values = config.setup(_load(strategy, overlays)).params
+        values = config.setup(backtest_run.load_config(overlays)).params
         out = dict(values)
         for name, names in self.ties.items():
             if len({json.dumps(values[n]) for n in names}) != 1:
@@ -254,14 +256,9 @@ class SwingTunable:
         return {n: value for name, value in params.items() for n in self.ties.get(name, (name,))}
 
 
-def _cls(label: str) -> type:
-    """The strategy class of a study label (NAME or NAME.SETTINGS), loaded from STRATEGY_HOME."""
-    return sdk.load(label.split(".", 1)[0], sdk.home()).cls
-
-
-def _load(label: str, overlays: list[str]) -> dict:
-    """The study's backtest config (backtest.json, then the overlays) for the strategy NAME of label NAME[.SETTINGS]."""
-    return backtest_run.load_config(overlays, strategy=label.split(".", 1)[0])
+def _cls(overlays: list[str]) -> type:
+    """The class of the strategy the study's backtest config names (strategy.name), loaded from STRATEGY_HOME."""
+    return sdk.load(backtest_run.load_config(overlays)["strategy"]["name"], sdk.home()).cls
 
 
 class SwingGuard:
@@ -358,8 +355,8 @@ class SwingEvaluator:
     the point-in-time data loaded once, when the evaluator is built, and every try reuses them."""
 
     def __init__(self, strategy: str, overlays: list[str], ties: Mapping[str, tuple[str, ...]], md=None):
-        self.strategy, self.overlays, self.tunable = strategy, list(overlays), SwingTunable(dict(ties))
-        self.cfg = _load(strategy, self.overlays)
+        self.strategy, self.overlays, self.tunable = strategy, list(overlays), SwingTunable(dict(ties), tuple(overlays))
+        self.cfg = backtest_run.load_config(self.overlays)
         self.md = md or bt_data.open_market()
         guard = SwingGuard(self.overlays, self.md)
         self.locked, self.openings = guard.first_locked_day(), guard.openings(strategy)
@@ -419,7 +416,7 @@ def in_sample_start(strategy: str, overlays: list[str], locked: str, space, tuna
     the index before the holdout start `locked`, over the defaults and the tuned settings at the ends of their limits (_probes; a
     combination the strategy refuses is skipped). Every try then starts on the same day."""
     md = md or bt_data.open_market()
-    cfg = _load(strategy, overlays)
+    cfg = backtest_run.load_config(overlays)
     index, cal = _index_before(md, locked), md.calendar()
     days = []
     for probe in itertools.islice(_probes(space, tuned), MAX_START_PROBES):
@@ -438,7 +435,7 @@ def check_overlays(strategy: str, overlays: list[str], tunable: SwingTunable) ->
     tries are its label's), the settings are invalid (the SDK checks every value against its declaration and the strategy's own
     checks), or a tie's settings hold different values (the study's starting point would be ambiguous). An overlay that changes
     where the holdout is is refused by backtest.run.load_config. An unknown tuned setting is refused by the study's space."""
-    cfg = _load(strategy, overlays)  # refuses an overlay that moves the holdout
+    cfg = backtest_run.load_config(overlays)  # refuses an overlay that moves the holdout
     if config.strategy_label(cfg) != strategy:
         raise ValueError(f"{strategy}: the overlays run {config.strategy_label(cfg)!r}; a study's strategy is the run's label "
                          "(NAME.SETTINGS, or strategy.label)")
@@ -464,11 +461,11 @@ class SwingEngine:
         the in-sample span. With more than one worker, caps this process at one native thread, so the spawn workers it starts
         inherit the cap (backtest/workers.py)."""
         overlays = list(spec.overlays)
-        tunable = SwingTunable(ties_of(spec))
+        tunable = SwingTunable(ties_of(spec), tuple(overlays))
         check_overlays(spec.strategy, overlays, tunable)
         md = bt_data.open_market()
         guard = SwingGuard(overlays, md)
-        cfg, locked = _load(spec.strategy, overlays), guard.first_locked_day()
+        cfg, locked = backtest_run.load_config(overlays), guard.first_locked_day()
         limits, _ = study_spaces(spec, tunable)  # refuses a box outside the limits
         start = in_sample_start(spec.strategy, overlays, locked, limits, tunable, set(spec.params), md)  # the limits: plateau
         check_span(cfg, locked, start, in_sample_end(start, locked), md)  # neighbours may step outside the study's box
