@@ -281,7 +281,8 @@ class MaxOrder:
 
 
 class MinOrder:
-    """A buy below the minimum is dropped: the new-name minimum when the strategy part holds none, else the adjustment one."""
+    """A buy below the minimum is dropped: the new-name minimum when the strategy part holds none, else the adjustment one. A sale is
+    never dropped for its size: the review warns about a small partial one (SMALL_SELL)."""
 
     name = "MIN_ORDER"
 

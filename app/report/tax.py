@@ -9,7 +9,8 @@ import pandas as pd
 from app.shared.clock import is_date
 from portfolio.core.lots import anniversary, holding_is_long
 
-NOTE = ("Estimate only, not tax advice. Surcharge, loss carry-forward, indexation, business-income treatment and the renumbered "
+NOTE = ("Estimate only, not tax advice. Securities transaction tax is not deducted. Dividends (taxed at your slab rate), "
+        "surcharge, loss carry-forward, indexation, business-income treatment and the renumbered "
         "sections of the Income-tax Act 2025 are not modelled.")
 TRUSTED = ("FILLS", "MANUAL_VERIFIED")
 NEAR_DAYS = 56
@@ -34,12 +35,15 @@ def _tax(st: float, lt: float, rates: dict) -> dict:
             "ltcgTaxInr": round(ltcg, 2), "cessInr": round(cess, 2), "estimatedTaxInr": round(tax + cess, 2)}
 
 
-def estimate(journal: pd.DataFrame, rates: dict, navs: pd.DataFrame, open_positions: list[dict], asof: str) -> dict[str, dict]:
-    """{fy: report} for every financial year with trusted journal rows, plus the current year (near-12-month list)."""
+def estimate(journal: pd.DataFrame, rates: dict, navs: pd.DataFrame, open_positions: list[dict], asof: str, *, stt_pct: float) -> dict[str, dict]:
+    """{fy: report} for every financial year with trusted journal rows, plus the current year (near-12-month list). stt_pct: the delivery
+    STT rate of each side (costs.json). The law allows STT as no cost of a capital gain (section 48), so the taxed gain is the net P&L
+    with it added back; the P&L figures stay net of it."""
     rows = journal[journal.source.isin(TRUSTED)]
     known = rows[np.array([is_date(e) and is_date(x) for e, x in zip(rows.entry_date, rows.exit_date, strict=True)], dtype=bool)].copy()
     excluded = sorted(set(rows.trade_id) - set(known.trade_id))
     known["pnl"] = known.net_pl.astype(float)
+    known["gain"] = known.pnl + stt_pct * known.qty.astype(float) * (known.entry_price.astype(float) + known.exit_price.astype(float))
     known["fy"] = [fy(d) for d in known.exit_date]
     known["long"] = np.array([holding_is_long(e, x) for e, x in zip(known.entry_date, known.exit_date, strict=True)], dtype=bool)
     near = [
@@ -55,7 +59,7 @@ def estimate(journal: pd.DataFrame, rates: dict, navs: pd.DataFrame, open_positi
     out = {}
     for year in sorted(set(known.fy) | {fy(asof)}):
         g = known[known.fy == year]
-        short, long = g[~g.long].pnl, g[g.long].pnl
+        short, long = g[~g.long].gain, g[g.long].gain
         total = float(g.pnl.sum())
         year_navs = navs[np.array([fy(d) == year for d in navs.date], dtype=bool)].nav
         avg_nav = float(year_navs.mean()) if len(year_navs) else None

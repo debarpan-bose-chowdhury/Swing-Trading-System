@@ -5,10 +5,10 @@ published rates, which add only what differs and take brokerage, SEBI, GST and D
 The NSE delivery formula and the slippage of a simulated fill have their one home here (the portfolio imports nothing from
 app/, ADR 0011; the app and the backtest import this module).
 
-Angel One charges per order and scrip, not per fill: a sale filled in three tradebook rows pays one brokerage minimum and one
-DP charge. So the charges of a (ticker, day, side) group come from the model on the group's whole value, as the old
-risk run's own cash used to, and are split across its rows in proportion to value, the last row taking the remainder so the
-rows add up to the group's charge exactly.
+Angel One charges brokerage per executed order, not per fill, and DP per scrip and day: a sale filled in three tradebook rows of one
+order pays one brokerage minimum and one DP charge, and two orders pay two brokerages and one DP charge. The charges of a (ticker,
+day, side) group are split across its rows in proportion to value, the last row taking the remainder so the rows add up to the
+group's charge exactly.
 """
 
 import math
@@ -117,24 +117,33 @@ class Charges:
         raise ValueError(f"side {side!r}: expected BUY or SELL")
 
     def group_total(self, side: str, rows: Sequence[Mapping]) -> float:
-        """The charges of one (ticker, day, side) group: NSE delivery (or no segment named) from the costsFile's model on the
-        group's whole value, as the strategy's own sizing charges it; any other segment or exchange from segmentCosts, an order
-        (each distinct order id) at a time."""
+        """The charges of one (ticker, day, side) group, brokerage an order (each distinct order id) at a time, as Angel One bills it:
+        delivery from the costsFile's model (its rows with no order id are one order, and a sale pays one DP charge a day), any other
+        segment from segmentCosts."""
         if side not in ("BUY", "SELL"):
             raise ValueError(f"side {side!r}: expected BUY or SELL")
         whole = sum(int(r["qty"]) * float(r["price"]) for r in rows)
         segment, exchange = str(rows[0].get("segment") or "DELIVERY"), str(rows[0].get("exchange") or "NSE")
         if segment == "DELIVERY" and exchange == "NSE":
-            return self.total(side, whole)
+            return self._delivery(self.c, side, rows)
         rates = self.segments.get(segment)
         equity_nse = exchange == "NSE" and segment in ("DELIVERY", "INTRADAY")
         if rates is None or not (exchange in rates.get("txnPct", {}) or equity_nse):
             raise ValueError(f"no charges for segment {segment} on {exchange}: add it to the portfolio config's segmentCosts")
         if segment == "DELIVERY":  # the same model on another exchange: only the exchange charge differs
             c = {**self.c, "nseTxnPct": rates["txnPct"][exchange]}
-            return buy_charges(c, whole) if side == "BUY" else sell_charges(c, whole)
+            return self._delivery(c, side, rows)
         orders = len({str(r.get("order_id") or i) for i, r in enumerate(rows)})
         return segment_charges(self.c, rates, side, whole, orders, exchange)
+
+    @staticmethod
+    def _delivery(c: Mapping, side: str, rows: Sequence[Mapping]) -> float:
+        orders: dict[str, float] = {}
+        for r in rows:
+            key = str(r.get("order_id") or "")
+            orders[key] = orders.get(key, 0.0) + int(r["qty"]) * float(r["price"])
+        dp = c["dpSellInr"] * (1 + c["dpGstPct"]) if side == "SELL" else 0.0
+        return sum(_side(c, n, side == "BUY") for n in orders.values()) + dp
 
     def group(self, side: str, rows: Sequence[Mapping], booked: Sequence[float | None] | None = None) -> list[float]:
         """The charges of each row (qty, price, and segment, exchange, order_id when not NSE delivery) of one (ticker, day, side)

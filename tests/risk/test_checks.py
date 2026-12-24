@@ -241,3 +241,12 @@ def test_an_approved_buy_adds_to_the_holding_the_name_cap_counts():
     state.buy(buy("AAA", 600))
     assert state.held["AAA"] == 600
     assert NameCap().apply(buy("AAA", 600), state) == (400, "NAME_CAP")  # LargeCap 10% of 1,000,000 at 100 = 1000 shares
+
+
+def test_a_small_partial_sale_is_warned_about_and_never_blocked():
+    """D27: a partial sale below the smallest top-up passed unremarked, though its charges weigh as much. It is a warning only: a sale
+    lowers risk, so nothing blocks one."""
+    small = review(account(), [sell("AAA", 20)], facts(holdings=[held("AAA", 500)]))  # Rs 2,000 of Rs 50,000
+    assert (small.orders[0].qty, small.warnings) == (20, ("SMALL_SELL:AAA",))
+    assert review(account(), [sell("AAA", 200)], facts(holdings=[held("AAA", 500)])).warnings == ()
+    assert review(account(), [sell("AAA", 20)], facts(holdings=[held("AAA", 20)])).warnings == ()  # a full exit

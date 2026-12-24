@@ -46,8 +46,8 @@ def reading() -> Iterator[None]:
         raise Gate(f"the market data update holds the store: {e}; the next try reads it") from None
 
 
-KINDS = {"split": "Split", "bonus": "Bonus", "dividend": "Dividend"}
-ORDER = {"Dividend": 0, "Split": 1, "Bonus": 2}
+KINDS = {"split": "Split", "bonus": "Bonus", "dividend": "Dividend", "demerger": "Demerger"}
+ORDER = {"Dividend": 0, "Demerger": 1, "Split": 2, "Bonus": 3}
 LOOKBACK_DAYS = 30
 
 
@@ -69,7 +69,10 @@ class StoreActions:
                 else:
                     payload = {"ticker": ticker, "ratio": float(r.ratio)}
                     close = self._close_by(ticker, r.ex_date)
-                    if close:
+                    if kind == "Demerger":  # what left each share, at the last close before it
+                        before = self._close_by(ticker, (date.fromisoformat(r.ex_date) - timedelta(days=1)).isoformat())
+                        payload["valuePerShare"] = (before or 0.0) * (1 - 1 / float(r.ratio))
+                    elif close:
                         payload["close"] = close
                 events.append(Event(self.portfolio, "strategy", r.ex_date, kind, f"ACT-{ticker}-{r.ex_date}-{r.kind}", payload, "STORE_ACTION"))
         return sorted(events, key=lambda e: (e.day, e.get("ticker"), ORDER[e.kind]))

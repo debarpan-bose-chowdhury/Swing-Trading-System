@@ -122,6 +122,8 @@ def review(account: Account, proposal: Sequence[ProposedOrder], facts: Facts, se
             qty, rule = 0, "MERGED_INTO_RISK_SELL" if order.side == "SELL" else "RISK_OVERRIDE"
         elif order.side == "SELL":
             qty, rule = _strategy_sell(order, state)
+            if 0 < qty < state.held[order.ticker] and qty * (price := state.facts.closes.get(order.ticker) or 0.0) < state.min_adjust and price:
+                state.warn(f"SMALL_SELL:{order.ticker}")  # its charges weigh more than the trade is worth; never blocked
         else:
             qty, rule = run_chain(order, state)
         if qty:

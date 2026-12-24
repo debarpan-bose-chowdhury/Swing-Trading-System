@@ -154,7 +154,7 @@ def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], si
     from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one first."""
     out = []
     for e in market.actions(held, since, today):
-        if e.key in stored or (e.kind in ("Split", "Bonus") and not _held_before(book, e)):
+        if e.key in stored or (e.kind in ("Split", "Bonus", "Demerger") and not _held_before(book, e)):
             continue
         if e.kind in ("Split", "Bonus"):
             guessed = [k for k, x in stored.items() if x.kind == "Split" and x.source == "BROKER_AVG" and x.get("ticker") == e.get("ticker")
@@ -164,6 +164,18 @@ def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], si
                                  "STORE_ACTION"))
         out.append(e)
     return out
+
+
+def _action_waits(market, store: EventStore, today: str, grace: int) -> bool:
+    """Whether the store now has a split, bonus or demerger of a held share that the record lacks. The day's sync runs before the evening
+    market data update that brings the ex-date's action, and the live run after it would read the lower price as a loss: the next
+    scheduled try then syncs again."""
+    if not reconciled_before(store):
+        return False
+    book, stored = replay.load(store, PORTFOLIO), {e.key: e for _, e in store.events(PORTFOLIO)}
+    held = {t for part in ("strategy", "own") for t in book.positions(part) if instruments.is_delivery(t)}
+    since = max(first_reconciled_day(store), (date.fromisoformat(today) - timedelta(days=grace)).isoformat())
+    return any(e.kind != "Dividend" and e.kind != "Reverse" for e in _store_actions(market, book, stored, held, since, today))
 
 
 def _held_before(book, e: Event) -> bool:
@@ -266,7 +278,8 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         holiday = not trading and now.weekday() < 5  # an NSE holiday on a weekday: MCX and NCO can still trade that evening
         done = synced_ok(store, today)
         late = trading and now.strftime("%H:%M") >= LAST_TRIGGER  # after the last close: a trade since the ok run is read now
-        if not force and ((not trading and not holiday) or (done and not late)):
+        waits = done and _action_waits(market, store, today, cfg["actionGraceDays"])
+        if not force and ((not trading and not holiday) or (done and not late and not waits)):
             log.info("%s: not a trading day or already synced; nothing to do", today)
             report.quiet = True
             return
@@ -275,7 +288,7 @@ def _sync(cfg, now, today, home, log, report, args, broker, market, store, charg
         if check:  # a broker that can't be reached or built writes no failed row here: the day is a holiday or already synced
             try:
                 fetched = _fetch(home, today, started, log, report, broker, record,
-                                 want=(lambda rows: _new_fills(rows, today, known, store, log)) if done else bool)
+                                 want=(lambda rows: waits or _new_fills(rows, today, known, store, log)) if done else bool)
             except Exception as e:  # noqa: BLE001 - a holiday's next trigger looks again; an ok day stays ok (at 23:58, the last
                 # trigger, a trade since then reaches the record the next day as a gap, as before)
                 log.warning("%s: tradebook check failed: %s", today, type(e).__name__)
@@ -415,7 +428,7 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
         run.settle()
         # an action with the go-live day as its ex-date is not in the seeded holdings yet (the depository credits it days later)
         actions = [e for e in market.actions({e.get("ticker") for e in seeds}, back(today, 1), today)
-                   if e.key not in stored and (e.kind not in ("Split", "Bonus") or _held_before(run.book, e))]
+                   if e.key not in stored and (e.kind not in ("Split", "Bonus", "Demerger") or _held_before(run.book, e))]
     path = Path(cfg["cashFlowsFile"])
     imported = {k: e for k, e in stored.items() if e.kind == "CashFlow"}
 
@@ -429,6 +442,8 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
         run.add(e)
     for e in actions:
         run.add(e)
+    lines += [f"DEMERGER {e.get('ticker')} {e.day}: its cost is now 1/{float(e.get('ratio')):.3g} of before (from prices; the company's letter gives the"
+              " exact split); the new company's shares join your own holdings when Angel One credits them" for e in actions if e.kind == "Demerger"]
     if any(e.kind == "Reverse" for e in actions):
         lines.append("STORE_ACTION " + ", ".join(e.get("ticker") for e in actions if e.kind in ("Split", "Bonus") and
                                                   any(r.key == f"REV-{e.key}" for r in actions))
