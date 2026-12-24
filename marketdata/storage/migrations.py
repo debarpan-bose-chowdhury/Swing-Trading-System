@@ -7,7 +7,8 @@ from pathlib import Path
 import duckdb
 
 SCHEMA = Path(__file__).with_name("schema.sql")
-MIGRATIONS: dict[int, Path] = {1: SCHEMA, 2: SCHEMA.with_name("schema_002_run_kind.sql"), 3: SCHEMA.with_name("schema_003_run_running.sql")}
+MIGRATIONS: dict[int, Path] = {1: SCHEMA, 2: SCHEMA.with_name("schema_002_run_kind.sql"), 3: SCHEMA.with_name("schema_003_run_running.sql"),
+                               4: SCHEMA.with_name("schema_004_demerger.sql")}
 GENERATION = "generation"  # meta key: how many writes have committed (Store.generation)
 
 

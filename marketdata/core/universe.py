@@ -112,6 +112,9 @@ def _month_ends(dates: list[str]) -> list[str]:
     return list(s.groupby([s.index.year, s.index.month]).max())
 
 
+FUND_ISIN = "INF"  # an ISIN of a mutual fund or an exchange-traded fund starts so: its unit is no company's share
+
+
 def _excluded(columns: pd.Index, exclude: str | None) -> np.ndarray:
     if not exclude or not len(columns):
         return np.zeros(len(columns), dtype=bool)

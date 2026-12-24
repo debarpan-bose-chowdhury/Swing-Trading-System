@@ -121,11 +121,11 @@ def test_views_share_one_bounded_factor_cache(tmp_path):
     build(tmp_path, BEFORE)
     md = MarketData(Shared(tmp_path, config(), None, factor_cache=8))
     days = list(pd.bdate_range("2026-08-10", "2026-09-30").strftime("%Y-%m-%d"))[:12]
-    want = {d: md.as_of(d).frame_compat("S01") for d in days}  # two schedules a view (splits, total): 24 asked
+    want = {d: md.as_of(d).frame_compat("S01") for d in days}  # three schedules a view (shares, splits, total): 36 asked
     info = md._shared.factors.info()
-    assert info.maxsize == 8 and info.currsize == 8 and info.misses == 24
+    assert info.maxsize == 8 and info.currsize == 8 and info.misses == 36
     pd.testing.assert_frame_equal(md.as_of(days[0]).frame_compat("S01"), want[days[0]])  # evicted, computed again, the same
-    assert md._shared.factors.info().misses == 26
+    assert md._shared.factors.info().misses == 39
     md.close()
 
 

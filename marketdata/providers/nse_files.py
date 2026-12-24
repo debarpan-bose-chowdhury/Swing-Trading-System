@@ -23,6 +23,7 @@ read it right after the actions() or symbol_changes() call it describes.
 import logging
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -149,6 +150,8 @@ class NseFiles:
             tape += found
             notes += why
         used, disagree = confirm(tape, implied, IMPLIED_TOL)
+        shown = {(a.symbol, a.ex_date) for a in implied}  # NSE's own prev_close says so too: no guess from prices any more
+        used = [replace(a, source=IMPLIED_SOURCE) if a.source == TAPE_SOURCE and (a.symbol, a.ex_date) in shown else a for a in used]
         self.notes = [n for n in [*disagree, *notes] if start <= n.split(" ")[1].rstrip(":") <= end]
         for note in self.notes:
             log.info("%s: %s", self.name, note)

@@ -1,9 +1,10 @@
 """Corporate-action adjustment: standard back-adjustment of raw bars, and splits found in the bars themselves.
 
 Walking ex-dates newest first, a split or bonus with ratio r multiplies every earlier row's prices by 1/r (and its volume by r); a
-dividend d multiplies every earlier row's prices by (1 - d / the close on the trading row before the ex-date). "splits" applies only
-splits and bonuses, "total" both, "raw" neither. The newest row's factor is always 1.0. An ex-date with no row of its own adjusts the
-rows before it; one on or before the first row, or after the last, changes nothing.
+dividend d multiplies every earlier row's prices by (1 - d / the close on the trading row before the ex-date). A demerger with ratio r
+multiplies earlier prices by 1/r and leaves volume alone: value left the company, no share was added. "splits" applies splits, bonuses
+and demergers, "total" dividends too, "raw" none; "shares" (volume only) splits and bonuses. The newest row's factor is always 1.0.
+An ex-date with no row of its own adjusts the rows before it; one on or before the first row, or after the last, changes nothing.
 
 Splits are found two ways, because it is not yet known whether NSE adjusts the bhavcopy's prev_close on an ex-date (the old
 backtest adjuster found it unadjusted on 171 of 171 real splits): implied_actions reads them from prev_close, and tape_actions from
@@ -23,6 +24,8 @@ import pandas as pd
 from marketdata.core.models import Action
 
 Mode = Literal["raw", "splits", "total"]
+# mode -> the kinds that move a price; "shares" is the change in the share count alone, what a volume is divided by.
+MODE_KINDS = {"raw": (), "shares": ("split", "bonus"), "splits": ("split", "bonus", "demerger"), "total": ("split", "bonus", "demerger", "dividend")}
 # The usual split and bonus factors, the same values as backtest.adjust.NICE.
 NICE_RATIOS = (1.5, 5 / 3, 1.75, 2, 2.5, 3, 4, 5, 6, 8, 10, 20, 50, 100)
 PRICE_COLS = ("open", "high", "low", "close", "prev_close")
@@ -62,12 +65,13 @@ def _check_mode(mode: str) -> None:
         raise ValueError(f"mode must be one of {get_args(Mode)}, got {mode!r}")
 
 
-def factors(dates: Sequence[str], closes: np.ndarray, actions: list[Action], mode: Mode) -> np.ndarray:
+def factors(dates: Sequence[str], closes: np.ndarray, actions: list[Action], mode: str) -> np.ndarray:
     """Price multiplier per row (dates ascending ISO text, closes raw) that puts each row on the newest row's basis.
 
     A dividend's amount is per share on the ex-date's share basis, as declared, not split-adjusted: it is divided by the raw close
     before the ex-date. A provider that returns split-adjusted dividends (Yahoo) must convert them back before they reach here."""
-    _check_mode(mode)
+    if mode != "shares":
+        _check_mode(mode)
     dates = np.asarray(dates, dtype=str)
     closes = np.asarray(closes, dtype=np.float64)
     n = len(dates)
@@ -75,8 +79,7 @@ def factors(dates: Sequence[str], closes: np.ndarray, actions: list[Action], mod
         raise ValueError(f"dates and closes differ in length: {n} and {len(closes)}")
     if n > 1 and not (dates[1:] > dates[:-1]).all():
         raise ValueError("dates must be strictly ascending")
-    kinds = ("split", "bonus") if mode == "splits" else ("split", "bonus", "dividend") if mode == "total" else ()
-    acts = [a for a in actions if a.kind in kinds]
+    acts = [a for a in actions if a.kind in MODE_KINDS[mode] and (a.kind != "demerger" or a.ratio is not None)]
     out = np.ones(n, dtype=np.float64)
     if not acts or n == 0:
         return out
@@ -125,7 +128,7 @@ def adjust_frame(bars: pd.DataFrame, actions: list[Action], mode: Mode) -> pd.Da
         prev[1:] = out["close"].to_numpy(np.float64)[:-1]
         out["prev_close"] = prev
     if "volume" in out.columns:
-        shares = price if mode == "splits" else factors(dates, closes, actions, "splits")
+        shares = factors(dates, closes, actions, "shares")
         out["volume"] = out["volume"].to_numpy(np.float64) / shares
     return out
 

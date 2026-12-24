@@ -6,6 +6,9 @@
   status [--json]               what is stored, why it is behind, the sources and their (provisional) order
   clear-refusal <source>        let the next run try a source whose login was refused (fix its credentials first)
   import-tri <csv> [--name N]   store a total return index from a niftyindices.com CSV
+  recheck-actions [--apply]     check the stored splits against NSE's list and the news, find missed demergers and doubled actions;
+                                changes nothing without --apply
+  add-action SYMBOL DAY KIND [SIZE]   store a split, bonus, dividend or demerger no source gave
   verify [--sources A,B] [--years N] [--limit N] [--stress]   the source test: writes <home>/verify/<time>/summary.md and data; holds
                                 the writer lock (busy, exit 2, while an update or backfill runs)
   schedule --install|--show|--remove [--at HH:MM]   the Windows Task Scheduler task
@@ -102,6 +105,13 @@ def parser() -> Parser:
     tri = sub.add_parser("import-tri", help="store a total return index from a niftyindices.com CSV")
     tri.add_argument("csv", type=Path)
     tri.add_argument("--name", default="NIFTY 50", help="the index (default NIFTY 50)")
+    re = sub.add_parser("recheck-actions", help="check the stored splits against NSE's list and the news (a dry run without --apply)")
+    re.add_argument("--apply", action="store_true", help="write the changes it lists")
+    add = sub.add_parser("add-action", help="store a corporate action no source gave")
+    add.add_argument("symbol")
+    add.add_argument("day", type=_day, help="the ex-date, YYYY-MM-DD")
+    add.add_argument("kind", choices=("split", "bonus", "dividend", "demerger"))
+    add.add_argument("size", type=float, nargs="?", help="new shares for each old one, Rs a share, or a demerger's price ratio (left out: measured)")
     ver = sub.add_parser("verify", help="the source test: compare the sources on real data and suggest their order (config is not changed)")
     ver.add_argument("--sources", help="comma-separated (default: every source config names for dailyBars, indexBars and corporateActions)")
     ver.add_argument("--years", type=_count, default=2, help="the window before the newest final session (default 2)")
@@ -280,6 +290,27 @@ def _import_tri(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now
     return OK
 
 
+def _recheck(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
+    from marketdata.services.recheck import run_recheck
+
+    if _no_store(cfg, env):
+        return GATE
+    found = run_recheck(cfg, env, now, apply=args.apply)
+    done = "written" if args.apply else "nothing written (add --apply)"
+    print("\n".join([*found.lines, f"recheck-actions: {len(found.drops)} to drop, {len(found.adds)} to add; {done}"]))
+    return OK
+
+
+def _add_action(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
+    from marketdata.services.recheck import add_action
+
+    if _no_store(cfg, env):
+        return GATE
+    a = add_action(cfg, env, args.symbol.upper(), args.day, args.kind, args.size)
+    print(f"stored {a.symbol} {a.ex_date} {a.kind} {a.ratio if a.amount is None else a.amount:g}")
+    return OK
+
+
 def _verify(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     """The source test; a bad source name or number is a ValueError, exit 1; another writer holding the store is Busy, exit 2."""
     sources = None if args.sources is None else [s.strip() for s in args.sources.split(",") if s.strip()]
@@ -309,6 +340,8 @@ COMMANDS = {
     "status": _status,
     "clear-refusal": _clear_refusal,
     "import-tri": _import_tri,
+    "recheck-actions": _recheck,
+    "add-action": _add_action,
     "verify": _verify,
     "schedule": _schedule,
 }

@@ -153,7 +153,7 @@ class MarketData:
         if adjust != "raw" and len(df):
             iid, days = df.instrument_id.to_numpy(np.int64), to_days(df.date.to_numpy(str))
             price = self._factor(iid, days, adjust, cut)
-            shares = price if adjust == "splits" else self._factor(iid, days, "splits", cut)
+            shares = self._factor(iid, days, "shares", cut)
             df = df.assign(**{c: df[c].to_numpy(np.float64) * price for c in PRICES}, volume=df.volume.to_numpy(np.float64) / shares)
         cols = [*LONG_COLS, "open_interest"] if kind in CONTRACT_KINDS else LONG_COLS
         return df[cols].sort_values(["symbol", "date"], kind="stable").reset_index(drop=True)
@@ -167,11 +167,11 @@ class MarketData:
         if df.empty:
             return pd.DataFrame(columns=COMPAT_COLS)
         iid, days = df.instrument_id.to_numpy(np.int64), to_days(df.date.to_numpy(str))
-        split, total = self._factor(iid, days, "splits", cut), self._factor(iid, days, "total", cut)
+        split, total, shares = (self._factor(iid, days, mode, cut) for mode in ("splits", "total", "shares"))
         px = {c: df[c].to_numpy(np.float64) for c in PRICES}
         return pd.DataFrame({"Ticker": df.symbol.to_numpy(), "Date": df.date.to_numpy(), "Open": px["open"] * split, "High": px["high"] * split,
                              "Low": px["low"] * split, "Close": px["close"] * split, "AdjClose": px["close"] * total,
-                             "Volume": np.rint(df.volume.to_numpy(np.float64) / split).astype(np.int64)})  # fmt: skip
+                             "Volume": np.rint(df.volume.to_numpy(np.float64) / shares).astype(np.int64)})  # fmt: skip
 
     @_reads
     def panel(self, field: str, symbols: str | Sequence[str] | None, start: str | None = None, end: str | None = None, adjust: Mode = "splits",
@@ -199,7 +199,7 @@ class MarketData:
         out = np.full((len(uniq), len(ids)), np.nan)
         out[(np.cumsum(has) - 1)[day - d0], col[arr["instrument_id"]]] = arr[field]
         if adjust != "raw" and field not in ("value", "open_interest"):
-            scheds = self._shared.factors.many(ids.tolist(), cut, "splits" if field == "volume" else adjust)
+            scheds = self._shared.factors.many(ids.tolist(), cut, "shares" if field == "volume" else adjust)
             for c, iid in enumerate(ids.tolist()):
                 if len(scheds[iid].ends):
                     f = scheds[iid].at(uniq)

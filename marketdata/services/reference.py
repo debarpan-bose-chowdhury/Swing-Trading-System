@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from marketdata.core.calendar import Calendar
+from marketdata.core.calendar import SPECIAL_SESSIONS, Calendar
 from marketdata.core.models import day_before
 from marketdata.errors import NotPublished
 from marketdata.services.history import shift
@@ -37,6 +37,16 @@ def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = Tr
         if missing:
             run.notes.append(f"holidays: no source gave {', '.join(missing)}; weekdays count as sessions there")
     run.calendar.current = Calendar(run.store.calendar())
+
+
+def special_sessions_step(run: Run, start: str, end: str) -> None:
+    """Add SPECIAL_SESSIONS from start to end to the calendar. Only a backfill does this, as it then fetches their prices: added by the
+    update, a past session with no bars would be a hole in the history and stop every reader until a backfill ran."""
+    days = {d: "special" for d in SPECIAL_SESSIONS if start <= d <= end and not run.calendar.is_trading_day(d)}
+    if days:
+        with run.write(None) as w:
+            w.set_calendar(days)
+        run.calendar.current = Calendar(run.store.calendar())
 
 
 HOLIDAY_LISTS_FROM = 2011  # the first year NSE's holiday master lists; before it a weekday holiday is told from the files

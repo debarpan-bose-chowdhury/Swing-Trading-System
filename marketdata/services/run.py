@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from types import TracebackType
 
+import news.api
 from marketdata.config import CalendarRef, SourceSet, orders
 from marketdata.core.calendar import IST
 from marketdata.core.models import Instrument
@@ -116,6 +117,7 @@ class Run:
                  sleep: Callable[[float], None] | None = None):
         self.cfg, self.store, self.sources, self.calls, self.calendar, self.now = cfg, store, sources, calls, calendar, now
         self.sleep = sleep
+        self.news = news.api.verify  # what the press and the exchange say a move was (services.actions)
         self.run_id = next_run_id(store)
         self.newest: str | None = None  # the newest final session, set once the calendar is known
         self.caught: dict[str, list[str]] = {}
