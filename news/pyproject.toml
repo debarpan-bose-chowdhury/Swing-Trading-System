@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-news"
+version = "0.1.0"
+description = "News layer for the Swing-Trading-System: says whether a price move was a split, a bonus, a demerger, a crash or a rally (personal use)"
+requires-python = ">=3.12"
+# news/core and the command line need only the standard library; the sources need requests.
+dependencies = ["requests>=2.31"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
+
+[tool.uv]
+# Same version as the root uv.lock and marketdata/uv.lock: market data's update imports this package into its own environment.
+constraint-dependencies = ["requests==2.34.2"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/news"]
+pythonpath = [".."]
+addopts = "--strict-markers"
+
+[tool.setuptools]
+packages = []

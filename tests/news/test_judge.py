@@ -1,0 +1,60 @@
+"""The rules (news.core.judge): what counts as a voice, which kind wins, what a headline must say."""
+
+import pytest
+
+from news.api import Claim, Item
+from news.core.judge import judge, ratio_in
+
+VEDL = Claim("VEDL", "Vedanta Limited", "2026-04-30", 2.67)
+DAY = VEDL.day
+
+
+def said(*lines: tuple[str, str]) -> list[Item]:
+    return [Item(DAY, text, who) for who, text in lines]
+
+
+def test_one_voice_confirms_nothing_and_two_do():
+    one = judge(VEDL, said(("NSE", "VEDL: scheme of demerger effective")))
+    assert (one.kind, one.confidence, one.confirmed) == ("demerger", 0.5, False)
+    again = judge(VEDL, said(("Mint", "Vedanta demerger: record date"), ("Mint", "Vedanta demerger explained")))
+    assert again.confidence == 0.5  # one publisher twice is still one voice
+    two = judge(VEDL, said(("NSE", "VEDL: scheme of demerger effective"), ("Mint", "Vedanta shares adjust for demerger")))
+    assert (two.kind, two.confidence, two.confirmed) == ("demerger", 0.75, True)
+
+
+def test_a_confirmed_demerger_beats_more_papers_that_call_it_a_crash():
+    v = judge(VEDL, said(("A", "Vedanta demerger today"), ("B", "Vedanta trades ex demerger"), ("C", "Vedanta shares crash 60%"),
+                         ("D", "Vedanta plunges"), ("E", "Vedanta tanks")))  # fmt: skip
+    assert v.kind == "demerger" and v.confirmed
+
+
+def test_a_crash_is_a_crash():
+    zee = Claim("ZEEL", "Zee Entertainment Enterprises Limited", "2024-01-23", 1.49)
+    v = judge(zee, [Item("2024-01-23", "Zee Entertainment shares plunge 30% as merger is off", "Mint"), Item("2024-01-23", "Zee Entertainment crashes", "ET")])
+    assert (v.kind, v.confirmed) == ("crash", True)
+
+
+def test_a_split_whose_own_ratio_does_not_match_the_move_does_not_count():
+    c = Claim("AAA", "Alpha Widgets Ltd", "2026-01-05", 1.5)
+    assert judge(c, [Item("2026-01-05", "Alpha Widgets stock split 1:10 today", "A")]).kind is None
+    five = Claim("AAA", "Alpha Widgets Ltd", "2026-01-05", 5.1)
+    assert judge(five, [Item("2026-01-05", "Alpha Widgets stock split from Rs 10 to Rs 2", "A")]).kind == "split"
+
+
+@pytest.mark.parametrize(("text", "kind", "want"), [
+    ("split in the ratio 1:5", "split", 5.0), ("a 10-for-1 split", "split", 10.0), ("from Rs 10/- to Rs 2/-", "split", 5.0),
+    ("bonus issue 1:1", "bonus", 2.0), ("bonus 1:2", "bonus", 1.5), ("bonus 0:1", "bonus", None), ("bonus issue", "bonus", None),
+])  # fmt: skip
+def test_ratio_in(text, kind, want):
+    assert ratio_in(text, kind) == want
+
+
+def test_old_items_and_other_companies_are_not_read():
+    items = [Item("2026-03-01", "Vedanta demerger approved", "A"), Item(DAY, "Tata Motors demerger", "B"), Item(DAY, "Vedantam school demerger", "C")]
+    assert judge(VEDL, items).kind is None
+
+
+@pytest.mark.parametrize("bad", [("", "2026-01-05", 2.0), ("A", "2026-1-5", 2.0), ("A", "2026-01-05", 0.0), ("A", "2026-01-05", float("inf"))])
+def test_a_bad_claim_is_refused(bad):
+    with pytest.raises(ValueError, match=r"claim|isoformat|month"):
+        Claim(bad[0], None, *bad[1:])

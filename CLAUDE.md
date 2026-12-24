@@ -30,12 +30,18 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Market data (sibling `marketdata/`, owns every price, action, list and calendar)
 - Docs: `doc/marketdata/guide.md`, `doc/marketdata/architecture.md`, `doc/marketdata/adr/`. Install: `uv sync --project marketdata`.
-- Commands: `uv run --project marketdata python -m marketdata update [--scheduled] | backfill [--from D] [--to D] | check | status [--json] | verify | import-tri FILE | schedule --install|--show|--remove | clear-refusal smartapi`. Tests: `uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q`.
+- Commands: `uv run --project marketdata python -m marketdata update [--scheduled] | backfill [--from D] [--to D] | check | status [--json] | verify | import-tri FILE | recheck-actions [--apply] | add-action SYMBOL DAY KIND [SIZE] | schedule --install|--show|--remove | clear-refusal smartapi`. Tests: `uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q`.
+- A split only the prices show, and a large move of a liquid stock, are checked with `news/` before anything is stored (marketdata ADR 0007).
 - `marketdata/` imports nothing from `app/`, `backtest/` or `hpo/`; `marketdata/core/` imports only the standard library, pandas, numpy and `marketdata.core` (`tests/marketdata/test_boundary.py`). DuckDB code stays in `marketdata/storage/` (`duckdb_store.py`, `migrations.py`).
 - Secrets (`ANGEL_*`, `SMTP_USER`, `SMTP_PASSWORD`) come from the environment or the git-ignored `marketdata/credentials.env`. Never read, print or commit that file; never log or store a secret.
 - SmartAPI is read only: never call an order, GTT or portfolio endpoint.
 - `MARKETDATA_HOME` must be outside OneDrive and outside the repo (the store refuses a home inside the repo).
 - Never run `verify` or `backfill` while the scheduled update may run (20:30-23:30, and for a few minutes after start-up or log-on): both hold the writer lock.
+
+## News (sibling `news/`, says whether a price move was a split, bonus, demerger, crash or rally)
+- Docs: `doc/news/guide.md`, `doc/news/architecture.md`, `doc/news/adr/`. Its own environment (`uv sync --project news`, ADR 0002); market data's imports it.
+- Commands: `uv run --project news python -m news verify SYMBOL DAY K [--name NAME] | check` (K: close before / price on the day; exit 0 confirmed, 3 not). Tests: `uv run --project news pytest -c news/pyproject.toml tests/news`.
+- `news/` imports only the standard library and `requests`, `news/core/` only the standard library (`tests/news/test_boundary.py`); it stores nothing and never gives a ratio. Only `marketdata/services/` calls it, through `news.api`.
 
 ## Portfolio (sibling `portfolio/`, the one record of fills, lots, cash, corporate actions, P&L, NAV and open orders)
 - Docs: `doc/portfolio/guide.md`, `doc/portfolio/architecture.md`, `doc/portfolio/adr/`. Its own environment (`uv sync --project portfolio`, ADR 0011); the app's still imports it.

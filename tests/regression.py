@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-PACKAGES = ("app", "portfolio", "risk", "strategy_sdk", "backtest", "hpo", "marketdata", "examples")
+PACKAGES = ("app", "portfolio", "risk", "strategy_sdk", "backtest", "hpo", "marketdata", "news", "examples")
 FLOOR = 95.0
 
 
@@ -44,6 +44,7 @@ SUITES = (  # build.yml's test matrix
     Suite("examples", "backtest", ("tests/examples",)),
     Suite("hpo", "hpo", ("tests/hpo",)),
     Suite("marketdata", "marketdata", ("tests/marketdata",)),
+    Suite("news", "news", ("tests/news",)),
 )
 
 

@@ -244,6 +244,7 @@ retries.
 
 - `app/__main__.py`: HTTPS server and `/health` endpoint.
 - `marketdata/`: market data module (its own `pyproject.toml`; `core/`, `providers/`, `storage/`, `services/`, `read/`, `api.py`, `cli.py`, `config.json`).
+- `news/`: the news layer (its own `pyproject.toml`; `core/` pure rules, `adapters/` NSE and Google News, `api.py`, `cli.py`): says whether a price move was a split, bonus, demerger, crash or rally.
 - `app/shared/`: code the live stage and the reports share (`market` reads the store, `record` reads and writes the portfolio record, `clock`, `files`, `http`, `mailer`, `runs`).
 - `portfolio/`: the portfolio record (`core/` pure model, `store/`, `adapters/` for Angel One, the market data store and the cost model, `services/` sync, inputs and exports, `api.py`, `sim.py`, `cli.py`, `config.json`).
 - `strategy_sdk/`: the Strategy SDK (its own `pyproject.toml`; `core/` blocks, checks and trail, `loader.py`, `api.py`, `cli.py`, `template.py`). `examples/momentum_rotation/`: the sample strategy (not part of the SDK).
@@ -253,9 +254,9 @@ retries.
 - `app/data/`: live stage output (`risk/`, `logs/`); git-ignored. Market data lives in `MARKETDATA_HOME`, outside the repo.
 - `backtest/`: backtest engine (sibling project with its own `pyproject.toml`; config in `backtest/config/`, output in `backtest/data/`, git-ignored).
 - `hpo/`: hyperparameter optimisation on the backtest engine (sibling project; studies in `hpo/studies/`, the try ledger `hpo/tries.json`, output in `hpo/data/`, git-ignored).
-- `doc/`: one folder per component (`doc/marketdata/`, `doc/portfolio/`, `doc/risk/`, `doc/strategy_sdk/`, `doc/backtest/`, `doc/hpo/`), the setup guide and `doc/CONVENTIONS.md`.
+- `doc/`: one folder per component (`doc/marketdata/`, `doc/news/`, `doc/portfolio/`, `doc/risk/`, `doc/strategy_sdk/`, `doc/backtest/`, `doc/hpo/`), the setup guide and `doc/CONVENTIONS.md`.
 - `tests/app/`: unit tests for the HTTP service, `app/shared`, the live stage and the reports (NSE and the broker are always faked).
-- `tests/marketdata/`: offline tests for `marketdata/` (every source is faked). `tests/portfolio/`: offline tests for `portfolio/` (the broker is faked). `tests/risk/`: offline tests for `risk/`. How to run each suite: `CLAUDE.md`.
+- `tests/marketdata/`: offline tests for `marketdata/` (every source is faked). `tests/portfolio/`: offline tests for `portfolio/` (the broker is faked). `tests/risk/`: offline tests for `risk/`. `tests/news/`: offline tests for `news/`. How to run each suite: `CLAUDE.md`.
 - `tests/strategy_sdk/`, `tests/examples/`: offline tests for the SDK and the sample strategy.
 - `tests/backtest/`, `tests/hpo/`: offline tests for the sibling `backtest/` and `hpo/` packages (each run with its own project, see CLAUDE.md).
 
