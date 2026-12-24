@@ -11,7 +11,7 @@ from app.live.market_port import FIELDS, INDEX_MAX_GAP, INDEX_NAME, LiveMarket
 from app.shared import market
 from backtest.data import BENCHMARK_MAX_GAP
 from marketdata.core.models import Action
-from strategy_sdk import LookaheadRefused
+from strategy_sdk.core.errors import LookaheadRefused
 from tests.app.live_helpers import bars
 from tests.app.store_helpers import make_store, weekdays
 

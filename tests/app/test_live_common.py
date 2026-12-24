@@ -132,13 +132,32 @@ class ValidationTests(Env):
             live_common.load_config("run")
 
 
-    def test_a_cost_model_with_a_bad_rate_is_refused_naming_the_file_and_key(self):
+    def load_with_costs(self, change) -> None:  # noqa: ANN001 - a function that changes the costs block in place
+        """load_config with costs.json changed by change (and a metadata config naming the three size groups)."""
         costs = json.loads(Path("config/costs.json").read_text())
-        costs["costs"]["sttPct"] = -0.001
+        change(costs["costs"])
         Path("config/costs.json").write_text(json.dumps(costs))
-        Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {**LIVE["paths"], "costs": "config/costs.json"}}))
-        with patch.object(live_common, "CONFIG_PATH", "config/live.json"), self.assertRaisesRegex(ValueError, r"costs.json: costs: sttPct=-0.001"):
+        Path("config/config.json").write_text(json.dumps({"filter": {"capBuckets": [{"name": n} for n in ("LargeCap", "MidCap", "SmallCap")]}}))
+        Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {**LIVE["paths"], "costs": "config/costs.json",
+                                                                         "metadataConfig": "config/config.json"}}))
+        with patch.object(live_common, "CONFIG_PATH", "config/live.json"):
             live_common.load_config("run")
+
+    def test_a_cost_model_with_a_bad_rate_is_refused_naming_the_file_and_key(self):
+        for change, message in ((lambda c: c.update(sttPct=-0.001), r"costs.json: costs: sttPct=-0.001"),
+                                (lambda c: c.update(sttPct=10), r"sttPct=10 \(a rate below 1, which is 100%\)"),
+                                (lambda c: c["brokerage"].update(pct=1.5), r"brokerage.pct=1.5 \(a rate below 1"),
+                                (lambda c: c["slippageBpsPerSide"].pop("MidCap"), r"slippageBpsPerSide.MidCap missing \(bps for every size group\)")):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.load_with_costs(change)
+
+    def test_a_bad_time_an_unknown_key_or_an_infinite_number_is_refused(self):
+        self.bad(lambda c: c["gate"].update(retryUntil="25:99"), "retryUntil a time of day like '08:00'")
+        self.bad(lambda c: c["gate"].update(retryUntil="08:60"), "retryUntil a time of day")
+        self.bad(lambda c: c["gate"].update(maxMissingShares=0.1), r"live.json: unknown key gate.maxMissingShares")
+        self.bad(lambda c: c.update(gates={}), r"live.json: unknown key gates")
+        self.bad(lambda c: c["lock"].update(staleAfterHours=float("inf")), "lock.staleAfterHours must be a finite number")
+        self.bad(lambda c: c["gate"].update(maxMissingShare=float("nan")), "maxMissingShare in")
 
 
 class RunStageTests(Env):

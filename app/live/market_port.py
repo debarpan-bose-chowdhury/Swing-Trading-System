@@ -28,7 +28,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from strategy_sdk import LookaheadRefused
+from strategy_sdk.core.errors import LookaheadRefused
 
 FIELDS = ("open", "high", "low", "close", "volume", "adj_close")
 INDEX_NAME = "NIFTY 50"

@@ -8,7 +8,9 @@ the cost model app/config/costs.json (read into the loaded config as costs), the
 buckets), and the rest live.json. Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and
 the stages' timing constants."""
 
+import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -75,7 +77,28 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
 
 
 def _num(v, lo: float = 0, hi: float | None = None) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= lo and (hi is None or v <= hi)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= lo and (hi is None or v <= hi)
+
+
+# Every key live.json may hold, block by block (CONVENTIONS 5: an unknown key at any depth is refused, so a misspelt one is never
+# read as its default). tax.rates is checked by its own rule.
+KNOWN = {"placeholders": None, "gate": {"maxMissingShare", "maxLedgerLagTradingDays", "retryUntil"}, "shadow": {"enabled", "carryOverDays"},
+         "evaluator": {"benchmark", "riskFreeRatePct", "tradingDaysPerYear", "minObs", "statsDay", "bearRegime"},
+         "signals": {"retentionWeeks"}, "surveillance": {"maxRetries", "backoffSeconds"}, "tax": {"rates"}, "lock": {"staleAfterHours"},
+         "mail": {"smtpHost", "smtpPort", "sender", "recipients"}, "paths": set(PATHS)}
+
+
+def _unknown(cfg: Mapping) -> list[str]:
+    out = [k for k in cfg if k not in KNOWN and k not in ("costs", "buckets")]  # the two load_config adds
+    for block, keys in KNOWN.items():
+        if keys is not None and isinstance(cfg.get(block), Mapping):
+            out += [f"{block}.{k}" for k in cfg[block] if k not in keys]
+    return out
+
+
+def _clock(text: object) -> bool:
+    """HH:MM, a real time of day (00:00 to 23:59)."""
+    return isinstance(text, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", text) is not None
 
 
 def _int(v, minimum: int) -> bool:
@@ -90,21 +113,23 @@ def load_config(stage: str = "run") -> dict:
     if missing:
         raise ValueError(f"live.json paths: missing {', '.join(missing)}")
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
-    cfg["costs"] = fileio.read_json(cfg["paths"]["costs"]).get("costs")
-    check_costs(cfg["costs"], f"{cfg['paths']['costs']}: costs")
     cfg["buckets"] = [b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]]
+    cfg["costs"] = fileio.read_json(cfg["paths"]["costs"]).get("costs")
+    check_costs(cfg["costs"], f"{cfg['paths']['costs']}: costs", cfg["buckets"])
     validate(cfg, stage)
     return cfg
 
 
 def validate(cfg: dict, stage: str) -> None:
     """Raises ValueError naming the first broken rule; cfg is load_config's."""
+    if unknown := _unknown(cfg):
+        raise ValueError(f"live.json: unknown key {', '.join(unknown)} (a misspelt key is never read as its default)")
     if stage == "run" and cfg["placeholders"]:
         raise ValueError("live.json still has placeholders: true (its mail block holds example values); replace the example values "
                          "and set it to false")
     g = cfg["gate"]
-    if not (_num(g["maxMissingShare"], 0, 1) and _int(g["maxLedgerLagTradingDays"], 0) and re.fullmatch(r"\d{2}:\d{2}", g["retryUntil"])):
-        raise ValueError("gate: maxMissingShare in [0, 1], maxLedgerLagTradingDays integer, retryUntil like '08:00'")
+    if not (_num(g["maxMissingShare"], 0, 1) and _int(g["maxLedgerLagTradingDays"], 0) and _clock(g["retryUntil"])):
+        raise ValueError("gate: maxMissingShare in [0, 1], maxLedgerLagTradingDays integer, retryUntil a time of day like '08:00'")
     if not (isinstance(cfg["shadow"]["enabled"], bool) and _int(cfg["shadow"].get("carryOverDays", CARRY_OVER_DAYS), 0)):
         raise ValueError("shadow: enabled true or false and carryOverDays an integer of 0 or more")
     ev = cfg["evaluator"]
@@ -121,7 +146,7 @@ def validate(cfg: dict, stage: str) -> None:
     if not (all(_num(v) for k, v in rates.items() if k not in ("from", "asOf")) and is_date(rates.get("from"))):
         raise ValueError("tax.rates: the rates numbers of 0 or more and from the ISO date they took effect (the backtest's last schedule row)")
     if not _num(cfg["lock"]["staleAfterHours"], 0):
-        raise ValueError("lock.staleAfterHours must be a number of 0 or more")
+        raise ValueError("lock.staleAfterHours must be a finite number of 0 or more")
 
 
 def _call(run, cfg: dict, now, log, report: Report, args) -> None:
