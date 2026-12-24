@@ -26,6 +26,9 @@ class StrategyCheckFailed(Exception):
         self.warnings = tuple(warnings)  # the session's warnings so far
         self.facts = dict(facts or {})  # what the sections reported before it failed (the regime, for one)
 
+    def __reduce__(self):  # noqa: ANN204 - its args are the joined message, so pickle rebuilds it from its parts (HPO's workers)
+        return (type(self), (self.check, self.detail, self.checks, self.trail, self.durations, self.warnings, self.facts))
+
 
 class LookaheadRefused(Exception):
     """A data port returned a row after the session's day (design 6.6 step 3: data cut at the run date)."""

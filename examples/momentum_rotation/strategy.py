@@ -322,7 +322,7 @@ class MomentumRotation(Strategy):
         g = self.group(active, bucket)
         return "NOT_SELECTED" if g and g["top_n"] > 0 and self.shares().get(bucket, 0) > 0 else "NO_ALLOCATION"
 
-    def weights(self, ctx: SessionContext, ranked: Ranked | None, exits: ExitPlan) -> Targets:
+    def weights(self, ctx: SessionContext, ranked: Ranked, exits: ExitPlan) -> Targets:
         """Buys of new picks and top-ups of held picks below target, in funding order, each with its stop."""
         s = ctx.scratch
         held = {x["ticker"]: x for x in s["held"]}

@@ -1,6 +1,7 @@
 """app/fileio.py, hpo/core (files.py, and the lock in store.py), marketdata (files.py, and the writer lock in storage/lock.py)
-and portfolio/files.py are four copies of one behaviour (ADR hpo-0007 keeps hpo/core free of repo code, ADR marketdata-0005
-keeps marketdata standalone, ADR portfolio-0011 the portfolio): the same cases run against each. The write, JSON and lock cases
+and portfolio/files.py are four copies of one behaviour (strategy_sdk/files.py a fifth, of the writer alone) (ADR hpo-0007 keeps
+hpo/core free of repo code, ADR marketdata-0005 keeps marketdata standalone, ADR portfolio-0011 the portfolio): the same cases
+run against each. The write, JSON and lock cases
 run against all four, the reused-process-id
 rule among them (a live process that started after its lock or take-over guard was written is not its holder; the start-time
 probe, _started, is patched as _running is).
@@ -33,6 +34,7 @@ from marketdata import files as marketdata_files
 from marketdata.storage import lock as marketdata_lock
 from portfolio import errors as portfolio_errors
 from portfolio import files as portfolio_files
+from strategy_sdk import files as sdk_files
 from tests.pids import dead_pid
 
 LOCKS = [
@@ -51,6 +53,7 @@ WRITERS = [
     pytest.param(hpo_files, id="hpo.core"),
     pytest.param(marketdata_files, id="marketdata.files"),
     pytest.param(portfolio_files, id="portfolio.files"),
+    pytest.param(sdk_files, id="strategy_sdk.files"),
 ]
 
 
@@ -135,6 +138,7 @@ def test_other_errors_are_not_retried(files, tmp_path, monkeypatch):
     assert (sleeps, list(tmp_path.iterdir())) == ([], [])
 
 
+@pytest.mark.parametrize("files", [p for p in WRITERS if p.id != "strategy_sdk.files"])  # the SDK copy writes only
 def test_a_key_named_twice_is_refused_at_any_depth(files):
     assert files.loads_unique('{"a": {"b": 1}, "c": [{"d": 2}]}') == {"a": {"b": 1}, "c": [{"d": 2}]}
     for text, name in (('{"a": 1, "a": 2}', "a"), ('{"x": [{"b": 1, "b": 1}]}', "b")):

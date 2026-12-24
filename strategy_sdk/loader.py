@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from strategy_sdk.core.errors import SettingsInvalid, StrategyInvalid
-from strategy_sdk.core.fingerprint import fingerprint
+from strategy_sdk.core.fingerprint import SKIPPED_DIRS, fingerprint
 from strategy_sdk.core.params import Param, Settings
 from strategy_sdk.core.strategy import NAME, Strategy, check_class
 
@@ -169,7 +169,7 @@ def load(name: str, home: Path, settings: str | Path | Mapping[str, object] | No
     declared defaults)."""
     cls, folder, code_print = _checked_class(name, home)
     params = read_settings(settings, cls) if isinstance(settings, (str, Path)) else settings
-    return Loaded(cls(params), cls, folder, code_print)
+    return Loaded(_built(cls, params), cls, folder, code_print)
 
 
 def load_document(name: str, home: Path, doc: object, where: str, fingerprint_expected: str | None = None) -> Loaded:
@@ -182,7 +182,18 @@ def load_document(name: str, home: Path, doc: object, where: str, fingerprint_ex
     cls, folder, code_print = _checked_class(name, home)
     if fingerprint_expected is not None and code_print != fingerprint_expected:
         raise StrategyInvalid(f"{name}: its code changed while it loaded; load it again")
-    return Loaded(cls(check_settings(doc, cls, where)), cls, folder, code_print)
+    return Loaded(_built(cls, check_settings(doc, cls, where)), cls, folder, code_print)
+
+
+def _built(cls: type[Strategy], params: Mapping[str, object] | None) -> Strategy:
+    """cls(params): the strategy's own __init__ runs here, so any error of it is StrategyInvalid naming the strategy (the daily
+    run and HPO name it and go on), apart from the SDK's own refusals of the settings."""
+    try:
+        return cls(params)
+    except (SettingsInvalid, StrategyInvalid):
+        raise
+    except Exception as e:  # noqa: BLE001 - the strategy's own code: any error it raises is named, never a crash
+        raise StrategyInvalid(f"{cls.name}: building it with its settings failed ({type(e).__name__}: {e})") from e
 
 
 def _checked_class(name: str, home: Path) -> tuple[type[Strategy], Path, str]:
@@ -249,6 +260,8 @@ class _SourceFinder(importlib.abc.MetaPathFinder):
         folder = self.folders.get(top)
         if folder is None or not rest:
             return None
+        if hidden := [p for p in rest.split(".") if p in SKIPPED_DIRS or p.startswith(".")]:  # the code lock does not cover them
+            raise ModuleNotFoundError(f"{rest} is not part of the strategy's code (its fingerprint leaves {hidden[0]} out)", name=fullname)
         base = folder.joinpath(*rest.split("."))
         if (base / "__init__.py").is_file():
             return importlib.util.spec_from_file_location(fullname, base / "__init__.py", loader=_SourceLoader(base / "__init__.py"),

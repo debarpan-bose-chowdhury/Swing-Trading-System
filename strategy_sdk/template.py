@@ -3,6 +3,8 @@ minute and change from there. {name} and {class_name} are filled in."""
 
 TEMPLATE = '''"""{name}: a starting point made by `python -m strategy_sdk new`. Every section is required; change any of them."""
 
+import math
+
 from strategy_sdk import Exit, ExitPlan, Param, Strategy, ranking, schedules, scores, signals, universes
 
 class {class_name}(Strategy):
@@ -32,10 +34,12 @@ class {class_name}(Strategy):
     def exits(self, ctx):
         stops, sells = {{}}, {{}}
         for h in ctx.holdings:
-            bars = {{f: ctx.prices(f, [h.ticker], days=260)[h.ticker] for f in ("high", "low", "close")}}
+            bars = ctx.bars(h.ticker, days=260)  # the stock's own rows: a day it has no bar is left out, not a gap
+            if bars.empty:
+                continue  # no price yet: the holding keeps its stop and the SDK warns NO_PRICE
             path = signals.trailing_stop(bars["high"], bars["low"], bars["close"], h.opened, self.p.atr_multiplier, 20, 0.05, 0.25)
             stop = path.on(ctx.day)
-            if stop is not None:
+            if stop is not None and math.isfinite(stop):
                 stops[h.ticker] = stop
                 if bars["close"].iloc[-1] <= stop:
                     sells[h.ticker] = Exit("STOP")

@@ -21,8 +21,8 @@ def test_the_runner_keeps_the_memory_across_sessions():
     runner = api.backtest_runner(Remembers())
     assert isinstance(runner, SessionRunner) and runner.mode == "backtest" and runner.portfolio == "backtest"
     for day in DAYS[-3:]:
-        ctx = runner.context(day, Calendar(), market(), [Holding("AAA", 1)], 1e5, 1e5, None, lambda side, v: 0.0, {"k": 1})
-        assert ctx.extras["k"] == 1 and ctx.charge("BUY", 10) == 0.0
+        ctx = runner.context(day, Calendar(), market(), [Holding("AAA", 1)], 1e5, 1e5, None, lambda side, v: 0.0)
+        assert ctx.charge("BUY", 10) == 0.0
         runner.session(ctx)
     assert runner.state["days"] == 3
 

@@ -79,9 +79,9 @@ class Strategy(ABC):
         """Sells of holdings, and the stop of every holding (raw price). Runs every day the strategy runs, before weights."""
 
     @abstractmethod
-    def weights(self, ctx: SessionContext, ranked: Ranked | None, exits: ExitPlan) -> Targets:
-        """Targets for what to hold after the session, as weights or whole shares, with a stop for each buy. ranked is None on a
-        day that does not rebalance (the strategy may still top up or trim)."""
+    def weights(self, ctx: SessionContext, ranked: Ranked, exits: ExitPlan) -> Targets:
+        """Targets for what to hold after the session, as weights or whole shares, with a stop for each buy. Runs only on a day
+        that rebalances, after exits; ranked is empty when the universe was empty by the strategy's choice."""
 
 
 def check_class(cls: type) -> None:
@@ -135,7 +135,3 @@ def _method_problems(cls: type) -> list[str]:
             problems.append(f"section {m} must take {n} argument{'s' if n > 1 else ''} after self (got {len(params)})")
     return problems
 
-
-def missing_sections(cls: type) -> list[str]:
-    """The required sections cls lacks, in SECTIONS order (empty for a complete strategy): for `python -m strategy_sdk check`."""
-    return [s for s in ATTRIBUTES if not hasattr(cls, s)] + [m for m in METHODS if m in getattr(cls, "__abstractmethods__", ())]

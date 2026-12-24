@@ -361,9 +361,14 @@ def setup(cfg: dict, env: dict | None = None) -> RunSetup:
     first = sdk.load(s["name"], home)
     params = {**sdk.read_settings(path, first.cls), **s.get("params", {})}
     loaded = replace(first, strategy=first.cls(params))  # the same import and fingerprint, built with the run's settings
+    return RunSetup(loaded, str(path), dict(loaded.strategy.p.as_dict()), run_costs(cfg), bucket_names(cfg))
+
+
+def run_costs(cfg: dict) -> dict:
+    """The run's cost model: app/config/costs.json with the config's costs changes, checked (portfolio.core.charges.check_costs)."""
     costs = deep_merge(base_costs(), cfg.get("costs", {}))
     check_costs(costs, "costs (app/config/costs.json with the run's changes)")
-    return RunSetup(loaded, str(path), dict(loaded.strategy.p.as_dict()), costs, bucket_names(cfg))
+    return costs
 
 
 def load_account(cfg: dict) -> tuple[Account, str]:

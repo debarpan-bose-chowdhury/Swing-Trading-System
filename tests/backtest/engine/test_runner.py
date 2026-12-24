@@ -580,7 +580,7 @@ class StartChecks(Runner):
             def on_session(self, view):
                 return Decision([], {"date": view.asof, "cash": view.cash}, [])
 
-        with patch.object(runner, "build_strategy", lambda cfg, run: NoNav()), patch.object(runner, "run_start", lambda *a: a[1]):
+        with patch.object(runner, "build_strategy", lambda run: NoNav()), patch.object(runner, "run_start", lambda *a: a[1]):
             with self.assertRaisesRegex(ValueError, "records no NAV"):
                 self.simulate(end=self.days[405])
 

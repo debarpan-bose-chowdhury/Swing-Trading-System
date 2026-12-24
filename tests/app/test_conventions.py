@@ -26,6 +26,7 @@ RAW_WRITERS = {
     "app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file",
     "marketdata/files.py": "marketdata's copy of the writer (standalone, ADR marketdata-0005; the contract test keeps it equal)",
     "portfolio/files.py": "the portfolio's copy of the writer (standalone, ADR portfolio-0011; the contract test keeps it equal)",
+    "strategy_sdk/files.py": "the SDK's copy of the writer (standalone, ADR strategy_sdk-0004; the contract test keeps it equal)",
     "marketdata/storage/lock.py": "marketdata's copy of the run lock: the lock file is renamed into place on Windows (the contract test keeps it equal)",
 }
 WRITE_MODES = re.compile(r"[wax+]")
@@ -153,7 +154,7 @@ def test_raw_writes():
     """app/, backtest/, marketdata/ and portfolio/ write only through app/fileio.py or its copies, marketdata/files.py and
     portfolio/files.py (atomic, retried, named in errors), apart from RAW_WRITERS (CONVENTIONS §3)."""
     found = []
-    for top in ("app", "backtest", "marketdata", "portfolio", "risk"):  # risk writes only its SQLite file, through sqlite3
+    for top in ("app", "backtest", "marketdata", "portfolio", "risk", "strategy_sdk"):  # risk writes only its SQLite file, through sqlite3
         for f in sorted((REPO / top).rglob("*.py")):
             path = f.relative_to(REPO).as_posix()
             if path not in RAW_WRITERS and ".venv" not in f.parts:

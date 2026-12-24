@@ -16,7 +16,6 @@ import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from types import MappingProxyType
 from typing import Any, Literal, Protocol
 
 import pandas as pd
@@ -110,7 +109,6 @@ class SessionContext:
     mode: Mode = "live"  # live, paper, shadow (the daily runs) or backtest (backtests and HPO tries)
     limits: Any = None  # the risk manager's room (risk.core.manager.LimitsView), None when the caller has none
     state: StrategyState = field(default_factory=StrategyState)
-    extras: Mapping[str, Any] = field(default_factory=dict)  # read-only facts a caller adds (surveillance lists, ...)
     charges: Callable[[str, float], float] | None = None  # the portfolio layer's estimate of one order's charges (ctx.charge)
     scratch: dict = field(default_factory=dict, repr=False)  # working values one section leaves for a later one this session (never saved)
     warnings: list[str] = field(default_factory=list)
@@ -120,7 +118,6 @@ class SessionContext:
         if self.mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)} (got {self.mode!r})")
         object.__setattr__(self, "holdings", tuple(self.holdings))
-        object.__setattr__(self, "extras", MappingProxyType(dict(self.extras)))
 
     @property
     def calendar(self) -> CalendarLike:

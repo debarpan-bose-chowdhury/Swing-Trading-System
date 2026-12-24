@@ -32,11 +32,11 @@ from strategy_sdk.core.fingerprint import fingerprint as _fingerprint
 from strategy_sdk.core.params import Param
 from strategy_sdk.core.pipeline import run_session
 from strategy_sdk.core.strategy import MAX_WARMUP_DAYS, Strategy
-from strategy_sdk.loader import Found, HomeRefused, Loaded, check_settings, discover, folder_of, load, load_document, read_settings, resolve_home
+from strategy_sdk.loader import Found, HomeRefused, Loaded, discover, folder_of, load, load_document, read_settings, resolve_home
 from strategy_sdk.runner import SessionRunner
 from strategy_sdk.store import Saved, StateStore
 
-__all__ = ["Found", "HomeRefused", "Loaded", "Saved", "SessionRunner", "StateStore", "backtest_runner", "check_settings", "daily_runner",
+__all__ = ["Found", "HomeRefused", "Loaded", "Saved", "SessionRunner", "StateStore", "backtest_runner", "daily_runner",
            "discover", "fingerprint", "history_sessions", "home", "load", "load_document", "read_settings", "run_session", "settings_space"]
 
 

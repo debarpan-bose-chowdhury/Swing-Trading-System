@@ -120,22 +120,20 @@ class Held:
 
 
 class SdkStrategy:
-    """The engine's Strategy (backtest.engine.strategy.Strategy) over an SDK runner. data: the run's PitData (None: the one behind each
-    View's data)."""
+    """The engine's Strategy (backtest.engine.strategy.Strategy) over an SDK runner."""
 
-    def __init__(self, runner: SessionRunner, cost_cfg: Mapping, data=None) -> None:  # noqa: ANN001 - backtest.pit.PitData
-        self.runner, self.data = runner, data
+    def __init__(self, runner: SessionRunner, cost_cfg: Mapping) -> None:
+        self.runner = runner
         self.name, self.version = runner.strategy.name, runner.strategy.version
-        self.charges = portfolio_charges.order_charges(cost_cfg)
-        self.navs: list[dict] = []
+        self.charges = portfolio_charges.Charges(cost_cfg).total
+        self.last_nav: dict | None = None  # the last NAV row recorded (the next session's jump check reads it)
         self.stops: dict[str, float] = {}
         self.checks_failed = 0
 
     def context(self, view: View):  # noqa: ANN201 - strategy_sdk.core.context.SessionContext
         """The SDK context of the session, with the NAV row the engine records (positions at each holding's last close on or
         before the day, else its cost, plus the session's cash: the live stage's rule)."""
-        data = self.data if self.data is not None else view.data
-        market = PitMarket(view, data)
+        market = PitMarket(view, view.data)
         book = view.book()
         holdings, value = [], 0.0
         for r in book.itertuples():
@@ -143,11 +141,10 @@ class SdkStrategy:
             close = float(bars["close"].iloc[-1]) if len(bars) else float(r.avg_price)
             value += r.qty * close
             holdings.append(Held(r.ticker, int(r.qty), float(r.avg_price), str(r.entry_date), close, r.qty * close))
-        prev = self.navs[-1] if self.navs and self.navs[-1]["date"] < view.asof else None
+        prev = self.last_nav if self.last_nav and self.last_nav["date"] < view.asof else None
         row, jump = nav_row(view.asof, float(value), view.cash, 0.0, prev)
         row["bench_close"] = view.bench_close()
-        ctx = self.runner.context(view.asof, view.cal, market, holdings, view.cash, row["nav"], view.limits(), self.charges,
-                                  {"surveillance": view.surveillance})
+        ctx = self.runner.context(view.asof, view.cal, market, holdings, view.cash, row["nav"], view.limits(), self.charges)
         if jump:
             ctx.warn("NAV_JUMP")
         return ctx, row
@@ -170,7 +167,7 @@ class SdkStrategy:
         return self._record(Decision(orders, row | self._regime(d.facts), warnings, signal, dict(self.stops)))
 
     def _record(self, decision: Decision) -> Decision:
-        self.navs.append(decision.nav_row)
+        self.last_nav = decision.nav_row
         return decision
 
     @staticmethod

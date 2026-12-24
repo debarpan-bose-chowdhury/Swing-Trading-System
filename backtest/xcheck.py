@@ -228,7 +228,7 @@ def _check(a: argparse.Namespace) -> int:
     history = yardstick_regime(close)
     start = a.start or first_known(history, data.index)
     end = a.end or data.index.Date.iloc[-1]
-    c, cap = config.deep_merge(config.base_costs(), cfg.get("costs", {})), cfg["capital"]["inr"]
+    c, cap = config.run_costs(cfg), cfg["capital"]["inr"]
     rows = {"Nifty 50 (price)": stats(close.loc[start:end])}
     for s in SPECS:
         rows[s.name] = stats(momentum(data, history, YARDSTICK_COMPOSITION, c, start, end, cap, s))

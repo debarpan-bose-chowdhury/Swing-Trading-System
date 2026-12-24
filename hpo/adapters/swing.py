@@ -355,10 +355,6 @@ def with_settings(cfg: dict, settings: Mapping) -> dict:
     return out
 
 
-def _index_before(md, locked: str) -> pd.DataFrame:
-    return bt_data.index_frame(md, locked)
-
-
 def _check_run(cfg: dict, tri: list[str] | None, index_dates: list[str], start: str, end: str) -> None:
     """backtest.run.validate's checks for a locked run: the run sections are valid and the stored TRI (its dates, if any) covers the
     index's sessions from start to end; raises Refused (or ValueError for the config)."""
@@ -372,7 +368,7 @@ def check_span(cfg: dict, locked: str, start: str, end: str, md=None) -> None:
     """The checks every try's run makes, made once before the study starts (each try would fail on them): Refused when the
     stored TRI doesn't cover the in-sample span start..end, ValueError when the run config cfg is invalid."""
     md = md or bt_data.open_market()
-    _check_run(cfg, backtest_run.tri_dates(md), list(_index_before(md, locked).Date.astype(str)), start, end)
+    _check_run(cfg, backtest_run.tri_dates(md), list(bt_data.index_frame(md, locked).Date.astype(str)), start, end)
 
 
 class SwingEvaluator:
@@ -401,10 +397,10 @@ class SwingEvaluator:
         if end >= self.locked:
             raise ValueError(f"the end {end} is on or after the holdout start {self.locked}: the HPO engine never reads the holdout")
         cfg = with_settings(self.cfg, self.tunable.expand(params))
-        run = config.setup(cfg)  # refuses settings out of their declared ranges, or a combination the strategy refuses
-        kept: list = []
+        kept: list = []  # simulate's setup refuses settings out of their declared ranges, or a combination the strategy refuses
         with contextlib.redirect_stdout(io.StringIO()):  # the engine's progress lines; the HPO runner reports its own
             result = backtest_run.simulate(self._plan(cfg, start, end), kept, data=self.data, md=self.md)
+        run = kept[0][2]
         curves = result["curves"]
         curve = pd.Series(curves["navPostTax"], index=pd.Index(curves["dates"], name="date"), dtype=float)
         return TrialResult(returns=curve.pct_change().iloc[1:], metrics=_metrics(result, curve, kept[0][0].nav), trades=len(result["trades"]),
@@ -443,14 +439,14 @@ def in_sample_start(strategy: str, overlays: list[str], locked: str, space, tuna
     combination the strategy refuses is skipped). Every try then starts on the same day."""
     md = md or bt_data.open_market()
     cfg = backtest_run.load_config(overlays)
-    index, cal = _index_before(md, locked), md.calendar()
+    index, cal = bt_data.index_frame(md, locked), md.calendar()
     days = []
     for probe in itertools.islice(_probes(space, tuned), MAX_START_PROBES):
         try:
             run = config.setup(with_settings(cfg, tunable.expand(probe)))
         except (SettingsInvalid, StrategyInvalid):
             continue
-        days.append(backtest_run.first_ready(index, backtest_run.build_strategy(cfg, run), cal, cfg["capital"]["inr"]))
+        days.append(backtest_run.first_ready(index, backtest_run.build_strategy(run), cal, cfg["capital"]["inr"]))
     if not days:
         raise ValueError(f"{strategy}: the strategy refuses every probe of the study's settings")
     return max(days)

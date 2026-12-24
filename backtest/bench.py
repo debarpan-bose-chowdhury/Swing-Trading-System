@@ -177,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.perf_counter()
     data, divs, _ = build(a.tickers, a.seed, cal)
     feed = Feed(data)
-    strategy = runner.build_strategy(cfg, run)
+    strategy = runner.build_strategy(run)
     start = runner.run_start(cfg, None, data.index, strategy, cal)
     sessions = clock.sessions(cal, feed, start, None, compat=cfg["engine"]["compat"])
     print(f"world: {len(data.series)} tickers, {len(data.index)} index rows, {sum(map(len, divs.by_date.values()))} dividends, "

@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -34,6 +33,7 @@ from pathlib import Path
 
 from strategy_sdk.core.errors import StateInvalid
 from strategy_sdk.core.state import StrategyState
+from strategy_sdk.files import write_text_atomic
 
 STATE_DIR = "_state"
 SCHEMA = 1
@@ -91,14 +91,7 @@ class StateStore:
                "before": StrategyState(dict(before)).snapshot(), "after": StrategyState(dict(after)).snapshot(),
                "stopsBefore": _stops(stops_before, "stopsBefore"), "stops": _stops(stops, "stops")}
         path = self.path(portfolio)
-        self.folder.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        try:
-            tmp.write_text(json.dumps(doc, indent=1, sort_keys=True, allow_nan=False, ensure_ascii=False), encoding=ENCODING)
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return path
+        return write_text_atomic(path, json.dumps(doc, indent=1, sort_keys=True, allow_nan=False, ensure_ascii=False), ENCODING)
 
     @staticmethod
     def _read(path: Path) -> dict:

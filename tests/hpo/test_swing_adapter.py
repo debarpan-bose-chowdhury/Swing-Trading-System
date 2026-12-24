@@ -531,7 +531,7 @@ class TestSwingAdapter(SwingWorld):
 
         def first(values: dict) -> str:
             run = backtest_config.setup(swing.with_settings(cfg, values))
-            return backtest_run.first_ready(index, backtest_run.build_strategy(cfg, run), cal, cfg["capital"]["inr"])
+            return backtest_run.first_ready(index, backtest_run.build_strategy(run), cal, cfg["capital"]["inr"])
 
         slow = limits.subset(["regime_sma_slow", "atr_multiplier"])
         self.assertEqual(in_sample_start(STRATEGY, [], self.hstart, slow, tunable, {"regime_sma_slow", "atr_multiplier"}),

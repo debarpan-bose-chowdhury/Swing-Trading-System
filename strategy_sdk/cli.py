@@ -11,6 +11,7 @@ from pathlib import Path
 from strategy_sdk import api
 from strategy_sdk.core.errors import SettingsInvalid, StrategyInvalid
 from strategy_sdk.core.strategy import NAME
+from strategy_sdk.files import write_text_atomic
 from strategy_sdk.template import TEMPLATE
 
 OK, FAILED = 0, 1
@@ -74,7 +75,7 @@ def cmd_new(args: argparse.Namespace, home: Path) -> int:
     folder = home / args.name
     folder.mkdir()  # FileExistsError: never write over a strategy
     class_name = "".join(part.title() for part in args.name.split("_"))
-    (folder / "strategy.py").write_text(TEMPLATE.format(name=args.name, class_name=class_name), encoding="utf-8")
+    write_text_atomic(folder / "strategy.py", TEMPLATE.format(name=args.name, class_name=class_name))
     api.load(args.name, home)
     print(f"wrote {folder / 'strategy.py'}: it passes check; change it from there")
     return OK

@@ -24,11 +24,10 @@ class SessionRunner:
         self.state = StrategyState(state or {})
 
     def context(self, day: str, calendar: CalendarLike, market: MarketPort, holdings: Sequence[HoldingLike], cash: float, nav: float,
-                limits: Any = None, charges: Callable[[str, float], float] | None = None,
-                extras: Mapping[str, Any] | None = None) -> SessionContext:
+                limits: Any = None, charges: Callable[[str, float], float] | None = None) -> SessionContext:
         """The session's context, with this runner's memory."""
         return SessionContext(day, calendar, market, self.portfolio, tuple(holdings), float(cash), float(nav), self.mode, limits,
-                              self.state, dict(extras or {}), charges=charges)
+                              self.state, charges=charges)
 
     def session(self, ctx: SessionContext, data_status: str | None = None) -> Decision:
         """One session (strategy_sdk.core.pipeline.run_session): raises StrategyCheckFailed, with the memory as it was."""

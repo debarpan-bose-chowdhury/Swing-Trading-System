@@ -68,7 +68,7 @@ class StrategyState(MutableMapping):
         return f"StrategyState({self._values!r})"
 
     def to_json(self) -> str:
-        """Canonical JSON (keys sorted): what the store saves and what a fingerprint of the state would hash."""
+        """Canonical JSON (keys sorted); a value changed in place since it was set is refused here (the store saves snapshot())."""
         try:  # a value changed in place after it was set (state["a"].append(...)) is checked here
             return json.dumps(self._values, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         except (TypeError, ValueError, RecursionError) as e:

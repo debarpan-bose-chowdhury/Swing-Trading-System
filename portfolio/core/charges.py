@@ -11,7 +11,8 @@ risk run's own cash used to, and are split across its rows in proportion to valu
 rows add up to the group's charge exactly.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+import math
+from collections.abc import Mapping, Sequence
 from numbers import Real
 
 RATES = ("sttPct", "nseTxnPct", "ipftPct", "sebiPct", "stampBuyPct", "gstPct", "dpSellInr", "dpGstPct")
@@ -19,7 +20,7 @@ BROKERAGE = ("flatInr", "pct", "minInr")
 
 
 def check_costs(c: object, where: str) -> None:
-    """The cost model (costs.json's costs block, after any overlay): every rate and brokerage key present as a number of 0 or more,
+    """The cost model (costs.json's costs block, after any overlay): every rate and brokerage key present as a finite number of 0 or more,
     slippageBpsPerSide an object of numbers of 0 or more, asOf text, nothing else. ValueError naming `where` and every faulty key, so
     a bad rate stops the run instead of feeding sizing, simulated fills and the risk review."""
     if not isinstance(c, Mapping):
@@ -27,8 +28,8 @@ def check_costs(c: object, where: str) -> None:
     bad: list[str] = []
 
     def number(key: str, v: object) -> None:
-        if isinstance(v, bool) or not isinstance(v, Real) or not v >= 0:
-            bad.append(f"{key}={v!r} (a number of 0 or more)")
+        if isinstance(v, bool) or not isinstance(v, Real) or not (math.isfinite(v) and v >= 0):
+            bad.append(f"{key}={v!r} (a finite number of 0 or more)")
 
     for k in RATES:
         number(k, c.get(k)) if k in c else bad.append(f"{k} missing")
@@ -75,16 +76,6 @@ def slippage(c: Mapping, bucket: str, n: float) -> float:
     return c["slippageBpsPerSide"].get(bucket, 0) / 10000 * n
 
 
-def order_charges(c: Mapping) -> Callable[[str, float], float]:
-    """The NSE delivery charges of one order (side BUY or SELL, notional in rupees) under cost model c: what a strategy counts when
-    it sizes its buys (the Strategy SDK's ctx.charge), in a backtest and in the daily run alike."""
-
-    def charge(side: str, n: float) -> float:
-        return buy_charges(c, n) if side == "BUY" else sell_charges(c, n)
-
-    return charge
-
-
 def segment_charges(c: Mapping, rates: Mapping, side: str, n: float, orders: int, exchange: str) -> float:
     """Charges of a side of `orders` executed orders worth n in total, in a segment other than NSE delivery (the portfolio
     config's segmentCosts, Angel One's published rates). rates: that segment's block. Brokerage is the costsFile's model
@@ -113,6 +104,8 @@ class Charges:
         self.segments = segments or {}
 
     def total(self, side: str, value: float) -> float:
+        """The NSE delivery charges of one order (BUY or SELL, value in rupees): what a strategy counts when it sizes its buys (the
+        Strategy SDK's ctx.charge), in a backtest and in the daily run alike."""
         if side == "BUY":
             return buy_charges(self.c, value)
         if side == "SELL":

@@ -1,7 +1,7 @@
 import pytest
 
 from strategy_sdk import INTERFACE_VERSION, SECTIONS, Param, SettingsInvalid, Strategy, StrategyInvalid
-from strategy_sdk.core.strategy import check_class, missing_sections
+from strategy_sdk.core.strategy import check_class
 from tests.strategy_sdk.helpers import Minimal
 
 
@@ -11,7 +11,7 @@ def test_ten_sections():
 
 def test_complete_strategy_builds_with_settings():
     s = Minimal({"top_n": 3})
-    assert (s.p.top_n, s.p.lookback_days, missing_sections(Minimal)) == (3, 20, [])
+    assert (s.p.top_n, s.p.lookback_days, check_class(Minimal)) == (3, 20, None)
 
 
 def test_bad_settings_name_the_strategy():
@@ -26,7 +26,6 @@ def test_missing_sections_all_named():
         def schedule(self, ctx):
             return None
 
-    assert missing_sections(Half) == ["version", "params", "warmup_days", "universe", "score", "rank", "exits", "weights"]
     with pytest.raises(StrategyInvalid) as e:
         check_class(Half)
     for s in ("version", "params", "warmup_days", "universe", "score", "rank", "exits", "weights"):

@@ -322,13 +322,12 @@ class Review(LiveEnv):
         self.assertEqual((sig["nav"]["navInr"], sig["nav"]["positionsValueInr"], valued.nav), (700000.0, 2500.0, 700000.0))
 
     def sessions_seen(self) -> list:
-        """A patch recording, per session, (portfolio, the room the strategy saw, its mode, its NAV, the surveillance status, the
-        strategy object)."""
+        """A patch recording, per session, (portfolio, the room the strategy saw, its mode, its NAV, the strategy object)."""
         seen = []
         real = sdk.SessionRunner.session
 
         def session(runner, ctx, *a, **kw):
-            seen.append((runner.portfolio, ctx.limits, ctx.mode, ctx.nav, ctx.extras["surveillance"]["status"], runner.strategy))
+            seen.append((runner.portfolio, ctx.limits, ctx.mode, ctx.nav, runner.strategy))
             return real(runner, ctx, *a, **kw)
 
         return seen, patch.object(sdk.SessionRunner, "session", session)
@@ -341,10 +340,10 @@ class Review(LiveEnv):
         live = next(s for s in seen if s[0] == "live")
         lim = self.signals()["limits"]
         self.assertEqual((live[1].base_inr, live[1].heat_room_inr), (lim["baseInr"], lim["heatRoomInr"]))
-        self.assertEqual((live[2], live[3], live[4]), ("live", 700000.0, "ok"))
+        self.assertEqual((live[2], live[3]), ("live", 700000.0))
         self.assertEqual(sorted(s[2] for s in seen), ["live", "shadow"])
-        shadow_strategy = next(s[5] for s in seen if s[0] == "shadow")
-        self.assertIsNot(live[5], shadow_strategy)  # the shadow runs its own instance: nothing kept on self passes between them
+        shadow_strategy = next(s[4] for s in seen if s[0] == "shadow")
+        self.assertIsNot(live[4], shadow_strategy)  # the shadow runs its own instance: nothing kept on self passes between them
 
     def test_the_room_uses_yesterdays_stops_and_the_review_todays(self):
         """Thursday buys ABC and DEF with stops 10% under the close. On Friday the settings put the stops 30% under: the room the

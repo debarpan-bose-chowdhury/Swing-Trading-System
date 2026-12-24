@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from types import MappingProxyType
 
 FIELDS = ("ticker", "group", "universe", "held_qty", "price", "score", "rank", "status", "rank_reason", "exit", "exit_qty",
           "exit_detail", "target_weight", "target_shares", "target_reason", "target_detail", "order_side", "order_qty",
@@ -35,8 +34,9 @@ class Trail:
     def __contains__(self, ticker: str) -> bool:
         return ticker in self._rows
 
-    def rows(self) -> tuple[MappingProxyType, ...]:
-        return tuple(MappingProxyType({f: r[f] for f in FIELDS if f in r}) for _, r in sorted(self._rows.items()))
+    def rows(self) -> tuple[dict, ...]:
+        """One plain dict per stock, sorted by ticker: the trail as the signal file and the report keep it (and it pickles)."""
+        return tuple({f: r[f] for f in FIELDS if f in r} for _, r in sorted(self._rows.items()))
 
 
 def _plain(v: object) -> object:

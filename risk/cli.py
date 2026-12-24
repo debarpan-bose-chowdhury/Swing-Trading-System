@@ -141,7 +141,7 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
     code = _code_drift(last, args.env) if last else None
     doc = {"home": str(home), "acceptedVersion": last.version_no if last else None, "acceptedAt": last.accepted_at if last else None,
            "verified": not problems, "filesMatch": match,
-           "codeMatch": None if code is None or code[1].startswith("not checked") else not code[0], "code": code[1] if code else None,
+           "codeMatch": code[0] if code else None, "code": code[1] if code else None,
            "live": _ref(account.live) if account else None,
            "paper": [_ref(p) for p in account.paper] if account else [], "tradingState": account.trading_state if account else None}
     if args.json:
@@ -282,15 +282,16 @@ def _fingerprints(names: Sequence[str], env: Mapping[str, str]) -> dict[str, str
     return fingerprints(names, env)
 
 
-def _code_drift(last: Accepted, env: Mapping[str, str]) -> tuple[bool, str]:
-    """(changed, one line) for the strategy code against the fingerprints the accepted version recorded."""
+def _code_drift(last: Accepted, env: Mapping[str, str]) -> tuple[bool | None, str]:
+    """(matches, one line) for the strategy code against the fingerprints the accepted version recorded: matches is None when
+    the code could not be checked."""
     try:
         require_code(last, _fingerprints(last.account.strategies, env))
     except Refused as exc:  # NotAccepted is a Refused; so is an unavailable STRATEGY_HOME
         if isinstance(exc, NotAccepted):
-            return True, str(exc)
-        return False, f"not checked ({exc})"
-    return False, f"each strategy's code is the one accepted at version {last.version_no}"
+            return False, str(exc)
+        return None, f"not checked ({exc})"
+    return True, f"each strategy's code is the one accepted at version {last.version_no}"
 
 
 def _matches(home: Path, last: Accepted) -> bool:

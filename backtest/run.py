@@ -113,7 +113,7 @@ def load_config(overlays=(), sets=(), strategy: str | None = None, account: str 
     return cfg
 
 
-def build_strategy(cfg: dict, run: config.RunSetup) -> SdkStrategy:
+def build_strategy(run: config.RunSetup) -> SdkStrategy:
     """The run's strategy in the engine: the SDK strategy run session after session (strategy_sdk.api.backtest_runner)."""
     return SdkStrategy(sdk.backtest_runner(run.strategy), run.costs)
 
@@ -228,7 +228,7 @@ def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool =
     run = config.setup(cfg)
     config.load_account(cfg)
     execution_models(cfg, run)
-    strategy = build_strategy(cfg, run)
+    strategy = build_strategy(run)
     md = md or bt_data.open_market()
     idx = index_frame(md)
     dates = list(idx.Date)
@@ -378,7 +378,7 @@ def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = No
     run = config.setup(cfg)
     account, account_sha = config.load_account(cfg)
     models = execution_models(cfg, run)
-    strategy = build_strategy(cfg, run)
+    strategy = build_strategy(run)
     md = md or bt_data.open_market()
     before = None if plan.opened else plan.holdout_start
     full = bt_data.load_pit(md, cfg, before) if data is None else data
@@ -712,7 +712,7 @@ def check(overlays=(), sets=(), strategy: str | None = None, account: str | None
             notes.append("no Nifty 50 TRI stored: runs compare with the price index and --open-holdout is refused "
                          "(python -m marketdata import-tri FILE)")
         else:  # the widest span a run uses: an opened run's, from the default start to the end of the data (or window.end)
-            _check_tri(cfg, tri, index_frame(md), None, cfg["window"]["end"] or plan.data_end, None, build_strategy(cfg, run_setup),
+            _check_tri(cfg, tri, index_frame(md), None, cfg["window"]["end"] or plan.data_end, None, build_strategy(run_setup),
                        md.calendar())
             notes.append(f"Nifty 50 TRI covers the runs' span (up to {bt_data.BENCHMARK_MAX_GAP} sessions short allowed at either end)")
     except bt_data.MissingInput as e:

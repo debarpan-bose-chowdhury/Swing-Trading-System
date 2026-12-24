@@ -40,8 +40,6 @@ def test_context_is_frozen():
             setattr(ctx, name, value)
     with pytest.raises(AttributeError):
         ctx.plan = RunPlan(True, True, ctx.day)
-    with pytest.raises(TypeError):
-        ctx.extras["x"] = 1
 
 
 def test_context_has_no_public_market_port():
@@ -238,6 +236,20 @@ def test_results_survive_pickle():
     ]
     for v in values:
         assert pickle.loads(pickle.dumps(v)) == v
+
+
+def test_a_real_trail_and_a_failed_check_survive_pickle():
+    from strategy_sdk import StrategyCheckFailed
+    from strategy_sdk.core.trace import Trail
+
+    trail = Trail()
+    trail.note("AAA", group="All", score=0.5)
+    rows = trail.rows()
+    assert pickle.loads(pickle.dumps(rows)) == rows == ({"ticker": "AAA", "group": "All", "score": 0.5},)
+    e = StrategyCheckFailed("EMPTY_UNIVERSE", "no stock", trail=rows, warnings=("W",), facts={"regime": {"active": "BULL"}})
+    back = pickle.loads(pickle.dumps(e))
+    assert (back.check, back.detail, back.trail, back.warnings, back.facts, str(back)) == (
+        "EMPTY_UNIVERSE", "no stock", rows, ("W",), {"regime": {"active": "BULL"}}, "EMPTY_UNIVERSE: no stock")
 
 
 # --- state keeps plain JSON -------------------------------------------------------------------------------------------------

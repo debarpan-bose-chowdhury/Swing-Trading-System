@@ -62,7 +62,7 @@ from app.shared.clock import IST, iso
 from app.shared.files import read_json_or_none, write_json
 from app.shared.market import Calendar, MarketData, trading_days_between
 from portfolio.api import Book, Event, RunRecord, check_cash_flows
-from portfolio.core.charges import order_charges
+from portfolio.core.charges import Charges
 from portfolio.core.valuation import flow_between, nav_row
 from risk import api as risk_api
 from risk.core.account import StrategyRef, pin_matches
@@ -234,7 +234,7 @@ class DayEnv:
     charges: Callable[[str, float], float] = field(init=False)
 
     def __post_init__(self) -> None:
-        self.charges = order_charges(self.cfg["costs"])
+        self.charges = Charges(self.cfg["costs"]).total
 
 
 @dataclass
@@ -298,8 +298,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, flows: list | None, warnings: l
     same_nav(plan.portfolio, facts, row)
     caps = risk_api.caps(account, facts)  # the drawdown replay once, for both the room and the review
     runner = sdk.daily_runner(plan.loaded.strategy, plan.portfolio, plan.mode, saved)
-    ctx = runner.context(asof, env.cal, env.market, held, book.cash, row["nav"], risk_api.limits(account, facts, caps), env.charges,
-                         {"surveillance": env.surv})
+    ctx = runner.context(asof, env.cal, env.market, held, book.cash, row["nav"], risk_api.limits(account, facts, caps), env.charges)
     for w in [*warnings, *(["NAV_JUMP"] if jump else []), *([saved.note] if saved.note else [])]:
         ctx.warn(w)
     try:
@@ -444,8 +443,7 @@ def run_paper(env: DayEnv, plan: Plan, rec_id: str) -> tuple[Day, list[str]]:
     started = open_paper(plan, env.asof)
     lines = go_live(plan, env.asof, rec_id, env.now, env.log)
     warnings: list[str] = []
-    book = shadow.apply(env.cfg, env.md, env.asof, rec_id, warnings.append, name=plan.portfolio, folder=plan.folder,
-                        carry=shadow.carry_over_days(env.cfg))
+    book = shadow.apply(env.cfg, env.md, env.asof, rec_id, warnings.append, name=plan.portfolio, folder=plan.folder)
     if started:
         warnings.append(f"PAPER_STARTED:{plan.ref.start_capital_inr:.0f}")
     return run_day(env, plan, book, None, warnings), lines
@@ -457,7 +455,7 @@ def run_shadow(env: DayEnv, lead: Plan, live_book: Book, rec_id: str, start: boo
     if start:
         shadow.seed(live_book, env.asof)
     warnings: list[str] = []
-    book = shadow.apply(env.cfg, env.md, env.asof, rec_id, warnings.append, folder=shadow.root(env.cfg), carry=shadow.carry_over_days(env.cfg))
+    book = shadow.apply(env.cfg, env.md, env.asof, rec_id, warnings.append)
     day = run_day(env, shadow_plan(env.cfg, lead, env.accepted), book, None, warnings)
     commit(env, day, f"{rec_id}-signal")
     lines = [f"Shadow warning: {w}" for w in day.signal["warnings"]] + [f"Shadow: {len(day.signal['actions'])} signals"]

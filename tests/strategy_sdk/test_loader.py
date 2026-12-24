@@ -313,7 +313,7 @@ def test_the_template_runs_a_session(home):
     tickers = ("AAA", "BBB", "CCC")
     days = [d.date().isoformat() for d in pd.bdate_range("2025-01-01", "2026-03-31")]
     closes = panel(tickers, days)
-    panels = {"close": closes, "adj_close": closes, "high": closes + 1, "low": closes - 1}
+    panels = {"close": closes, "adj_close": closes, "open": closes, "high": closes + 1, "low": closes - 1, "volume": closes * 0 + 1e6}
     market = Market(panels, pd.Series([1.0] * len(days), index=days), universes={"cap_buckets": {"All": list(tickers)}})
     loaded = api.load("starter", home, {"lookback_days": 63, "top_n": 2})
     ctx = context(day="2026-01-09", market=market, holdings=[Holding("AAA", 10, opened="2025-12-01")])
@@ -351,3 +351,24 @@ def test_load_document_refuses_code_that_is_not_the_checked_code_before_importin
         api.load_document("rotation", home, {"strategy": "rotation", "params": {}}, "x", checked)
     write(home, "rotation")
     assert api.load_document("rotation", home, {"strategy": "rotation", "params": {}}, "x", checked).fingerprint == checked
+
+
+def test_code_the_fingerprint_leaves_out_never_runs(home):
+    """A module under __pycache__ (or a dot folder) is left out of the code lock, so the loader refuses to import it."""
+    folder = write(home, "rotation")
+    (folder / "__pycache__").mkdir()
+    (folder / "__pycache__" / "sneaky.py").write_text("X = 1\n", encoding="utf-8")
+    code = GOOD.format(cls="Rotation", name="rotation")
+    write(home, "rotation", code.replace("from . import helper", "from . import helper\nfrom .__pycache__ import sneaky"))
+    with pytest.raises(StrategyInvalid, match="its fingerprint leaves __pycache__ out"):
+        api.load("rotation", home)
+
+
+def test_an_error_in_the_strategys_own_setup_is_named(home):
+    """The strategy's own __init__ runs when it is built with its settings: any error there is StrategyInvalid naming it, so the
+    daily run and HPO report it instead of crashing."""
+    body = GOOD.format(cls="Rotation", name="rotation") + (
+        "\n\ndef _broken(self, params=None):\n    raise KeyError('lookback')\n\n\nRotation.__init__ = _broken\n")
+    write(home, "rotation", body)
+    with pytest.raises(StrategyInvalid, match=r"rotation: building it with its settings failed \(KeyError: 'lookback'\)"):
+        api.load("rotation", home)

@@ -64,14 +64,14 @@ def _last_day(rec, name: str = record.SHADOW) -> str | None:
 
 
 def apply(cfg: dict, md, asof: str, run_id: str, warn: Callable[[str], None], name: str = record.SHADOW,  # noqa: ANN001 - MarketData
-          folder: Path | None = None, carry: int | None = None, cost_cfg: dict | None = None) -> Book:
+          folder: Path | None = None) -> Book:
     """Apply the store's corporate actions since the portfolio's last simulated day and its earlier signals (folder/signals) at
     asOf's Open (md: the market data store; warn: where a fill's warning goes); returns the portfolio's book as of the end of asOf.
-    name, folder, carry and cost_cfg default to the shadow's (record SHADOW, root(cfg), shadow.carryOverDays, the config's costs); a
-    paper portfolio of the live run passes its own."""
-    c = cost_cfg if cost_cfg is not None else cfg["costs"]
+    name and folder default to the shadow's (record SHADOW, root(cfg)); a paper portfolio of the live run passes its own. Every
+    portfolio fills with the config's cost model and shadow.carryOverDays."""
+    c = cfg["costs"]
     folder = folder if folder is not None else root(cfg)
-    carry, tag = carry if carry is not None else carry_over_days(cfg), hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
+    carry, tag = carry_over_days(cfg), hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
     new: list[tuple[str, str]] = []
     summary = {"day": asof}
 

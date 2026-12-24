@@ -36,13 +36,14 @@ class Check(unittest.TestCase):
         bad["gstPct"] = "18%"
         bad["brokerage"]["minInr"] = True
         bad["slippageBpsPerSide"]["MidCap"] = None
+        bad["sebiPct"] = float("inf")  # json.loads reads Infinity
         del bad["dpSellInr"]
         bad["extra"] = 1
         with self.assertRaises(ValueError) as e:
             charges.check_costs(bad, "costs.json")
         msg = str(e.exception)
         for part in ("costs.json", "sttPct=-0.001", "gstPct='18%'", "brokerage.minInr=True", "slippageBpsPerSide.MidCap=None",
-                     "dpSellInr missing", "extra: unknown key"):
+                     "dpSellInr missing", "extra: unknown key", "sebiPct=inf"):
             self.assertIn(part, msg)
 
     def test_shapes(self):
