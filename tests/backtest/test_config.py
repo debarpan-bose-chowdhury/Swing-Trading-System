@@ -29,6 +29,14 @@ class ConfigTests(unittest.TestCase):
     def test_shipped_config_is_valid(self):
         config.validate(cfg())
 
+    def test_the_config_has_no_keys_of_the_old_bhavcopy_tooling(self):
+        c = cfg()
+        self.assertNotIn("bhav", c)
+        self.assertEqual(set(c["universe"]), {"mode", "rankWindow", "rankMinObs", "scopeTop", "excludePattern"})
+        self.assertEqual(set(c["prep"]), {"bigMovePct", "dividendStepMin", "dividendTolerance"})
+        self.bad(lambda c: c["universe"].update(excludePattern=None))
+        self.bad(lambda c: c["prep"].update(bigMovePct=2))
+
     def test_tax_schedule_must_ascend(self):
         self.bad(lambda c: c["tax"]["schedule"].reverse())
 
@@ -174,8 +182,9 @@ class SetTests(unittest.TestCase):
 
 class CheckTests(unittest.TestCase):
     def test_check_without_stored_data_exits_3_and_writes_nothing(self):
-        """--check runs a run's own validate(): a tree with the shipped configs and no stored index passes the config checks and
-        fails on the data as the run would (exit 3, D-12), writing nothing."""
+        """--check runs a run's own validate(): a tree with the shipped configs and no market data store passes the config checks
+        and fails on the data as the run would (exit 3, D-12), writing nothing. The conftest points MARKETDATA_HOME at an empty
+        folder."""
         with tempfile.TemporaryDirectory() as tmp:
             for folder in ("app/config", "backtest/config"):
                 shutil.copytree(REPO / folder, Path(tmp, folder))
@@ -185,5 +194,5 @@ class CheckTests(unittest.TestCase):
             with redirect_stdout(out), redirect_stderr(err), contextlib.chdir(tmp):
                 code = run.main(["--check"])
             self.assertEqual(code, 3, err.getvalue())
-            self.assertIn("no NSEI index", err.getvalue())
+            self.assertIn("no market data store at ", err.getvalue())
             self.assertEqual(sorted(Path(tmp).rglob("*")), before)

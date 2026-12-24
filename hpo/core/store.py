@@ -3,10 +3,12 @@ appended and synced, a batch's asked lines in one append; returns/<number>.parqu
 returns, written atomically (hpo.core.files); conditions.json holds the in-sample span and caps the tries are scored under,
 written atomically. records() folds the events into one record per try. exclusive_lock
 is the run lock: a file that holds the owner's process id from the moment it exists (linked from a temp file, so a run
-killed while taking it leaves no empty lock); a lock whose process is gone, or that holds this process's id without this
-process holding it (a reused id after a restart), is taken over, under a guard file made the same way (`<lock>.takeover`) and
-only if it still holds the text judged stale, with a warning naming the old holder. Given a wait, it retries a busy lock
-until the wait runs out, except one this process already holds."""
+killed while taking it leaves no empty lock); a lock whose process is gone, that holds this process's id without this process
+holding it, or whose live process started after the lock was last written (more than two seconds after: a reused id after a
+restart, read from Windows' creation time, which a clock step can't move; where that can't be read a live process stays busy),
+is taken over, under a guard file made the same way (`<lock>.takeover`) and only if it still holds the text judged stale, with
+a warning naming the old holder. Given a wait, it retries a busy lock until the wait runs out, except one this process already
+holds."""
 
 import io
 import json
@@ -32,6 +34,8 @@ _FINISH_KEYS = ("status", "value", "metrics", "trades", "tryKey", "lookbackSessi
 _WINDOWS_ACCESS_DENIED = 5
 _WINDOWS_STILL_ACTIVE = 259
 _WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000
+_REUSE_SLACK_SECONDS = 2  # file and process times differ in resolution: a lock written this close to its holder's start is its own
+_FILETIME_AT_EPOCH = 116444736000000000  # 1970-01-01 in 100 ns steps since 1601-01-01
 _DIGITS = re.compile("[0-9]{1,10}")
 _MAX_PID = 2**31 - 1
 _HELD: set[Path] = set()
@@ -91,7 +95,7 @@ def _acquire(path: Path, key: Path) -> None:
         holder = _pid(text)
         if holder is None:
             raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
-        if (key in _HELD) if holder == os.getpid() else _running(holder):
+        if (key in _HELD) if holder == os.getpid() else (_running(holder) and not _reused(holder, path)):
             raise Busy(f"busy: {path} is held by process {holder}")
         _take_over(path, text)
     raise Busy(f"busy: {path} was taken by another run")
@@ -123,8 +127,9 @@ def _take_over(path: Path, text: str) -> None:
 
 
 def _clear_guard(path: Path, guard: Path) -> None:
-    """Remove a take-over guard that a crash or a killed run left: one whose process has ended. A live one is another run's
-    take-over, and one holding no process id was left by an older version or by hand, so both are busy."""
+    """Remove a take-over guard that a crash or a killed run left: one whose process has ended or started after the guard was
+    written (a reused id). A live one is another run's take-over, and one holding no process id was left by an older version or
+    by hand, so both are busy."""
     # shortcut: read, then delete. Two runs that find the same dead guard at the same moment can both clear it and both
     # take the lock over; it needs a crash inside a take-over and then two runs starting together. Recorded in
     # doc/hpo/architecture.md section 11.
@@ -137,7 +142,8 @@ def _clear_guard(path: Path, guard: Path) -> None:
     holder = _pid(text)
     if holder is None:
         raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going")
-    if holder != os.getpid() and _running(holder):  # this process takes over only under _GUARD: a guard with its id is not its own
+    # this process takes over only under _GUARD: a guard with its id is not its own
+    if holder != os.getpid() and _running(holder) and not _reused(holder, guard):
         raise Busy(f"busy: {path} is being taken over by process {holder}")
     guard.unlink(missing_ok=True)
     _log.warning("removed take-over guard %s of process %s", guard, holder)
@@ -195,6 +201,48 @@ def _pid(text: str) -> int | None:
         return None
     pid = int(text)
     return pid if pid <= _MAX_PID else None
+
+
+def _reused(pid: int, path: Path) -> bool:
+    """Whether the live process pid started after path was last written: it can't have written it, so its id was reused. False
+    when either time can't be read: a live process is then busy."""
+    started = _started(pid)
+    if started is None:
+        return False
+    try:
+        if started <= path.stat().st_mtime + _REUSE_SLACK_SECONDS:
+            return False
+    except OSError:
+        return False
+    _log.warning("process %s started after %s was last written: its process id was reused", pid, path)
+    return True
+
+
+def _started(pid: int) -> float | None:
+    """When process pid started, as a time.time() value, from the stamp Windows took then (GetProcessTimes), which a clock step
+    since doesn't move; None where it can't be read. Elsewhere None: Linux keeps a start in ticks since the boot, and the boot
+    time it is read against moves with every clock step, so a running holder's lock could read as older than it."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(_WINDOWS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None  # gone, or not ours to query
+    try:
+        created, ended, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(ended), ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+        return ((created.dwHighDateTime << 32 | created.dwLowDateTime) - _FILETIME_AT_EPOCH) / 10_000_000
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _running(pid: int) -> bool:

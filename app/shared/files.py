@@ -1,0 +1,40 @@
+"""Safe paths, the app's CSV writer, the tolerant state-file reader and the stages' run lock, over app.fileio (the one atomic
+writer, read_json and exclusive_lock)."""
+
+import json
+import os
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from app import fileio
+
+
+def safe_path(path: str | Path) -> Path:
+    """Resolve path and require it to stay inside the working directory (/app in the container)."""
+    base = os.path.realpath(os.getcwd())
+    full = os.path.realpath(os.path.join(base, path))
+    if os.path.commonpath([full, base]) != base:
+        raise ValueError(f"path escapes the working directory: {path}")
+    return Path(full)
+
+
+def write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
+    """Write df as CSV, without the index, atomically (app.fileio), to a path inside the working directory."""
+    fileio.write_text_atomic(safe_path(path), df.to_csv(index=False, **kw))
+
+
+def read_json_or_none(path: Path) -> Any:
+    """The parsed file, None when it is missing or unreadable. Only for state files that may be either; configs and every other
+    input use app.fileio.read_json."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def run_lock(cfg: dict, folder: str) -> AbstractContextManager[None]:
+    """The run lock of the stages that write cfg["paths"][folder] (app.fileio.exclusive_lock): `<folder>/.lock`."""
+    return fileio.exclusive_lock(safe_path(Path(cfg["paths"][folder]) / ".lock"), stale_after_hours=cfg["lock"]["staleAfterHours"])

@@ -3,23 +3,25 @@
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from typing import Any, Protocol
 
 import pandas as pd
 import pyarrow.compute as pc
 
 from app import fileio, stage
-from app.market.common import iso, read_json_or_none, require_parquet_engine, run_lock, safe_path, write_csv
-from app.market.store import Store
-from app.market.tradingcal import Calendar
+from app.cli import Gate
+from app.shared import market
+from app.shared.clock import iso
+from app.shared.files import read_json_or_none, run_lock, safe_path, write_csv
 
 CONFIG_PATH = "app/config/risk.json"
 REGIMES = ("BULL", "TREND", "WEAK", "BEAR", "Unknown")
-PLACEHOLDER = "<set after probe>"
-SESSION_FINAL = "20:00"  # a session is final after this IST time (Ticker Data's sessionFinalAfterIST)
+SESSION_FINAL = "20:00"  # a session is final after this IST time (the market data store's final cut-off)
 RETRY_MINUTES = 60
 # Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
 NO_TRADE_FLOOR_PCT = 0.025  # sizing.noTradeBand.floorPct: the no-trade band never goes below this share of NAV
@@ -120,19 +122,6 @@ def validate(cfg: dict, stage: str) -> None:
     sv = cfg["surveillance"]
     if not (_int(sv["staleExitDays"], 0) and set(sv["exitOn"]) <= {"GSM", "T2T"} and _num(sv["blockEntryBandPct"])):
         raise ValueError("surveillance: staleExitDays integer >= 0, exitOn within GSM/T2T, blockEntryBandPct a number")
-    if stage == "surveillance":
-        for name in ("asm", "gsm", "t2t", "bands"):
-            src = sv["sources"].get(name)
-            if (
-                not isinstance(src, dict)
-                or not str(src.get("url", "")).startswith("https://")
-                or src.get("format") not in ("csv", "json")
-                or not src.get("symbolColumn")
-            ):
-                raise ValueError(
-                    f"surveillance.sources.{name} is not configured ({PLACEHOLDER}): run `python -m app.risk.probe --check-nse` and fill url, format, "
-                    "symbolColumn"
-                )
     tax = cfg["tax"]
     if not (all(_num(v) for k, v in tax["rates"].items() if k != "asOf") and _int(tax["deferral"]["windowDays"], 1) and _int(tax["deferral"]["trendDays"], 1)):
         raise ValueError("tax: rates must be numbers of 0 or more and deferral.windowDays and trendDays integers of 1 or more")
@@ -144,9 +133,8 @@ def validate(cfg: dict, stage: str) -> None:
     ev = cfg["evaluator"]
     if not (_int(ev.get("tradingDaysPerYear", TRADING_DAYS_PER_YEAR), 1) and _int(cfg["shadow"].get("carryOverDays", CARRY_OVER_DAYS), 0)):
         raise ValueError("evaluator.tradingDaysPerYear >= 1 and shadow.carryOverDays >= 0 must be integers")
-    indices = fileio.read_json(cfg["paths"]["indices"])["indices"]
-    if ev["benchmark"] not in indices or not _num(ev["riskFreeRatePct"]):
-        raise ValueError("evaluator.benchmark must be an index in indices.json and riskFreeRatePct a number of 0 or more")
+    if ev["benchmark"] not in market.INDEX_NAMES or not _num(ev["riskFreeRatePct"]):
+        raise ValueError(f"evaluator.benchmark must be one of {sorted(market.INDEX_NAMES)} and riskFreeRatePct a number of 0 or more")
 
 
 # --- run lock, status, logging -----------------------------------------------------------------------------------
@@ -186,29 +174,35 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
     write_json(path, data)
 
 
+def _call(run, cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> None:
+    """Run a risk stage; a read the market data update held past lock.readerWaitSeconds is a gate (exit 3), retried like data not
+    ready yet. No market data store (market.NoStore) is a failure whose console line is its message."""
+    with market.busy_as(Gate):
+        run(cfg, now, log, report, args)
+
+
 COMPONENT = stage.Component(
     "risk", load_config=load_config, config_file=lambda: str(safe_path(CONFIG_PATH)), logs=lambda cfg: Path(cfg["paths"]["logs"]),
-    call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report, args),
-    check=lambda cfg: Calendar(cfg["paths"]["calendar"]), lock=lambda cfg: run_lock(cfg, "risk"), report=Report,
-    finish=write_status, prepare=lambda cfg, log: require_parquet_engine(), force=True)
+    call=_call, check=lambda cfg: market.check_config(), lock=lambda cfg: run_lock(cfg, "risk"), report=Report,
+    finish=write_status, force=True)
 run_stage = partial(stage.run_stage, COMPONENT)
 
 
 # --- dates and trading days --------------------------------------------------------------------------------------
-def next_trading_day(cal: Calendar, day: date) -> date:
+def next_trading_day(cal: market.Calendar, day: date) -> date:
     day += timedelta(days=1)
     while not cal.is_trading_day(day):
         day += timedelta(days=1)
     return day
 
 
-def add_trading_days(cal: Calendar, day: date, n: int) -> date:
+def add_trading_days(cal: market.Calendar, day: date, n: int) -> date:
     for _ in range(n):
         day = next_trading_day(cal, day)
     return day
 
 
-def trading_days_between(cal: Calendar, a: str, b: str) -> int:
+def trading_days_between(cal: market.Calendar, a: str, b: str) -> int:
     """Trading days in (a, b]."""
     return len(cal.days(date.fromisoformat(a) + timedelta(days=1), date.fromisoformat(b))) if a < b else 0
 
@@ -234,8 +228,16 @@ def read_table(path: Path, cols: list[str]) -> pd.DataFrame:
     return df.reindex(columns=cols, fill_value="")
 
 
-def history(store: Store, ticker: str, since: str, asof: str) -> pd.DataFrame:
-    """Rows from both storage tiers up to asof (archive read only when the fresh file starts after `since`)."""
+class Tiers(Protocol):
+    """Price rows in COLS in two tiers, as the backtest's point-in-time store keeps them."""
+
+    def read_fresh(self, ticker: str) -> pd.DataFrame: ...
+    def read_archive(self, ticker: str) -> pd.DataFrame: ...
+
+
+def history(store: Tiers, ticker: str, since: str, asof: str) -> pd.DataFrame:
+    """Rows from both tiers up to asof (archive read only when the fresh tier starts after `since`): Context's reader for a
+    two-tier store. The live run reads the market data store with app.shared.market.history instead."""
     df = store.read_fresh(ticker)
     if df.empty or df.Date.min() > since:
         df = pd.concat([store.read_archive(ticker), df], ignore_index=True)
@@ -266,10 +268,10 @@ class Context:
 
     cfg: dict
     asof: str
-    cal: Calendar
-    store: Store
+    cal: market.Calendar
+    store: Any  # read by reader: the market data store (live) or a two-tier store (the backtest)
     log: logging.Logger
-    buckets_of: dict  # bucket -> symbols of its newest file dated on or before asOf
+    buckets_of: dict  # bucket -> symbols of the live cap buckets on asOf
     last_good: str | None = None
     rebalance: bool = False  # asOf is the last Monday-Friday trading day of its ISO week
     targets: dict | None = None  # the rebalance-day target file, when it applies
@@ -277,6 +279,7 @@ class Context:
     surv: dict | None = None
     warnings: list = field(default_factory=list)
     cache: dict = field(default_factory=dict)
+    reader: Callable[[Any, str, str, str], pd.DataFrame] = history  # (store, ticker, since, asof) -> rows in COLS
 
     def warn(self, text: str) -> None:
         if text not in self.warnings:
@@ -286,11 +289,11 @@ class Context:
         since = since or iso(date.fromisoformat(self.asof) - timedelta(days=120))
         got = self.cache.get(ticker)
         if got is None or got[0] > since:
-            got = self.cache[ticker] = (since, history(self.store, ticker, since, self.asof))
+            got = self.cache[ticker] = (since, self.reader(self.store, ticker, since, self.asof))
         return got[1]
 
     def bucket(self, ticker: str, stored: str | None) -> str:
-        """Newest bucket file listing the ticker, else the stored bucket, else the fallback (with a warning)."""
+        """The live cap bucket holding the ticker on asOf, else the stored bucket, else the fallback (with a warning)."""
         for b in self.cfg["buckets"]:
             if ticker in self.buckets_of.get(b, ()):
                 return b

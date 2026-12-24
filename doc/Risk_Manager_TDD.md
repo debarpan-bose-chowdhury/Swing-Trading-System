@@ -2,6 +2,16 @@
 
 Oct 2, 2026 · @Deba · Status: Built (see "As-built decisions")
 
+> **Note (2026-12-15): market data moved to `marketdata/`.** The Ticker Data System, the Metadata pipeline and the Risk Manager's
+> own NSE list download were replaced by the market data module (`doc/marketdata/`). The Risk Manager now reads prices, the
+> index, the live cap buckets, the calendar and the surveillance lists from its store through `app/shared/market.py`. The
+> Surveillance stage no longer downloads: it reports the day's counts once the store holds the day's lists and waits (exit 3)
+> until then. The store keeps no ASM term, so every ASM name sits under LT. The gate checks the store (the final session is
+> stored and no update is writing it) in place of `market/status.json` and `market/.lock`. `surveillance.sources`,
+> `paths.market`, `paths.calendar` and `paths.indices` in `risk.json` are no longer read. Passages below that name
+> `app/data/market`, `registry.csv`, bucket files, `nse_calendar.json` or the Ticker Data stages describe the old inputs; the
+> README and `CLAUDE.md` give the current commands.
+
 The Risk Manager turns the Stock Analyst's weekly target list and your Angel One ledger into daily and weekly **signals**: what to buy, what to sell, how many shares, and why. It keeps your account's risk inside limits you set, and it measures how the strategy is doing. It places no orders and never talks to the broker.
 
 ## Overview
@@ -19,10 +29,10 @@ Four logical blocks replace the original three. They share code but have separat
 
 | Stage | Command | Trigger | Purpose |
 |---|---|---|---|
-| Surveillance | python -m app.risk.surveillance | Task Scheduler, Mon to Fri 20:15 IST, hourly retry until 22:15 | Download NSE ASM, GSM, trade-for-trade and price-band lists, normalise, store |
+| Surveillance | python -m app.risk.surveillance | Task Scheduler, Mon to Fri 20:15 IST, hourly retry until 22:15 | Report the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds them (exit 3 until then) |
 | Run | python -m app.risk.run | Mon to Thu 21:45 IST, hourly retry until 08:00 next day; Friday 21:45, hourly retry until Monday 08:00 | Gate, NAV, Monitor, Sizer (rebalance days only), write the signal file, update the shadow portfolio |
 | Evaluate | python -m app.risk.evaluate | Mon to Fri 22:30 IST, hourly retry until 08:00 next day | Append NAV rows, write statistics every Friday, tax estimate, digest |
-| Probe | python -m app.risk.probe --check-nse | Manual, before go-live and after any NSE site change | Fetch the candidate NSE list pages and print the file locations and column names found |
+| Probe | python -m app.risk.probe --check-nse | Manual, when the stored lists look wrong | Diagnostic only: fetch the candidate NSE list pages and print the file locations and column names found |
 
 Every stage accepts --check (load config, prove imports, print `<stage>: check ok`, no network, no writes), like the other stages in the repo.
 
@@ -113,13 +123,13 @@ The Risk Manager runs on the same Windows host as the other pipelines, as separa
 | Image | New Dockerfile.risk, built by CI as swing-trading-risk with role batch (smoke-run python -m app.risk.run --check, weekly scan, never deployed). Adds pandas, numpy, pyarrow, requests to the base. No SmartAPI SDK |
 | Trigger | One Task Scheduler entry per stage, each a docker run --rm with the same bind mounts as the other pipelines |
 | Volumes | C:\ProgramData\ticker-pipeline\data to /app/app/data, ...\config to /app/app/config (path still to confirm, as in the other TDDs) |
-| Config | app/config/risk.json; user-edited app/config/cash_flows.csv; nse_calendar.json and analyst.json are shared and read-only |
+| Config | app/config/risk.json; user-edited app/config/cash_flows.csv; analyst.json is shared and read-only |
 | Secrets | Environment variables only: SMTP_USER, SMTP_PASSWORD, via --env-file from the same host folder as the Analyst (outside the mounted folders). No Angel One variables |
-| Read-only inputs | app/data/market/ (prices, registry.csv, status.json, .lock), app/data/storage/*.csv, app/config/config.json (bucket names), app/data/analyst/ (targets, ledger, journal, regime history, analyst_status.json), app/config/analyst.json (costs block) |
+| Read-only inputs | the market data store (prices, index, market caps, calendar, surveillance lists), app/config/config.json (bucket rules), app/data/analyst/ (targets, ledger, journal, regime history, analyst_status.json), app/config/analyst.json (costs block) |
 | Own data | app/data/risk/ (section "Data layout") |
 | Run lock | app/data/risk/.lock, shared by all three stages |
 
-**Daily order.** Ledger 16:30, Surveillance 20:15, Metadata 19:30, Ticker Data Updator 21:00, (Fridays) Analyst Signals 21:30, Risk Manager Run 21:45, Evaluate 22:30. The Updator can overrun its slot. Run's gate checks Ticker Data's status file rather than the clock, so an overrun only delays Run by an hourly retry.
+**Daily order.** Ledger 16:30, market data update 20:30 (then every 30 minutes until 23:30, at start-up and at log-on, to catch up), Surveillance once the update has stored the day's lists (its 20:15 try waits; the 21:15 or 22:15 retry reports), (Fridays) Analyst Signals 21:30, Risk Manager Run 21:45, Evaluate 22:30. Run's gate checks the store rather than the clock, so a late update only delays Run by an hourly retry. Run reads the surveillance lists from the store itself, not from the Surveillance stage, but its gate does not wait for them. A Run that goes ahead before the day's lists are stored uses the newest stored lists, blocks new buys (`NO_SURVEILLANCE_DATA`) and does not run again for that day, so lists stored later reach Run only if it has not yet written the day's signals.
 
 **Task Scheduler entries**
 
@@ -240,7 +250,7 @@ One OPENING row is required: the cash balance of the tracked universe at the sta
 
 Run writes signals only when every condition holds. Otherwise it exits 3 ("gate not met") and the hourly retry tries again. A gate that is not met sends no email until the final attempt.
 
-- `asOf` is the latest NSE trading day (calendar) with a final bar. `market/status.json` has status ok or partial, `lastTradingDay` equal to asOf when it is set (the Archiver also writes this file without that field; then the index-row and missing-share checks decide, as in Analyst D25), and `market/.lock` is not held by a running process.
+- `asOf` is the latest NSE trading day (calendar) with a final bar. The market data store holds asOf's final session (stock bars and the index), its history needs no backfill, and no update or backfill is writing it.
 - The ^NSEI series has a row for asOf.
 - The Analyst's ledger succeeded on asOf: `analyst_status.json` ledger block has status ok or partial and `lastGoodRunDate` equal to asOf (`gate.maxLedgerLagTradingDays`, default 0). A partial run with a failed holdings fetch adds a warning, because the book is then unreconciled.
 - At most `gate.maxMissingShare` (10%) of the tickers needed this run (held plus, on rebalance days, selected) lack a row for asOf. Tickers without a row are skipped with a warning.
@@ -340,7 +350,7 @@ Python -m app.risk.surveillance downloads the daily lists from NSE and normalise
   "t2t": ["LMN"], "bandPct": { "XYZ": 5, "ABC": 2 } }
 ```
 
-**Sources are UNVERIFIED.** NSE's pages for the ASM list, GSM list, price bands and the daily price-band report exist, but no fetchable file location or column layout was confirmed in the research pass, and NSE blocks scripted requests that lack a browser-like session. While a source in `risk.json`'s `surveillance.sources` is not filled in (`<set after probe>`), the Surveillance stage refuses to run; fill each from the probe's findings. The session handling (homepage first, cookies, realistic headers, 3 retries at 2, 4 and 8 seconds) reuses the helper in `app/metadata/data_source`.
+**Sources are UNVERIFIED.** NSE's pages for the ASM list, GSM list, price bands and the daily price-band report exist, but no fetchable file location or column layout was confirmed in the research pass, and NSE blocks scripted requests that lack a browser-like session. While a source in `risk.json`'s `surveillance.sources` was not filled in (`<set after probe>`), the Surveillance stage refused to run; each was filled from the probe's findings. The session handling (homepage first, cookies, realistic headers, 3 retries at 2, 4 and 8 seconds) reused a session helper from the metadata pipeline. (Superseded: the market data module fetches the lists; see the note at the top.)
 
 **Rules the Monitor and Sizer apply** (D21):
 
@@ -567,13 +577,13 @@ One email per run through the same SMTP settings and credentials as the other sy
 
 ## Cross-cutting behaviour
 
-**Concurrency.** All three stages take `app/data/risk/.lock` at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age; one whose process has ended, or holding no PID and written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Run never takes the Analyst's or Ticker Data's lock; it only checks that `market/.lock` is not held by a running process. Every file write goes to a temp file and is atomically renamed.
+**Concurrency.** All three stages take `app/data/risk/.lock` at start with an atomic create (`app/fileio.py`). The file holds the PID. A lock whose process is running is never taken over, whatever its age, unless (on Windows) that process started after the lock was last written, so its PID was reused; one whose process has ended, or holding no PID and written before the machine last started, is stale and is taken over. A stage that finds a live lock exits 2 ("busy"), naming the holder's PID and, past `staleAfterHours`, its age. Run never takes the Analyst's or Ticker Data's lock; it only checks that `market/.lock` is not held by a running process. Every file write goes to a temp file and is atomically renamed.
 
 **Idempotency.** Run is idempotent per asOf (see "Run gate"). Evaluate appends NAV rows keyed by date, so a rerun replaces the row for the same date rather than duplicating it. Surveillance is idempotent per date.
 
 **Retries.** NSE downloads use the Metadata pattern: 3 retries at 2, 4 and 8 seconds with jitter. A retryable failure is not a data problem.
 
-**Time.** All dates and cutoffs are IST (fixed UTC+5:30). Trading days come from `nse_calendar.json`.
+**Time.** All dates and cutoffs are IST (fixed UTC+5:30). Trading days come from the market data store's calendar.
 
 **Logging.** Each stage logs to stdout and `app/data/logs/risk_{stage}_{date}.log`. Cookies and session values from NSE are never logged.
 
@@ -663,21 +673,21 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 
 | Failure | Behaviour |
 |---|---|
-| Ticker Data status not ready, `market/.lock` present, or no ^NSEI row for asOf | Run exits 3, hourly retry, failed-run digest "no signals for {asOf}" on the final attempt |
+| The market data store does not hold asOf yet, an update is writing it, or no ^NSEI row for asOf | Run exits 3, hourly retry, failed-run digest "no signals for {asOf}" on the final attempt |
 | Ledger did not succeed on asOf | Same as above |
-| More than 10% of needed tickers lack a row for asOf | Same as above; Ticker Data's gap-fill closes it overnight |
+| More than 10% of needed tickers lack a row for asOf | Same as above; the next market data update catches up |
 | One held ticker has no row for asOf | Valued at last Close, no action for it, warning |
 | Analyst targets missing on a rebalance day | Exit 3 until Sunday 22:00, then exits only (Monitor, no Sizer) with a digest note |
 | Targets file has status other than ok or an unknown schemaVersion | Treated as missing |
 | Holidays list empty for the run year | Run fails and alerts |
 | risk.json invalid or `placeholders` true | Run fails, exit 1, digest |
 | NSE lists unavailable on a day | Entries blocked (NO_SURVEILLANCE_DATA); exits use a list up to 3 trading days old |
-| Surveillance sources not yet probed | Surveillance exits 1; Run sees no list and blocks entries |
+| The store holds no lists for asOf yet | Surveillance exits 3 and retries; Run blocks entries |
 | NAV jumps more than 15% with no flow | NAV_JUMP warning, run continues |
 | No cash_flows.csv OPENING row | Run fails fast naming the file |
 | ATR cannot be computed (fewer than 21 rows) | Upper clamp used, warning |
 | Held ticker in no bucket file and never seen in one | bucketFallback used, warning |
-| Stale lock | A lock whose process has ended, or holding no PID and written before the last boot, is taken over and logged with its PID; a live lock gives exit 2 "busy" |
+| Stale lock | A lock whose process has ended or started after the lock was written (a reused PID), or holding no PID and written before the last boot, is taken over and logged with its PID; a live lock gives exit 2 "busy" |
 | Evaluate fails | Logged and digested; signals and state are unaffected |
 | Email send fails | Logged; run result unaffected |
 | Ladder file corrupt or missing | Run fails, no signals; restore from `backup/` or delete to restart from the current NAV (deletion resets the peak, so use `restartFrom`) |
@@ -705,12 +715,12 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 
 - Fill `app/config/cash_flows.csv` with the OPENING row (the cash balance of the tracked universe on the day the Ledger started) and any later deposits, withdrawals and dividends.
 - Confirm `risk.json` values with a calibration run on your own history: the distribution of ATR20 as a percentage of price per bucket, so the multiplier 3.5 and the clamps match your universe. Re-check the heat cap, name caps and minimum order against your actual capital.
-- Run `python -m app.risk.probe --check-nse`, then fill `surveillance.sources` with the confirmed locations and map the columns. Until that is done Surveillance will not run and Run will block entries.
+- Check with `python -m marketdata status` that the store holds the surveillance lists. Until it does, Surveillance waits and Run blocks entries.
 - Set the risk-free rate (`evaluator.riskFreeRatePct`) and its date. The research pass saw about 5.5% for the 91-day T-bill in late September 2026; confirm it.
 - Confirm the tax rates and the 12-month holding-period rule with your CA, including how a business-income treatment would change the estimate.
 - Confirm the bind-mount path `C:\ProgramData\ticker-pipeline`, still flagged "confirm" in the other TDDs.
 - Set the SMTP host, sender and recipients, and confirm the `--env-file` path is the same as the Analyst's.
-- Fill the holidays and special sessions for the current year in `nse_calendar.json`.
+- Check that the market data store holds the current year's holidays (`python -m marketdata status`).
 - Decide how the host folder is backed up outside this system, including `app/data/risk/` and `cash_flows.csv`.
 - Before relying on the Ledger book as a source, make sure the Ledger go-live checklist in the Analyst TDD is complete, including the probe and `seed_positions.csv`.
 
@@ -737,7 +747,7 @@ app/config/risk.json holds every tunable. The values below are the ones you chos
 - Risk-free rate is a config constant, not fetched.
 - The cost model is read from `analyst.json` so there is one set of charge rates.
 - Backups copy `state/`, `nav/` and `shadow/` after each successful Run and keep 30 days. Signals are kept 104 weeks.
-- Stage code reuses the mailer, atomic-write, IST-time, calendar and cost helpers from app/market/ and app/analyst/, and the NSE session helper from app/metadata/.
+- Stage code reuses the mailer, atomic-write, IST-time and market data helpers from app/shared/, and the cost helpers from app/analyst/.
 - Exit codes follow the other stages: 0 ok, 1 failed, 2 busy, 3 gate not met.
 
 ## Changes needed in other components

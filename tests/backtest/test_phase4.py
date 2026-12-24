@@ -22,8 +22,9 @@ def fill(date, ticker, side, qty, price, charges, entry=""):
 
 
 class DividendTests(unittest.TestCase):
-    def test_missing_file_means_no_dividends(self):
-        self.assertEqual(dividends.Dividends.load(Path("nope.csv")).by_date, {})
+    def test_no_table_means_no_dividends(self):
+        d = dividends.Dividends(None, found=False)
+        self.assertEqual((d.by_date, d.found), ({}, False))
 
 
 class TaxTests(unittest.TestCase):

@@ -28,3 +28,8 @@ was a holding worth when its data stopped (delisting, merger, suspension)?
 - Residual bias is labelled on every point-in-time report: holes in the top 150, no dividends on bhavcopy-derived names, and
   mergers exit at the last price.
 - A 0% write-off is the optimistic end; the 50% and 100% cases show how much the verdict depends on it.
+
+## Note (2026-12-15): the universe comes from the market data store
+
+The point-in-time membership is now the market data store's (`backtest/data.py`), ranked from its stored prices. No build step is
+needed and `universe.adjustValidated` was removed. The residual-bias label now reads "dividends only where the store has them".

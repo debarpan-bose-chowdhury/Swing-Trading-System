@@ -7,10 +7,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import iso
 from app.risk import nav as navmod
 from app.risk.common import TRADING_DAYS_PER_YEAR, add_trading_days, read_json_or_none, read_table
 from app.risk.tax import TRUSTED, fy
+from app.shared.clock import iso
 
 DAYS = TRADING_DAYS_PER_YEAR  # also the length of the trailing252 window (a label, not a scaling)
 POSITION_COLS = ["date", "ticker", "qty", "close", "value", "day_pl", "day_return", "drawdown"]

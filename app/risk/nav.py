@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 
 from app.analyst import costs
-from app.market.common import safe_path, write_csv
 from app.risk.common import FLOW_TYPES, read_table
+from app.shared.files import safe_path, write_csv
 
 NAV_COLS = ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"]
 FLOW_COLS = ["date", "type", "amount_inr", "note"]

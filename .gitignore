@@ -17,3 +17,6 @@ app/data/
 backtest/data/
 hpo/data/
 hpo/tries.json.*
+
+# marketdata: the real credentials file (credentials.env.example is the committed template)
+marketdata/credentials.env

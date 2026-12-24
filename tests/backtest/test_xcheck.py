@@ -44,7 +44,7 @@ class XcheckHoldout(Runner):
 
     def test_start_or_end_on_or_after_the_holdout_start_is_refused(self):
         for flag, day in (("--end", self.hstart), ("--end", self.days[600]), ("--start", self.hstart)):
-            with patch.object(xcheck.prep, "load_pit") as load:
+            with patch.object(xcheck.bt_data, "load_pit") as load:
                 code, out, err = self.xcheck(flag, day)
             self.assertEqual(code, 1)
             self.assertIn("holdout is locked", err)
@@ -65,11 +65,15 @@ class XcheckHoldout(Runner):
         self.assertFalse(Path("hold/unpinned.json").exists())
 
     def test_no_index_or_no_known_regime_is_a_message_not_a_traceback(self):
-        empty = self.cfg | {"paths": {**self.cfg["paths"], "appData": "nowhere"}}
-        with patch.object(xcheck.config, "load", return_value=empty):
+        with patch.dict("os.environ", {"MARKETDATA_HOME": str(self.root / "nowhere")}):
             code, out, err = self.xcheck()
         self.assertEqual(code, 3)
-        self.assertIn("xcheck: no NSEI index under nowhere/market", err)
+        self.assertIn("xcheck: ", err)
+        self.assertIn("nowhere", err)  # no store there: the message names where it looked
+        with patch.object(xcheck.run, "index_frame", return_value=xcheck.run.pd.DataFrame(columns=["Date"])):
+            code, out, err = self.xcheck()
+        self.assertEqual(code, 3)
+        self.assertIn("xcheck: no NIFTY 50 index in the market data store", err)
         with patch.object(xcheck.run, "first_known_regime", side_effect=xcheck.run.Refused("never gives a known regime")):
             code, out, err = self.xcheck()
         self.assertEqual((code, err), (1, "xcheck: never gives a known regime\n"))

@@ -1,5 +1,6 @@
 """Run: gate, NAV, Risk Monitor, Sizer (rebalance days), signal file, shadow portfolio update, housekeeping."""
 
+import json
 import logging
 import re
 import shutil
@@ -9,14 +10,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from app import fileio
 from app.analyst import costs
 from app.analyst.ledger import read_fills
 from app.cli import Gate
-from app.market.common import IST, iso, newest_dated, read_symbols
-from app.market.store import Store
-from app.market.tradingcal import Calendar
-from app.risk import ladder, monitor, nav, shadow, sizer, surveil
+from app.risk import ladder, monitor, nav, shadow, sizer, surveillance
 from app.risk.common import (
     RETRY_MINUTES,
     SESSION_FINAL,
@@ -25,7 +22,6 @@ from app.risk.common import (
     Portfolio,
     Report,
     add_trading_days,
-    history,
     load_state,
     read_json_or_none,
     risk_dir,
@@ -34,6 +30,9 @@ from app.risk.common import (
     trading_days_between,
     write_json,
 )
+from app.shared import market
+from app.shared.clock import IST, iso
+from app.shared.market import Calendar, MarketData
 
 SCHEMA_VERSION = 1
 DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -56,30 +55,28 @@ def read_targets(cfg: dict, name: str) -> dict | None:
     return t if t and t.get("status") == "ok" and t.get("schemaVersion") == 1 else None
 
 
-def bucket_symbols(cfg: dict, asof: str) -> dict:
-    """bucket -> symbols of its newest storage file dated on or before asof."""
-    found = {b: newest_dated(cfg["paths"]["upstreamStorage"], b, asof) for b in cfg["buckets"]}
-    return {b: set(read_symbols(f[1])) if f else set() for b, f in found.items()}
+def bucket_symbols(md: MarketData, cfg: dict, asof: str) -> dict:
+    """bucket -> symbols of the live cap buckets on asof (the newest market-cap snapshot on or before it; the rules are the metadata
+    config's filter block, read here rather than kept in cfg, so the config the backtest and HPO key their tries on stays as it was)."""
+    rules = json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))["filter"]
+    found = market.bucket_symbols(md, rules, asof)
+    return {b: set(found.get(b, ())) for b in cfg["buckets"]}
 
 
-def index_close(cfg: dict, asof: str) -> float | None:
+def index_close(md: MarketData, cfg: dict, asof: str) -> float | None:
     """Raw Close of the benchmark index on asof, None when the series has no row for it."""
-    df = history(Store(Path(cfg["paths"]["market"]) / "indices", cutoff=""), cfg["evaluator"]["benchmark"].lstrip("^"), asof, asof)
+    df = market.index_history(md, cfg["evaluator"]["benchmark"], asof, asof)
     return float(df.Close.iloc[-1]) if len(df) and df.Date.iloc[-1] == asof else None
 
 
-def check_gate(cfg: dict, cal: Calendar, asof: str, now: datetime, ctx: Context) -> tuple[dict | None, list[str]]:
+def check_gate(cfg: dict, md: MarketData, cal: Calendar, asof: str, now: datetime, ctx: Context) -> tuple[dict | None, list[str]]:
     """Raises Gate when data is not ready (retry later). Returns (targets for this rebalance day or None, digest notes)."""
     if not any(h.startswith(f"{asof[:4]}-") for h in cal.holidays):
-        raise ValueError(f"nse_calendar.json has no holidays for {asof[:4]}; a holiday would look like a trading day")
-    market, notes = Path(cfg["paths"]["market"]), []
-    status = read_json_or_none(market / "status.json")
-    last = (status or {}).get("lastTradingDay")
-    if fileio.lock_held(market / ".lock"):
-        raise Gate("a Ticker Data run is in progress")
-    if not status or status.get("status") not in ("ok", "partial") or (last is not None and last != asof):
-        raise Gate(f"Ticker Data has not finished {asof}")
-    if index_close(cfg, asof) is None:
+        raise ValueError(f"the market calendar has no holidays for {asof[:4]}; a holiday would look like a trading day")
+    notes = []
+    if problems := market.missing(md, asof, now):
+        raise Gate("; ".join(problems))  # the freshness guard: never a silent run on a store that is behind
+    if index_close(md, cfg, asof) is None:
         raise Gate(f"the {cfg['evaluator']['benchmark']} series has no row for {asof}")
     led = (read_json_or_none(Path(cfg["paths"]["analyst"]) / "analyst_status.json") or {}).get("ledger") or {}
     good = led.get("lastGoodRunDate")
@@ -210,7 +207,7 @@ def commit(pf: Portfolio, out: dict, now: datetime) -> Path:
 
 
 def housekeeping(cfg: dict, asof: str, today: date) -> None:
-    """Backup state/, nav/, shadow/; purge old backups, surveillance files and signal files."""
+    """Backup state/, nav/, shadow/; purge old backups and signal files."""
     risk = risk_dir(cfg)
     for name in ("state", "nav", "shadow"):
         if (risk / name).exists():
@@ -223,8 +220,6 @@ def housekeeping(cfg: dict, asof: str, today: date) -> None:
                 shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink(missing_ok=True)
 
     purge((risk / "backup").glob("*"), iso(today - timedelta(days=30)))
-    purge((risk / "surveillance" / "raw").glob("*"), iso(today - timedelta(days=30)))
-    purge((risk / "surveillance").glob("surveillance_*.json"), iso(today - timedelta(days=90)))
     cutoff = iso(date.fromisoformat(asof) - timedelta(weeks=cfg["signals"]["retentionWeeks"]))
     for folder in (risk / "signals", shadow.root(cfg) / "signals"):
         purge(folder.glob("signals_*.json"), cutoff)
@@ -245,24 +240,38 @@ def check_config(cfg: dict, now: datetime) -> None:
     nav.read_flows(cfg, iso(now.date()))
 
 
-def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> None:
-    cal = Calendar(cfg["paths"]["calendar"])
+def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:
+    md = md or market.open_market()
+    with market.busy_as(Gate):  # before the calendar the day isn't known: a store the update holds is a plain retry
+        cal = market.calendar(md)
     asof_d = cal.last_final_session(now, SESSION_FINAL)
-    asof, risk = iso(asof_d), risk_dir(cfg)
-    old = read_json_or_none(risk / "signals" / f"signals_{asof}.json")
+    asof = iso(asof_d)
+    old = read_json_or_none(risk_dir(cfg) / "signals" / f"signals_{asof}.json")
     if old and old.get("status") == "ok" and not args.force:
         log.info("signals_%s.json already exists; no new bar", asof)
         report.quiet = True
         return
     report.keep = ("lastGoodAsOf",)
     report.block["asOf"] = asof
-    status = read_json_or_none(risk / "risk_status.json") or {}
-    ctx = Context(cfg, asof, cal, Store(cfg["paths"]["market"], cutoff=""), log, bucket_symbols(cfg, asof),
-                  last_good=(status.get("run") or {}).get("lastGoodAsOf"), surv=surveil.load(cfg, cal, asof),
-                  rebalance=cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, cfg["rebalanceSchedule"]))
     try:
-        T, notes = check_gate(cfg, cal, asof, now, ctx)
-        ctx.targets = T
+        with market.busy_as(Gate), md.reading():  # one connection and one snapshot for the whole run; the update waits the seconds it takes
+            run_on(cfg, md, cal, asof_d, now, log, report)
+    except Gate as g:  # the store held at the snapshot's start (run_on settles its own gates): the final attempt's rule all the same
+        if not final_attempt(cfg, now, asof_d):
+            raise
+        report.error = f"no signals for {asof}: {g}"
+
+
+def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report) -> None:
+    """The run for asof_d inside one snapshot of the store: the gate (on the final attempt an unmet one fails the run), NAV, the
+    Risk Monitor, the Sizer, the signal file, the shadow portfolio and housekeeping."""
+    asof, risk = iso(asof_d), risk_dir(cfg)
+    status = read_json_or_none(risk / "risk_status.json") or {}
+    ctx = Context(cfg, asof, cal, md, log, {}, last_good=(status.get("run") or {}).get("lastGoodAsOf"),
+                  rebalance=cal.live_rebalance_date(asof_d) == asof_d and cal.scheduled(asof_d, cfg["rebalanceSchedule"]), reader=market.history)
+    try:
+        T, notes = check_gate(cfg, md, cal, asof, now, ctx)
+        ctx.targets, ctx.buckets_of, ctx.surv = T, bucket_symbols(md, cfg, asof), surveillance.load(md, cfg, cal, asof)
         book = read_book(cfg)
         needed = set(book.ticker) | {x["ticker"] for b in (T or {"buckets": {}})["buckets"].values() for x in b["selected"]}
         missing = [t for t in needed if ctx.hist(t).empty or ctx.hist(t).Date.iloc[-1] != asof]
@@ -277,12 +286,14 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
     fills = read_fills(Path(cfg["paths"]["analyst"]) / "ledger" / "fills.csv")
     actual = Portfolio("actual", risk / "state", risk / "nav" / "nav_actual.csv", risk / "signals", book, nav.ledger_cash(cfg, flows, fills, asof))
     cur, regimes = regime_now(cfg, asof, T)
-    bench = index_close(cfg, asof)
+    bench = index_close(md, cfg, asof)
     run_id = f"risk-{now.isoformat(timespec='seconds')}"
 
     outside = untracked(cfg)
     out = decide(ctx, actual, load_state(actual.state), nav.read_nav(actual.nav_file), flows, bench, (cur, regimes), run_id, outside)
     lines = list(notes)
+    if ctx.surv["status"] != "ok" and ctx.surv["gaps"]:
+        lines.append(f"Surveillance gaps: NSE no longer serves the lists of {', '.join(ctx.surv['gaps'])}; the last known lists stay in use")
     shadow_out = None
     if cfg["shadow"]["enabled"]:
         shadow_warn, ctx.warnings = ctx.warnings, []

@@ -10,7 +10,7 @@
           `python -m app.analyst.signals --as-of <date>` runs it) is called in this process (read-only) and compared with the
           backtest's: the default strategy's own targets (app.strategy.live_rules.LiveRules.targets) on the stored data as of the
           date. Recent dates share the live universe, so any difference there is a real logic or data difference. Older dates can
-          differ legitimately because the app replays with today's bucket files and its data-quality gates. A replay the app refuses
+          differ legitimately because the app replays with today's cap buckets and its data-quality gates. A replay the app refuses
           with its Gate (data not ready) is reported as LIVE_REFUSED and not counted; any other error stops the check with
           "parity: FAILED" (exit 1), so a crash is never mistaken for a refusal.
   stored  Every stored app/data/analyst/targets/targets_<date>.json is compared with the backtest's targets for the same date: regime,
@@ -21,6 +21,8 @@
   weekly flag against the rebalance rule, the execution date, and the exposure caps against risk.json. The portfolio-dependent parts
   (book, NAV, ladder state, actions) depend on your real account and are NOT compared.
 
+Both sides read the same market data store (backtest.data.open_market: MARKETDATA_HOME, read-only).
+
 Exit codes: 0 ok, 1 a parity mismatch or failure, 3 inputs missing.
 """
 
@@ -29,6 +31,7 @@ import logging
 import sys
 from contextlib import nullcontext
 from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -39,21 +42,29 @@ from app import cli
 from app.analyst import common as analyst_common
 from app.analyst import regime, selector, signals
 from app.cli import Gate
-from app.fileio import write_text_atomic
-from app.market import registry
-from app.market.common import IST, newest_dated, read_symbols
-from app.market.tradingcal import Calendar
+from app.fileio import read_json, write_text_atomic
 from app.risk import common as risk_common
 from app.risk.common import iso
+from app.shared import market
+from app.shared.clock import IST
 from app.strategy.live_rules import LiveRules
-from backtest import config, prep
+from backtest import config
+from backtest import data as bt_data
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
+from marketdata.api import MarketData
+from marketdata.core.calendar import Calendar
 
 LOG = logging.getLogger("backtest.parity")
 REPLAY_TOL = 1e-9  # the same code on the same files: floating-point noise only
 STORED_TOL = 0.02  # a stored file was computed on the data of its day; adjusted closes have been revised since
 PICK_KEYS = ("ticker", "rank", "momentum", "price", "trendMa", "score")  # the parts of a pick that decide trades
+# price and trendMa are levels of AdjClose, whose scale depends on the actions the adjustment knew: the app's replay adjusts as known on
+# the rebalance date (md.as_of), the backtest's data as known on the store's newest day, so a dividend or split after the date moves
+# both levels by the same factor on one side only. diff compares them scale-free, as their ratio (the trend test itself), allowing for
+# the 6-decimal rounding of each (ROUNDED); momentum and score are ratios already. An action the store learnt after the date with its
+# ex-date inside the window still differs, and is a real point-in-time difference.
+ROUNDED = 5e-7  # the selector rounds a pick's numbers to 6 decimals, so each is off by at most this much
 
 
 class Backtest:
@@ -61,8 +72,8 @@ class Backtest:
     names, as the compat profile runs it) on the stored data, as of each date. dates / active: the weekly regime rows whose week
     the calendar calls over (the data's unfinished last week is not a rebalance date), oldest first."""
 
-    def __init__(self, data: PitData, acfg: dict):
-        self.data, self.feed, self.cal = data, Feed(data), Calendar(acfg["paths"]["calendar"])
+    def __init__(self, data: PitData, acfg: dict, cal: Calendar):
+        self.data, self.feed, self.cal = data, Feed(data), cal
         self.rules = LiveRules({"buckets": list(data.buckets)}, acfg, None, single_path=False)  # targets() reads only the buckets
         close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
         h = regime.regime_history(close, acfg["regime"]["persistenceWeeks"], regime.windows_of(acfg), **regime.shape_of(acfg))
@@ -115,13 +126,26 @@ def diff(mine: dict, live: dict, tol: float, numbers_fail: bool = True) -> tuple
                        + ("" if set(tx) != set(ty) else f"; same names, different order {tx} vs {ty}"))
             continue
         for p, q in zip(x["selected"], y["selected"], strict=True):
-            for k in PICK_KEYS:
-                if k in p and k in q and not _close(p[k], q[k], tol):
-                    if isinstance(p[k], (int, float)) and isinstance(q[k], (int, float)):
-                        worst = max(worst, abs(p[k] - q[k]) / max(abs(p[k]), abs(q[k]), 1e-12))
-                    if numbers_fail or not (isinstance(p[k], (int, float)) and isinstance(q[k], (int, float))):
-                        out.append(f"{bucket} {p['ticker']} {k}: {p[k]} vs {q[k]}")
+            for k, u, v, t in _compared(p, q, tol):
+                if not _close(u, v, t):
+                    if isinstance(u, (int, float)) and isinstance(v, (int, float)):
+                        worst = max(worst, abs(u - v) / max(abs(u), abs(v), 1e-12))
+                    if numbers_fail or not (isinstance(u, (int, float)) and isinstance(v, (int, float))):
+                        out.append(f"{bucket} {p['ticker']} {k}: {u} vs {v}")
     return out, worst
+
+
+def _compared(p: dict, q: dict, tol: float) -> list[tuple]:
+    """(key, backtest value, live value, tolerance) for two picks of the same name: price and trendMa as their ratio (see ROUNDED),
+    with a trend MA of 0 (no trend test) compared as itself and the price left out."""
+    out = [(k, p[k], q[k], tol) for k in PICK_KEYS if k not in ("price", "trendMa") and k in p and k in q]
+    levels = [d[k] for d in (p, q) for k in ("price", "trendMa") if k in d]
+    if len(levels) == 4 and all(levels):
+        rounding = 4 * ROUNDED / min(abs(v) for v in levels)  # both sides' ratios, each off by up to 2 ROUNDED / the smaller level
+        out.append(("price/trendMa", p["price"] / p["trendMa"], q["price"] / q["trendMa"], max(tol, rounding)))
+    elif "trendMa" in p and "trendMa" in q:
+        out.append(("trendMa", p["trendMa"], q["trendMa"], tol))
+    return out
 
 
 def sample_dates(dates: list[str], recent: int, spread: int) -> list[tuple[str, str]]:
@@ -132,35 +156,35 @@ def sample_dates(dates: list[str], recent: int, spread: int) -> list[tuple[str, 
     return [(d, "history") for d in dict.fromkeys(picks)] + [(d, "recent") for d in recent_part]
 
 
-def newest_universe(cfg: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
-    """selector.bucket_universe without the date rule: the newest bucket file, whatever its date. This is the universe the backtest
-    (mode today) trades, so a replay on it isolates the selection logic from the universe churn the app's date rule would add."""
-    found = newest_dated(cfg["paths"]["upstreamStorage"], bucket)
-    if not found:
-        raise ValueError(f"no {bucket} bucket file in {cfg['paths']['upstreamStorage']}")
-    return found[0], read_symbols(found[1])
+def newest_universe(md: MarketData, cfg: dict, rules: dict, bucket: str, rebalance: str) -> tuple[str, list[str]]:
+    """selector.bucket_universe without the date rule: the bucket in the live cap buckets of the newest market-cap snapshot, whatever
+    its date. This is the universe the backtest (mode today) trades, so a replay on it isolates the selection logic from the universe
+    churn the app's date rule would add."""
+    if bucket not in {b["name"] for b in rules["capBuckets"]}:
+        raise ValueError(f"no {bucket} bucket in the metadata config's filter.capBuckets")
+    day = md.status().newest_stored.get("caps")
+    if day is None:
+        raise ValueError("no market caps in the market data store")
+    return day, md.universe("live", rules).get(bucket, [])
 
 
-def live_replay(acfg: dict, asof: str, app_universe: bool = False) -> dict:
+def live_replay(md: MarketData, acfg: dict, asof: str, app_universe: bool = False) -> dict:
     """The app's own read-only targets for the rebalance date on or before asof: signals.build_targets called directly, as
-    `signals --as-of` calls it (regime history from the app's index, no holdings).
+    `signals --as-of` calls it (regime history from the store's index, no holdings).
 
-    By default the newest bucket file is the universe (see newest_universe); app_universe=True keeps the app's own rule (the newest
-    file dated on or before the date, an error when absent or too old), which the app's storage retention usually cannot satisfy for
-    past dates. build_targets takes no universe argument (it calls selector.bucket_universe itself), so the default swaps that one
-    function for the duration of the call.
+    By default the newest cap buckets are the universe (see newest_universe); app_universe=True keeps the app's own rule (the newest
+    market-cap snapshot on or before the date, an error when absent or too old). build_targets takes no universe argument (it calls
+    selector.bucket_universe itself), so the default swaps that one function for the duration of the call.
     """
-    close = regime.index_close(acfg)
+    close = regime.index_close(md, acfg)
     history = regime.regime_history(close, acfg["regime"]["persistenceWeeks"], regime.windows_of(acfg), **regime.shape_of(acfg))
     before = history.date[history.date <= asof]
     if before.empty:
         raise ValueError(f"{asof} is before the first rebalance date {history.date.iloc[0]}")
     rebalance = before.max()
     row = history[history.date == rebalance].iloc[0]
-    reg = registry.load(Path(acfg["paths"]["market"]) / "registry.csv")
-    cal = Calendar(acfg["paths"]["calendar"])
     with nullcontext() if app_universe else patch.object(selector, "bucket_universe", newest_universe):
-        return signals.build_targets(acfg, cal, LOG, analyst_common.Report("signals"), rebalance, row, datetime.now(IST), None, reg)
+        return signals.build_targets(acfg, md, md.calendar(), LOG, analyst_common.Report("signals"), rebalance, row, datetime.now(IST), None)
 
 
 def pick_gaps(mine: dict, live: dict) -> dict[str, tuple[list[str], list[str]]]:
@@ -174,40 +198,41 @@ def pick_gaps(mine: dict, live: dict) -> dict[str, tuple[list[str], list[str]]]:
     return out
 
 
-def explain_gaps(gaps: dict, tg: Backtest, acfg: dict, asof: str) -> list[str]:
-    """Why a pick is on one side only: universe membership, the registry's status, stored history, and which bucket files exist."""
-    storage = Path(acfg["paths"]["upstreamStorage"])
-    reg_path = Path(acfg["paths"]["market"]) / "registry.csv"
-    reg = registry.load(reg_path) if reg_path.exists() else None
+def explain_gaps(gaps: dict, tg: Backtest, md: MarketData, rules: dict, asof: str) -> list[str]:
+    """Why a pick is on one side only: universe membership, the store's instrument status, stored history, and which market-cap
+    snapshots the buckets come from (rules: the app's filter block)."""
+    newest, then = md.status().newest_stored.get("caps"), market.caps_date(md, asof)
+    old = market.bucket_symbols(md, rules, asof) if then else None
+    known = md.instruments().set_index("symbol")
     lines = []
     for b, (only_mine, only_live) in gaps.items():
-        days = sorted(f.stem.rsplit("_", 1)[1] for f in storage.glob(f"{b}_*.csv"))
-        before = [d for d in days if d <= asof]
-        lines.append(
-            f"{b}: bucket files {days[0]}..{days[-1]} ({len(days)}); newest on or before {asof}: {before[-1] if before else 'none'}"
-            if days
-            else f"{b}: no bucket files"
-        )
+        lines.append(f"{b}: newest market caps {newest or 'none'}; newest on or before {asof}: {then or 'none'}")
         members = set(tg.data.buckets.get(b, []))
-        old = set(pd.read_csv(storage / f"{b}_{before[-1]}.csv", dtype=str, keep_default_na=False)["Symbol"]) if before else None
         for t in only_live:
             n = len(tg.data.series[t]) if t in tg.data.series else 0
-            lines.append(f"  live-only {t}: in the backtest universe {'yes' if t in members else 'NO'}; registry {_status(reg, t)}; {n} stored rows")
+            lines.append(f"  live-only {t}: in the backtest universe {'yes' if t in members else 'NO'}; store {_status(known, t)}; {n} stored rows")
         for t in only_mine:
             lines.append(
-                f"  backtest-only {t}: in the file of the day "
-                f"{'yes' if old is not None and t in old else ('NO' if old is not None else 'n/a (no file)')}; registry {_status(reg, t)}"
+                f"  backtest-only {t}: in the buckets of the day "
+                f"{'yes' if old is not None and t in old.get(b, []) else ('NO' if old is not None else 'n/a (no caps)')}; store {_status(known, t)}"
             )
     return lines
 
 
-def _status(reg, t: str) -> str:
-    return "unknown" if reg is None or t not in reg.index else str(reg.at[t, "status"])
+def _status(known: pd.DataFrame, t: str) -> str:
+    """The store's word on a stock: unknown, or active / dormant with its last bar."""
+    if t not in known.index:
+        return "unknown"
+    row = known.loc[t]
+    return f"{'active' if bool(row.active) else 'dormant'} (last bar {row.last_bar})"
 
 
-def check_targets(acfg: dict, tg: Backtest, recent: int, spread: int, replay=live_replay) -> dict:
+def check_targets(acfg: dict, tg: Backtest, recent: int, spread: int, replay=live_replay, md: MarketData | None = None,
+                  rules: dict | None = None) -> dict:
     """replay(acfg, date) -> the app's targets for the date; see live_replay. The app's Gate is a refusal (LIVE_REFUSED, not
-    counted); any other error from the replay propagates, so the check fails (exit 1) instead of calling a crash a refusal."""
+    counted); any other error from the replay propagates, so the check fails (exit 1) instead of calling a crash a refusal.
+    md, rules: the store and the live cap-bucket rules (backtest.data.live_rules) the explanation of a pick gap reads (no md: no
+    explanation)."""
     known = [d for d, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"]
     rows = []
     for d, kind in sample_dates(known, recent, spread):
@@ -220,13 +245,13 @@ def check_targets(acfg: dict, tg: Backtest, recent: int, spread: int, replay=liv
         diffs, worst = diff(mine, live, REPLAY_TOL)
         row = {"date": d, "kind": kind, "source": "replay", "status": "DIFF" if diffs else "MATCH", "detail": diffs[:8], "worstRelDiff": worst}
         gaps = pick_gaps(mine, live)
-        if gaps:
-            row["explain"] = explain_gaps(gaps, tg, acfg, d)
+        if gaps and md is not None:
+            row["explain"] = explain_gaps(gaps, tg, md, rules, d)
         rows.append(row)
     folder = Path(acfg["paths"]["analyst"]) / "targets"
     for f in sorted(folder.glob("targets_*.json")) if folder.exists() else []:
         d = f.stem.removeprefix("targets_")
-        live = json.loads(f.read_text(encoding="utf-8"))
+        live = read_json(f)
         mine = tg.build(d)
         if mine is None:
             rows.append(
@@ -236,8 +261,8 @@ def check_targets(acfg: dict, tg: Backtest, recent: int, spread: int, replay=liv
         diffs, worst = diff(mine, live, STORED_TOL, numbers_fail=False)
         row = {"date": d, "kind": "stored", "source": "stored", "status": "DIFF" if diffs else "MATCH", "detail": diffs[:8], "worstRelDiff": worst}
         gaps = pick_gaps(mine, live)
-        if gaps:
-            row["explain"] = explain_gaps(gaps, tg, acfg, d)
+        if gaps and md is not None:
+            row["explain"] = explain_gaps(gaps, tg, md, rules, d)
         rows.append(row)
     return {"rows": rows}
 
@@ -246,7 +271,7 @@ def check_signals(rcfg: dict, tg: Backtest, cal: Calendar) -> dict:
     folder = Path(rcfg["paths"]["risk"]) / "signals"
     rows = []
     for f in sorted(folder.glob("signals_*.json")) if folder.exists() else []:
-        s = json.loads(f.read_text(encoding="utf-8"))
+        s = read_json(f)
         d, problems = s["asOf"], []
         mine, _ = tg.regimes(d)
         if s["regime"].get("active") != mine["active"]:
@@ -315,25 +340,27 @@ def main(argv: list[str] | None = None) -> int:
             f"{'yes' if found['regimeHistory'] else 'no'}"
         )
         if args.check or not (args.targets or args.signals):
-            return 0
-        cfg["universe"]["mode"] = "today"  # the app replays with its own bucket files, which the static universe mirrors
-        data = prep.load_pit(cfg)
-        tg = Backtest(data, acfg)  # the live analyst config, no backtest overrides
+            return cli.OK
+        cfg["universe"]["mode"] = "today"  # the app replays with today's cap buckets, which the static universe mirrors
+        md = bt_data.open_market()
+        data = bt_data.load_pit(md, cfg, None)
+        tg = Backtest(data, acfg, md.calendar())  # the live analyst config, no backtest overrides
         report: dict = {"generatedAt": datetime.now(IST).isoformat(timespec="seconds"), "inputs": found}
         lines: list[str] = []
         if args.targets:
-            report["targets"] = check_targets(acfg, tg, args.recent, args.spread, lambda a, d: live_replay(a, d, args.app_universe))
+            replay = partial(live_replay, md, app_universe=args.app_universe)
+            report["targets"] = check_targets(acfg, tg, args.recent, args.spread, replay, md, bt_data.live_rules(cfg["paths"]["appConfig"]))
             lines += summarize("targets", report["targets"])
         if args.signals:
-            report["signals"] = check_signals(rcfg, tg, Calendar(rcfg["paths"]["calendar"]))
+            report["signals"] = check_signals(rcfg, tg, md.calendar())
             lines += summarize("signals", report["signals"])
         out = Path(cfg["paths"]["data"]) / "parity" / "report.json"
         write_text_atomic(out, json.dumps(report, indent=2, default=str))
         print("\n".join(lines))
         bad = sum(1 for part in ("targets", "signals") for r in report.get(part, {}).get("rows", []) if r["status"] in ("DIFF", "NO_BACKTEST_ROW"))
         print(f"parity: wrote {out}; " + ("MISMATCHES FOUND" if bad else "no mismatches (refused replays are listed above, not counted)"))
-        return cli.FAILED if bad else 0
-    except prep.MissingInput as e:
+        return cli.FAILED if bad else cli.OK
+    except bt_data.MissingInput as e:
         print(f"parity: {e}", file=sys.stderr)
         return cli.GATE
     except Exception as e:

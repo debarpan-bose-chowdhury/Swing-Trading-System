@@ -10,16 +10,19 @@ import pandas as pd
 from app.analyst.journal import read as read_journal
 from app.analyst.ledger import read_fills
 from app.cli import Gate
-from app.market.common import iso, write_csv
-from app.market.store import Store
-from app.market.tradingcal import Calendar
 from app.risk import evaluator, nav, tax
-from app.risk.common import SESSION_FINAL, WEEKDAYS, Report, history, read_json_or_none, risk_dir, run_stage, write_json
+from app.risk.common import SESSION_FINAL, WEEKDAYS, Report, read_json_or_none, risk_dir, run_stage, write_json
 from app.risk.run import final_attempt
+from app.shared import market
+from app.shared.clock import iso
+from app.shared.files import write_csv
+from app.shared.market import Calendar, MarketData
 
 
-def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> None:
-    cal = Calendar(cfg["paths"]["calendar"])
+def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:
+    md = md or market.open_market()
+    with market.busy_as(Gate):  # before the calendar the day isn't known: a store the update holds is a plain retry
+        cal = market.calendar(md)
     asof_d = cal.last_final_session(now, SESSION_FINAL)
     asof, risk = iso(asof_d), risk_dir(cfg)
     status = read_json_or_none(risk / "risk_status.json") or {}
@@ -45,7 +48,16 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args) -> 
         return
     pos_file = risk / "nav" / "positions_daily.csv"
     old = evaluator.read_positions(pos_file)
-    new = evaluator.positions_rows(asof, sig["positions"], Store(cfg["paths"]["market"], cutoff=""), history)
+    try:
+        with market.busy_as(Gate), md.reading():  # the running check in the snapshot of the reads it guards
+            if problems := market.running(md, now):  # the position rows read the store's prices: never mid-update
+                raise Gate("; ".join(problems))
+            new = evaluator.positions_rows(asof, sig["positions"], md, market.history)
+    except Gate as g:
+        if not final_attempt(cfg, now, asof_d):
+            raise
+        report.error = f"no position rows for {asof}: {g}"
+        return
     positions = pd.concat([old[old.date != asof], pd.DataFrame(new, columns=evaluator.POSITION_COLS).astype(str)], ignore_index=True)
     write_csv(positions, pos_file)
     report.block.update(navRows=len(rows["actual"]))
