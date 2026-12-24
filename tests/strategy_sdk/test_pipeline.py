@@ -215,6 +215,21 @@ def test_short_history():
         run_session(Long(), context(day="1995-01-02"), None)
 
 
+def test_short_history_counts_only_days_the_store_has_prices_for():
+    """A warm-up longer than the store's history fails, though the calendar has the days: sessions before the store's first
+    price day (MarketPort.first_day) are never counted."""
+    class Long(Minimal):
+        warmup_days = 30
+
+    ctx = context()
+    run_session(Long(), ctx, None)  # the calendar and the store both reach back far enough
+    tenth_last = ctx.sessions(10)[0]
+    late = context()
+    late._market.first_day = lambda: tenth_last
+    with pytest.raises(StrategyCheckFailed, match="SHORT_HISTORY: 10 sessions up to .*, warm-up needs 30"):
+        run_session(Long(), late, None)
+
+
 @pytest.mark.parametrize("section", ["schedule", "universe", "score", "rank", "exits", "weights"])
 def test_a_section_that_raises(section):
     def boom(self, ctx, *args):

@@ -74,6 +74,11 @@ class MarketPort(Protocol):
         """Every stock symbol the store knows, past or present."""
         ...
 
+    def first_day(self) -> str | None:
+        """The first day the store holds prices for (ISO text); None when it holds none. The warm-up check and ctx.sessions never
+        count a calendar day before it."""
+        ...
+
 
 class HoldingLike(Protocol):
     """One holding of the strategy's part of the portfolio (portfolio.core.view.Holding)."""
@@ -225,7 +230,8 @@ class SessionContext:
         return sorted(set(tickers) - known)
 
     def sessions(self, n: int) -> list[str]:
-        """The last n trading days up to and including the day, oldest first (fewer when the calendar starts later). Cached."""
+        """The last n trading days up to and including the day, oldest first (fewer when the calendar, or the store's prices
+        (MarketPort.first_day), start later). Cached."""
         if not isinstance(n, int) or isinstance(n, bool) or n < 1:
             raise ValueError(f"days must be a whole number of sessions from 1 (got {n!r})")
         cache = self._session.setdefault("sessions", {})
@@ -237,6 +243,11 @@ class SessionContext:
                 if len(got) >= n or after < EARLIEST:
                     break
                 span *= 2
+            if "first" not in self._session:
+                first = getattr(self._market, "first_day", None)
+                self._session["first"] = first() if callable(first) else None
+            if self._session["first"] is not None:
+                got = [d for d in got if d >= self._session["first"]]
             cache[n] = got[-n:]
         return cache[n]
 

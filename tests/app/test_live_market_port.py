@@ -109,3 +109,7 @@ def test_a_read_past_the_run_day_is_refused(md):
         with pytest.raises(LookaheadRefused, match=f"{what}: asked up to {DAY}, after the run day {DAYS[-3]}"):
             read()
     assert str(earlier.bars("AAA", None, DAYS[-3]).index[-1])[:10] == DAYS[-3]
+
+
+def test_the_first_day_is_the_stores_first_benchmark_close(md):
+    assert port(md).first_day() == DAYS[0]

@@ -144,6 +144,11 @@ class LiveMarket:
                              f"with no rules, on its own day {self.day} (as a backtest builds its size groups)")
         return {b: list(ts) for b, ts in self.buckets.items()}
 
+    def first_day(self) -> str | None:
+        """The store's first day of prices: its benchmark's first close (the store holds the index from its first day)."""
+        s = self._carried_index(INDEX_NAME)
+        return str(s.index[0]) if len(s) else None
+
     def symbols(self) -> set[str]:
         if self._symbols is None:
             self._symbols = set(self.view.instruments("equity").symbol)

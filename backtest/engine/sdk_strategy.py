@@ -89,6 +89,11 @@ class PitMarket:
         out.index = _iso_index(s.index)
         return out
 
+    def first_day(self) -> str | None:
+        """The run's first day of prices: its benchmark's first close."""
+        s = self.view.index_closes()
+        return _iso_index(s.index[:1])[0] if len(s) else None
+
     def universe(self, kind: str, rules: Mapping, day: str) -> dict[str, list[str]]:
         if kind != UNIVERSE_KIND or rules:  # the run's universe is the size groups it loaded (backtest.data): nothing else
             raise ValueError(f"universe {kind!r} with rules {dict(rules or {})!r}: a backtest builds only {UNIVERSE_KIND!r} with no rules "
