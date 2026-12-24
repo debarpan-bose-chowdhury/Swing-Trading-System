@@ -84,7 +84,7 @@ def test_a_forced_resync_after_another_buy_of_the_same_stock_books_it(world):
     r = world.sync(f"{MON}T16:30:00+05:30", FakeBroker(tradebook=[a, b], holdings=[hold("AAA-EQ", 7, 100.86)]), force=True)
     assert not r.error
     assert world.env.book().held("AAA") == 7
-    total = Charges(COSTS).group_total("BUY", [{"qty": 4, "price": 100.0}, {"qty": 3, "price": 102.0}])
+    total = Charges(COSTS).total("BUY", 400.0) + Charges(COSTS).total("BUY", 306.0)  # two orders
     got = sum(float(p["charges"]) for p in world.fills().values())
     assert math.isclose(got, total, abs_tol=1e-6)  # the day's charges still add up
 

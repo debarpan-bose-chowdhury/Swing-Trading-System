@@ -67,7 +67,7 @@ def perf(r: pd.Series, rf: float, flows: list | None = None, days: int = DAYS) -
     if len(r) < 2:
         return {}
     curve = (1 + r).cumprod()
-    dd = curve / curve.cummax() - 1
+    dd = curve / curve.cummax().clip(lower=1.0) - 1  # the start (1.0) is a peak too: a fall on the first day counts
     total = float(curve.iloc[-1] - 1)
     cagr = (1 + total) ** (days / len(r)) - 1 if total > -1 else None
     if flows:

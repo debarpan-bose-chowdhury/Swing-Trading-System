@@ -275,7 +275,8 @@ Per portfolio and day, in this order:
 
 Warnings you may see: `SURVEILLANCE_STALE` (lists too old: no buys, no surveillance sells), `NO_ROW:<stock>` (no close today: kept,
 never sold on a missing price), `UNKNOWN_BUCKET:<stock>`, `NO_ADV:<stock>`, `OWN_PART_FLAGGED:<stock>` (your own holding is on an
-exit list: not sold, your call), `CAP_NOT_REACHED:<rupees>`, `NO_CAPITAL`.
+exit list: not sold, your call), `CAP_NOT_REACHED:<rupees>`, `NO_CAPITAL`, `SMALL_SELL:<stock>` (a partial sale
+below the smallest top-up: its charges weigh much; it is still sent).
 
 ## 11. Recovery
 

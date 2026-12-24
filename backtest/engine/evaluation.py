@@ -52,7 +52,7 @@ def _spans(first: date, last: date, years: int, step: int) -> list[tuple[date, d
 
 
 def _max_drawdown(curve: pd.Series, days: int) -> float | None:
-    """The analyzer's maxDrawdown (evaluator.perf on the daily returns: the running peak starts at the second value)."""
+    """The analyzer's maxDrawdown (evaluator.perf on the daily returns: the running peak starts at the first value)."""
     return evaluator.perf(curve.pct_change().dropna(), 0.0, days=days).get("maxDrawdown")
 
 

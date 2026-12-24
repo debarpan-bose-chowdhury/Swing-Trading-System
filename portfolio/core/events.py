@@ -16,8 +16,8 @@ from typing import Literal
 
 from portfolio.core.instruments import is_derivative
 
-Kind = Literal["Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued", "GoLive"]
-KINDS = ("Buy", "Sell", "Split", "Bonus", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued", "GoLive")
+Kind = Literal["Buy", "Sell", "Split", "Bonus", "Demerger", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued", "GoLive"]
+KINDS = ("Buy", "Sell", "Split", "Bonus", "Demerger", "Dividend", "CashFlow", "Move", "WriteOff", "Correct", "Intent", "Reverse", "Valued", "GoLive")
 PARTS = ("strategy", "own")
 SOURCES = ("FILL", "SEED", "BROKER_AVG", "ESTIMATED", "UNKNOWN", "STORE_ACTION", "MANUAL", "SIMULATED", "CONVERTED")
 FLOW_TYPES = ("OPENING", "DEPOSIT", "WITHDRAWAL", "OTHER")
@@ -115,6 +115,8 @@ _FIELDS = {
             "charges": (lambda v: _num(v) and v >= 0, "a number of 0 or more"), "cashDelta": (_num, "a number")},
     "Split": {"ticker": (_text, "a symbol"), "ratio": (lambda v: _pos(v) and v != 1, "a number above 0, not 1")},
     "Bonus": {"ticker": (_text, "a symbol"), "ratio": (lambda v: _num(v) and v > 1, "a number above 1")},
+    "Demerger": {"ticker": (_text, "a symbol"), "ratio": (lambda v: _num(v) and v > 1, "a number above 1"),
+                 "valuePerShare": (lambda v: _num(v) and v >= 0, "a number of 0 or more")},
     "Dividend": {"ticker": (_text, "a symbol"), "perShare": (_pos, "a number above 0")},
     "CashFlow": {"type": (lambda v: v in FLOW_TYPES, f"one of {FLOW_TYPES}"), "amount": (_num, "a number")},
     "Move": {"ticker": (_text, "a symbol"), "qty": (_count, "a whole number above 0"), "to": (lambda v: v in PARTS, f"one of {PARTS}"),

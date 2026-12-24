@@ -69,6 +69,7 @@ BROKER_AVG, ESTIMATED, UNKNOWN, STORE_ACTION, MANUAL, SIMULATED), a key unique w
 | `Buy` | A new lot in the part; cash moves by `cashDelta` (strategy part only) |
 | `Sell` | The part's lots reduced oldest first, one realised piece per lot touched; cash moves by `cashDelta` |
 | `Split`, `Bonus` | Split: every lot's quantity times the ratio, cost per share divided, dates kept. Bonus: one zero-cost lot dated the ex-date. A fraction of a share is paid in cash at the close |
+| `Demerger` | The cost of each lot bought before the ex-date divided by the price ratio; the value that left is an external flow of the strategy part (ADR 0014) |
 | `Dividend` | Cash up by the amount per share times the quantity held before the ex-date |
 | `CashFlow` | OPENING, DEPOSIT, WITHDRAWAL, OTHER: the strategy part's cash; all but OPENING are external flows for the TWR |
 | `Move` | Lots move between parts, oldest first, with their dates and cost; an external flow of shares at the day's close |
@@ -130,7 +131,7 @@ that the lot quantities add up to the position after every session.
    first, by fill time, whatever order Angel One lists them in. A buy list ends a stock's buy window only on a rebalance day
    (a Valued event with `rebalance: true`, which the risk run writes on a day with weekly targets), not on a daily valuation. Intraday trades (`INTRADAY:<symbol>`) and contracts
    (`<exchange>:<tradingsymbol>`) go to your own part and may go short; an intraday buy left open was converted to delivery
-   and joins your own part's shares. Charges per (ticker, day, side) group at the segment's rates, split by value; on a second run the same
+   and joins your own part's shares. Charges per (ticker, day, side) group at the segment's rates, brokerage once an order (each order id) and DP once a day, split by value; on a second run the same
    day, a fill already booked keeps its charges and the new fills share the group's total less what is booked (not below 0). A missed
    buy found by reconcile is routed the same way.
 6. Moves and corrections from the input files.

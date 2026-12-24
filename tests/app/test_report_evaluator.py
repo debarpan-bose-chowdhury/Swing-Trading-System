@@ -59,6 +59,10 @@ class PerfTests(unittest.TestCase):
         back = pd.Series([1.0, 0.9, 1.0], index=["2024-01-01", "2024-01-02", "2024-01-05"])
         self.assertEqual(evaluator.drawdown_days(back), 4)  # exactly back at the peak ends the spell
 
+    def test_a_fall_on_the_first_day_is_a_drawdown(self):
+        """D25: the peak started at the first day's value, so NAV 100, 95, 97 had no drawdown."""
+        self.assertAlmostEqual(evaluator.perf(series([-0.05, 97 / 95 - 1]), 0.0)["maxDrawdown"], -0.05, places=6)
+
     def test_perf_reports_the_drawdown_rule(self):
         self.assertEqual(evaluator.perf(series([0.10, 0.05, 0.02]), 0.0)["drawdownDurationDays"], 0)  # a rising curve
         r = series([0.10, -0.10, 0.05, 0.10])
@@ -183,7 +187,16 @@ class TaxTests(JournalEnv):
     NAVS = pd.DataFrame({"date": ["2026-05-01", "2026-06-01"], "nav": [100000.0, 200000.0]})
 
     def est(self, rows, positions=(), asof="2026-10-02"):
-        return tax.estimate(self.journal(rows), self.RATES, self.NAVS, list(positions), asof)
+        return tax.estimate(self.journal(rows), self.RATES, self.NAVS, list(positions), asof, stt_pct=0.0)
+
+    def test_stt_is_not_deducted_from_the_taxed_gain(self):
+        """D26: the estimate taxed the P&L after STT, which section 48 does not allow as a cost, so it came out too low."""
+        journal = self.journal([("A", "2026-04-10", "2026-05-10", 100.0, 120.0, 5000, "FILLS")])  # gross 100,000; STT 0.1% of 1,100,000
+        journal["net_pl"] = 98900.0
+        r = tax.estimate(journal, self.RATES, self.NAVS, [], "2026-10-02", stt_pct=0.001)["2026-27"]
+        self.assertAlmostEqual(r["netShortTermGainInr"], 100000.0)
+        self.assertAlmostEqual(r["estimatedTaxInr"], 20800.0, places=2)  # 20,571.20 before
+        self.assertAlmostEqual(r["postTaxPlInr"], 98900.0 - 20800.0, places=2)  # the P&L stays net of STT
 
     def test_financial_year_labels(self):
         self.assertEqual([tax.fy(d) for d in ("2026-03-31", "2026-04-01", "2026-12-31", "2027-03-31")], ["2025-26", "2026-27", "2026-27", "2026-27"])
@@ -249,7 +262,7 @@ class TaxTests(JournalEnv):
                      {"ticker": "LATE", "entry_date": "2025-11-28", "avg": 100.0, "close": 130.0},  # 57 days: not yet
                      {"ticker": "PAST", "entry_date": "2025-10-01", "avg": 100.0, "close": 130.0},  # already past its anniversary
                      {"ticker": "UNK", "entry_date": "UNKNOWN", "avg": 100.0, "close": 130.0}]
-        reports = tax.estimate(self.journal([]), self.RATES, self.NAVS, positions, "2026-10-02")
+        reports = tax.estimate(self.journal([]), self.RATES, self.NAVS, positions, "2026-10-02", stt_pct=0.0)
         near = reports["2026-27"]["nearTwelveMonth"]
         self.assertEqual([(n["ticker"], n["daysToTwelveMonths"]) for n in near], [("NEAR", 54), ("EDGE", 56)])
         self.assertEqual((near[0]["unrealisedGainPct"], near[1]["unrealisedGainPct"]), (0.3, -0.1))
@@ -502,7 +515,7 @@ class EvaluateStageTests(JournalEnv, DailyEnv):
             store.append(trades, RunRecord("trades", "test", "t", "t", "ok", {}))
         self.go()
         tax_file = json.loads((self.risk / "reports/tax_2026-27.json").read_text())
-        self.assertAlmostEqual(tax_file["netShortTermGainInr"], 99990.0)
+        self.assertAlmostEqual(tax_file["netShortTermGainInr"], 99990.0 + 0.001 * 300000)  # STT is not deducted
         near = json.loads((self.risk / "reports/tax_2026-27.json").read_text())["nearTwelveMonth"]
         self.assertEqual(near, [])
 
