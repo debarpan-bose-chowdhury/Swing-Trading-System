@@ -207,6 +207,37 @@ def test_check_is_0_and_says_whether_the_files_are_accepted(home, env, monkeypat
     assert "check ok" in capsys.readouterr().out
 
 
+def test_check_warns_on_a_do_not_trade_symbol_the_store_never_listed(home, env, monkeypatch, capsys):
+    """A misspelt doNotTrade symbol blocks nothing: check names it (or says it could not look, with no store)."""
+    from risk.adapters import marketdata as md_adapter
+
+    assert cli.main(["check"], env=env) == 0
+    assert "doNotTrade: empty" in capsys.readouterr().out
+    edit_account(home, doNotTrade=["INFY", "RELIANSE"])
+    monkeypatch.setattr(md_adapter, "unknown_symbols", lambda symbols: ["RELIANSE"])
+    assert cli.main(["check"], env=env) == 0
+    assert ("warning: doNotTrade names RELIANSE, which the market data store has never listed: check the spelling"
+            in capsys.readouterr().out)
+    monkeypatch.setattr(md_adapter, "unknown_symbols", lambda symbols: [])
+    assert cli.main(["check"], env=env) == 0
+    assert "doNotTrade: 2 symbols, each known to the market data store" in capsys.readouterr().out
+
+    def no_store(symbols):
+        raise cli.Refused("the market data store does not open (FileNotFoundError): the symbols were not checked")
+
+    monkeypatch.setattr(md_adapter, "unknown_symbols", no_store)
+    assert cli.main(["check"], env=env) == 0
+    assert "doNotTrade: the market data store does not open (FileNotFoundError)" in capsys.readouterr().out
+
+
+def test_verify_names_a_strategy_code_change(home, env, monkeypatch, capsys):
+    accept(env, monkeypatch)
+    (Path(env["STRATEGY_HOME"]) / "simple" / "strategy.py").write_text("# edited\n", encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["verify"], env=env) == 0
+    assert "strategy code: simple: its code changed since accepted version 1" in capsys.readouterr().out
+
+
 def test_check_after_accept_writes_nothing(home, env, monkeypatch, capsys):
     accept(env, monkeypatch)
     before = tree(home)

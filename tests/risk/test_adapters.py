@@ -218,3 +218,11 @@ def test_an_asm_stage_that_is_not_a_number_reads_as_unreadable_and_does_not_stop
     from risk.core.ports import Surveillance
     surv = Surveillance.of("2026-12-22", {"ASM": {"AAA": "II", "BBB": "2", "CCC": "1.0", "DDD": 1.0, "EEE": "1.5", "FFF": "0"}, "GSM": {}}, 0)
     assert surv.entry_blocked == {"BBB", "CCC", "DDD"}  # whole-number text or floats count; "II", "1.5" and 0 do not
+
+
+def test_unknown_symbols_are_those_the_store_never_listed(md_home, monkeypatch):
+    monkeypatch.setattr(market, "open_market", lambda: MarketData.open(md_home, config()))
+    assert market.unknown_symbols(["S01", "S99", "NOPE"]) == ["NOPE", "S99"]
+    monkeypatch.setattr(market, "open_market", lambda: (_ for _ in ()).throw(FileNotFoundError("no store")))
+    with pytest.raises(market.Refused, match=r"the market data store does not open \(FileNotFoundError\): the symbols were not checked"):
+        market.unknown_symbols(["S01"])

@@ -216,6 +216,14 @@ class TestCliOnTheSyntheticWorld(CliWorld):
         code, out, err = call("--check", study)
         self.assertEqual((code, out, err), (1, "", "error: unknown settings: noSuchSetting\n"))
 
+    def test_check_without_strategy_home_is_one_line(self):
+        study = self.study()
+        with patch.dict(os.environ, {"STRATEGY_HOME": ""}):
+            code, out, err = call("--check", study)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertRegex(err, r"^error: .*STRATEGY_HOME")
+
     def test_check_refuses_overlays_that_give_invalid_settings(self):
         out_of_range = Path("keep99.json")
         out_of_range.write_text(json.dumps({"strategy": {"params": {"keep_rank": 99}}}), encoding="utf-8")

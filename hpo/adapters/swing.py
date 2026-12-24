@@ -48,6 +48,7 @@ from hpo.core.runner import in_sample_end, study_spaces
 from hpo.core.study import StudySpec
 from hpo.engines import Setup, shell_arg
 from strategy_sdk import api as sdk
+from strategy_sdk.api import HomeRefused
 from strategy_sdk.core.errors import SettingsInvalid, StrategyInvalid
 
 REPO = Path(__file__).resolve().parents[2]  # the checkout this adapter runs from
@@ -476,7 +477,7 @@ def candidate_overlay(params: Mapping, tunable: SwingTunable) -> dict:
 class SwingEngine:
     """The backtest engine of backtest/run.py running Strategy SDK strategies, as the CLI uses it."""
 
-    errors = (backtest_run.Refused, HoldoutError)
+    errors = (backtest_run.Refused, HoldoutError, HomeRefused, StrategyInvalid)  # refusals named in one line, never a traceback
 
     def build_setup(self, spec: StudySpec) -> Setup:
         """Refuses overlays that give invalid settings, a space the strategy doesn't allow, and a stored TRI that doesn't cover

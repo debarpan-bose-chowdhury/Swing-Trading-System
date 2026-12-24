@@ -187,6 +187,7 @@ def cmd_verify(args: argparse.Namespace, home: Path, now: datetime) -> int:
         print("\n".join(problems + _restore_hint(home)), file=sys.stderr)
         return FAILED
     print(f"verify ok: the record's chains hold and the files are accepted version {last.version_no}")
+    print(f"strategy code: {_code_drift(accepted_from(last), args.env)[1]} (verify checks the record and the files; a run also checks the code)")
     return OK
 
 
@@ -205,7 +206,23 @@ def cmd_check(args: argparse.Namespace, home: Path, now: datetime) -> int:
     else:
         print(f"accepted version {last.version_no}: a run uses it")
         print(f"strategy code: {_code_drift(accepted_from(last), args.env)[1]}")
+    print(_do_not_trade_line(parse_account(text).do_not_trade))
     return OK
+
+
+def _do_not_trade_line(symbols: Sequence[str]) -> str:
+    """One line on doNotTrade: the symbols the market data store has never listed (a misspelt one blocks nothing)."""
+    if not symbols:
+        return "doNotTrade: empty"
+    from risk.adapters.marketdata import unknown_symbols
+
+    try:
+        unknown = unknown_symbols(symbols)
+    except Refused as e:
+        return f"doNotTrade: {e}"
+    if unknown:
+        return f"warning: doNotTrade names {', '.join(unknown)}, which the market data store has never listed: check the spelling"
+    return f"doNotTrade: {len(symbols)} symbol{'' if len(symbols) == 1 else 's'}, each known to the market data store"
 
 
 # --- show-limits ---------------------------------------------------------------------------------------------------------------
