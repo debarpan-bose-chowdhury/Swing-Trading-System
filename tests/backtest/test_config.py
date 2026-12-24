@@ -66,7 +66,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.strategy_label(c), "odd")
 
     def test_an_account_file_that_is_missing_unreadable_or_not_text_is_named(self):
-        with tempfile.TemporaryDirectory(dir=REPO / "backtest" / "data") as d:
+        with tempfile.TemporaryDirectory(dir=REPO / "backtest") as d:  # a tracked folder: backtest/data is absent on a fresh checkout
             latin = Path(d) / "latin.json"
             latin.write_bytes(b'{"a": "\xe9"}')
             for path, message in ((Path(d) / "none.json", "no such file"), (latin, "not UTF-8 text")):
