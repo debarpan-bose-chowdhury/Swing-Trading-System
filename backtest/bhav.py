@@ -13,7 +13,6 @@ Reads app/data read-only; every output is under backtest/data/. Exit codes: 0 ok
 or --strict found price mismatches).
 """
 
-import argparse
 import io
 import json
 import logging
@@ -27,7 +26,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.market.common import atomic, write_csv
+from app import cli
+from app.fileio import write_bytes_atomic, write_text_atomic
+from app.market.common import write_csv
 from app.market.tradingcal import Calendar
 from app.metadata.data_source import NseClient
 from backtest import config, prep
@@ -110,7 +111,15 @@ def parse(text: str, fmt: dict, keep: list[str], day: str | None = None) -> pd.D
     out = pd.DataFrame({
         "Ticker": df[c["symbol"]].str.strip(), "Date": to_iso(df[fmt["dateColumn"]].str.strip(), fmt["dateFormat"]),
         "Series": df[c["series"]].str.strip(), "Isin": df[c["isin"]].str.strip() if c["isin"] in df.columns else ""})
-    for k, name in (("open", "Open"), ("high", "High"), ("low", "Low"), ("close", "Close"), ("prevClose", "PrevClose"), ("volume", "Volume"), ("value", "Value")):
+    for k, name in (
+        ("open", "Open"),
+        ("high", "High"),
+        ("low", "Low"),
+        ("close", "Close"),
+        ("prevClose", "PrevClose"),
+        ("volume", "Volume"),
+        ("value", "Value"),
+    ):
         out[name] = pd.to_numeric(df[c[k]].str.replace(",", ""), errors="coerce")
     if day is not None and len(out) and set(out.Date) != {day}:
         raise ValueError(f"file for {day} holds dates {sorted(set(out.Date))[:3]}")
@@ -129,7 +138,7 @@ def probe(cfg: dict, client: BhavClient) -> dict:
             res = {"day": day, "url": fmt["url"].format(yyyy=day[:4], dd=day[8:], MON=MONTHS[int(day[5:7]) - 1], yyyymmdd=day.replace("-", ""))}
             try:
                 text = unzip(client.get(res["url"]))
-                (samples / f"{name}_{day}.csv").write_text(text, encoding="utf-8")
+                write_text_atomic(samples / f"{name}_{day}.csv", text)
                 res["header"] = text.splitlines()[0] if text else ""
                 rows = parse(text, fmt, cfg["bhav"]["seriesKeep"], day)
                 res |= {"ok": len(rows) > 100, "rows": len(rows), "sample": rows.head(2).to_dict("records")}
@@ -139,7 +148,7 @@ def probe(cfg: dict, client: BhavClient) -> dict:
                 res |= {"ok": False, "error": repr(e)}
             results.append(res)
         out[name] = {"ok": all(r["ok"] for r in results), "days": results}
-    atomic(folder(cfg) / "probe.json", lambda tmp: tmp.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8"))
+    write_text_atomic(folder(cfg) / "probe.json", json.dumps(out, indent=2, default=str))
     return out
 
 
@@ -165,7 +174,10 @@ def download(cfg: dict, client: BhavClient, cal: Calendar, start: str, end: str,
         raise prep.MissingInput("the bhavcopy probe has not passed for both formats: run `python -m backtest.bhav --probe` and fix the mapping first")
     raw = folder(cfg) / "raw"
     raw.mkdir(parents=True, exist_ok=True)
-    client.get(cfg["bhav"]["client"]["homeUrl"])  # session cookies
+    try:
+        client.get(cfg["bhav"]["client"]["homeUrl"])  # session cookies; the archive files usually download without them
+    except Exception as e:
+        log.warning("home page for session cookies refused (%r); trying the archive files anyway", e)
     days = sorted({d.isoformat() for d in cal.days(date.fromisoformat(start), date.fromisoformat(end))} | set(extra_days or []))
     done = {"fetched": 0, "cached": 0, "missing": 0, "failed": [], "aborted": False}
     streak, limit = 0, cfg["bhav"]["client"]["abortAfterFailures"]
@@ -179,11 +191,11 @@ def download(cfg: dict, client: BhavClient, cal: Calendar, start: str, end: str,
         try:
             text = unzip(client.get(url_for(cfg, day)))
             parse(text, cfg["bhav"]["formats"][format_for(cfg, day)], cfg["bhav"]["seriesKeep"], day)  # never cache a file we cannot read
-            atomic(raw / f"{day}.csv", lambda tmp, t=text: tmp.write_text(t, encoding="utf-8"))
+            write_text_atomic(raw / f"{day}.csv", text)
             done["fetched"] += 1
             streak = 0
         except NotFound:
-            (raw / f"{day}.missing").write_text("404", encoding="utf-8")
+            write_text_atomic(raw / f"{day}.missing", "404")
             done["missing"] += 1
         except Exception as e:
             log.warning("%s: %r", day, e)
@@ -191,7 +203,11 @@ def download(cfg: dict, client: BhavClient, cal: Calendar, start: str, end: str,
             streak += 1
             if streak >= limit:  # a format drift or a block, not a one-off: stop before hammering NSE for thousands of days
                 done["aborted"] = True
-                log.error("%d failures in a row (first: %s); stopping. Fix the cause (see the message above), then re-run: cached days are kept", limit, done["failed"][-limit])
+                log.error(
+                    "%d failures in a row (first: %s); stopping. Fix the cause (see the message above), then re-run: cached days are kept",
+                    limit,
+                    done["failed"][-limit],
+                )
                 return done
         sleep(cfg["bhav"]["client"]["gapSeconds"])
     return done
@@ -202,11 +218,13 @@ def build(cfg: dict) -> dict:
     raw, out = folder(cfg) / "raw", folder(cfg)
     by_year: dict[str, list[pd.DataFrame]] = {}
     for f in sorted(raw.glob("????-??-??.csv")):
-        by_year.setdefault(f.stem[:4], []).append(parse(f.read_text(encoding="utf-8"), cfg["bhav"]["formats"][format_for(cfg, f.stem)], cfg["bhav"]["seriesKeep"], f.stem))
+        by_year.setdefault(f.stem[:4], []).append(
+            parse(f.read_text(encoding="utf-8"), cfg["bhav"]["formats"][format_for(cfg, f.stem)], cfg["bhav"]["seriesKeep"], f.stem)
+        )
     counts = {}
     for year, frames in by_year.items():
         df = pd.concat(frames, ignore_index=True).sort_values(["Ticker", "Date"], ignore_index=True)
-        atomic(out / f"bhav_{year}.parquet", lambda tmp, d=df: d.to_parquet(tmp, index=False))
+        write_bytes_atomic(out / f"bhav_{year}.parquet", df.to_parquet(index=False))
         counts[year] = len(df)
     return counts
 
@@ -351,7 +369,10 @@ def summarize(cfg: dict, out: pd.DataFrame, top: int = 8, data=None) -> str:
         if g.empty:
             continue
         per_day = g.Date.value_counts()
-        lines.append(f"{kind}: {len(g)} rows; dates with 10+ tickers (whole-market gaps): {counts(per_day[per_day >= 10], top)}; top tickers {counts(g.Ticker.value_counts(), top)}")
+        lines.append(
+            f"{kind}: {len(g)} rows; dates with 10+ tickers (whole-market gaps): {counts(per_day[per_day >= 10], top)}; top tickers "
+            f"{counts(g.Ticker.value_counts(), top)}"
+        )
         if kind == "NO_BHAV_ROW":
             found = pd.Series([",".join(series_of(cfg, d, t, cache)) for t, d in zip(g.Ticker, g.Date, strict=True)]).value_counts()
             lines.append(f"  series the missing ticker-days traded in per the raw files: {counts(found, top)}")
@@ -363,19 +384,28 @@ def summarize(cfg: dict, out: pd.DataFrame, top: int = 8, data=None) -> str:
         a = g.Value.abs()
         lines.append(f"  by size: <1% {int((a < .01).sum())}, 1-2% {int(((a >= .01) & (a < .02)).sum())}, 2-5% {int(((a >= .02) & (a < .05)).sum())}, "
                      f"5-20% {int(((a >= .05) & (a < .2)).sum())}, 20%+ {int((a >= .2).sum())}")
-        lines.append("  largest: " + " | ".join(f"{r.Ticker} {r.Date} {r.Detail}" for r in g.reindex(g.Value.abs().sort_values(ascending=False).index).head(5).itertuples()))
+        lines.append(
+            "  largest: "
+            + " | ".join(f"{r.Ticker} {r.Date} {r.Detail}" for r in g.reindex(g.Value.abs().sort_values(ascending=False).index).head(5).itertuples())
+        )
     g = out[out.Kind == "RATIO_BREAK"]
     if len(g):
         f = g.Value.where(g.Value >= 1, 1 / g.Value)
         nice = f.apply(lambda v: any(abs(v / n - 1) < 0.015 for n in NICE_RATIOS))
-        lines.append(f"RATIO_BREAK: {len(g)}; {int(nice.sum())} look like split/bonus factors, {int((~nice).sum())} do not; most common step sizes {counts(f.round(2).value_counts(), top)}")
+        lines.append(
+            f"RATIO_BREAK: {len(g)}; {int(nice.sum())} look like split/bonus factors, {int((~nice).sum())} do not; most common step sizes "
+            f"{counts(f.round(2).value_counts(), top)}"
+        )
         odd = g[~nice]
         lines.append("  not split-like (first 8): " + " | ".join(f"{r.Ticker} {r.Date} {r.Detail}" for r in odd.head(8).itertuples()))
         if data is not None:
             lines += adjustment_basis(cfg, out, data)
     g = out[out.Kind == "VOLUME_MISMATCH"]
     if len(g):
-        lines.append(f"VOLUME_MISMATCH (report only): {len(g)}; median |difference| {float(g.Value.abs().median()):.2f}; top tickers {counts(g.Ticker.value_counts(), top)}")
+        lines.append(
+            f"VOLUME_MISMATCH (report only): {len(g)}; median |difference| {float(g.Value.abs().median()):.2f}; top tickers "
+            f"{counts(g.Ticker.value_counts(), top)}"
+        )
     return "\n".join(lines)
 
 
@@ -389,12 +419,14 @@ def universe_stats(cfg: dict, current: set[str], top_n: int = 150, window: int =
         raise prep.MissingInput("no bhav_<year>.parquet files: run --download then --build")
     df = pd.concat([pd.read_parquet(f, columns=["Ticker", "Date", "Value"]) for f in files], ignore_index=True)
     last = df.groupby("Ticker").Date.max()
-    first = df.groupby("Ticker").Date.min()
     today = df.Date.max()
     alive = set(last[last >= str((pd.Timestamp(today) - pd.Timedelta(days=30)).date())].index)
     dates = np.array(sorted(df.Date.unique()))
-    lines = [f"{len(last)} symbols ever traded (series kept: {','.join(cfg['bhav']['seriesKeep'])}); {len(alive)} trade today ({today}); {len(last) - len(alive)} do not",
-             "last trading year of the symbols that stopped: " + str(counts(last[~last.index.isin(alive)].str[:4].value_counts().sort_index()))]
+    lines = [
+        f"{len(last)} symbols ever traded (series kept: {','.join(cfg['bhav']['seriesKeep'])}); {len(alive)} trade today ({today}); "
+        f"{len(last) - len(alive)} do not",
+        "last trading year of the symbols that stopped: " + str(counts(last[~last.index.isin(alive)].str[:4].value_counts().sort_index())),
+    ]
     rows = []
     for year in range(int(dates[0][:4]) + 1, int(today[:4])):
         end = dates[dates <= f"{year}-12-31"][-1]
@@ -404,7 +436,9 @@ def universe_stats(cfg: dict, current: set[str], top_n: int = 150, window: int =
         top = med[med["count"] >= minimum].sort_values("median", ascending=False).head(top_n).index
         gone = [t for t in top if t not in alive]
         rows.append((year, len(top), len(top) - len(gone), sum(t in current for t in top), gone))
-    lines.append(f"top {top_n} by median traded value over {window} sessions at each year end -> still trading today / in today's universe ({len(current)} names):")
+    lines.append(
+        f"top {top_n} by median traded value over {window} sessions at each year end -> still trading today / in today's universe ({len(current)} names):"
+    )
     for year, n, survivors, in_current, gone in rows:
         lines.append(f"  {year}: {n} ranked, {survivors} still trade ({100 * survivors / n:.0f}%), {in_current} are in today's universe; gone e.g. {gone[:5]}")
     lines.append("note: matched by symbol, so a renamed company counts as gone; early files have no ISIN to tell the two apart")
@@ -418,7 +452,7 @@ def client_for(cfg: dict) -> BhavClient:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.bhav")
+    parser = cli.parser("backtest.bhav")
     g = parser.add_mutually_exclusive_group(required=True)
     for flag in ("check", "probe", "download", "build", "crosscheck", "summary", "universe-stats"):
         g.add_argument(f"--{flag}", action="store_true")

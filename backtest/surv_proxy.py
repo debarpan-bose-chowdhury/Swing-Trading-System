@@ -12,20 +12,24 @@ Every threshold ships unset (null). The proxy runs only once they are filled, an
   python -m backtest.surv_proxy --calibrate    score a grid of thresholds against the snapshots (precision / recall); prints, writes nothing to config
 """
 
-import argparse
 import itertools
 import json
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from app import cli
 from backtest import config, pit
-from backtest.replay import no_surveillance
 
-KEYS = ("circuit", "thin")
+
+def no_surveillance(asof: str) -> dict:
+    """The 'proxy off' surveillance dict: new buys allowed, nothing flagged."""
+    data = {"asOf": asof, "fetchedAt": asof, "sources": {}, "asm": {"LT": {}, "ST": {}}, "gsm": {}, "t2t": [], "bandPct": {}}
+    return {"data": data, "status": "ok", "asOf": asof, "entries": True, "exits": data}
 
 
 def circuit_hits(df: pd.DataFrame, move: float, rng: float) -> np.ndarray:
@@ -55,19 +59,19 @@ class Proxy:
 
     def flagged(self, asof: str) -> tuple[list[str], list[str]]:
         ts = pd.Timestamp(asof)
-        pick = lambda f: sorted(f.columns[f.loc[ts].to_numpy()]) if ts in f.index else []  # noqa: E731
+        pick = lambda f: sorted(f.columns[f.loc[ts].to_numpy()]) if ts in f.index else []
         return pick(self.asm), pick(self.t2t)
 
     def __call__(self, asof: str) -> dict:
         asm, t2t = self.flagged(asof)
         s = no_surveillance(asof)
-        s["data"]["asm"]["ST"] = {t: 1 for t in asm}
+        s["data"]["asm"]["ST"] = dict.fromkeys(asm, 1)
         s["data"]["t2t"] = t2t
         s["exits"] = s["data"]
         return s
 
 
-def surveillance_for(data: pit.PitData, cfg: dict):
+def surveillance_for(data: pit.PitData, cfg: dict) -> Callable[[str], dict]:
     """The callable simulate() takes: the proxy when the thresholds are set and enabled, else the 'not modelled' placeholder."""
     p = cfg["surv"]
     return Proxy(data, p) if p["proxy"] else no_surveillance
@@ -94,11 +98,18 @@ def load_snapshots(folder: Path) -> dict[str, dict]:
 
 def _score(pred: dict[str, set], actual: dict[str, set], universe: set) -> dict:
     tp = fp = fn = 0
-    for d, a in actual.items():
-        a, p = a & universe, pred.get(d, set())
+    for d, listed in actual.items():
+        a, p = listed & universe, pred.get(d, set())
         tp, fp, fn = tp + len(a & p), fp + len(p - a), fn + len(a - p)
     prec, rec = tp / (tp + fp) if tp + fp else 0.0, tp / (tp + fn) if tp + fn else 0.0
-    return {"tp": tp, "fp": fp, "fn": fn, "precision": round(prec, 3), "recall": round(rec, 3), "f1": round(2 * prec * rec / (prec + rec), 3) if prec + rec else 0.0}
+    return {
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "precision": round(prec, 3),
+        "recall": round(rec, 3),
+        "f1": round(2 * prec * rec / (prec + rec), 3) if prec + rec else 0.0,
+    }
 
 
 def calibrate(data: pit.PitData, snaps: dict[str, dict], grid: dict) -> dict[str, pd.DataFrame]:
@@ -121,7 +132,7 @@ GRID = {"movePct": [0.02, 0.03, 0.04, 0.05], "rangePct": [0.005, 0.01, 0.02], "c
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="backtest.surv_proxy")
+    parser = cli.parser("backtest.surv_proxy")
     g = parser.add_mutually_exclusive_group(required=True)
     g.add_argument("--snapshot", action="store_true")
     g.add_argument("--calibrate", action="store_true")
@@ -135,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         snaps = load_snapshots(Path(cfg["paths"]["data"]) / "surveillance")
         if not snaps:
             print("surv_proxy: no usable snapshots (run --snapshot after app.risk.surveillance has produced lists)", file=sys.stderr)
-            return 3
+            return cli.GATE
         data = prep.load_pit(cfg)
         print(f"surv_proxy: calibrating on {len(snaps)} snapshot days ({min(snaps)} to {max(snaps)}); thresholds stay PROVISIONAL")
         for name, table in calibrate(data, snaps, GRID).items():
@@ -143,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except Exception as e:
         print(f"surv_proxy: FAILED: {e!r}", file=sys.stderr)
-        return 1
+        return cli.FAILED
 
 
 if __name__ == "__main__":

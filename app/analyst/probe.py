@@ -4,10 +4,10 @@ Run by hand before go-live and after any Angel One change: `python -m app.analys
 It confirms the field names `broker.EXPECTED` and the Ledger parsers rely on. It writes nothing and sends no email.
 """
 
-import argparse
 import logging
 import sys
 
+from app import cli
 from app.analyst import secrets
 from app.analyst.broker import BROKER_SECRETS, EXPECTED, Broker, BrokerError, LoginFailed
 from app.analyst.common import check_stage, load_config
@@ -46,7 +46,7 @@ def probe(broker: Broker, out=print) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="app.analyst.probe")
+    parser = cli.parser("app.analyst.probe")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--check-broker", action="store_true")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)

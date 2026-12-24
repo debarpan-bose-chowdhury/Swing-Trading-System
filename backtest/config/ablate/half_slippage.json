@@ -1,0 +1,4 @@
+{
+  "_note": "Ablation: half slippage, each bucket's bps halved from analyst.json costs (10 / 25 / 50 bps per side). The engine's costs are the Analyst's cost model, so the override is on the analyst config.",
+  "overrides": {"analyst": {"costs": {"slippageBpsPerSide": {"LargeCap": 5, "MidCap": 12.5, "SmallCap": 25}}}}
+}

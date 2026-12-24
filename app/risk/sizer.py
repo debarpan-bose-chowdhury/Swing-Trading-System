@@ -6,7 +6,7 @@ import pandas as pd
 
 from app.analyst import costs
 from app.risk import monitor, stops, surveil
-from app.risk.common import NO_TRADE_FLOOR_PCT, Context
+from app.risk.common import NO_TRADE_FLOOR_PCT, Context, history, min_order
 
 
 def drop_reason(T: dict, bucket: str) -> str:
@@ -17,6 +17,20 @@ def drop_reason(T: dict, bucket: str) -> str:
     if entry is None or not strategy or strategy["top_n"] == 0 or T["composition"].get(bucket, 0) == 0:
         return "NO_ALLOCATION"
     return "NOT_SELECTED"
+
+
+def keep_held(T: dict, held: set[str]) -> dict:
+    """With a reserve (selector.keepRank), a held name keeps its place while it ranks within selected + reserve; the free places go to
+    the best-ranked names not held, up to top_n. Without a reserve T is returned unchanged."""
+    if not any(e.get("reserve") for e in T["buckets"].values()):
+        return T
+    out = {**T, "buckets": dict(T["buckets"])}
+    for b, e in T["buckets"].items():
+        ranked = e["selected"] + e.get("reserve", [])
+        kept = [p for p in ranked if p["ticker"] in held]
+        new = [p for p in ranked if p["ticker"] not in held][:max(0, e["strategy"]["top_n"] - len(kept))]
+        out["buckets"][b] = {**e, "selected": sorted(kept + new, key=lambda p: p["rank"])}
+    return out
 
 
 def targets(ctx: Context, nav: float, caps: dict) -> list[dict]:
@@ -33,6 +47,8 @@ def targets(ctx: Context, nav: float, caps: dict) -> list[dict]:
             ctx.warn(f"UNKNOWN_BUCKET:{b}")
             continue
         lo, hi = sc["clampPct"][b]
+        if T["buckets"][b]["selected"] and min_order(sz, nav, "NewOrder") > sz["nameCapPct"][b] * nav:
+            ctx.warn(f"MIN_ORDER_ABOVE_NAME_CAP:{b}")  # no new order in this bucket can reach the minimum: the book sits in cash
         names = []
         for pick in sorted(T["buckets"][b]["selected"], key=lambda x: x["rank"]):
             t = pick["ticker"]
@@ -40,9 +56,8 @@ def targets(ctx: Context, nav: float, caps: dict) -> list[dict]:
             if df.empty or df.Date.iloc[-1] != ctx.asof:
                 ctx.warn(f"NO_ROW:{t}")
                 continue
-            a = stops.adjusted(df)
-            atr = stops.atr(a, sc["atrPeriod"]).iloc[-1]
-            s = stops.width_pct(atr, a.C.iloc[-1], sc["atrMultiplier"], lo, hi)
+            atr, adj_close = stops.last_atr(df, sc["atrPeriod"])
+            s = stops.width_pct(atr, adj_close, sc["atrMultiplier"], lo, hi)
             n = sz["riskPerPositionPct"] * nav / s
             cap = sz["nameCapPct"][b] * nav
             adv = float((df.Close * df.Volume).tail(cfg["liquidity"]["advDays"]).median())
@@ -72,18 +87,28 @@ def plan_sells(ctx: Context, held: list[dict], st: dict, cands: dict, tgts: list
             continue
         gap, target_w = x["n"] - p["value"], x["n"] / nav
         band = max(sz["noTradeBand"]["relative"] * target_w, sz["noTradeBand"]["absolutePct"], sz["noTradeBand"].get("floorPct", NO_TRADE_FLOOR_PCT))
-        if abs(gap) / nav <= band or abs(gap) < sz["minAdjustmentInr"]:
+        if abs(gap) / nav <= band or abs(gap) < min_order(sz, nav, "Adjustment"):
             continue
         if gap < 0:
             qty = math.floor(-gap / p["close"])
-            if qty >= 1 and qty * p["close"] >= sz["minAdjustmentInr"]:
+            if qty >= 1 and qty * p["close"] >= min_order(sz, nav, "Adjustment"):
                 monitor.add(cands, p["ticker"], "REBALANCE_TRIM", qty, {"targetNotionalInr": round(x["n"], 2)})
         else:
             topups[p["ticker"]] = gap
     return holds, deferred, topups
 
 
-def buys(ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tgts: list[dict], topups: dict, nav: float, cash: float, caps: dict) -> tuple[list, list, dict]:
+def stop_close(ctx: Context, ticker: str, day: str) -> float:
+    """AdjClose of the stop day, read from today's history, so a split or bonus since then is in the same units as today's
+    AdjClose (the last row on or before the day, as the stop read it); inf without one, which keeps the cooldown."""
+    df = history(ctx.store, ticker, day, ctx.asof)
+    df = df[df.Date <= day]
+    return float(df.AdjClose.iloc[-1]) if len(df) else math.inf
+
+
+def buys(
+    ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tgts: list[dict], topups: dict, nav: float, cash: float, caps: dict
+) -> tuple[list, list, dict]:
     """BUY actions in funding order, blocked intents, and the heat / invested figures after all actions."""
     cfg, c = ctx.cfg, ctx.cfg["costs"]
     sz, surv = cfg["sizing"], ctx.surv or {}
@@ -105,7 +130,7 @@ def buys(ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tg
         block = None
         if kind == "ENTRY" and t in cool.index:
             r = cool.loc[t]
-            if not (ctx.asof > r.release_after and (not cfg["cooldown"]["reentryAboveStopClose"] or x["adj"] > float(r.trigger_adj_close))):
+            if not (ctx.asof > r.release_after and (not cfg["cooldown"]["reentryAboveStopClose"] or x["adj"] > stop_close(ctx, t, r.trigger_date))):
                 block = "COOLDOWN"
         if block is None and not surv.get("entries"):
             block = "NO_SURVEILLANCE_DATA"
@@ -120,7 +145,7 @@ def buys(ctx: Context, held: list[dict], sells: dict, cooldown: pd.DataFrame, tg
         bound = min(limits, key=limits.get)  # TARGET first on a tie
         n = max(0.0, limits[bound])
         qty = math.floor(n / x["close"])
-        floor_n = sz["minNewOrderInr"] if kind == "ENTRY" else sz["minAdjustmentInr"]
+        floor_n = min_order(sz, nav, "NewOrder" if kind == "ENTRY" else "Adjustment")
         if qty == 0 or qty * x["close"] < floor_n:
             blocked.append({"ticker": t, "intent": kind, "reason": bound if bound != "TARGET" else "ZERO_QTY" if qty == 0 else "BELOW_MIN_NOTIONAL"})
             continue

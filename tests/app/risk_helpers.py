@@ -15,9 +15,9 @@ import pandas as pd
 
 from app.market.common import COLS, IST
 from app.market.store import Store
-from app.risk import run as risk_run
-from app.risk.common import Context, Portfolio, Report, load_config, read_json
 from app.market.tradingcal import Calendar
+from app.risk import run as risk_run
+from app.risk.common import Context, Portfolio, Report, load_config, read_json_or_none
 
 LOG = logging.getLogger("test.risk")
 CFG = load_config("run")  # read before the tests change the working directory
@@ -81,7 +81,7 @@ class Env(unittest.TestCase):
         (self.market / "status.json").write_text(json.dumps({"status": status, "stage": "updator", "lastTradingDay": last}))
         (self.market / ".lock").unlink(missing_ok=True)
         if lock:
-            (self.market / ".lock").write_text("1")
+            (self.market / ".lock").write_text(str(os.getppid()))  # a running process on every platform
 
     def ledger_status(self, status="ok", good=FRIDAY, untracked=()):
         self.analyst.mkdir(parents=True, exist_ok=True)
@@ -109,13 +109,17 @@ class Env(unittest.TestCase):
     def book(self, rows):
         """rows: (ticker, qty, avg_price, entry_date[, entry_source])."""
         (self.analyst / "ledger").mkdir(parents=True, exist_ok=True)
-        df = pd.DataFrame([(r[0], r[1], r[2], r[3], r[4] if len(r) > 4 else ("UNKNOWN" if r[3] == "UNKNOWN" else "FILLS"), "") for r in rows], columns=BOOK_COLS)
+        df = pd.DataFrame(
+            [(r[0], r[1], r[2], r[3], r[4] if len(r) > 4 else ("UNKNOWN" if r[3] == "UNKNOWN" else "FILLS"), "") for r in rows], columns=BOOK_COLS
+        )
         df.to_csv(self.analyst / "ledger/book.csv", index=False)
 
     def fills(self, rows):
         """rows: (trade_date, ticker, side, qty, price[, kind])."""
         cols = ["fill_key", "trade_date", "ticker", "broker_symbol", "side", "qty", "price", "fill_time", "order_id", "run_id", "kind"]
-        df = pd.DataFrame([(f"k{i}", r[0], r[1], r[1], r[2], r[3], r[4], "", "", "r", r[5] if len(r) > 5 else "FILL") for i, r in enumerate(rows)], columns=cols)
+        df = pd.DataFrame(
+            [(f"k{i}", r[0], r[1], r[1], r[2], r[3], r[4], "", "", "r", r[5] if len(r) > 5 else "FILL") for i, r in enumerate(rows)], columns=cols
+        )
         (self.analyst / "ledger").mkdir(parents=True, exist_ok=True)
         df.to_csv(self.analyst / "ledger/fills.csv", index=False)
 
@@ -150,11 +154,11 @@ class Env(unittest.TestCase):
     def days_to(self, asof):
         return [d for d in self.days if d <= asof]
 
-    def context(self, asof=None, targets=None, last_good=None, windows=None, rebalance=None) -> Context:
+    def context(self, asof=None, targets=None, last_good=None, rebalance=None) -> Context:
         asof = asof or self.asof
         cal = Calendar(self.cfg["paths"]["calendar"])
         ctx = Context(self.cfg, asof, cal, Store(self.market, cutoff=""), LOG, risk_run.bucket_symbols(self.cfg, asof), last_good=last_good,
-                      targets=targets, windows=windows or {}, surv=__import__("app.risk.surveil", fromlist=["load"]).load(self.cfg, cal, asof),
+                      targets=targets, surv=__import__("app.risk.surveil", fromlist=["load"]).load(self.cfg, cal, asof),
                       rebalance=targets is not None if rebalance is None else rebalance)
         return ctx
 
@@ -169,7 +173,7 @@ class Env(unittest.TestCase):
         return report
 
     def signals(self, day=None):
-        return read_json(self.risk / "signals" / f"signals_{day or self.asof}.json")
+        return read_json_or_none(self.risk / "signals" / f"signals_{day or self.asof}.json")
 
     def actions(self, day=None):
         return {a["ticker"]: a for a in self.signals(day)["actions"]}

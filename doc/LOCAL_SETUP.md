@@ -30,15 +30,14 @@ cd Swing-Trading-System
 ## 3. Install dependencies
 
 ```bash
-uv sync --python 3.12              # creates .venv from uv.lock
-uv pip install pytest pytest-cov   # test tools (not in the lock file)
-source .venv/bin/activate          # or prefix every command below with `uv run`
+uv sync --python 3.12              # creates .venv from uv.lock, test tools included (3.12 or later)
+source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix every command below with `uv run`
 ```
 
 ## 4. Verify the install
 
 ```bash
-pytest                              # offline: Yahoo, NSE and the broker are faked
+uv run pytest tests/app             # offline: Yahoo, NSE and the broker are faked (the same in cmd)
 for m in app.metadata.data_source app.metadata.filter app.metadata.notifier app.metadata.cleaner \
          app.market.migrator app.market.updator app.market.archiver \
          app.analyst.signals app.analyst.ledger \
@@ -47,7 +46,13 @@ for m in app.metadata.data_source app.metadata.filter app.metadata.notifier app.
 done
 ```
 
-`--check` validates config and imports only: no network, no writes. On a fresh clone `app.risk.surveillance --check` exits 1 until step 6.2 is done; every other stage exits 0 (verified; 635 tests pass).
+The same check loop in cmd (in a `.bat` file, write `%%m` for `%m`):
+
+```bat
+for %m in (app.metadata.data_source app.metadata.filter app.metadata.notifier app.metadata.cleaner app.market.migrator app.market.updator app.market.archiver app.analyst.signals app.analyst.ledger app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
+```
+
+`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `app.analyst.ledger`: `seed_positions.csv`; `app.risk.run`: `cash_flows.csv`, so it exits 1 until you add the `OPENING` row in section 6): no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
@@ -63,8 +68,8 @@ A value that is blank or still looks like `<set at deployment>` counts as unset.
 
 ## 6. Configure (`app/config/`)
 
-1. `analyst.json`: set `"placeholders": false` and `capital.floatingCapitalInr` (ships as 0). Signals refuses to run while placeholders is `true`.
-2. `risk.json`: surveillance sources are `<set after probe>`. Run `python -m app.risk.probe --check-nse` and fill them in. Until then Surveillance exits 1 and every buy is blocked as `NO_SURVEILLANCE_DATA` (exits still work).
+1. `analyst.json`: the committed file holds the owner's values. Set `capital.floatingCapitalInr` to your own capital and check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
+2. `risk.json`: check the limits against your capital (minimum order, name caps, heat cap). The surveillance sources are NSE URLs; confirm them with `python -m app.risk.probe --check-nse`. While a source cannot be read Surveillance exits 1 and every buy is blocked as `NO_SURVEILLANCE_DATA` (exits still work).
 3. `cash_flows.csv`: header-only; add an `OPENING` row. Header: `date,type,amount_inr,note`.
 4. `seed_positions.csv`: add existing holdings if any.
 5. `mail.*` in `market.json`, `analyst.json`, `risk.json`: optional.
@@ -93,8 +98,8 @@ python -m app.risk.evaluate
 python -m app.analyst.ledger            # optional, needs ANGEL_* (read-only broker client)
 ```
 
-Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals).
-Exit codes: `0` ok, `1` failed, `2` busy (run lock held), `3` gate not met (run the upstream stage first).
+Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals: no lock, log file, status or mail).
+Exit codes, and what to do for each: CLAUDE.md, [Exit codes](../CLAUDE.md#exit-codes).
 
 Outputs to inspect: `app/data/health.json`, `app/data/market/status.json`,
 `app/data/analyst/targets/targets_<date>.json`, `app/data/risk/signals/signals_<asOf>.json`.
@@ -135,11 +140,11 @@ The backtest is a separate uv project (`backtest/`) that reads `app/data/` and w
 ```
 uv run --project backtest python -m backtest.run --check
 uv run --project backtest python -m backtest.prep --check
-uv run --project backtest python -m backtest.run --single
-uv run --project backtest pytest -c backtest/pyproject.toml    # offline tests
+uv run --project backtest python -m backtest.run
+uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest    # offline tests
 ```
 
-The point-in-time universe needs NSE bhavcopy downloads (`backtest.bhav --probe` then `--download`, slow and resumable). Full guide: `doc/Backtest_Engine_TDD.md`.
+The point-in-time universe needs NSE bhavcopy downloads (`backtest.bhav --probe` then `--download`, slow and resumable). Full guide: `doc/backtest/guide.md`.
 
 ## 11. Troubleshooting
 
@@ -148,7 +153,7 @@ The point-in-time universe needs NSE bhavcopy downloads (`backtest.bhav --probe`
 | `requires-python` / syntax errors | use Python 3.12: `uv sync --python 3.12` |
 | File-not-found for config/data | run from the repo root |
 | Exit code 3 | an upstream stage has not produced today's output (e.g. health.json unhealthy) |
-| Exit code 2 | another run holds the lock; wait or check for a stale `.lock` in `app/data/market/` |
+| Exit code 2 | a running process holds the lock (the message names its process id, and its age past `staleAfterHours`); wait, or stop that process if it is stuck |
 | Signals refuses to start | `"placeholders": true` in `analyst.json` |
 | `NO_SURVEILLANCE_DATA` | fill `risk.json` sources via `app.risk.probe --check-nse` |
 | NSE/Yahoo errors | outbound access or rate limits; retry later |

@@ -3,23 +3,20 @@
 import json
 import logging
 import os
-import sys
-import time
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
+from app import fileio, stage
+from app.stage import IST as IST  # defined once in app.stage; app/ imports it from here
+
 CONFIG_PATH = "app/config/market.json"
-IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
-REPLACE_ATTEMPTS = 6
 COLS = ["Ticker", "Date", "Open", "High", "Low", "Close", "AdjClose", "Volume"]
-
-
-class Busy(Exception):
-    """Another stage holds the run lock."""
 
 
 def safe_path(path: str | Path) -> Path:
@@ -32,30 +29,34 @@ def safe_path(path: str | Path) -> Path:
 
 
 def load_config() -> dict:
-    cfg = json.loads(safe_path(CONFIG_PATH).read_text(encoding="utf-8"))
+    cfg = fileio.read_json(safe_path(CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     return cfg
 
 
-def atomic(path: Path, write) -> None:
-    """Write via write(tmp_path), then atomically rename over path."""
-    path = safe_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    write(tmp)
-    for attempt in range(REPLACE_ATTEMPTS):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            # Windows: a sync client (OneDrive), indexer or antivirus can briefly hold the destination open.
-            if attempt == REPLACE_ATTEMPTS - 1:
-                raise
-            time.sleep(0.1 * 2**attempt)
-
-
 def write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
-    atomic(path, lambda tmp: df.to_csv(tmp, index=False, **kw))
+    """Write df as CSV, without the index, atomically (app.fileio), to a path inside the working directory."""
+    fileio.write_text_atomic(safe_path(path), df.to_csv(index=False, **kw))
+
+
+def read_json_or_none(path: Path) -> Any:
+    """The parsed file, None when it is missing or unreadable."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def newest_dated(folder: str | Path, prefix: str, on_or_before: str | None = None) -> tuple[str, Path] | None:
+    """(date, path) of the newest `{prefix}_{YYYY-MM-DD}.csv` in folder dated on or before the date (any date when None)."""
+    files = sorted((f.stem.rsplit("_", 1)[1], f) for f in Path(folder).glob(f"{prefix}_*.csv"))
+    files = [x for x in files if on_or_before is None or x[0] <= on_or_before]
+    return files[-1] if files else None
+
+
+def read_symbols(path: Path) -> list[str]:
+    """Sorted unique non-empty Symbol column of a bucket file."""
+    return sorted(set(pd.read_csv(path, dtype=str, keep_default_na=False)["Symbol"]) - {""})
 
 
 def iso(d: date) -> str:
@@ -66,36 +67,9 @@ def shift(day: str, days: int) -> str:
     return iso(date.fromisoformat(day) + timedelta(days=days))
 
 
-@contextmanager
-def run_lock(cfg: dict, log: logging.Logger):
-    path = safe_path(Path(cfg["paths"]["market"]) / ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and time.time() - path.stat().st_mtime > cfg["lock"]["staleAfterHours"] * 3600:
-        log.warning("Taking over a stale run lock")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Busy from None
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{os.getpid()} {datetime.now(IST).isoformat(timespec='seconds')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
-
-
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["logs"]) / f"market_{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"market.{stage}")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
+def run_lock(cfg: dict, folder: str) -> AbstractContextManager[None]:
+    """The run lock of the stages that write cfg["paths"][folder] (app.fileio.exclusive_lock): `<folder>/.lock`."""
+    return fileio.exclusive_lock(safe_path(Path(cfg["paths"][folder]) / ".lock"), stale_after_hours=cfg["lock"]["staleAfterHours"])
 
 
 @dataclass
@@ -153,67 +127,48 @@ class Report:
         return f"[Ticker Data] {self.stage} {self.status().upper()} {iso(now.date())}", "\n".join(lines)
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm the config and calendar load, with no network, lock, log file or data writes.
-
-    Importing the stage module (which `python -m` already did) proves its dependencies are installed.
-    """
-    from app.market.tradingcal import Calendar  # local import: only needed here
-
-    try:
-        cfg = load_config()
-        missing = [k for k in ("market", "logs", "calendar") if k not in cfg["paths"]]
-        if missing:
-            raise KeyError(f"paths missing from {CONFIG_PATH}: {', '.join(missing)}")
-        Calendar(cfg["paths"]["calendar"])
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
-
-
 def require_parquet_engine() -> None:
     """Fail fast, before any network fetch, when no parquet engine is installed."""
     try:
-        import pyarrow  # noqa: F401
+        import pyarrow  # noqa: F401 - imported only to see that it is installed
     except ImportError as e:
-        raise RuntimeError("pyarrow is required for parquet storage; run `pip install -e .`") from e
+        raise RuntimeError("pyarrow is required for parquet storage; run `uv sync`") from e
 
 
-def run_stage(stage: str, run, argv: list[str] | None = None) -> None:
-    """Common entry point: lock, run, then reject file + status.json + digest. Exit 2 if busy, 1 on failure.
+def _check(cfg: dict) -> None:
+    from app.market.tradingcal import Calendar  # local import: only needed here
 
-    With `--check` on the command line the stage only validates its environment (see check_stage).
-    """
-    if "--check" in (sys.argv[1:] if argv is None else argv):
-        sys.exit(check_stage(stage))
+    missing = [k for k in ("market", "logs", "calendar") if k not in cfg["paths"]]
+    if missing:
+        raise KeyError(f"paths missing from {CONFIG_PATH}: {', '.join(missing)}")
+    Calendar(cfg["paths"]["calendar"])
 
-    from app.market import mailer  # local import keeps smtplib out of the other modules
 
-    cfg, now = load_config(), datetime.now(IST)
-    log = setup_logging(stage, cfg, now.date())
-    report = Report(stage)
-    try:
-        with run_lock(cfg, log):
-            try:
-                require_parquet_engine()
-                run(cfg, now, log, report)
-            except Exception as e:
-                log.exception("%s failed", stage)
-                report.error = repr(e)
-            if not report.quiet:
-                rej = report.rejected()
-                if len(rej):
-                    write_csv(rej, Path(cfg["paths"]["logs"]) / "rejects" / f"{now.date()}_{stage}.csv")
-                now = datetime.now(IST)
-                atomic(
-                    Path(cfg["paths"]["market"]) / "status.json",
-                    lambda tmp: tmp.write_text(json.dumps(report.summary(now), indent=2), encoding="utf-8"),
-                )
-                mailer.send(cfg, *report.digest(now), log)
-    except Busy:
-        log.error("busy: another stage holds the run lock")
-        sys.exit(2)
-    if report.error:
-        sys.exit(1)
+def write_status(cfg: dict, report: Report, now: datetime) -> None:
+    """The run's reject file (if any) and status.json."""
+    rej = report.rejected()
+    if len(rej):
+        write_csv(rej, Path(cfg["paths"]["logs"]) / "rejects" / f"{now.date()}_{report.stage}.csv")
+    fileio.write_text_atomic(Path(cfg["paths"]["market"]) / "status.json", json.dumps(report.summary(now), indent=2))
+
+
+def prepare(cfg: dict, log: logging.Logger) -> None:
+    """Before a market stage, under its lock: the Parquet engine, then any archive swap a crash interrupted (Store.recover). A
+    swap the version before cut short (`.tmp/<key>/old_archive`) is not put right, only named, once per stage start."""
+    from app.market.store import Store  # store imports this module
+
+    require_parquet_engine()
+    for root in (Path(cfg["paths"]["market"]), Path(cfg["paths"]["market"]) / "indices"):
+        for key in Store(root, cutoff="").recover():
+            log.warning("%s: put right an archive swap that a crash interrupted", key)
+        legacy = sorted(p.parent.name for p in (root / ".tmp").glob("*/old_archive"))
+        if legacy:
+            log.warning("%s: an archive swap from before the upgrade was cut short for %s: move .tmp/<key>/old_archive back to "
+                        "archive/<key> where that is missing, then delete .tmp", root, ", ".join(legacy))
+
+
+COMPONENT = stage.Component(
+    "market", load_config=lambda name: load_config(), config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report), check=_check, lock=lambda cfg: run_lock(cfg, "market"),
+    report=Report, finish=write_status, prepare=prepare)
+run_stage = partial(stage.run_stage, COMPONENT)

@@ -75,4 +75,4 @@ def sync(path: Path, sells: list[dict], c: dict, run_id: str) -> dict:
         extra = [c_ for c_ in out.columns if c_ not in COLS]  # columns you added yourself stay, after the known ones
         write_csv(out[COLS + extra], path)
         df = out
-    return {"added": len(fresh), "promoted": promoted, "unreadable": bad, "estimated": [t for t in df.trade_id[df.source == "ESTIMATED"]]}
+    return {"added": len(fresh), "promoted": promoted, "unreadable": bad, "estimated": list(df.trade_id[df.source == "ESTIMATED"])}

@@ -1,14 +1,20 @@
-"""backtest.parity: the comparison logic, on the synthetic world whose live replay the targets tests already match."""
+"""backtest.parity: the comparison logic, on the synthetic world whose live replay the live_rules tests already match."""
 
+import contextlib
 import copy
+import io
 import json
+import shutil
 import unittest
+from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
+from app.cli import Gate
 from app.market.tradingcal import Calendar
+from app.risk.common import iso
 from backtest import parity
-from backtest.targets import Targets
-from tests.backtest.test_targets import World
+from tests.backtest.helpers import REPO, World
 
 
 class Helpers(unittest.TestCase):
@@ -46,26 +52,44 @@ class Helpers(unittest.TestCase):
 class OnTheSyntheticWorld(World):
     def setUp(self):
         super().setUp()
-        self.tg = Targets(self.data, self.cfg)
+        self.tg = parity.Backtest(self.data, self.cfg)
         self.replay = lambda acfg, d: self.live(d)
 
     def test_the_backtest_matches_the_apps_replay_on_recent_and_older_dates(self):
-        part = parity.check_targets({}, self.cfg, self.tg, 4, 4, self.replay)
+        part = parity.check_targets(self.cfg, self.tg, 4, 4, self.replay)
         self.assertEqual(len(part["rows"]), 8)
         self.assertEqual({r["status"] for r in part["rows"]}, {"MATCH"}, part["rows"])
 
     def test_a_different_config_is_caught(self):
         other = copy.deepcopy(self.cfg)
         other["strategies"]["BULL"]["LargeCap"]["top_n"] = 1
-        part = parity.check_targets({}, self.cfg, Targets(self.data, other), 6, 0, self.replay)
+        part = parity.check_targets(self.cfg, parity.Backtest(self.data, other), 6, 0, self.replay)
         self.assertIn("DIFF", {r["status"] for r in part["rows"]})
 
     def test_a_refused_replay_is_reported_not_counted_as_a_mismatch(self):
         def refuse(acfg, d):
-            raise ValueError("bucket file too old")
-        part = parity.check_targets({}, self.cfg, self.tg, 2, 0, refuse)
+            raise Gate("Ticker Data has not finished")
+        part = parity.check_targets(self.cfg, self.tg, 2, 0, refuse)
         self.assertEqual({r["status"] for r in part["rows"]}, {"LIVE_REFUSED"})
-        self.assertIn("bucket file too old", part["rows"][0]["detail"])
+        self.assertIn("Ticker Data has not finished", part["rows"][0]["detail"])
+
+    def test_parity_reports_a_crash_as_a_failure(self):
+        """Only the app's Gate is a refusal: any other error from the replay stops the check, and the CLI exits 1 saying FAILED."""
+        def crash(acfg, d):
+            raise KeyError("strategies")
+        with self.assertRaises(KeyError):
+            parity.check_targets(self.cfg, self.tg, 2, 0, crash)
+        err = io.StringIO()
+        out = self.root / "out"  # the temp directory, never the checkout
+        with (patch.object(parity.config, "load", return_value={"paths": {"data": str(out)}, "universe": {}}),
+              patch.object(parity.analyst_common, "load_config", return_value=self.cfg),
+              patch.object(parity.risk_common, "load_config", return_value={"paths": {"risk": str(self.root / "data/risk")}}),
+              patch.object(parity.prep, "load_pit", return_value=self.data), patch.object(parity, "live_replay", side_effect=KeyError("x")),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err)):
+            code = parity.main(["--targets", "--recent", "1", "--spread", "0"])
+        self.assertEqual(code, 1)
+        self.assertIn("parity: FAILED: KeyError", err.getvalue())
+        self.assertFalse((out / "parity/report.json").exists())  # nothing written: a crash is not a report
 
     def test_stored_target_files_are_compared_and_numbers_get_a_tolerance(self):
         d = [x for x, a in zip(self.tg.dates, self.tg.active, strict=True) if a != "Unknown"][-1]
@@ -75,40 +99,38 @@ class OnTheSyntheticWorld(World):
         pick = next(e["selected"][0] for e in live["buckets"].values() if e["selected"])
         pick["momentum"] = pick["momentum"] * 1.001  # a revised adjusted close: within the stored tolerance
         (folder / f"targets_{d}.json").write_text(json.dumps(live), encoding="utf-8")
-        rows = [r for r in parity.check_targets({}, self.cfg, self.tg, 0, 0, self.replay)["rows"] if r["source"] == "stored"]
+        rows = [r for r in parity.check_targets(self.cfg, self.tg, 0, 0, self.replay)["rows"] if r["source"] == "stored"]
         self.assertEqual([r["status"] for r in rows], ["MATCH"])
         pick["ticker"] = "ZZZ"  # a different pick is never tolerated
         (folder / f"targets_{d}.json").write_text(json.dumps(live), encoding="utf-8")
-        rows = [r for r in parity.check_targets({}, self.cfg, self.tg, 0, 0, self.replay)["rows"] if r["source"] == "stored"]
+        rows = [r for r in parity.check_targets(self.cfg, self.tg, 0, 0, self.replay)["rows"] if r["source"] == "stored"]
         self.assertEqual([r["status"] for r in rows], ["DIFF"])
 
     def test_stored_signals_are_checked_for_regime_rebalance_rule_execution_date_and_caps(self):
         cal = Calendar(self.cfg["paths"]["calendar"])
-        from datetime import date as _date
-        d = [x for x, a in zip(self.tg.dates, self.tg.active, strict=True) if a != "Unknown" and _date.fromisoformat(x).weekday() == 4][-1]  # a full week
+        d = [x for x, a in zip(self.tg.dates, self.tg.active, strict=True) if a != "Unknown" and date.fromisoformat(x).weekday() == 4][-1]  # a full week
         mine, _ = self.tg.regimes(d)
-        from datetime import date
-
-        from app.risk.common import iso
-        from app.risk.run import execution_date
         rcfg = {"paths": {"risk": str(self.root / "data/risk")}, "exposure": {"regimeCap": {mine["active"]: 0.8}}}
-        sig = {"asOf": d, "regime": dict(mine), "weekly": {"included": True}, "executionDate": iso(execution_date(cal, date.fromisoformat(d))),
+        sig = {"asOf": d, "regime": dict(mine), "weekly": {"included": True}, "executionDate": iso(cal.execution_date(date.fromisoformat(d))),
                "exposure": {"regimeCap": 0.8, "ladderCap": 1.0, "finalCap": 0.8}}
         folder = self.root / "data/risk/signals"
         folder.mkdir(parents=True)
         (folder / f"signals_{d}.json").write_text(json.dumps(sig), encoding="utf-8")
-        rows = parity.check_signals({}, rcfg, self.tg, cal)["rows"]
+        rows = parity.check_signals(rcfg, self.tg, cal)["rows"]
         self.assertEqual([r["status"] for r in rows], ["MATCH"], rows)
         sig["regime"]["active"] = "BEAR" if mine["active"] != "BEAR" else "BULL"
         sig["executionDate"] = "1999-01-01"
         sig["exposure"]["finalCap"] = 0.9
         (folder / f"signals_{d}.json").write_text(json.dumps(sig), encoding="utf-8")
-        row = parity.check_signals({}, rcfg, self.tg, cal)["rows"][0]
+        row = parity.check_signals(rcfg, self.tg, cal)["rows"][0]
         self.assertEqual(row["status"], "DIFF")
         self.assertGreaterEqual(len(row["detail"]), 3)
 
     def test_summarize_lists_only_the_non_matches(self):
-        lines = parity.summarize("targets", {"rows": [{"date": "a", "status": "MATCH", "detail": []}, {"date": "b", "status": "DIFF", "detail": ["x"], "kind": "recent", "source": "replay"}]})
+        lines = parity.summarize(
+            "targets",
+            {"rows": [{"date": "a", "status": "MATCH", "detail": []}, {"date": "b", "status": "DIFF", "detail": ["x"], "kind": "recent", "source": "replay"}]},
+        )
         self.assertIn("2 checked", lines[0])
         self.assertEqual(len(lines), 2)
         self.assertIn("b DIFF", lines[1])
@@ -116,11 +138,6 @@ class OnTheSyntheticWorld(World):
 
 class Cli(World):
     def test_check_lists_the_inputs_and_returns_ok_without_comparing(self):
-        import contextlib
-        import io
-        import shutil
-
-        REPO = Path(__file__).resolve().parents[2]
         shutil.copytree(REPO / "backtest/config", "backtest/config")
         shutil.copytree(REPO / "app/config", "app/config")
         out = io.StringIO()
@@ -136,7 +153,7 @@ class Universe(World):
         for f in list(storage.glob("*_*.csv")):  # every bucket file is now dated after the dates replayed
             b = f.stem.rsplit("_", 1)[0]
             f.rename(storage / f"{b}_2030-01-01.csv")
-        tg = Targets(self.data, self.cfg)
+        tg = parity.Backtest(self.data, self.cfg)
         d = [x for x, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"][-1]
         got = parity.live_replay(self.cfg, d)
         self.assertEqual(parity.diff(tg.build(d), got, 1e-9)[0], [])
@@ -144,7 +161,7 @@ class Universe(World):
             parity.live_replay(self.cfg, d, app_universe=True)
 
     def test_pick_gaps_and_their_explanation_name_the_cause(self):
-        tg = Targets(self.data, self.cfg)
+        tg = parity.Backtest(self.data, self.cfg)
         d = [x for x, a in zip(tg.dates, tg.active, strict=True) if a != "Unknown"][-1]
         mine = tg.build(d)
         live = copy.deepcopy(mine)

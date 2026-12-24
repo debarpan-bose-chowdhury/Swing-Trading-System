@@ -1,4 +1,4 @@
-"""Updator: daily registry refresh, gap-fill of new trading days, corporate-action rebuilds."""
+"""Updator: daily registry refresh, gap-fill of new trading days, corporate-action rebuilds. An empty registry exits 3."""
 
 import logging
 from datetime import date, datetime, timedelta
@@ -8,6 +8,7 @@ from typing import NamedTuple
 import numpy as np
 import pandas as pd
 
+from app.cli import Gate
 from app.market import calendar_sync, registry
 from app.market.common import Report, iso, run_stage, shift
 from app.market.fetcher import Fetcher
@@ -35,7 +36,7 @@ def plan(s, cal: Calendar, cfg: dict, today: date, end: date) -> Plan | None:
     have = set(fresh.Date)
     days = set(cal.days(window, end)) | set(cal.days(date.fromisoformat(last) + timedelta(days=1), end))
     gaps = {iso(d) for d in days if iso(d) not in have}
-    return Plan(min(min(gaps), last), gaps, fresh) if gaps else None
+    return Plan(min(*gaps, last), gaps, fresh) if gaps else None
 
 
 def actions(raw: pd.DataFrame, p: Plan) -> str | None:
@@ -66,6 +67,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, fetcher: 
     else:
         log.warning("Upstream not healthy today; registry not refreshed")
         report.notes.append("registry not refreshed: upstream health.json missing, unhealthy or stale")
+    if reg.empty:
+        raise Gate(f"{market / 'registry.csv'} lists no tickers: run the migrator, or wait for a healthy upstream health.json")
     registry.save(reg, market / "registry.csv")
 
     active = list(reg.index[reg.status == "active"])

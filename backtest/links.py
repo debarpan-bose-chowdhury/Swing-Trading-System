@@ -66,7 +66,7 @@ def combine(*tables: pd.DataFrame) -> pd.DataFrame:
     """Stack the sources (first wins an Old symbol that two sources link differently), drop self-links and links that would form a cycle."""
     t = pd.concat([x for x in tables if len(x)], ignore_index=True) if any(len(x) for x in tables) else pd.DataFrame(columns=LINK_COLS)
     t = t[t.Old != t.New].drop_duplicates("Old", keep="first").reset_index(drop=True)
-    nxt = dict(zip(t.Old, t.New))
+    nxt = dict(zip(t.Old, t.New, strict=True))
     keep = []
     for old in t.Old:
         seen, cur = {old}, nxt[old]
@@ -79,7 +79,7 @@ def combine(*tables: pd.DataFrame) -> pd.DataFrame:
 
 def resolve(links: pd.DataFrame) -> dict[str, str]:
     """old symbol -> the last symbol of its chain."""
-    nxt = dict(zip(links.Old, links.New))
+    nxt = dict(zip(links.Old, links.New, strict=True))
     out = {}
     for old in nxt:
         cur, seen = old, {old}
@@ -102,4 +102,8 @@ def review_list(rows: pd.DataFrame, links: pd.DataFrame, today: str, top: int = 
     stopped = last[(last < cutoff) & ~last.index.isin(set(links.Old))]
     sub = rows[rows.Ticker.isin(stopped.index)].sort_values(["Ticker", "Date"])
     med = sub.groupby("Ticker").tail(window).groupby("Ticker").Value.median()
-    return pd.DataFrame({"Symbol": stopped.index, "LastDate": stopped.values, "MedianValue": med.reindex(stopped.index).values}).sort_values("MedianValue", ascending=False, ignore_index=True).head(top)
+    return (
+        pd.DataFrame({"Symbol": stopped.index, "LastDate": stopped.values, "MedianValue": med.reindex(stopped.index).values})
+        .sort_values("MedianValue", ascending=False, ignore_index=True)
+        .head(top)
+    )

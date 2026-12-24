@@ -11,10 +11,13 @@ from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from app import stage as stage_module
+from app.cli import Gate
 from app.market.common import IST
 from app.risk import common
-from app.risk.common import Gate, Report
+from app.risk.common import Report
 from tests.app.risk_helpers import Env
+from tests.pids import dead_pid
 
 
 class ShippedConfigTests(unittest.TestCase):
@@ -31,20 +34,25 @@ class ShippedConfigTests(unittest.TestCase):
         for stage, expected in (("run", 0), ("evaluate", 0), ("surveillance", 0)):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = common.check_stage(stage)
+                code = stage_module.check_stage(common.COMPONENT, stage)
             self.assertEqual(code, expected, stage)
             self.assertIn("check ok" if expected == 0 else "check FAILED", out.getvalue() + err.getvalue())
 
     def test_check_flag_runs_no_stage_and_writes_nothing(self):
         ran = []
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), patch.object(common, "setup_logging", side_effect=AssertionError("no log")), \
-                patch.object(common, "run_lock", side_effect=AssertionError("no lock")), self.assertRaises(SystemExit) as cm:
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+            patch("app.stage._logger", side_effect=AssertionError("no log")),
+            patch.object(common, "run_lock", side_effect=AssertionError("no lock")),
+            self.assertRaises(SystemExit) as cm,
+        ):
             common.run_stage("run", lambda *a: ran.append(a), argv=["--check"])
         self.assertEqual((cm.exception.code, ran), (0, []))
 
     def test_check_fails_on_a_missing_config(self):
         with patch.object(common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(common.check_stage("run"), 1)
+            self.assertEqual(stage_module.check_stage(common.COMPONENT, "run"), 1)
 
     def test_the_shipped_cash_flow_template_is_header_only(self):
         self.assertEqual(Path("app/config/cash_flows.csv").read_text().strip(), "date,type,amount_inr,note")
@@ -55,8 +63,18 @@ class ShippedConfigTests(unittest.TestCase):
                          (0.0125, {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}, 3.5, 0.12))
         self.assertEqual([(lv["drawdownPct"], lv["maxInvestedPct"]) for lv in c["ladder"]["levels"]], [(0.10, 0.75), (0.15, 0.5), (0.20, 0.25), (0.25, 0.0)])
         self.assertEqual(set(c["exposure"]["regimeCap"].values()), {1.0})
+        self.assertEqual(c["tax"]["deferral"]["trendDays"], 150)  # the 150-day trend test the strategy used before the Risk Manager owned it
         self.assertFalse(c["placeholders"])
         self.assertEqual(c["stops"]["clampPct"], {"LargeCap": [0.10, 0.18], "MidCap": [0.14, 0.22], "SmallCap": [0.18, 0.28]})
+
+    def test_the_shipped_minimum_order_never_exceeds_a_name_cap(self):
+        """Stuck in cash: with a fixed Rs 25,000 minimum, every name cap was below it under Rs 2.5 lakh of NAV, so no buy could pass.
+        The minimum is now the lower of the rupee floor and a share of NAV, and that share is below every bucket's name cap."""
+        sz = json.loads(Path("app/config/risk.json").read_text())["sizing"]
+        self.assertEqual((sz["minNewOrderInr"], sz["minAdjustmentInr"], sz["minNewOrderPct"], sz["minAdjustmentPct"]), (25000, 10000, 0.03, 0.015))
+        self.assertLess(sz["minNewOrderPct"], min(sz["nameCapPct"].values()))
+        for nav in (100000, 249356, 300000, 1000000):
+            self.assertTrue(all(common.min_order(sz, nav, "NewOrder") < cap * nav for cap in sz["nameCapPct"].values()), nav)
 
 
 class ValidationTests(Env):
@@ -79,6 +97,7 @@ class ValidationTests(Env):
         self.bad(lambda c: c["sizing"].update(riskPerPositionPct=0), "sizing")
         self.bad(lambda c: c["sizing"].update(cashBufferPct=1.5), "sizing")
         self.bad(lambda c: c["sizing"].update(minNewOrderInr=0), "sizing")
+        self.bad(lambda c: c["sizing"].update(minAdjustmentPct=1.5), "sizing")
         self.bad(lambda c: c["sizing"]["nameCapPct"].update(SmallCap=0), "sizing")
         self.bad(lambda c: c["sizing"]["nameCapPct"].pop("SmallCap"), "nameCapPct needs an entry")  # a bucket of the Analyst's composition
 
@@ -92,10 +111,18 @@ class ValidationTests(Env):
 
     def test_ladder(self):
         self.bad(lambda c: c["ladder"].update(levels=[]), "ladder.levels")
-        self.bad(lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.2, "maxInvestedPct": 0.5}, {"drawdownPct": 0.1, "maxInvestedPct": 0.2}]), "ladder.levels")  # not ascending
-        self.bad(lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.2}, {"drawdownPct": 0.2, "maxInvestedPct": 0.5}]), "ladder.levels")  # not descending
-        self.bad(lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1 * i, "maxInvestedPct": 0.9 - 0.1 * i} for i in range(1, 8)]), "ladder.levels")  # 7 levels
-        self.bad(lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.0}, {"drawdownPct": 0.2, "maxInvestedPct": 0.0}]), "ladder.levels")  # only the last may be 0
+        self.bad(
+            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.2, "maxInvestedPct": 0.5}, {"drawdownPct": 0.1, "maxInvestedPct": 0.2}]), "ladder.levels"
+        )  # not ascending
+        self.bad(
+            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.2}, {"drawdownPct": 0.2, "maxInvestedPct": 0.5}]), "ladder.levels"
+        )  # not descending
+        self.bad(
+            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1 * i, "maxInvestedPct": 0.9 - 0.1 * i} for i in range(1, 8)]), "ladder.levels"
+        )  # 7 levels
+        self.bad(
+            lambda c: c["ladder"].update(levels=[{"drawdownPct": 0.1, "maxInvestedPct": 0.0}, {"drawdownPct": 0.2, "maxInvestedPct": 0.0}]), "ladder.levels"
+        )  # only the last may be 0
         self.bad(lambda c: c["ladder"].update(restartFrom="soon"), "restartFrom")
         self.bad(lambda c: c["ladder"]["reRisk"].update(consecutiveWeeks=0), "reRisk")
         cfg = copy.deepcopy(self.cfg)
@@ -209,17 +236,20 @@ class RunStageTests(Env):
         self.assertFalse((self.risk / ".lock").exists())
 
     def test_busy_exits_2_and_leaves_the_other_lock_alone(self):
-        self.risk.mkdir(parents=True, exist_ok=True)
-        (self.risk / ".lock").write_text("123 now")
-        self.assertEqual(self.stage(lambda *a: None), 2)
-        self.assertTrue((self.risk / ".lock").exists())
-
-    def test_a_stale_lock_is_taken_over(self):
+        """A live lock is never taken over, even 7 hours old (P1-1: the age alone used to decide)."""
         self.risk.mkdir(parents=True, exist_ok=True)
         lock = self.risk / ".lock"
-        lock.write_text("123 old")
+        lock.write_text(str(os.getppid()))
         old = time.time() - 7 * 3600
         os.utime(lock, (old, old))
+        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400):
+            self.assertEqual(self.stage(lambda *a: None), 2)
+        self.assertEqual(lock.read_text(), str(os.getppid()))
+
+    def test_a_dead_lock_is_taken_over(self):
+        self.risk.mkdir(parents=True, exist_ok=True)
+        lock = self.risk / ".lock"
+        lock.write_text(str(dead_pid()))
         ran = []
         common.run_stage("run", lambda *a: ran.append(1), argv=[])
         self.assertEqual(ran, [1])

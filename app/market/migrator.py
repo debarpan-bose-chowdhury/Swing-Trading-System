@@ -5,8 +5,9 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
+from app.fileio import write_text_atomic
 from app.market import calendar_sync, registry
-from app.market.common import Report, atomic, iso, run_stage, shift
+from app.market.common import Report, iso, run_stage, shift
 from app.market.fetcher import Fetcher
 from app.market.ingest import backfill, build_series
 from app.market.tradingcal import Calendar
@@ -38,13 +39,13 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, fetcher: 
 
     def on_done(s) -> None:
         done.add(s.ticker)
-        atomic(checkpoint, lambda tmp: tmp.write_text(json.dumps(sorted(done)), encoding="utf-8"))
+        write_text_atomic(checkpoint, json.dumps(sorted(done)))
 
     todo = [s for s in series if s.ticker not in done]
     log.info("Migrating %d of %d series (%d already checkpointed)", len(todo), len(series), len(done))
     backfill(fetcher, cal, cfg, report, todo, end, on_done)
     if all(s.ticker in done for s in series):
-        atomic(market / "migration.done", lambda tmp: tmp.write_text(now.isoformat(timespec="seconds"), encoding="utf-8"))
+        write_text_atomic(market / "migration.done", now.isoformat(timespec="seconds"))
         log.info("Migration complete")
     else:
         log.warning("Migration incomplete (%d failed); re-run to resume from the checkpoint", len(report.failed))

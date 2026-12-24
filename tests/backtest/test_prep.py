@@ -9,7 +9,7 @@ import pandas as pd
 from app.market.common import COLS
 from app.market.fetcher import EXTRA, Fetcher
 from backtest import prep
-from tests.backtest.helpers import repo_config, TreeCase, bars, weekdays
+from tests.backtest.helpers import TreeCase, bars, repo_config, weekdays
 
 
 def market_cfg() -> dict:

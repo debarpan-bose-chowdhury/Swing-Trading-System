@@ -1,19 +1,16 @@
 """Shared helpers for the Stock Analyst stages (signals, and later ledger/probe)."""
 
-import argparse
 import json
-import logging
-import os
 import re
-import sys
-import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 
+from app import fileio, stage
+from app.analyst import rankers
 from app.analyst.regime import UNKNOWN_EXTRA
-from app.market.common import IST, Busy, atomic, iso, require_parquet_engine, safe_path
+from app.market.common import iso, require_parquet_engine, run_lock, safe_path
 from app.market.tradingcal import Calendar
 
 CONFIG_PATH = "app/config/analyst.json"
@@ -31,12 +28,8 @@ def tracked_symbol(tradingsymbol: str, known) -> str | None:
     return stripped if stripped in known else None
 
 
-class Gate(Exception):
-    """A run precondition is not met yet; the scheduler's hourly retry tries again (exit 3)."""
-
-
 def load_config() -> dict:
-    cfg = json.loads(safe_path(CONFIG_PATH).read_text(encoding="utf-8"))
+    cfg = fileio.read_json(safe_path(CONFIG_PATH))
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
     validate(cfg)
     return cfg
@@ -52,7 +45,7 @@ def _num(v, minimum: float = 0) -> bool:
 
 def validate(cfg: dict) -> None:
     """Config rules from the TDD ("Validation at load"). Raises ValueError naming the first violation."""
-    buckets = {b["name"] for b in json.loads(Path(cfg["paths"]["metadataConfig"]).read_text(encoding="utf-8"))["filter"]["capBuckets"]}
+    buckets = {b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]}
     comp = cfg["composition"]
     if not set(comp) <= buckets:
         raise ValueError(f"composition buckets not in the Metadata config: {sorted(set(comp) - buckets)}")
@@ -70,10 +63,10 @@ def validate(cfg: dict) -> None:
             s = per_bucket.get(bucket)
             if s is None:
                 raise ValueError(f"strategies.{regime} is missing bucket {bucket}")
-            if not (_int(s.get("top_n"), 0) and _int(s.get("lookback"), 1) and _int(s.get("stock_trend_ma"), 1)):
-                raise ValueError(f"strategies.{regime}.{bucket}: top_n >= 0 and lookback, stock_trend_ma >= 1 must be integers")
-    if cfg["rebalance"] != {"schedule": "weekly", "execution": "monday_open"}:
-        raise ValueError("rebalance: only weekly and monday_open are supported")
+            if not (_int(s.get("top_n"), 0) and _int(s.get("lookback"), 1) and _int(s.get("stock_trend_ma"), 0)):
+                raise ValueError(f"strategies.{regime}.{bucket}: top_n >= 0, lookback >= 1 and stock_trend_ma >= 0 (0 = no trend test) must be integers")
+    if cfg["rebalance"]["schedule"] not in ("weekly", "monthly") or cfg["rebalance"]["execution"] != "monday_open":
+        raise ValueError("rebalance: schedule weekly or monthly (the last weekly date of each month), execution monday_open")
     if not _num(cfg["capital"]["floatingCapitalInr"]):
         raise ValueError("capital.floatingCapitalInr must be a number of 0 or more")
     sel = cfg["selector"]
@@ -81,14 +74,19 @@ def validate(cfg: dict) -> None:
         raise ValueError("selector.maxStaleTradingDays: only 0 is supported (a ticker needs a row on the rebalance date)")
     if not _int(sel["momentumSkipDays"], 0):
         raise ValueError("selector.momentumSkipDays must be an integer of 0 or more")
+    if not (_int(sel.get("volAdjustDays", 0), 0) and sel.get("volAdjustDays", 0) != 1 and _int(sel.get("keepRank", 0), 0)):
+        raise ValueError("selector: volAdjustDays 0 (off) or an integer of 2 or more, keepRank an integer of 0 or more")
+    named = sel.get("rankers", {})
+    if not (isinstance(named, dict) and set(named) <= set(cfg["strategies"]) | {"Unknown"} and set(named.values()) <= set(rankers.RANKERS)):
+        raise ValueError(f"selector.rankers: regime -> one of {sorted(rankers.RANKERS)}")
     if not (_int(sel["liquidity"]["windowDays"], 1) and _num(sel["liquidity"]["minAdvCr"]) and sel["liquidity"]["statistic"] in ("median", "mean")):
         raise ValueError("selector.liquidity: windowDays >= 1, minAdvCr >= 0, statistic median or mean")
     bear = sel["bearScore"]
-    weights = {k: v for k, v in bear.items() if k not in ("windows", "confirmThreshold")}
+    weights = {k: v for k, v in bear.items() if k not in rankers.BEAR_OPTIONS}
     if set(weights) != {"mom20", "mom63", "hit20", "vol20", "dd63"} or not all(_num(v, -1e9) for v in weights.values()):
         raise ValueError("selector.bearScore needs numeric weights for mom20, mom63, hit20, vol20, dd63")
     windows = bear.get("windows", {})
-    if not (set(windows) <= {"shortDays", "longDays", "hitDays", "volDays", "ddDays"} and all(_int(v, 2) for v in windows.values())):
+    if not (set(windows) <= set(rankers.BEAR_WINDOWS) and all(_int(v, 2) for v in windows.values())):
         raise ValueError("selector.bearScore.windows: only shortDays, longDays, hitDays, volDays, ddDays, integers of 2 or more")
     if not _num(bear.get("confirmThreshold", 0.0), -1):
         raise ValueError("selector.bearScore.confirmThreshold must be a number of -1 or more")
@@ -124,38 +122,6 @@ def _leaves(d: dict, prefix: str = ""):
             yield f"{prefix}{k}", v
 
 
-@contextmanager
-def run_lock(cfg: dict, log: logging.Logger):
-    path = safe_path(Path(cfg["paths"]["analyst"]) / ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and time.time() - path.stat().st_mtime > cfg["lock"]["staleAfterHours"] * 3600:
-        log.warning("Taking over a stale run lock")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Busy from None
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{os.getpid()} {datetime.now(IST).isoformat(timespec='seconds')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
-
-
-def setup_logging(stage: str, cfg: dict, today: date) -> logging.Logger:
-    log_file = Path(cfg["paths"]["logs"]) / f"analyst_{stage}_{today}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"analyst.{stage}")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
-        handler.setFormatter(fmt)
-        logger.addHandler(handler)
-    return logger
-
-
 @dataclass
 class Report:
     """What one run did; its `block` becomes this stage's entry in analyst_status.json and the digest email."""
@@ -189,57 +155,13 @@ def write_status(cfg: dict, report: Report, now: datetime) -> None:
         "status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"),
         **report.block, "lastGoodRunDate": good,
     }
-    atomic(path, lambda tmp: tmp.write_text(json.dumps(data, indent=2), encoding="utf-8"))
+    fileio.write_text_atomic(path, json.dumps(data, indent=2))
 
 
-def check_stage(stage: str) -> int:
-    """`--check`: confirm config and calendar load; no network, lock, log file or data writes."""
-    try:
-        cfg = load_config()
-        Calendar(cfg["paths"]["calendar"])
-    except Exception as e:
-        print(f"{stage}: check FAILED: {e!r}", file=sys.stderr)
-        return 1
-    print(f"{stage}: check ok")
-    return 0
-
-
-def run_stage(stage: str, run, argv: list[str] | None = None, extra_args=None) -> None:
-    """Common entry point: lock, run, then status block + digest. Exit 2 busy, 3 gate not met, 1 failure.
-
-    run(cfg, now, log, report, args). `extra_args(parser)` adds stage-specific flags.
-    """
-    parser = argparse.ArgumentParser(prog=f"app.analyst.{stage}")
-    parser.add_argument("--check", action="store_true")
-    parser.add_argument("--force", action="store_true")
-    if extra_args:
-        extra_args(parser)
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    if args.check:
-        sys.exit(check_stage(stage))
-
-    from app.market import mailer  # local import keeps smtplib out of the other modules
-
-    cfg, now = load_config(), datetime.now(IST)
-    log = setup_logging(stage, cfg, now.date())
-    report = Report(stage)
-    try:
-        with run_lock(cfg, log):
-            try:
-                require_parquet_engine()  # price archives are Parquet; fail fast, before any work
-                run(cfg, now, log, report, args)
-            except Gate as g:
-                log.warning("gate not met: %s", g)
-                sys.exit(3)
-            except Exception as e:
-                log.exception("%s failed", stage)
-                report.error = repr(e)
-            if not report.quiet:
-                now = datetime.now(IST)
-                write_status(cfg, report, now)
-                mailer.send(cfg, *report.digest(now), log)
-    except Busy:
-        log.error("busy: another stage holds the run lock")
-        sys.exit(2)
-    if report.error:
-        sys.exit(1)
+COMPONENT = stage.Component(
+    "analyst", load_config=lambda name: load_config(), config_file=lambda: CONFIG_PATH, logs=lambda cfg: Path(cfg["paths"]["logs"]),
+    call=lambda run, cfg, now, log, report, args: run(cfg, now, log, report, args),
+    check=lambda cfg: Calendar(cfg["paths"]["calendar"]), lock=lambda cfg: run_lock(cfg, "analyst"), report=Report,
+    finish=write_status, prepare=lambda cfg, log: require_parquet_engine(), force=True)
+run_stage = partial(stage.run_stage, COMPONENT)
+check_stage = partial(stage.check_stage, COMPONENT)

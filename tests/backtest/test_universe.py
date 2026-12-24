@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from backtest import adjust, config, links, universe
-from tests.backtest.helpers import repo_config, TreeCase, bars, weekdays
+from tests.backtest.helpers import TreeCase, bars, repo_config, weekdays
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -61,7 +61,9 @@ class AdjustTests(TreeCase):
         vol = np.r_[np.full(20, 1000.0), np.full(20, 1100.0)]  # large caps often show little change in share volume
         out, rep = adjust.adjust_security(raw(days, close, vol), "AAA")
         self.assertEqual(kinds(rep), ["split"])
-        self.assertTrue(np.allclose(out.Close[:20], 100.0) and np.allclose(out.Close[20:], 98.0))  # earlier prices halved; the 2% left over is the day's own move
+        self.assertTrue(
+            np.allclose(out.Close[:20], 100.0) and np.allclose(out.Close[20:], 98.0)
+        )  # earlier prices halved; the 2% left over is the day's own move
 
     def test_the_same_price_move_with_a_one_day_volume_spike_that_fades_is_a_crash(self):
         days = weekdays("2024-01-01", 40)
@@ -121,10 +123,12 @@ class LinkTests(TreeCase):
         Path("n.csv").write_text('3M India Limited,BIRLA3M,3MINDIA,15-JUN-2004\nAcme, Holdings and Sons Ltd,ACMEOLD,ACMENEW,02-FEB-2010\nbroken line\n')
         layout = {"fromEnd": {"old": 3, "new": 2, "date": 1}, "dateFormat": "%d-%b-%Y"}
         nse = links.nse_links(Path("n.csv"), layout)
-        self.assertEqual(nse[["Old", "New", "Date"]].values.tolist(), [["BIRLA3M", "3MINDIA", "2004-06-15"], ["ACMEOLD", "ACMENEW", "2010-02-02"]])  # headerless, commas in a name, bad lines skipped
+        self.assertEqual(
+            nse[["Old", "New", "Date"]].values.tolist(), [["BIRLA3M", "3MINDIA", "2004-06-15"], ["ACMEOLD", "ACMENEW", "2010-02-02"]]
+        )  # headerless, commas in a name, bad lines skipped
         self.assertTrue(links.nse_links(Path("n.csv"), None).empty)  # no layout, no guessing
         t = links.combine(manual, nse, links.isin_links(self.rows()))
-        self.assertEqual(dict(zip(t.Old, t.New))["OLD"], "OTHER")  # the manual row beat the ISIN one
+        self.assertEqual(dict(zip(t.Old, t.New, strict=True))["OLD"], "OTHER")  # the manual row beat the ISIN one
         self.assertEqual(set(t.Source), {"MANUAL", "NSE"})  # the ISIN row for OLD lost to the manual row
 
     def test_chains_resolve_to_the_last_symbol_and_cycles_are_dropped(self):
@@ -135,8 +139,10 @@ class LinkTests(TreeCase):
 
     def test_review_list_shows_unlinked_stopped_symbols_by_traded_value(self):
         days = weekdays("2020-01-01", 200)
-        rows = pd.DataFrame([(t, d, v) for t, v, n in (("BIGDEAD", 900.0, 100), ("SMALLDEAD", 5.0, 100), ("ALIVE", 500.0, 200), ("RENAMED", 700.0, 100)) for d in days[:n]],
-                            columns=["Ticker", "Date", "Value"])
+        rows = pd.DataFrame(
+            [(t, d, v) for t, v, n in (("BIGDEAD", 900.0, 100), ("SMALLDEAD", 5.0, 100), ("ALIVE", 500.0, 200), ("RENAMED", 700.0, 100)) for d in days[:n]],
+            columns=["Ticker", "Date", "Value"],
+        )
         lk = pd.DataFrame({"Old": ["RENAMED"], "New": ["ALIVE"], "Date": "", "Source": "MANUAL", "GapDays": 0})
         r = links.review_list(rows, lk, days[-1])
         self.assertEqual(list(r.Symbol), ["BIGDEAD", "SMALLDEAD"])
@@ -175,7 +181,9 @@ class CliTests(TreeCase):
         days = weekdays("2020-01-01", 120)
         rows = [(t, d, "INE9" if t in ("OLD", "NEW") else "", "EQ", 1, 1, 1, 1, 1, 1000.0, v, "") for t, n0, n1, v in
                 (("OLD", 0, 50, 5e8), ("NEW", 50, 120, 5e8), ("GONE", 0, 60, 9e8), ("ALIVE", 0, 120, 1e8)) for d in days[n0:n1]]
-        df = pd.DataFrame(rows, columns=["Ticker", "Date", "Isin", "Series", "Open", "High", "Low", "Close", "PrevClose", "Volume", "Value", "Extra"]).drop(columns="Extra")
+        df = pd.DataFrame(rows, columns=["Ticker", "Date", "Isin", "Series", "Open", "High", "Low", "Close", "PrevClose", "Volume", "Value", "Extra"]).drop(
+            columns="Extra"
+        )
         df.to_parquet(out / "bhav_2020.parquet", index=False)
         text = universe.run_links(config.load())
         self.assertIn("1 symbol links", text)

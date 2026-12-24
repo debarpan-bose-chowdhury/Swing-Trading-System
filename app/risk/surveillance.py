@@ -4,11 +4,12 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-from app.market.common import atomic, iso
+from app.fileio import write_bytes_atomic
+from app.market.common import iso
 from app.market.tradingcal import Calendar
 from app.metadata.data_source import NseClient
 from app.risk import surveil
-from app.risk.common import Report, read_json, risk_dir, run_stage, write_json
+from app.risk.common import Report, read_json_or_none, risk_dir, run_stage, write_json
 
 NSE_HOME = "https://www.nseindia.com"  # fetched first so the session carries NSE's cookies
 
@@ -24,7 +25,7 @@ def download(cfg: dict, client: NseClient, log: logging.Logger, asof: str, folde
         src = cfg["surveillance"]["sources"][name]
         try:
             payloads[name] = client.get(src["url"])
-            atomic(folder / "raw" / f"{name}_{asof}.{src['format']}", lambda tmp, p=payloads[name]: tmp.write_bytes(p))
+            write_bytes_atomic(folder / "raw" / f"{name}_{asof}.{src['format']}", payloads[name])
         except Exception as e:
             log.warning("%s download failed: %r", name, e)
             payloads[name] = None
@@ -39,7 +40,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, cli
         return
     folder = risk_dir(cfg) / "surveillance"
     out = folder / f"surveillance_{asof}.json"
-    done = read_json(out)
+    done = read_json_or_none(out)
     if done and all(v == "ok" for v in done["sources"].values()) and not args.force:
         log.info("%s already complete; nothing to do", out.name)
         report.quiet = True

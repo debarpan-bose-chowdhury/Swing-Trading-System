@@ -46,8 +46,8 @@ class NseClient:
 def parse_listing_dates(content: bytes) -> dict[str, str]:
     reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
     out = {}
-    for row in reader:
-        row = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
+    for raw in reader:
+        row = {(k or "").strip(): (v or "").strip() for k, v in raw.items()}
         if row.get("SYMBOL") and row.get("DATE OF LISTING"):
             out[row["SYMBOL"]] = row["DATE OF LISTING"]
     return out
@@ -72,8 +72,8 @@ def parse_market_caps(zip_bytes: bytes, log: logging.Logger) -> dict[str, float]
             raise ValueError("No mcap file in Bhavcopy zip")
         text = zf.read(name).decode("utf-8-sig")
     out: dict[str, float] = {}
-    for row in csv.DictReader(io.StringIO(text)):
-        row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+    for raw in csv.DictReader(io.StringIO(text)):
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
         cap_key = next((k for k in row if "market cap" in k), None)
         symbol = row.get("symbol")
         if not symbol or cap_key is None:

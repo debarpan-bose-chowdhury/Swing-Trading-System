@@ -6,13 +6,16 @@ import json
 import logging
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 from app.analyst import common, costs
+from app.cli import Gate
 from app.market.common import IST
+from tests.pids import dead_pid
 
 LOG = logging.getLogger("test.analyst")
 NOW = datetime(2026, 10, 2, 21, 30, tzinfo=IST)
@@ -99,7 +102,7 @@ class RunStageTests(unittest.TestCase):
         self.root = root
 
     def run_stage(self, run, argv=()):
-        with patch("app.analyst.common.datetime") as dt, patch("app.market.mailer.send") as send:
+        with patch("app.stage.datetime") as dt, patch("app.market.mailer.send") as send:
             dt.now.return_value = NOW
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
                 common.run_stage("signals", run, argv=list(argv))
@@ -110,17 +113,26 @@ class RunStageTests(unittest.TestCase):
         return json.loads((self.root / "app/data/analyst/analyst_status.json").read_text(encoding="utf-8"))
 
     def test_check_touches_nothing(self):
-        with patch.object(common, "setup_logging", side_effect=AssertionError("no log")), patch.object(
+        with patch("app.stage._logger", side_effect=AssertionError("no log")), patch.object(
             common, "run_lock", side_effect=AssertionError("no lock")
         ):
             code, _ = self.run_stage(lambda *a: None, ["--check"])
         self.assertEqual(code, 0)
         self.assertFalse((self.root / "app/data").exists())
 
-    def test_check_fails_on_bad_config(self):
-        with patch.object(common, "CONFIG_PATH", "app/config/missing.json"):
+    def test_check_fails_on_bad_config_naming_the_file(self):
+        """D-13: a missing or broken analyst.json is one line that names the file (it used to be a bare FileNotFoundError or
+        JSONDecodeError)."""
+        with patch.object(common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_stage(lambda *a: None, ["--check"])
+        self.assertEqual((code, len(err.getvalue().splitlines())), (1, 1))
+        self.assertIn("missing.json: no such file", err.getvalue())  # the resolved path: backslashes on Windows
+        Path("app/config/analyst.json").write_text('{"placeholders": ', encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
             code, _ = self.run_stage(lambda *a: None, ["--check"])
         self.assertEqual(code, 1)
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertIn("analyst.json: invalid JSON: Expecting value (line 1 column 18)", err.getvalue())
 
     def test_success_writes_status_and_sends_digest(self):
         def run(c, now, log, report, args):
@@ -144,7 +156,7 @@ class RunStageTests(unittest.TestCase):
 
     def test_gate_exits_3_without_status_or_mail(self):
         def gate(*a):
-            raise common.Gate("not yet")
+            raise Gate("not yet")
         code, send = self.run_stage(gate)
         self.assertEqual(code, 3)
         send.assert_not_called()
@@ -157,14 +169,20 @@ class RunStageTests(unittest.TestCase):
         self.assertEqual(code, 0)
         send.assert_not_called()
 
-    def test_busy_exits_2_and_stale_lock_is_taken_over(self):
+    def test_busy_exits_2_naming_the_holder_and_a_dead_lock_is_taken_over(self):
+        """A live lock is never taken over, even 7 hours old, and exit 2 logs its process id; a lock whose process is gone is
+        taken over (P1-1: the age alone used to decide)."""
         lock = self.root / "app/data/analyst/.lock"
         lock.parent.mkdir(parents=True)
-        lock.write_text("1 x")
-        code, _ = self.run_stage(lambda *a: None)
-        self.assertEqual(code, 2)
-        old = os.stat(lock).st_mtime - 7 * 3600
+        lock.write_text(str(os.getppid()))
+        old = time.time() - 7 * 3600
         os.utime(lock, (old, old))
+        with patch("app.fileio._boot_time", return_value=time.time() - 30 * 86400):
+            code, _ = self.run_stage(lambda *a: None)
+        self.assertEqual(code, 2)
+        log = (self.root / "app/data/logs/analyst_signals_2026-10-02.log").read_text(encoding="utf-8")
+        self.assertIn(f"is held by process {os.getppid()}, for 7.0 hours (more than staleAfterHours 6)", log)
+        lock.write_text(str(dead_pid()))
         code, _ = self.run_stage(lambda *a: None)
         self.assertEqual(code, 0)
 

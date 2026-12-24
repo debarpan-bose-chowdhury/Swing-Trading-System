@@ -6,17 +6,21 @@ import json
 import logging
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import pandas as pd
 
 from app.analyst import common, signals
-from app.analyst.common import Gate, Report
+from app.analyst.common import Report
+from app.cli import Gate
 from app.market import registry
 from app.market.common import COLS, IST
 from app.market.store import Store
+from tests.pids import dead_pid
 
 LOG = logging.getLogger("test.signals")
 CFG = common.load_config()  # read before the tests change the working directory
@@ -80,7 +84,7 @@ class Env(unittest.TestCase):
             pd.DataFrame({"Symbol": [f"{b[:2].upper()}X"]}).to_csv(storage / f"{b}_{FRIDAY}.csv", index=False)
         pd.DataFrame({"Symbol": list(specs)}).to_csv(storage / f"SmallCap_{FRIDAY}.csv", index=False)
         reg = registry.load(self.market / "registry.csv")
-        registry.refresh(reg, {s: FRIDAY for s in [*specs, "LAX", "MIX"]})
+        registry.refresh(reg, dict.fromkeys([*specs, "LAX", "MIX"], FRIDAY))
         for t in inactive:
             reg.loc[t, "status"] = "inactive"
         registry.save(reg, self.market / "registry.csv")
@@ -112,6 +116,8 @@ class TargetsTests(Env):
     def setUp(self):
         super().setUp()
         self.cfg["selector"]["maxMissingShare"] = 0.2  # OLD has no row on the date: 1 of 6
+        for b in self.cfg["strategies"]["BULL"].values():
+            b["top_n"] = 2  # these tests are about the file, not the shipped top_n
         self.small_cap(self.SPECS, inactive=["GONE"])
 
     def test_writes_the_target_file_with_the_agreed_schema(self):
@@ -125,6 +131,8 @@ class TargetsTests(Env):
         self.assertEqual([p["rank"] for p in small["selected"]], [1, 2])
         self.assertEqual(small["excluded"], {"inactive": 1, "noRowOnRebalanceDate": 1, "insufficientHistory": 0, "noPriceData": 0, "illiquid": 1})
         self.assertEqual(small["universe"], 6)
+        self.assertEqual((small["universeFile"], small["universeSymbols"]), (FRIDAY, sorted(self.SPECS)))  # what a replay falls back on
+        self.assertEqual((t["buckets"]["LargeCap"]["universeFile"], t["buckets"]["LargeCap"]["universeSymbols"]), (FRIDAY, ["LAX"]))
         self.assertEqual(t["buckets"]["LargeCap"]["selected"], [])  # composition weight 0: no selection
         self.assertEqual(t["composition"], {"LargeCap": 0, "MidCap": 0, "SmallCap": 1})
         self.assertEqual(t["limits"], {"maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5})
@@ -205,6 +213,26 @@ class TargetsTests(Env):
         self.assertTrue(all("score" in p for p in picks))
 
 
+    def test_keep_rank_writes_the_reserve_after_the_selected_names(self):
+        self.cfg["selector"]["keepRank"] = 3
+        self.run_signals()
+        small = self.targets()["buckets"]["SmallCap"]
+        self.assertEqual(([p["ticker"] for p in small["selected"]], [p["ticker"] for p in small["reserve"]]), (["FAST", "MID"], ["SLOW"]))
+        self.assertEqual(small["reserve"][0]["rank"], 3)
+
+    def test_monthly_schedule_writes_targets_only_on_the_last_week_of_the_month(self):
+        self.cfg["rebalance"]["schedule"] = "monthly"  # FRIDAY 2026-09-25 is the last Friday of September
+        self.run_signals()
+        self.assertTrue((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
+        (self.analyst / "regime" / "regime_history.csv").unlink()
+        with mock.patch.object(signals.Calendar, "scheduled", return_value=False):
+            report = self.run_signals()
+        self.assertFalse((self.analyst / "targets" / f"targets_{FRIDAY}.json").exists())
+        self.assertTrue((self.analyst / "regime" / "regime_history.csv").exists())  # the Risk Manager still reads the weekly regime
+        self.assertTrue(report.quiet)
+
+
 class GateTests(Env):
     def setUp(self):
         super().setUp()
@@ -218,6 +246,15 @@ class GateTests(Env):
         self.set_calendar([])
         with self.assertRaisesRegex(ValueError, "no holidays"):
             self.run_signals()
+
+    def test_a_dead_ticker_data_lock_is_not_a_run_in_progress(self):
+        """A lock whose process is gone used to read as a Ticker Data run in progress, exit 3 every repeat until someone
+        removed it; the gate now uses the lock's own liveness test (P1-1)."""
+        lock = self.market / ".lock"
+        lock.write_text(str(dead_pid()))
+        old = time.time() - 4 * 86400
+        os.utime(lock, (old, old))
+        self.run_signals()
 
     def test_ticker_data_not_ready_is_a_gate_not_a_failure(self):
         (self.market / ".lock").write_text("1 x")
@@ -273,6 +310,12 @@ class GateTests(Env):
             f.unlink()
         self.index(self.days[:-1])
         with self.assertRaisesRegex(Gate, "no row"):
+            self.run_signals()
+
+    def test_a_selected_bucket_with_no_symbols_is_a_gate(self):
+        """B-5: an empty bucket file used to select nothing with status ok, and Risk then sold every holding in the bucket."""
+        pd.DataFrame({"Symbol": []}).to_csv(self.root / f"data/storage/SmallCap_{FRIDAY}.csv", index=False)
+        with self.assertRaisesRegex(Gate, "SmallCap: its universe file lists no symbols"):
             self.run_signals()
 
     def test_too_many_tickers_missing_on_the_date_is_a_gate(self):
@@ -340,6 +383,53 @@ class RerunAndReplayTests(Env):
             self.run_signals(as_of=FRIDAY)
         self.assertEqual(json.loads(out.getvalue())["regime"], self.targets()["regime"])
 
+    def replay(self, as_of: str) -> dict:
+        import contextlib
+        import io
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.run_signals(as_of=as_of)
+        return json.loads(out.getvalue())
+
+    def sweep_bucket_files(self, newer: str = "2026-10-01"):
+        """What the quarterly Cleaner leaves: only bucket files dated after the rebalance."""
+        for f in (self.root / "data/storage").glob(f"*_{FRIDAY}.csv"):
+            f.rename(f.with_name(f.name.replace(FRIDAY, newer)))
+
+    def test_replay_uses_the_recorded_universe_once_the_cleaner_deleted_the_bucket_file(self):
+        """A replay of a past rebalance failed with "no SmallCap bucket file on or before" once the quarterly Cleaner had kept only a
+        newer bucket file; it now takes the universe the rebalance's own targets file recorded, and still writes nothing."""
+        self.run_signals()
+        stored = self.targets()
+        self.sweep_bucket_files()
+        before = sorted((p.name, p.stat().st_mtime_ns) for p in self.analyst.rglob("*"))
+        replayed = self.replay(FRIDAY)
+        for b, e in stored["buckets"].items():
+            got = replayed["buckets"][b]
+            self.assertEqual((got["universeFile"], got["universeSymbols"], got["universe"]), (FRIDAY, e["universeSymbols"], e["universe"]), b)
+            self.assertEqual([p["ticker"] for p in got["selected"]], [p["ticker"] for p in e["selected"]], b)
+        self.assertEqual(sorted((p.name, p.stat().st_mtime_ns) for p in self.analyst.rglob("*")), before)
+
+    def test_replay_without_the_bucket_file_or_a_recorded_universe_fails_naming_both(self):
+        self.run_signals()
+        t = self.targets()
+        for e in t["buckets"].values():  # a targets file written before the universe was recorded
+            del e["universeFile"], e["universeSymbols"]
+        (self.analyst / "targets" / f"targets_{FRIDAY}.json").write_text(json.dumps(t), encoding="utf-8")
+        self.sweep_bucket_files()
+        want = f"no SmallCap bucket file on or before {FRIDAY}, and no stored targets_{FRIDAY}.json records the SmallCap universe"
+        with self.assertRaisesRegex(ValueError, want):
+            self.replay(FRIDAY)
+        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
+        with self.assertRaisesRegex(ValueError, want):
+            self.replay(FRIDAY)
+
+    def test_replay_prefers_the_bucket_file_on_disk_to_the_recorded_universe(self):
+        self.run_signals()
+        pd.DataFrame({"Symbol": ["FAST"]}).to_csv(self.root / f"data/storage/SmallCap_{FRIDAY}.csv", index=False)
+        self.assertEqual(self.replay(FRIDAY)["buckets"]["SmallCap"]["universeSymbols"], ["FAST"])
+
     def test_old_target_files_are_deleted_by_retention(self):
         folder = self.analyst / "targets"
         folder.mkdir(parents=True)
@@ -357,7 +447,7 @@ class HelperTests(unittest.TestCase):
 
         cal = Calendar.__new__(Calendar)
         cal.holidays, cal.special = {"2026-09-28"}, {"2026-09-26"}  # Monday holiday, Saturday special session
-        self.assertEqual(signals.execution_date(cal, date(2026, 9, 25)), date(2026, 9, 29))
+        self.assertEqual(cal.execution_date(date(2026, 9, 25)), date(2026, 9, 29))
 
     def test_last_attempt_is_the_one_before_the_retry_window_closes(self):
         self.assertTrue(signals.is_last_attempt(SUNDAY, CFG))

@@ -178,7 +178,14 @@ class CallTests(unittest.TestCase):
     def test_the_client_exposes_no_order_or_gtt_method(self):
         names = [n for n in dir(Broker) if not n.startswith("_")]
         self.assertFalse([n for n in names if "order" in n.lower() or "gtt" in n.lower() or "place" in n.lower()])
-        self.assertFalse([r for r in broker.ROUTES if "order/v1/place" in broker.ROUTES[r][1] or "gtt" in broker.ROUTES[r][1]])
+        self.assertEqual(broker.ROUTES, {  # exactly the read-only set: a new route (an order, a modify, a cancel, a GTT) fails here
+            "login": ("POST", "/rest/auth/angelbroking/user/v1/loginByPassword"),
+            "logout": ("POST", "/rest/secure/angelbroking/user/v1/logout"),
+            "holdings": ("GET", "/rest/secure/angelbroking/portfolio/v1/getHolding"),
+            "positions": ("GET", "/rest/secure/angelbroking/order/v1/getPosition"),
+            "tradebook": ("GET", "/rest/secure/angelbroking/order/v1/getTradeBook"),
+            "funds": ("GET", "/rest/secure/angelbroking/user/v1/getRMS"),
+        })
 
 
 class ProbeTests(unittest.TestCase):
@@ -190,9 +197,9 @@ class ProbeTests(unittest.TestCase):
         return problems, lines
 
     def good(self):
-        h = {f: "1" for f in broker.EXPECTED["holdings"]}
-        p = {f: "1" for f in broker.EXPECTED["positions"]}
-        t = {f: "1" for f in broker.EXPECTED["tradebook"]}
+        h = dict.fromkeys(broker.EXPECTED["holdings"], "1")
+        p = dict.fromkeys(broker.EXPECTED["positions"], "1")
+        t = dict.fromkeys(broker.EXPECTED["tradebook"], "1")
         return [ok([h]), ok([p]), ok([t]), ok({"net": "1.0"})]
 
     def test_lists_field_names_and_types_but_never_values(self):
