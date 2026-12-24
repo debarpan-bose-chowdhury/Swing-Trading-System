@@ -55,6 +55,14 @@ class DailyBenchTests(DailyEnv):
         self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name == "out"), ["out"])
         self.assertFalse((self.risk / "signals").exists())  # nothing written to the test world's own risk folder
 
+    def test_a_day_older_than_every_cap_snapshot_runs_on_the_newest_snapshots_buckets_and_says_so(self):
+        self.cap_days.clear()
+        self.buckets(day=self.days[-1], **NAMES)  # the store's first snapshot is its last day, as on a store filled recently
+        code, got = self.bench()
+        self.assertEqual((code, got["problems"]), (0, []))
+        self.assertEqual((got["universeDay"], got["universe"]), (self.days[-1], 14))
+        self.assertLess(got["days"][0]["day"], self.days[-1])
+
     def test_a_run_over_the_budget_exits_1(self):
         with mock.patch.object(daily_bench, "BUDGET_S", 0.0):
             code, got = self.bench()
@@ -77,7 +85,23 @@ class DailyBenchTests(DailyEnv):
 def test_problems_name_a_failed_run_a_missing_portfolio_and_a_failed_check():
     failed = ONE_DAY | {"status": "error", "error": "boom", "runSeconds": None}
     short = ONE_DAY | {"portfolios": {"live": {"status": "check_failed", "rebalance": False, "buys": 0}}}
-    got = daily_bench.problems([failed, short])
+    got = daily_bench.problems([failed, short], 14)
     assert got == ["2026-09-18: the run did not write ok signals (error: boom)",
                    "2026-09-18: 1 portfolios ran, not the live, the shadow and the paper entry", "2026-09-18 live: check_failed"]
-    assert daily_bench.problems([ONE_DAY, ONE_DAY]) == []
+    assert daily_bench.problems([ONE_DAY, ONE_DAY], 14) == []
+
+
+def test_problems_name_an_empty_universe_and_spare_a_paper_entry_that_only_watched_its_stops():
+    watched = ONE_DAY | {"portfolios": ONE_DAY["portfolios"] | {"paper-x": {"status": "ok", "rebalance": False, "buys": 0}}}
+    assert daily_bench.problems([watched, ONE_DAY], 14) == []
+    assert daily_bench.problems([ONE_DAY, ONE_DAY], 0) == ["2026-09-18: no stock in the cap buckets (the store holds no market-cap snapshot)"]
+
+
+def test_the_first_day_is_one_where_every_settings_file_rebalances_else_the_live_ones():
+    with mock.patch.object(daily_bench, "now", return_value=daily_bench.evening("2026-09-25")), \
+         mock.patch.object(daily_bench, "rebalance_days", return_value=[("2026-09-25", True), ("2026-09-18", False), ("2026-08-28", True)]):
+        cal = mock.Mock(**{"last_final_session.return_value": daily_bench.date(2026, 9, 25)})
+        assert daily_bench.first_day(None, {}, cal, None) == ("2026-08-28", "2026-09-25", 0)  # the last session has none after it
+    with mock.patch.object(daily_bench, "now", return_value=daily_bench.evening("2026-09-25")), \
+         mock.patch.object(daily_bench, "rebalance_days", return_value=[("2026-09-18", False), ("2026-09-11", False)]):
+        assert daily_bench.first_day(None, {}, cal, None) == ("2026-09-18", "2026-09-25", 0)
