@@ -10,6 +10,7 @@ from unittest import mock
 
 import numpy as np
 
+from app.shared.files import read_json_or_none
 from tests.app.daily_helpers import DailyEnv
 from tests.strategy_home import accept_sample, home_with_sample
 
@@ -30,11 +31,14 @@ class SampleWeek(DailyEnv):
         self.buckets(day=self.days[0], **NAMES)
         for day in self.days[-30:]:
             self.surveillance(day=day)
-        home = home_with_sample(self.root)
+        home = self.sample_home = home_with_sample(self.root)  # under PARITY_HOME when CI measures the sample's coverage
         env = mock.patch.dict(os.environ, {"STRATEGY_HOME": str(home)})
         env.start()
         self.addCleanup(env.stop)
         accept_sample(self.risk_home, home)
+
+    def memory(self, portfolio: str = "live") -> dict | None:
+        return read_json_or_none(self.sample_home / "_state" / f"{portfolio}.json")
 
     def day(self, asof: str) -> dict:
         report = self.run_risk(self.set_day(asof))
