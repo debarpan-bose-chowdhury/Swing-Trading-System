@@ -163,6 +163,9 @@ docker run --rm `
   ghcr.io/debarpan-bose-chowdhury/swing-trading-live:latest python -m app.live.run
 ```
 
+A config folder deployed before the Strategy SDK needs `costs.json` and the new `live.json` keys first (`doc/LOCAL_SETUP.md`,
+section 6, "Upgrading a deployed config folder").
+
 Task Scheduler triggers: Surveillance Mon-Fri 20:15 repeated every 60 minutes for 2 hours; Run Mon-Thu 21:45 repeated every 60
 minutes for 10.25 hours and Friday 21:45 for 58.25 hours; Evaluate Mon-Fri 22:30 repeated every 60 minutes until 08:00; none starts
 a new instance while one runs. Daily order: portfolio sync 16:30 (then every 30 minutes until 23:30, at start-up and at log-on), market data update 20:30 (then every 30 minutes until 23:30, at start-up

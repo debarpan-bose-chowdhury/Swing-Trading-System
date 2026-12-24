@@ -309,7 +309,6 @@ exit list: not sold, your call), `CAP_NOT_REACHED:<rupees>`, `NO_CAPITAL`.
 | `accept: accepted version n was recorded since the change was shown` | Another accept ran in between; run `accept` again to see the change against it |
 | `... does not verify (...)` | Section 11 |
 | `ACCOUNT_NOT_ACCEPTED` in the mail | Section 8 |
-| `TARGETS_FROM_OLDER_ACCOUNT` | Section 8, last paragraph |
 | Every buy refused `NO_SURVEILLANCE_DATA` | The store's lists are older than `maxListAgeDays`: run `marketdata update`, check `marketdata status` |
 | Buys refused `MIN_ORDER` on a small account | The minimum is the lower of the rupee figure and the NAV share; lower `minOrder` and accept |
 | Nothing bought for weeks after a fall | The drawdown cap is at 0% and locked; section 5, restart |

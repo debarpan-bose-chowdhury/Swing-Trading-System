@@ -124,10 +124,10 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
 
 ## 12. Packaging and locks
 
-- Today: six uv projects (the root, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
+- Today: seven uv projects (the root, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`, `strategy_sdk`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
 - **Lock conflicts.** Never hand-merge a lock: take either side, then `uv lock`.
 - **Installs.** Nothing is built from source, so no setup script runs. CI installs with `uv sync --frozen --no-build --no-install-project --no-install-local` and runs with `uv run --frozen --no-sync`; Docker uses `uv sync --frozen` with `UV_NO_BUILD=1` and installs only the app (`--no-dev --no-install-project`).
-- **uv version.** 0.11.32, the version that wrote the locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
+- **uv version.** 0.11.32, the version that wrote the locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles (`Dockerfile.live`, `Dockerfile.market`, `Dockerfile.portfolio`) in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
 
 *Check:* `uv lock --check` in CI; the image smoke job.
 
@@ -135,7 +135,7 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
 
 - **Config.** Root `pyproject.toml`; ruff pinned in the root `dev` group; line length 160.
 - **Rules.** `E, F, W, I, B, C4, SIM, UP, PLW, D100, D104, T20, ANN201`, plus `ANN001` where scoped. `BLE001` is added in PR-H.
-- **First-party packages:** `app`, `backtest`, `hpo`, `marketdata`, `tests`.
+- **First-party packages:** `app`, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`, `strategy_sdk`, `tests` (`known-first-party` in the root `pyproject.toml`).
 - **Format.** `ruff format`, adopted in PR-W.
 
 *Check:* `ruff check` in CI.

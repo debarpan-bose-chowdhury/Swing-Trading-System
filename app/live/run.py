@@ -628,7 +628,7 @@ def report_line(cfg: dict, asof: str, report: Report, log: logging.Logger) -> st
              *sorted((risk / PAPER).glob(f"*/signals/signals_{asof}.json"))]
     try:
         path = daily_report.write(risk / "reports", asof, files, report.block.get("runSeconds"), RUN_BUDGET_S)
-    except (OSError, ValueError) as e:
+    except Exception as e:  # noqa: BLE001 - the page only shows what the signal files hold; it must never stop the run
         log.warning("the HTML report was not written: %r", e)
         return f"Report: NOT written ({type(e).__name__}); the signal files hold the same trail"
     report.block["reportFile"] = f"reports/{path.name}"

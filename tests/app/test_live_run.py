@@ -210,6 +210,12 @@ class DailyReport(LiveEnv):
         self.assertNotIn("reportFile", report.block)
         self.assertIn("Report: NOT written (OSError); the signal files hold the same trail", report.lines)
 
+    def test_an_unexpected_error_in_the_page_never_stops_the_run_either(self):
+        with patch.object(run.daily_report, "write", side_effect=AttributeError("odd value")):
+            report = self.ok()
+        self.assertIsNotNone(self.signals())
+        self.assertIn("Report: NOT written (AttributeError); the signal files hold the same trail", report.lines)
+
 
 class Review(LiveEnv):
     def t2t_holding(self):

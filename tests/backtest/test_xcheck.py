@@ -1,4 +1,5 @@
-"""backtest.xcheck main on the synthetic world: the holdout lock. Every holdout file here is a temp path (Runner checks that the real
+"""backtest.xcheck: the yardstick regime on a made-up index, and main on the synthetic world: the holdout lock.
+Every holdout file here is a temp path (Runner checks that the real
 backtest/holdout.json is unchanged)."""
 
 import contextlib
@@ -7,6 +8,9 @@ import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
 
 from backtest import xcheck
 from backtest.engine.evaluation import Holdout
@@ -81,3 +85,21 @@ class XcheckHoldout(Runner):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class YardstickRegime(unittest.TestCase):
+    """The yardstick's own regime on a made-up index: Unknown while the windows fill, BULL only on its fourth weekly reading in a
+    row, BEAR at once after a crash (the rules the old regime code had, kept here so the yardstick never moves with a strategy)."""
+
+    def test_known_switches(self):
+        days = pd.bdate_range("2020-01-01", periods=420)
+        close = pd.Series(np.r_[np.linspace(100, 200, 380), np.full(40, 120.0)], index=days)  # a steady rise, then a 40% drop
+        got = xcheck.yardstick_regime(close)
+        unknown_until = days[200 + 9]  # max(slow 200, momentum 63) + 9 rows are Unknown
+        self.assertTrue((got[got.date < unknown_until.date().isoformat()].raw_regime == "Unknown").all())
+        rising = got[(got.date >= unknown_until.date().isoformat()) & (got.date < days[380].date().isoformat())]
+        self.assertTrue((rising.raw_regime == "BULL").all())
+        self.assertEqual(list(rising.active_regime[:4]), ["Unknown", "Unknown", "Unknown", "BULL"])  # persistence: 4 weeks
+        crash = got[got.date >= days[380].date().isoformat()]
+        self.assertEqual(crash.raw_regime.iloc[0], "BEAR")
+        self.assertEqual(crash.active_regime.iloc[0], "BEAR")  # BEAR is active on its first reading

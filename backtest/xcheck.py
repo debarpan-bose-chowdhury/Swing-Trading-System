@@ -43,10 +43,10 @@ def yardstick_regime(close: pd.Series) -> pd.DataFrame:
     raw = pd.Series(np.select([above_slow & above_fast & up, above_slow, above_fast], ["BULL", "TREND", "WEAK"], "BEAR").astype(object),
                     index=close.index)
     raw.iloc[:max(slow, mom) + 9] = "Unknown"
-    rows, active, prev, run = [], "Unknown", None, 0
+    rows, active, prev, streak = [], "Unknown", None, 0
     for day, r in raw[rebalance_dates(close.index)].items():
-        run, prev = (run + 1 if r == prev else 1), r
-        if r == "BEAR" or run >= YARDSTICK_REGIME["persistenceWeeks"]:
+        streak, prev = (streak + 1 if r == prev else 1), r
+        if r == "BEAR" or streak >= YARDSTICK_REGIME["persistenceWeeks"]:
             active = r
         rows.append((day.date().isoformat(), r, active))
     return pd.DataFrame(rows, columns=["date", "raw_regime", "active_regime"])

@@ -154,7 +154,7 @@ path) and any setting to change:
 
 ```
 uv run --project backtest python -m backtest.run --strategy NAME --settings SETTINGS
-uv run --project backtest python -m backtest.run --set params.top_n=4
+uv run --project backtest python -m backtest.run --set params.keep_rank=30   # one setting changed, in memory
 ```
 
 `--settings` takes a settings file's name in the strategy's `settings/` folder, or a path; a run's label is `NAME.SETTINGS`.

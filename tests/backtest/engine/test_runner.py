@@ -702,6 +702,14 @@ class StrategyLabel(Runner):
         self.assertEqual((cfg["strategy"]["name"], cfg["strategy"]["settings"], config.strategy_label(cfg)), ("starter", "defaults", "starter.defaults"))
         self.assertEqual(runner.load_config(settings="my/file.json")["strategy"]["settings"], "my/file.json")
 
+    def test_settings_flag_drops_an_overlays_label_for_other_settings(self):
+        """A label names the design it was set with: --settings with another file runs under NAME.SETTINGS, the same file keeps it."""
+        keep30 = "backtest/config/vol_adjusted_monthly_keep30.json"
+        other = runner.load_config([MONTHLY_OVERLAY, keep30], settings="regime_weekly")
+        self.assertEqual(config.strategy_label(other), "momentum_rotation.regime_weekly")
+        same = runner.load_config([MONTHLY_OVERLAY, keep30], settings="vol_adjusted_monthly")
+        self.assertEqual(config.strategy_label(same), "momentum_rotation.vol_adjusted_monthly_keep30")
+
     def test_label_is_validated(self):
         for bad in ("", "a/b", 3, "two words"):
             c = copy.deepcopy(self.cfg)
@@ -730,6 +738,13 @@ class Designs(Runner):
                 self.assertEqual(params["share_largecap"], 0.6)
         params = config.setup(runner.load_config([MONTHLY_OVERLAY, "backtest/config/vol_adjusted_monthly_keep30.json"])).params
         self.assertEqual((params["keep_rank"], params["schedule"]), (30, "monthly"))
+
+    def test_a_cost_change_that_breaks_the_model_is_refused(self):
+        """An overlay's costs are checked after the merge: a negative rate stops the run naming the key, never feeds the fills."""
+        cfg = runner.load_config()
+        cfg["costs"] = {"slippageBpsPerSide": {"SmallCap": -5}}
+        with self.assertRaisesRegex(ValueError, r"slippageBpsPerSide.SmallCap=-5"):
+            config.setup(cfg)
 
 
 class Progress(unittest.TestCase):

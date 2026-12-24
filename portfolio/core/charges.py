@@ -12,6 +12,44 @@ rows add up to the group's charge exactly.
 """
 
 from collections.abc import Callable, Mapping, Sequence
+from numbers import Real
+
+RATES = ("sttPct", "nseTxnPct", "ipftPct", "sebiPct", "stampBuyPct", "gstPct", "dpSellInr", "dpGstPct")
+BROKERAGE = ("flatInr", "pct", "minInr")
+
+
+def check_costs(c: object, where: str) -> None:
+    """The cost model (costs.json's costs block, after any overlay): every rate and brokerage key present as a number of 0 or more,
+    slippageBpsPerSide an object of numbers of 0 or more, asOf text, nothing else. ValueError naming `where` and every faulty key, so
+    a bad rate stops the run instead of feeding sizing, simulated fills and the risk review."""
+    if not isinstance(c, Mapping):
+        raise ValueError(f"{where}: the cost model must be an object")
+    bad: list[str] = []
+
+    def number(key: str, v: object) -> None:
+        if isinstance(v, bool) or not isinstance(v, Real) or not v >= 0:
+            bad.append(f"{key}={v!r} (a number of 0 or more)")
+
+    for k in RATES:
+        number(k, c.get(k)) if k in c else bad.append(f"{k} missing")
+    b = c.get("brokerage")
+    if not isinstance(b, Mapping):
+        bad.append("brokerage missing (an object of flatInr, pct and minInr)")
+    else:
+        for k in BROKERAGE:
+            number(f"brokerage.{k}", b.get(k)) if k in b else bad.append(f"brokerage.{k} missing")
+        bad += [f"brokerage.{k}: unknown key" for k in b if k not in BROKERAGE]
+    sl = c.get("slippageBpsPerSide")
+    if not isinstance(sl, Mapping):
+        bad.append("slippageBpsPerSide missing (an object of bps per size group)")
+    else:
+        for k, v in sl.items():
+            number(f"slippageBpsPerSide.{k}", v)
+    if "asOf" in c and not isinstance(c["asOf"], str):
+        bad.append(f"asOf={c['asOf']!r} (a date as text)")
+    bad += [f"{k}: unknown key" for k in c if k not in (*RATES, "brokerage", "slippageBpsPerSide", "asOf")]
+    if bad:
+        raise ValueError(f"{where}: " + "; ".join(bad))
 
 
 def _side(c: Mapping, n: float, buy: bool) -> float:

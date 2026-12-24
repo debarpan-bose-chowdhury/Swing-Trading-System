@@ -30,6 +30,7 @@ from app.fileio import read_json, read_json_inside
 from app.live import common as live_common
 from app.live import shadow
 from app.shared.files import safe_path
+from portfolio.core.charges import check_costs
 from risk.core.account import Account, AccountError, parse_account
 from strategy_sdk import api as sdk
 
@@ -356,6 +357,7 @@ def setup(cfg: dict, env: dict | None = None) -> RunSetup:
     params = {**sdk.read_settings(path, first.cls), **s.get("params", {})}
     loaded = replace(first, strategy=first.cls(params))  # the same import and fingerprint, built with the run's settings
     costs = deep_merge(base_costs(), cfg.get("costs", {}))
+    check_costs(costs, "costs (app/config/costs.json with the run's changes)")
     return RunSetup(loaded, str(path), dict(loaded.strategy.p.as_dict()), costs, bucket_names(cfg))
 
 

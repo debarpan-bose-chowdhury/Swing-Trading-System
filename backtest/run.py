@@ -87,7 +87,8 @@ def load_config(overlays=(), sets=(), strategy: str | None = None, account: str 
     config's strategy.label (an overlay's, e.g. vol_adjusted_monthly_keep30.json's) is dropped, so the run's label, holdout key and
     file name become NAME.SETTINGS: a label names the strategy it was set with. To run a strategy under another label, put both
     strategy.name and strategy.label in an overlay (--set edits only params.* and costs.* keys). `settings` (--settings NAME|FILE) sets
-    strategy.settings last: a settings file in the strategy's settings/ folder by name, or a path. An overlay that changes where the holdout is
+    strategy.settings last: a settings file in the strategy's settings/ folder by name, or a path; another settings file than the config's
+    drops its label the same way (the label becomes NAME.SETTINGS). An overlay that changes where the holdout is
     (evaluation.holdoutFile or evaluation.holdoutDays) is refused naming the file and the key: only backtest.json sets them."""
     shipped = config.load(sections=())
     cfg = shipped
@@ -103,7 +104,10 @@ def load_config(overlays=(), sets=(), strategy: str | None = None, account: str 
             s = {k: v for k, v in s.items() if k != "label"}
         cfg["strategy"] = {**s, "name": strategy}
     if settings:
-        cfg["strategy"] = {**cfg.get("strategy", {}), "settings": settings}
+        s = cfg.get("strategy", {})
+        if s.get("settings") != settings:  # an overlay's label names its own settings, so another settings file drops it
+            s = {k: v for k, v in s.items() if k != "label"}
+        cfg["strategy"] = {**s, "settings": settings}
     if account:
         cfg["account"] = account
     return cfg

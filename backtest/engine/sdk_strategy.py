@@ -17,7 +17,7 @@ from backtest.engine.strategy import Decision, Order, View
 from portfolio.core import charges as portfolio_charges
 from portfolio.core.valuation import nav_row
 from strategy_sdk.api import SessionRunner
-from strategy_sdk.core.errors import StrategyCheckFailed
+from strategy_sdk.core.errors import LookaheadRefused, StrategyCheckFailed
 
 FIELDS = {"close": "Close", "open": "Open", "high": "High", "low": "Low", "volume": "Volume", "adj_close": "AdjClose"}
 INDEX_NAME = "NIFTY 50"  # the one index a run loads (backtest.data.INDEX_NAME: the benchmark), the only one ctx.index gives
@@ -30,11 +30,17 @@ def _iso_index(idx: pd.DatetimeIndex) -> pd.Index:
 
 
 class PitMarket:
-    """The SDK's market-data port over one session's View and the run's PitData."""
+    """The SDK's market-data port over one session's View and the run's PitData. The View's panels and index are cut at the session;
+    the PitData holds the whole run, so every read here refuses an end after the session (LookaheadRefused), whatever its caller
+    asks: the SDK's own context cuts too, and the two together keep a strategy from seeing a later row."""
 
     def __init__(self, view: View, data) -> None:  # noqa: ANN001 - backtest.pit.PitData
         self.view, self.data = view, data
         self._adj, self._value = view.panels()
+
+    def _until(self, end: str, what: str) -> None:
+        if str(end) > self.view.asof:
+            raise LookaheadRefused(f"{what}: asked up to {end}, after the session {self.view.asof}")
 
     def _span(self, frame: pd.DataFrame, start: str | None, end: str) -> pd.DataFrame:
         idx = frame.index
@@ -42,6 +48,7 @@ class PitMarket:
         return frame.iloc[lo:int(idx.searchsorted(pd.Timestamp(end), side="right"))]
 
     def panel(self, field_name: str, tickers, start: str | None, end: str) -> pd.DataFrame:  # noqa: ANN001 - a sequence of symbols
+        self._until(end, f"panel {field_name}")
         base = self._value if field_name == "value" else self._adj
         if field_name not in FIELDS and field_name != "value":
             raise ValueError(f"no field {field_name!r}: {', '.join([*FIELDS, 'value'])}")
@@ -62,6 +69,7 @@ class PitMarket:
         return pd.Series(s[column].to_numpy(float), index=pd.DatetimeIndex(s.Date))
 
     def bars(self, ticker: str, start: str | None, end: str) -> pd.DataFrame:
+        self._until(end, f"bars {ticker}")
         s = self.data.series.get(ticker)
         if s is None:
             return pd.DataFrame(columns=list(FIELDS))
@@ -74,6 +82,7 @@ class PitMarket:
     def index_closes(self, name: str, start: str | None, end: str) -> pd.Series:
         if name != INDEX_NAME:  # the engine loads one index: another name must not read as it
             raise ValueError(f"index {name!r}: a backtest has only {INDEX_NAME!r} (the benchmark it loads)")
+        self._until(end, f"index {name}")
         s = self.view.index_closes()
         s = s[s.index >= pd.Timestamp(start)] if start else s
         out = s.copy()

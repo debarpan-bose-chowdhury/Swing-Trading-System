@@ -103,6 +103,13 @@ daily run). To start with the sample, copy `examples\momentum_rotation` into it 
 4. `seed_positions.csv`: add existing holdings if any, with `part` `own` on the ones that are not the strategy's (`doc/portfolio/guide.md` section 4).
 5. `mail.*` in `live.json` (the portfolio sync mails there too), and in a market data overlay file named by `MARKETDATA_CONFIG` (`doc/marketdata/guide.md` section 11): optional.
 
+**Upgrading a deployed config folder** (one made before the Strategy SDK, such as `C:\ProgramData\ticker-pipeline\config`, which the
+live container mounts over `app/config`): `analyst.json` is gone. Copy the new `costs.json` in (its rates are the ones
+`analyst.json`'s `costs` block held); in `live.json` add `placeholders`, `lock`, the `mail` block (move your real values from
+`analyst.json`'s `mail`) and the paths `logs`, `metadataConfig` and `costs`, drop `gate.targetsWaitUntil` and `paths.analystConfig`;
+in the portfolio config, `costsFile` is `app/config/costs.json` and `mailFile` is `app/config/live.json`. Until then the live run
+refuses to start, naming the missing key or file, and the portfolio sync stops at the missing cost file.
+
 ## 7. Run the pipeline
 
 Run in this order (the original schedule is IST):

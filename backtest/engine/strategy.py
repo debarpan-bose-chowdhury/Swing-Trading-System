@@ -53,11 +53,12 @@ class LimitsLike(Protocol):
 
 
 class View(Protocol):
-    """Read-only, as-of view of one session handed to a strategy; nothing in it reaches past `asof`."""
+    """Read-only view of one session handed to a strategy. Its panels, index closes and membership are cut at `asof`; `data` is the
+    run's whole PitData, read only through backtest.engine.sdk_strategy.PitMarket, which refuses any read past `asof`."""
 
     asof: str
     rebalance: bool
-    data: object  # the run's point-in-time data (backtest.pit.PitData), read only up to asof (backtest.engine.sdk_strategy.PitMarket)
+    data: object  # the run's point-in-time data (backtest.pit.PitData), whole: read it through PitMarket, which stops at asof
     cash: float
     cal: Calendar
     surveillance: dict

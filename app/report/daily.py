@@ -81,7 +81,7 @@ def _portfolio(sig: Mapping) -> str:
         parts.append(f'<p class="bad">Check failed: {html.escape(str(c.get("check")))}: {html.escape(str(c.get("detail")))}. '
                      "No strategy orders today; the risk manager's own sells still go out.</p>")
     if sig.get("cashReason"):
-        parts.append(f"<p>Holding cash: {html.escape(sig['cashReason'])}</p>")
+        parts.append(f"<p>Holding cash: {html.escape(str(sig['cashReason']))}</p>")
     nav = sig.get("nav") or {}
     parts.append(f"<p>NAV {html.escape(_cell(nav.get('navInr')))} &middot; cash {html.escape(_cell(nav.get('cashInr')))} &middot; invested "
                  f"{html.escape(_cell(nav.get('investedPct')))}</p>")

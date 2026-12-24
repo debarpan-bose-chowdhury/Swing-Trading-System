@@ -125,7 +125,7 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 | `--overlay FILE` | Deep-merge a partial `backtest.json` over the config; repeatable, merged in order (a later file wins). |
 | `--set KEY=VALUE` | Edit one of the strategy's settings (`params.<name>`) or the cost model (`costs.<path>`) in memory, after the overlays; repeatable. |
 | `--strategy NAME` | The strategy to run (default `strategy.name`), a folder in `STRATEGY_HOME`. When it changes the strategy away from the config's `strategy.name`, the run's label is `NAME.<settings>`, not an overlay's `strategy.label`. |
-| `--settings NAME\|FILE` | The strategy's settings file: a name in its `settings/` folder, or a path (default `strategy.settings`). A new strategy without a `regime_weekly` file needs it. |
+| `--settings NAME\|FILE` | The strategy's settings file: a name in its `settings/` folder, or a path (default `strategy.settings`). A new strategy without a `regime_weekly` file needs it. Another file than the config's drops an overlay's `strategy.label` (the label becomes `NAME.SETTINGS`). |
 | `--account FILE` | Review every order against this account.json instead of `backtest.json`'s `account` (`backtest/config/accounts/default.json`); its SHA-256 is in the run's manifest and config hash. |
 | `--start D`, `--end D` | First and last simulated day (ISO dates). Default start: `window.start`, else the strategy's first ready day. Default end: the day before the holdout start. |
 | `--open-holdout` | Run through the end of the data and score the holdout (recorded, see section 6). |

@@ -53,3 +53,8 @@ def test_write_reads_the_files_that_exist_in_order(tmp_path, monkeypatch):
     page = path.read_text(encoding="utf-8")
     assert path.name == "report_2026-09-25.html"
     assert page.index("live: tester.daily") < page.index("paper-tester.monthly: tester.daily")
+
+
+def test_a_value_of_another_type_is_shown_not_a_crash():
+    page = daily.render("2026-09-25", [{**SIG, "cashReason": {"why": "<script>"}, "plan": {**SIG["plan"], "reason": 7}}], None, 300)
+    assert "&lt;script&gt;" in page and "<script>" not in page

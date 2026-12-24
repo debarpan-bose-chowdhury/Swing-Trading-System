@@ -132,6 +132,15 @@ class ValidationTests(Env):
             live_common.load_config("run")
 
 
+    def test_a_cost_model_with_a_bad_rate_is_refused_naming_the_file_and_key(self):
+        costs = json.loads(Path("config/costs.json").read_text())
+        costs["costs"]["sttPct"] = -0.001
+        Path("config/costs.json").write_text(json.dumps(costs))
+        Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {**LIVE["paths"], "costs": "config/costs.json"}}))
+        with patch.object(live_common, "CONFIG_PATH", "config/live.json"), self.assertRaisesRegex(ValueError, r"costs.json: costs: sttPct=-0.001"):
+            live_common.load_config("run")
+
+
 class RunStageTests(Env):
     """run_stage: exit codes, lock, status block and digest."""
 

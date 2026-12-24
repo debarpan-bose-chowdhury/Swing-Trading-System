@@ -19,6 +19,7 @@ from app.cli import Gate
 from app.shared import market
 from app.shared.clock import is_date, iso
 from app.shared.files import read_json_or_none, run_lock, safe_path, write_json
+from portfolio.core.charges import check_costs
 
 CONFIG_PATH = "app/config/live.json"
 PATHS = ("risk", "logs", "metadataConfig", "costs")
@@ -83,7 +84,8 @@ def load_config(stage: str = "run") -> dict:
     if missing:
         raise ValueError(f"live.json paths: missing {', '.join(missing)}")
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
-    cfg["costs"] = fileio.read_json(cfg["paths"]["costs"])["costs"]
+    cfg["costs"] = fileio.read_json(cfg["paths"]["costs"]).get("costs")
+    check_costs(cfg["costs"], f"{cfg['paths']['costs']}: costs")
     cfg["buckets"] = [b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]]
     validate(cfg, stage)
     return cfg

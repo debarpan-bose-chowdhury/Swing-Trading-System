@@ -11,6 +11,7 @@ from backtest import run
 from backtest.engine.sdk_strategy import INDEX_NAME, UNIVERSE_KIND, PitMarket, SdkStrategy
 from marketdata.core.calendar import Calendar
 from strategy_sdk import Decision, RunPlan, api
+from strategy_sdk.core.errors import LookaheadRefused
 from tests.backtest.helpers import Engine
 
 
@@ -69,6 +70,22 @@ def test_a_backtest_market_gives_only_the_index_and_universe_it_loaded():
     with pytest.raises(ValueError, match="builds only 'cap_buckets'"):
         market.universe(UNIVERSE_KIND, {"top": 5}, "2024-01-01")
     assert market.universe(UNIVERSE_KIND, {}, "2024-01-01") == {"LargeCap": ["A", "B"]}
+
+
+def test_a_backtest_market_refuses_any_read_past_the_session():
+    """The View's data is the whole run: the port, not only the SDK's context, stops every read at the session."""
+    days = ["2024-01-01", "2024-01-02", "2024-01-03"]
+    series = pd.DataFrame({"Date": days, "Open": [1.0, 2, 3], "High": [1.0, 2, 3], "Low": [1.0, 2, 3], "Close": [1.0, 2, 3],
+                           "AdjClose": [1.0, 2, 3], "Volume": [10.0, 10, 10]})
+    adj = pd.DataFrame({"A": [1.0, 2.0]}, index=pd.DatetimeIndex(days[:2]))
+    closes = pd.Series([100.0, 101.0], index=pd.DatetimeIndex(days[:2]))
+    view = SimpleNamespace(asof="2024-01-02", members=dict, panels=lambda: (adj, adj), index_closes=lambda: closes)
+    market = PitMarket(view, SimpleNamespace(series={"A": series}))
+    assert list(market.bars("A", None, "2024-01-02").index) == days[:2]
+    for read in (lambda: market.bars("A", None, "2024-01-03"), lambda: market.panel("adj_close", ["A"], None, "2024-01-03"),
+                 lambda: market.index_closes(INDEX_NAME, None, "2024-01-03")):
+        with pytest.raises(LookaheadRefused, match="after the session 2024-01-02"):
+            read()
 
 
 def test_a_session_after_the_start_that_is_not_ready_is_warned():

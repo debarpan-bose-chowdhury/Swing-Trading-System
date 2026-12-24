@@ -230,7 +230,7 @@ environment and checks its lock (`.github/workflows/build.yml`).
   never stops the live signals.
 - **Cost.** No new service or package; one SQLite file of a few MB a year.
 - **Operational excellence.** Every verdict names its rule; `status`, `show-limits`, `verify` and `check`; the digest's review
-  lines; one mail line per stop (`ACCOUNT_NOT_ACCEPTED`, `TARGETS_FROM_OLDER_ACCOUNT`); the repository's exit codes; docs and ADRs.
+  lines; one mail line per stop (`ACCOUNT_NOT_ACCEPTED`); the repository's exit codes; docs and ADRs.
 - **Performance.** A session's review is a few orders through 15 checks. The live run replays the whole index (a few hundred days)
   for the limits and again for the review of each portfolio. The backtest, which reviews every session, keeps one `Stepper` per
   run and steps one day a session, works the caps out once a session and hands them to `limits` and `review` as `Caps`;
