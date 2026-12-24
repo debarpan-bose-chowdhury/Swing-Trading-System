@@ -56,6 +56,7 @@ from app.live import shadow, surveillance
 from app.live import signal as live_signal
 from app.live.common import RETRY_MINUTES, SESSION_FINAL, Report, risk_dir, run_stage
 from app.live.market_port import INDEX_NAME, LiveMarket
+from app.report import daily as daily_report
 from app.shared import market, record
 from app.shared.clock import IST, iso
 from app.shared.files import read_json_or_none, write_json
@@ -467,7 +468,7 @@ def run_shadow(env: DayEnv, lead: Plan, live_book: Book, rec_id: str, start: boo
 
 # --- housekeeping ------------------------------------------------------------------------------------------------
 def housekeeping(cfg: dict, asof: str, today: date, home: Path) -> None:
-    """Backup nav/, shadow/, paper/ and the strategies' memory (STRATEGY_HOME/_state); purge old backups and signal files."""
+    """Backup nav/, shadow/, paper/ and the strategies' memory (STRATEGY_HOME/_state); purge old backups, signal files and reports."""
     risk = risk_dir(cfg)
     for name in ("nav", "shadow", PAPER):
         if (risk / name).exists():
@@ -486,6 +487,7 @@ def housekeeping(cfg: dict, asof: str, today: date, home: Path) -> None:
     cutoff = iso(date.fromisoformat(asof) - timedelta(weeks=cfg["signals"]["retentionWeeks"]))
     for folder in (risk / "signals", shadow.root(cfg) / "signals", *(risk / PAPER).glob("*/signals")):
         purge(folder.glob("signals_*.json"), cutoff)
+    purge((risk / "reports").glob("report_*.html"), cutoff)  # the HTML reports are kept as long as the signal files they show
 
 
 # --- stage -------------------------------------------------------------------------------------------------------
@@ -537,6 +539,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
             run_on(cfg, md, cal, asof_d, now, log, report, accepted, strategies, home)
         if "signalsFile" in report.block:
             report.lines.append(run_time_line(report, monotonic() - began))
+            report.lines.append(report_line(cfg, asof, report, log))
     except Gate as g:  # the store held at the snapshot's start (run_on settles its own gates): the final attempt's rule all the same
         if not final_attempt(cfg, now, asof_d):
             raise
@@ -615,6 +618,21 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
         log.warning("housekeeping failed: %r", e)
         lines.append("Backup/purge failed; see the log")
     report.lines += digest(lead, sig, lines)
+
+
+def report_line(cfg: dict, asof: str, report: Report, log: logging.Logger) -> str:
+    """Write the day's HTML report (app.report.daily) from the signal files the run wrote: live, the shadow, then each paper entry;
+    kept in the run's block as reportFile. A report that cannot be written never stops the run: the signals are written."""
+    risk = risk_dir(cfg)
+    files = [risk / "signals" / f"signals_{asof}.json", shadow.root(cfg) / "signals" / f"signals_{asof}.json",
+             *sorted((risk / PAPER).glob(f"*/signals/signals_{asof}.json"))]
+    try:
+        path = daily_report.write(risk / "reports", asof, files, report.block.get("runSeconds"), RUN_BUDGET_S)
+    except (OSError, ValueError) as e:
+        log.warning("the HTML report was not written: %r", e)
+        return f"Report: NOT written ({type(e).__name__}); the signal files hold the same trail"
+    report.block["reportFile"] = f"reports/{path.name}"
+    return f"Report: reports/{path.name}"
 
 
 def run_time_line(report: Report, seconds: float) -> str:

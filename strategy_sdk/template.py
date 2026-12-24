@@ -5,9 +5,6 @@ TEMPLATE = '''"""{name}: a starting point made by `python -m strategy_sdk new`. 
 
 from strategy_sdk import Exit, ExitPlan, Param, Strategy, ranking, schedules, scores, signals, universes
 
-PIT_RULES = {{"sizes": {{"All": 200}}, "rankWindow": 120, "rankMinObs": 60}}
-
-
 class {class_name}(Strategy):
     name = "{name}"
     version = "0.1.0"
@@ -22,8 +19,8 @@ class {class_name}(Strategy):
         return schedules.every(ctx, "weekly")
 
     def universe(self, ctx):
-        top = universes.from_store(ctx, "pit", PIT_RULES)  # the 200 most traded stocks on the day (point in time)
-        return universes.require_history(ctx, top, self.p.lookback_days + 1, "adj_close")
+        groups = universes.from_store(ctx, "cap_buckets")  # the size groups on the day (a backtest: the run's universe)
+        return universes.require_history(ctx, groups, self.p.lookback_days + 1, "adj_close")
 
     def score(self, ctx, universe):
         closes = ctx.prices("adj_close", sorted(universe.members), days=self.p.lookback_days + 1)

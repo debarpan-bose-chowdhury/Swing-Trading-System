@@ -39,8 +39,9 @@ class _Spell:
 
 
 def from_store(ctx: SessionContext, kind: str, rules: Mapping[str, Any] | None = None, groups: Mapping[str, str] | None = None) -> Universe:
-    """A universe the market data layer builds for the day (kind 'live': market-cap buckets; 'pit': point-in-time liquidity
-    membership). groups renames the layer's buckets (a bucket not named keeps its name); a stock in two buckets is refused."""
+    """A universe the market data layer builds for the day. The callers build one kind, 'cap_buckets', with no rules: the daily run
+    the market-cap size groups of config.json on the day, a backtest the size groups its backtest.json loads (point in time or
+    today's). groups renames the layer's buckets (a bucket not named keeps its name); a stock in two buckets is refused."""
     members: dict[str, str] = {}
     for bucket, tickers in ctx.universe(kind, rules).items():
         group = (groups or {}).get(bucket, bucket)

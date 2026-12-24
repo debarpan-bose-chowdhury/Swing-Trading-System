@@ -314,7 +314,7 @@ def test_the_template_runs_a_session(home):
     days = [d.date().isoformat() for d in pd.bdate_range("2025-01-01", "2026-03-31")]
     closes = panel(tickers, days)
     panels = {"close": closes, "adj_close": closes, "high": closes + 1, "low": closes - 1}
-    market = Market(panels, pd.Series([1.0] * len(days), index=days), universes={"pit": {"All": list(tickers)}})
+    market = Market(panels, pd.Series([1.0] * len(days), index=days), universes={"cap_buckets": {"All": list(tickers)}})
     loaded = api.load("starter", home, {"lookback_days": 63, "top_n": 2})
     ctx = context(day="2026-01-09", market=market, holdings=[Holding("AAA", 10, opened="2025-12-01")])
     d = run_session(loaded.strategy, ctx, None)

@@ -181,6 +181,36 @@ class RunTime(LiveEnv):
         self.assertFalse([line for line in report.lines if line.startswith("Run time")])
 
 
+class DailyReport(LiveEnv):
+    """Each run writes one HTML page (app.report.daily) from the day's signal files: the trail of every stock with the risk
+    manager's verdict, the checks and the step durations (design S12; Deba, Dec 24: "Own renderer, rule exception")."""
+
+    def test_a_run_writes_the_days_report_with_the_trail_and_verdicts(self):
+        self.flows([("2026-01-01", "OPENING", 700000 - 2500)])
+        self.book([("XYZ", 10, 250.0, "2026-06-01")])
+        self.surveillance(t2t=["XYZ"])
+        self.live_settings(top_n=3)
+        report = self.ok()
+        sig = self.signals()
+        self.assertEqual(report.block["reportFile"], f"reports/report_{sig['asOf']}.html")
+        page = (self.risk / report.block["reportFile"]).read_text(encoding="utf-8")
+        self.assertIn(f"Report: reports/report_{sig['asOf']}.html", report.lines)
+        self.assertIn("BUY REFUSED (RISK_OVERRIDE)", page)  # the risk manager's verdict beside the strategy's order
+        self.assertIn("SELL RISK_SELL", page)
+        for row in sig["trail"]:
+            self.assertIn(f"<td>{row['ticker']}</td>", page)
+        for name in sig["durations"]:
+            self.assertIn(f"<td>{name}</td>", page)
+        self.assertIn("within", report.lines[-2])  # the run time line, then the report line
+
+    def test_a_report_that_cannot_be_written_never_stops_the_run(self):
+        with patch.object(run.daily_report, "write", side_effect=OSError("disk full")):
+            report = self.ok()
+        self.assertIsNotNone(self.signals())
+        self.assertNotIn("reportFile", report.block)
+        self.assertIn("Report: NOT written (OSError); the signal files hold the same trail", report.lines)
+
+
 class Review(LiveEnv):
     def t2t_holding(self):
         """XYZ held (10 shares) and picked again, on the day's T2T list: the strategy tops it up, the risk manager sells it."""

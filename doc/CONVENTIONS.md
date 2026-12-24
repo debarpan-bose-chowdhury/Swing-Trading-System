@@ -1,6 +1,6 @@
 # Conventions
 
-Applies to `app/`, `backtest/`, `hpo/`, `marketdata/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
+Applies to `app/`, `backtest/`, `hpo/`, `marketdata/`, `portfolio/`, `risk/`, `strategy_sdk/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
 
 Some rules name a check that the follow-up work adds (PR-W and PR-H). Until it lands, such a rule binds new code through review.
 
@@ -66,7 +66,7 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
 
 ## 7. Layout and layers
 
-- **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
+- **Packages.** One top-level package per component (`app`, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`, `strategy_sdk`; the sample strategy in `examples/`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
 - **Import direction.** One way: `hpo` → `backtest` → `app`.
   - `app` imports none of the others, unless the Dockerfiles copy that package.
   - `app/cli.py` imports only the stdlib; `app/fileio.py` only the stdlib and `app.cli` (for `Busy`).
@@ -74,9 +74,12 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
   - `marketdata/` imports at most `app.cli` and `app.fileio`; if fully standalone, it records an exception and joins the contract tests.
   - `portfolio/` is standalone (ADR portfolio-0011): nothing from `app/`, `backtest/` or `hpo/`, and `marketdata.api` only, only in `portfolio/adapters/marketdata.py`; it keeps its own copies of the exit codes, the writer and lock, and the charge formula, joined to the contract tests; `portfolio/core` imports only the stdlib (ADR portfolio-0008).
   - `risk/` is standalone like the portfolio: nothing from `app/`, `backtest/` or `hpo/`, market data only through `marketdata.api` and the portfolio only through its public modules; it keeps its own copy of the exit codes (`risk/errors.py`); `risk/core` imports only the stdlib.
+  - `strategy_sdk/` is standalone: nothing from `app/`, `backtest/`, `hpo/`, `risk/`, the portfolio or market data; `strategy_sdk/core`
+    imports only the stdlib, numpy and pandas. `app`, `backtest`, `hpo` and `risk` use it only through `strategy_sdk.api` and its
+    public names; a strategy only through `strategy_sdk`'s public names, and it never imports `risk`.
   - `app`, `backtest` and `hpo` reach the portfolio only through `portfolio.api`, `portfolio.adapters`, `portfolio.sim` and `portfolio.core`, never its store, services or config.
-- **One implementation per rule** (calendar, drawdown, costs, targets, the portfolio record); a second copy is deleted or recorded as an exception.
-- **No third HTML report renderer.**
+- **One implementation per rule** (calendar, drawdown, costs, the portfolio record); a second copy is deleted or recorded as an exception.
+- **No third HTML report renderer** beyond the backtest's, HPO's and the daily run's (§16).
 
 *Check:* `test_conventions::test_layers`, `test_conventions::test_one_record`, `test_conventions::test_fileio_imports_only_the_standard_library_and_the_cli`, `tests/hpo/test_boundary.py`, `tests/portfolio/test_boundary.py`, review.
 
@@ -173,5 +176,6 @@ A suppression without a reason fails `test_conventions::test_exceptions_have_rea
 | §13 format | whole repo | Adopted in PR-W, after `marketdata/` | Architects |
 | §14 SHA pin | `CI-CD@main` reusable workflows | The owner's pipeline and update model | Deba |
 | §7 standalone; §1, §3 | `marketdata/errors.py`, `marketdata/files.py`, `marketdata/storage/lock.py` | Fully standalone: `marketdata/` imports nothing from `app/` (`tests/marketdata/test_boundary.py`), so it keeps its own exit constants and its own copies of the writer, the JSON reader and the lock (`marketdata/storage/lock.py`, the writer lock); the contract test runs the write, JSON and lock cases against the copies | Deba (ADR marketdata-0005) |
-| §7 standalone; §1, §3 | `portfolio/errors.py`, `portfolio/files.py`, `portfolio/core/charges.py`, `portfolio/services/schedule.py`, `portfolio/services/mailer.py` | Standalone like `marketdata/`: `portfolio/` imports nothing from `app/` and only `marketdata.api` from market data (`tests/portfolio/test_boundary.py`, `test_layers`), so it keeps its own exit constants, writer, JSON reader and lock (the contract test runs every case against them), the charges formula (`test_conventions` checks it matches `app/analyst/costs.py`; the rates stay in `app/config/analyst.json`), and its own copy of the task layout (`tests/portfolio/test_schedule.py` compares it with market data's) | Deba (ADR portfolio-0011) |
+| §7 standalone; §1, §3 | `portfolio/errors.py`, `portfolio/files.py`, `portfolio/core/charges.py`, `portfolio/services/schedule.py`, `portfolio/services/mailer.py` | Standalone like `marketdata/`: `portfolio/` imports nothing from `app/` and only `marketdata.api` from market data (`tests/portfolio/test_boundary.py`, `test_layers`), so it keeps its own exit constants, writer, JSON reader and lock (the contract test runs every case against them), the charges formula (the one cost model: the backtest, the fills and the live run use it; the rates are in `app/config/costs.json`), and its own copy of the task layout (`tests/portfolio/test_schedule.py` compares it with market data's) | Deba (ADR portfolio-0011) |
 | §7 standalone; §1 | `risk/errors.py` | Standalone like the portfolio: `risk/` imports nothing from `app/`, `backtest/` or `hpo/` (`test_conventions::test_layers`), so it keeps its own copy of what it uses: `OK`, `FAILED` (it takes no lock and waits on nothing, so no busy or gate), `Refused` and the parser; `test_conventions::test_the_risk_managers_copy_keeps_apps_exit_codes` keeps the codes equal to `app/cli.py`'s | Deba (risk design, Dec 22) |
+| §7 no third HTML renderer | `app/report/daily.py` | The daily run's page with each stock's trail (Strategy SDK design S12): `app/` may not import the backtest's or HPO's renderer, and the page is a plain table per portfolio with no chart | Deba (Dec 24: "Own renderer, rule exception") |

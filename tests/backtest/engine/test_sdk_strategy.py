@@ -10,7 +10,8 @@ from backtest import data as bt_data
 from backtest import run
 from backtest.engine.sdk_strategy import INDEX_NAME, UNIVERSE_KIND, PitMarket, SdkStrategy
 from marketdata.core.calendar import Calendar
-from strategy_sdk import Decision, RunPlan
+from strategy_sdk import Decision, RunPlan, api
+from tests.backtest.helpers import Engine
 
 
 # --- the engine's contract with an SDK strategy -------------------------------------------------------------------------
@@ -85,3 +86,19 @@ def test_a_session_after_the_start_that_is_not_ready_is_warned():
     got = sdk.on_session(view)
     assert got.warnings == ["NOT_READY:2024-01-01"]
     assert got.signal["warnings"] == ["NOT_READY:2024-01-01"]
+
+
+class TheTemplateRunsInTheEngine(Engine):
+    """A strategy made by `python -m strategy_sdk new` runs through the real backtest port, not only a fake one: its universe is
+    one the callers build (a template that asked the port for another kind failed every session)."""
+
+    def test_the_template_trades_through_the_engine(self):
+        from strategy_sdk import cli
+
+        self.assertEqual(cli.main(["new", "starter"], env={"STRATEGY_HOME": str(self.strategies)}), 0)
+        loaded = api.load("starter", self.strategies, {"lookback_days": 63, "top_n": 2})
+        strategy = SdkStrategy(api.backtest_runner(loaded.strategy), self.risk["costs"])
+        r, _ = self.new(strategy=strategy, end=self.days[470])
+        self.assertEqual(strategy.checks_failed, 0)
+        self.assertGreater(len(r.fills), 0)
+        self.assertFalse([w for w in r.warnings if w.startswith("CHECK_FAILED")])
