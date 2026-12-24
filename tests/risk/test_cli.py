@@ -211,12 +211,21 @@ def test_show_limits_prints_the_accepted_static_limits(home, env, monkeypatch, c
     assert cli.main(["show-limits"], env=env) == 0
     out = capsys.readouterr().out
     for line in ("portfolio: live (live_rules 1.0.x)", "trading state: active", "drawdown: cushion, max drawdown 30%, multiplier 3.33",
-                 "heat cap: 12% of NAV", "minimum new order: lower of ₹25,000 and 3% of NAV", "name cap: LargeCap 10%, MidCap 8%, SmallCap 6%",
+                 "heat cap: 12% of NAV", "minimum new order: lower of Rs 25,000 and 3% of NAV", "name cap: LargeCap 10%, MidCap 8%, SmallCap 6%",
                  "max order: none", "NAV-based rupee figures"):
         assert line in out, line
     assert cli.main(["show-limits", "--portfolio", "simple.simple"], env=env) == 0
     out = capsys.readouterr().out
-    assert "portfolio: simple.simple (paper, simple 0.3.x)" in out and "start capital: ₹100,000" in out
+    assert "portfolio: simple.simple (paper, simple 0.3.x)" in out and "start capital: Rs 100,000" in out
+
+
+def test_status_and_show_limits_print_in_windows_cp1252(home, env, monkeypatch, capsys):
+    """Windows writes a pipe or a file in cp1252, which has no rupee sign: every line must encode there."""
+    accept(env, monkeypatch)
+    capsys.readouterr()
+    for args in (["status"], ["show-limits"], ["show-limits", "--portfolio", "simple.simple"]):
+        assert cli.main(args, env=env) == 0
+        capsys.readouterr().out.encode("cp1252")
 
 
 def test_show_limits_refuses_an_unknown_portfolio_or_nothing_accepted(home, env, monkeypatch, capsys):

@@ -260,6 +260,14 @@ class RunStageTests(Env):
             live_common.write_status(self.cfg, r, datetime(2026, 9, 25, 21, 45, tzinfo=IST))
         self.assertEqual(set(self.status()), {"surveillance", "run", "evaluate"})
 
+    def test_a_line_break_in_any_digest_entry_cannot_add_a_line(self):
+        """A strategy's warning or error text reaches the digest as it is: a line break in it (any kind) becomes a space."""
+        r = Report("run")
+        r.lines += ["Strategy warning: ok\nFATAL: forged line", "two\r\nlines\u2028here"]
+        r.error = "bad\nFATAL: another"
+        body = r.digest(datetime(2026, 9, 25, 21, 45, tzinfo=IST))[1].split("\n")
+        self.assertEqual(body[1:], ["Strategy warning: ok FATAL: forged line", "two lines here", "FATAL: bad FATAL: another"])
+
 
 class DateHelperTests(Env):
     def test_trading_day_arithmetic(self):

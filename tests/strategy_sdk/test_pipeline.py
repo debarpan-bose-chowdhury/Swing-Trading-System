@@ -1,6 +1,7 @@
 """Step 3: the session pipeline, its checks (one failing case each) and the trail."""
 
 import math
+import sys
 
 import numpy as np
 import pandas as pd
@@ -221,6 +222,23 @@ def test_a_section_that_raises(section):
 
     e = failed(type("Raises", (Minimal,), {section: boom})())
     assert e.check == "SECTION_ERROR" and e.detail == f"{section}: RuntimeError: bad input" and section in e.durations
+
+
+@pytest.mark.parametrize("args, shown", [((0,), "SystemExit: 0"), ((), "SystemExit: "), (("done",), "SystemExit: done")])
+def test_a_section_that_calls_sys_exit_is_that_strategys_failed_day(args, shown):
+    """sys.exit in a strategy never ends the run that called it (a run that ends with exit 0 and no signal file looks like success)."""
+    e = failed(type("Exits", (Minimal,), {"score": lambda self, ctx, universe: sys.exit(*args)})())
+    assert (e.check, e.detail) == ("SECTION_ERROR", f"score: {shown}")
+
+
+def test_a_keyboard_interrupt_is_never_swallowed_by_the_pipeline():
+    """Ctrl-C reaches the session as KeyboardInterrupt: the operator's stop stops the run (the daily run tells a strategy's own
+    raise apart, as only its main thread gets Ctrl-C)."""
+    def stop(self, ctx, universe):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_session(type("Stops", (Minimal,), {"score": stop})(), context(), None)
 
 
 @pytest.mark.parametrize("section, value", [("schedule", None), ("universe", {"AAA": "All"}), ("score", [1.0]), ("rank", ()),

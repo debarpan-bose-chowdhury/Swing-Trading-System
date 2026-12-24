@@ -43,6 +43,8 @@ def _variant(**attrs):
     ({"name": 7}, "name 7 must be lower case"),
     ({"version": "1.0"}, "version '1.0' must be x.y.z"),
     ({"version": "01.0.0"}, "must be x.y.z"),
+    ({"version": "1.0.0\n"}, "must be x.y.z"),
+    ({"name": "rotation\n"}, "must be lower case"),
     ({"params": [("top_n", 1)]}, "params must be a mapping"),
     ({"params": {"TopN": Param.int(1, 2, default=1)}}, "setting name 'TopN'"),
     ({"params": {"top_n": 3}}, "setting 'top_n' must be a Param"),

@@ -157,7 +157,7 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
     live = account.live
     print(f"live: {live.strategy} {live.pin} since {live.since}")
     for p in account.paper:
-        print(f"paper: {p.label} ({p.strategy} {p.pin}, settings {p.values}) start capital ₹{p.start_capital_inr:,.0f}")
+        print(f"paper: {p.label} ({p.strategy} {p.pin}, settings {p.values}) start capital Rs {p.start_capital_inr:,.0f}")
     print(f"trading state: {account.trading_state}")
     return OK
 
@@ -258,7 +258,7 @@ def _pct(x: float) -> str:
 
 
 def _inr(x: float) -> str:
-    return f"₹{x:,.0f}"
+    return f"Rs {x:,.0f}"  # not the rupee sign: Windows prints to a file or pipe in cp1252, which has none
 
 
 def _buckets(caps: Mapping[str, float]) -> str:

@@ -106,9 +106,9 @@ def _read(path: str, mtime_ns: int, size: int) -> tuple[tuple[_Spell, ...], bool
     for line, row in rows:
         symbol, group = row["symbol"].upper(), row.get("group") or DEFAULT_GROUP
         start, end = row.get("from") or None, row.get("to") or None
-        if not SYMBOL.match(symbol):
+        if not SYMBOL.fullmatch(symbol):
             raise UniverseFileInvalid(f"{name} line {line}: symbol {row['symbol']!r} is not an NSE symbol")
-        if not GROUP.match(group):
+        if not GROUP.fullmatch(group):
             raise UniverseFileInvalid(f"{name} line {line}: group {group!r} must start with a letter (letters, digits, space, _ or -)")
         for label, day in (("from", start), ("to", end)):
             if day is not None and not _is_day(day):
@@ -126,7 +126,7 @@ def _read(path: str, mtime_ns: int, size: int) -> tuple[tuple[_Spell, ...], bool
 def _is_day(text: str) -> bool:
     from datetime import date
 
-    if not ISO_DAY.match(text):
+    if not ISO_DAY.fullmatch(text):
         return False
     try:
         date.fromisoformat(text)

@@ -129,6 +129,8 @@ def parse_account(text: str) -> Account:
         raise AccountError([f"account: not valid JSON ({exc})"]) from None
     except json.JSONDecodeError as exc:
         raise AccountError([f"account: not valid JSON (line {exc.lineno}, column {exc.colno}: {exc.msg})"]) from None
+    except RecursionError:
+        raise AccountError(["account: not valid JSON (nested too deeply)"]) from None
     if not isinstance(doc, dict):
         raise AccountError(["account: must be a JSON object"])
     check = _Checker()
@@ -147,6 +149,8 @@ def parse_values(text: str, name: str) -> dict:
         doc = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_bad_constant)
     except ValueError as exc:
         raise ValueError(f"{name}: not valid JSON ({exc})") from None
+    except RecursionError:
+        raise ValueError(f"{name}: not valid JSON (nested too deeply)") from None
     if not isinstance(doc, dict):
         raise ValueError(f"{name}: must be one JSON object")
     return doc

@@ -98,6 +98,10 @@ def apply(cfg: dict, md, asof: str, run_id: str, warn: Callable[[str], None], na
         files = sorted(f for f in (folder / "signals").glob("signals_*.json") if "superseded" not in f.name)
         for f in files:
             sig = read_json_or_none(f)
+            day = f.stem.removeprefix("signals_")
+            if not sig and is_date(day) and day < asof and (date.fromisoformat(asof) - date.fromisoformat(day)).days <= carry:
+                raise ValueError(f"{f} cannot be read, so its orders would never be filled: restore the file, or move it out of the "
+                                 "folder to drop its orders")
             if not sig or sig["asOf"] >= asof or sig["executionDate"] > asof or (date.fromisoformat(asof) - date.fromisoformat(sig["asOf"])).days > carry:
                 continue
             for a in sig["actions"]:

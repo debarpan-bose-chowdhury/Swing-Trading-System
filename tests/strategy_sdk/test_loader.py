@@ -125,7 +125,10 @@ def test_discover_shows_a_folder_whose_files_cannot_be_fingerprinted(home, tmp_p
     folder = write(home, "linked")
     outside = tmp_path / "outside.py"
     outside.write_text("x = 1\n", encoding="utf-8")
-    (folder / "link.py").symlink_to(outside)
+    try:
+        (folder / "link.py").symlink_to(outside)
+    except OSError as e:  # Windows without Developer Mode or the right: WinError 1314
+        pytest.skip(f"this user cannot make a symbolic link ({e})")
     found = api.discover(home)[0]
     assert found.problem.startswith("link.py links outside the strategy folder") and found.fingerprint == ""
 
@@ -148,6 +151,7 @@ def test_settings_file(home, tmp_path):
 @pytest.mark.parametrize("doc, raw, message", [
     (None, None, "not found"),
     ({}, "{not json", "not valid JSON \\(line 1"),
+    ({}, "[" * 100_000 + "]" * 100_000, "regime_weekly.json: not valid JSON \\(nested too deeply\\)"),
     ({}, '{"strategy": "rotation", "strategy": "x", "params": {}}', "a key is given twice: strategy"),
     ([1], None, "exactly strategy and params \\(got list\\)"),
     ({"strategy": "rotation"}, None, "exactly strategy and params \\(got \\['strategy'\\]\\)"),
@@ -185,8 +189,12 @@ def test_fingerprint_covers_code_not_caches(home):
     first = fingerprint(folder)
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "strategy.cpython-313.pyc").write_bytes(b"cache")
-    (folder / ".DS_Store").write_bytes(b"x")
+    (folder / ".git").mkdir()
+    (folder / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     assert fingerprint(folder) == first and [p.name for p in files(folder)] == ["helper.py", "strategy.py"]
+    (folder / ".helper_code").write_text("X = 1\n", encoding="utf-8")
+    assert fingerprint(folder) != first  # a dot-file counts: code a strategy runs from it is under the lock
+    (folder / ".helper_code").unlink()
     (folder / "old.pyc").write_bytes(b"x")
     assert fingerprint(folder) != first  # bytecode outside __pycache__ counts: never code the lock did not see
     (folder / "old.pyc").unlink()
@@ -361,6 +369,21 @@ def test_code_the_fingerprint_leaves_out_never_runs(home):
     code = GOOD.format(cls="Rotation", name="rotation")
     write(home, "rotation", code.replace("from . import helper", "from . import helper\nfrom .__pycache__ import sneaky"))
     with pytest.raises(StrategyInvalid, match="its fingerprint leaves __pycache__ out"):
+        api.load("rotation", home)
+
+
+@pytest.mark.parametrize("where", ["import", "init"])
+def test_sys_exit_in_a_strategys_import_or_setup_is_named(home, where):
+    """sys.exit at import or in __init__ is the strategy's refusal, named: never an exit 0 of the command that loaded it."""
+    body = GOOD.format(cls="Rotation", name="rotation")
+    if where == "import":
+        body = "import sys\nsys.exit(0)\n" + body
+        match = r"rotation: strategy\.py does not import \(SystemExit: 0\)"
+    else:
+        body += "\n\ndef _exits(self, params=None):\n    raise SystemExit('done')\n\n\nRotation.__init__ = _exits\n"
+        match = r"rotation: building it with its settings failed \(SystemExit: done\)"
+    write(home, "rotation", body)
+    with pytest.raises(StrategyInvalid, match=match):
         api.load("rotation", home)
 
 

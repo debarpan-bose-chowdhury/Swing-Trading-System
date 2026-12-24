@@ -92,16 +92,16 @@ def check_class(cls: type) -> None:
     problems = [f"missing section {a}" for a in ATTRIBUTES if not hasattr(cls, a)]
     problems += [f"missing section {m}" for m in METHODS if m in getattr(cls, "__abstractmethods__", ())]
     problems += _method_problems(cls)
-    if hasattr(cls, "name") and not (isinstance(cls.name, str) and NAME.match(cls.name)):
+    if hasattr(cls, "name") and not (isinstance(cls.name, str) and NAME.fullmatch(cls.name)):
         problems.append(f"name {cls.name!r} must be lower case letters, digits and _ (starting with a letter, at most 64)")
-    if hasattr(cls, "version") and not (isinstance(cls.version, str) and VERSION.match(cls.version)):
+    if hasattr(cls, "version") and not (isinstance(cls.version, str) and VERSION.fullmatch(cls.version)):
         problems.append(f"version {cls.version!r} must be x.y.z (whole numbers)")
     if hasattr(cls, "params"):
         if not isinstance(cls.params, Mapping):
             problems.append("params must be a mapping of setting name to Param")
         else:
             for k, v in cls.params.items():
-                if not (isinstance(k, str) and NAME.match(k)):
+                if not (isinstance(k, str) and NAME.fullmatch(k)):
                     problems.append(f"setting name {k!r} must be lower case letters, digits and _")
                 elif k in RESERVED:
                     problems.append(f"setting name {k!r} is taken by the settings object ({', '.join(sorted(RESERVED))})")

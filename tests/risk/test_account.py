@@ -113,6 +113,7 @@ def test_invalid_json_is_refused_never_read_as_defaults():
     assert refused("") == [problems[0].split(" (")[0] + " (line 1, column 1: Expecting value)"]
     assert refused("[1, 2]") == ["account: must be a JSON object"]
     assert refused(json.dumps(EXAMPLE).replace("0.12", "NaN")) == ["account: not valid JSON (NaN is not a number)"]
+    assert refused("[" * 100_000 + "]" * 100_000) == ["account: not valid JSON (nested too deeply)"]
 
 
 def test_unknown_keys_are_refused_by_path():

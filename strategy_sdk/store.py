@@ -99,6 +99,8 @@ class StateStore:
             doc = json.loads(path.read_text(encoding=ENCODING))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
             raise StateInvalid(f"{path}: cannot be read ({type(e).__name__}: {e})") from None
+        except RecursionError:
+            raise StateInvalid(f"{path}: cannot be read (nested too deeply)") from None
         if not isinstance(doc, dict) or set(doc) != KEYS or doc["schema"] != SCHEMA:
             got = sorted(doc) if isinstance(doc, dict) else type(doc).__name__
             raise StateInvalid(f"{path}: not a saved strategy memory (schema {SCHEMA} with {', '.join(sorted(KEYS))}; got {got})")

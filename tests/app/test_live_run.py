@@ -372,6 +372,21 @@ class Review(LiveEnv):
         review = self.signals()["limits"]
         self.assertLess(review["heatRoomInr"], room.heat_room_inr)  # today's lower stops: more heat in use, less room
 
+    def test_an_unreadable_shadow_signal_file_is_named_and_the_run_is_partial(self):
+        """Thursday's shadow signal file is damaged before Friday's run: its orders would silently never fill, so the shadow fails
+        naming the file, the run is partial, and the live signals are written."""
+        now = self.set_day(THURSDAY)
+        self.surveillance(day=THURSDAY)
+        self.ok(now=now)
+        damaged = self.risk / "shadow" / "signals" / f"signals_{THURSDAY}.json"
+        damaged.write_text('{"asOf": "2026-09-24", "actions": [', encoding="utf-8")
+        now = self.set_day(FRIDAY)
+        self.surveillance()
+        report = self.run_risk(now=now)
+        self.assertEqual((report.status(), self.signals()["status"]), ("partial", "ok"))
+        self.assertTrue(any(line.startswith(f"Shadow: FAILED (ValueError: {damaged} cannot be read, so its orders would never be filled")
+                            for line in report.lines), report.lines)
+
     def test_the_memory_and_signal_file_come_after_the_record_so_a_failed_write_is_redone(self):
         """The record first, then the memory, then the signal file (its presence marks the day done). A failure after the record
         leaves no signal file, so the next attempt runs the day again: the record's entries are replaced, and the memory starts

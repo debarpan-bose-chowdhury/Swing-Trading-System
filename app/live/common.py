@@ -52,10 +52,16 @@ class Report:
         return "failed" if self.error else "partial" if self.partial else "ok"
 
     def digest(self, now: datetime) -> tuple[str, str]:
+        """(subject, body): one line per entry; a line break inside one (a strategy's warning or error text) becomes a space, so
+        no text can add a line of its own (a forged FATAL)."""
         lines = [f"Run date: {iso(now.date())}", *self.lines]
         if self.error:
             lines.append(f"FATAL: {self.error}")
-        return f"[Risk] {self.stage} {self.status().upper()} {iso(now.date())}", "\n".join(lines)
+        return f"[Risk] {self.stage} {self.status().upper()} {iso(now.date())}", "\n".join(_one_line(str(x)) for x in lines)
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.splitlines())  # every kind of line break, \u2028 included
 
 
 def write_status(cfg: dict, report: Report, now: datetime) -> None:

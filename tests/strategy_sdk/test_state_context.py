@@ -36,7 +36,7 @@ class TestState:
         keep["a"].append(2)
         assert s["a"] == [1]
 
-    @pytest.mark.parametrize("text, msg", [("[1]", "must be a JSON object"), ("{", "not JSON")])
+    @pytest.mark.parametrize("text, msg", [("[1]", "must be a JSON object"), ("{", "not JSON"), ("[" * 100_000 + "]" * 100_000, "nested too deeply")])
     def test_bad_saved_state(self, text, msg):
         with pytest.raises(StateInvalid, match=msg):
             StrategyState.from_json(text)

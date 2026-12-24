@@ -13,8 +13,10 @@ What it gives is what a backtest's port gives (backtest.engine.sdk_strategy.PitM
   no bar);
 - one universe, cap_buckets with no rules: the live cap buckets of the run day (bucket -> symbols), as the backtest's size groups.
 
-Every read ends at the run day; the SDK's context refuses any later row. A stock asked for from an earlier start than it was
-loaded from is read again from that start; the rest of the day's reads come from what was loaded.
+Every read ends at the run day: the SDK's context asks for no later row, and the port itself refuses a read past it
+(LookaheadRefused), as the backtest's port does, so a strategy that calls the port directly cannot read a later day in a replay of
+an earlier one. A stock asked for from an earlier start than it was loaded from is read again from that start; the rest of the
+day's reads come from what was loaded.
 
 Where it differs from a backtest on purpose: the universe is the run day's live cap buckets (the backtest's are point in time,
 which on the run day are the same names for a store that is up to date); panel(tickers=None) gives the universe's members (the
@@ -25,6 +27,8 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+
+from strategy_sdk import LookaheadRefused
 
 FIELDS = ("open", "high", "low", "close", "volume", "adj_close")
 INDEX_NAME = "NIFTY 50"
@@ -46,6 +50,10 @@ class LiveMarket:
         self._index: pd.Series | None = None
         self.carried: list[str] = []  # the index's carried days (the run reports them, as a backtest's BENCH_GAP)
         self.loads = 0  # bulk reads made (the speed budget's count)
+
+    def _until(self, end: str, what: str) -> None:
+        if str(end) > self.day:
+            raise LookaheadRefused(f"{what}: asked up to {end}, after the run day {self.day}")
 
     def _covers(self, ticker: str, start: str | None) -> bool:
         if ticker not in self._from:
@@ -85,6 +93,7 @@ class LiveMarket:
     def panel(self, field_name: str, tickers: Sequence[str] | None, start: str | None, end: str) -> pd.DataFrame:
         if field_name not in FIELDS and field_name != "value":
             raise ValueError(f"no field {field_name!r}: {', '.join([*FIELDS, 'value'])}")
+        self._until(end, f"panel {field_name}")
         names = list(tickers) if tickers is not None else sorted({t for ts in self.buckets.values() for t in ts})
         self._load(names, start)
         frames = [self._span(self._frames[t], start, end) for t in names]
@@ -93,12 +102,14 @@ class LiveMarket:
         return pd.DataFrame(cols, index=days, columns=names, dtype=float)
 
     def bars(self, ticker: str, start: str | None, end: str) -> pd.DataFrame:
+        self._until(end, f"bars {ticker}")
         self._load([ticker], start)
         return self._span(self._frames[ticker], start, end).copy()
 
     def index_closes(self, name: str, start: str | None, end: str) -> pd.Series:
         if name != INDEX_NAME:
             raise ValueError(f"index {name!r}: the daily run gives only {INDEX_NAME!r}, as a backtest does")
+        self._until(end, f"index {name}")
         s = self._carried_index(name)
         days = s.index.to_numpy(str)
         lo = 0 if start is None else int(days.searchsorted(start, side="left"))

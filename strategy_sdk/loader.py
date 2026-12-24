@@ -149,7 +149,7 @@ def load_class(name: str, home: Path) -> type[Strategy]:
     sys.modules[package] = pkg
     try:
         module = importlib.import_module(f"{package}.strategy")
-    except Exception as e:  # noqa: BLE001 - the owner's code: any error is that strategy's refusal, named
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - the owner's code: any error (sys.exit too) is that strategy's refusal, named
         _forget(package)
         raise StrategyInvalid(f"{name}: {ENTRY} does not import ({type(e).__name__}: {e})") from e
     classes = [c for c in vars(module).values()
@@ -192,7 +192,7 @@ def _built(cls: type[Strategy], params: Mapping[str, object] | None) -> Strategy
         return cls(params)
     except (SettingsInvalid, StrategyInvalid):
         raise
-    except Exception as e:  # noqa: BLE001 - the strategy's own code: any error it raises is named, never a crash
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - the strategy's own code: any error (sys.exit too) is named, never a crash
         raise StrategyInvalid(f"{cls.name}: building it with its settings failed ({type(e).__name__}: {e})") from e
 
 
@@ -218,6 +218,8 @@ def read_settings(path: str | Path, cls: type[Strategy]) -> dict[str, object]:
         raise SettingsInvalid(f"{where}: cannot be read ({e})") from None
     except json.JSONDecodeError as e:
         raise SettingsInvalid(f"{where}: not valid JSON (line {e.lineno}, column {e.colno}: {e.msg})") from None
+    except RecursionError:
+        raise SettingsInvalid(f"{where}: not valid JSON (nested too deeply)") from None
     return check_settings(doc, cls, where)
 
 

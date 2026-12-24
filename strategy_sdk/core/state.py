@@ -81,6 +81,8 @@ class StrategyState(MutableMapping):
             values = json.loads(text)
         except json.JSONDecodeError as e:
             raise StateInvalid(f"saved state is not JSON: {e}") from None
+        except RecursionError:
+            raise StateInvalid("saved state is nested too deeply") from None
         if not isinstance(values, dict):
             raise StateInvalid("saved state must be a JSON object")
         return cls(values)
