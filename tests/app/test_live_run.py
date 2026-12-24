@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from app.live import run
 from app.shared import record
+from app.shared.files import read_json_or_none
 from risk import api as risk_api
 from risk.errors import Refused
 from risk.store.sqlite import RiskStore
@@ -21,6 +22,10 @@ from tests.app.daily_helpers import TESTER, DailyEnv, settings
 from tests.app.live_helpers import FRIDAY, NOW, THURSDAY
 
 LIVE_VALUES = "values/tester_daily.json"
+
+
+class Killed(BaseException):
+    """The process stopped mid-run (a kill, or the machine off): nothing after it runs, not even the run's own error handling."""
 
 
 class LiveEnv(DailyEnv):
@@ -530,6 +535,73 @@ class Paper(LiveEnv):
     def setUp(self):
         super().setUp()
         self.account(paper=[self.PAPER], values={"values/tester_monthly.json": settings(top_n=1)})
+
+    def finished_day(self) -> tuple[dict, dict, dict, list, int]:
+        """(live, shadow and paper signals, the live intents, the live NAV rows) after the run of the day finished: the page and the
+        finished file are written, and the next run of the day is quiet."""
+        self.assertTrue((self.risk / "reports" / f"report_{self.asof}.html").exists())
+        live, shadow_sig, paper = self.signals(), self.shadow_signals(), self.paper_signals("tester.tester_monthly")
+        finished = read_json_or_none(self.risk / "signals" / f"finished_{self.asof}.json")
+        self.assertEqual((finished["runId"], finished["liveSha256"]), (live["runId"], run.sha256_of(self.risk / "signals" / f"signals_{self.asof}.json")))
+        out = (live, shadow_sig, paper, self.intents(), len(self.nav_rows()))
+        self.assertTrue(self.run_risk().quiet)
+        return out
+
+    def killed_at(self, target: str, when) -> object:  # noqa: ANN001 - a predicate on the call's arguments
+        """The run stopped (as if killed) at the first call of run.<target> that when(*args) picks, and the run of the day again."""
+        real = getattr(run, target)
+
+        def stop(*a, **kw):
+            if when(*a):
+                raise Killed
+            return real(*a, **kw)
+
+        with patch.object(run, target, stop), self.assertRaises(Killed):
+            self.run_risk()
+        return self.ok()
+
+    def test_a_run_killed_before_the_live_signal_file_is_run_again_in_full(self):
+        """The record and the memory are written, the live signal file is not: the next run does the whole day once."""
+        self.killed_at("write_json", lambda path, *a: path == self.risk / "signals" / f"signals_{self.asof}.json")
+        live, shadow_sig, paper, intents, navs = self.finished_day()
+        self.assertEqual((navs, len(intents)), (1, len([a for a in live["actions"] if a["side"] == "BUY"])))
+        self.assertIsNotNone(shadow_sig)
+        self.assertIsNotNone(paper)
+
+    def test_a_run_killed_after_the_live_signal_file_keeps_it_and_does_the_rest(self):
+        report = self.killed_at("run_shadow", lambda *a: True)
+        self.assert_resumed(report)
+        self.assertNotIn("Shadow: written by the earlier run", report.lines)
+
+    def test_a_run_killed_after_the_shadow_keeps_both_and_does_the_paper_entry(self):
+        report = self.killed_at("run_paper", lambda *a: True)
+        self.assert_resumed(report)
+        self.assertIn("Shadow: written by the earlier run", report.lines)
+
+    def assert_resumed(self, report):  # noqa: ANN001 - the second run's Report
+        first = self.signals()
+        intents, navs = self.intents(), len(self.nav_rows())
+        self.assertIn(f"Resumed: run {first['runId']} wrote the live signals and stopped before it finished; the parts it left are done now",
+                      report.lines)
+        live, shadow_sig, paper, intents_after, navs_after = self.finished_day()
+        self.assertEqual(live, first)  # the live signal file is the earlier run's, untouched
+        self.assertEqual((len(intents_after), navs_after), (len(intents), navs))
+        self.assertIsNotNone(shadow_sig)
+        self.assertEqual(paper["portfolio"], self.PORTFOLIO)
+
+    def test_a_forced_rerun_killed_after_the_live_signal_file_is_finished_by_the_next_run(self):
+        self.ok()
+        with patch.object(run, "run_shadow", side_effect=Killed), self.assertRaises(Killed):
+            self.run_risk(force=True)
+        self.assert_resumed(self.ok())
+
+    def test_force_reruns_a_finished_day_in_full(self):
+        self.ok()
+        first = self.signals()["generatedAt"]
+        report = self.ok(force=True)
+        self.assertGreaterEqual(self.signals()["generatedAt"], first)
+        self.assertFalse(any(line.startswith("Resumed:") for line in report.lines))
+        self.finished_day()
 
     def test_the_paper_portfolio_is_opened_with_its_start_capital_on_the_first_run(self):
         report = self.ok()

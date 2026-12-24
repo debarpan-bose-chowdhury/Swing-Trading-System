@@ -14,7 +14,7 @@ A strategy that runs on bad data or returns a bad answer must not trade on it, b
 
 - Sixteen checks run around every session (`strategy_sdk.core.checks`). The first that fails raises `StrategyCheckFailed`: that strategy places no orders that day, its memory is put back, and its signal file (status check_failed) and the email name the check.
 - The risk manager still reviews that portfolio and its own sells still go out; the shadow and the paper entries carry on; the run is partial.
-- A day with a failed check is done: a rerun needs `--force`.
+- A day with a failed check is done once the run finishes: a rerun needs `--force`.
 
 ## Consequences
 

@@ -293,8 +293,9 @@ class IdempotenceTests(RunEnv):
         self.ok()
         self.run_risk(force=True)
         names = sorted(p.name for p in (self.risk / "signals").iterdir())
-        self.assertEqual(len(names), 2)
+        self.assertEqual(len(names), 3)  # the signal file, the one it superseded, and the finished file
         self.assertTrue(any(n.startswith("signals_2026-09-25.superseded_") for n in names))
+        self.assertIn("finished_2026-09-25.json", names)
         self.assertEqual(self.signals()["status"], "ok")
 
     def test_a_forced_rerun_does_not_duplicate_nav_rows_or_shadow_fills(self):

@@ -19,7 +19,7 @@ STRATEGY_HOME; this stage gives it the day's world and writes what it decided af
    risk.sqlite; the go-live of the accepted entry (its label, strategy.settings, and version).
    A session whose check fails (strategy_sdk's StrategyCheckFailed) places no strategy orders; the risk manager's own sells still
    go out, the signal file (status check_failed) and the mail name the check, and the run is partial. Like an ok day, that day is
-   done: a rerun needs --force (a check that failed on the data or the code fails again until either changes).
+   done once the run finishes: a rerun needs --force (a check that failed on the data or the code fails again until either changes).
    The live record and signal file are written here: the live run is done.
 4. The shadow portfolio: the live strategy and settings (its own instance) on its own simulated book (every earlier signal of its
    own filled at the open), its own memory, under the same review on its own facts. A shadow that fails, for any reason, marks
@@ -30,8 +30,11 @@ STRATEGY_HOME; this stage gives it the day's world and writes what it decided af
    next one runs. Then housekeeping.
 
 Order of writes for each portfolio: the record (Intents, Valued), the strategy's memory, then the signal file (its presence marks
-the day done), so a rerun of the day (--force) reverses the record's earlier entries and starts from the memory the first run started
-from (strategy_sdk.store).
+that portfolio's day written), so a rerun of the day reverses the record's earlier entries and starts from the memory the first run
+started from (strategy_sdk.store). The day is done when signals/finished_<asOf>.json names the live signal file (its SHA-256):
+it is written last, after every portfolio, the digest and the HTML page. A run stopped before it (killed, or the machine off) leaves
+the day unfinished, and the next run of the day keeps the portfolios already written and does the rest (shadow, paper entries,
+housekeeping, the page); --force reruns all of it.
 
 Go-live (ADR portfolio-0013): when the accepted (label, version) differs from the record's current entry, it is recorded on its
 `since` when that is later than the current entry's day (or there is none), else on the run day (with a line saying so); a `since`
@@ -39,6 +42,7 @@ after the run day stops the run before anything is written.
 """
 
 import dataclasses
+import hashlib
 import logging
 import re
 import shutil
@@ -76,7 +80,7 @@ NOT_ACCEPTED = "ACCOUNT_NOT_ACCEPTED"
 NAV_TOLERANCE_INR = 0.01  # the record's Valued NAV and the review's facts.nav: one figure, rounded to paise
 PAPER = "paper"
 CHECK_FAILED = "check_failed"  # a signal file whose session failed a check: written with the risk sells, the day done (DONE)
-DONE = ("ok", CHECK_FAILED)  # a day whose live signal file has one of these is done: a rerun needs --force
+DONE = ("ok", CHECK_FAILED)  # a portfolio whose signal file has one of these is written for the day (a rerun keeps it unless --force)
 RUN_BUDGET_S = 300  # design: the daily run gives its signals within 5 minutes; the digest says how long it took against this
 SCHEMA_VERSION = live_signal.SCHEMA_VERSION
 
@@ -484,7 +488,7 @@ def housekeeping(cfg: dict, asof: str, today: date, home: Path) -> None:
     purge((risk / "backup").glob("*"), iso(today - timedelta(days=30)))
     cutoff = iso(date.fromisoformat(asof) - timedelta(weeks=cfg["signals"]["retentionWeeks"]))
     for folder in (risk / "signals", shadow.root(cfg) / "signals", *(risk / PAPER).glob("*/signals")):
-        purge(folder.glob("signals_*.json"), cutoff)
+        purge([*folder.glob("signals_*.json"), *folder.glob("finished_*.json")], cutoff)
     purge((risk / "reports").glob("report_*.html"), cutoff)  # the HTML reports are kept as long as the signal files they show
 
 
@@ -526,37 +530,53 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
         report.lines.append(f"{NOT_ACCEPTED}: {e}")
         report.error = f"{NOT_ACCEPTED}: no signals for {asof}"
         return
-    old = read_json_or_none(risk_dir(cfg) / "signals" / f"signals_{asof}.json")
-    if old and old.get("status") in DONE and not args.force:
-        log.info("signals_%s.json already exists; no new bar", asof)
+    signals = risk_dir(cfg) / "signals"
+    live_file = signals / f"signals_{asof}.json"
+    old = None if args.force else written(live_file)
+    if old is not None and (read_json_or_none(signals / f"finished_{asof}.json") or {}).get("liveSha256") == sha256_of(live_file):
+        log.info("the run of %s finished; no new bar", asof)
         report.quiet = True
         return
     report.block["account"] = {"version": accepted.version_no, "sha256": accepted.sha256}
     try:
         with market.busy_as(Gate), md.reading():  # one connection and one snapshot for the whole run; the update waits the seconds it takes
-            run_on(cfg, md, cal, asof_d, now, log, report, accepted, strategies, home)
+            run_on(cfg, md, cal, asof_d, now, log, report, accepted, strategies, home, old)
         if "signalsFile" in report.block:
             report.lines.append(run_time_line(report, monotonic() - began))
             report.lines.append(report_line(cfg, asof, report, log))
+            write_json(signals / f"finished_{asof}.json", {"asOf": asof, "runId": report.block["runId"], "liveSha256": sha256_of(live_file),
+                                                           "finishedAt": datetime.now(IST).isoformat(timespec="seconds")})
     except Gate as g:  # the store held at the snapshot's start (run_on settles its own gates): the final attempt's rule all the same
         if not final_attempt(cfg, now, asof_d):
             raise
         report.error = f"no signals for {asof}: {g}"
 
 
+def sha256_of(path: Path) -> str:
+    """The file's SHA-256: the finished file names the live signal file it finished by its bytes (a --force rerun writes another)."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def written(path: Path) -> dict | None:
+    """A portfolio's signal file for the day when it is written (status ok or check_failed), else None."""
+    sig = read_json_or_none(path)
+    return sig if sig and sig.get("status") in DONE else None
+
+
 def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report,
-           accepted: risk_api.Accepted, strategies: list[Plan], home: Path) -> None:
-    """The run for asof_d inside one snapshot of the store."""
+           accepted: risk_api.Accepted, strategies: list[Plan], home: Path, done: dict | None = None) -> None:
+    """The run for asof_d inside one snapshot of the store. done: the live signal file an unfinished earlier run of the day wrote
+    (that run's live portfolio, shadow and paper entries already written are kept; the rest is done)."""
     live = record.open_record(record.LIVE) if record.has_record() else None
     try:
-        _run_with(cfg, md, cal, asof_d, now, log, report, live, accepted, strategies, home)
+        _run_with(cfg, md, cal, asof_d, now, log, report, live, accepted, strategies, home, done)
     finally:
         if live is not None:
             live.close()
 
 
 def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report, live,  # noqa: ANN001 - the live record (portfolio.api.Portfolio)
-              accepted: risk_api.Accepted, strategies: list[Plan], home: Path) -> None:
+              accepted: risk_api.Accepted, strategies: list[Plan], home: Path, done: dict | None) -> None:
     asof, risk = iso(asof_d), risk_dir(cfg)
     lead, papers = strategies[0], strategies[1:]
     try:
@@ -579,20 +599,26 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     rec_id = f"{run_id}-{uuid.uuid4().hex[:6]}"  # the record's run: a forced rerun in the same second is its own
 
     shadow_start = cfg["shadow"]["enabled"] and shadow.start_day() is None  # the shadow starts from the live book before today's run
-    day = run_day(env, lead, live_book, record.flows(live_book), warnings)
     lines = []
     if surv["status"] != "ok" and surv["gaps"]:
         lines.append(f"Surveillance gaps: NSE no longer serves the lists of {', '.join(surv['gaps'])}; the last known lists stay in use")
     if env.market.carried:
         lines.append(f"Index gaps: {INDEX_NAME} had no close on {', '.join(env.market.carried)}; the previous close was used, as a backtest does")
-    lines += go_live(lead, asof, rec_id, now, log)
-    path = commit(env, day, rec_id)  # the live run is done here: the shadow and the paper entries below never stop it
-    sig = day.signal
+    if done is None:
+        day = run_day(env, lead, live_book, record.flows(live_book), warnings)
+        lines += go_live(lead, asof, rec_id, now, log)
+        path, sig, rebalance = commit(env, day, rec_id), day.signal, day.rebalance  # the live run is done here: the shadow and paper never stop it
+    else:  # an earlier run of the day wrote the live portfolio and stopped before it finished: keep it, do the rest
+        path, sig = risk / "signals" / f"signals_{asof}.json", done
+        rebalance = bool((sig["plan"] or {}).get("rebalance"))
+        lines.append(f"Resumed: run {sig['runId']} wrote the live signals and stopped before it finished; the parts it left are done now")
     if sig["strategyCheck"] is not None:
         report.partial = True
-    report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), rebalance=day.rebalance, signalsFile=f"signals/{path.name}",
-                        riskSells=len(sig["riskSells"]), strategy=lead.name)
-    if cfg["shadow"]["enabled"]:  # the shadow follows the live entry on its own simulated book, under the same review
+    report.block.update(lastGoodAsOf=asof, signals=len(sig["actions"]), rebalance=rebalance, signalsFile=f"signals/{path.name}",
+                        riskSells=len(sig["riskSells"]), strategy=lead.name, runId=sig["runId"])
+    if cfg["shadow"]["enabled"] and done is not None and written(shadow.root(cfg) / "signals" / f"signals_{asof}.json"):
+        lines.append("Shadow: written by the earlier run")
+    elif cfg["shadow"]["enabled"]:  # the shadow follows the live entry on its own simulated book, under the same review
         try:
             lines += run_shadow(env, lead, live_book, rec_id, shadow_start)
         except Exception as e:  # noqa: BLE001 - any failure of the shadow: reported, the live signals are written
@@ -600,6 +626,9 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
             report.partial = True
             lines.append(f"Shadow: FAILED ({paper_error(e)}); the live signals are written")
     for plan in papers:
+        if done is not None and written(plan.folder / "signals" / f"signals_{asof}.json"):
+            lines.append(f"Paper {plan.ref.label}: written by the earlier run")
+            continue
         try:
             pday, glines = run_paper(env, plan, rec_id)
             commit(env, pday, f"{rec_id}-signal")  # its fills' run row is rec_id's (shadow.apply)

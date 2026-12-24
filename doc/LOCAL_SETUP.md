@@ -131,6 +131,10 @@ uv run --project risk python -m risk status   # the accepted account version in 
 
 You place the orders by hand at the next open from the signal file, the risk manager's `RISK_*` sells included.
 
+A day of `app.live.run` is done once it writes `signals/finished_<day>.json` in the risk folder, after the live, shadow and paper
+signal files and the HTML page. If the run stops before that (killed, or the machine off), the next run of the day keeps the signal
+files already written and does the rest; `--force` reruns the whole day.
+
 Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` where a stage offers it (`--help` lists each stage's flags).
 Exit codes, and what to do for each: CLAUDE.md, [Exit codes](../CLAUDE.md#exit-codes).
 
