@@ -45,7 +45,7 @@ def unzip(payload: bytes, pick: Callable[[str], bool] | None = None) -> bytes:
 
 
 def csv_table(payload: bytes) -> tuple[list[str], list[dict[str, str]]]:
-    """(header, rows) of CSV text, rows as {column: text}, header and cell whitespace stripped (a port of app.risk.surveil.parse_rows)."""
+    """(header, rows) of CSV text, rows as {column: text}, header and cell whitespace stripped (a port of the old live surveillance stage's parse_rows)."""
     reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig")))
     rows = [{(k or "").strip(): (v or "").strip() for k, v in row.items() if k is not None} for row in reader]
     return [(c or "").strip() for c in reader.fieldnames or []], rows

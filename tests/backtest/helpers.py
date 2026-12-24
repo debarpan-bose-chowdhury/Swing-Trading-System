@@ -23,16 +23,15 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from app.analyst import common, signals
+from app.analyst import signals
 from app.analyst.common import Report
-from app.risk import common as risk_common
-from app.risk import shadow
 from app.shared.clock import IST
 from app.shared.market import COLS, INDEX_NAMES
+from app.strategy import configs
 from app.strategy.live_rules import LiveRules
 from backtest import data as bt_data
 from backtest import pit, surv_proxy
-from backtest.engine import clock, loop
+from backtest.engine import clock, loop, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
@@ -43,10 +42,13 @@ from marketdata.core.models import BAR_COLS, Action, Instrument
 from marketdata.storage import migrations
 from marketdata.storage.duckdb_store import Store as MarketStore
 from portfolio.sim import SimLedger
+from risk.core.account import Account, parse_account
 
 REPO = Path(__file__).resolve().parents[2]
-APP_CFG = common.load_config()  # read before the tests change the working directory
-RISK_CFG = risk_common.load_config("run")
+RISK_CFG, APP_CFG = configs.build(configs.default_values(LiveRules))  # live_rules' configs, read before the tests change the working directory
+LIVE = json.loads((REPO / "app/config/live.json").read_text(encoding="utf-8"))
+LIVE_SETTINGS = {"shadow": {"carryOverDays": LIVE["shadow"]["carryOverDays"]}, "evaluator": LIVE["evaluator"]}  # backtest.config.live_settings()
+CARRY_OVER_DAYS = LIVE_SETTINGS["shadow"]["carryOverDays"]
 META = (REPO / "app/config/config.json").read_text(encoding="utf-8")
 LOG = logging.getLogger("test.world")
 NOW = datetime(2026, 9, 25, 21, 30, tzinfo=IST)
@@ -55,6 +57,16 @@ CAPITAL = 700000.0
 END = object()  # Engine.new: run to self.end (None runs to the data's last session)
 LISTED = "2000-01-01"  # every stock Market writes is listed then (older than the live filter's minInceptionDays)
 CAP_FLOOR = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap inside each live bucket of app/config/config.json
+ACCOUNT_FILE = REPO / "backtest/config/accounts/default.json"  # the backtest's default account (Deba's numbers)
+ACCOUNT_DOC = json.loads(ACCOUNT_FILE.read_text(encoding="utf-8"))
+
+
+def account(**changes) -> Account:
+    """The default backtest account with top-level keys replaced (camelCase, as in the file)."""
+    return parse_account(json.dumps({**copy.deepcopy(ACCOUNT_DOC), **changes}))
+
+
+LOOSE_MIN = {"newInr": 1, "adjustInr": 1, "newPctOfNav": 0.000001, "adjustPctOfNav": 0.000001}  # a minimum order of one rupee
 
 
 def repo_config() -> dict:
@@ -62,14 +74,16 @@ def repo_config() -> dict:
     with today's names: the synthetic trees have no point-in-time layer, and the shipped default is the point-in-time universe."""
     from backtest import config
     cfg = json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8"))
+    cfg["tax"]["schedule"].append(config.current_tax_row(REPO / "app/config/live.json"))  # as config.load() does
     cfg["universe"]["mode"] = "today"
+    cfg["account"] = str(REPO / cfg["account"])  # the tests run in a temp working directory
     config.validate(cfg)
     return cfg
 
 
 class PitStore:
     """The engine's store before backtest.engine.feed.AsOfStore, kept as the oracle it is checked against: a drop-in for the Store
-    that app.risk.common.history reads, whose fresh tier is the whole history up to `asof` and whose archive is always empty."""
+    that app.strategy.context.history reads, whose fresh tier is the whole history up to `asof` and whose archive is always empty."""
 
     def __init__(self, data: pit.PitData):
         self.data, self.asof = data, None
@@ -223,7 +237,7 @@ def use_market(case: unittest.TestCase, home: Path) -> Market:
 def bt_config(app_config: str = "app/config", mode: str = "today") -> dict:
     """The parts of a backtest config backtest.data.load_pit reads."""
     return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None},
-            "paths": {"appConfig": app_config}, "overrides": {}}
+            "paths": {"appConfig": app_config}, "overrides": {}, "strategy": {"name": "live_rules", "singlePath": True}}
 
 
 class TreeCase(unittest.TestCase):
@@ -333,27 +347,30 @@ class World(unittest.TestCase):
 
 
 class Engine(World):
-    """The synthetic world plus a risk config whose files live in the temp working directory, and new(): the new engine with compat
-    components (the per-bucket window unless single_path, SimLedger paise=False, every execution model off, compat sessions)."""
+    """The synthetic world plus live_rules' risk config, and new(): the new engine with compat
+    components (the per-bucket window unless single_path, SimLedger paise=False, every execution model off unless models, compat sessions)."""
 
     def setUp(self):
         super().setUp()
-        Path("config/analyst.json").write_text(json.dumps(self.cfg), encoding="utf-8")
-        Path("config/indices.json").write_text(json.dumps({"indices": ["^NSEI"]}), encoding="utf-8")
         self.risk = copy.deepcopy(RISK_CFG)
-        self.risk["paths"].update(risk="data/risk", analystConfig="config/analyst.json", metadataConfig="config/config.json",
-                                  calendar="config/cal.json", indices="config/indices.json")
-        risk_common.validate(self.risk, "run")
+        configs.validate_risk(self.risk)
+        self.account = account()
         self.start, self.end = self.days[400], self.days[560]  # the rising market turns down inside this window
 
+    def loop_kw(self, acct: Account | None = None) -> dict:
+        """loop.run's risk manager arguments: the case's account (or acct) and the analyst cost model."""
+        return {"account": acct or self.account, "charges": risk_facts.Charges(self.risk["costs"])}
+
     def new(self, data: pit.PitData | None = None, *, single_path: bool = False, end=END, divs=None, haircut: float = 0.0,
-            grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None) -> tuple[loop.Result, SimLedger]:
+            grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None, surveillance=None,
+            acct: Account | None = None, models: Models | None = None) -> tuple[loop.Result, SimLedger]:
         data = data or self.data
         feed, cal = Feed(data), self.md.calendar()
         ledger = SimLedger(CAPITAL, paise=False)
-        broker = Broker(shadow.carry_over_days(self.risk), Models(self.risk["costs"]))
-        strategy = strategy or LiveRules(self.risk, self.cfg, restart_after, single_path)
+        broker = Broker(CARRY_OVER_DAYS, models or Models(self.risk["costs"]))
+        strategy = strategy or LiveRules(self.risk, self.cfg, single_path)
         sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end, compat=True)
-        r = loop.run(feed, strategy, broker, ledger, sessions, divs, surv_proxy.no_surveillance, cal, delist_grace=grace, haircut=haircut,
-                     keep_signals=keep_signals)
+        r = loop.run(feed, strategy, broker, ledger, sessions, divs, surveillance or surv_proxy.no_surveillance, cal,
+                     account=acct or self.account, charges=risk_facts.Charges(self.risk["costs"]), delist_grace=grace, haircut=haircut,
+                     restart_after=restart_after, keep_signals=keep_signals)
         return r, ledger

@@ -14,7 +14,13 @@ holds the old engine's fills for tests/backtest/engine/test_broker.py):
 With the volume cap or a circuit lock on, what execute held back is a remainder: it keeps its parent's submit date (and so expires
 with it) and is exempt from the last-fill skip, but still fills at most once per ticker and side per session. A new order for the
 same ticker and side replaces it, so a STOP re-issued every day never adds to an unfilled remainder; a sell remainder is dropped
-once nothing is held. Two submitted orders for the same ticker and side, neither a remainder, coexist as today (the skip rule picks).
+once nothing is held. Through submit alone, two orders for the same ticker and side, neither a remainder, coexist as in the old
+engine (the skip rule picks; test_broker's parity tests hold that).
+
+The backtest loop goes further, as the live owner places each day's orders from that day's reviewed signal only: after each fill it
+takes every pending order (pending()), drops those a new order of the same ticker and side replaces (plain or remainder), has the
+risk manager review the rest together with the new orders, and puts back only what the review approved (requeue()): each at its
+reviewed quantity with its own submit date (its expiry), execution date and remainder flag; the refused ones are gone.
 """
 
 import math
@@ -52,9 +58,12 @@ class FillLedger(Protocol):
     def apply(self, fill: dict, reason: str) -> None: ...
 
 
-@dataclass
-class _Entry:
-    asof: str  # the session that submitted it (a remainder keeps its parent's)
+@dataclass(frozen=True)
+class Pending:
+    """One queued order: the session that submitted it (a remainder keeps its parent's, and so its expiry), the first session it may
+    fill on, the order and whether it is what execute held back of an earlier fill."""
+
+    asof: str
     execution_date: str
     order: Order
     remainder: bool = False
@@ -63,7 +72,7 @@ class _Entry:
 class Broker:
     def __init__(self, lifetime_days: int, models: Models, adv_days: int = 20):
         self.lifetime_days, self.models, self.adv_days = lifetime_days, models, adv_days
-        self._queue: list[_Entry] = []
+        self._queue: list[Pending] = []
 
     def submit(self, asof: str, execution_date: str, orders: list[Order]) -> None:
         """Queue a session's orders; each replaces any pending remainder of the same ticker and side.
@@ -72,7 +81,16 @@ class Broker:
         the next one): the remainder then sells or buys nothing in the sessions before that date."""
         new = {(o.ticker, o.side) for o in orders}
         self._queue = [e for e in self._queue if not (e.remainder and (e.order.ticker, e.order.side) in new)]
-        self._queue += [_Entry(asof, execution_date, o) for o in orders]
+        self._queue += [Pending(asof, execution_date, o) for o in orders]
+
+    def pending(self) -> list[Pending]:
+        """The queue as it stands, oldest submission first (a copy: change it through requeue)."""
+        return list(self._queue)
+
+    def requeue(self, pending: list[Pending]) -> None:
+        """Replace the queue with `pending` (a review's result: pending() entries kept, possibly at a lower quantity), in that order.
+        New orders still come in through submit."""
+        self._queue = list(pending)
 
     def open_orders(self) -> list[Order]:
         """The orders still queued (remainders with their remaining qty), oldest submission first."""
@@ -85,7 +103,7 @@ class Broker:
         day = date.fromisoformat(asof)
         warnings: list[str] = []
         filled: set[tuple[str, str]] = set()
-        keep: list[_Entry] = []
+        keep: list[Pending] = []
         for e in self._queue:
             if (day - date.fromisoformat(e.asof)).days > self.lifetime_days:
                 continue  # expired
@@ -113,7 +131,7 @@ class Broker:
                 ledger.apply({**fill, "ticker": o.ticker, "bucket": o.bucket, "side": o.side, "date": asof}, o.reason)
                 filled.add(key)
             if remaining > 0:
-                keep.append(_Entry(e.asof, e.execution_date, replace(o, qty=remaining), remainder=True))
+                keep.append(Pending(e.asof, e.execution_date, replace(o, qty=remaining), remainder=True))
             elif fill is None:
                 keep.append(e)  # nothing filled and nothing held back (no open, no cash, nothing held): retried as today
         self._queue = keep

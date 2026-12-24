@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.cli import Gate
-from app.risk.common import iso
+from app.shared.clock import iso
 from backtest import data as bt_data
 from backtest import parity
 from marketdata.core.models import Action
@@ -116,8 +116,7 @@ class OnTheSyntheticWorld(World):
         err = io.StringIO()
         out = self.root / "out"  # the temp directory, never the checkout
         with (patch.object(parity.config, "load", return_value={"paths": {"data": str(out)}, "universe": {}}),
-              patch.object(parity.analyst_common, "load_config", return_value=self.cfg),
-              patch.object(parity.risk_common, "load_config", return_value={"paths": {"risk": str(self.root / "data/risk")}}),
+              patch.object(parity, "live_configs", return_value=(self.cfg, {"paths": {"risk": str(self.root / "data/risk")}})),
               patch.object(parity.bt_data, "load_pit", return_value=self.data), patch.object(parity, "live_replay", side_effect=KeyError("x")),
               contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err)):
             code = parity.main(["--targets", "--recent", "1", "--spread", "0"])
@@ -159,6 +158,17 @@ class OnTheSyntheticWorld(World):
         row = parity.check_signals(rcfg, self.tg, cal)["rows"][0]
         self.assertEqual(row["status"], "DIFF")
         self.assertGreaterEqual(len(row["detail"]), 3)
+
+    def test_caps_of_schema_1_files_with_no_ladder_cap_and_of_schema_2_files(self):
+        """A schema-1 file written while the live run had no risk manager carries ladderCap null (it was a TypeError); a schema-2
+        file's finalCap is the lower of regimeCap and the review's invested cap, never above the drawdown cap."""
+        self.assertEqual(parity.cap_problems({"exposure": {"regimeCap": 0.8, "ladderCap": None, "finalCap": 0.8}}), [])
+        self.assertEqual(len(parity.cap_problems({"exposure": {"regimeCap": 0.8, "ladderCap": None, "finalCap": 0.7}})), 1)
+        two = {"schemaVersion": 2, "exposure": {"regimeCap": 1.0, "ladderCap": 0.9, "finalCap": 0.6}, "limits": {"investedCapPct": 0.6}}
+        self.assertEqual(parity.cap_problems(two), [])
+        self.assertEqual(len(parity.cap_problems({**two, "exposure": {**two["exposure"], "finalCap": 0.9}})), 1)
+        self.assertEqual(len(parity.cap_problems({**two, "limits": {"investedCapPct": 0.95}, "exposure": {**two["exposure"], "finalCap": 0.95}})), 1)
+        self.assertEqual(len(parity.cap_problems({"schemaVersion": 2, "exposure": {"regimeCap": 1.0, "ladderCap": None, "finalCap": 1.0}})), 1)
 
     def test_summarize_lists_only_the_non_matches(self):
         lines = parity.summarize(

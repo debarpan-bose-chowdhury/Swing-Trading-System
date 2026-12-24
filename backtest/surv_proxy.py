@@ -5,7 +5,7 @@ Two flags per ticker and day, on the stored (split-adjusted) series:
   asm  - repeated circuit-like days: >= minHits days in the last `window` with |close-to-close move| >= movePct and a
          high-low range <= rangePct (the price barely traded away from where it locked). Blocks new buys and warns.
   t2t  - thin trading: the median daily traded value (close x volume) over `window` days is below minValueInr. As in live, a
-         held name on the T2T list is exited (risk.json surveillance.exitOn).
+         held name on the T2T list is sold by the risk manager (account.json surveillance.exitOn).
 GSM is not proxied: it is a regulatory judgement with no price signature.
 Every threshold ships unset (null). The proxy runs only once they are filled, and every report labels it a PROVISIONAL proxy.
 
@@ -24,7 +24,7 @@ import pandas as pd
 
 from app import cli
 from app.fileio import read_json, write_text_atomic
-from app.risk.surveillance import lists
+from app.live.surveillance import lists
 from backtest import config, pit
 from marketdata.api import MarketData
 
@@ -81,7 +81,7 @@ def surveillance_for(data: pit.PitData, cfg: dict) -> Callable[[str], dict]:
 
 
 def stored_lists(md: MarketData) -> dict[str, dict]:
-    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (app.risk.surveillance.lists), each
+    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (app.live.surveillance.lists), each
     stock named as it was on that day. Walked back from the newest day, one stored day a view: a stored day holds all four lists, so
     a list whose newest rows are older was empty that day."""
     out, view = {}, md

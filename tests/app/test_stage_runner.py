@@ -21,16 +21,20 @@ from unittest.mock import patch
 
 from app.analyst import common as analyst_common
 from app.cli import Gate
-from app.risk import common as risk_common
+from app.live import common as live_common
 from app.shared import market
 from app.stage import IST
+from app.strategy import configs
+from app.strategy import values as strategy_values
+from app.strategy.live_rules import LiveRules
 from portfolio.api import Busy as RecordBusy
+from tests.app.strategy_helpers import accept_live
 from tests.app.test_analyst_signals import FRIDAY
 from tests.app.test_analyst_signals import Env as SignalsEnv
 from tests.pids import dead_pid
 
 REPO = Path(__file__).resolve().parents[2]
-SHIPPED = ["analyst.json", "config.json", "risk.json", "indices.json", "cash_flows.csv", "seed_positions.csv"]
+SHIPPED = ["analyst.json", "config.json", "live.json", "indices.json", "cash_flows.csv", "seed_positions.csv"]
 
 
 def main(module: str, *argv: str, now: datetime | None = None) -> tuple[int, str, str]:
@@ -85,7 +89,9 @@ class ShippedConfig(unittest.TestCase):
         conf = self.root / "app/config"
         overlay.write_text(json.dumps({"seedFile": str(conf / "seed_positions.csv"), "cashFlowsFile": str(conf / "cash_flows.csv"),
                                        "costsFile": str(conf / "analyst.json")}), encoding="utf-8")
-        env = patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf")})
+        accept_live(self.root / "riskhome")  # the Analyst's signals stage reads the accepted live values
+        env = patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf"),
+                                      "RISK_HOME": str(self.root / "riskhome")})
         env.start()
         self.addCleanup(env.stop)
 
@@ -106,24 +112,24 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
         self.assertEqual(code, 1)
         self.assertIn("analyst.json still has placeholders: true", err)
 
-    def test_risk_run_check_reads_cash_flows(self):
+    def test_live_run_check_reads_cash_flows(self):
         """--check reads the portfolio's cash-flow file as its sync will (a header-only file is fine until the first sync)."""
         flows = self.root / "app/config/cash_flows.csv"
         overlay = self.root / "portfolio.json"
         overlay.write_text(json.dumps({"cashFlowsFile": str(flows)}), encoding="utf-8")
         with patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf")}):
-            self.assertEqual(main("app.risk.run", "--check")[0], 0)
+            self.assertEqual(main("app.live.run", "--check")[0], 0)
             flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
-            self.assertEqual(main("app.risk.run", "--check")[0], 0)
+            self.assertEqual(main("app.live.run", "--check")[0], 0)
             flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
-            code, _, err = main("app.risk.run", "--check")
+            code, _, err = main("app.live.run", "--check")
             self.assertEqual(code, 1)
             self.assertIn("OPENNING", err)
-            self.assertEqual(main("app.risk.evaluate", "--check")[0], 0)  # the other risk stages do not read it
+            self.assertEqual(main("app.report.evaluate", "--check")[0], 0)  # the other risk stages do not read it
 
     def test_check_writes_nothing(self):
         before = tree(self.root)
-        for module in ("app.analyst.signals", "app.risk.run", "app.risk.evaluate", "app.risk.surveillance"):
+        for module in ("app.analyst.signals", "app.live.run", "app.report.evaluate", "app.live.surveillance"):
             main(module, "--check")
         self.assertEqual(tree(self.root), before)
 
@@ -187,7 +193,7 @@ class GatesExit3(ShippedConfig):
             raise Gate("not ready")
 
         for common, stage, folder, status in ((analyst_common, "signals", "analyst", "analyst_status.json"),
-                                              (risk_common, "run", "risk", "risk_status.json")):  # fmt: skip
+                                              (live_common, "run", "risk", "risk_status.json")):  # fmt: skip
             with self.subTest(stage), patch("app.shared.mailer.send") as send, contextlib.redirect_stdout(io.StringIO()), \
                     self.assertRaises(SystemExit) as cm:  # fmt: skip
                 common.run_stage(stage, gate, [])
@@ -205,7 +211,7 @@ class TheRecordsLockIsBusy(ShippedConfig):
         def busy(*a):
             raise RecordBusy("the portfolio record is busy")
 
-        for common, stage in ((analyst_common, "signals"), (risk_common, "run")):
+        for common, stage in ((analyst_common, "signals"), (live_common, "run")):
             with self.subTest(stage), patch("app.shared.mailer.send") as send, contextlib.redirect_stdout(io.StringIO()), \
                     self.assertRaises(SystemExit) as cm:  # fmt: skip
                 common.run_stage(stage, busy, [])
@@ -220,7 +226,13 @@ class ReplayIsReadOnly(SignalsEnv):
         super().setUp()
         self.small_cap({"FAST": (3.0, 1e7, FRIDAY), "MID": (2.0, 1e7, FRIDAY)})
         (self.root / "app/config").mkdir(parents=True)
-        (self.root / "app/config/analyst.json").write_text(json.dumps(self.cfg), encoding="utf-8")
+        risk = configs.default_values(LiveRules)["risk"]  # live_rules' risk settings (a replay reads only the selection)
+        base = strategy_values.remove(risk, self.cfg, LiveRules)[1]
+        (self.root / "app/config/analyst.json").write_text(json.dumps(base), encoding="utf-8")  # analyst.json's own settings
+        accept_live(self.root / "riskhome", strategy_values.split(risk, self.cfg, LiveRules))  # the test's selection, accepted
+        home = patch.dict(os.environ, {"RISK_HOME": str(self.root / "riskhome")})
+        home.start()
+        self.addCleanup(home.stop)
         md = self.store()  # the replay opens the default store: point MARKETDATA_HOME at this one
         env = patch.dict(os.environ, {"MARKETDATA_HOME": str(md._shared.home)})
         env.start()

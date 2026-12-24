@@ -105,12 +105,6 @@ class PortfolioView:
     def nav(self) -> float:
         return self.positions_value + self.cash
 
-    @property
-    def drawdown_from_peak(self) -> float | None:
-        if self.twr_index is None or not self.peak_index:
-            return None
-        return self.twr_index / self.peak_index - 1
-
     def realised_pnl(self, since: str | None = None) -> float:
         """The strategy part's realised P&L after both sides' charges, of sales on or after since."""
         return float(sum(p for d, part, p, _ in self._realised if part == "strategy" and (since is None or d >= since)))

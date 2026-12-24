@@ -13,7 +13,7 @@ from unittest import mock
 
 import pandas as pd
 
-from app.analyst import common, signals
+from app.analyst import signals
 from app.analyst.common import Report
 from app.cli import Gate
 from app.shared.clock import IST
@@ -23,9 +23,10 @@ from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store.sqlite import SqliteStore
 from tests.app.store_helpers import make_store, status_sessions
+from tests.app.strategy_helpers import live_configs
 
 LOG = logging.getLogger("test.signals")
-CFG = common.load_config()  # read before the tests change the working directory
+CFG = live_configs()[1]  # read before the tests change the working directory
 CAPS = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap in each of config.json's buckets
 META = Path("app/config/config.json").read_text(encoding="utf-8")
 FRIDAY = "2026-09-25"
@@ -140,7 +141,7 @@ class TargetsTests(Env):
         self.assertEqual((t["buckets"]["LargeCap"]["universeFile"], t["buckets"]["LargeCap"]["universeSymbols"]), (FRIDAY, ["LAX"]))
         self.assertEqual(t["buckets"]["LargeCap"]["selected"], [])  # composition weight 0: no selection
         self.assertEqual(t["composition"], {"LargeCap": 0, "MidCap": 0, "SmallCap": 1})
-        self.assertEqual(t["limits"], {"maxPositionDrawdownPct": 0.17, "maxPortfolioDrawdownPct": 0.5})
+        self.assertNotIn("limits", t)  # analyst.json holds no drawdown limits: the account's drawdown rule is account.json's
         self.assertEqual(t["delta"], {"available": False, "drop": []})  # the Ledger has not run
         self.assertIsNone(small["selected"][0]["status"])
         self.assertGreater(small["selected"][0]["estRoundTripCostInr"], 0)
@@ -148,6 +149,17 @@ class TargetsTests(Env):
         self.assertTrue((self.analyst / "regime/regime_history.csv").exists())
         self.assertEqual((report.block["selectedCount"], report.block["targetsFile"]), (2, f"targets/targets_{FRIDAY}.json"))
         self.assertTrue(any("holdings unavailable" in line for line in report.lines))
+
+    def test_the_target_file_records_the_accepted_account_version_it_was_built_from(self):
+        """The signals stage's config carries the accepted account {version, sha256} (common.stage_config); the file records it,
+        so the live run can warn when it runs under another version. Outside the stage (no account in the config) it is null."""
+        account = {"version": 3, "sha256": "ab" * 32}
+        self.cfg["account"] = account
+        self.run_signals()
+        self.assertEqual(self.targets()["account"], account)
+        del self.cfg["account"]
+        self.run_signals(force=True)
+        self.assertIsNone(self.targets()["account"])
 
     def test_delta_keep_add_drop_capital_and_costs(self):
         self.ledger([("FAST", 10, 300.0), ("OLDHOLD", 20, 50.0), ("LAX", 5, 400.0)], untracked=["ABCD"])

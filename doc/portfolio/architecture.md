@@ -7,8 +7,9 @@ are in the [decision records](adr/).
 
 `portfolio/` is the only code that books a fill, a lot, cash, a corporate action, realised or unrealised P&L, a NAV row or
 an open order, for the live account, the shadow portfolio and the backtest. It replaced three book-keepers: the analyst's
-CSV ledger and journal, the risk run's cash and the shadow's own files, and the backtest's in-memory ledger and lot matcher.
-Any strategy reads it through a read-only view; strategy rules (stops, cooldown, ladder, deferrals) stay with the strategy.
+CSV ledger and journal, the old risk run's cash and the shadow's own files, and the backtest's in-memory ledger and lot matcher.
+Any strategy reads it through a read-only view; strategy rules (stops, cooldown, deferrals) stay with the strategy, and the account's limits (the drawdown cap among them) with the
+risk manager (`doc/risk/`).
 
 ## 2. Layout
 
@@ -55,7 +56,7 @@ portfolio/
   formula are checked against the originals (`tests/hpo/test_fileio_contract.py`, `tests/app/test_conventions.py`).
 - `app/`, `backtest/` and `hpo/` reach the portfolio through `portfolio.api`, its adapters, `portfolio.sim` and the pure
   core, never its store, services or config (`tests/app/test_conventions.py`, `test_layers`). In the live app,
-  `app.shared.record` is the one module that turns the record into the frames the risk run and the evaluator read.
+  `app.shared.record` is the one module that turns the record into the frames the live run and the evaluator read; the risk manager reads it through `portfolio.api` in its adapters.
 - No new package: SQLite is in the standard library. Its own environment pins the root lock's versions.
 
 ## 4. The events
@@ -73,7 +74,7 @@ BROKER_AVG, ESTIMATED, UNKNOWN, STORE_ACTION, MANUAL, SIMULATED), a key unique w
 | `Move` | Lots move between parts, oldest first, with their dates and cost; an external flow of shares at the day's close |
 | `WriteOff` | A delisted holding sold at its last close less a haircut, no charges |
 | `Correct` | An ESTIMATED sale's price or day replaced; its pieces recomputed |
-| `Intent` | An open order a strategy wants; routes the next fills; expires after its execution date by the strategy's own carry-over (risk.json `shadow.carryOverDays`) |
+| `Intent` | An open order a strategy wants; routes the next fills; expires after its execution date by the live stage's carry-over (`app/config/live.json` `shadow.carryOverDays`) |
 | `Reverse` | Earlier events stop counting (a forced rerun of a day reverses that day's Intents, Valued and simulated fills) |
 | `Valued` | The day's NAV row: closes, positions value, NAV, flow, TWR index |
 
@@ -143,23 +144,24 @@ that the lot quantities add up to the position after every session.
    day checked, never an event; skipped when the tradebook did not come. It never changes the run's status.
 8. Append everything with the run row and a snapshot; then exports, backup and housekeeping.
 
-The risk run's gate reads the newest sync run row: it waits until the sync for its day is ok or partial.
+The live run's gate reads the newest sync run row: it waits until the sync for its day is ok or partial.
 
 ## 7. Who reads and writes it
 
 | Caller | Portfolio | Reads | Writes |
 |---|---|---|---|
 | `python -m portfolio sync` (scheduled) | `live` | the book, open orders | fills, actions, flows, adjustments |
-| `app.risk.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents and the day's Valued |
-| `app.risk.shadow` | `shadow` | its book | its start, simulated fills and the store's actions |
+| `app.live.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents, the day's Valued and the go-live (ADR 0013) |
+| `app.live.shadow` | `shadow`, `paper-<strategy>` | its book | its start (a paper portfolio's from its `startCapitalInr`), simulated fills and the store's actions |
+| the risk manager (`risk.adapters.portfolio`) | `live`, `shadow`, `paper-<strategy>` | the strategy part's NAV, cash, quantities, own tickers and index as of the day | nothing |
 | `app.analyst.signals` | `live` | the strategy part | nothing |
-| `app.risk.evaluate` | `live` | realised pieces, fills, the book | nothing |
+| `app.report.evaluate` | `live` | realised pieces, fills, the book | nothing |
 | the backtest (`portfolio.sim.SimLedger`) | a book per run, with no store | its book | its fills, dividends, write-offs |
 
 ## 8. WAF and SOLID
 
 - **Reliability:** one transaction per run; idempotent keys; reruns by reversal; snapshots checked against a replay on every
-  append; backups; a failed fetch makes a partial run, never a half-written one; the risk run waits for a good sync.
+  append; backups; a failed fetch makes a partial run, never a half-written one; the live run waits for a good sync.
 - **Security:** the broker client has no order, GTT or portfolio-write call (a test lists its routes); secrets only from the
   environment or `credentials.env`, never logged or stored; the record lives outside the repository and OneDrive; input
   files parsed strictly; SQL only with bound parameters.

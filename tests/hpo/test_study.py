@@ -7,7 +7,7 @@ import pytest
 from hpo.core.objectives import DEFAULT_CAPS, GOALS, score
 from hpo.core.study import MAX_PARAMS, MAX_TRIES, MAX_WORKERS, SAMPLERS, StudyError, StudySpec, load_study
 
-BASE = {"name": "live_rules_sizing_v1", "strategy": "live_rules", "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 6000}}, "tries": 120}
+BASE = {"name": "live_rules_core_v1", "strategy": "live_rules", "params": {"selector.minAdvCr": {"low": 5, "high": 15}}, "tries": 120}
 
 
 @pytest.fixture(autouse=True)
@@ -40,8 +40,8 @@ def test_study_defaults(tmp_path):
     assert isinstance(spec, StudySpec)
     assert (spec.goal, spec.sampler, spec.caps, spec.seed, spec.workers) == ("windows.medianExcess", "tpe", DEFAULT_CAPS, 0, 1)
     assert spec.overlays == ()
-    assert (spec.name, spec.strategy, spec.tries) == ("live_rules_sizing_v1", "live_rules", 120)
-    assert spec.params == {"sizing.minNewOrderInr": {"low": 2000, "high": 6000}}
+    assert (spec.name, spec.strategy, spec.tries) == ("live_rules_core_v1", "live_rules", 120)
+    assert spec.params == {"selector.minAdvCr": {"low": 5, "high": 15}}
     assert spec.engine is None  # not named: the CLI picks its default engine
 
 
@@ -49,7 +49,7 @@ def test_study_full(tmp_path):
     data = {
         **BASE,
         "overlays": ["backtest/config/compare/pit_0.json"],
-        "params": {"sizing.minNewOrderInr": {"low": 2000, "high": 6000}, "selector.lookback.BULL": {}},
+        "params": {"selector.minAdvCr": {"low": 5, "high": 15}, "selector.lookback.BULL": {}},
         "goal": "postTax.ulcerIndex",
         "caps": {"postTax.maxDrawdown": {"min": -0.35}, "postTax.cagr": {"min": 0.0, "max": 1.0}},
         "sampler": "cmaes",

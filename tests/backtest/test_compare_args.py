@@ -14,7 +14,7 @@ ABLATE = Path(__file__).resolve().parents[2] / "backtest/config/ablate"
 
 def test_compare_args(tmp_path):
     cases = run.compare_cases([str(ABLATE)])
-    assert [Path(c).stem for c in cases] == ["cash_in_bear", "half_slippage", "no_heat_cap", "no_ladder", "no_ladder_no_stops", "no_stops",
+    assert [Path(c).stem for c in cases] == ["cash_in_bear", "half_slippage", "no_drawdown", "no_drawdown_no_stops", "no_heat_cap", "no_stops",
                                              "same_strategy_12_1", "shipped"]
     one = str(ABLATE / "no_stops.json")
     assert run.compare_cases([one, str(ABLATE)]) == [one, *cases]  # files and folders, in the order given

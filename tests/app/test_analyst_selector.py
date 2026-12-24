@@ -9,11 +9,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.analyst import common, rankers, selector
+from app.analyst import rankers, selector
 from marketdata.core.models import Action
 from tests.app.store_helpers import bars, make_store, weekdays
+from tests.app.strategy_helpers import live_configs
 
-CFG = common.load_config()
+CFG = live_configs()[1]
 CFG_META = json.loads(Path(CFG["paths"]["metadataConfig"]).read_text(encoding="utf-8"))
 RD = "2026-10-02"
 STRATEGY = {"top_n": 3, "lookback": 20, "stock_trend_ma": 50}

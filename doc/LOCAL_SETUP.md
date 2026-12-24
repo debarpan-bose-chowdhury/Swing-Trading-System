@@ -1,8 +1,9 @@
 # Running Swing-Trading-System locally (no Docker)
 
 This system is a set of batch jobs. The market data module (`python -m marketdata <command>`) keeps every price, list and
-calendar in one DuckDB file in `MARKETDATA_HOME`; the Analyst and Risk Manager stages (`python -m app.<package>.<stage>`) read
-it and write flat files under `app/data/`. There is no queue. The only long-running process is an optional HTTPS
+calendar in one DuckDB file in `MARKETDATA_HOME`; the Analyst and live stages (`python -m app.<package>.<stage>`) read
+it and write flat files under `app/data/`, every order reviewed by the risk manager (`python -m risk`) against your `account.json`
+in `RISK_HOME`. There is no queue. The only long-running process is an optional HTTPS
 health endpoint used by CI. Everything below runs from the **repository root**, because config and data
 paths are relative.
 
@@ -44,9 +45,11 @@ source .venv/bin/activate          # cmd: .venv\Scripts\activate.bat; or prefix 
 uv run pytest tests/app             # offline: NSE and the broker are faked (the same in cmd)
 uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio -q   # offline: the broker is faked
 uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q
+uv run --project risk pytest -c risk/pyproject.toml tests/risk -q   # offline
 uv run --project portfolio python -m portfolio check || echo "FAILED: portfolio"
+uv run --project risk python -m risk check || echo "FAILED: risk"   # needs RISK_HOME (section 5)
 for m in app.analyst.signals \
-         app.risk.run app.risk.surveillance app.risk.evaluate; do
+         app.live.run app.live.surveillance app.report.evaluate; do
   python -m $m --check || echo "FAILED: $m"
 done
 ```
@@ -55,10 +58,11 @@ The same check loop in cmd (in a `.bat` file, write `%%m` for `%m`):
 
 ```bat
 python -m portfolio check || echo FAILED: portfolio
-for %m in (app.analyst.signals app.risk.run app.risk.surveillance app.risk.evaluate) do @python -m %m --check || echo FAILED: %m
+python -m risk check || echo FAILED: risk
+for %m in (app.analyst.signals app.live.run app.live.surveillance app.report.evaluate) do @python -m %m --check || echo FAILED: %m
 ```
 
-`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.risk.run`: `cash_flows.csv`) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
+`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.live.run`: `cash_flows.csv`) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
@@ -80,13 +84,17 @@ Windows). The store refuses a home inside the repo.
 Set `PORTFOLIO_HOME` the same way for the portfolio record (default `~/.portfolio` on Linux, `C:\Portfolio` on Windows); it too
 must be outside OneDrive and outside the repo (`doc/portfolio/guide.md` section 2).
 
+Set `RISK_HOME` for the risk manager (no default: `setx RISK_HOME C:\Risk` in cmd, then a new window). It holds `account.json`,
+the strategies' values files and `risk.sqlite`, and must be outside OneDrive and outside the repo (`doc/risk/guide.md` section 3).
+Signals and the live run refuse to start without it.
+
 ## 6. Configure (`app/config/`)
 
 1. `analyst.json`: the committed file holds the owner's values. Check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
-2. `risk.json`: check the limits against your capital (minimum order, name caps, heat cap). Its `surveillance.sources` is no longer read: the lists come from the market data store.
+2. In `RISK_HOME`: write `account.json` (your limits: minimum order, name caps, heat cap, drawdown rule) and `values\live_rules.json` (copy `app/strategy/live_rules/values.json`), then `uv run --project risk python -m risk accept` (`doc/risk/guide.md` sections 4 to 7). `app/config/live.json` holds the live stage's own settings (gate, shadow, evaluator, tax rates).
 3. `cash_flows.csv`: header-only; add an `OPENING` row before the first portfolio sync. Header: `date,type,amount_inr,note`.
 4. `seed_positions.csv`: add existing holdings if any, with `part` `own` on the ones that are not the strategy's (`doc/portfolio/guide.md` section 4).
-5. `mail.*` in `analyst.json` and `risk.json`, and in a market data overlay file named by `MARKETDATA_CONFIG` (`doc/marketdata/guide.md` section 11): optional.
+5. `mail.*` in `analyst.json` (the live stage and the portfolio sync mail there too), and in a market data overlay file named by `MARKETDATA_CONFIG` (`doc/marketdata/guide.md` section 11): optional.
 
 ## 7. Run the pipeline
 
@@ -98,14 +106,17 @@ uv run --project marketdata python -m marketdata backfill   # ONE-TIME, slow, re
 uv run --project marketdata python -m marketdata update     # daily, after 20:00 IST (catches up missed days)
 uv run --project marketdata python -m marketdata status     # what is stored and why it is behind
 
-# Risk / analyst
+# Portfolio, analyst, live stage and risk manager
 python -m portfolio sync               # the daily broker sync; needs ANGEL_* (read-only broker client); scheduled by: python -m portfolio schedule --install
 python -m portfolio status              # the record: last sync, both parts, cash, whether it verifies
-python -m app.risk.surveillance         # daily, after the update
+python -m app.live.surveillance         # daily, after the update
 python -m app.analyst.signals           # Fridays
-python -m app.risk.run
-python -m app.risk.evaluate
+python -m app.live.run                  # daily: the strategy decides, the risk manager reviews
+python -m app.report.evaluate
+uv run --project risk python -m risk status   # the accepted account version in force
 ```
+
+You place the orders by hand at the next open from the signal file, the risk manager's `RISK_*` sells included.
 
 Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals: no lock, log file, status or mail).
 Exit codes, and what to do for each: CLAUDE.md, [Exit codes](../CLAUDE.md#exit-codes).
@@ -135,7 +146,7 @@ Claude reads `CLAUDE.md` (commands, order, gotchas) and `.claude/settings.json` 
 
 - "Run the market data update and summarise `marketdata status`."
 - "Run analyst signals with `--as-of 2026-09-25` and explain the targets."
-- "Run risk surveillance and tell me why any buys are blocked."
+- "Run the live surveillance stage and tell me why any buys are blocked."
 - "Run the tests and fix any failures."
 
 Non-interactive: `claude -p "run marketdata status and tell me why it is behind"`.
@@ -167,6 +178,7 @@ Full guide: `doc/backtest/guide.md`.
 | "no market data store at ..." | run `marketdata backfill` |
 | "the store at ... is at schema ..." | a pull brought a migration: run `marketdata update` once |
 | Signals refuses to start | `"placeholders": true` in `analyst.json` |
-| `NO_SURVEILLANCE_DATA` | the store has no lists for the day yet: check `marketdata status`; `app.risk.probe --check-nse` shows what NSE serves |
+| `NO_SURVEILLANCE_DATA` | the store has no lists for the day yet: check `marketdata status`; `app.live.probe --check-nse` shows what NSE serves |
+| `ACCOUNT_NOT_ACCEPTED` (live run) or Signals refusing with "run python -m risk accept" | `account.json` or a values file changed since it was accepted: `uv run --project risk python -m risk accept` (`doc/risk/guide.md` section 8) |
 | NSE/Yahoo errors | outbound access or rate limits; the module fails over to the next source and the next run catches up |
 | Ledger/probe fail | missing `ANGEL_*` env vars |

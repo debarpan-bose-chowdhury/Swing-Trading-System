@@ -21,7 +21,7 @@ TABLE = {
            "another run holds the lock; the next repeat retries. If the message says to remove a file \"if no run is going\" (an old-format "
            "lock from before the PID-only format, or a take-over a crash cut short), delete that file once no run is going"),
     GATE: ("gate not met: an upstream output or input is missing or not ready, or a statistical gate said no",
-           "not ready: the next repeat retries. The last scheduled attempt of signals, risk.run and risk.evaluate exits 1 instead, naming what "
+           "not ready: the next repeat retries. The last scheduled attempt of signals, live.run and report.evaluate exits 1 instead, naming what "
            "was not ready; a command without a last-attempt rule keeps exiting 3: fix the named upstream step. `hpo gate`'s own verdict: final, do not re-run"),
 }
 

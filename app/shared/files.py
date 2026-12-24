@@ -1,5 +1,5 @@
-"""Safe paths, the app's CSV writer, the tolerant state-file reader and the stages' run lock, over app.fileio (the one atomic
-writer, read_json and exclusive_lock)."""
+"""Safe paths, the app's CSV and JSON writers, the tolerant state-file readers and the stages' run lock, over app.fileio (the one
+atomic writer, read_json and exclusive_lock)."""
 
 import json
 import os
@@ -24,6 +24,19 @@ def safe_path(path: str | Path) -> Path:
 def write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
     """Write df as CSV, without the index, atomically (app.fileio), to a path inside the working directory."""
     fileio.write_text_atomic(safe_path(path), df.to_csv(index=False, **kw))
+
+
+def write_json(path: Path, obj) -> None:
+    """Write obj as indented JSON, atomically (app.fileio), to a path inside the working directory."""
+    fileio.write_text_atomic(safe_path(path), json.dumps(obj, indent=2))
+
+
+def read_table(path: Path, cols: list[str]) -> pd.DataFrame:
+    """A state CSV as text columns in `cols` order (a missing column is empty text); an empty frame of them when the file is missing."""
+    if not path.exists():
+        return pd.DataFrame(columns=cols, dtype=str)
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    return df.reindex(columns=cols, fill_value="")
 
 
 def read_json_or_none(path: Path) -> Any:

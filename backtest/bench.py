@@ -21,10 +21,8 @@ import hashlib
 import io
 import json
 import pstats
-import tempfile
 import time
 from datetime import date
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -33,7 +31,7 @@ from app import cli
 from app.shared.market import COLS
 from backtest import config, pit, surv_proxy
 from backtest.dividends import Dividends
-from backtest.engine import clock, loop
+from backtest.engine import clock, loop, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.feed import Feed
 from marketdata.core.calendar import Calendar
@@ -136,12 +134,11 @@ def calendar() -> Calendar:
     return Calendar(dict.fromkeys((f"{y}-{md}" for y in years for md in HOLIDAYS if date.fromisoformat(f"{y}-{md}").weekday() < 5), "holiday"))
 
 
-def setup(tmp: Path, overlays: list[str] = ()) -> tuple[dict, dict, dict]:
+def setup(overlays: list[str] = ()) -> tuple[dict, dict, dict]:
     from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
 
     cfg = runner.load_config(overlays)
     risk, analyst = config.app_configs(cfg)
-    risk["paths"] = {**risk["paths"], "risk": str(tmp / "risk"), "analyst": str(tmp / "analyst")}
     return cfg, risk, analyst
 
 
@@ -176,48 +173,49 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
 
-    with tempfile.TemporaryDirectory() as tmp:
-        cfg, risk, analyst = setup(Path(tmp), a.overlay)
-        cal = calendar()
+    cfg, risk, analyst = setup(a.overlay)
+    cal = calendar()
+    t0 = time.perf_counter()
+    data, divs, _ = build(a.tickers, a.seed, cal)
+    feed = Feed(data)
+    start = runner.run_start(cfg, None, data.index, analyst)
+    sessions = clock.sessions(cal, feed, start, None, compat=cfg["engine"]["compat"])
+    print(f"world: {len(data.series)} tickers, {len(data.index)} index rows, {sum(map(len, divs.by_date.values()))} dividends, "
+          f"built in {time.perf_counter() - t0:.1f}s; run {sessions[0]} .. {sessions[-1]} = {len(sessions)} sessions", flush=True)
+    strategy = runner.build_strategy(cfg, risk, analyst)
+    account, _ = config.load_account(cfg)
+    broker = Broker(config.carry_over_days(cfg), runner.execution_models(cfg, risk), account.liquidity_adv_days)
+    ledger = SimLedger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"])
+    kw = {"delist_grace": cfg["ledger"]["delistGraceSessions"], "haircut": cfg["ledger"]["writeOffShare"], "account": account,
+          "charges": risk_facts.Charges(risk["costs"]), "restart_after": config.restart_after(cfg)}
+    warm, timed = [], sessions
+    if a.start_at:
+        k = bisect.bisect_left(sessions, a.start_at)
+        warm, timed = sessions[:k], sessions[k:]
+    if a.sessions:
+        timed = timed[:a.sessions]
+    if warm:
         t0 = time.perf_counter()
-        data, divs, _ = build(a.tickers, a.seed, cal)
-        feed = Feed(data)
-        start = runner.run_start(cfg, None, data.index, analyst)
-        sessions = clock.sessions(cal, feed, start, None, compat=cfg["engine"]["compat"])
-        print(f"world: {len(data.series)} tickers, {len(data.index)} index rows, {sum(map(len, divs.by_date.values()))} dividends, "
-              f"built in {time.perf_counter() - t0:.1f}s; run {sessions[0]} .. {sessions[-1]} = {len(sessions)} sessions", flush=True)
-        strategy = runner.build_strategy(cfg, risk, analyst)
-        broker = Broker(config.carry_over_days(cfg, risk), runner.execution_models(cfg, risk), risk["liquidity"]["advDays"])
-        ledger = SimLedger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"])
-        kw = {"delist_grace": cfg["ledger"]["delistGraceSessions"], "haircut": cfg["ledger"]["writeOffShare"]}
-        warm, timed = [], sessions
-        if a.start_at:
-            k = bisect.bisect_left(sessions, a.start_at)
-            warm, timed = sessions[:k], sessions[k:]
-        if a.sessions:
-            timed = timed[:a.sessions]
-        if warm:
-            t0 = time.perf_counter()
-            loop.run(feed, strategy, broker, ledger, warm, divs, surv_proxy.no_surveillance, cal, **kw)
-            print(f"warm-up: {len(warm)} sessions in {time.perf_counter() - t0:.1f}s", flush=True)
-        prof = cProfile.Profile() if a.profile or a.dump else None
-        t0 = time.perf_counter()
-        if prof:
-            prof.enable()
-        r = loop.run(feed, strategy, broker, ledger, timed, divs, surv_proxy.no_surveillance, cal, **kw)
-        if prof:
-            prof.disable()
-        wall = time.perf_counter() - t0
-        print(f"timed: {len(timed)} sessions {timed[0]} .. {timed[-1]} in {wall:.1f}s = {1000 * wall / len(timed):.1f} ms/session; "
-              f"{len(r.fills)} fills, final NAV {r.nav.nav.iloc[-1]:.2f}; digest {digest(r)}", flush=True)
-        print(holding(r, sessions), flush=True)
-        if prof and a.dump:
-            prof.dump_stats(a.dump)
-        if prof and a.profile:
-            for key in ("cumulative", "tottime"):
-                out = io.StringIO()
-                pstats.Stats(prof, stream=out).sort_stats(key).print_stats(a.profile)
-                print(out.getvalue())
+        loop.run(feed, strategy, broker, ledger, warm, divs, surv_proxy.no_surveillance, cal, **kw)
+        print(f"warm-up: {len(warm)} sessions in {time.perf_counter() - t0:.1f}s", flush=True)
+    prof = cProfile.Profile() if a.profile or a.dump else None
+    t0 = time.perf_counter()
+    if prof:
+        prof.enable()
+    r = loop.run(feed, strategy, broker, ledger, timed, divs, surv_proxy.no_surveillance, cal, **kw)
+    if prof:
+        prof.disable()
+    wall = time.perf_counter() - t0
+    print(f"timed: {len(timed)} sessions {timed[0]} .. {timed[-1]} in {wall:.1f}s = {1000 * wall / len(timed):.1f} ms/session; "
+          f"{len(r.fills)} fills, final NAV {r.nav.nav.iloc[-1]:.2f}; digest {digest(r)}", flush=True)
+    print(holding(r, sessions), flush=True)
+    if prof and a.dump:
+        prof.dump_stats(a.dump)
+    if prof and a.profile:
+        for key in ("cumulative", "tottime"):
+            out = io.StringIO()
+            pstats.Stats(prof, stream=out).sort_stats(key).print_stats(a.profile)
+            print(out.getvalue())
     return cli.OK
 
 

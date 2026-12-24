@@ -134,9 +134,10 @@ class OverlayFiles(unittest.TestCase):
 
     def test_every_ablate_overlay_validates_and_stacks(self):
         files = sorted((CONFIGS / "ablate").glob("*.json"))
-        self.assertEqual({f.stem for f in files}, {"shipped", "no_ladder", "no_stops", "no_ladder_no_stops", "cash_in_bear", "no_heat_cap",
+        self.assertEqual({f.stem for f in files}, {"shipped", "no_drawdown", "no_stops", "no_drawdown_no_stops", "cash_in_bear", "no_heat_cap",
                                                    "half_slippage", "same_strategy_12_1"})
         base_risk, base_analyst = config.app_configs(cfg())
+        base_account = config.load_account(cfg())
         for f in files:
             with self.subTest(f.stem):
                 over = json.loads(f.read_text(encoding="utf-8"))
@@ -145,8 +146,9 @@ class OverlayFiles(unittest.TestCase):
                 risk, analyst = config.app_configs(stacked)  # the live configs with the overrides applied, validated by the app
                 ov = over.get("overrides", {})
                 self.assertTrue(_subset(ov.get("risk", {}), risk) and _subset(ov.get("analyst", {}), analyst))
+                account = config.load_account(stacked)  # an ablation of an account limit runs on an account copy
                 if f.stem != "shipped":
-                    self.assertNotEqual((risk, analyst), (base_risk, base_analyst))
+                    self.assertNotEqual((risk, analyst, account[1]), (base_risk, base_analyst, base_account[1]))
                 layer = run.load_config([str(CONFIGS / "simple.json"), str(f)])  # stacks after another design too
                 config.validate(layer)
                 config.app_configs(layer)
@@ -157,25 +159,89 @@ class OverlayFiles(unittest.TestCase):
 
 
     def test_every_shipped_overlay_loads(self):
-        """No shipped overlay sets a key the config does not have (the unknown-key refusal, D-4)."""
-        files = [f for f in sorted(CONFIGS.rglob("*.json")) if f.name != "backtest.json"]
+        """No shipped overlay sets a key the config does not have (the unknown-key refusal, D-4); backtest/config/accounts holds
+        account.json copies, not overlays, and each parses."""
+        accounts_dir = CONFIGS / "accounts"
+        files = [f for f in sorted(CONFIGS.rglob("*.json")) if f.name != "backtest.json" and not f.is_relative_to(accounts_dir)]
         self.assertGreater(len(files), 15)
         for f in files:
             with self.subTest(f.relative_to(CONFIGS).as_posix()):
                 config.validate(run.load_config([str(f)]))
+        accounts = sorted(accounts_dir.rglob("*.json"))
+        self.assertIn("default.json", [f.name for f in accounts])
+        for f in accounts:
+            with self.subTest(f.relative_to(accounts_dir).as_posix()):
+                config.load_account({"account": str(f)})
+
+    def test_an_account_hashes_the_same_with_crlf_line_endings(self):
+        """A Windows checkout (core.autocrlf) must give the HPO try keys and config hash a Linux checkout gives."""
+        default = Path("backtest/config/accounts/default.json")
+        lf = default.read_bytes().replace(b"\r\n", b"\n")
+        with tempfile.TemporaryDirectory(dir=".") as tmp:  # load_account reads only inside the working directory or the repo
+            paths = {}
+            for name, raw in (("lf", lf), ("crlf", lf.replace(b"\n", b"\r\n")), ("bom", b"\xef\xbb\xbf" + lf)):
+                paths[name] = Path(tmp) / f"{name}.json"
+                paths[name].write_bytes(raw)
+            _, sha_lf = config.load_account({"account": str(paths["lf"])})
+            _, sha_crlf = config.load_account({"account": str(paths["crlf"])})
+            _, sha_bom = config.load_account({"account": str(paths["bom"])})
+        self.assertEqual(sha_lf, sha_crlf)
+        self.assertEqual(sha_lf, sha_bom)
+
+    def test_ablation_accounts_differ_from_the_default_only_where_meant(self):
+        """Each account copy is default.json with its ablated keys replaced and nothing else, so a change to the default reaches the
+        copies' runs too (a copy that drifts fails here): no_drawdown makes the cushion bind only near a 99% drawdown, no_heat_cap
+        lifts the heat cap to 100%, and the combined file does both."""
+        never_binds = {"maxDrawdownPct": 0.99, "multiplier": 100.0}
+        meant = {"no_drawdown.json": {"drawdown": never_binds}, "no_heat_cap.json": {"heatCapPct": 1.0},
+                 "no_drawdown_no_heat_cap.json": {"drawdown": never_binds, "heatCapPct": 1.0}}
+        folder = CONFIGS / "accounts"
+        self.assertEqual({f.name for f in folder.glob("*.json")} - {"default.json"}, set(meant))
+        default = json.loads((folder / "default.json").read_text(encoding="utf-8"))
+        for name, changes in meant.items():
+            with self.subTest(name):
+                self.assertEqual(json.loads((folder / name).read_text(encoding="utf-8")), config.deep_merge(default, changes))
+
+    def test_drawdown_comparison_accounts_differ_from_the_default_only_in_their_rule(self):
+        """backtest/config/accounts/compare_drawdown (the Beast comparison that picks the drawdown numbers, guide §5): none never
+        binds (as no_drawdown), steps is Deba's draft ladder (10/15/20/25% drawdown -> 75/50/25/0% invested, a rung back up every
+        week after two weeks), cushion is the default rule itself, cushion_m5 the same with multiplier 5 (100% invested until about a
+        12.5% drawdown), cushion_vol20 adds the volatility cap at 20% over 60 days. Each
+        is default.json with only those keys replaced (steps replaces the whole drawdown block: the cushion keys are unknown there)."""
+        folder = CONFIGS / "accounts"
+        default = json.loads((folder / "default.json").read_text(encoding="utf-8"))
+        steps = {"kind": "steps", "levels": [{"drawdownPct": dd, "maxInvestedPct": inv} for dd, inv in
+                                             ((0.10, 0.75), (0.15, 0.50), (0.20, 0.25), (0.25, 0.0))],
+                 "reRiskAfterWeeks": 2, "rungsPerWeek": 1, "restartFrom": None}
+        meant = {"none.json": config.deep_merge(default, {"drawdown": {"maxDrawdownPct": 0.99, "multiplier": 100.0}}),
+                 "steps.json": {**copy.deepcopy(default), "drawdown": steps},
+                 "cushion.json": default,
+                 "cushion_m5.json": config.deep_merge(default, {"drawdown": {"multiplier": 5.0}}),
+                 "cushion_vol20.json": config.deep_merge(default, {"volatilityCap": {"targetPct": 0.20, "windowDays": 60}})}
+        self.assertEqual(default["drawdown"], {"kind": "cushion", "maxDrawdownPct": 0.30, "multiplier": 3.33, "restartFrom": None})
+        self.assertIsNone(default["volatilityCap"]["targetPct"])  # the vol cap is off in every file but cushion_vol20
+        compare = folder / "compare_drawdown"
+        self.assertEqual({f.name for f in compare.glob("*.json")}, set(meant))
+        self.assertEqual(json.loads((compare / "none.json").read_text(encoding="utf-8")),
+                         json.loads((folder / "no_drawdown.json").read_text(encoding="utf-8")))
+        for name, expected in meant.items():
+            with self.subTest(name):
+                self.assertEqual(json.loads((compare / name).read_text(encoding="utf-8")), expected)
+                config.load_account({"account": str(compare / name)})
 
 
 class SetTests(unittest.TestCase):
     def test_set_edits_a_live_key_in_memory(self):
         base = cfg()
         base["overrides"]["risk"] = {}
-        bt = config.apply_set(base, ["risk.sizing.minNewOrderInr=3000", "risk.sizing.minAdjustmentInr=1500", "analyst.selector.momentumSkipDays=5",
+        bt = config.apply_set(base, ["risk.sizing.riskPerPositionPct=0.02", "risk.cooldown.stopTradingDays=5", "analyst.selector.momentumSkipDays=5",
                                      "analyst.regime.index=NIFTY"])
-        self.assertEqual(bt["overrides"]["risk"], {"sizing": {"minNewOrderInr": 3000, "minAdjustmentInr": 1500}})
+        self.assertEqual(bt["overrides"]["risk"], {"sizing": {"riskPerPositionPct": 0.02}, "cooldown": {"stopTradingDays": 5}})
         self.assertEqual(bt["overrides"]["analyst"]["selector"], {"momentumSkipDays": 5})
         self.assertEqual(bt["overrides"]["analyst"]["regime"], {"index": "NIFTY"})  # not JSON: kept as text
         self.assertEqual(base["overrides"]["risk"], {})  # the input is not changed
-        for bad in ("sizing.minNewOrderInr=3000", "risk.sizing.minNewOrderInr=", "risk=1"):
+        for bad in ("sizing.riskPerPositionPct=0.02", "risk.sizing.riskPerPositionPct=", "risk=1",
+                    "risk.sizing.minNewOrderInr=3000", "risk.heat.capPct=1"):  # an account limit is account.json's, not a --set
             with self.assertRaises(ValueError, msg=bad):
                 config.apply_set(base, [bad])
 

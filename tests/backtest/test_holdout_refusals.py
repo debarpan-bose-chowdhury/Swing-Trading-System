@@ -36,7 +36,7 @@ def world():
 ROWS = {  # id: (argv given the world, exit code, text in stderr)
     "D3-1 no market data store": (lambda w: without_store([]), 3, "no market data store at "),
     "D3-2 unknown strategy": (lambda w: ["--strategy", "nosuch"], 1, "unknown strategy 'nosuch'"),
-    "D3-3 bad live value": (lambda w: ["--set", "risk.sizing.minNewOrderInr=abc"], 1, "minNewOrderInr"),
+    "D3-3 bad live value": (lambda w: ["--set", "risk.sizing.riskPerPositionPct=abc"], 1, "sizing"),
     "D3-4 start not ISO": (lambda w: ["--start", "2022/05/01"], 1, "not an ISO date"),
     "D3-5 start in the holdout": (lambda w: ["--start", w.days[-5]], 1, "no sessions between"),
     "D3-6 too few index rows": (lambda w: ["--start", w.days[5]], 1, "regime.minRows"),

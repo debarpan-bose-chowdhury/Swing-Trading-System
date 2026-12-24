@@ -22,7 +22,7 @@ import pandas as pd
 
 from app import cli
 from app.analyst import regime
-from app.risk import evaluator
+from app.report import evaluator
 from backtest import config, run
 from backtest import data as bt_data
 from backtest.engine import analyzer
@@ -143,9 +143,11 @@ def momentum(data, history: pd.DataFrame, comp: dict, c: dict, start: str, end: 
     return pd.Series(out)
 
 
-def stats(nav: pd.Series, risk: dict) -> dict:
-    """The headline figures of a NAV series, from analyzer.metrics (the run report's conventions; no benchmark, no trades)."""
-    m = analyzer.metrics(nav, None, risk["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(risk))
+def stats(nav: pd.Series) -> dict:
+    """The headline figures of a NAV series, from analyzer.metrics (the run report's conventions, live.json's evaluator; no
+    benchmark, no trades)."""
+    live = config.live_settings()
+    m = analyzer.metrics(nav, None, live["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(live))
     return {k: m[k] for k in ("cagr", "vol", "sharpe", "maxDrawdown")}
 
 
@@ -196,9 +198,9 @@ def _check(a: argparse.Namespace) -> int:
     start = a.start or run.first_known_regime(data.index, analyst)
     end = a.end or data.index.Date.iloc[-1]
     c, cap = risk["costs"], cfg["capital"]["inr"]
-    rows = {"Nifty 50 (price)": stats(close.loc[start:end], risk)}
+    rows = {"Nifty 50 (price)": stats(close.loc[start:end])}
     for s in SPECS:
-        rows[s.name] = stats(momentum(data, history, analyst["composition"], c, start, end, cap, s), risk)
+        rows[s.name] = stats(momentum(data, history, analyst["composition"], c, start, end, cap, s))
         print(f"{s.name}: {rows[s.name]}", flush=True)
     print(json.dumps(rows, indent=1))
     return cli.OK

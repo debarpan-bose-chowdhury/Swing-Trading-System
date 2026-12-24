@@ -6,6 +6,9 @@ Date: 2026-12-12
 
 Accepted (12 Dec 2026).
 
+Amended by risk ADR 0005 (22 Dec 2026): `app/risk/` was split; the shared fill function is now `app.shared.fills.fill_action`
+and the shadow book `app/live/shadow.py`. The rounding is unchanged.
+
 ## Context
 
 A contract note settles every trade in rupees and paise. The old engine copied `app.risk.shadow.apply`, which rounds a fill's
