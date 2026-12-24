@@ -11,7 +11,7 @@ from backtest import run
 from backtest.engine.sdk_strategy import INDEX_NAME, UNIVERSE_KIND, PitMarket, SdkStrategy
 from marketdata.core.calendar import Calendar
 from strategy_sdk import Decision, RunPlan, api
-from strategy_sdk.core.errors import LookaheadRefused
+from strategy_sdk.core.errors import LookaheadRefused, StrategyCheckFailed
 from tests.backtest.helpers import Engine
 
 
@@ -82,6 +82,12 @@ def test_a_backtest_market_refuses_any_read_past_the_session():
     view = SimpleNamespace(asof="2024-01-02", members=dict, panels=lambda: (adj, adj), index_closes=lambda: closes)
     market = PitMarket(view, SimpleNamespace(series={"A": series}))
     assert list(market.bars("A", None, "2024-01-02").index) == days[:2]
+    assert market.bars("NOPE", None, "2024-01-02").empty and market.symbols() == {"A"}
+    assert market.panel("close", ["A", "NOPE"], None, "2024-01-02")["NOPE"].isna().all()  # a stock with no rows reads as no price
+    with pytest.raises(ValueError, match="no field 'vwap'"):
+        market.panel("vwap", ["A"], None, "2024-01-02")
+    twice = pd.concat([series.iloc[[1]].assign(Close=9.0), series])  # a day stored twice: the last row stands, in date order
+    assert list(PitMarket(view, SimpleNamespace(series={"A": twice})).bars("A", None, "2024-01-02")["close"]) == [1.0, 2.0]
     for read in (lambda: market.bars("A", None, "2024-01-03"), lambda: market.panel("adj_close", ["A"], None, "2024-01-03"),
                  lambda: market.index_closes(INDEX_NAME, None, "2024-01-03")):
         with pytest.raises(LookaheadRefused, match="after the session 2024-01-02"):
@@ -119,3 +125,27 @@ class TheTemplateRunsInTheEngine(Engine):
         self.assertEqual(strategy.checks_failed, 0)
         self.assertGreater(len(r.fills), 0)
         self.assertFalse([w for w in r.warnings if w.startswith("CHECK_FAILED")])
+
+
+def test_a_failed_check_sends_no_orders_and_keeps_stops_only_for_holdings():
+    """A failed check stops that strategy's session (design S13): no orders, the check named in the warnings and the signal,
+    counted for the run's report, and the stops of stocks no longer held dropped."""
+
+    class Fails:
+        strategy = SimpleNamespace(name="s", version="1.0.0")
+
+        def session(self, ctx):
+            raise StrategyCheckFailed("EMPTY_UNIVERSE", "no stock to rank", warnings=("NO_PRICE:XYZ",), facts={"regime": {"active": "BULL"}})
+
+    class Cal:
+        def execution_date(self, day):
+            return day
+
+    sdk = SdkStrategy(Fails(), {})
+    sdk.stops = {"AAA": 90.0, "GONE": 50.0}
+    sdk.context = lambda view: (SimpleNamespace(holdings=(SimpleNamespace(ticker="AAA"),)), {"nav": 1000.0, "date": view.asof})
+    got = sdk.on_session(SimpleNamespace(asof="2024-01-02", cal=Cal()))
+    assert (got.orders, sdk.checks_failed, got.stops) == ([], 1, {"AAA": 90.0})
+    assert got.warnings == ["NO_PRICE:XYZ", "CHECK_FAILED:EMPTY_UNIVERSE"]
+    assert (got.signal["status"], got.signal["failed"]) == ("failed", "EMPTY_UNIVERSE: no stock to rank")
+    assert got.nav_row["active_regime"] == "BULL"

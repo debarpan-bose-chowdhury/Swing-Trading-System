@@ -210,3 +210,21 @@ def test_a_zero_price_is_bad_data_not_a_pick(sample):
     adj.iloc[-31, 0] = 0.0  # the start of AAA's 30-session lookback: an infinite return
     g = sample.select.gates(adj, adj * 1e7, DAY, 30, 0, 0, 0, 20, "median", 10.0)
     assert not g.complete["AAA"] and g.complete["BBB"]
+
+
+def test_a_held_stock_keeps_its_place_while_it_ranks_among_the_reserve(sample):
+    """keep_rank above top_n (vol_adjusted_monthly: keep 20, buy 10): a held stock stays while it ranks in the reserve and the
+    free places go to the best stocks not held; with no reserve the first top_n are chosen."""
+    keep = sample.select.keep_held
+    picks = {"LargeCap": ["A", "B", "C", "D"], "MidCap": ["M"]}
+    assert keep(picks, {"LargeCap": 2, "MidCap": 1}, {"D"}) == {"LargeCap": ["A", "D"], "MidCap": ["M"]}
+    assert keep(picks, {"LargeCap": 2, "MidCap": 1}, {"C", "D"}) == {"LargeCap": ["C", "D"], "MidCap": ["M"]}
+    assert keep({"LargeCap": ["A", "B"]}, {"LargeCap": 2}, {"Z"}) == {"LargeCap": ["A", "B"]}  # no reserve
+
+
+def test_a_dropped_stock_is_told_why(sample):
+    s = load("momentum_rotation", sample.home, sample.home / "momentum_rotation" / "settings" / "regime_weekly.json").strategy
+    reason = s._drop_reason
+    assert reason(sample.regime.UNKNOWN, "LargeCap") == "UNKNOWN_REGIME"
+    assert reason("BULL", "Unlisted") == "NO_ALLOCATION"
+    assert reason("BULL", "LargeCap") in ("NOT_SELECTED", "NO_ALLOCATION")

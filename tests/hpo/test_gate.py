@@ -175,3 +175,20 @@ def test_gate_passes_when_all_four_pass():
     result = _judge(matrix=matrix, best_returns=best)
     assert all(check["passed"] for check in result.checks.values()), result.checks
     assert result.passed is True
+
+
+def test_the_checks_refuse_inputs_they_cant_judge():
+    """Each check names what it needs rather than give a number from too little data."""
+    from hpo.core.gate import sharpe
+
+    one = pd.Series([0.01])
+    with pytest.raises(ValueError, match=r"a Sharpe ratio needs at least 2 days of returns \(got 1\)"):
+        sharpe(one)
+    matrix = pd.DataFrame(np.random.default_rng(1).normal(size=(64, 4)))
+    with pytest.raises(ValueError, match=r"PBO needs an even number of blocks \(got 3\)"):
+        pbo(matrix, blocks=3)
+    returns = pd.Series(np.random.default_rng(2).normal(0.001, 0.01, 300))
+    with pytest.raises(ValueError, match=r"needs at least 1 lifetime try \(got 0\)"):
+        deflated_sharpe(returns, [1.0], 0)
+    with pytest.raises(ValueError, match=r"needs at least 2 days of returns \(got 1\)"):
+        deflated_sharpe(one, [1.0], 3)

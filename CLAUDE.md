@@ -24,6 +24,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Commands
 - Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop). Every `uv run` command here is the same in cmd and bash; run it from the repo root.
+- Whole-system regression (every suite CI runs, one coverage figure per package, each held to 95%; run before a PR): `uv run --frozen --no-sync python -m tests.regression [--out FOLDER]`. Exit 1 names a failed suite or a package below the floor; the missing lines are listed in the file it prints.
 - Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, once more at 23:58, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.live.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports) -> `app.live.run` 21:45 (each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written) -> `app.report.evaluate` 22:30 -> Deba places the orders by hand at the next open, the risk manager's `RISK_*` sells included
 - Optional: probes `app.live.probe --check-nse` (diagnostic only: the lists come from the store) and `portfolio probe` (the broker's field names, never values)
 
@@ -54,7 +55,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Strategy SDK (sibling `strategy_sdk/`, runs any strategy for the daily run, backtests and HPO)
 - Docs: `doc/strategy_sdk/guide.md`, `doc/strategy_sdk/architecture.md`, `doc/strategy_sdk/tutorial.md`, `doc/strategy_sdk/examples.md`, `doc/strategy_sdk/adr/`. Its own environment (`uv sync --project strategy_sdk`).
-- Commands: `uv run --project strategy_sdk python -m strategy_sdk list | check NAME [--settings FILE] | fingerprint NAME | new NAME`. Tests: `uv run --project strategy_sdk pytest -c strategy_sdk/pyproject.toml tests/strategy_sdk`; the sample's: `uv run pytest tests/examples`.
+- Commands: `uv run --project strategy_sdk python -m strategy_sdk list | check NAME [--settings FILE] | fingerprint NAME | new NAME`. Tests: `uv run --project strategy_sdk pytest -c strategy_sdk/pyproject.toml tests/strategy_sdk`; the sample's: `uv run --project backtest pytest -c backtest/pyproject.toml tests/examples`.
 - `STRATEGY_HOME` (no default; outside OneDrive and outside the repo) holds one folder per strategy and `_state/` (each portfolio's strategy memory, written by the daily run). Never put a strategy into the repo; never edit `_state/` by hand.
 - `strategy_sdk/` imports nothing from `app/`, `backtest/`, `hpo/`, `risk/`, the portfolio or market data; `strategy_sdk/core/` only the standard library, numpy and pandas; callers use `strategy_sdk.api`; no strategy imports `risk` (`tests/app/test_conventions.py`, `tests/risk/test_boundary.py`).
 - A strategy never computes NAV or holds an account limit: the portfolio and the risk manager own them. Pass or fail is the backtest's evaluation and the HPO gate, never the SDK's.

@@ -109,6 +109,8 @@ All writes in `app/`, `backtest/`, `marketdata/` and `portfolio/` go through `ap
   - `uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo`
   - `marketdata` the same way; after PR-W, `uv run pytest tests/<component>` for every suite.
   - Add `-m "not slow"` for a quick loop; CI runs everything.
+  - The whole system at once: `uv run --frozen --no-sync python -m tests.regression`, every suite of CI's matrix with one coverage
+    measurement across them, each package held to 95% (line and branch).
 - **Moving results.** A change that moves a default backtest or live-report number starts its commit subject with `moves-results:`, has a known-value test and is listed in the PR description.
 
 *Check:* pytest config, `test_conventions::test_suites_use_netguard`, review.

@@ -766,3 +766,13 @@ def test_an_exit_from_inside_a_command_is_a_failure(monkeypatch, code):
 
     monkeypatch.setattr(cli, "_dispatch", leave)
     assert cli.main(["run", "x.json"]) == 1
+
+
+@pytest.mark.parametrize(("argv", "message"), [
+    (["--check", "a", "run"], "--check takes a study and no command"),
+    ([], "name a command"),
+    (["seed-ledger", "a"], "seed-ledger takes no study"),
+])
+def test_a_command_line_that_doesnt_fit_is_refused_naming_why(argv, message, capsys):
+    assert cli.main(argv) == 1
+    assert message in capsys.readouterr().err

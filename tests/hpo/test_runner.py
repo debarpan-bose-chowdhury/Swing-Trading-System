@@ -711,3 +711,15 @@ def test_the_main_process_wakes_while_the_pool_works(threads, monkeypatch):
     assert results == [(0, 1, None), (1, 2, None)]
     assert all(timeout == 0.05 for timeout, _ in waits)
     assert waits[0][1] == 0
+
+
+def test_a_holdout_guard_giving_no_iso_date_is_refused():
+    from types import SimpleNamespace
+
+    from hpo.core import runner as core_runner
+    from hpo.core.study import StudyError
+
+    assert core_runner._locked_day(SimpleNamespace(first_locked_day=lambda: "2024-12-11")) == "2024-12-11"
+    for bad in ("11/12/2024", None):
+        with pytest.raises(StudyError, match="first locked day must be an ISO date"):
+            core_runner._locked_day(SimpleNamespace(first_locked_day=lambda bad=bad: bad))

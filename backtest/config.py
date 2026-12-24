@@ -255,10 +255,15 @@ def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> 
     for s in SECTIONS:
         if s not in sections:
             continue
-        if s == "execution":
-            _execution(cfg, buckets)
-        else:
-            _CHECKS[s](cfg)
+        if s not in ("account", "costs"):  # account is a path; costs may be left out (no change to the cost model)
+            _block(cfg, s)
+        try:
+            if s == "execution":
+                _execution(cfg, buckets)
+            else:
+                _CHECKS[s](cfg)
+        except (KeyError, TypeError, AttributeError) as e:  # a key left out or a value of the wrong shape: named, never a crash
+            raise ValueError(f"{s}: a key is missing or has the wrong shape ({type(e).__name__}: {e}); see backtest/config/backtest.json") from None
 
 
 def load(path: str = CONFIG_PATH, sections=SECTIONS) -> dict:

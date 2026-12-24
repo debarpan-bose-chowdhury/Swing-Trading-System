@@ -48,3 +48,47 @@ def test_the_command_refuses_missing_secrets_by_name(tmp_path, capsys):
     assert cli.main(["probe"], env=env) == 1
     assert "ANGEL_API_KEY" in capsys.readouterr().err
     assert not (tmp_path / "home").exists()  # it writes nothing
+
+
+class FakeBroker:
+    """Stands in for AngelOne in the command: login fails or works, and logout is always called."""
+
+    fail_login = False
+    calls: list = []
+
+    def __init__(self, cfg, secrets, log):
+        FakeBroker.calls = []
+
+    def login(self):
+        FakeBroker.calls.append("login")
+        if FakeBroker.fail_login:
+            raise broker.LoginFailed("AG8001")
+
+    def logout(self):
+        FakeBroker.calls.append("logout")
+
+
+def _env(tmp_path):
+    over = tmp_path / "over.json"
+    over.write_text(json.dumps({}), encoding="utf-8")
+    return {"PORTFOLIO_CONFIG": str(over), "PORTFOLIO_HOME": str(tmp_path / "home")}
+
+
+def test_the_command_reports_ok_or_problems_and_always_logs_out(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(broker, "AngelOne", FakeBroker)
+    monkeypatch.setattr("portfolio.credentials.broker_secrets", lambda env: {})
+    for found, code, text in ((0, 0, "probe: ok"), (2, 1, "probe: 2 problem(s)")):
+        FakeBroker.fail_login = False
+        monkeypatch.setattr(probe, "probe", lambda b, n=found: n)
+        assert cli.main(["probe"], env=_env(tmp_path)) == code
+        assert text in capsys.readouterr().out
+        assert FakeBroker.calls == ["login", "logout"]
+
+
+def test_a_failed_login_is_named_by_its_code_only(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(broker, "AngelOne", FakeBroker)
+    monkeypatch.setattr("portfolio.credentials.broker_secrets", lambda env: {})
+    FakeBroker.fail_login = True
+    assert cli.main(["probe"], env=_env(tmp_path)) == 1
+    assert "probe: login failed: AG8001" in capsys.readouterr().err
+    assert FakeBroker.calls == ["login"]

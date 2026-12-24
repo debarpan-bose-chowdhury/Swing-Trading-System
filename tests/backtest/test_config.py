@@ -29,6 +29,52 @@ class ConfigTests(unittest.TestCase):
     def test_shipped_config_is_valid(self):
         config.validate(cfg())
 
+    def test_each_section_names_what_it_refuses(self):
+        """One refusal per rule, each with the words that name it, so a wrong overlay is fixed from the message alone."""
+        cases = [
+            (lambda c: c.pop("capital"), "capital: the block is missing"),
+            (lambda c: c.update(window=5), "window: the block is missing"),
+            (lambda c: c["execution"].update(slippage={"model": "curve"}), "execution.slippage: {model: fixed or sqrt"),
+            (lambda c: c["strategy"].update(settings=None), "strategy: name a strategy folder in STRATEGY_HOME"),
+            (lambda c: c["strategy"].update(name="Momentum Rotation"), "strategy.name: lower case letters, digits and _"),
+            (lambda c: c["strategy"].update(settings="Weekly!"), "strategy.settings: a settings file's name"),
+            (lambda c: c["engine"].update(compat="yes"), "engine: compat true/false"),
+            (lambda c: c["capital"].update(inr=0), "capital: inr greater than 0"),
+            (lambda c: c["fill"].update(carryOverDays=-1), "fill: carryOverDays null"),
+            (lambda c: c["tax"]["schedule"][0].update(stcgPct=-0.1), "tax.schedule: rates, exemption and cess must be numbers"),
+            (lambda c: c["drawdownRestart"].update(afterSessions=0), "drawdownRestart: enabled true/false and afterSessions"),
+            (lambda c: c.update(account=""), "account: the path of an account.json"),
+            (lambda c: c["surv"]["circuit"].update(movePct="high"), "surv: thresholds are null or numbers"),
+            (lambda c: c["surv"].update(circuit="high"), "surv: a key is missing or has the wrong shape (AttributeError"),
+            (lambda c: c["capital"].pop("inr"), "capital: a key is missing or has the wrong shape (KeyError"),
+            (lambda c: c.update(costs=[1]), "costs: an object of cost model keys"),
+        ]
+        for edit, message in cases:
+            c = cfg()
+            edit(c)
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, re.escape(message)):
+                config.validate(c)
+        with self.assertRaisesRegex(ValueError, r"unknown config sections \['nope'\]"):
+            config.validate(cfg(), sections=("nope",))
+
+    def test_a_label_that_wouldnt_be_a_file_name_needs_its_own(self):
+        c = cfg()
+        c["strategy"]["settings"] = "some dir/Odd Name.json"
+        with self.assertRaisesRegex(ValueError, "would not be a safe file name; set strategy.label"):
+            config.strategy_label(c)
+        c["strategy"]["label"] = "odd"
+        self.assertEqual(config.strategy_label(c), "odd")
+
+    def test_an_account_file_that_is_missing_unreadable_or_not_text_is_named(self):
+        with tempfile.TemporaryDirectory(dir=REPO / "backtest" / "data") as d:
+            latin = Path(d) / "latin.json"
+            latin.write_bytes(b'{"a": "\xe9"}')
+            for path, message in ((Path(d) / "none.json", "no such file"), (latin, "not UTF-8 text")):
+                c = cfg()
+                c["account"] = str(path.relative_to(REPO))
+                with self.subTest(message=message), self.assertRaisesRegex(OSError if message == "no such file" else ValueError, message):
+                    config.load_account(c)
+
     def test_the_config_has_no_keys_of_the_old_bhavcopy_tooling(self):
         c = cfg()
         self.assertNotIn("bhav", c)
