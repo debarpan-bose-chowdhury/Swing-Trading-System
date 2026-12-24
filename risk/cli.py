@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from risk.core.account import Account, AccountError, StrategyRef, parse_account
+from risk.core.account import Account, AccountError, StrategyRef, parse_account, parse_values
 from risk.errors import FAILED, OK, Refused, parser
 from risk.home import (
     ACCOUNT,
@@ -88,7 +88,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 def cmd_accept(args: argparse.Namespace, home: Path, now: datetime) -> int:
     text, values = current_files(home)  # AccountError or Refused: nothing recorded
-    values = {**values, **code_entries(_fingerprints(parse_account(text).strategies, args.env))}
+    account = parse_account(text)
+    values = {**values, **code_entries(_fingerprints(account.strategies, args.env))}
+    if refused := _entry_problems(account, values, args.env):  # what the daily run would refuse: refused before the question
+        raise Refused("\n".join(["account.json refused: the daily run would not run these entries; nothing recorded", *(f"  {p}" for p in refused)]))
+    for ref in (account.live, *account.paper):
+        if ref.since is not None and ref.since > now.date().isoformat():
+            print(f"note: {ref.label} since {ref.since} is after today: the daily run stops on each day before it until then")
     problems = _problems(home)
     if problems:  # refused before the question: a write would be refused after it
         raise Refused(f"{home / 'risk.sqlite'} does not verify ({problems[0]}): run python -m risk verify; nothing recorded")
@@ -280,6 +286,14 @@ def _fingerprints(names: Sequence[str], env: Mapping[str, str]) -> dict[str, str
     from risk.adapters.strategies import fingerprints
 
     return fingerprints(names, env)
+
+
+def _entry_problems(account: Account, values: Mapping[str, str], env: Mapping[str, str]) -> list[str]:
+    """Each entry the daily run would refuse (risk.adapters.strategies.entry_problems), with the values files' documents."""
+    from risk.adapters.strategies import entry_problems
+
+    docs = {rel: parse_values(text, rel) for rel, text in values.items() if not rel.startswith(CODE)}
+    return entry_problems(account, docs, env)
 
 
 def _code_drift(last: Accepted, env: Mapping[str, str]) -> tuple[bool | None, str]:
