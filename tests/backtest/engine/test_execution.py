@@ -1,4 +1,4 @@
-"""The engine's execution models: with every model off, execute is shadow.fill_action exactly; size-based slippage, a volume
+"""The engine's execution models: with every model off, execute is fills.fill_action exactly; size-based slippage, a volume
 cap that spills the rest to later sessions, and circuit locks inferred from a flat bar at the band."""
 
 import math
@@ -8,7 +8,7 @@ import unittest
 import pandas as pd
 
 from app.analyst import common, costs
-from app.risk import shadow
+from app.risk import fills
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap, execute
 
 COSTS = common.load_config()["costs"]
@@ -35,7 +35,7 @@ class ModelsOffTests(unittest.TestCase):
             cash, held = round(rng.uniform(0, 1_000_000), 2), rng.randint(0, 400)
             b = bar(op if op is not None else float("nan"), v=rng.uniform(0, 1e7))
             prev, adv = rng.uniform(1, 5000), rng.uniform(0, 1e9)
-            fill, warning = shadow.fill_action(COSTS, o, op, cash, held)
+            fill, warning = fills.fill_action(COSTS, o, op, cash, held)
             self.assertEqual(execute(o, b, prev, adv, cash, held, off), (fill, 0, warning))
             self.assertEqual(execute(o, b, prev, adv, cash, held, fixed), (fill, 0, warning))
 
@@ -88,7 +88,7 @@ class CircuitLockTests(unittest.TestCase):
         up = bar(120.0)  # flat at +20% from a 100 close
         self.assertEqual(execute(order("BUY", 10), up, 100.0, 1e9, 1e6, 0, m), (None, 10, "CIRCUIT_LOCK:T"))
         fill, remaining, warning = execute(order("SELL", 10), up, 100.0, 1e9, 0.0, 10, m)
-        self.assertEqual((fill, remaining, warning), shadow.fill_action(COSTS, order("SELL", 10), 120.0, 0.0, 10)[:1] + (0, None))
+        self.assertEqual((fill, remaining, warning), fills.fill_action(COSTS, order("SELL", 10), 120.0, 0.0, 10)[:1] + (0, None))
 
     def test_lower_lock_blocks_sell_allows_buy(self):
         m = Models(COSTS, circuit=CircuitLock({"LargeCap": 20}, lambda t: None))
@@ -162,7 +162,7 @@ class VolumeCapTests(unittest.TestCase):
     def test_volume_cap_returns_remainder(self):
         m = Models(COSTS, volume_cap=VolumeCap({"LargeCap": 0.01}))
         fill, remaining, warning = execute(order("BUY", 100), bar(50.0, v=4_000), 50.0, 1e9, 1e6, 0, m)
-        self.assertEqual((fill, remaining, warning), (shadow.fill_action(COSTS, order("BUY", 40), 50.0, 1e6, 0)[0], 60, None))
+        self.assertEqual((fill, remaining, warning), (fills.fill_action(COSTS, order("BUY", 40), 50.0, 1e6, 0)[0], 60, None))
         fill, remaining, _ = execute(order("SELL", 100), bar(50.0, v=4_000), 50.0, 1e9, 0.0, 100, m)
         self.assertEqual((fill["qty"], remaining), (40, 60))
         self.assertEqual(execute(order("BUY", 100), bar(50.0, v=0), 50.0, 1e9, 1e6, 0, m), (None, 100, None))
@@ -216,8 +216,8 @@ class VolumeCapTests(unittest.TestCase):
 class FillActionOverrideTests(unittest.TestCase):
     def test_bps_override_none_is_todays_slippage(self):
         o = order("BUY", 10, "MidCap")
-        self.assertEqual(shadow.fill_action(COSTS, o, 100.0, 1e6, 0, bps=None), shadow.fill_action(COSTS, o, 100.0, 1e6, 0))
-        fill, _ = shadow.fill_action(COSTS, o, 100.0, 1e6, 0, bps=0.01)
+        self.assertEqual(fills.fill_action(COSTS, o, 100.0, 1e6, 0, bps=None), fills.fill_action(COSTS, o, 100.0, 1e6, 0))
+        fill, _ = fills.fill_action(COSTS, o, 100.0, 1e6, 0, bps=0.01)
         self.assertEqual(fill["price"], 101.0)
         self.assertTrue(math.isclose(fill["cash_delta"], -(1010.0 + costs.buy_charges(COSTS, 10 * 100.0 * 1.01))))
 

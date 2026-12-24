@@ -19,12 +19,14 @@ RUN addgroup --system --gid 10001 appgroup \
 
 COPY app ./app
 COPY marketdata ./marketdata
-RUN mkdir -p app/data && chown appuser:appgroup app/data
+COPY portfolio ./portfolio
+RUN mkdir -p app/data /data/portfolio && chown appuser:appgroup app/data /data/portfolio
 
 ENV PYTHONPATH=/app \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    MARKETDATA_HOME=/data/marketdata
+    MARKETDATA_HOME=/data/marketdata \
+    PORTFOLIO_HOME=/data/portfolio
 
 USER appuser
 

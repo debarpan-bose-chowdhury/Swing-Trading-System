@@ -1,72 +1,46 @@
-"""Cash ledger, NAV, time-weighted index, jump check, cash_flows.csv rules."""
+"""Cash from the portfolio record, NAV, the time-weighted index, the jump check and the NAV file."""
 
 import unittest
 
 import pandas as pd
 
+from app.analyst import costs
 from app.risk import nav
+from app.shared import record
 from tests.app.risk_helpers import Env
 
 
-class FlowFileTests(Env):
-    def test_exactly_one_opening_row_is_required(self):
-        self.flows([("2026-01-02", "DEPOSIT", 1000)])
-        with self.assertRaisesRegex(ValueError, "cash_flows.csv.*OPENING"):
-            nav.read_flows(self.cfg, self.asof)
-        self.flows([("2026-01-01", "OPENING", 1), ("2026-01-02", "OPENING", 2)])
-        with self.assertRaisesRegex(ValueError, "exactly one OPENING"):
-            nav.read_flows(self.cfg, self.asof)
-
-    def test_unknown_types_and_future_dates_are_rejected(self):
-        self.flows([("2026-01-01", "OPENING", 1), ("2026-01-02", "GIFT", 5)])
-        with self.assertRaisesRegex(ValueError, "types must be one of"):
-            nav.read_flows(self.cfg, self.asof)
-        self.flows([("2026-01-01", "OPENING", 1), ("2026-12-31", "DEPOSIT", 5)])
-        with self.assertRaisesRegex(ValueError, "not in the future"):
-            nav.read_flows(self.cfg, self.asof)
-
-    def test_non_numeric_amount_is_rejected(self):
-        self.flows([("2026-01-01", "OPENING", "lots")])
-        with self.assertRaises(ValueError):
-            nav.read_flows(self.cfg, self.asof)
-
-
 class CashTests(Env):
-    def cash(self, flow_rows, fill_rows, asof=None):
+    """The strategy part's cash in the portfolio record: the opening cash, external flows and the fills with their charges."""
+
+    def cash(self, flow_rows, fill_rows):
         self.flows(flow_rows)
         self.fills(fill_rows)
-        from app.analyst.ledger import read_fills
-        return nav.ledger_cash(self.cfg, nav.read_flows(self.cfg, self.asof), read_fills(self.analyst / "ledger/fills.csv"), asof or self.asof)
+        with record.open_record() as live:
+            book = live.book()
+        return book.cash, record.flows(book)
 
-    def test_opening_plus_deposits_dividends_minus_withdrawals(self):
-        c = self.cash([("2026-01-01", "OPENING", 100000), ("2026-02-01", "DEPOSIT", 50000), ("2026-03-01", "DIVIDEND", 2000),
-                       ("2026-04-01", "WITHDRAWAL", 30000), ("2026-05-01", "OTHER", -500)], [("2026-01-02", "X", "BUY", 1, 1.0)])
-        self.assertAlmostEqual(c, 100000 + 50000 + 2000 - 30000 - 500 - self.buy_cost(1.0, 1))
-
-    def buy_cost(self, price, qty):
-        from app.analyst import costs
-        n = price * qty
-        return n + costs.buy_charges(self.cfg["costs"], n)
+    def test_opening_plus_deposits_minus_withdrawals_and_buys(self):
+        c, flows = self.cash([("2026-01-01", "OPENING", 100000), ("2026-02-01", "DEPOSIT", 50000), ("2026-04-01", "WITHDRAWAL", 30000),
+                              ("2026-05-01", "OTHER", -500)], [("2026-01-02", "X", "BUY", 1, 1.0)])
+        self.assertAlmostEqual(c, round(100000 + 50000 - 30000 - 500 - 1.0 - costs.buy_charges(self.cfg["costs"], 1.0), 2), places=2)
+        self.assertEqual(flows, [("2026-02-01", 50000.0), ("2026-04-01", -30000.0), ("2026-05-01", -500.0)])  # opening cash is no flow
 
     def test_buys_cost_the_price_plus_charges_and_sells_return_it_minus_charges(self):
-        from app.analyst import costs
-        c = self.cash([("2026-01-01", "OPENING", 100000)], [("2026-02-02", "ABC", "BUY", 100, 200.0), ("2026-03-02", "ABC", "SELL", 100, 250.0)])
+        c, _ = self.cash([("2026-01-01", "OPENING", 100000)], [("2026-02-02", "ABC", "BUY", 100, 200.0), ("2026-03-02", "ABC", "SELL", 100, 250.0)])
         buy, sell = 20000, 25000
         expected = 100000 - (buy + costs.buy_charges(self.cfg["costs"], buy)) + (sell - costs.sell_charges(self.cfg["costs"], sell))
-        self.assertAlmostEqual(c, expected)
+        self.assertAlmostEqual(c, expected, delta=0.02)  # the record rounds cash to paise at each fill
 
-    def test_fills_before_the_opening_date_and_seed_rows_do_not_count(self):
-        c = self.cash([("2026-02-01", "OPENING", 100000)], [("2026-01-15", "ABC", "BUY", 10, 100.0), ("2026-02-02", "ABC", "BUY", 10, 100.0, "SEED")])
-        self.assertAlmostEqual(c, 100000)
-
-    def test_fills_after_asof_do_not_count(self):
-        c = self.cash([("2026-01-01", "OPENING", 100000)], [("2026-09-28", "ABC", "BUY", 10, 100.0)])
+    def test_seed_rows_do_not_count(self):
+        c, _ = self.cash([("2026-01-01", "OPENING", 100000)], [("2026-01-15", "ABC", "BUY", 10, 100.0, "SEED")])
         self.assertAlmostEqual(c, 100000)
 
     def test_same_ticker_same_day_fills_pay_one_dp_charge(self):
-        from app.analyst import costs
-        c = self.cash([("2026-01-01", "OPENING", 0)], [("2026-02-02", "ABC", "SELL", 5, 100.0), ("2026-02-02", "ABC", "SELL", 5, 100.0)])
-        self.assertAlmostEqual(c, 1000 - costs.sell_charges(self.cfg["costs"], 1000))
+        c, _ = self.cash([("2026-01-01", "OPENING", 0)], [("2026-01-02", "ABC", "BUY", 10, 100.0), ("2026-02-02", "ABC", "SELL", 5, 100.0),
+                                                          ("2026-02-02", "ABC", "SELL", 5, 100.0)])
+        expected = -(1000 + costs.buy_charges(self.cfg["costs"], 1000)) + 1000 - costs.sell_charges(self.cfg["costs"], 1000)
+        self.assertAlmostEqual(c, expected, delta=0.02)  # the record rounds cash to paise at each fill
 
 
 class NavRowTests(Env):
@@ -91,32 +65,6 @@ class NavRowTests(Env):
         self.assertTrue(nav.nav_row("d", 800.0, 400.0, 0.0, self.prev(1000.0))[1])  # +20%
         self.assertFalse(nav.nav_row("d", 800.0, 400.0, 200.0, self.prev(1000.0))[1])  # explained by a flow
         self.assertFalse(nav.nav_row("d", 700.0, 400.0, 0.0, self.prev(1000.0))[1])  # +10%
-
-    def test_external_flow_sums_rows_after_the_previous_run(self):
-        self.flows([("2026-01-01", "OPENING", 100), ("2026-09-23", "DEPOSIT", 50), ("2026-09-24", "WITHDRAWAL", 20),
-                    ("2026-09-25", "DIVIDEND", 7), ("2026-09-25", "OTHER", -3), ("2026-09-22", "DEPOSIT", 999)])
-        f = nav.read_flows(self.cfg, self.asof)
-        self.assertEqual(nav.external_flow(f, "2026-09-22", "2026-09-25"), 50 - 20 - 3)  # opening cash and dividends are not flows
-
-    def test_nav_rows_are_replaced_by_date(self):
-        path = self.risk / "nav" / "nav_actual.csv"
-        row = {
-            "date": "2026-09-24",
-            "positions_value": 1.0,
-            "cash": 2.0,
-            "nav": 3.0,
-            "flow": 0.0,
-            "twr_index": 1.0,
-            "bench_close": 1.0,
-            "active_regime": "BULL",
-            "rung": 0,
-        }
-        nav.upsert_nav(path, row)
-        nav.upsert_nav(path, {**row, "date": "2026-09-25"})
-        nav.upsert_nav(path, {**row, "nav": 9.0})
-        df = nav.read_nav(path)
-        self.assertEqual(list(df.date), ["2026-09-24", "2026-09-25"])
-        self.assertEqual(df.nav.iloc[0], 9.0)
 
 
 if __name__ == "__main__":

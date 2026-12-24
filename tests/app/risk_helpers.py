@@ -1,4 +1,5 @@
-"""Shared fixtures for the Risk Manager tests: a synthetic data tree (ledger, targets, status files) and a temp market data store (prices,
+"""Shared fixtures for the Risk Manager tests: a synthetic data tree (targets, regime, status files), a portfolio record at a temp home
+(cash flows, the strategy part's book, fills and sync runs, rebuilt from what the test sets) and a temp market data store (prices,
 market caps, surveillance lists, calendar) built from what the test sets, on first use after each change."""
 
 import argparse
@@ -10,19 +11,24 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 
+from app.analyst import costs
 from app.risk import run as risk_run
 from app.risk import surveillance as risk_surveillance
-from app.risk.common import Context, Portfolio, Report, load_config
-from app.shared import market
+from app.risk.common import Account, Context, Report, load_config
+from app.shared import market, record
 from app.shared.clock import IST
 from app.shared.files import read_json_or_none
 from app.shared.market import COLS
 from marketdata.api import MarketData
 from marketdata.core.models import Action
+from portfolio.core.events import Event
+from portfolio.core.ports import RunRecord
+from portfolio.store import sqlite as pstore
 from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
@@ -57,8 +63,14 @@ class Env(unittest.TestCase):
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
             "risk": "data/risk", "analyst": "data/analyst", "metadataConfig": "config/config.json", "analystConfig": "config/analyst.json",
             "logs": "data/logs"}.items()}
-        self.cfg["capital"]["cashFlowsFile"] = "config/cash_flows.csv"
         (self.root / "config").mkdir()
+        self.home = self.root / "data" / "portfolio"
+        (self.root / "config/portfolio.json").write_text(json.dumps({"cashFlowsFile": str(self.root / "config/cash_flows.csv"),
+                                                                     "seedFile": str(self.root / "config/seed_positions.csv")}), encoding="utf-8")
+        env = mock.patch.dict(os.environ, {"PORTFOLIO_HOME": str(self.home), "PORTFOLIO_CONFIG": str(self.root / "config/portfolio.json")})
+        env.start()
+        self.addCleanup(env.stop)
+        self._flow_rows, self._book_rows, self._fill_rows, self._sync = [], [], [], ("ok", FRIDAY, ())
         (self.root / "config/config.json").write_text(META, encoding="utf-8")
         (self.root / "config/analyst.json").write_text(ANALYST, encoding="utf-8")
         self.analyst, self.risk = (self.root / "data" / n for n in ("analyst", "risk"))
@@ -107,11 +119,59 @@ class Env(unittest.TestCase):
         self.changed()
 
     def ledger_status(self, status="ok", good=FRIDAY, untracked=()):
-        self.analyst.mkdir(parents=True, exist_ok=True)
-        (self.analyst / "analyst_status.json").write_text(json.dumps({"ledger": {"status": status, "lastGoodRunDate": good, "untracked": list(untracked)}}))
+        """The newest portfolio sync: its status and day (and a good one on good), and Deba's own holdings (shown as untracked)."""
+        self._sync = (status, good, tuple(untracked))
+        self.write_record()
 
     def flows(self, rows):
         pd.DataFrame(rows, columns=["date", "type", "amount_inr"]).assign(note="").to_csv("config/cash_flows.csv", index=False)
+        self._flow_rows = list(rows)
+        self.write_record()
+
+    def write_record(self):
+        """Rebuild the live record from the fixtures: cash flows, the fills (with the cost model's charges per ticker, day and side), a
+        cash-neutral buy topping each book row up to its quantity, own holdings and the sync runs. The Intents and NAV rows the risk
+        runs recorded are kept, so a run on a later day reads them as before."""
+        kept = []  # (run row, its events): every run but the syncs, with the shadow's events and the live Intents and NAV rows
+        if (self.home / pstore.FILE).exists():
+            with pstore.SqliteStore.open(self.home, readonly=True) as old:
+                mine = [e for name in ("live", "shadow") for _, e in old.events(name)
+                        if e.portfolio == "shadow" or e.kind in ("Intent", "Valued", "Reverse")]
+                kept = [(r, [e for e in mine if e.run_id == r.id]) for r in old.runs() if r.command != "sync"]
+        for f in self.home.glob(f"{pstore.FILE}*"):
+            f.unlink()
+        events = [Event("live", "strategy", d, "CashFlow", f"CF-{i}", {"type": t, "amount": float(a)}, "MANUAL")
+                  for i, (d, t, a) in enumerate(self._flow_rows)]
+        held: dict[str, int] = {}
+        groups: dict[tuple, list] = {}
+        for r in self._fill_rows:
+            groups.setdefault((r[1], r[0], r[2]), []).append(r)
+        for (t, d, side), rows in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][2] != "BUY")):
+            n = sum(r[3] * r[4] for r in rows)
+            charges = costs.sell_charges(self.cfg["costs"], n) if side == "SELL" else costs.buy_charges(self.cfg["costs"], n)
+            for j, r in enumerate(rows):
+                kind = r[5] if len(r) > 5 else "FILL"
+                share = charges * (r[3] * r[4]) / n if n and kind != "SEED" else 0.0
+                delta = 0.0 if kind == "SEED" else -(r[3] * r[4] + share) if side == "BUY" else r[3] * r[4] - share
+                events.append(Event("live", "strategy", d, side.title(), f"F-{t}-{d}-{side}-{j}", {"ticker": t, "qty": int(r[3]), "price": float(r[4]),
+                                    "charges": share, "cashDelta": delta}, kind))
+                held[t] = held.get(t, 0) + (r[3] if side == "BUY" else -r[3])
+        for t, qty, avg, entry, source in self._book_rows:
+            extra = int(qty) - held.get(t, 0)
+            if extra > 0:
+                src = {"FILLS": "FILL", "UNKNOWN": "UNKNOWN", "SEED": "SEED", "BROKER_AVG": "BROKER_AVG"}[source]
+                events.append(Event("live", "strategy", entry if entry != "UNKNOWN" else "2026-01-01", "Buy", f"BOOK-{t}",
+                                    {"ticker": t, "qty": extra, "price": float(avg), "charges": 0.0, "cashDelta": 0.0}, src))
+        status, good, own = self._sync
+        events += [Event("live", "own", "2026-01-01", "Buy", f"OWN-{t}", {"ticker": t, "qty": 1, "price": 1.0, "charges": 0.0, "cashDelta": 0.0},
+                         "UNKNOWN") for t in own]
+        events.sort(key=lambda e: e.day)
+        with pstore.SqliteStore.open(self.home) as store:
+            store.append(events, RunRecord("sync-good", "sync", good, good, "ok", {"day": good, "reconciled": True}))
+            if status != "ok":
+                store.append([], RunRecord("sync-last", "sync", self.asof, self.asof, status, {"day": self.asof, "reconciled": True}))
+            for run, kept_events in kept:
+                store.append(kept_events, run)
 
     def buckets(self, day="2026-09-21", **symbols):
         """The market caps of day put each symbol in its bucket (a bucket not named keeps its symbols of that day)."""
@@ -130,21 +190,14 @@ class Env(unittest.TestCase):
         self.changed()
 
     def book(self, rows):
-        """rows: (ticker, qty, avg_price, entry_date[, entry_source])."""
-        (self.analyst / "ledger").mkdir(parents=True, exist_ok=True)
-        df = pd.DataFrame(
-            [(r[0], r[1], r[2], r[3], r[4] if len(r) > 4 else ("UNKNOWN" if r[3] == "UNKNOWN" else "FILLS"), "") for r in rows], columns=BOOK_COLS
-        )
-        df.to_csv(self.analyst / "ledger/book.csv", index=False)
+        """rows: (ticker, qty, avg_price, entry_date[, entry_source]): the strategy part's open positions in the record."""
+        self._book_rows = [(r[0], r[1], r[2], r[3], r[4] if len(r) > 4 else ("UNKNOWN" if r[3] == "UNKNOWN" else "FILLS")) for r in rows]
+        self.write_record()
 
     def fills(self, rows):
-        """rows: (trade_date, ticker, side, qty, price[, kind])."""
-        cols = ["fill_key", "trade_date", "ticker", "broker_symbol", "side", "qty", "price", "fill_time", "order_id", "run_id", "kind"]
-        df = pd.DataFrame(
-            [(f"k{i}", r[0], r[1], r[1], r[2], r[3], r[4], "", "", "r", r[5] if len(r) > 5 else "FILL") for i, r in enumerate(rows)], columns=cols
-        )
-        (self.analyst / "ledger").mkdir(parents=True, exist_ok=True)
-        df.to_csv(self.analyst / "ledger/fills.csv", index=False)
+        """rows: (trade_date, ticker, side, qty, price[, kind]): fills of the strategy part (they move cash; book rows top up)."""
+        self._fill_rows = list(rows)
+        self.write_record()
 
     def targets(self, selected=None, regime=("BULL", "BULL"), comp=None, day=FRIDAY, top_n=2, ma=150, status="ok", schema=1, strategy=True):
         """selected: {bucket: [tickers]}; the Analyst's target-file shape (only the fields the Risk Manager reads)."""
@@ -192,15 +245,40 @@ class Env(unittest.TestCase):
                       reader=market.history)
         return ctx
 
-    def portfolio(self, book=None, cash=700000.0) -> Portfolio:
-        df = pd.read_csv(self.analyst / "ledger/book.csv", dtype=str, keep_default_na=False) if book is None else book
+    def portfolio(self, book=None, cash=700000.0) -> Account:
+        df = pd.DataFrame(self._book_rows, columns=BOOK_COLS[:5]) if book is None else book
         df = df.astype({"qty": "int64", "avg_price": "float64"})
-        return Portfolio("actual", self.risk / "state", self.risk / "nav" / "nav_actual.csv", self.risk / "signals", df, cash)
+        return Account("actual", self.risk / "state", pd.DataFrame(columns=record.NAV_COLS), self.risk / "signals", df, cash)
 
     def run_risk(self, now=NOW, force=False):
+        self.mark_nav_history()
         report = Report("run")
         risk_run.run(self.cfg, now, LOG, report, argparse.Namespace(force=force, check=False), self.md)
         return report
+
+    def mark_nav_history(self):
+        """A NAV history a test wrote as the old file (nav_actual.csv, nav_shadow.csv) becomes the record's own: a Valued event
+        per row, and the file goes (the run reads the record's history only)."""
+        for name, file in (("live", "nav_actual.csv"), ("shadow", "nav_shadow.csv")):
+            path = self.risk / "nav" / file
+            if not path.exists():
+                continue
+            rows = pd.read_csv(path, dtype=str)
+            with pstore.SqliteStore.open(self.home) as store:
+                have = {e.day for _, e in store.events(name) if e.kind == "Valued"}
+                events = [Event(name, "strategy", r.date, "Valued", f"VAL-{r.date}-test", {
+                    "closes": {}, "positionsValue": float(r.positions_value), "nav": float(r.nav), "flow": float(r.flow),
+                    "twrIndex": float(r.twr_index), "cash": float(r.cash), "benchClose": float(r.bench_close),
+                    "activeRegime": str(r.active_regime), "rung": int(float(r.rung))}, "MANUAL") for r in rows.itertuples() if r.date not in have]
+                if events:
+                    store.append(events, RunRecord(f"test-nav-{name}-{events[-1].day}", "risk", events[-1].day, events[-1].day, "ok",
+                                                   {"day": events[-1].day}))
+            path.unlink()
+
+    def nav_rows(self, name="live") -> pd.DataFrame:
+        """The record's NAV history of the live or the shadow portfolio."""
+        with record.open_record(name) as r:
+            return record.nav_history(r.book())
 
     def signals(self, day=None):
         return read_json_or_none(self.risk / "signals" / f"signals_{day or self.asof}.json")

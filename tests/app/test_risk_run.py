@@ -1,8 +1,11 @@
 """Run end to end: gate conditions, targets wait, idempotence, --force, status file, files written, housekeeping, digest."""
 
+import argparse
 import json
+import tempfile
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
@@ -10,9 +13,11 @@ import pandas as pd
 from app.cli import Gate
 from app.risk import common, run
 from app.risk.common import Report
+from app.shared import record
 from app.shared.clock import IST
 from marketdata.errors import Busy
-from tests.app.risk_helpers import FRIDAY, NOW, THURSDAY, Env, bars
+from portfolio.api import Event, RunRecord, open_portfolio
+from tests.app.risk_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
 from tests.app.store_helpers import status_sessions
 
 SUNDAY_LATE = datetime(2026, 9, 27, 22, 30, tzinfo=IST)
@@ -44,9 +49,88 @@ class GateTests(RunEnv):
         report = self.ok()
         self.assertEqual(report.block["signals"], 2)
         for f in ("signals/signals_2026-09-25.json", "state/positions.csv", "state/cooldown.csv", "state/deferred_drops.csv", "state/ladder_state.json",
-                  "nav/nav_actual.csv", "nav/nav_shadow.csv", "shadow/fills.csv", "shadow/cash.csv", "shadow/signals/signals_2026-09-25.json",
+                  "shadow/signals/signals_2026-09-25.json",
                   "shadow/state/ladder_state.json", "backup/2026-09-25/state/ladder_state.json"):
             self.assertTrue((self.risk / f).exists(), f)
+        with record.open_record(record.SHADOW) as shadow_record:
+            self.assertEqual(shadow_record.book().cash, 700000.0)  # the shadow starts as a copy of the actual account
+        self.assertEqual((len(self.nav_rows()), len(self.nav_rows("shadow"))), (1, 1))  # the NAV history is the record's
+        self.assertFalse((self.risk / "nav/nav_actual.csv").exists())
+
+    def test_run_records_intents_and_valuation(self):
+        self.ok()
+        sig = self.signals()
+        with record.open_record() as live:
+            book = live.book()
+        self.assertEqual(sorted((e.get("ticker"), e.get("side"), e.get("qty")) for e in book.intents.values()),
+                         sorted((a["ticker"], a["side"], a["qty"]) for a in sig["actions"]))
+        self.assertEqual({e.get("executionDate") for e in book.intents.values()}, {sig["executionDate"]})
+        (valued,) = book.valuations.values()
+        self.assertEqual((valued.day, valued.get("nav"), valued.get("twrIndex")), (FRIDAY, sig["nav"]["navInr"], sig["nav"]["twrIndex"]))
+        self.assertIs(valued.get("rebalance"), True)  # the day published a buy list: the portfolio's buy window counts it
+        with record.open_record(record.SHADOW) as shadow_record:
+            self.assertIs(next(iter(shadow_record.book().valuations.values())).get("rebalance"), True)
+
+    def test_forced_rerun_reverses_the_days_earlier_orders(self):
+        self.ok()
+        self.targets({"SmallCap": ["ABC"]})
+        self.run_risk(force=True)
+        with record.open_record() as live:
+            book = live.book()
+        self.assertEqual(sorted(e.get("ticker") for e in book.intents.values()), [a["ticker"] for a in self.signals()["actions"]])
+        self.assertEqual(len(book.valuations), 1)
+
+    def test_an_old_nav_file_is_not_read_on_the_first_run(self):
+        (self.risk / "nav").mkdir(parents=True)
+        (self.risk / "nav/nav_actual.csv").write_text("date,positions_value,cash,nav,flow,twr_index,bench_close,active_regime,rung\n"
+                                                     "2026-09-24,0,1,1,0,1.2,1,BULL,0\n", encoding="utf-8")
+        report = Report("run")
+        run.run(self.cfg, NOW, LOG, report, argparse.Namespace(force=False, check=False), self.md)
+        self.assertEqual(self.signals()["nav"]["twrIndex"], 1.0)  # the record's history starts fresh, not at the old file's 1.2
+
+    def test_an_old_ladder_state_without_a_nav_row_in_the_record_is_refused(self):
+        """Review of the NAV move: with the old NAV file gone, an old ladder state (peak, rung, flat lock) is what would carry over."""
+        (self.risk / "state").mkdir(parents=True)
+        (self.risk / "state/ladder_state.json").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ladder_state.json"):
+            run.run(self.cfg, NOW, LOG, Report("run"), argparse.Namespace(force=False, check=False), self.md)
+
+    def test_a_shadow_start_whose_run_then_failed_is_not_started_again(self):
+        """Review of the record move, finding 1: the shadow is started once, from the record, whatever the state file says."""
+        with patch.object(run.record, "record_signal", side_effect=OSError("held")), self.assertRaises(OSError):
+            self.run_risk()
+        self.ok()
+        with record.open_record(record.SHADOW) as r:
+            self.assertEqual([e.day for e in r.events() if e.key == "OPEN"], [FRIDAY])
+        ladder = json.loads((self.risk / "state/ladder_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(ladder["shadowStartDate"], FRIDAY)
+
+    def test_old_shadow_history_or_state_without_a_shadow_in_the_record_is_refused(self):
+        """Finding 3: an empty shadow in the record does not continue the old shadow's NAV history or state."""
+        self.ok()
+        with patch.object(run.shadow, "start_day", return_value=None):
+            with self.assertRaisesRegex(ValueError, "ladder_state.json"):
+                self.run_risk(force=True)
+            (self.risk / "shadow/state/ladder_state.json").unlink()
+            with self.assertRaisesRegex(ValueError, "holds no shadow"):
+                self.run_risk(force=True)
+
+    def test_an_old_shadow_state_without_a_shadow_in_the_record_is_refused(self):
+        """Review of Task 14, finding 3: an old shadow's ladder state would continue its peak and rung on a fresh shadow."""
+        folder = self.risk / "shadow/state"
+        folder.mkdir(parents=True)
+        (folder / "ladder_state.json").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ladder_state.json"):
+            self.run_risk()
+        self.assertFalse((self.risk / "signals").exists())
+
+    def test_a_rerun_does_not_count_cash_recorded_for_a_later_day(self):
+        """Finding 2: the run's book is the record as of asof, so a deposit dated after it waits for its own day."""
+        first = self.ok() and self.signals()["nav"]
+        self.flows([("2026-01-01", "OPENING", 700000), ("2026-09-26", "DEPOSIT", 50000)])
+        self.run_risk(force=True)
+        again = self.signals()["nav"]
+        self.assertEqual((again["cashInr"], again["navInr"]), (first["cashInr"], first["navInr"]))
 
     def test_a_store_behind_asof_is_a_gate_naming_the_missing_sessions(self):
         for t, f in list(self.prices.items()):
@@ -102,9 +186,9 @@ class GateTests(RunEnv):
 
     def test_ledger_must_have_succeeded_on_asof(self):
         self.ledger_status(status="failed")
-        self.assertIn("Ledger has not succeeded", self.gate())
+        self.assertIn("portfolio sync has not succeeded", self.gate())
         self.ledger_status(good="2026-09-24")
-        self.assertIn("Ledger has not succeeded", self.gate())
+        self.assertIn("portfolio sync has not succeeded", self.gate())
         self.cfg["gate"]["maxLedgerLagTradingDays"] = 1
         self.ok()
 
@@ -136,10 +220,10 @@ class GateTests(RunEnv):
         with self.assertRaisesRegex(ValueError, "no holidays for 2026"):
             self.run_risk()
 
-    def test_missing_opening_row_fails_fast_naming_the_file(self):
-        self.flows([("2026-01-02", "DEPOSIT", 5)])
-        with self.assertRaisesRegex(ValueError, "cash_flows.csv"):
-            self.run_risk()
+    def test_gate_waits_for_the_first_portfolio_sync(self):
+        for f in self.home.glob("portfolio.sqlite*"):
+            f.unlink()
+        self.assertIn("portfolio sync has not succeeded", self.gate())
         self.assertFalse((self.risk / "signals").exists())
 
     def test_nothing_is_written_when_the_gate_waits(self):
@@ -167,6 +251,8 @@ class TargetsTests(RunEnv):
         self.assertEqual([a["reason"] for a in sig["actions"]], ["STOP"])  # stop-outs are never held back
         self.assertTrue(any("no targets for week of 2026-09-25; exits only" in line for line in report.lines))
         self.assertFalse(report.block["weekly"])
+        with record.open_record() as live:  # exits only: no buy list, so no rebalance for the portfolio's buy window
+            self.assertIs(next(iter(live.book().valuations.values())).get("rebalance"), False)
 
     def test_without_targets_the_sizer_does_not_run(self):
         (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
@@ -257,8 +343,7 @@ class IdempotenceTests(RunEnv):
     def test_a_forced_rerun_does_not_duplicate_nav_rows_or_shadow_fills(self):
         self.ok()
         self.run_risk(force=True)
-        self.assertEqual(len(pd.read_csv(self.risk / "nav/nav_actual.csv")), 1)
-        self.assertEqual(len(pd.read_csv(self.risk / "nav/nav_shadow.csv")), 1)
+        self.assertEqual((len(self.nav_rows()), len(self.nav_rows("shadow"))), (1, 1))
 
     def test_a_failed_signal_file_does_not_block_a_rerun(self):
         folder = self.risk / "signals"
@@ -366,7 +451,7 @@ class StatusAndOutputTests(RunEnv):
 
     def test_nav_row_is_complete(self):
         self.ok()
-        row = pd.read_csv(self.risk / "nav/nav_actual.csv").iloc[0]
+        row = self.nav_rows().iloc[0]
         self.assertEqual(list(row.index), ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"])
         self.assertEqual((row.nav, row.twr_index, row.bench_close, row.active_regime, row.rung), (700000.0, 1.0, 20000.0, "BULL", 0))
 
@@ -447,8 +532,8 @@ class StatusAndOutputTests(RunEnv):
         self.assertEqual([a["side"] for a in acts], ["SELL", "BUY", "BUY"])
         self.assertEqual(acts[0]["ticker"], "XYZ")
 
-    def test_the_book_may_be_missing_before_the_ledger_has_ever_written_one(self):
-        (self.analyst / "ledger/book.csv").unlink()
+    def test_an_empty_strategy_part_has_no_positions(self):
+        self.book([])
         self.ok()
         self.assertEqual(self.signals()["positions"], [])
 
@@ -485,11 +570,36 @@ class HousekeepingTests(RunEnv):
         self.assertTrue(any("Backup/purge failed" in line for line in report.lines))
         self.assertTrue((self.risk / "signals/signals_2026-09-25.json").exists())
 
-    def test_backup_copies_state_nav_and_shadow(self):
+    def test_backup_copies_state_and_shadow(self):
         self.ok()
         backup = self.risk / "backup" / "2026-09-25"
-        for sub in ("state/ladder_state.json", "nav/nav_actual.csv", "shadow/fills.csv"):
+        for sub in ("state/ladder_state.json", "shadow/state/ladder_state.json"):
             self.assertTrue((backup / sub).exists(), sub)
+
+class RecordSignalTests(unittest.TestCase):
+    def live(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        p = open_portfolio("live", Path(tmp.name) / "home", readonly=False)
+        self.addCleanup(p.close)
+        return p
+
+    def test_fills_as_of_a_day_leave_out_later_fills(self):
+        """Review of Task 14, finding 2: the weekly job's turnover counts no fill dated after its day."""
+        p = self.live()
+        buy = {"ticker": "A", "qty": 1, "price": 10.0, "charges": 0.0, "cashDelta": -10.0}
+        p.record([Event("live", "strategy", d, "Buy", f"B-{d}", buy, "FILL") for d in (THURSDAY, "2026-09-28")], RunRecord("r", "sync", "t", "t", "ok", {}))
+        self.assertEqual(list(record.fills_frame(p, p.book(FRIDAY), upto=FRIDAY).trade_date), [THURSDAY])
+        self.assertEqual(len(record.fills_frame(p, p.book())), 2)
+
+    def test_a_signal_naming_a_ticker_and_side_twice_is_refused(self):
+        """Review finding 10: an Intent's key is the ticker and side, so a signal must name each pair once."""
+        p = self.live()
+        sig = {"executionDate": "2026-09-28", "actions": [{"ticker": "A", "side": "BUY", "qty": 1}, {"ticker": "A", "side": "BUY", "qty": 2}]}
+        nav_row = {"positions_value": 0.0, "nav": 1.0, "flow": 0.0, "twr_index": 1.0}
+        with self.assertRaisesRegex(ValueError, "twice"):
+            record.record_signal(p, FRIDAY, sig, nav_row, {}, "risk-x", 7, "t", "t")
+        self.assertEqual(p.events(), [])
 
 
 if __name__ == "__main__":

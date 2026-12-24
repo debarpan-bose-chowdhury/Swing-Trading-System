@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+# Portfolio record (python -m portfolio): the daily sync with Angel One by default; other commands run by overriding the command,
+# e.g. `python -m portfolio status`. Its own environment (portfolio/pyproject.toml, portfolio/uv.lock: ADR portfolio-0011): the
+# portfolio code, marketdata for its read API only, and app/config for the files the portfolio's config names (seed, cash flows,
+# the cost rates and the mail block). The record lives in PORTFOLIO_HOME (/data/portfolio), the store in MARKETDATA_HOME
+# (/data/marketdata), both volumes at deployment. The broker secrets come from the environment (-e or an env file), never baked in.
+# The owner's PC runs the sync natively (python -m portfolio schedule): never point two machines at one record.
+FROM python:3.12-slim
+
+LABEL org.opencontainers.image.source="https://github.com/debarpan-bose-chowdhury/Swing-Trading-System"
+
+WORKDIR /app
+
+# Dependencies are installed from portfolio/uv.lock (exact, wheels only) into the system environment.
+COPY portfolio/pyproject.toml portfolio/uv.lock ./
+RUN pip install --no-cache-dir --only-binary :all: uv==0.11.32 \
+    && UV_PROJECT_ENVIRONMENT=/usr/local UV_NO_BUILD=1 uv sync --frozen --no-dev --no-install-project \
+    && pip uninstall -y uv
+
+RUN addgroup --system --gid 10001 appgroup \
+    && adduser --system --uid 10001 --ingroup appgroup --no-create-home appuser
+
+COPY portfolio ./portfolio
+COPY marketdata ./marketdata
+COPY app/config ./app/config
+RUN mkdir -p /data/portfolio && chown appuser:appgroup /data/portfolio
+
+ENV PYTHONPATH=/app \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    MARKETDATA_HOME=/data/marketdata \
+    PORTFOLIO_HOME=/data/portfolio
+
+USER appuser
+
+CMD ["python", "-m", "portfolio", "sync"]

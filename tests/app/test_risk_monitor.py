@@ -1,12 +1,15 @@
 """Risk Monitor end to end: stops, late breaches, surveillance exits, exposure-cap reduction, ladder, deferral, state files."""
 
+import contextlib
 import json
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
 from app.risk import monitor
+from app.risk import run as risk_run
 from tests.app.risk_helpers import FRIDAY, THURSDAY, Env
 
 
@@ -29,7 +32,10 @@ class MonitorEnv(Env):
         self.px(ticker, [base] * (n - 1) + [base if last is None else last], **kw)
 
     def go(self, **kw):
-        report = self.run_risk(self.now, **kw)
+        # a ladder state the test wrote (ladder_state()) stands for one the record's earlier runs left, not the old history the run
+        # refuses (that guard: test_risk_run's test_an_old_ladder_state_without_a_nav_row_in_the_record_is_refused)
+        with patch.object(risk_run, "stale_state", return_value=[]) if getattr(self, "seeded_ladder", False) else contextlib.nullcontext():
+            report = self.run_risk(self.now, **kw)
         self.assertEqual(report.status(), "ok", report.error)
         return self.signals()
 
@@ -38,6 +44,7 @@ class MonitorEnv(Env):
         (self.risk / "risk_status.json").write_text(json.dumps({"run": {"status": "ok", "lastGoodAsOf": day}}))
 
     def ladder_state(self, rung=0, peak=1.0, locked=False, since=None):
+        self.seeded_ladder = True
         (self.risk / "state").mkdir(parents=True, exist_ok=True)
         (self.risk / "state/ladder_state.json").write_text(json.dumps({
             "rung": rung, "peakIndex": peak, "peakDate": "2026-09-01", "baselineIndex": 1.0, "flatLocked": locked, "flatLockedSince": since,

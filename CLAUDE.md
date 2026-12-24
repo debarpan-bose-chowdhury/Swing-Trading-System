@@ -2,7 +2,8 @@
 
 Batch-job pipeline for NSE data, signals and risk checks. Python 3.12 or later, managed with `uv`. No server (except an optional
 stdlib HTTPS `/health`). Market data is one DuckDB file in `MARKETDATA_HOME` (outside the repo); the Analyst's and Risk
-Manager's output is flat files under `app/data/` (git-ignored).
+Manager's output is flat files under `app/data/` (git-ignored). The portfolio record (fills, lots, cash, NAV) is one SQLite file in
+`PORTFOLIO_HOME` (outside the repo).
 Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Rules
@@ -22,9 +23,9 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Commands
 - Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop). Every `uv run` command here is the same in cmd and bash; run it from the repo root.
-- Daily order: `app.analyst.ledger` 16:30 -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.risk.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
+- Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, once more at 23:58, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.risk.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports)
 - Fridays: `app.analyst.signals` 21:30 -> `app.risk.run` 21:45 (daily) -> `app.risk.evaluate` 22:30 (daily)
-- Optional: `app.analyst.ledger` needs `ANGEL_*`; probes `app.analyst.probe --check-broker`, `app.risk.probe --check-nse` (diagnostic only: the lists come from the store)
+- Optional: probes `app.analyst.probe --check-broker`, `app.risk.probe --check-nse` (diagnostic only: the lists come from the store)
 - Replay: `app.analyst.signals --as-of YYYY-MM-DD` (read-only)
 
 ## Market data (sibling `marketdata/`, owns every price, action, list and calendar)
@@ -35,6 +36,15 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - SmartAPI is read only: never call an order, GTT or portfolio endpoint.
 - `MARKETDATA_HOME` must be outside OneDrive and outside the repo (the store refuses a home inside the repo).
 - Never run `verify` or `backfill` while the scheduled update may run (20:30-23:30, and for a few minutes after start-up or log-on): both hold the writer lock.
+
+## Portfolio (sibling `portfolio/`, the one record of fills, lots, cash, corporate actions, P&L, NAV and open orders)
+- Docs: `doc/portfolio/guide.md`, `doc/portfolio/architecture.md`, `doc/portfolio/adr/`. Its own environment (`uv sync --project portfolio`, ADR 0011); the app's still imports it.
+- Commands (its own environment; the root one works too, and the scheduled task runs `portfolio\.venv`'s python): `uv run --project portfolio python -m portfolio sync [--force] [--scheduled] | schedule --install|--show|--remove [--at HH:MM] | status [--json] | verify | export | check`. `sync` needs `ANGEL_*` and mails its lines to `app/config/analyst.json`'s mail block; `--scheduled` reports busy, not ready and before `syncAfter` as 0. Tests: `uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio`. End-to-end on Beast (real account, read-only; a test home of its own): `.venv\Scripts\python.exe -m tests.portfolio_e2e`, then `--continue` on the next trading days (guide §8).
+- `portfolio/` imports nothing from `app/` and only `marketdata.api` from market data; `portfolio/core/` only the standard library (`tests/portfolio/test_boundary.py`); `app/`, `backtest/` and `hpo/` use `portfolio.api`, its adapters, `portfolio.sim` and the core only (`test_layers`); the live app meets it in `app.shared.record`.
+- Every instrument is recorded (ADR 0012): delivery shares by NSE symbol (BSE fills merge), `INTRADAY:<symbol>` and `<exchange>:<tradingsymbol>` contracts in the own part only, which may go short; NSE delivery charges come from the costsFile, every other segment from `segmentCosts` (Angel One's published rates).
+- Go-live dates (ADR 0013): `Portfolio.go_live(strategy, version, day, run)` records a change of the live strategy (the live run calls it from the accepted account.json); `status` shows it.
+- The record is append-only: never edit `portfolio.sqlite` by hand (`verify` catches it and every write is refused until it verifies). `PORTFOLIO_HOME` must be outside OneDrive and outside the repo.
+- The broker client (`portfolio/adapters/angelone.py`) is read only: never add an order, GTT or portfolio-write route.
 
 ## Backtest (sibling `backtest/`, personal use, in progress)
 - Docs: `doc/backtest/guide.md` (how to run), `doc/backtest/architecture.md` (arc42), `doc/backtest/adr/`; history: `doc/backtest/history.md`. Check: `uv run --project backtest python -m backtest.run --check`. Tests: `uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest`.

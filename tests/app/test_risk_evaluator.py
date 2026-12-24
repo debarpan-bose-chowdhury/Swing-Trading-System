@@ -10,12 +10,15 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from app.analyst.journal import COLS as JOURNAL_COLS
 from app.cli import Gate
 from app.risk import common, evaluate, evaluator, tax
 from app.risk.common import Report
 from app.shared.clock import IST
+from app.shared.record import FILL_COLS, JOURNAL_COLS
 from marketdata.errors import Busy
+from portfolio.core.events import Event
+from portfolio.core.ports import RunRecord
+from portfolio.store import sqlite as pstore
 from tests.app.risk_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
@@ -251,7 +254,6 @@ class TaxTests(JournalEnv):
 
 class TradeStatsTests(JournalEnv):
     def build(self, rows, fills=None):
-        from app.analyst.ledger import FILL_COLS
         navs = pd.DataFrame({"date": ["2026-05-01"], "nav": [100000.0], "positions_value": [50000.0], "flow": [0.0]})
         fills = fills if fills is not None else pd.DataFrame(columns=FILL_COLS).astype({"qty": "int64", "price": "float64"})
         return evaluator.trade_stats(self.cfg, self.context().cal, FRIDAY, navs, self.journal(rows), fills)
@@ -267,7 +269,6 @@ class TradeStatsTests(JournalEnv):
         self.assertAlmostEqual(s["expectancyInr"], p * np.mean(wins) - (1 - p) * loss, places=2)
 
     def test_turnover_and_cost_drag_over_average_nav(self):
-        from app.analyst.ledger import FILL_COLS
         fills = pd.DataFrame([{"fill_key": "a", "trade_date": "2026-02-01", "ticker": "A", "broker_symbol": "A", "side": "BUY", "qty": 100, "price": 200.0,
                                "fill_time": "", "order_id": "", "run_id": "", "kind": "FILL"},
                               {"fill_key": "b", "trade_date": "2026-03-01", "ticker": "A", "broker_symbol": "A", "side": "SELL", "qty": 100, "price": 300.0,
@@ -299,7 +300,6 @@ class TradeStatsTests(JournalEnv):
         self.assertEqual(self.build([])["rules"]["whipsawRate"], 0.5)
 
     def test_signal_adherence_matches_shadow_signals_to_actual_fills(self):
-        from app.analyst.ledger import FILL_COLS
         folder = self.risk / "shadow" / "signals"
         folder.mkdir(parents=True)
         (folder / f"signals_{THURSDAY}.json").write_text(json.dumps({"asOf": THURSDAY, "executionDate": FRIDAY, "actions": [
@@ -345,10 +345,10 @@ class EvaluateStageTests(JournalEnv):
         self.nav_history()
 
     def nav_history(self, n=70):
-        """Pad the NAV files with earlier days so the statistics have something to chew on."""
+        """Pad the record's NAV histories with earlier days so the statistics have something to chew on."""
+        (self.risk / "nav").mkdir(parents=True, exist_ok=True)
         for name in ("actual", "shadow"):
             path = self.risk / "nav" / f"nav_{name}.csv"
-            last = pd.read_csv(path)
             days = [d.date().isoformat() for d in pd.bdate_range(end="2026-09-24", periods=n)]
             rng = np.random.default_rng(7)
             twr = np.cumprod(1 + rng.normal(0.001, 0.01, n))
@@ -365,7 +365,8 @@ class EvaluateStageTests(JournalEnv):
                     "rung": 0,
                 }
             )
-            pd.concat([old, last], ignore_index=True).to_csv(path, index=False)
+            old.to_csv(path, index=False)
+        self.mark_nav_history()  # the rows become the record's Valued events
 
     def go(self, now=None, force=False):
         report = Report("evaluate")
@@ -441,9 +442,10 @@ class EvaluateStageTests(JournalEnv):
         self.assertIn("the market data update is still writing the store", report.error)
 
     def test_a_missing_nav_row_fails_the_evaluation(self):
-        path = self.risk / "nav/nav_shadow.csv"
-        df = pd.read_csv(path)
-        df[df.date != FRIDAY].to_csv(path, index=False)
+        with pstore.SqliteStore.open(self.home) as store:
+            key = next(e.key for _, e in store.events("shadow") if e.kind == "Valued" and e.day == FRIDAY)
+            store.append([Event("shadow", "strategy", FRIDAY, "Reverse", "REV-test", {"keys": [key]}, "MANUAL")],
+                         RunRecord("test-reverse", "risk", FRIDAY, FRIDAY, "ok", {"day": FRIDAY}))
         report = self.go()
         self.assertEqual(report.status(), "failed")
         self.assertIn("missing in: shadow", report.error)
@@ -467,9 +469,16 @@ class EvaluateStageTests(JournalEnv):
         report = self.go()
         self.assertTrue(any("Near 12 months: XYZ (15 days, 25%)" in line for line in report.lines))
 
-    def test_tax_estimate_reads_the_journal(self):
-        self.analyst.mkdir(exist_ok=True)
-        self.journal([("A", "2026-04-10", "2026-05-10", 100.0, 200.0, 1000, "FILLS")]).to_csv(self.analyst / "trading_journal.csv", index=False)
+    def test_tax_estimate_reads_the_records_lot_pieces(self):
+        from portfolio.core.events import Event
+        from portfolio.core.ports import RunRecord
+        from portfolio.store.sqlite import SqliteStore
+
+        buy = {"ticker": "A", "qty": 1000, "price": 100.0, "charges": 5.0, "cashDelta": -100005.0}
+        sell = {"ticker": "A", "qty": 1000, "price": 200.0, "charges": 5.0, "cashDelta": 199995.0}
+        trades = [Event("live", "strategy", "2026-04-10", "Buy", "TB", buy, "FILL"), Event("live", "strategy", "2026-05-10", "Sell", "TS", sell, "FILL")]
+        with SqliteStore.open(self.home) as store:
+            store.append(trades, RunRecord("trades", "test", "t", "t", "ok", {}))
         self.go()
         tax_file = json.loads((self.risk / "reports/tax_2026-27.json").read_text())
         self.assertAlmostEqual(tax_file["netShortTermGainInr"], 99990.0)

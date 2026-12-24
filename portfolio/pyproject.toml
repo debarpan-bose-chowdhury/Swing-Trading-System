@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-portfolio"
+version = "0.1.0"
+description = "Portfolio record for the Swing-Trading-System: one event log of every fill, lot, cash flow and value, synced with Angel One (personal use)"
+requires-python = ">=3.12"
+# requests: the read-only Angel One client; pandas: the backtest's in-memory ledger. duckdb, numpy, pyarrow and yfinance: what
+# marketdata.api (the store the sync reads corporate actions and prices from) needs to import.
+dependencies = ["duckdb>=2,<3", "pandas>=3.0", "numpy", "pyarrow>=20", "requests>=2.31", "yfinance>=1.7"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
+
+[tool.uv]
+# Same versions as the root uv.lock: this env reads the store the marketdata env writes (duckdb above all: the file format) and
+# the app env imports the same portfolio code.
+constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1", "requests==2.34.2", "yfinance==1.7.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/portfolio"]
+pythonpath = [".."]
+addopts = "--strict-markers"
+
+[tool.setuptools]
+packages = []

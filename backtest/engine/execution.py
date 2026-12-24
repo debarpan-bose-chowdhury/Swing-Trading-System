@@ -1,5 +1,5 @@
 """The engine's execution models and the per-order fill. Pure: no I/O. Every model defaults to off (None), and then execute is
-app.risk.shadow.fill_action exactly: the open plus the bucket's fixed slippage, a sell capped at held, a buy shrunk until it and its
+app.risk.fills.fill_action exactly: the open plus the bucket's fixed slippage, a sell capped at held, a buy shrunk until it and its
 charges fit in cash.
 
 - Slippage: none is today's per-bucket bps (fill_action's own); SqrtSlippage adds k * sqrt(order value / ADV value) (ADR 10).
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.analyst import costs
-from app.risk.shadow import fill_action
+from app.risk.fills import fill_action
 
 TICK = 0.05  # NSE's price tick for equities, in rupees
 

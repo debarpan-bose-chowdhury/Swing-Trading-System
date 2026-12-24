@@ -1,0 +1,211 @@
+"""Deba's input files, read at each sync; each new row becomes one event, once (design §6.4 "Your inputs").
+
+- `cash_flows.csv` (date, type, amount_inr, note): CashFlow events. Exactly one OPENING row. DIVIDEND is refused: dividends come
+  from the market data store now.
+- `seed_positions.csv` (ticker, qty, entry_date, entry_price[, part]): read on the first sync only, one SEED buy per row; part
+  `strategy` (default) or `own`. A seed moves no cash: those shares were bought before the record's opening cash.
+- `moves.csv` (date, ticker, qty, to): a Move of shares to the other part, valued at that day's close (no cash moves).
+- `corrections.csv` (trade_id, exit_price, exit_date): a Correct event for an ESTIMATED sale (trade_id as the journal export
+  shows it); the strategy part's cash is adjusted by the price difference.
+- `notes.csv` (trade_id, notes, reason, tags): shown in the journal export, never events.
+
+Each row's key is a hash of its values, so the same row is imported once. The files are append-only for rows already
+imported: a changed or removed row is refused by name (`<file>: ...`), never silently re-read. Unknown columns, a missing
+column, a bad number or date are refused naming the file, row and column.
+"""
+
+import csv
+import hashlib
+import io
+import math
+import re
+from collections.abc import Callable, Mapping
+from datetime import date
+from pathlib import Path
+
+from portfolio.core.book import Book
+from portfolio.core.events import FLOW_TYPES, PARTS, Event
+from portfolio.core.instruments import is_delivery, is_derivative
+
+PORTFOLIO = "live"
+FLOW_COLS = ("date", "type", "amount_inr", "note")
+SEED_COLS = ("ticker", "qty", "entry_date", "entry_price")
+MOVE_COLS = ("date", "ticker", "qty", "to")
+CORRECTION_COLS = ("trade_id", "exit_price", "exit_date")
+NOTE_COLS = ("trade_id", "notes", "reason", "tags")
+
+
+def _rows(path: Path, cols: tuple[str, ...], optional: tuple[str, ...] = ()) -> list[tuple[int, dict]]:
+    """(row number as Excel shows it, row) of the non-blank rows; [] when the file does not exist. utf-8 with or without the BOM
+    Excel writes."""
+    path = Path(path)
+    if not path.exists():  # NOSONAR: the path is the owner's own setting, confined by portfolio.config.confined (or the record's home)
+        return []
+    try:
+        text = path.read_text(encoding="utf-8-sig")  # NOSONAR: as above, a file the owner names in their own settings
+    except OSError as e:
+        raise ValueError(f"{path}: can't be read ({e}); is it open in Excel?") from e
+    except UnicodeDecodeError:  # Excel's plain "CSV (Comma delimited)" writes the Windows code page
+        raise ValueError(f"{path}: not UTF-8 text; in Excel use Save As > CSV UTF-8 (Comma delimited)") from None
+    reader = csv.DictReader(io.StringIO(text))
+    header = [h.strip() for h in (reader.fieldnames or [])]
+    if missing := [c for c in cols if c not in header]:
+        raise ValueError(f"{path}: missing column(s) {missing}; the header is {','.join(cols + optional)}")
+    if unknown := [h for h in header if h not in cols + optional]:
+        raise ValueError(f"{path}: unknown column(s) {unknown}; the header is {','.join(cols + optional)}")
+    reader.fieldnames = header
+    out = []
+    for n, row in enumerate(reader, start=2):
+        clean = {k: (v or "").strip() for k, v in row.items() if k is not None}
+        if None in row:
+            raise ValueError(f"{path}: row {n}: more values than columns")
+        if any(clean.values()):
+            out.append((n, clean))
+    return out
+
+
+def _key(prefix: str, row: Mapping[str, str], cols: tuple[str, ...]) -> str:
+    return f"{prefix}-" + hashlib.sha256("\x1f".join(row.get(c, "") for c in cols).encode("utf-8")).hexdigest()[:16]
+
+
+def _number(path: Path, n: int, col: str, text: str, whole: bool = False, positive: bool = True) -> float:
+    try:
+        value = int(text) if whole else float(text)
+    except ValueError:
+        raise ValueError(f"{path}: row {n}: {col} {text!r} is not a {'whole number' if whole else 'number'}") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{path}: row {n}: {col} must be a finite number, got {text}")
+    if positive and not value > 0:
+        raise ValueError(f"{path}: row {n}: {col} must be above 0, got {text}")
+    return value
+
+
+def _day(path: Path, n: int, col: str, text: str, today: str | None = None) -> str:
+    try:
+        d = date.fromisoformat(text)
+    except ValueError:
+        raise ValueError(f"{path}: row {n}: {col} {text!r} is not a date (YYYY-MM-DD)") from None
+    if today is not None and d.isoformat() > today:
+        raise ValueError(f"{path}: row {n}: {col} {text} is in the future")
+    return d.isoformat()
+
+
+def _kept(path: Path, prefix: str, keys: set[str], imported: Mapping[str, Event], describe: Callable[[Event], str]) -> None:
+    gone = sorted(k for k, e in imported.items() if k.startswith(prefix + "-") and k not in keys)
+    if gone:
+        rows = "; ".join(describe(imported[k]) for k in gone)
+        raise ValueError(f"{path}: a row imported earlier was changed or removed ({rows}); rows are append-only: put it back as it "
+                         "was and add a new row for the change")
+
+
+def read_cash_flows(path: Path, imported: Mapping[str, Event], today: str) -> list[Event]:
+    """The new CashFlow events of cash_flows.csv (imported: the CashFlow events already in the record, by key)."""
+    events, keys, openings = [], set(), 0
+    for n, r in _rows(path, FLOW_COLS):
+        kind = r["type"].upper()
+        if kind == "DIVIDEND":
+            raise ValueError(f"{path}: row {n}: DIVIDEND is no longer a cash flow: dividends come from the market data store")
+        if kind not in FLOW_TYPES:
+            raise ValueError(f"{path}: row {n}: type {r['type']!r} must be one of {FLOW_TYPES}")
+        openings += kind == "OPENING"
+        day = _day(path, n, "date", r["date"], today)
+        amount = _number(path, n, "amount_inr", r["amount_inr"], positive=kind != "OTHER")
+        key = _key("CF", r, FLOW_COLS)
+        if key in keys:
+            raise ValueError(f"{path}: row {n} repeats an earlier row exactly; add a note to tell them apart")
+        keys.add(key)
+        if key not in imported:
+            events.append(Event(PORTFOLIO, "strategy", day, "CashFlow", key, {"type": kind, "amount": amount, "note": r["note"]}, "MANUAL"))
+    if (openings or imported or events) and openings != 1:
+        raise ValueError(f"{path}: needs exactly one OPENING row (the cash at the start of the record), found {openings}")
+    _kept(path, "CF", keys, imported, lambda e: f"{e.day} {e.get('type')} {e.get('amount')}")
+    return events
+
+
+def read_seed(path: Path, symbol: Callable[[str], str] = str, today: str | None = None) -> list[Event]:
+    """One SEED buy per row of seed_positions.csv (first sync only); [] when the file does not exist. symbol maps a ticker as
+    written (a broker symbol such as TATASTEEL-EQ) to the NSE symbol the record uses."""
+    events, seen = [], set()
+    for n, raw in _rows(path, SEED_COLS, ("part",)):
+        r = {**raw, "ticker": symbol(raw["ticker"])}
+        part = r.get("part") or "strategy"
+        if part not in PARTS:
+            raise ValueError(f"{path}: row {n}: part {part!r} must be one of {PARTS}")
+        if part == "strategy" and not is_delivery(r["ticker"]):
+            raise ValueError(f"{path}: row {n}: {r['ticker']} is an intraday trade or a contract: only your own part holds those")
+        if (part, r["ticker"]) in seen:
+            raise ValueError(f"{path}: row {n}: {r['ticker']} is seeded twice in the {part} part")
+        seen.add((part, r["ticker"]))
+        qty = int(_number(path, n, "qty", r["qty"], whole=True))
+        price = _number(path, n, "entry_price", r["entry_price"])
+        day = _day(path, n, "entry_date", r["entry_date"], today)
+        events.append(Event(PORTFOLIO, part, day, "Buy", f"SEED-{part}-{r['ticker']}", {"ticker": r["ticker"], "qty": qty, "price": price,
+                                                                                         "charges": 0.0, "cashDelta": 0.0}, "SEED"))
+    return events
+
+
+def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None], imported: Mapping[str, Event], today: str) -> list[Event]:
+    """The new Move events of moves.csv; close(ticker, day) values the shares moved. A row whose day has no close in the
+    market data store is refused (it would skew the strategy's return), and is read again once the store has it."""
+    events, keys, moving = [], set(), {}
+    for n, r in _rows(path, MOVE_COLS):
+        to = r["to"].lower()
+        if to not in PARTS:
+            raise ValueError(f"{path}: row {n}: to {r['to']!r} must be one of {PARTS}")
+        day = _day(path, n, "date", r["date"], today)
+        qty = int(_number(path, n, "qty", r["qty"], whole=True))
+        key = _key("MOVE", r, MOVE_COLS)
+        keys.add(key)
+        if key in imported:
+            continue
+        if not is_delivery(r["ticker"]):
+            raise ValueError(f"{path}: row {n}: {r['ticker']} is an intraday trade or a contract: only your own part holds those, so it can't move")
+        src = "own" if to == "strategy" else "strategy"
+        left = book.held(r["ticker"], src) - moving.get((src, r["ticker"]), 0)
+        if left < qty:
+            raise ValueError(f"{path}: row {n}: the {src} part holds {left} {r['ticker']} not yet moved, fewer than {qty} to move")
+        moving[src, r["ticker"]] = moving.get((src, r["ticker"]), 0) + qty
+        price = close(r["ticker"], day)
+        if not price:
+            raise ValueError(f"{path}: row {n}: no close for {r['ticker']} on {day} in the market data store yet; it is read again next sync")
+        # dated the sync day (valued at the row day's close): the move can't land before shares it moves, and a book as of an
+        # earlier day (replay.load_upto) never meets it
+        events.append(Event(PORTFOLIO, src, today, "Move", key, {"ticker": r["ticker"], "qty": qty, "to": to, "closeValue": qty * price,
+                                                                  "valuedOn": day}, "MANUAL"))
+    _kept(path, "MOVE", keys, imported, lambda e: f"{e.get('valuedOn', e.day)} {e.get('ticker')} {e.get('qty')} to {e.get('to')}")
+    return events
+
+
+def read_corrections(path: Path, book: Book, imported: Mapping[str, Event], today: str | None = None) -> list[Event]:
+    """The new Correct events of corrections.csv: each names an ESTIMATED sale by its trade_id as the journal export shows it
+    (`<sale key>#<n>`, or the sale key alone) and gives the contract note's price and date. The strategy part's cash moves by
+    (new price - estimated price) x shares."""
+    events, keys, targets = [], set(), {e.get("target") for e in imported.values()}
+    for n, r in _rows(path, CORRECTION_COLS):
+        target = re.sub(r"#\d+$", "", r["trade_id"])
+        key = _key("COR", r, CORRECTION_COLS)
+        keys.add(key)
+        if key in imported:
+            continue
+        if target in targets:
+            raise ValueError(f"{path}: row {n}: {target} is already corrected")
+        if target not in book.estimated:
+            raise ValueError(f"{path}: row {n}: {target!r} is not an ESTIMATED sale of the record (see the journal export's trade_id)")
+        targets.add(target)
+        pieces = [pc for pc in book.pieces if pc.sell_key == target]
+        contract = any(is_derivative(pc.ticker) for pc in pieces) or any(
+            lot.lot_id == target for part in ("strategy", "own") for t, p in book.positions(part).items() if is_derivative(t) for lot in p.lots)
+        worthless = contract and r["exit_price"].strip() in ("0", "0.0", "0.00")  # an option can expire worthless
+        price = 0.0 if worthless else _number(path, n, "exit_price", r["exit_price"])
+        day = _day(path, n, "exit_date", r["exit_date"], today)
+        adjust = sum(((pc.buy_price - price) if pc.short else (price - pc.sell_price)) * pc.qty for pc in pieces)  # a short's estimate was its buy
+        # dated the sync day, after the ESTIMATED sale it fixes; the contract note's day is in the payload
+        events.append(Event(PORTFOLIO, book.estimated[target], today or day, "Correct", key, {"target": target, "price": price, "day": day,
+                                                                                               "cashAdjust": adjust}, "MANUAL"))
+    _kept(path, "COR", keys, imported, lambda e: f"{e.get('target')} at {e.get('price')} on {e.get('day')}")
+    return events
+
+
+def read_notes(path: Path) -> dict[str, dict[str, str]]:
+    """trade_id -> {notes, reason, tags}; the last row of a trade_id wins."""
+    return {r["trade_id"]: {"notes": r["notes"], "reason": r["reason"], "tags": r["tags"]} for _, r in _rows(path, NOTE_COLS)}

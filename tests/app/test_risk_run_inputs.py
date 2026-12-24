@@ -34,14 +34,13 @@ class DecideInputsTests(Env):
     def decide(self, st: dict, navs: pd.DataFrame, untracked: list[str]) -> dict:
         ctx = self.context()
         pf = self.portfolio(book=pd.DataFrame(columns=["ticker", "qty", "avg_price", "entry_date", "entry_source"]))
-        pf.state, pf.nav_file = self.root / "no-state", self.root / "no-nav" / "nav.csv"
+        pf.state = self.root / "no-state"
         self.cfg["paths"]["analyst"] = str(self.empty)  # no analyst_status.json to read
         before = files(self.root) | files(self.empty)
         regimes = ({"raw": "BULL", "active": "BULL"}, ["BULL"])
         out = risk_run.decide(ctx, pf, st, navs, None, 20000.0, regimes, "test-run", untracked)
         self.assertEqual(files(self.root) | files(self.empty), before)
         self.assertFalse(pf.state.exists())
-        self.assertFalse(pf.nav_file.exists())
         return out
 
     def test_decide_reads_nothing_from_disk(self):
