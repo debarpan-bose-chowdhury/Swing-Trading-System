@@ -19,6 +19,7 @@ RUN addgroup --system --gid 10001 appgroup \
     && adduser --system --uid 10001 --ingroup appgroup --no-create-home appuser
 
 COPY marketdata ./marketdata
+COPY news ./news
 RUN mkdir -p /data/marketdata && chown appuser:appgroup /data/marketdata
 
 ENV PYTHONPATH=/app \

@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
         "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/portfolio/guide.md",
         "doc/portfolio/architecture.md", "doc/risk/guide.md", "doc/risk/architecture.md", "doc/strategy_sdk/guide.md",
+        "doc/news/guide.md", "doc/news/architecture.md",
         "doc/strategy_sdk/architecture.md", "doc/strategy_sdk/tutorial.md", "doc/strategy_sdk/examples.md"]
 # Files allowed to write directly (CONVENTIONS §3), each with its reason.
 RAW_WRITERS = {
@@ -211,6 +212,19 @@ def test_the_risk_managers_copy_keeps_apps_exit_codes():
             errors.parser("risk").parse_args(argv)
         assert done.value.code == code
 
+
+def test_the_news_layers_copy_keeps_apps_exit_codes():
+    """news/errors.py is the standalone news layer's copy of the exit codes it uses (0, 1 and 3) and parser (ADR news-0002)."""
+    from app import cli
+    from news import errors
+
+    assert (errors.OK, errors.FAILED, errors.GATE) == (cli.OK, cli.FAILED, cli.GATE)
+    for argv, code in ((["--bogus"], errors.FAILED), (["--help"], errors.OK)):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit) as done:
+            errors.parser("news").parse_args(argv)
+        assert done.value.code == code
+
+
 def _sources(*tops: str) -> list[tuple[str, str]]:
     """(repo-relative path, text) of every Python file under the top folders, hidden folders such as a .venv left out."""
     return [(f.relative_to(REPO).as_posix(), f.read_text(encoding="utf-8")) for top in tops for f in sorted((REPO / top).rglob("*.py"))
@@ -259,6 +273,11 @@ def _layer_breaks(path: str, source: str) -> list[str]:
     if top in ("app", "backtest", "hpo", "risk", "strategy_sdk"):  # the portfolio through its public API, adapters, simulator and pure core only
         bad |= {n for n in names if n.split(".")[0] == "portfolio" and n != "portfolio"
                 and not _within(n, ("portfolio.api", "portfolio.adapters", "portfolio.sim", "portfolio.core"))}
+    if top == "news":  # standalone (ADR news-0002)
+        bad = {n for n in names if n.split(".")[0] in {"app", "backtest", "hpo", "marketdata", "portfolio", "risk", "strategy_sdk"}}
+    else:  # only market data's services ask the news, through its API
+        asks = path.startswith("marketdata/services/")
+        bad |= {n for n in names if n.split(".")[0] == "news" and not (asks and (n == "news" or _within(n, ("news.api",))))}
     return [f"{path}: imports {n}" for n in sorted(bad)]
 
 
@@ -269,7 +288,7 @@ def test_layers():
     tests/portfolio/test_boundary.py); the
     others reach the portfolio through portfolio.api, its adapters, its simulator and its pure core, never its store, services or
     config."""
-    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk", "strategy_sdk")
+    assert [b for path, source in _sources("app", "backtest", "hpo", "marketdata", "news", "portfolio", "risk", "strategy_sdk")
             for b in _layer_breaks(path, source)] == []
 
 
@@ -284,7 +303,9 @@ def test_layers_catch_what_they_check():
            ("backtest/x.py", "import portfolio.services.sync"), ("risk/x.py", "from app.cli import Busy"), ("risk/x.py", "import backtest"),
            ("risk/x.py", "from hpo.core import files"), ("risk/x.py", "from portfolio.store.sqlite import SqliteStore"),
            ("risk/x.py", "from marketdata.storage import lock"), ("backtest/x.py", "from risk import api"),
-           ("backtest/x.py", "import risk.adapters.portfolio")]
+           ("backtest/x.py", "import risk.adapters.portfolio"), ("news/x.py", "from marketdata.api import MarketData"),
+           ("app/x.py", "import news.api"), ("marketdata/read/x.py", "from news.api import verify"),
+           ("marketdata/services/x.py", "from news.core.judge import judge")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
     good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app import cli"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
@@ -292,7 +313,7 @@ def test_layers_catch_what_they_check():
             ("marketdata/x.py", "from app.fileio import write_text_atomic"),
             ("app/x.py", "from portfolio.api import Event, open_portfolio"), ("backtest/x.py", "from portfolio.core.lots import Lot"),
             ("risk/x.py", "from risk.errors import Refused"), ("risk/x.py", "from portfolio.api import open_portfolio"),
-            ("backtest/x.py", "from risk.core.manager import review")]
+            ("backtest/x.py", "from risk.core.manager import review"), ("marketdata/services/x.py", "from news.api import Claim, verify")]
     assert [_layer_breaks(path, line) for path, line in good] == [[]] * len(good)
 
 
@@ -311,7 +332,7 @@ def _literal_exits(path: str, source: str) -> list[str]:
 
 def test_no_literal_exit():
     """Exit codes come from app/cli.py (CONVENTIONS §1): no sys.exit(<int>) or SystemExit(<int>) anywhere else."""
-    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata", "portfolio", "risk") if path != "app/cli.py"
+    assert [e for path, source in _sources("app", "backtest", "hpo", "marketdata", "news", "portfolio", "risk") if path != "app/cli.py"
             for e in _literal_exits(path, source)] == []
 
 
@@ -352,7 +373,7 @@ def test_exceptions_have_reasons_catch_what_they_check():
 def test_suites_use_netguard():
     """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
     suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")))
-    assert [s.name for s in suites] == ["app", "backtest", "examples", "hpo", "marketdata", "portfolio", "risk", "strategy_sdk"]
+    assert [s.name for s in suites] == ["app", "backtest", "examples", "hpo", "marketdata", "news", "portfolio", "risk", "strategy_sdk"]
     for suite in suites:
         conftest = suite / "conftest.py"
         assert conftest.is_file(), suite

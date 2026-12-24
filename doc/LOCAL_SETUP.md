@@ -46,6 +46,7 @@ uv run pytest tests/app             # offline: NSE and the broker are faked (the
 uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio -q   # offline: the broker is faked
 uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q
 uv run --project risk pytest -c risk/pyproject.toml tests/risk -q   # offline
+uv run --project news pytest -c news/pyproject.toml tests/news -q   # offline
 uv run --project strategy_sdk pytest -c strategy_sdk/pyproject.toml tests/strategy_sdk -q   # offline
 uv run --project strategy_sdk python -m strategy_sdk list || echo "FAILED: strategies"   # needs STRATEGY_HOME (section 5)
 uv run --project portfolio python -m portfolio check || echo "FAILED: portfolio"
