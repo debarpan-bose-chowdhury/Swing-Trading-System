@@ -152,9 +152,8 @@ The live run's gate reads the newest sync run row: it waits until the sync for i
 |---|---|---|---|
 | `python -m portfolio sync` (scheduled) | `live` | the book, open orders | fills, actions, flows, adjustments |
 | `app.live.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents, the day's Valued and the go-live (ADR 0013) |
-| `app.live.shadow` | `shadow`, `paper-<strategy>` | its book | its start (a paper portfolio's from its `startCapitalInr`), simulated fills and the store's actions |
-| the risk manager (`risk.adapters.portfolio`) | `live`, `shadow`, `paper-<strategy>` | the strategy part's NAV, cash, quantities, own tickers and index as of the day | nothing |
-| `app.analyst.signals` | `live` | the strategy part | nothing |
+| `app.live.shadow` | `shadow`, `paper-<label>` | its book | its start (a paper portfolio's from its `startCapitalInr`), simulated fills and the store's actions |
+| the risk manager (`risk.adapters.portfolio`) | `live`, `shadow`, `paper-<label>` | the strategy part's NAV, cash, quantities, own tickers and index as of the day | nothing |
 | `app.report.evaluate` | `live` | realised pieces, fills, the book | nothing |
 | the backtest (`portfolio.sim.SimLedger`) | a book per run, with no store | its book | its fills, dividends, write-offs |
 

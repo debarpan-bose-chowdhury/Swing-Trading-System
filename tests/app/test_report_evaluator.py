@@ -413,7 +413,9 @@ class EvaluateStageTests(JournalEnv, DailyEnv):
         self.nav_history()
         report = self.go(datetime(2026, 9, 24, 22, 30, tzinfo=IST))
         self.assertEqual(report.status(), "ok")
-        self.assertFalse((self.risk / "reports").exists())
+        # the live run writes the day's HTML page into reports/; the statistics and tax files come only on the stats day
+        self.assertEqual(sorted(p.name for p in (self.risk / "reports").glob("*.json")), [])
+        self.assertTrue(all(p.name.startswith("report_") and p.suffix == ".html" for p in (self.risk / "reports").iterdir()))
 
     def test_rerun_for_the_same_asof_is_a_no_op_and_positions_are_not_duplicated(self):
         self.go()

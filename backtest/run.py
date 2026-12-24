@@ -79,14 +79,15 @@ DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "
 
 
 # --- config -------------------------------------------------------------------------------------------------------------
-def load_config(overlays=(), sets=(), strategy: str | None = None, account: str | None = None) -> dict:
+def load_config(overlays=(), sets=(), strategy: str | None = None, account: str | None = None, settings: str | None = None) -> dict:
     """backtest.json, then each overlay deep-merged in order (a later file wins), then each --set, then --account FILE (the path of
     the account.json the run is reviewed against, over backtest.json's and any overlay's `account`); not validated yet.
 
     `strategy` (--strategy NAME) sets strategy.name last. When it changes the strategy away from the config's strategy.name, the
     config's strategy.label (an overlay's, e.g. vol_adjusted_monthly_keep30.json's) is dropped, so the run's label, holdout key and
     file name become NAME.SETTINGS: a label names the strategy it was set with. To run a strategy under another label, put both
-    strategy.name and strategy.label in an overlay (--set edits only params.* and costs.* keys). An overlay that changes where the holdout is
+    strategy.name and strategy.label in an overlay (--set edits only params.* and costs.* keys). `settings` (--settings NAME|FILE) sets
+    strategy.settings last: a settings file in the strategy's settings/ folder by name, or a path. An overlay that changes where the holdout is
     (evaluation.holdoutFile or evaluation.holdoutDays) is refused naming the file and the key: only backtest.json sets them."""
     shipped = config.load(sections=())
     cfg = shipped
@@ -101,6 +102,8 @@ def load_config(overlays=(), sets=(), strategy: str | None = None, account: str 
         if s.get("name") != strategy:
             s = {k: v for k, v in s.items() if k != "label"}
         cfg["strategy"] = {**s, "name": strategy}
+    if settings:
+        cfg["strategy"] = {**cfg.get("strategy", {}), "settings": settings}
     if account:
         cfg["account"] = account
     return cfg
@@ -642,7 +645,7 @@ def compare_cases(args: list[str]) -> list[str]:
 
 
 def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: list[str] | None, start: str | None, end: str | None,
-            workers_n: int | None = None, account: str | None = None) -> tuple[str, list[Path]]:
+            workers_n: int | None = None, account: str | None = None, settings: str | None = None) -> tuple[str, list[Path]]:
     """One case per overlay in `cases` (files or folders, compare_cases; default DEFAULT_COMPARE), each over backtest.json +
     `overlays` + the case + `sets`. The cases run in a process pool (one native thread each) when workers_n > 1; the parent
     writes every result and returns the table."""
@@ -651,7 +654,7 @@ def compare(overlays: list[str], sets: list[str], strategy: str | None, cases: l
     if len(set(labels)) != len(labels):
         raise Refused(f"--compare: two overlays share a file name ({labels}); the results would overwrite each other")
     md = bt_data.open_market()
-    plans = [validate(load_config([*overlays, ov], sets, strategy, account), start, end, label=label, md=md)
+    plans = [validate(load_config([*overlays, ov], sets, strategy, account, settings), start, end, label=label, md=md)
              for ov, label in zip(cases, labels, strict=True)]
     for p in plans:  # once every case has validated
         pin(p)
@@ -680,12 +683,12 @@ def _fmt(x) -> str:
 
 
 # --- check and main -----------------------------------------------------------------------------------------------------
-def check(overlays=(), sets=(), strategy: str | None = None, account: str | None = None) -> int:
+def check(overlays=(), sets=(), strategy: str | None = None, account: str | None = None, settings: str | None = None) -> int:
     """Validate everything a run and a compare would use (a run's validate() included); report where the holdout starts. No network,
     no writes. Exit 3 when an upstream input is missing (as the run would), else 1 on a failed check."""
     notes = []
     try:
-        cfg = load_config(overlays, sets, strategy, account)
+        cfg = load_config(overlays, sets, strategy, account, settings)
         config.validate(cfg)
         for ov in (COMPAT_OVERLAY, *DEFAULT_COMPARE):
             try:
@@ -734,6 +737,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="in-memory edit after the overlays: a setting (params.risk_per_position=0.015) or the cost model (costs.<path>=v); repeatable")
     p.add_argument("--strategy", metavar="NAME", help="the strategy to run (default strategy.name in backtest.json); when it changes "
                    "the class, the run's label is NAME, not an overlay's strategy.label")
+    p.add_argument("--settings", metavar="NAME|FILE", help="the strategy's settings file: a name in its settings/ folder, or a path "
+                   "(default strategy.settings in backtest.json; a strategy without that file needs this)")
     p.add_argument("--account", metavar="FILE", help="the account.json every order is reviewed against (default: backtest.json's "
                    "account, backtest/config/accounts/default.json); its values paths are not read")
     p.add_argument("--start", help="first simulated day (default: window.start, else the strategy's first ready day)")
@@ -750,7 +755,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as done:  # --help exits 0, a usage error 1 (app.cli.parser); main returns the code, as hpo.run's does
         return done.code if isinstance(done.code, int) else cli.FAILED
     if args.check:
-        return check(args.overlay, args.set, args.strategy, args.account)
+        return check(args.overlay, args.set, args.strategy, args.account, args.settings)
     try:
         if args.compare is not None:
             if args.open_holdout or args.reopen_holdout:
@@ -758,10 +763,12 @@ def main(argv: list[str] | None = None) -> int:
                               "(run that case alone: --overlay <case> --open-holdout)")
             if args.losses:
                 raise Refused("--losses is for a single run, not --compare")
-            table, paths = compare(args.overlay, args.set, args.strategy, args.compare, args.start, args.end, args.workers, args.account)
+            table, paths = compare(args.overlay, args.set, args.strategy, args.compare, args.start, args.end, args.workers, args.account,
+                                   args.settings)
             print(table + "\n" + "\n".join(f"run: wrote {p}\nrun: wrote {p.with_suffix('.html')}" for p in paths))
             return cli.OK
-        run_one(load_config(args.overlay, args.set, args.strategy, args.account), args.start, args.end, args.open_holdout, args.reopen_holdout, args.losses)
+        cfg = load_config(args.overlay, args.set, args.strategy, args.account, args.settings)
+        run_one(cfg, args.start, args.end, args.open_holdout, args.reopen_holdout, args.losses)
         return cli.OK
     except bt_data.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)

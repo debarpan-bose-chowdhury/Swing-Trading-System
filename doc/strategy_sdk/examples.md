@@ -18,8 +18,9 @@ example describes.
 
 ### Putting it live (on the machine that runs the daily run)
 
-1. Copy `examples/momentum_rotation/` (without `settings/` and `__pycache__/`) to `STRATEGY_HOME/momentum_rotation/`.
-   STRATEGY_HOME is a folder outside the repository and outside OneDrive.
+1. Copy `examples/momentum_rotation/` (with `settings/`, without `__pycache__/`) to `STRATEGY_HOME/momentum_rotation/`.
+   STRATEGY_HOME is a folder outside the repository and outside OneDrive. Backtests and HPO read the settings files from
+   `settings/` there; they are part of the strategy's fingerprint, so editing one needs step 4 again.
 2. Copy the two settings files to `RISK_HOME/values/`.
 3. Name them in `RISK_HOME/account.json`:
 

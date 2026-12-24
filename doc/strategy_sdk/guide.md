@@ -37,6 +37,8 @@ STRATEGY_HOME\
     strategy.py             exactly one Strategy subclass with that name; may import the folder's other modules
     regime.py               (relative imports: from . import regime)
     universe.csv            files the strategy reads live in its folder, so the code lock covers them
+    settings\               the settings files backtests and HPO name (--settings regime_weekly); the daily run reads the copy
+                            in RISK_HOME\values\ that account.json names
   _state\                   each portfolio's saved strategy memory (the daily run writes it)
 ```
 
@@ -70,7 +72,7 @@ portfolio and puts it back as it was when a session fails. Facts for the record 
 
 ### The context
 
-A section reads the day's world from `ctx` (`strategy_sdk.SessionContext`). Every read stops at the run date: a data port that hands
+A section reads the day's world from `ctx` (`strategy_sdk.core.context.SessionContext`). Every read stops at the run date: a data port that hands
 a later row is refused (`LOOKAHEAD`).
 
 | Read | Gives |
@@ -87,15 +89,16 @@ a later row is refused (`LOOKAHEAD`).
 
 ### The blocks
 
-Ready-made blocks for the sections; a strategy may use them or write its own.
+Ready-made blocks for the sections, imported as `from strategy_sdk import schedules, universes, scores, ranking, signals`; a
+strategy may use them or write its own.
 
 | Module | Blocks |
 |---|---|
-| `strategy_sdk.schedules` | `every(ctx, "daily" / "weekly" / "monthly")`, `on_weekdays`, `rebalances`, `is_week_end`, `is_month_end`, `next_session` |
-| `strategy_sdk.universes` | `from_store`, `from_file`, `require_history`, `require_liquidity` |
-| `strategy_sdk.scores` | `momentum`, `volatility`, `per_risk`, `moving_average`, `distance`, `above`, `drawdown`, `hit_rate`, `finite` |
-| `strategy_sdk.ranking` | `top_n` (with `keep_rank` so held stocks stay while they rank high enough), `equal_weight`, `group_weights` |
-| `strategy_sdk.signals` | `atr`, `true_range`, `trailing_stop` (an ATR trailing stop path), `stop_width`, `to_raw` |
+| `strategy_sdk.core.schedules` | `every(ctx, "daily" / "weekly" / "monthly")`, `on_weekdays`, `rebalances`, `is_week_end`, `is_month_end`, `next_session` |
+| `strategy_sdk.core.universes` | `from_store`, `from_file`, `require_history`, `require_liquidity` |
+| `strategy_sdk.core.scores` | `momentum`, `volatility`, `per_risk`, `moving_average`, `distance`, `above`, `drawdown`, `hit_rate`, `finite` |
+| `strategy_sdk.core.ranking` | `top_n` (with `keep_rank` so held stocks stay while they rank high enough), `equal_weight`, `group_weights` |
+| `strategy_sdk.core.signals` | `atr`, `true_range`, `trailing_stop` (an ATR trailing stop path), `stop_width`, `to_raw` |
 
 ### Settings
 
@@ -150,9 +153,11 @@ places an order.
 path) and any setting to change:
 
 ```
-uv run --project backtest python -m backtest.run --strategy NAME
+uv run --project backtest python -m backtest.run --strategy NAME --settings SETTINGS
 uv run --project backtest python -m backtest.run --set params.top_n=4
 ```
+
+`--settings` takes a settings file's name in the strategy's `settings/` folder, or a path; a run's label is `NAME.SETTINGS`.
 
 Every order is reviewed against the account file the run names (default `backtest/config/accounts/default.json`), as in the daily
 run. A run starts on the strategy's first ready day (`RunPlan.ready`) unless you give a start. An HPO study names the strategy and
@@ -176,8 +181,10 @@ for `momentum_rotation`.
 `python -m app.live.run` (21:45 IST): the gate (market data, portfolio sync, accepted account, unchanged code), then for the live
 strategy, its shadow and each paper entry: one session, the risk manager's review, the signal file, the portfolio record. Each
 strategy's schedule decides whether it runs and rebalances that day. The signal file carries the plan, the facts, every check, the
-trail, the step durations and the risk manager's verdicts; the email gives the run time against the 5-minute budget, the counts
-and any failed check.
+trail, the step durations and the risk manager's verdicts. The run then writes one HTML page for the day,
+`app\data\risk\reports\report_<day>.html` (`app.report.daily`): for each portfolio the plan, the facts, the orders with each
+verdict, the trail of every stock, the checks, the warnings and the step durations. The email gives the run time against the
+5-minute budget, the counts, any failed check and the page's name.
 
 ## 10. Checks
 

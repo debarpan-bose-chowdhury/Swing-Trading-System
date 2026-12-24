@@ -696,6 +696,12 @@ class StrategyLabel(Runner):
         cfg = runner.load_config([MONTHLY_OVERLAY], strategy="other")
         self.assertEqual(cfg["strategy"]["settings"], "vol_adjusted_monthly")  # the rest of the block stays
 
+    def test_settings_flag_names_the_settings_file_last(self):
+        """--settings NAME|FILE sets strategy.settings after the overlays, so a new strategy with no regime_weekly file can run."""
+        cfg = runner.load_config([MONTHLY_OVERLAY], strategy="starter", settings="defaults")
+        self.assertEqual((cfg["strategy"]["name"], cfg["strategy"]["settings"], config.strategy_label(cfg)), ("starter", "defaults", "starter.defaults"))
+        self.assertEqual(runner.load_config(settings="my/file.json")["strategy"]["settings"], "my/file.json")
+
     def test_label_is_validated(self):
         for bad in ("", "a/b", 3, "two words"):
             c = copy.deepcopy(self.cfg)

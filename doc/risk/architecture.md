@@ -30,7 +30,8 @@ HPO (run every try under an account file).
 ## 2. Constraints
 
 - `risk/core` imports only the standard library; nothing in `risk/` imports `app`, `backtest` or `hpo`; `portfolio.api` and
-  `marketdata.api` only in `risk/adapters/`; no module under `app/strategy/` imports `risk` (`tests/risk/test_boundary.py`,
+  `marketdata.api` only in `risk/adapters/`, and `strategy_sdk.api` only in `risk/adapters/strategies.py` (the code fingerprints);
+  neither the Strategy SDK nor the sample strategy imports `risk` (`tests/risk/test_boundary.py`,
   `tests/app/test_conventions.py`).
 - `RISK_HOME` outside the repository (public) and outside OneDrive; refused by name otherwise.
 - No new third-party package; the store is the standard library's `sqlite3`.
@@ -44,17 +45,17 @@ HPO (run every try under an account file).
                                                                                             │
    portfolio record (portfolio.api) ──▶ risk/adapters ──▶ Facts ─┐                           │ require_accepted
    market data store (marketdata.api) ─▶ risk/adapters ─────────┤                           ▼
-                                                                 ├──▶ risk.core.manager.review ◀── proposal ── strategy (app/strategy)
+                                                                 ├──▶ risk.core.manager.review ◀── proposal ── strategy (Strategy SDK)
    backtest loop (risk_facts, SimLedger) ────────────▶ Facts ───┘            │
                                                                              ▼
-                              app.live.run: signal file schema 2, Intents in the record, the review in risk.sqlite
+                              app.live.run: signal file schema 3, Intents in the record, the review in risk.sqlite
                               backtest loop: the broker's queue
 ```
 
 | Neighbour | Interface |
 |---|---|
-| The live stage (`app/live/run.py`) | `risk.api.accepted`, `facts_for`, `limits`, `review`, `record_review`; `app/live/signal.py` turns a review into the schema-2 signal file |
-| The Analyst (`app/analyst/common.py`) | `risk.api.accepted` for the live strategy's accepted values and the version the targets were built under |
+| The live stage (`app/live/run.py`) | `risk.api.accepted`, `facts_for`, `limits`, `review`, `record_review`; `app/live/signal.py` turns a review into the schema-3 signal file |
+| The Strategy SDK (`risk/adapters/strategies.py`) | `strategy_sdk.api.fingerprint` of every strategy the account names, recorded at accept and checked before every run (Strategy SDK ADR 0003) |
 | The backtest (`backtest/engine/loop.py`, `risk_facts.py`, `backtest/config.py`) | `risk.core` only: `parse_account`, `manager.review`, `manager.limits`, `drawdown.Stepper`, `volatility_cap` |
 | The HPO engine | Through the backtest; a study's `account` file is part of every try's key |
 | Portfolio record | Read-only, `portfolio.api.open_portfolio` (and the core's `nav_row`, `flow_between`, `view_of`, so each rule has one implementation) |
@@ -190,12 +191,13 @@ or before the day, which resets the peak. Empty and one-day series give 100%.
 1. `risk.api.accepted()` before anything else: `require_accepted` checks the files against the last accepted version and that the
    record verifies, and returns the `Accepted` parsed from the stored texts. Not accepted: the mail line `ACCOUNT_NOT_ACCEPTED`,
    exit 1, nothing written.
-2. Each strategy the account names is built from the registry; its version must match the pin; its accepted values file must hold
-   exactly its `STRATEGY_KEYS`.
-3. Per portfolio (live, shadow, then each paper `paper-<strategy>`): `facts_for` (the record as of the day's end, the store cut at
-   the session, holdings with the strategy's stops); `View.limits()` = `limits` on those facts; the strategy decides; its actions
-   become `ProposedOrder`s with stops; `review`; the record's Valued NAV must equal `facts.nav`.
-4. The signal file (schema 2: the review's orders as actions, `verdicts`, `riskSells`, `limits`, `account` {version, sha256}), the
+2. `risk.api.code_check`: each strategy the account names must have the code fingerprint recorded at accept, checked before any
+   of its code is imported; then each is loaded from `STRATEGY_HOME` with its accepted settings document (Strategy SDK), and its
+   version must match the pin.
+3. Per portfolio (live, shadow, then each paper `paper-<label>`): `facts_for` (the record as of the day's end, the store cut at
+   the session, holdings with the strategy's stops); `limits` on those facts goes into the session's context (`ctx.limits`); one
+   SDK session decides; its orders become `ProposedOrder`s with stops; `review`; the record's Valued NAV must equal `facts.nav`.
+4. The signal file (schema 3: the review's orders as actions, `verdicts`, `riskSells`, `limits`, `account` {version, sha256}), the
    record's Intents, the review in `risk.sqlite` (`record_review`), and the go-live of the accepted strategy (portfolio ADR 0013).
 
 ### Backtest review (`backtest/engine/loop.py`, every session)
@@ -275,7 +277,7 @@ environment and checks its lock (`.github/workflows/build.yml`).
 | RISK_HOME unset, inside OneDrive or inside the repository | Refused naming the variable and the path |
 | account.json edited after the last accept | The live run writes nothing, mails `ACCOUNT_NOT_ACCEPTED`, exit 1 |
 | A row of risk.sqlite edited by hand | `verify` names the row; every write and every live run refused until it verifies |
-| A change accepted between the Analyst's run and the live run | The run goes on under the new limits and warns `TARGETS_FROM_OLDER_ACCOUNT` |
+| A strategy's folder edited after accept | The live run refuses before importing its code, mails `ACCOUNT_NOT_ACCEPTED` naming it, exit 1 |
 | The backtest with the risk manager in the loop | `backtest.bench` within 10% of the baseline |
 
 ## 11. Risks and technical debt
@@ -296,7 +298,7 @@ environment and checks its lock (`.github/workflows/build.yml`).
 ## 12. History
 
 The risk manager replaced `app/risk/` (Oct 2026 to Dec 2026), whose design was `doc/Risk_Manager_TDD.md`, deleted in this change
-(read it with `git show 936b483:doc/Risk_Manager_TDD.md`). That package mixed three things: the live_rules strategy's rules (now
-`app/strategy/live_rules/`, documented in [../strategy/live_rules.md](../strategy/live_rules.md)), the account's limits (now
+(read it with `git show 936b483:doc/Risk_Manager_TDD.md`). That package mixed three things: the live_rules strategy's rules (then
+`app/strategy/live_rules/`, now the sample strategy `examples/momentum_rotation` on the Strategy SDK), the account's limits (now
 `risk/core`, from `app/config/risk.json`, now gone) and the live stage's plumbing and reports (now `app/live/` and `app/report/`,
 settings in `app/config/live.json`). The old stepped ladder survives as `drawdown.kind: "steps"` for comparison runs (ADR 0008).

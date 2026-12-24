@@ -58,14 +58,14 @@ setx PORTFOLIO_HOME D:\Portfolio
 | `home` | null | The record's folder (section 2) |
 | `seedFile` | `app/config/seed_positions.csv` | Holdings you had before the record started; read on the first sync only |
 | `cashFlowsFile` | `app/config/cash_flows.csv` | Opening cash, deposits and withdrawals |
-| `costsFile` | `app/config/analyst.json` | The cost model (its `costs` block) NSE delivery charges come from, and the brokerage, SEBI, GST and DP every segment uses |
+| `costsFile` | `app/config/costs.json` | The cost model (its `costs` block; the backtest and the live run read the same file) NSE delivery charges come from, and the brokerage, SEBI, GST and DP every segment uses |
 | `segmentCosts` | Angel One's rates of 22 Dec 2026 | What differs for BSE delivery, intraday, futures, options, currency and commodities: exchange charge by exchange, STT or CTT, stamp duty, IPFT, and brokerage `equity` (the costs block's percentage model) or `flat` (₹20 an order). Update `asOf` when you change them |
 | `ignoreSymbols` | [] | Tickers always routed to your own part |
 | `observedQtyFields` | ["quantity"] | Which holdings fields count as held shares |
 | `snapshotRetentionDays`, `backupRetentionDays` | 90, 30 | How long raw replies and backups are kept |
 | `actionGraceDays` | 10 | Calendar days a split or bonus may take to reach Angel One or the store before the sync acts (section 9) |
 | `syncAfter` | "15:45" | The scheduled sync does nothing before this time (IST): the day's tradebook is not final before the close |
-| `mailFile` | `app/config/analyst.json` | The file whose `mail` block the sync's digest goes to (the app's digest settings) |
+| `mailFile` | `app/config/live.json` | The file whose `mail` block the sync's digest goes to (the app's digest settings) |
 | `broker` | Angel One settings | Timeouts, retries, call gap and client IP fields; never secrets |
 
 A relative path is read from the repository folder. A file the settings name must be inside the repository, the record's
@@ -93,9 +93,12 @@ starts again with it.
 4. If an old risk history exists, move the folders `app\data\risk\state` and `app\data\risk\shadow` out of the risk folder (the
    live run refuses to start while an old `ladder_state.json` from before the record is there). Old `nav_actual.csv` and `nav_shadow.csv` files are no
    longer read: the NAV history is the record's.
-5. Check the inputs (no network, no writes):
+5. Check the inputs (no network, no writes), then confirm the broker's field names against your account (it logs in, lists
+   each read endpoint's field names and types, never values, and names any field the sync relies on that is missing; it writes
+   nothing):
    ```
    portfolio\.venv\Scripts\python.exe -m portfolio check
+   portfolio\.venv\Scripts\python.exe -m portfolio probe
    ```
 6. Run the first sync, then read the record back:
    ```

@@ -106,8 +106,10 @@ only, so the store holds them from the day its daily update began keeping them, 
 uv run --project backtest python -m backtest.run
 ```
 
-This runs the strategy named by `strategy.name` (default `live_rules`) on the point-in-time universe from the first day the
-regime is known (or `window.start`) to the day before the holdout start. A progress line is printed per 5% with the simulated
+This runs the Strategy SDK strategy named by `strategy.name` (default `momentum_rotation`, from `STRATEGY_HOME`) with its
+settings file `strategy.settings` (default `regime_weekly`) on the point-in-time universe, from the strategy's first ready day
+(its schedule's `RunPlan.ready`; or `window.start`) to the day before the holdout start. Every order is reviewed by the risk
+manager against the run's account file, as in the daily run. A progress line is printed per 5% with the simulated
 date, elapsed time and an ETA. At the end it prints a summary line and the two files it wrote:
 
 ```
@@ -115,16 +117,17 @@ backtest/data/runs/run_<label>_<start>_<end>_<config hash>.json
 backtest/data/runs/run_<label>_<start>_<end>_<config hash>.html
 ```
 
-`<label>` is `strategy.label`, else `strategy.name` (section 9).
+`<label>` is `strategy.label`, else `<strategy.name>.<settings>`, e.g. `momentum_rotation.regime_weekly` (section 9).
 
 | Flag | What it does |
 |---|---|
 | `--check` | Validate everything a run and a compare would use, the data a run needs included; say where the holdout starts. No network, no writes. |
 | `--overlay FILE` | Deep-merge a partial `backtest.json` over the config; repeatable, merged in order (a later file wins). |
-| `--set KEY=VALUE` | Edit one key of the live risk or analyst config in memory, after the overlays; repeatable. |
-| `--strategy NAME` | The strategy to run (default `strategy.name`). When it changes the class away from the config's `strategy.name`, the run's label is NAME, not an overlay's `strategy.label`. |
+| `--set KEY=VALUE` | Edit one of the strategy's settings (`params.<name>`) or the cost model (`costs.<path>`) in memory, after the overlays; repeatable. |
+| `--strategy NAME` | The strategy to run (default `strategy.name`), a folder in `STRATEGY_HOME`. When it changes the strategy away from the config's `strategy.name`, the run's label is `NAME.<settings>`, not an overlay's `strategy.label`. |
+| `--settings NAME\|FILE` | The strategy's settings file: a name in its `settings/` folder, or a path (default `strategy.settings`). A new strategy without a `regime_weekly` file needs it. |
 | `--account FILE` | Review every order against this account.json instead of `backtest.json`'s `account` (`backtest/config/accounts/default.json`); its SHA-256 is in the run's manifest and config hash. |
-| `--start D`, `--end D` | First and last simulated day (ISO dates). Default start: `window.start`, else the first known regime. Default end: the day before the holdout start. |
+| `--start D`, `--end D` | First and last simulated day (ISO dates). Default start: `window.start`, else the strategy's first ready day. Default end: the day before the holdout start. |
 | `--open-holdout` | Run through the end of the data and score the holdout (recorded, see section 6). |
 | `--reopen-holdout REASON` | With `--open-holdout`: open it again for a strategy already opened, with a reason. |
 | `--losses` | Also write `<run>_trades.csv` (every lot with its reasons and costs) and `<run>_losses.txt` (summary tables and an independent accounting check). Single runs only. |
@@ -138,8 +141,8 @@ A bad command line exits 1 with the usage (not argparse's usual 2, which here me
 An overlay is a JSON file with only the keys you change. Overlays stack:
 
 ```
-uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json
-uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --overlay backtest/config/simple_keep30.json
+uv run --project backtest python -m backtest.run --overlay backtest/config/vol_adjusted_monthly.json
+uv run --project backtest python -m backtest.run --overlay backtest/config/vol_adjusted_monthly.json --overlay backtest/config/vol_adjusted_monthly_keep30.json
 ```
 
 Shipped overlays:
@@ -149,26 +152,24 @@ Shipped overlays:
 | `backtest/config/compat.json` | The old engine's behaviour: `engine.compat: true`, `ledger.paise: false`, `ledger.delistGraceSessions: 0`. |
 | `backtest/config/compare/pit_0.json`, `pit_50.json`, `pit_100.json` | Point-in-time universe with a write-off share of 0, 0.5 and 1.0. |
 | `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. |
-| `backtest/config/simple.json` | The simple design (monthly 12-1 momentum over volatility, 10 names a bucket, no ATR stops or BEAR cap; the account's limits, heat and drawdown caps included, still apply). |
-| `backtest/config/simple_keep30.json`, `simple_no_small.json` | Stacked on `simple.json`: hold while in the top 30; no small caps. |
+| `backtest/config/vol_adjusted_monthly.json` | momentum_rotation on its `vol_adjusted_monthly` settings (monthly 12-1 momentum over volatility, 10 stocks a group, wide stops; the account's limits still apply). |
+| `backtest/config/vol_adjusted_monthly_keep30.json`, `vol_adjusted_monthly_no_small.json` | Stacked on `vol_adjusted_monthly.json`: hold while in the top 30; no small caps. Each sets its own `strategy.label`. |
 | `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_drawdown`, `no_stops`, `no_drawdown_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`; `no_drawdown` and `no_heat_cap` name an account copy in `backtest/config/accounts/`). |
 
-The simple design and its variants are settings of the `live_rules` strategy, but each sets its own `strategy.label`
-(`simple`, `simple_keep30`, `simple_no_small`; a stacked file's label wins), so their runs, files and holdout entries carry that
-label, not `live_rules` (section 6).
+An overlay may change the strategy (`strategy.name`, `strategy.settings`, `strategy.params`, `strategy.label`), the cost model
+(`costs`, merged over `app/config/costs.json`'s `costs`) and any backtest key.
 
-`--set` edits the strategy's settings only (its values file's `risk.<path>=value` or `analyst.<path>=value`); an account limit
-(minimum order, name caps, heat cap, drawdown) is changed with an account copy and `--account FILE`. The value is read as JSON (numbers,
-`true`/`false`, `null`, lists, objects), otherwise as text. Examples:
+`--set` edits the strategy's settings (`params.<name>=value`, checked against the strategy's declared settings) or the cost model
+(`costs.<path>=value`); an account limit (minimum order, name caps, heat cap, drawdown) is changed with an account copy and
+`--account FILE`. The value is read as JSON (numbers, `true`/`false`, `null`, lists, objects), otherwise as text. Examples:
 
 ```
---set risk.sizing.riskPerPositionPct=0.01
---set analyst.selector.momentumSkipDays=21
+--set params.risk_per_position=0.01
+--set params.momentum_skip_days=21
+--set costs.slippageBpsPerSide.SmallCap=40
 ```
 
-A backtest key (for example `ledger.delistGraceSessions`) is changed with an overlay file, not `--set`. Costs (charges and
-slippage) are the analyst's cost model: change them with `overrides.analyst.costs` in an overlay (see
-`backtest/config/ablate/half_slippage.json`).
+A backtest key (for example `ledger.delistGraceSessions`) is changed with an overlay file, not `--set`.
 
 ## 5. Compare
 
@@ -185,7 +186,7 @@ Pass your own cases as overlay files or folders; a folder means its `*.json` fil
 
 ```
 uv run --project backtest python -m backtest.run --compare backtest/config/ablate
-uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --compare backtest/config/ablate
+uv run --project backtest python -m backtest.run --overlay backtest/config/vol_adjusted_monthly.json --compare backtest/config/ablate
 ```
 
 An argument with a wildcard (`*` or `?`) is refused (cmd passes it on unexpanded): give the folder or list the files. A path that
@@ -252,9 +253,9 @@ holdout is: an `--overlay` that changes `evaluation.holdoutFile` or `evaluation.
   or recorded.
 - **Reopen with a reason.** A second opening for the same label is refused unless you give
   `--reopen-holdout "<reason>"`. The opening number and the reason appear on the report's first line.
-- **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. `live_rules`, `simple`,
-  `simple_keep30` and `simple_no_small` are recorded as already opened (their earlier runs went through 2026), so their next
-  opening needs a reason.
+- **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. `momentum_rotation.regime_weekly`,
+  `momentum_rotation.vol_adjusted_monthly` and its two variants are recorded as already opened (their earlier runs, under the old
+  names live_rules, simple, simple_keep30 and simple_no_small, went through 2026), so their next opening needs a reason.
 
 ```
 uv run --project backtest python -m backtest.run --open-holdout
@@ -262,8 +263,8 @@ uv run --project backtest python -m backtest.run --open-holdout --reopen-holdout
 ```
 
 A changed config or strategy version counts as the same strategy unless its label changes. `--strategy NAME` that runs another
-class than the config's `strategy.name` runs under the label NAME, not an overlay's label. The simple designs are opened
-under `simple`, `simple_keep30` and `simple_no_small`; the ablations and any overlay without a label run under `live_rules`.
+strategy than the config's `strategy.name` runs under the label `NAME.<settings>`, not an overlay's label. The ablations and any
+overlay without a label run under `momentum_rotation.regime_weekly`.
 An opened run's files end in `_holdout`.
 
 ## 7. Reading the report
@@ -335,83 +336,40 @@ cut from one run, the benchmark (TRI or price index), that the verdict's tax is 
 
 ## 8. Adding a strategy
 
-A strategy implements the protocol in `app/strategy/base.py`: a `name`, a `version` and `on_session(view) -> Decision`. The
-`view` is read-only and as of the session: `asof`, `rebalance` (the live weekly rebalance day), `store` (the price history,
-`read_fresh(key)` and `read_archive(key)`), `cash`, `cal`, `surveillance`, `members()`, `panels()`, `bench_close()`,
-`index_closes()`, `book()` (the open positions) and `open_orders()`. The `Decision` holds the orders, the NAV row, warnings and
-an optional signal (whose `executionDate` sets when the orders fill; without one they fill at the next session's open).
+Strategies are written on the Strategy SDK and live in `STRATEGY_HOME`, outside the repository: how to write one, its ten
+sections and the blocks are in [../strategy_sdk/guide.md](../strategy_sdk/guide.md), a first one step by step in
+[../strategy_sdk/tutorial.md](../strategy_sdk/tutorial.md). To backtest it:
 
-The strategy owns its own rules: ranking, exits, sizing. The account's limits (drawdown cap, heat, name caps, cash buffer,
-minimum orders, liquidity, surveillance) are the risk manager's: every order it sends is reviewed against the run's account file
-(`doc/risk/`), and `view.limits()` shows the room left. The engine adds nothing else. The NAV
-row must carry `nav` (the run stops otherwise); `positions_value` feeds the exposure figure and `bench_close` the price-index
-line.
-
-An illustration (not shipped): buy one name with nearly all cash and hold it.
-
-```python
-# app/strategy/hold_one.py
-from app.strategy.base import Decision, Order, View
-
-
-class HoldOne:
-    name = "hold_one"
-    version = "1"
-
-    def __init__(self, ticker: str, bucket: str):
-        self.ticker, self.bucket = ticker, bucket
-
-    def on_session(self, view: View) -> Decision:
-        book = view.book()
-        held = int(book.loc[book.ticker == self.ticker, "qty"].sum())
-        rows = view.store.read_fresh(self.ticker)
-        close = float(rows.Close.iloc[-1]) if len(rows) else 0.0
-        orders = []
-        if not held and not view.open_orders() and close > 0:
-            qty = int(view.cash * 0.98 // close)  # room for charges and the gap to the next open
-            if qty > 0:
-                orders.append(Order(self.ticker, self.bucket, "BUY", qty, "ENTRY"))
-        value = held * close
-        nav_row = {"date": view.asof, "positions_value": value, "cash": view.cash, "nav": view.cash + value,
-                   "bench_close": view.bench_close()}
-        return Decision(orders, nav_row, [])
+```
+uv run --project backtest python -m backtest.run --strategy NAME --settings SETTINGS
 ```
 
-Register it in `app/strategy/registry.py`. The factory gets `{"strategy": <the strategy block>, "risk": ..., "analyst": ...}`,
-so the strategy's own settings can live in its block:
-
-```python
-from app.strategy.hold_one import HoldOne
-
-STRATEGIES = {"live_rules": _live_rules,
-              "hold_one": lambda cfg: HoldOne(cfg["strategy"]["ticker"], cfg["strategy"]["bucket"])}
-```
-
-and run it with an overlay such as `{"strategy": {"name": "hold_one", "ticker": "<ticker>", "bucket": "LargeCap"}}`.
-`app/strategy` must not import anything from `backtest`. Add tests under `tests/app` (they guard the app) or
-`tests/backtest/engine` (when they need the engine). Bump `version` when the rules change; the holdout lock counts per label
-(`strategy.label`, else `strategy.name`), so a version bump does not reopen it (section 6).
+The engine runs it session after session through `backtest.engine.sdk_strategy.SdkStrategy` (the same pipeline the daily run
+uses), cuts its data at each session (`PitMarket`), and reviews its orders against the run's account file. The strategy owns its
+ranking, exits and sizing; the account's limits are the risk manager's, and `ctx.limits` shows the room left. A strategy's version
+is in the run's manifest; the holdout lock counts per label, so a version bump does not reopen it (section 6).
 
 ## 9. Config reference
 
 `backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. An overlay key that
-`backtest.json` does not have, at any depth, is refused as `<file>: <key>: unknown key`; so is an `overrides` key (or a `--set`
-path) that the strategy's configs (its default values file with `analyst.json`) do not have, apart from the selector keys with a default (`volAdjustDays`,
-`keepRank`, `rankers`). An overlay may add `strategy.label`, new `stress` periods and a `_note` at any depth.
+`backtest.json` does not have, at any depth, is refused as `<file>: <key>: unknown key`; a `strategy.params` key (or a `--set
+params.` path) the strategy does not declare is refused naming it, and so is a `costs` key `app/config/costs.json` does not have.
+An overlay may add `strategy.label`, new `stress` periods and a `_note` at any depth.
 
 | Block | Key | Default | Meaning |
 |---|---|---|---|
-| `window` | `start`, `end` | `null` | First and last day; `null`: the first known regime, and the day before the holdout start. |
+| `window` | `start`, `end` | `null` | First and last day; `null`: the strategy's first ready day, and the day before the holdout start. |
 | `capital` | `inr` | `300000` | Starting cash. |
 | `fill` | `carryOverDays` | `null` | Calendar days an unfilled order is retried; `null` uses the live `shadow.carryOverDays` (7). |
-| `strategy` | `name` | `"live_rules"` | A name in `app.strategy.registry`. |
-| | `label` | `name` | The strategy's label: the holdout key, the manifest's `strategy` (the manifest's `strategyClass` keeps `name`), the strategy named on the report's second line and part of the run file name. Letters, digits, `.`, `_` and `-`. The simple designs set `simple`, `simple_keep30`, `simple_no_small`. `--strategy NAME` that changes the class drops it (the label becomes NAME); to run a class under its own label, set both `name` and `label` in an overlay. |
-| | `singlePath` | `true` | `live_rules`: one selection window for both universe modes; compat on today's names forces `false`. |
+| `strategy` | `name` | `"momentum_rotation"` | A strategy folder in `STRATEGY_HOME` (Strategy SDK). |
+| | `settings` | `"regime_weekly"` | Its settings file: a name in the strategy's `settings/` folder, or a path ending in `.json`. |
+| | `params` | `{}` | Settings changed over the file's, in memory (checked against the strategy's declared settings). |
+| | `label` | `name.settings` | The holdout key, the manifest's `strategy`, the strategy named on the report's second line and part of the run file name. Letters, digits, `.`, `_` and `-`. `--strategy NAME` that changes the strategy drops it; to run a strategy under its own label, set both `name` and `label` in an overlay. |
 | `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a day without an index row uses the previous close (`BENCH_GAP`; warm-up gaps are carried too), more than 5 in a row that reach the run stop it. |
 | `ledger` | `paise` | `true` | Round cash to paise after every fill; `false`: once a session (compat). |
 | | `delistGraceSessions` | `5` | Sessions a held name may go without a row before it is written off; 0 writes off on the first session after the last row (compat). |
 | | `writeOffShare` | `0.0` | Share of the last close lost when a held name's series ends (0 to 1). |
-| `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the analyst's costs; `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
+| `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the cost model (`app/config/costs.json`); `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
 | | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
 | | `volumeCapPct` | `null` | `null` (off) or `{bucket: percent of the session's volume}`, e.g. `{"SmallCap": 1}`. |
 | | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. |
@@ -425,7 +383,7 @@ path) that the strategy's configs (its default values file with `analyst.json`) 
 | `drawdownRestart` | `enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a drawdown cap locked at 0% after that many sessions (the account's `restartFrom` set to that day; not the live rule; labelled). See 5.1. |
 | `stress` | named spans | 2008 crisis, 2013 taper and 2015-16, 2020 COVID, 2022 hikes and 2024 election | Spans reported in the stress table. |
 | `surv` | `proxy`, `circuit`, `thin` | `false`, thresholds `null` | The surveillance proxy (section 2.5). |
-| `overrides` | `risk`, `analyst` | `{}` | In-memory edits of the strategy's settings (its default values file, e.g. `app/strategy/live_rules/values.json`) and of `analyst.json`'s costs (nothing is written). Costs: `overrides.analyst.costs`. |
+| `costs` | cost model keys | `{}` | In-memory edits of `app/config/costs.json`'s `costs` (nothing is written), e.g. `backtest/config/ablate/half_slippage.json`. |
 | `universe` | `mode` | `"pit"` | `"pit"` (point-in-time) or `"today"` (today's names). |
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope (section 2.1). |
 | | `excludePattern` | `-RE\d*$` | A regular expression: names that match are left out of the universe. |
@@ -444,14 +402,15 @@ path) that the strategy's configs (its default values file with `analyst.json`) 
 | `the stored Nifty 50 TRI (...) does not cover the run's span` | Import a TRI CSV that covers the data (`python -m marketdata import-tri FILE`), or choose `--start`/`--end` inside it. |
 | `no market data store at ...` or `no stored prices or no NIFTY 50 index in the market data store` (exit 3) | Fill the store: `python -m marketdata backfill` (section 2). |
 | `the store at ... is at schema ...` | A pull brought a store migration: run `python -m marketdata update` once. |
-| `<file>: <key>: unknown key` (or `--set: <key>: unknown key`) | A misspelt or removed key: fix it, or drop it (section 9). Charges and slippage are the analyst's costs (`overrides.analyst.costs`); circuit locks are `execution.circuitBandPct` (ADR 9). |
+| `<file>: <key>: unknown key` (or `--set: <key>: unknown key`) | A misspelt or removed key: fix it, or drop it (section 9). Charges and slippage are the cost model (`costs`); circuit locks are `execution.circuitBandPct` (ADR 9). |
 | `execution.slippage: model sqrt needs k ...` | Give `k` in bps for every bucket. |
-| `unknown strategy '<name>'; known: ...` | Register the strategy (section 8) or fix `strategy.name`. |
-| `--set expects risk.<path>=value or analyst.<path>=value` | `--set` edits the strategy's settings only; change backtest keys in an overlay and account limits in an account copy (`--account`). |
-| `regime.minRows: the index has <n> rows up to the first session ...` | Start later; the message names the first possible day. |
+| `<name>: no strategy.py in ...`, or `STRATEGY_HOME` refused | Put the strategy's folder in `STRATEGY_HOME`, or fix `strategy.name` (section 8). |
+| `<strategy> (...): not found at ...` (a settings file) | Give `--settings` (a name in the strategy's `settings/` folder, or a path). |
+| `--set expects params.<setting>=value or costs.<path>=value` | `--set` edits the strategy's settings and the cost model only; change backtest keys in an overlay and account limits in an account copy (`--account`). |
+| `the strategy is not ready until <day> ...` | Start on or after that day: before it the strategy has not enough history. |
 | `--compare: two overlays share a file name` | Rename one overlay. |
 | A case or run with 0 fills (`--compare` prints a WARNING naming the case) | The orders fall under the account's minimum order size for the capital; see the next row, and lower the minimums for that run with an account copy (`--account`, section 5). |
 | A run stops trading and sits in cash for years (flat NAV, no fills) | Not an engine fault. Under the drawdown cap a run that falls to the account's maximum drawdown is locked flat until the owner restarts it; with `drawdownRestart` off nothing restarts it. Check the report's owner restarts and the `RISK_SELL:RISK_DRAWDOWN` count. Under the old ladder (Beast run of 13 Dec 2026, from April 2013) a drop of 15% or more also left orders under the ₹25,000 minimum, so nothing was bought and the ladder never stepped back; the cushion rule and the NAV-share minimum fix that (risk ADR 0008). To see a smaller minimum, use an account copy with a lower `minOrder` (`--account`). |
 | `strategy <name> records no NAV` | The strategy's `nav_row` lacks `nav`. |
-| `risk buckets ... differ from the universe buckets` | The risk config's buckets and the analyst composition (with overrides) must name the same buckets. |
+| `the size groups ... differ from the universe's ...` | `universe.groups` must name the groups the loaded universe holds. |
 | A run refused for a hole in the TRI | The stored TRI misses more than 5 sessions in a row inside the run's span; import a CSV with the full history (`python -m marketdata import-tri FILE`). |

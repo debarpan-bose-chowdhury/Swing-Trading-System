@@ -4,7 +4,8 @@ The risk manager sits between every strategy and the orders. Each day it checks 
 you wrote in `account.json`, approves it, cuts it down or refuses it, and adds sell orders of its own when the account breaks a
 limit (a stock on a surveillance list, too much invested after a drawdown). You place the orders by hand, as before. This guide is
 for running it on Beast; how it is built is in [architecture.md](architecture.md), and why in the [decision records](adr/).
-The strategy's own rules (stops, sizing, tax deferral, cooldown) are in [../strategy/live_rules.md](../strategy/live_rules.md).
+Strategies are written on the Strategy SDK ([../strategy_sdk/guide.md](../strategy_sdk/guide.md)); the sample, momentum_rotation,
+is in [../strategy_sdk/examples.md](../strategy_sdk/examples.md).
 
 Contents: 1 What it does · 2 Install · 3 RISK_HOME · 4 account.json, key by key · 5 The drawdown rule · 6 Values files ·
 7 Commands · 8 When account.json changed and was not accepted · 9 The daily order · 10 What the review does to orders ·
@@ -41,13 +42,13 @@ uv sync --frozen
 uv sync --frozen --project risk
 ```
 
-The repository's own environment (`.venv`) also holds the risk manager, because the live run, the Analyst and the backtest import
+The repository's own environment (`.venv`) also holds the risk manager, because the live run and the backtest import
 it. Run the commands below with `uv run --project risk python -m risk ...`; `.venv\Scripts\python.exe -m risk ...` works too.
 
 ## 3. RISK_HOME
 
 Everything the risk manager reads or writes lives in one folder, named by the `RISK_HOME` environment variable. There is no
-default: every command, the live run and the Analyst's Signals stage refuse to start while it is unset. It must be an absolute
+default: every command and the live run refuse to start while it is unset. It must be an absolute
 path outside the repository (which is public) and outside OneDrive (a sync client can lock or roll back a file mid-write);
 either is refused by name.
 
@@ -61,8 +62,8 @@ setx RISK_HOME C:\Risk
 C:\Risk\
   account.json           your limits (section 4); you edit it, nothing else writes it
   values\
-    live_rules.json      the live strategy's settings (section 6)
-    simple.json          one file per paper strategy
+    regime_weekly.json          the live entry's settings file (section 6)
+    vol_adjusted_monthly.json   one file per paper entry
   risk.sqlite            the record: every accepted version and every day's review; never edit it by hand
 ```
 
@@ -76,8 +77,8 @@ is listed at once. A half-saved file is refused as not valid JSON; it is never r
 ```json
 {
   "version": 1,
-  "live": {"strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": "2026-12-22"},
-  "paper": [{"strategy": "simple", "pin": "0.3.x", "values": "values/simple.json", "startCapitalInr": 100000}],
+  "live": {"strategy": "momentum_rotation", "pin": "1.0.x", "values": "values/regime_weekly.json", "since": "2027-01-04"},
+  "paper": [{"strategy": "momentum_rotation", "pin": "1.0.x", "values": "values/vol_adjusted_monthly.json", "startCapitalInr": 100000}],
   "tradingState": "active",
   "capitalCapInr": null,
   "drawdown": {"kind": "cushion", "maxDrawdownPct": 0.30, "multiplier": 3.33, "restartFrom": null},
@@ -100,12 +101,12 @@ is listed at once. A half-saved file is refused as not valid JSON; it is never r
 | Key | Type (example) | What it does | Used by |
 |---|---|---|---|
 | `version` | 1 | The schema this risk manager reads; anything else is refused | the loader |
-| `live.strategy` | name (`live_rules`) | The strategy that trades the live portfolio; it must be a registered live_rules strategy | the live run |
-| `live.pin` | `x.y.z` or `x.y.x` (`1.0.x`) | The strategy version it must be: `1.0.x` takes any 1.0.*, `1.0.3` only 1.0.3; a mismatch stops the run naming both | the live run, Signals |
-| `live.values` | path (`values/live_rules.json`) | Its settings file, inside RISK_HOME, with forward slashes, under `values/`, ending `.json` (section 6) | the live run, Signals |
+| `live.strategy` | name (`momentum_rotation`) | The strategy that trades the live portfolio: a folder in `STRATEGY_HOME` (Strategy SDK); its code is locked at accept | the live run |
+| `live.pin` | `x.y.z` or `x.y.x` (`1.0.x`) | The strategy version it must be: `1.0.x` takes any 1.0.*, `1.0.3` only 1.0.3; a mismatch stops the run naming both | the live run |
+| `live.values` | path (`values/regime_weekly.json`) | Its settings file, inside RISK_HOME, with forward slashes, under `values/`, ending `.json` (section 6); the entry's label is the strategy and this file's name (`momentum_rotation.regime_weekly`) | the live run |
 | `live.since` | date or null | The day this strategy starts; recorded as its go-live in the portfolio record (portfolio ADR 0013). A date after the run day stops the run | the live run |
-| `paper` | list (may be `[]`) | Strategies run on paper, each on its own record portfolio `paper-<strategy>`, reviewed under these same limits | the live run |
-| `paper[].strategy`, `pin`, `values` | as for live | Names must be unique and differ from the live strategy | the live run |
+| `paper` | list (may be `[]`) | Strategies run on paper, each on its own record portfolio `paper-<label>`, reviewed under these same limits | the live run |
+| `paper[].strategy`, `pin`, `values` | as for live | Each label (strategy and settings file) once, and not the live entry's: the live strategy may also run on paper with another settings file | the live run |
 | `paper[].startCapitalInr` | rupees > 0 (`100000`) | The paper portfolio's opening cash on its first run | the live run |
 | `paper[].since` | date (optional) | Its go-live day; else its first run day | the live run |
 | `tradingState` | `"active"`, `"sellsOnly"`, `"halted"` | active: normal. sellsOnly: every buy refused, sells go out. halted: no order at all, the risk manager's own sells included (their verdicts still show what it would have sold) | `TRADING_STATE` |
@@ -170,24 +171,23 @@ To compare the rules on history before you choose: [the backtest guide, section 
 
 ## 6. Values files
 
-A strategy's settings (stops, risk per position, the selection, the regime) live in its values file in `RISK_HOME\values\`, named
-by `values` in account.json with forward slashes (`values/live_rules.json`). It is accepted together with account.json: a change
-to it also needs `python -m risk accept`.
+A strategy's settings live in its settings file in `RISK_HOME\values\`, named by `values` in account.json with forward slashes
+(`values/regime_weekly.json`). It is accepted together with account.json: a change to it also needs `python -m risk accept`.
 
-It must hold exactly the settings the strategy owns (its `STRATEGY_KEYS`) and nothing else, so an account limit can never come in
-through it (ADR 0004). For `live_rules` that is `risk`: `stops`, `sizing.riskPerPositionPct`, `sizing.noTradeBand`, `cooldown`,
-`exposure`, `tax.deferral`; `analyst`: `strategies`, `selector`, `regime`, `composition`, `rebalance`. A missing or extra setting
-stops the run naming its path.
+It holds one strategy's settings and nothing else: `{"strategy": "momentum_rotation", "params": {...}}`. Each key must be one of
+the strategy's declared settings, of its type and inside its range; a key left out takes its default. An unknown key, a wrong type
+or a value out of range stops the run naming the file and the key, so an account limit can never come in through it (ADR 0004).
 
-Start from the committed defaults and change what you need:
+Start from the strategy's own settings files:
 
 ```
 mkdir %RISK_HOME%\values
-copy app\strategy\live_rules\values.json %RISK_HOME%\values\live_rules.json
+copy %STRATEGY_HOME%\momentum_rotation\settings\regime_weekly.json %RISK_HOME%\values\regime_weekly.json
+copy %STRATEGY_HOME%\momentum_rotation\settings\vol_adjusted_monthly.json %RISK_HOME%\values\vol_adjusted_monthly.json
 ```
 
-`simple` runs live_rules' rules on other values: its file has the same shape, with the settings of
-`backtest/config/simple.json`'s `overrides` written in (the strategy refuses a file without the design's fixed settings).
+`accept` also records the code fingerprint of every strategy the account names (Strategy SDK ADR 0003): an edit to a strategy's
+folder in `STRATEGY_HOME` stops the run, naming the strategy, until you accept again.
 
 ## 7. Commands
 
@@ -200,7 +200,7 @@ uv run --project risk python -m risk status
 uv run --project risk python -m risk status --json
 uv run --project risk python -m risk verify
 uv run --project risk python -m risk show-limits
-uv run --project risk python -m risk show-limits --portfolio simple
+uv run --project risk python -m risk show-limits --portfolio momentum_rotation.vol_adjusted_monthly
 ```
 
 | Command | What it does | Exit 0 | Exit 1 |
@@ -229,15 +229,12 @@ accepted version 4 (sha256 5c1f0e2a9b7d): the next run uses it
 The live run checks the files before anything else. If account.json or a values file differs from the last accepted version, is
 missing or broken, nothing is accepted yet, or the record does not verify, the run writes nothing: no signal file, no record
 entry. It exits 1 and the digest mail (subject `[Risk] run FAILED <date>`) carries a line starting `ACCOUNT_NOT_ACCEPTED:` that
-names the changed files and what to do. The Analyst's Signals stage also refuses (exit 1), as it builds the targets from the
-accepted live values.
+names the changed files or strategy and what to do.
 
 Fix: look at the change (`python -m risk accept` shows it), then type `yes`, or put the file back as it was. Then run the day by
 hand, `.venv\Scripts\python.exe -m app.live.run`, or let the next scheduled retry do it.
 
-If you accept a change between the Analyst's Friday run and the live run, the run goes on with the targets it has, under the newly
-accepted limits, and warns `TARGETS_FROM_OLDER_ACCOUNT`; the mail gives the two commands that rebuild the targets and rerun the
-day.
+
 
 ## 9. The daily order
 
@@ -246,17 +243,16 @@ day.
 | 16:30, retried to 23:30 | The portfolio sync records the day's fills | `portfolio sync --scheduled` (its own task) |
 | 20:30, retried to 23:30 | The market data update stores the day's prices and surveillance lists | `marketdata update` (its own task) |
 | 20:15, retried to 22:15 | The surveillance counts, once the lists are stored | `python -m app.live.surveillance` |
-| Friday 21:30 | The Analyst builds the week's targets from the accepted live values | `python -m app.analyst.signals` |
-| 21:45 daily | The live run: the strategy decides, the risk manager reviews, the signal file is written | `python -m app.live.run` |
+| 21:45 daily | The live run: each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written | `python -m app.live.run` |
 | 22:30 daily | NAV checks, weekly statistics and the tax estimate | `python -m app.report.evaluate` |
 | Next morning | **You place the orders by hand** from `app\data\risk\signals\signals_<date>.json`, the `RISK_*` sells included | |
 
-The live run, for the live portfolio, then the shadow, then each paper strategy: builds the strategy named in the accepted
-account.json with its accepted values; lets it decide (on rebalance days it sizes the week's targets, inside the room
-`View.limits()` shows it); reviews its orders; and writes the signal file (schema 2). Each action in the file is an order to place:
+The live run, for the live portfolio, then the shadow, then each paper entry: loads the strategy named in the accepted
+account.json with its accepted settings (refusing code changed since accept); runs one Strategy SDK session (the strategy sizes its
+buys inside the room `ctx.limits` shows it); reviews its orders; and writes the signal file (schema 3, with the session's trail). Each action in the file is an order to place:
 the approved and trimmed strategy orders and the risk manager's own sells (`detail.riskManager: true`). The file also lists every
 `verdicts` entry, the `riskSells`, the day's `limits` in rupees and the accepted `account` version. Paper signal files are in
-`app\data\risk\paper\<strategy>\signals\` and are never traded.
+`app\data\risk\paper\<label>\signals\` and are never traded.
 
 ## 10. What the review does to orders
 
@@ -305,7 +301,7 @@ exit list: not sold, your call), `CAP_NOT_REACHED:<rupees>`, `NO_CAPITAL`.
 | `unknown key: ...` | A typo or a key of the other drawdown kind; remove or rename it |
 | `account: not valid JSON (line l, column c: ...)` | The file was saved half-way or has a stray comma; fix that line |
 | `values/...: not found at ...` | Create the values file account.json names, or fix its path (forward slashes, under `values/`) |
-| `... is not a setting of live_rules (a values file holds exactly the strategy's settings)` | Remove that key from the values file; a limit belongs in account.json |
+| `...: unknown settings ...` | Remove that key from the settings file; a limit belongs in account.json |
 | `nothing accepted yet: run python -m risk accept` | Run `accept` once |
 | `account.json changed since accepted version n` | Section 8 |
 | `pin ... does not match ... version ...` | Change the pin to the version the code has and accept, or run the pinned version |

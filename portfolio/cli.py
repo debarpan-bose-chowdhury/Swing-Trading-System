@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = parser("portfolio", description="The portfolio record: sync, status, verify, export, check.")
+    p = parser("portfolio", description="The portfolio record: sync, status, verify, export, check, probe.")
     p.add_argument("--check", action="store_true", help="check config and inputs only: no network, no writes")
     sub = p.add_subparsers(dest="command")
     s = sub.add_parser("sync", help="the daily sync with the broker and the market data store")
@@ -48,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("verify", help="check the record's hash chain and snapshots")
     sub.add_parser("export", help="rewrite the Excel copies from the record")
     sub.add_parser("check", help="config and inputs only: no network, no writes")
+    sub.add_parser("probe", help="log in to Angel One and list each read endpoint's field names and types (never values); writes nothing")
     return p
 
 
@@ -106,6 +107,24 @@ def _log_file(home: Path, command: str, now: datetime) -> logging.Handler | None
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.getLogger("portfolio").addHandler(handler)
     return handler
+
+
+def _probe(args, cfg: dict, env, now: datetime) -> int:
+    from portfolio.adapters.angelone import AngelOne, LoginFailed
+    from portfolio.credentials import broker_secrets
+    from portfolio.services.probe import probe
+
+    try:
+        broker = AngelOne(cfg, broker_secrets(env), log)
+        broker.login()
+    except LoginFailed as e:
+        raise ValueError(f"probe: login failed: {e}") from None
+    try:
+        problems = probe(broker)
+    finally:
+        broker.logout()
+    print("probe: ok" if not problems else f"probe: {problems} problem(s); fix the field mapping before scheduling the sync")
+    return FAILED if problems else OK
 
 
 def _check(args, cfg: dict, env, now: datetime) -> int:
@@ -250,4 +269,5 @@ def _export(args, cfg: dict, env, now: datetime) -> int:
     return OK
 
 
-COMMANDS = {"check": _check, "sync": _sync, "status": _status, "verify": _verify, "export": _export, "schedule": _schedule}
+COMMANDS = {"check": _check, "sync": _sync, "status": _status, "verify": _verify, "export": _export, "schedule": _schedule,
+            "probe": _probe}

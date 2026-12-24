@@ -58,8 +58,8 @@ well and is strict about what it calls good.
 
 ## 3. Context and scope
 
-The engine sits between the person running a study and the backtest engine. It reads the strategy's limits from
-`app/strategy/`, runs tries through `backtest/run.py`, reads (never writes) `backtest/holdout.json`, and writes its own
+The engine sits between the person running a study and the backtest engine. It reads the strategy's declared settings from
+the Strategy SDK (`strategy_sdk.api.settings_space`, the strategy loaded from `STRATEGY_HOME`), runs tries through `backtest/run.py`, reads (never writes) `backtest/holdout.json`, and writes its own
 files.
 
 ```mermaid
@@ -67,7 +67,7 @@ flowchart LR
     deba([Deba, on Beast or the laptop])
     hpo[HPO engine<br/>hpo/]
     bt[Backtest engine<br/>backtest/]
-    app[Strategies and configs<br/>app/strategy, app/config]
+    app[Strategies and configs<br/>STRATEGY_HOME via strategy_sdk, app/config]
     data[(Market data<br/>store, read only)]
     holdout[(Holdout lock<br/>backtest/holdout.json)]
     ledger[(Lifetime try ledger<br/>hpo/tries.json, in git)]
@@ -75,7 +75,7 @@ flowchart LR
 
     deba -- "hpo.run --check / run / resume / gate / report" --> hpo
     hpo -- "one backtest per try" --> bt
-    hpo -- "limits, defaults, apply settings" --> app
+    hpo -- "declared settings and their values" --> app
     bt -- "reads" --> data
     bt -- "uses the strategy and configs" --> app
     hpo -- "reads the start and the openings count" --> holdout
@@ -117,7 +117,7 @@ flowchart TB
         core["core/<br/>engine logic, no repo imports"]
         studies["studies/*.json<br/>example studies"]
     end
-    strategy["app/strategy/<br/>TunableParam, LinearConstraint,<br/>LiveRules, Simple"]
+    strategy["strategy_sdk/<br/>settings_space, Param"]
     backtest["backtest/<br/>run.py, engine, holdout"]
 
     cli --> core
@@ -131,7 +131,7 @@ flowchart TB
 ```
 
 Dependency direction: `run.py` and `adapters` depend on `core` and `engines.py`; `run.py` reaches an adapter only through
-`load_engine`, which imports the one a study names; `core` depends on nothing in the repo; `app/` and `backtest/` don't
+`load_engine`, which imports the one a study names; `core` depends on nothing in the repo; `strategy_sdk/`, `app/` and `backtest/` don't
 depend on `hpo`.
 
 ### Level 2: the core (`hpo/core/`)
@@ -154,30 +154,28 @@ depend on `hpo`.
 
 | Piece | Job |
 |---|---|
-| `SwingTunable` | A strategy's settings and limits from `app/strategy` (`tunables()`, `as_plain`), and their values with the overlays applied (`read_params`). |
+| `SwingTunable` | A strategy's declared settings and limits (`strategy_sdk.api.settings_space`) under the study's ties, and their values with the overlays applied (`defaults`); `expand` writes a tie into each of its settings. The SDK declares no constraints between settings: a combination the strategy refuses is a failed try. |
 | `SwingGuard` | The holdout start: pinned in the holdout file, else what a run would pin for the index's last date (`peek_start`, which writes nothing). The holdout file and length come from the base config only. Also the openings count per strategy. |
-| `SwingEvaluator` / `SwingFactory` | Runs one try on the backtest engine with the settings written into the run's overrides; loads the point-in-time data once per worker; returns post-tax daily returns indexed by ISO session date, the metrics, and the exposure metrics. The factory pickles, for the `spawn` pool. |
-| `try_key`, `overlay_try_key` | The lifetime try key (ADR 0017). |
-| `config_fingerprint` | sha256 of what a study runs on: backtest.json with the overlays, and the overlaid risk and analyst configs, without paths and notes, plus `in_sample_inputs` (ADR 0016). |
+| `SwingEvaluator` / `SwingFactory` | Runs one try on the backtest engine with the settings written into the run's `strategy.params`; loads the point-in-time data once per worker; returns post-tax daily returns indexed by ISO session date, the metrics, and the exposure metrics. The factory pickles, for the `spawn` pool. |
+| `try_key` | The lifetime try key: the run's label, every setting the try runs with, the cost model and the account file's SHA-256 (ADR 0017). |
+| `config_fingerprint` | sha256 of what a study runs on: backtest.json with the overlays (without paths and notes), the strategy's resolved settings, the cost model, the strategy folder's fingerprint, what a run reads of live.json and the account file's SHA-256, plus `in_sample_inputs` (ADR 0016). |
 | `in_sample_inputs` | The data hash of the point-in-time data and its membership cut before the holdout, hashes of the dividends, TRI rows and trading calendar days before it, `ENGINE_VERSION` and the strategy's `version` (labels), and `codeHash`: sha256 of the repo's Python files the adapter's imports reach (`code_files`: an `ast` walk from `hpo/adapters/swing.py`; repo-relative paths, CRLF read as LF). |
 | `check_overlays`, `check_span`, `in_sample_start` | The checks before a study starts (ADR 0014) and its first day. |
-| `candidate_overrides` | What the best try's settings change, written as the candidate overlay. |
+| `candidate_overlay` | The best try's settings as `strategy.params` (ties written out), written as the candidate overlay. |
 | `SwingEngine` (`ENGINE`) | The adapter as an engine for the command line: the study's setup, the `backtest.run` holdout command, the designs already run by hand, and the backtest's refusals (ADR 0020). |
 
 ### Level 2: engines by name (`hpo/engines.py`)
 
-`Engine` (what the command line needs from an engine), `Setup` (a study's ports, first day, candidate overrides and config
+`Engine` (what the command line needs from an engine), `Setup` (a study's ports, first day, candidate overlay and config
 fingerprint), `ENGINES` (name to `"module:attribute"`, today only `swing`), `load_engine` (imports one engine) and
 `shell_arg` (the quoting rule for printed commands).
 
-### Level 2: the strategy side (`app/strategy/`)
+### Level 2: the strategy side (`strategy_sdk/`)
 
-| File | Job |
-|---|---|
-| `tunable.py` | `TunableParam` (key, risk or analyst, the paths it writes, int or float, low, high, step), `LinearConstraint`, path helpers, `as_plain`. No HPO import. |
-| `live_rules/strategy.py`, `live_rules/tunables.py` | `LiveRules.tunables()`: the 43 settings of the old `params.json` (the two sizing minimums' highs widened to 30,000 and 15,000) and one constraint. `apply_params` writes the paths, raises `regime.minRows` to what the slowest regime window needs, and runs the app's own validators. |
-| `simple.py` | `Simple`: live_rules' trading on the simple design's config, with its own 8 settings and 2 constraints, and a check that the config carries the design's fixed settings. |
-| `registry.py` | `strategy_class(name)` for `live_rules` and `simple`. |
+A strategy's `params` section declares each setting (`Param`: kind int, float, bool or choice, limits, step, options);
+`strategy_sdk.api.settings_space(cls)` returns them, and building the strategy with a try's values checks them and runs the
+strategy's own checks. Nothing in `strategy_sdk/` imports `hpo`. A study's lifetime tries are counted under the strategy's name;
+`hpo/hand_run_designs.json` names the earlier names a strategy carries (`momentum_rotation`: `live_rules` and `simple`).
 
 ### Level 2: the command line (`hpo/run.py`)
 
@@ -372,7 +370,7 @@ Each decision has an ADR in `doc/hpo/adr/` (Nygard format: title, status, contex
 | [0006](adr/0006-hard-caps-and-lifetime-count.md) | Hard caps of 8 settings and 200 tries; reports show lifetime tries |
 | [0007](adr/0007-separate-package-with-ports-and-adapters.md) | A separate `hpo` package with ports and adapters |
 | [0008](adr/0008-reopen-holdout-under-strategy-name.md) | A tuned candidate opens the holdout under the strategy's own name |
-| [0009](adr/0009-live-rules-and-simple-first.md) | `live_rules` and `simple` are the first tunable strategies |
+| [0009](adr/0009-live-rules-and-simple-first.md) | `live_rules` and `simple` were the first tunable strategies (superseded: every Strategy SDK strategy is tunable through its declared settings) |
 | [0010](adr/0010-branch-and-build-process.md) | Branch and build process |
 | [0011](adr/0011-own-store-is-the-source-of-truth.md) | Our own trial store is the source of truth |
 | [0012](adr/0012-only-the-backtest-cli-opens-the-holdout.md) | Only the backtest command line opens the holdout |
@@ -437,7 +435,7 @@ plateau share at least 0.8. All four must pass.
 | In-sample span | From the study's first day to the day before the holdout. |
 | Infeasible | A try that finished but broke a cap or lacks the goal metric. |
 | Lifetime tries | The number of distinct try keys of a strategy in `hpo/tries.json`, across all studies and the designs run by hand. |
-| Overlay | A partial `backtest.json` merged over the config, for example `backtest/config/simple.json`. |
+| Overlay | A partial `backtest.json` merged over the config, for example `backtest/config/vol_adjusted_monthly.json`. |
 | PBO | Probability of backtest overfitting (Bailey et al. 2017). |
 | Plateau run | A run of one of the best try's neighbours, one grid step away in one setting, for the plateau check. |
 | Port | One of the three interfaces the core talks through: `Evaluator`, `Tunable`, `HoldoutGuard`. |
