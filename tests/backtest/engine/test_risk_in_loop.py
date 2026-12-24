@@ -15,12 +15,12 @@ from unittest import mock
 
 import numpy as np
 
-from app.strategy.base import Decision, Order
 from backtest import config, surv_proxy
 from backtest import data as bt_data
 from backtest import run as runner
 from backtest.engine import loop, risk_facts
 from backtest.engine.execution import Models, VolumeCap
+from backtest.engine.strategy import Decision, Order
 from risk.core.drawdown import replay_drawdown, volatility_cap
 from risk.core.manager import Caps
 from tests.backtest.helpers import ACCOUNT_DOC, BUCKETS, CAPITAL, REPO, Engine, account, bt_config
@@ -95,7 +95,7 @@ class RiskInLoop(Engine):
     def test_a_halted_account_fills_nothing(self):
         r, ledger = self.new(acct=account(tradingState="halted"), keep_signals=True)
         self.assertEqual(len(r.fills), 0)
-        self.assertTrue(r.verdicts)  # live_rules still proposes: every order is refused
+        self.assertTrue(r.verdicts)  # the strategy still proposes: every order is refused
         self.assertEqual({(v["status"], v["rule"]) for v in r.verdicts}, {("REFUSED", "TRADING_STATE")})
         self.assertEqual(ledger.cash, CAPITAL)
         active, _ = self.new()
@@ -290,6 +290,7 @@ class AccountOption(Engine):
         shutil.copytree(REPO / "backtest/config", "backtest/config")  # backtest.json at its path from the repo root
         Path("app/config").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "app/config/live.json", "app/config/live.json")  # the hash holds what a run reads of live.json
+        shutil.copy(REPO / "app/config/costs.json", "app/config/costs.json")  # and the cost model
         Path("acct").mkdir()
         halted = Path("acct/halted.json")
         halted.write_text(json.dumps({**copy.deepcopy(ACCOUNT_DOC), "tradingState": "halted"}), encoding="utf-8")

@@ -7,13 +7,13 @@ import unittest
 
 import pandas as pd
 
-from app.analyst import costs
 from backtest import pit, surv_proxy
 from backtest.engine import risk_facts
 from backtest.engine.feed import Feed
+from portfolio.core import charges as charge_model
 from portfolio.core.valuation import nav_row
 from portfolio.sim import SimLedger
-from tests.backtest.helpers import APP_CFG, weekdays
+from tests.backtest.helpers import COSTS, weekdays
 
 DAYS = weekdays("2024-01-01", 30)
 
@@ -101,9 +101,9 @@ class FactsTests(unittest.TestCase):
             self.assertEqual(risk_facts.median_value(feed, "AAA", day, n), float(pd.Series(upto).median()), (day, n))
 
     def test_charges_are_the_analyst_cost_model(self):
-        cfg = APP_CFG["costs"]
+        cfg = COSTS
         charges = risk_facts.Charges(cfg)
-        self.assertEqual((charges.buy(100000.0), charges.sell(100000.0)), (costs.buy_charges(cfg, 100000.0), costs.sell_charges(cfg, 100000.0)))
+        self.assertEqual((charges.buy(100000.0), charges.sell(100000.0)), (charge_model.buy_charges(cfg, 100000.0), charge_model.sell_charges(cfg, 100000.0)))
         self.assertGreater(charges.sell(100000.0), charges.buy(100000.0))  # the sell side adds the DP charge
 
 

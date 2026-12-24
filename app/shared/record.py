@@ -1,4 +1,4 @@
-"""The live app's read and write of the portfolio record (portfolio.api): the one place the Analyst and the Risk Manager meet it.
+"""The live app's read and write of the portfolio record (portfolio.api): the one place the daily run and the reports meet it.
 
 - Reading: the strategy part's open book as the old book.csv columns, its cash and external flows, Deba's own holdings, the
   realised journal and the fills as the frames the evaluator and the tax estimate read, and the sync status the gates read.

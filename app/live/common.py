@@ -1,12 +1,12 @@
-"""The live stage's plumbing: app/config/live.json (gate, shadow, evaluator, signals, surveillance fetch retries, today's tax rates,
-which are also the backtest's last tax schedule row, the risk folder and where analyst.json is) loaded and checked, and the stage
-runners of app.live and app.report.
+"""The live stage's plumbing: app/config/live.json (the placeholders flag, gate, shadow, evaluator, signals, surveillance fetch
+retries, today's tax rates, which are also the backtest's last tax schedule row, the run lock's staleness, the mail block, and the
+risk and log folders, the metadata config and the cost model's file) loaded and checked, and the stage runners of app.live and
+app.report.
 
-Every setting has one place: the strategy's settings are its accepted values file (risk.api), the account's limits account.json,
-and what the live stage shares with the Analyst (its data and log folders, the metadata config, the run lock's staleness, the
-mail block and the placeholders flag) analyst.json's, read from there into the loaded config; live.json holds none of them.
-Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and the stages' timing constants.
-What the strategy shares with the live stage (Context, Account, its state tables) is app.strategy.context's."""
+Every setting has one place: a strategy's settings are its accepted settings file (risk.api), the account's limits account.json,
+the cost model app/config/costs.json (read into the loaded config as costs), the cap buckets the metadata config (read into it as
+buckets), and the rest live.json. Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and
+the stages' timing constants."""
 
 import re
 from dataclasses import dataclass, field
@@ -15,15 +15,13 @@ from functools import partial
 from pathlib import Path
 
 from app import fileio, stage
-from app.analyst import common as analyst_common
 from app.cli import Gate
 from app.shared import market
 from app.shared.clock import is_date, iso
 from app.shared.files import read_json_or_none, run_lock, safe_path, write_json
 
 CONFIG_PATH = "app/config/live.json"
-PATHS = ("risk", "analystConfig")
-SHARED_PATHS = ("analyst", "metadataConfig", "logs")  # analyst.json's paths the live stage reads too
+PATHS = ("risk", "logs", "metadataConfig", "costs")
 SESSION_FINAL = "20:00"  # a session is final after this IST time (the market data store's final cut-off)
 RETRY_MINUTES = 60
 # Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
@@ -78,39 +76,27 @@ def _int(v, minimum: int) -> bool:
 
 
 def load_config(stage: str = "run") -> dict:
-    """live.json with its paths resolved inside the working directory and analyst.json's shared settings added (shared), checked
-    for the stage (validate)."""
+    """live.json with its paths resolved inside the working directory, the cost model (costs) and the cap buckets, highest first
+    (buckets) added from the files it names, checked for the stage (validate)."""
     cfg = fileio.read_json(safe_path(CONFIG_PATH))
     missing = [k for k in PATHS if k not in cfg.get("paths", {})]
     if missing:
         raise ValueError(f"live.json paths: missing {', '.join(missing)}")
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
-    shared(cfg, fileio.read_json(cfg["paths"]["analystConfig"]))
+    cfg["costs"] = fileio.read_json(cfg["paths"]["costs"])["costs"]
+    cfg["buckets"] = [b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]]
     validate(cfg, stage)
     return cfg
 
 
-def shared(cfg: dict, analyst: dict) -> None:
-    """Adds to cfg what the live stage reads from analyst.json (the one place of each): paths analyst, metadataConfig and logs
-    (resolved), lock, mail, placeholders and costs (the Analyst's cost model, read-only); and cfg["buckets"] (the cap buckets,
-    highest first, from the metadata config). A key live.json sets too is refused, naming it."""
-    if both := sorted(k for k in SHARED_PATHS if k in cfg["paths"]) + sorted(k for k in ("lock", "mail", "placeholders", "costs") if k in cfg):
-        raise ValueError(f"live.json: {', '.join(both)} set here and in analyst.json; a setting lives in one place (analyst.json)")
-    cfg["paths"] |= {k: str(safe_path(analyst["paths"][k])) for k in SHARED_PATHS}
-    cfg |= {k: analyst[k] for k in ("lock", "mail", "placeholders", "costs")}
-    cfg["buckets"] = [b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]]
-
-
 def validate(cfg: dict, stage: str) -> None:
-    """Raises ValueError naming the first broken rule; cfg is load_config's (analyst.json's shared settings in it)."""
+    """Raises ValueError naming the first broken rule; cfg is load_config's."""
     if stage == "run" and cfg["placeholders"]:
-        raise ValueError("analyst.json still has placeholders: true (the mail block the live stage sends with is there); replace the "
-                         "example values and set it to false")
+        raise ValueError("live.json still has placeholders: true (its mail block holds example values); replace the example values "
+                         "and set it to false")
     g = cfg["gate"]
-    m = re.fullmatch(r"(\w{3}) \d{2}:\d{2}", g["targetsWaitUntil"])
-    if not (_num(g["maxMissingShare"], 0, 1) and _int(g["maxLedgerLagTradingDays"], 0) and m and m.group(1) in WEEKDAYS
-            and re.fullmatch(r"\d{2}:\d{2}", g["retryUntil"])):
-        raise ValueError("gate: maxMissingShare in [0, 1], maxLedgerLagTradingDays integer, targetsWaitUntil like 'Sun 22:00', retryUntil like '08:00'")
+    if not (_num(g["maxMissingShare"], 0, 1) and _int(g["maxLedgerLagTradingDays"], 0) and re.fullmatch(r"\d{2}:\d{2}", g["retryUntil"])):
+        raise ValueError("gate: maxMissingShare in [0, 1], maxLedgerLagTradingDays integer, retryUntil like '08:00'")
     if not (isinstance(cfg["shadow"]["enabled"], bool) and _int(cfg["shadow"].get("carryOverDays", CARRY_OVER_DAYS), 0)):
         raise ValueError("shadow: enabled true or false and carryOverDays an integer of 0 or more")
     ev = cfg["evaluator"]
@@ -138,16 +124,13 @@ def _call(run, cfg: dict, now, log, report: Report, args) -> None:
 
 
 def _mail_file() -> str:
-    """The file whose mail block a failed run that could not load its config is reported with: analyst.json, as live.json names it."""
-    try:
-        return str(safe_path(fileio.read_json(safe_path(CONFIG_PATH))["paths"]["analystConfig"]))
-    except (KeyError, TypeError):
-        return str(safe_path(analyst_common.CONFIG_PATH))
+    """The file whose mail block a failed run that could not load its config is reported with: live.json."""
+    return str(safe_path(CONFIG_PATH))
 
 
 def component(name: str) -> stage.Component:
     """The stages of app.<name>: live.json, one run lock in the risk folder (the live run and the evaluation never overlap),
-    risk_status.json and the digest mail (analyst.json's mail block)."""
+    risk_status.json and the digest mail (live.json's mail block)."""
     return stage.Component(
         name, load_config=load_config, config_file=_mail_file, logs=lambda cfg: Path(cfg["paths"]["logs"]),
         call=_call, check=lambda cfg: market.check_config(), lock=lambda cfg: run_lock(cfg, "risk"), report=Report,

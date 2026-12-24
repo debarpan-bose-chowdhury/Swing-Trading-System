@@ -379,7 +379,7 @@ class PitParityTests(unittest.TestCase):
     """pit_membership against the old universe builder's value_panel, scope_symbols, trailing_median, memberships and Membership on the
     same rows (old columns Ticker, Date, Value): the same membership table, ranks, ties, holes, lookups and hash_bytes. The old side
     was run once on these rows and frozen in fixtures/frozen/old_pit_membership.json (its rebalance dates were
-    app.analyst.regime.rebalance_dates, the same as marketdata's)."""
+    the old app.analyst.regime.rebalance_dates, the same as marketdata's)."""
 
     def check(self, new: Membership, old: dict, probe: list[str]):
         table = frozen_frame(old["table"])

@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
 # Live stage under the risk manager (app.live.run, app.live.surveillance, app.report.evaluate, the probe). Signals only: no broker
 # access and no Angel One secrets. Separate from the other images so the batch images stay independent. Stages run by overriding
-# the command, e.g. `python -m app.report.evaluate`; pure Python (pandas, numpy, pyarrow, requests) like the analyst image.
-# RISK_HOME (account.json, its values files and risk.sqlite) is mounted at /data/risk.
+# the command, e.g. `python -m app.report.evaluate`; pure Python (pandas, numpy, pyarrow, requests). The account's strategies are
+# loaded through the Strategy SDK from STRATEGY_HOME, mounted at /data/strategies (strategies live outside the repository and the
+# image); RISK_HOME (account.json, its values files and risk.sqlite) is mounted at /data/risk.
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.source="https://github.com/debarpan-bose-chowdhury/Swing-Trading-System"
@@ -22,14 +23,17 @@ COPY app ./app
 COPY marketdata ./marketdata
 COPY portfolio ./portfolio
 COPY risk ./risk
-RUN mkdir -p app/data /data/portfolio /data/risk && chown appuser:appgroup app/data /data/portfolio /data/risk
+COPY strategy_sdk ./strategy_sdk
+RUN mkdir -p app/data /data/portfolio /data/risk /data/strategies \
+    && chown appuser:appgroup app/data /data/portfolio /data/risk /data/strategies
 
 ENV PYTHONPATH=/app \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     MARKETDATA_HOME=/data/marketdata \
     PORTFOLIO_HOME=/data/portfolio \
-    RISK_HOME=/data/risk
+    RISK_HOME=/data/risk \
+    STRATEGY_HOME=/data/strategies
 
 USER appuser
 

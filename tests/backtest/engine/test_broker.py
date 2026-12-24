@@ -13,20 +13,24 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
-from app.analyst import common, costs
 from app.live import shadow
 from app.shared import record
 from app.shared.market import COLS
-from app.strategy.base import Order
 from backtest import pit
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
+from backtest.engine.strategy import Order
 from backtest.pit import PitData
+from portfolio.core import charges as charge_model
 from portfolio.sim import SimLedger
-from tests.backtest.helpers import PitStore, bars, weekdays
+from tests.backtest.helpers import (
+    COSTS,  # the one cost model (app/config/costs.json)
+    PitStore,
+    bars,
+    weekdays,
+)
 
-COSTS = common.load_base()["costs"]  # read before any test changes the working directory
 DAYS = weekdays("2024-01-01", 40)  # DAYS[0] is a Monday
 CAPITAL = 100000.0
 OFF = Models(COSTS)
@@ -135,7 +139,7 @@ class ModelsOff(unittest.TestCase):
 
 class CostParity(unittest.TestCase):
     def test_round_trip_on_one_lakh_is_293_28(self):
-        self.assertEqual(round(costs.buy_charges(COSTS, 100000) + costs.sell_charges(COSTS, 100000), 2), 293.28)
+        self.assertEqual(round(charge_model.buy_charges(COSTS, 100000) + charge_model.sell_charges(COSTS, 100000), 2), 293.28)
 
 
 class ShadowParity(unittest.TestCase):

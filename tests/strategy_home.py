@@ -10,10 +10,10 @@ SAMPLE = REPO / "examples" / "momentum_rotation"
 
 
 def home_with_sample(root: Path) -> Path:
-    """A STRATEGY_HOME holding a fresh copy of the sample and no strategy memory: under root, or under PARITY_HOME when set (a
+    """A STRATEGY_HOME holding a fresh copy of the sample and no strategy memory: under root, or under SAMPLE_COPY_HOME when set (a
     folder that outlives the run, for a coverage report of the sample's copy, shared by every test: the memory a daily run left
     there, _state, goes too, so no test starts from another's)."""
-    home = Path(os.environ.get("PARITY_HOME", root)) / "strategies"
+    home = Path(os.environ.get("SAMPLE_COPY_HOME", root)) / "strategies"
     shutil.rmtree(home / "momentum_rotation", ignore_errors=True)
     shutil.rmtree(home / "_state", ignore_errors=True)
     shutil.copytree(SAMPLE, home / "momentum_rotation", ignore=shutil.ignore_patterns("__pycache__"))

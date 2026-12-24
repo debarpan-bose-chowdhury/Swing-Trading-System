@@ -256,7 +256,7 @@ A failed fetch makes the run partial, never half written: the next run catches u
 ## 11. For code that reads it
 
 A strategy can read a read-only `PortfolioView` (holdings, lots, cash, NAV, open orders, your own part) through
-`app.strategy.base.View`. Other code uses `portfolio.api` only:
+`backtest.engine.strategy.View`. Other code uses `portfolio.api` only:
 
 ```python
 from portfolio.api import open_portfolio

@@ -1,53 +1,14 @@
-"""Point-in-time market data for the engine: the in-memory PitData behind O(1) per-day lookups and an as-of view whose
-reads are `iloc` slices of the stored frames (no copies), cut so that no row after the session is visible."""
+"""Point-in-time market data for the engine: the in-memory PitData behind O(1) per-day lookups and an as-of view of one session
+whose reads are `iloc` slices of the stored frames (no copies), cut so that no row after the session is visible."""
 
 import math
-from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
 
-from app.shared.market import COLS
 from backtest.pit import PitData
 
-FRESH_DAYS = 400  # read_fresh holds the rows of the last 400 calendar days up to asof; read_archive the older ones
 OHLCV = ("Open", "High", "Low", "Close", "Volume")
-
-
-def _empty() -> pd.DataFrame:
-    return pd.DataFrame(columns=COLS)
-
-
-class AsOfStore:
-    """The two-tier Store that app.strategy.context.history reads, as of one date: fresh = (asof - 400d, asof], archive = older."""
-
-    def __init__(self, data: PitData, asof: str):
-        self._data, self.asof = data, asof
-        self.boundary = (date.fromisoformat(asof) - timedelta(days=FRESH_DAYS)).isoformat()
-
-    def _bounds(self, key: str) -> tuple[int, int] | None:
-        dates = self._data.dates.get(key)
-        if dates is None:
-            return None
-        return int(np.searchsorted(dates, self.boundary, side="right")), int(np.searchsorted(dates, self.asof, side="right"))
-
-    def read_fresh(self, key: str) -> pd.DataFrame:
-        b = self._bounds(key)
-        return _empty() if b is None else self._data.series[key].iloc[b[0]:b[1]]
-
-    def read_archive(self, key: str) -> pd.DataFrame:
-        """Rows dated on or before asof - 400d, as a typed `iloc` slice of the stored frame.
-
-        Only when there is no such row (unknown key, a listing inside the last 400 days, or an asof before the first row)
-        is the result the untyped empty `DataFrame(columns=COLS)`, as the live Store and the old PitStore (now the test oracle in
-        tests/backtest/helpers.py) return for a missing archive; history() concatenating it then gives object columns, exactly
-        as PitStore does. Whenever the archive has rows the result is typed, so history() stays typed where PitStore's (whose
-        fresh tier is the whole history and whose archive is always the untyped empty frame) turns object: a ticker whose
-        first row is after `since` and more than 400 days before asof (history() then reads the archive tier of both). The
-        values are the same; the dtypes match the live parquet archive, which is typed too.
-        """
-        b = self._bounds(key)
-        return _empty() if b is None or min(b) == 0 else self._data.series[key].iloc[:min(b)]
 
 
 class AsOf:
@@ -55,7 +16,7 @@ class AsOf:
 
     def __init__(self, feed: "Feed", asof: str):
         self._feed, self.asof = feed, asof
-        self.store = AsOfStore(feed.data, asof)
+        self.data = feed.data  # the run's PitData: a reader cuts it at asof (backtest.engine.sdk_strategy.PitMarket)
 
     def members(self) -> dict[str, set[str]]:
         return self._feed.data.members(self.asof)

@@ -14,6 +14,7 @@ import pandas as pd
 from app.cli import Gate
 from app.live.common import Report, write_status
 from app.report import evaluate, evaluator, tax
+from app.shared import market
 from app.shared.clock import IST
 from app.shared.record import FILL_COLS, JOURNAL_COLS
 from marketdata.errors import Busy
@@ -258,7 +259,7 @@ class TradeStatsTests(JournalEnv):
     def build(self, rows, fills=None):
         navs = pd.DataFrame({"date": ["2026-05-01"], "nav": [100000.0], "positions_value": [50000.0], "flow": [0.0]})
         fills = fills if fills is not None else pd.DataFrame(columns=FILL_COLS).astype({"qty": "int64", "price": "float64"})
-        return evaluator.trade_stats(self.cfg, self.context().cal, FRIDAY, navs, self.journal(rows), fills)
+        return evaluator.trade_stats(self.cfg, market.calendar(self.md), FRIDAY, navs, self.journal(rows), fills)
 
     def test_hit_rate_payoff_ratio_and_expectancy(self):
         s = self.build([("A", "2026-01-01", "2026-02-01", 100.0, 120.0, 100, "FILLS"),   # +1,990
@@ -279,26 +280,40 @@ class TradeStatsTests(JournalEnv):
         self.assertAlmostEqual(s["turnover"], (20000 + 30000) / 2 / 100000)  # one-sided
         self.assertAlmostEqual(s["costDrag"], 10 / 100000)
 
-    def test_slippage_beyond_the_stop_by_bucket(self):
+    def stop_file(self, day: str, ticker: str, stop: float | None, positions: bool = True) -> None:
+        """A live signal file of the daily run (schema 3) whose STOP sells ticker, its stop in the holding's stopPrice; or, with
+        positions False, an older file with the stop in the action's detail."""
         folder = self.risk / "signals"
-        folder.mkdir(parents=True)
-        (folder / "signals_2026-02-02.json").write_text(
-            json.dumps({"actions": [{"ticker": "A", "bucket": "SmallCap", "reason": "STOP", "detail": {"stopPrice": 100.0}}]})
-        )
+        folder.mkdir(parents=True, exist_ok=True)
+        action = {"ticker": ticker, "bucket": "SmallCap", "side": "SELL", "reason": "STOP", "detail": {} if positions else {"stopPrice": stop}}
+        doc = {"schemaVersion": 3 if positions else 1, "actions": [action]}
+        if positions:
+            doc["positions"] = [{"ticker": ticker, "stopPrice": stop}]
+        (folder / f"signals_{day}.json").write_text(json.dumps(doc))
+
+    def buy_file(self, day: str, ticker: str) -> None:
+        (self.risk / "signals" / f"signals_{day}.json").write_text(json.dumps({"schemaVersion": 3, "positions": [], "actions": [
+            {"ticker": ticker, "bucket": "SmallCap", "side": "BUY", "reason": "PICK", "detail": {}}]}))
+
+    def test_slippage_beyond_the_stop_by_bucket(self):
+        self.stop_file("2026-02-02", "A", 100.0)
         s = self.build([("A", "2026-01-05", "2026-02-03", 130.0, 96.0, 100, "FILLS")])["rules"]["slippageBeyondStop"]
         self.assertAlmostEqual(s["all"]["mean"], 0.04)  # sold at 96 against a stop of 100
         self.assertEqual(s["SmallCap"]["count"], 1)
         self.assertEqual(self.build([("A", "2026-01-05", "2026-02-03", 130.0, 96.0, 100, "ESTIMATED")])["rules"]["slippageBeyondStop"]["all"], {"count": 0})
 
-    def test_whipsaw_rate_counts_stopped_names_reselected_within_4_weeks(self):
-        sig = self.risk / "signals"
-        sig.mkdir(parents=True)
-        for day, t in (("2026-02-02", "A"), ("2026-02-03", "B")):
-            (sig / f"signals_{day}.json").write_text(
-                json.dumps({"actions": [{"ticker": t, "bucket": "SmallCap", "reason": "STOP", "detail": {"stopPrice": 1.0}}]})
-            )
-        self.targets({"SmallCap": ["A"]}, day="2026-02-20")  # A re-selected 18 days later
-        self.targets({"SmallCap": ["B"]}, day="2026-04-10")  # B much later
+    def test_an_older_signal_file_gives_the_stop_in_its_detail_and_a_stop_with_no_price_is_left_out(self):
+        self.stop_file("2026-02-02", "A", 100.0, positions=False)
+        self.stop_file("2026-02-03", "B", None)
+        s = self.build([("A", "2026-01-05", "2026-02-03", 130.0, 96.0, 100, "FILLS"), ("B", "2026-01-05", "2026-02-04", 130.0, 90.0, 100, "FILLS")])
+        self.assertEqual(s["rules"]["slippageBeyondStop"]["all"]["count"], 1)  # B's STOP named no stop
+        self.assertAlmostEqual(s["rules"]["slippageBeyondStop"]["all"]["mean"], 0.04)
+
+    def test_whipsaw_rate_counts_stopped_names_bought_again_within_4_weeks(self):
+        self.stop_file("2026-02-02", "A", 1.0)
+        self.stop_file("2026-02-03", "B", 1.0)
+        self.buy_file("2026-02-20", "A")  # A bought again 18 days later
+        self.buy_file("2026-04-10", "B")  # B much later
         self.assertEqual(self.build([])["rules"]["whipsawRate"], 0.5)
 
     def test_signal_adherence_matches_shadow_signals_to_actual_fills(self):

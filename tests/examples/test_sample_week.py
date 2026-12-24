@@ -31,7 +31,7 @@ class SampleWeek(DailyEnv):
         self.buckets(day=self.days[0], **NAMES)
         for day in self.days[-30:]:
             self.surveillance(day=day)
-        home = self.sample_home = home_with_sample(self.root)  # under PARITY_HOME when CI measures the sample's coverage
+        home = self.sample_home = home_with_sample(self.root)  # under SAMPLE_COPY_HOME when CI measures the sample's coverage
         env = mock.patch.dict(os.environ, {"STRATEGY_HOME": str(home)})
         env.start()
         self.addCleanup(env.stop)

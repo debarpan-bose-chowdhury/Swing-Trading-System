@@ -7,11 +7,11 @@ import unittest
 
 import pandas as pd
 
-from app.analyst import common, costs
 from app.shared import fills
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap, execute
+from portfolio.core import charges as charge_model
+from tests.backtest.helpers import COSTS  # the one cost model (app/config/costs.json)
 
-COSTS = common.load_base()["costs"]
 BUCKETS = ["LargeCap", "MidCap", "SmallCap"]
 
 
@@ -43,18 +43,18 @@ class ModelsOffTests(unittest.TestCase):
 class SlippageTests(unittest.TestCase):
     def test_sqrt_slippage_values(self):
         s = SqrtSlippage(COSTS, {"LargeCap": 40, "SmallCap": 100})  # k in basis points, as slippageBpsPerSide
-        fixed = costs.slippage(COSTS, "LargeCap", 1.0)
+        fixed = charge_model.slippage(COSTS, "LargeCap", 1.0)
         self.assertAlmostEqual(s.bps("LargeCap", 5e6, 5e6), fixed + 40 / 10000)  # order = ADV: fixed + k
         self.assertAlmostEqual(s.bps("LargeCap", 1.25e6, 5e6), fixed + 40 / 10000 * 0.5)  # a quarter of ADV: half of k
-        self.assertAlmostEqual(s.bps("SmallCap", 4e6, 1e6), costs.slippage(COSTS, "SmallCap", 1.0) + 100 / 10000 * 2)
-        self.assertEqual(s.bps("MidCap", 5e6, 5e6), costs.slippage(COSTS, "MidCap", 1.0))  # no k for the bucket: fixed only
+        self.assertAlmostEqual(s.bps("SmallCap", 4e6, 1e6), charge_model.slippage(COSTS, "SmallCap", 1.0) + 100 / 10000 * 2)
+        self.assertEqual(s.bps("MidCap", 5e6, 5e6), charge_model.slippage(COSTS, "MidCap", 1.0))  # no k for the bucket: fixed only
         for adv in (0.0, -1.0, float("nan")):
             self.assertEqual(s.bps("LargeCap", 5e6, adv), fixed)  # no ADV: fixed only
 
     def test_sqrt_slippage_sets_the_fill_price_at_the_requested_size(self):
         m = Models(COSTS, slippage=SqrtSlippage(COSTS, {"LargeCap": 40}))
         fill, remaining, warning = execute(order("BUY", 100), bar(500.0), 490.0, 50_000.0, 1e7, 0, m)
-        frac = costs.slippage(COSTS, "LargeCap", 1.0) + 40 / 10000  # 100 x 500 = the ADV value
+        frac = charge_model.slippage(COSTS, "LargeCap", 1.0) + 40 / 10000  # 100 x 500 = the ADV value
         self.assertEqual((fill["qty"], fill["price"], remaining, warning), (100, round(500.0 * (1 + frac), 4), 0, None))
         fill, _, _ = execute(order("SELL", 100), bar(500.0), 490.0, 50_000.0, 0.0, 100, m)
         self.assertEqual(fill["price"], round(500.0 * (1 - frac), 4))
@@ -64,12 +64,12 @@ class SlippageTests(unittest.TestCase):
         m = Models(COSTS, slippage=SqrtSlippage(COSTS, dict.fromkeys(BUCKETS, 500)))
         # 1000 x 100 = 100,000 at the open would fit in 100,500 cash; ADV = order value adds 5% + 10 bps, so it must shrink
         fill, remaining, warning = execute(order("BUY", 1000), bar(100.0), 100.0, 100_000.0, 100_500.0, 0, m)
-        price = 100.0 * (1 + costs.slippage(COSTS, "LargeCap", 1.0) + 500 / 10000)
+        price = 100.0 * (1 + charge_model.slippage(COSTS, "LargeCap", 1.0) + 500 / 10000)
         self.assertLess(fill["qty"], 1000)
         self.assertEqual((fill["price"], remaining, warning), (round(price, 4), 0, "SHADOW_SHORTFALL:T"))
         self.assertGreaterEqual(100_500.0 + fill["cash_delta"], 0)
         more = (fill["qty"] + 1) * price
-        self.assertGreater(more + costs.buy_charges(COSTS, more), 100_500.0)  # one more share would not fit
+        self.assertGreater(more + charge_model.buy_charges(COSTS, more), 100_500.0)  # one more share would not fit
         rng, shrunk = random.Random(5), 0
         for _ in range(500):
             qty, op = rng.randint(1, 3000), rng.uniform(5, 3000)
@@ -178,7 +178,7 @@ class VolumeCapTests(unittest.TestCase):
     def test_sqrt_bps_use_the_capped_size(self):
         m = Models(COSTS, slippage=SqrtSlippage(COSTS, {"LargeCap": 40}), volume_cap=VolumeCap({"LargeCap": 0.01}))
         fill, remaining, _ = execute(order("BUY", 400), bar(100.0, v=10_000), 100.0, 10_000.0, 1e7, 0, m)
-        frac = costs.slippage(COSTS, "LargeCap", 1.0) + 40 / 10000  # 100 capped x 100 = the ADV value
+        frac = charge_model.slippage(COSTS, "LargeCap", 1.0) + 40 / 10000  # 100 capped x 100 = the ADV value
         self.assertEqual((fill["qty"], fill["price"], remaining), (100, round(100.0 * (1 + frac), 4), 300))
 
     def test_unknown_volume_fills_nothing_and_carries_the_order(self):
@@ -205,7 +205,7 @@ class VolumeCapTests(unittest.TestCase):
         self.assertEqual(execute(order("SELL", 400), bar(50.0, v=5_000), 50.0, 1e9, 0.0, 0, m), (None, 0, None))  # nothing held
         s = Models(COSTS, slippage=SqrtSlippage(COSTS, {"LargeCap": 40}))
         fill, remaining, _ = execute(order("SELL", 400), bar(100.0), 100.0, 10_000.0, 0.0, 100, s)
-        frac = costs.slippage(COSTS, "LargeCap", 1.0) + 40 / 10000  # 100 held x 100 = the ADV value, not 400 x 100
+        frac = charge_model.slippage(COSTS, "LargeCap", 1.0) + 40 / 10000  # 100 held x 100 = the ADV value, not 400 x 100
         self.assertEqual((fill["qty"], fill["price"], remaining), (100, round(100.0 * (1 - frac), 4), 0))
 
     def test_lock_wins_over_cap(self):
@@ -219,7 +219,7 @@ class FillActionOverrideTests(unittest.TestCase):
         self.assertEqual(fills.fill_action(COSTS, o, 100.0, 1e6, 0, bps=None), fills.fill_action(COSTS, o, 100.0, 1e6, 0))
         fill, _ = fills.fill_action(COSTS, o, 100.0, 1e6, 0, bps=0.01)
         self.assertEqual(fill["price"], 101.0)
-        self.assertTrue(math.isclose(fill["cash_delta"], -(1010.0 + costs.buy_charges(COSTS, 10 * 100.0 * 1.01))))
+        self.assertTrue(math.isclose(fill["cash_delta"], -(1010.0 + charge_model.buy_charges(COSTS, 10 * 100.0 * 1.01))))
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from datetime import date
 
 import pandas as pd
 
-from app.strategy.base import Decision, Order, View
+from backtest.engine.strategy import Decision, Order, View
 from portfolio.core import charges as portfolio_charges
 from portfolio.core.valuation import nav_row
 from strategy_sdk.api import SessionRunner
@@ -111,8 +111,8 @@ class Held:
 
 
 class SdkStrategy:
-    """The engine's Strategy (app.strategy.base.Strategy) over an SDK runner. data: the run's PitData (None: the one behind each
-    View's store)."""
+    """The engine's Strategy (backtest.engine.strategy.Strategy) over an SDK runner. data: the run's PitData (None: the one behind each
+    View's data)."""
 
     def __init__(self, runner: SessionRunner, cost_cfg: Mapping, data=None) -> None:  # noqa: ANN001 - backtest.pit.PitData
         self.runner, self.data = runner, data
@@ -125,7 +125,7 @@ class SdkStrategy:
     def context(self, view: View):  # noqa: ANN201 - strategy_sdk.core.context.SessionContext
         """The SDK context of the session, with the NAV row the engine records (positions at each holding's last close on or
         before the day, else its cost, plus the session's cash: the live stage's rule)."""
-        data = self.data if self.data is not None else view.store._data
+        data = self.data if self.data is not None else view.data
         market = PitMarket(view, data)
         book = view.book()
         holdings, value = [], 0.0

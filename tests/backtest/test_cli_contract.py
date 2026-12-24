@@ -22,7 +22,7 @@ def world(tmp_path, monkeypatch):
 
 
 def test_every_command_is_covered():
-    assert {"backtest.run", "backtest.checks", "backtest.parity", "backtest.surv_proxy", "backtest.xcheck", "backtest.bench"} <= set(COMMANDS)
+    assert {"backtest.run", "backtest.checks", "backtest.surv_proxy", "backtest.xcheck", "backtest.bench"} <= set(COMMANDS)
 
 
 @pytest.mark.parametrize("module", COMMANDS)

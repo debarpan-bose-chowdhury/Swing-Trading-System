@@ -16,13 +16,13 @@ permissions:
 
 # All pipeline logic is shared and lives in CI-CD; this file only supplies this repo's inputs.
 #
-# Five images are built from this repo (all Python):
+# Four images are built from this repo (all Python):
 #   swing-trading-system  role=service  HTTPS health service, staged, DAST-scanned and deployed
 #   swing-trading-market  role=batch    market data module (python -m marketdata); built, smoke-run and scanned only
-#   swing-trading-analyst role=batch    Stock Analyst stages; same handling as the market image
-#   swing-trading-live    role=batch    live stage under the risk manager (app.live, app.report); same handling as the market image
+#   swing-trading-live    role=batch    daily run of the account's strategies (Strategy SDK) under the risk manager (app.live,
+#                                       app.report); same handling as the market image
 #   swing-trading-portfolio role=batch  the portfolio record's daily sync (python -m portfolio); same handling as the market image
-#                                       (the analyst and live images run from Windows Task Scheduler; the market data update
+#                                       (the live image runs from Windows Task Scheduler; the market data update
 #                                       runs natively, so nothing is deployed)
 # `images` cannot be shared through `env` at job level, so each job below lists what it needs.
 jobs:
@@ -52,10 +52,8 @@ jobs:
            "role": "service", "compose-service": "app", "health-url": "https://localhost:8080/health"},
           {"name": "swing-trading-market", "language": "python", "dockerfile": "Dockerfile.market",
            "role": "batch", "smoke-command": "python -m marketdata --help"},
-          {"name": "swing-trading-analyst", "language": "python", "dockerfile": "Dockerfile.analyst",
-           "role": "batch", "smoke-command": "python -m app.analyst.probe --check"},
           {"name": "swing-trading-live", "language": "python", "dockerfile": "Dockerfile.live",
-           "role": "batch", "smoke-command": "python -m app.report.evaluate --check"},
+           "role": "batch", "smoke-command": "python -m app.live.run --help"},
           {"name": "swing-trading-portfolio", "language": "python", "dockerfile": "Dockerfile.portfolio",
            "role": "batch", "smoke-command": "python -m portfolio --help"}
         ]
@@ -75,7 +73,6 @@ jobs:
           {"name": "swing-trading-system", "role": "service", "compose-service": "app",
            "health-url": "https://localhost:8080/health"},
           {"name": "swing-trading-market", "role": "batch"},
-          {"name": "swing-trading-analyst", "role": "batch"},
           {"name": "swing-trading-live", "role": "batch"}
         ]
 
@@ -92,7 +89,6 @@ jobs:
         [
           {"name": "swing-trading-system", "role": "service", "compose-service": "app"},
           {"name": "swing-trading-market", "role": "batch"},
-          {"name": "swing-trading-analyst", "role": "batch"},
           {"name": "swing-trading-live", "role": "batch"}
         ]
 
@@ -109,6 +105,5 @@ jobs:
           {"name": "swing-trading-system", "role": "service", "compose-service": "app",
            "health-url": "https://localhost:8080/health"},
           {"name": "swing-trading-market", "role": "batch"},
-          {"name": "swing-trading-analyst", "role": "batch"},
           {"name": "swing-trading-live", "role": "batch"}
         ]

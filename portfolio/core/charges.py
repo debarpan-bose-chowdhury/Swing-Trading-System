@@ -1,9 +1,9 @@
 """Angel One's charges as the portfolio's charge model. NSE delivery comes from the rates in the costs block of the file the
-config's costsFile names (app/config/analyst.json: the strategy's own model, one place for those rates); every other segment
+config's costsFile names (app/config/costs.json: the one cost model, which the daily run and the backtest use too); every other segment
 (BSE delivery, intraday, futures and options, currency, commodities) from the portfolio config's segmentCosts, Angel One's
 published rates, which add only what differs and take brokerage, SEBI, GST and DP from the costs block.
-The NSE delivery formula is a copy of app.analyst.costs (the portfolio
-imports nothing from app/, ADR 0011); tests/app/test_conventions.py checks that both give the same charges.
+The NSE delivery formula and the slippage of a simulated fill have their one home here (the portfolio imports nothing from
+app/, ADR 0011; the app and the backtest import this module).
 
 Angel One charges per order and scrip, not per fill: a sale filled in three tradebook rows pays one brokerage minimum and one
 DP charge. So the charges of a (ticker, day, side) group come from the model on the group's whole value, as the old
@@ -29,6 +29,12 @@ def buy_charges(c: Mapping, n: float) -> float:
 def sell_charges(c: Mapping, n: float) -> float:
     """Sell side including the DP charge (one sell per scrip per day)."""
     return _side(c, n, False) + c["dpSellInr"] * (1 + c["dpGstPct"])
+
+
+def slippage(c: Mapping, bucket: str, n: float) -> float:
+    """One side's slippage on notional n for a cap bucket (slippageBpsPerSide; a bucket not listed has none): what a simulated
+    fill (the shadow, the paper entries and a backtest's fixed model) adds to its price."""
+    return c["slippageBpsPerSide"].get(bucket, 0) / 10000 * n
 
 
 def order_charges(c: Mapping) -> Callable[[str, float], float]:

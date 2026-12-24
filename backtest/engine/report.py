@@ -168,8 +168,8 @@ def _split_metrics(m: dict) -> dict:
 def build(result, *, config: dict, manifest: dict, labels: list[str], taxes: dict, post_tax: pd.Series, bench: pd.Series, bench_kind: str,
           windows_df: pd.DataFrame, verdict: dict, holdout, holdout_start: str, rf: float, days: int, capital: float,
           extra_warnings: dict | None = None) -> dict:
-    """The whole report dict (see the module text). result: loop.Result. config: {"backtest": the merged run config, "risk": ...,
-    "analyst": ...} as the run used them. taxes: tax.assess. post_tax: tax.post_tax_curve. bench: benchmark closes by ISO date
+    """The whole report dict (see the module text). result: loop.Result. config: {"backtest": the merged run config, "strategy": ...,
+    "costs": ...} as the run used them. taxes: tax.assess. post_tax: tax.post_tax_curve. bench: benchmark closes by ISO date
     ("tri" or "price"). windows_df / verdict / holdout: evaluation's output and the runner's holdout block ("not opened" when locked).
     rf: annual risk-free fraction; days: trading days per year; capital: the starting capital. extra_warnings: more "KIND:item" counts."""
     nav, fills = result.nav, result.fills

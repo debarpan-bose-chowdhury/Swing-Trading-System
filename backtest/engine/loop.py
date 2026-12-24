@@ -38,10 +38,10 @@ import pandas as pd
 
 from app.live.signal import risk_figures
 from app.shared.record import NAV_COLS
-from app.strategy.base import Order, Strategy
 from backtest.engine import risk_facts
 from backtest.engine.broker import Broker, Pending
 from backtest.engine.feed import AsOf, Feed
+from backtest.engine.strategy import Order, Strategy
 from marketdata.core.calendar import Calendar
 from portfolio.core.view import OpenOrder, PortfolioView
 from portfolio.sim import FILL_COLS, SimLedger
@@ -70,19 +70,19 @@ class Result:
 
 
 class View:
-    """The strategy's read-only view of one session (app.strategy.base.View): the feed's as-of data, the ledger's book and the
+    """The strategy's read-only view of one session (backtest.engine.strategy.View): the feed's as-of data, the ledger's book and the
     session's cash, the broker's open orders, portfolio(), the portfolio core's view of the session (built only when called), and
     limits(), the risk manager's room before any order (built only when called).
     Data reads are the as-of view's slices; nothing is copied here."""
 
-    __slots__ = ("asof", "rebalance", "store", "cash", "cal", "surveillance", "members", "panels", "bench_close", "index_closes",
+    __slots__ = ("asof", "rebalance", "data", "cash", "cal", "surveillance", "members", "panels", "bench_close", "index_closes",
                  "book", "open_orders", "portfolio", "limits")
 
     def __init__(self, a: AsOf, cash: float, cal: Calendar, surveillance: dict, book: Callable[[], pd.DataFrame],
                  open_orders: Callable[[], list[Order]], portfolio: Callable[[], PortfolioView] | None = None, *,
                  limits: Callable[[], LimitsView]):
         d = date.fromisoformat(a.asof)
-        self.asof, self.store, self.cash, self.cal, self.surveillance = a.asof, a.store, cash, cal, surveillance
+        self.asof, self.data, self.cash, self.cal, self.surveillance = a.asof, a.data, cash, cal, surveillance
         self.rebalance = cal.live_rebalance_date(d) == d
         self.members, self.panels, self.bench_close, self.index_closes = a.members, a.panels, a.bench_close, a.index_closes
         self.book, self.open_orders, self.portfolio = book, open_orders, portfolio or _no_portfolio

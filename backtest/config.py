@@ -1,5 +1,5 @@
 """Backtest config: load backtest.json and check it. The strategy (a Strategy SDK strategy in STRATEGY_HOME) with its settings file,
-app/config/analyst.json's cost model and live.json are read as the base and never written.
+app/config/costs.json's cost model and live.json are read as the base and never written.
 
 validate() works per section: `python -m backtest.run --check` validates every section, a run only the sections it uses
 (RUN_SECTIONS). An overlay or --set key that backtest.json (or, under costs, the cost model) does not have is refused as
@@ -26,7 +26,6 @@ from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
-from app.analyst import common as analyst_common
 from app.fileio import read_json, read_json_inside
 from app.live import common as live_common
 from app.live import shadow
@@ -38,6 +37,7 @@ SETTINGS_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")  # a strategy or settings
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
 
 CONFIG_PATH = "backtest/config/backtest.json"
+COSTS_PATH = "app/config/costs.json"  # the one cost model (portfolio.core.charges reads its rates; the daily run uses it too)
 REPO_ROOT = os.path.realpath(Path(__file__).resolve().parents[1])
 
 # Keys an overlay or --set may add that backtest.json does not set: the strategy's label. A "_note" is accepted at any depth.
@@ -202,7 +202,7 @@ def _surv(cfg: dict) -> None:
 
 def _costs(cfg: dict) -> None:
     if not isinstance(cfg.get("costs", {}), dict):
-        raise ValueError("costs: an object of cost model keys to change (app/config/analyst.json's costs)")
+        raise ValueError("costs: an object of cost model keys to change (app/config/costs.json's costs)")
 
 
 def _prep(cfg: dict) -> None:
@@ -318,8 +318,8 @@ def deep_merge(base: dict, over: dict) -> dict:
 
 
 def base_costs() -> dict:
-    """The cost model as stored: app/config/analyst.json's costs block (Angel One's delivery charges and slippage by group)."""
-    return read_json(safe_path(analyst_common.CONFIG_PATH))["costs"]
+    """The cost model as stored: app/config/costs.json's costs block (Angel One's delivery charges and slippage by group)."""
+    return read_json(safe_path(COSTS_PATH))["costs"]
 
 
 @dataclass(frozen=True)

@@ -5,12 +5,12 @@ from datetime import date
 
 import pandas as pd
 
-from app.strategy.base import Decision, Order
 from backtest import pit, surv_proxy
 from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
+from backtest.engine.strategy import Decision, Order
 from portfolio.sim import SimLedger
 from tests.app.live_helpers import limits
 from tests.backtest.helpers import CAPITAL, LOOSE_MIN, Engine, account

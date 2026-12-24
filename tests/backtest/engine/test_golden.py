@@ -3,8 +3,10 @@ golden.json exactly, in the static and the point-in-time universe, with dividend
 owner's restart of a locked drawdown cap; plus determinism, the look-ahead canary, the accounting invariants and the delisting
 grace.
 
-golden.json's cases were first written by the old engine at commit 80f3d02 and re-baselined once, when the risk manager joined the
-loop (the risk step changes orders by design; the commit that did it starts with moves-results: and lists each case's change).
+golden.json's cases were first written by the old engine at commit 80f3d02 and re-baselined twice: when the risk manager joined the
+loop (the risk step changes orders by design), and when the sample strategy on the Strategy SDK replaced the old one (one ranking
+window for every size group where the old static cases used one per group, and the SDK's signal). Each commit that did it starts
+with moves-results: and lists each case's change.
 Regenerate them only in such a commit: per case its NAV rows and fills (as frames with their dtypes), reasons, warnings, dividends,
 write-offs, restarts, the inputs the case picked and, per session, a SHA-256 of the signal's canonical JSON. Its oldEngine block
 keeps the old engine's static run and the old report's figures on it (test_analyzer.py), which no new run can reproduce."""
@@ -57,7 +59,7 @@ class Changing:
 
 # --- the cases: each runs the engine one way; the test and the regeneration both call these ------------------------------------
 def case_static(e: Engine, inputs: dict | None = None):
-    """Static (today's names) universe: compat is single_path=False, the old Targets' per-bucket window."""
+    """Static (today's names) universe."""
     return e.new(keep_signals=True)
 
 
@@ -65,14 +67,14 @@ def case_pit_static(e: Engine, inputs: dict | None = None):
     """Point-in-time universe (a static Membership through add_pit)."""
     moved = pit.PitData(e.data.series, e.data.index, e.data.buckets)
     moved.add_pit({}, Membership(BUCKETS))
-    return e.new(moved, single_path=True, keep_signals=True)
+    return e.new(moved, keep_signals=True)
 
 
 def case_pit_changing(e: Engine, inputs: dict | None = None):
     """A membership that changes mid-run: L4 enters LargeCap and S5 leaves SmallCap on days[480]."""
     moved = pit.PitData(e.data.series, e.data.index, e.data.buckets)
     moved.add_pit({}, Changing(BUCKETS, e.days[480]))
-    return e.new(moved, single_path=True, keep_signals=True)
+    return e.new(moved, keep_signals=True)
 
 
 def case_dividends_vanish(e: Engine, inputs: dict):
@@ -127,7 +129,7 @@ class Golden(Engine):
         assert_same(self, "static", new, ledger)
         self.assertGreater(len(new.fills), 10)  # not vacuous: it trades, sells and buys, in more than one regime
         self.assertEqual(set(new.fills.side), {"BUY", "SELL"})
-        self.assertGreaterEqual(len({s["regime"]["active"] for s in new.signals}), 2)  # at least two distinct active regimes
+        self.assertGreaterEqual(len({s["facts"]["regime"]["active"] for s in new.signals}), 2)  # at least two distinct active regimes
         self.assertEqual(len(new.signals), len(new.nav))
 
     def test_point_in_time_compat_equals_the_stored_run(self):
@@ -293,7 +295,7 @@ class DelistGrace(Engine):
 class Wiring(Engine):
     def test_a_strategy_without_a_signal_executes_on_the_next_session(self):
         """A minimal strategy (no signal, no restarts attribute): its orders fill at the next session's open."""
-        from app.strategy.base import Decision, Order
+        from backtest.engine.strategy import Decision, Order
 
         class BuyOnce:
             name, version = "buy_once", "1"
@@ -328,7 +330,7 @@ class Wiring(Engine):
             name, version = "idle", "1"
 
             def on_session(self, view):
-                from app.strategy.base import Decision
+                from backtest.engine.strategy import Decision
                 return Decision([], {"date": view.asof, "cash": view.cash}, [])
 
         feed, cal = Feed(self.data), self.md.calendar()

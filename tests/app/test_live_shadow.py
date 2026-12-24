@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pandas as pd
 
-from app.analyst import costs
 from app.live import shadow
 from app.shared import record
 from marketdata.core.models import Action
+from portfolio.core import charges as charge_model
 from tests.app.daily_helpers import DailyEnv, settings
 from tests.app.live_helpers import FRIDAY, THURSDAY, Env
 
@@ -95,7 +95,7 @@ class FillTests(ApplyEnv):
         n = 100 * price
         f = self.fills()
         self.assertEqual((f.side[0], int(f.qty[0]), f.trade_date[0], f.kind[0], round(float(f.price[0]), 4)), ("BUY", 100, FRIDAY, "FILL", round(price, 4)))
-        self.assertAlmostEqual(pf.cash, 100000 - n - costs.buy_charges(self.cfg["costs"], n), places=1)
+        self.assertAlmostEqual(pf.cash, 100000 - n - charge_model.buy_charges(self.cfg["costs"], n), places=1)
         self.assertEqual((pf.book.qty[0], pf.book.entry_date[0]), (100, FRIDAY))
 
     def test_sell_fills_at_open_minus_slippage_less_charges(self):
@@ -104,7 +104,7 @@ class FillTests(ApplyEnv):
         pf, _ = self.apply()
         price = 240.0 * (1 - 50 / 10000)
         n = 40 * price
-        self.assertAlmostEqual(pf.cash, 100000 + n - costs.sell_charges(self.cfg["costs"], n), places=1)
+        self.assertAlmostEqual(pf.cash, 100000 + n - charge_model.sell_charges(self.cfg["costs"], n), places=1)
         self.assertEqual(len(pf.book), 0)
 
     def test_sell_is_capped_at_the_quantity_held(self):
@@ -120,7 +120,7 @@ class FillTests(ApplyEnv):
         pf, ctx = self.apply()
         qty = int(self.fills().qty.iloc[-1])
         price = 240.0 * 1.005
-        self.assertTrue(0 < qty < 100 and qty * price + costs.buy_charges(self.cfg["costs"], qty * price) <= 5000.0)
+        self.assertTrue(0 < qty < 100 and qty * price + charge_model.buy_charges(self.cfg["costs"], qty * price) <= 5000.0)
         self.assertGreaterEqual(pf.cash, 0)
         self.assertIn("SHADOW_SHORTFALL:XYZ", ctx.warnings)
 

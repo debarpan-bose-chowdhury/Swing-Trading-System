@@ -15,8 +15,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from app.analyst import costs
 from app.shared.fills import fill_action
+from portfolio.core import charges as charge_model
 
 TICK = 0.05  # NSE's price tick for equities, in rupees
 
@@ -51,7 +51,7 @@ class SqrtSlippage:
         self.c, self.k = costs_cfg, k
 
     def bps(self, bucket: str, order_value: float, adv_value: float) -> float:
-        fixed = costs.slippage(self.c, bucket, 1.0)
+        fixed = charge_model.slippage(self.c, bucket, 1.0)
         k = self.k.get(bucket, 0)
         if not k or not _positive(adv_value) or not _positive(order_value):
             return fixed

@@ -163,7 +163,7 @@ def check_inputs(today: str, env: Mapping[str, str] | None = None) -> list[str]:
 
 
 def run_sync(now, log, report, force: bool = False, env: Mapping[str, str] | None = None, broker=None, md=None) -> None:  # noqa: ANN001 - datetime, Logger and the adapters' duck types
-    """One daily sync of the live record (python -m portfolio sync, and the analyst's Ledger stage). report: anything with lines,
+    """One daily sync of the live record (python -m portfolio sync). report: anything with lines,
     block, partial, error and quiet (services.sync.SyncReport, or an app stage's Report). broker: the read-only Angel One client
     (default: built from the secrets); md: an open market data store (default: opened read-only here and closed after)."""
     from argparse import Namespace

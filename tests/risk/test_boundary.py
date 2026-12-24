@@ -3,7 +3,7 @@ portfolio and market data only through their public surfaces, is test_convention
 standard library and risk.core only); the portfolio record and the market data store are read only in risk/adapters/, each in its
 own adapter (the portfolio adapter also uses the portfolio core's NAV and index rule and its view rule, so each rule has one
 implementation); pandas only in the market data adapter; the Strategy SDK (fingerprints for the code lock) only in its adapter; no
-strategy under app/strategy/ imports risk."""
+strategy (the SDK and the sample) imports risk."""
 
 import sys
 from pathlib import Path
@@ -61,12 +61,14 @@ def test_package_imports_allowed():
 
 
 def test_no_strategy_imports_risk():
-    root = REPO / "app" / "strategy"
-    files = package_files(root)
-    assert files, "app/strategy has no modules"
-    for path in files:
-        bad = strategy_breaks(imported_modules(path.read_text(encoding="utf-8"), module_package(path, root, "app.strategy")))
-        assert not bad, f"app/strategy/{path.relative_to(root).as_posix()} imports {sorted(bad)}"
+    """A strategy asks the risk manager nothing: the SDK hands it the limits (Deba: "Every signal is protected by risk manager"),
+    so neither the SDK nor the sample strategy imports risk."""
+    for root, name in ((REPO / "strategy_sdk", "strategy_sdk"), (REPO / "examples" / "momentum_rotation", "momentum_rotation")):
+        files = [f for f in package_files(root) if ".venv" not in f.parts]
+        assert files, f"{name} has no modules"
+        for path in files:
+            bad = strategy_breaks(imported_modules(path.read_text(encoding="utf-8"), module_package(path, root, name)))
+            assert not bad, f"{name}/{path.relative_to(root).as_posix()} imports {sorted(bad)}"
 
 
 def test_checker_sees_bad_imports():
@@ -84,5 +86,5 @@ def test_checker_sees_bad_imports():
     assert pkg("adapters/marketdata.py", "from marketdata.api import MarketData\nimport pandas as pd\n") == set()
     assert pkg("adapters/marketdata.py", "from marketdata.core.calendar import Calendar\nfrom portfolio.api import charges\n") == {
         "marketdata.core.calendar", "marketdata.core.calendar.Calendar", "portfolio.api", "portfolio.api.charges"}
-    assert strategy_breaks(imported_modules("from risk.api import review\nimport risk\n", "app.strategy")) == {"risk.api", "risk.api.review", "risk"}
-    assert strategy_breaks(imported_modules("from app.strategy.base import View\nimport riskless\n", "app.strategy")) == set()
+    assert strategy_breaks(imported_modules("from risk.api import review\nimport risk\n", "strategy_sdk")) == {"risk.api", "risk.api.review", "risk"}
+    assert strategy_breaks(imported_modules("from strategy_sdk import Strategy\nimport riskless\n", "strategy_sdk")) == set()

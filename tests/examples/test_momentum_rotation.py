@@ -1,4 +1,4 @@
-"""examples/momentum_rotation's own rules, on small hand-made cases: the paths the same-trades runs do not reach."""
+"""examples/momentum_rotation's own rules, on small hand-made cases: the paths the engine's runs (tests/backtest) do not reach."""
 
 import json
 import math
@@ -13,7 +13,7 @@ import pytest
 from marketdata.core.calendar import Calendar
 from strategy_sdk import SettingsInvalid, StrategyCheckFailed
 from strategy_sdk.loader import load, load_class
-from tests.examples.parity import SAMPLE, home_with_sample
+from tests.strategy_home import SAMPLE, home_with_sample
 
 DAY = "2024-06-14"  # a Friday
 
@@ -58,19 +58,6 @@ def test_both_settings_files_load(sample):
         assert got.rules.clamp["LargeCap"] == ((0.1, 0.18) if name == "regime_weekly" else (0.9, 0.95))
     doc = json.loads((SAMPLE / "settings" / "vol_adjusted_monthly.json").read_text(encoding="utf-8"))
     assert doc["params"]["schedule"] == "monthly" and doc["params"]["keep_rank"] == 20
-
-
-def test_the_settings_files_are_todays_two_configs():
-    from app.strategy import configs
-    from app.strategy.live_rules import LiveRules
-    from tests.examples.parity import params_from_configs
-
-    risk, analyst = configs.build(configs.default_values(LiveRules))
-    overlay = json.loads((SAMPLE.parents[1] / "tests/examples/fixtures/simple_overrides.json").read_text(encoding="utf-8"))["overrides"]
-    monthly = params_from_configs(configs.deep_merge(risk, overlay["risk"]), configs.deep_merge(analyst, overlay["analyst"]))
-    for name, want in (("regime_weekly", params_from_configs(risk, analyst)), ("vol_adjusted_monthly", monthly)):
-        got = json.loads((SAMPLE / "settings" / f"{name}.json").read_text(encoding="utf-8"))["params"]
-        assert {k: v for k, v in got.items() if k != "regime_index"} == want, name
 
 
 def test_settings_that_cannot_work_are_refused(sample):

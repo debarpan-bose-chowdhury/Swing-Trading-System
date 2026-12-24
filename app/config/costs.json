@@ -1,0 +1,24 @@
+{
+  "_comment": "The NSE delivery cost model (Angel One's rates) and the slippage a simulated fill adds: one place for the daily run's sizing and simulated fills, the backtest and the portfolio's NSE delivery charges (portfolio config costsFile).",
+  "costs": {
+    "asOf": "2026-09-30",
+    "brokerage": {
+      "flatInr": 20,
+      "pct": 0.001,
+      "minInr": 5
+    },
+    "sttPct": 0.001,
+    "nseTxnPct": 3.0699e-05,
+    "ipftPct": 1e-09,
+    "sebiPct": 1e-06,
+    "stampBuyPct": 0.00015,
+    "gstPct": 0.18,
+    "dpSellInr": 20,
+    "dpGstPct": 0.18,
+    "slippageBpsPerSide": {
+      "LargeCap": 10,
+      "MidCap": 25,
+      "SmallCap": 50
+    }
+  }
+}

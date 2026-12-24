@@ -1,4 +1,4 @@
-"""The one stage runner of app/'s two stage packages (analyst, risk).
+"""The one stage runner of app/'s stage packages (live, report).
 
 A stage's `__main__` calls its package's run_stage (this module's, with the package's Component bound). The runner parses the
 command line (app.cli.parser: a usage error exits 1) and answers `--check` with no log file, lock or write. Otherwise it logs to
@@ -21,7 +21,7 @@ from portfolio.api import Busy as RecordBusy  # the standalone portfolio's own B
 
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
 FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
-LOGS = Path("app/data/logs")  # where a stage logs until its config is read (analyst.json names this folder for every stage)
+LOGS = Path("app/data/logs")  # where a stage logs until its config is read (live.json names this folder for every stage)
 
 
 @dataclass(frozen=True)

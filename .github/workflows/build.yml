@@ -62,9 +62,9 @@ jobs:
           - suite: examples
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
             pytest: >-
-              mkdir -p /tmp/parity/strategies && PARITY_HOME=/tmp/parity
+              mkdir -p /tmp/sample_copy/strategies && SAMPLE_COPY_HOME=/tmp/sample_copy
               uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/examples --cov-config=tests/examples/coverage.ini
-            cov: examples --cov=/tmp/parity/strategies
+            cov: examples --cov=/tmp/sample_copy/strategies
           - suite: hpo
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project hpo
             pytest: uv run --frozen --no-sync --project hpo pytest -c hpo/pyproject.toml tests/hpo

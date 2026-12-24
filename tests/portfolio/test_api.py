@@ -118,9 +118,9 @@ def test_book_upto_starts_from_the_snapshots_start_cash_and_rounding(tmp_path):
 
 
 def test_importing_the_api_loads_no_sqlite():
-    """The backtest imports the live app's strategies, which import the API: a backtest worker loads no SQLite (review)."""
+    """The backtest's engine imports the API (the simulated ledger, the charges): a backtest worker loads no SQLite (review)."""
     import subprocess
     import sys
 
-    code = "import sys, app.strategy.registry, portfolio.api; sys.exit('portfolio.store.sqlite' in sys.modules or 'sqlite3' in sys.modules)"
+    code = "import sys, backtest.engine.loop, portfolio.api; sys.exit('portfolio.store.sqlite' in sys.modules or 'sqlite3' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

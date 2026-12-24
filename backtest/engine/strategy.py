@@ -1,4 +1,5 @@
-"""Strategy interface shared by the backtest engine and the live run: a strategy sees one session and returns a decision."""
+"""The backtest engine's strategy contract: a strategy sees one session (View) and returns a Decision of Orders. The engine runs
+Strategy SDK strategies through it (backtest.engine.sdk_strategy.SdkStrategy); a test may hand it any object with on_session."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -51,24 +52,12 @@ class LimitsLike(Protocol):
     trading_state: str
 
 
-class StoreLike(Protocol):
-    """The two storage tiers app.strategy.context.history reads: the live Store, or the backtest's as-of view of it."""
-
-    def read_fresh(self, key: str) -> pd.DataFrame:
-        """Recent rows of one key."""
-        ...
-
-    def read_archive(self, key: str) -> pd.DataFrame:
-        """Older rows of one key."""
-        ...
-
-
 class View(Protocol):
     """Read-only, as-of view of one session handed to a strategy; nothing in it reaches past `asof`."""
 
     asof: str
     rebalance: bool
-    store: StoreLike
+    data: object  # the run's point-in-time data (backtest.pit.PitData), read only up to asof (backtest.engine.sdk_strategy.PitMarket)
     cash: float
     cal: Calendar
     surveillance: dict
@@ -109,16 +98,7 @@ class View(Protocol):
 
 
 class Strategy(Protocol):
-    """A named, versioned strategy: called once per session with a View, it returns a Decision.
-
-    A strategy that can be tuned also has these classmethods (optional; one without them can't be tuned):
-    - tunables() -> (tuple[TunableParam, ...], tuple[LinearConstraint, ...]): its settings with hard limits, and the constraints
-      between them (app.strategy.tunable).
-    - read_params(risk, analyst) -> dict: each setting's value in the configs.
-    - apply_params(values, risk, analyst) -> (risk, analyst): copies of the configs with the given settings written, checked
-      against the constraints and by app.analyst.common.validate and app.strategy.configs.validate_risk; ValueError if invalid.
-      It may also raise settings the values imply, as live_rules raises regime.minRows to what its slowest regime window needs.
-    """
+    """A named, versioned strategy: called once per session with a View, it returns a Decision."""
 
     name: str
     version: str

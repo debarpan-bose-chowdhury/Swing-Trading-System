@@ -23,7 +23,7 @@ REPO = Path(__file__).resolve().parents[2]
 EARLIER = "2026-12-10"  # a day with older lists than LAST's
 RULES = {"minInceptionDays": 30, "capBuckets": [{"name": "LargeCap", "minMarketCap": 1.6e9, "topN": 5},
                                                 {"name": "MidCap", "minMarketCap": 1.0e9, "topN": 5}]}
-CHARGES_CFG = {"costsFile": str(REPO / "app" / "config" / "analyst.json"),
+CHARGES_CFG = {"costsFile": str(REPO / "app" / "config" / "costs.json"),
                "segmentCosts": json.loads((REPO / "portfolio" / "config.json").read_text(encoding="utf-8"))["segmentCosts"]}
 STOPS = {"S00": 90.0}
 LONG_HALT = "2026-08-16"  # S10 has no bars from here: suspended 120 days before LAST, far outside the ADV window read

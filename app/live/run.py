@@ -252,8 +252,8 @@ class Day:
 
 
 def charges_cfg(cfg: dict) -> dict:
-    """The cost model the review prices orders with: NSE delivery from analyst.json's costs block."""
-    return {"costsFile": cfg["paths"]["analystConfig"], "segmentCosts": None}
+    """The cost model the review prices orders with: NSE delivery from the costs block of app/config/costs.json (live.json paths.costs)."""
+    return {"costsFile": cfg["paths"]["costs"], "segmentCosts": None}
 
 
 def same_nav(portfolio: str, facts: risk_api.Facts, row: dict) -> None:

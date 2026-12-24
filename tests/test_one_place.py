@@ -1,11 +1,10 @@
 """Every setting has one place (risk plan Task 10; Deba: "Duplicate config should be removed").
 
-The sources: each app/config/*.json, backtest/config/backtest.json, the account.json schema (risk.core.account) and the strategy
-values (every registered strategy's STRATEGY_KEYS, which its values file holds exactly). A setting's key path (dotted, a list is
-one setting) may appear in one source only: a path in two sources, or one inside the other (stops and stops.atrPeriod), fails.
-The strategies' values files are one source: a strategy's settings live in its own file, and two strategies may own the same
-paths (simple runs live_rules' rules on other values). app/config/risk.json, which held strategy settings and plumbing copied
-into live.json, is gone, and no code names it."""
+The sources: each app/config/*.json (the cost model in costs.json), backtest/config/backtest.json and the account.json schema
+(risk.core.account). A setting's key path (dotted, a list is one setting) may appear in one source only: a path in two sources,
+or one inside the other (stops and stops.atrPeriod), fails. A strategy's settings are its own params, in its settings files in
+STRATEGY_HOME (strategy_sdk), never in these files. app/config/risk.json, which held strategy settings and plumbing copied into
+live.json, is gone, and no code names it."""
 
 import json
 import re
@@ -14,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from app.strategy import configs, registry
 from risk.core import account as account_schema
 
 REPO = Path(__file__).resolve().parents[1]
@@ -43,22 +41,11 @@ def account_paths() -> set[str]:
     return leaves(doc) | {f"drawdown.{k}" for k in (*account_schema.STEPS_KEYS, "restartFrom")}
 
 
-def strategy_paths() -> set[str]:
-    """The settings the registered strategies own (their STRATEGY_KEYS paths), each one's default values file checked to hold
-    exactly them."""
-    out: set[str] = set()
-    for cls in registry.CLASSES.values():
-        configs.default_values(cls)  # ValueError when the file holds another setting or lacks one
-        out |= {path for _, path in cls.STRATEGY_KEYS}
-    return out
-
-
 def sources() -> dict[str, set[str]]:
     found = {path.relative_to(REPO).as_posix(): leaves(json.loads(path.read_text(encoding="utf-8")))
              for path in sorted((REPO / "app/config").glob("*.json"))}
     found["backtest/config/backtest.json"] = leaves(json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8")))
     found["account.json (risk.core.account)"] = account_paths()
-    found["strategy values (STRATEGY_KEYS)"] = strategy_paths()
     return found
 
 
@@ -68,7 +55,7 @@ def overlap(a: str, b: str) -> bool:
 
 def test_the_sources_are_read() -> None:
     found = sources()
-    assert {"app/config/analyst.json", "app/config/live.json", "app/config/config.json"} <= set(found)
+    assert {"app/config/costs.json", "app/config/live.json", "app/config/config.json"} <= set(found)
     assert all(found.values()), "a source without one setting is not being read"
 
 

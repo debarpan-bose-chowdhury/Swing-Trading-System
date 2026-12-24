@@ -21,8 +21,8 @@ import numpy as np
 import pandas as pd
 
 from app import cli
-from app.analyst import regime
 from app.report import evaluator
+from app.shared.market import rebalance_dates
 from backtest import config, run
 from backtest import data as bt_data
 from backtest.engine import analyzer
@@ -30,6 +30,26 @@ from backtest.engine import analyzer
 # The yardstick's own regime and group shares, fixed here so it stays independent of the strategy under test
 YARDSTICK_REGIME = {"persistenceWeeks": 4, "windows": (50, 200, 63)}
 YARDSTICK_COMPOSITION = {"LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2}
+
+
+def yardstick_regime(close: pd.Series) -> pd.DataFrame:
+    """The yardstick's own market regime, kept here so it never moves with a strategy's code: each day BULL (above the slow and
+    fast averages, positive momentum), TREND (above the slow one), WEAK (above the fast one) or BEAR, Unknown for the first
+    max(slow, momentum) + 9 days; read on the weekly rebalance dates, where BEAR becomes active at once and any other regime on its
+    persistenceWeeks-th week in a row. Rows: date, raw_regime, active_regime."""
+    fast, slow, mom = YARDSTICK_REGIME["windows"]
+    up = close.pct_change(mom) > 0.0
+    above_slow, above_fast = close > close.rolling(slow).mean(), close > close.rolling(fast).mean()
+    raw = pd.Series(np.select([above_slow & above_fast & up, above_slow, above_fast], ["BULL", "TREND", "WEAK"], "BEAR").astype(object),
+                    index=close.index)
+    raw.iloc[:max(slow, mom) + 9] = "Unknown"
+    rows, active, prev, run = [], "Unknown", None, 0
+    for day, r in raw[rebalance_dates(close.index)].items():
+        run, prev = (run + 1 if r == prev else 1), r
+        if r == "BEAR" or run >= YARDSTICK_REGIME["persistenceWeeks"]:
+            active = r
+        rows.append((day.date().isoformat(), r, active))
+    return pd.DataFrame(rows, columns=["date", "raw_regime", "active_regime"])
 
 
 def first_known(history: pd.DataFrame, index: pd.DataFrame) -> str:
@@ -41,7 +61,7 @@ def first_known(history: pd.DataFrame, index: pd.DataFrame) -> str:
 
 
 def charges(c: dict, side: str, n: float) -> float:
-    """Broker schedule written out again (not app.analyst.costs): brokerage min(flat, pct) floored, exchange + SEBI + IPFT, GST on
+    """Broker schedule written out again (not portfolio.core.charges): brokerage min(flat, pct) floored, exchange + SEBI + IPFT, GST on
     brokerage and exchange, STT both sides, stamp on buys, DP plus its GST on sells."""
     b = c["brokerage"]
     brokerage = min(b["flatInr"], b["pct"] * n)
@@ -205,7 +225,7 @@ def _check(a: argparse.Namespace) -> int:
             return cli.FAILED
     data = bt_data.load_pit(md, cfg, hstart)  # adjusted as of the day before the holdout start, as a locked run's
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
-    history = regime.regime_history(close, YARDSTICK_REGIME["persistenceWeeks"], YARDSTICK_REGIME["windows"])
+    history = yardstick_regime(close)
     start = a.start or first_known(history, data.index)
     end = a.end or data.index.Date.iloc[-1]
     c, cap = config.deep_merge(config.base_costs(), cfg.get("costs", {})), cfg["capital"]["inr"]

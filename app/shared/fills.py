@@ -4,7 +4,7 @@ portfolio's."""
 
 import math
 
-from app.analyst import costs
+from portfolio.core import charges as charge_model
 
 
 def fill_action(c: dict, action: dict, open_price: float | None, cash: float, held: int,
@@ -16,19 +16,19 @@ def fill_action(c: dict, action: dict, open_price: float | None, cash: float, he
     if open_price is None or not math.isfinite(open_price) or open_price <= 0:
         return None, f"SHADOW_NO_OPEN:{t}"
     if bps is None:
-        bps = costs.slippage(c, action["bucket"], 1.0)
+        bps = charge_model.slippage(c, action["bucket"], 1.0)
     price = open_price * (1 + bps) if side == "BUY" else open_price * (1 - bps)
     qty, warning = int(action["qty"]), None
     if side == "SELL":
         qty = min(qty, held)
     else:
         qty = min(qty, math.floor(cash / price))
-        while qty and qty * price + costs.buy_charges(c, qty * price) > cash:
+        while qty and qty * price + charge_model.buy_charges(c, qty * price) > cash:
             qty -= 1
         if qty < action["qty"]:
             warning = f"SHADOW_SHORTFALL:{t}"
     if qty <= 0:
         return None, warning
     n = qty * price
-    charges = costs.sell_charges(c, n) if side == "SELL" else costs.buy_charges(c, n)
+    charges = charge_model.sell_charges(c, n) if side == "SELL" else charge_model.buy_charges(c, n)
     return {"qty": qty, "price": round(price, 4), "charges": charges, "cash_delta": n - charges if side == "SELL" else -(n + charges)}, warning
