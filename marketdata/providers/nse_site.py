@@ -45,15 +45,20 @@ LISTS = {
 }
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
 _AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*(\d+(?:\.\d+)?)", re.I)
-_BONUS = re.compile(r"bonus\D{0,80}?(\d+)\s*:\s*(\d+)", re.I)  # bounded: a real subject is short
+_BONUS = re.compile(r"(?:bonus|\bbon\b)\D{0,80}?(\d+)\s*:\s*(\d+)", re.I)  # bounded: a real subject is short; "Bon-1:1" until 2010
+# A split told without "from", as most were until 2018: "Fv Split Rs.10/- To Re.1/-", "Fv Splt Frm Rs 10 To Rs 2", "Fv Spl-Rs10tors2/Bon-1:1",
+# "Agm/Div-Rs.2/Fv Rs10tors5". The two face values must follow the word within its clause: "Spl" alone is mostly a special dividend.
+_FACE_VALUES = re.compile(
+    r"\b(?:fv|face value|spl(?:i?t)?|consolidation)\b[^\d/]{0,20}?\br[se]\.? ?(\d+(?:\.\d+)?) ?(?:/-)? ?to ?(?:r[se]\.?)? ?(\d+(?:\.\d+)?)", re.I
+)
 # A bonus of preference shares, debentures or other non-equity instruments ("Scheme Of Arrangement - Bonus Ncrps 4:1": non-convertible
 # redeemable preference shares) adds no ordinary shares, so it moves no price: the bhavcopy showed no jump on such real ex-dates
 # (TVSMOTOR 25-Aug-2025, TVSHLTD 08-Sep-2026, SIYSIL 21-Aug-2026), where reading it as an equity bonus would have cut earlier prices
 # by 5, 47 and 20. Such words in a bonus's clause make it no bonus: the clause starts after the previous separator (_SEP) or the
 # previous bonus, whichever is later, and runs past its ratio to the next _BONUS_END.
-_NON_EQUITY = re.compile(r"\b(?:n?c?rps|ocrps|ccps|preference|pref|redeemable|debentures?|ncds?)\b", re.I)
+_NON_EQUITY = re.compile(r"\b(?:n?c?rps|ocrps|ccps|preference|pref|redeemable|debentures?|deb\d*|ncds?)\b", re.I)
 _SEP = re.compile(r"[/&,]|\band\b", re.I)
-_BONUS_END = re.compile(r"[/&,]|\band\b|bonus", re.I)  # where a bonus's clause ends: the next separator or bonus
+_BONUS_END = re.compile(r"[/&,]|\band\b|bonus|\bbon\b", re.I)  # where a bonus's clause ends: the next separator or bonus
 _PARTS = re.compile(r"\s/\s|/(?=\s*[a-z])", re.I)
 _CURRENCY = ("rs", "re", "inr")
 
@@ -219,7 +224,7 @@ class NseSite:
         url = CORPORATE_ACTIONS.format(start=_dmy(start), end=_dmy(end))
         data = self._json(url)
         items = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
-        found: dict[tuple[str, str, str], float] = {}
+        found: dict[tuple[str, str, str], float | None] = {}
         seen: set[tuple[str, str, str]] = set()
         for item in items:
             symbol, series = str(item.get("symbol", "")).strip(), str(item.get("series", "")).strip()
@@ -233,6 +238,9 @@ class NseSite:
             seen.add(row)
             for kind, size in parse_subject(subject, number(str(item.get("faceVal", "")))):
                 key = (symbol, ex, kind)
+                if kind == "demerger":
+                    found[key] = None  # NSE names it, never its size: the store measures it from the bars
+                    continue
                 found[key] = found.get(key, 0.0) + size if kind == "dividend" else found.get(key, 1.0) * size
         return [
             Action(sym, ex, kind, None if kind == "dividend" else size, size if kind == "dividend" else None, self.name)
@@ -258,16 +266,23 @@ class NseSite:
             raise SourceError(self.name, f"{url}: answer is not JSON") from None
 
 
-def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, float]]:
+_DEMERGER = re.compile(r"\bde-?merge|\bspin-?off|\bsc?h\w* of arr|\bamalgamation and arrangement", re.I)
+
+
+def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, float | None]]:
     """(kind, size) pairs from one corporate-action subject: ("dividend", Rs a share), ("split", old / new face value) or
     ("bonus", (a + b) / b, the first equity bonus). A subject can name several (parts split on "/"); a dividend given only in % of
     face value uses face_value. A bonus whose own words name preference shares, debentures or the like (_equity_bonus) is no equity
-    bonus and gives nothing."""
-    out = []
+    bonus and gives nothing. A demerger, a spin-off or a scheme of arrangement (none that hands out preference shares or debentures) gives
+    ("demerger", None): its size is not in the subject, and one that moved no price is dropped when the store measures it."""
+    out: list[tuple[str, float | None]] = []
+    if _DEMERGER.search(subject) and not _NON_EQUITY.search(subject):
+        out.append(("demerger", None))
     low = subject.lower()
     parts = _PARTS.split(subject)
-    if ("split" in low or "sub-division" in low or "consolidation" in low) and (face := _from_to(subject)):
-        old, new = face
+    face = _from_to(subject) if "split" in low or "sub-division" in low or "consolidation" in low else None
+    if face or (m := _FACE_VALUES.search(subject)):
+        old, new = face or (float(m.group(1)), float(m.group(2)))
         if old > 0 and new > 0 and old != new:
             out.append(("split", old / new))
     for part in parts:

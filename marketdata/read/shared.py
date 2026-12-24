@@ -13,7 +13,7 @@ import pandas as pd
 
 from marketdata.core.calendar import rebalance_dates
 from marketdata.core.models import Action
-from marketdata.core.universe import Membership, pit_membership
+from marketdata.core.universe import FUND_ISIN, Membership, pit_membership
 from marketdata.read.factors import CACHE_SIZE, FactorCache, Schedule, schedule, to_iso
 from marketdata.read.view import Cut, build_cut
 from marketdata.services.history import DORMANT_AFTER
@@ -124,7 +124,8 @@ class Shared:
 
     def _compute(self, cut: str | None, rules: dict) -> Membership:
         c = self.cut(cut)
-        pairs = c.resolve(None, "equity")
+        funds = set(c.rows.instrument_id[c.rows["isin"].fillna("").astype(str).str.startswith(FUND_ISIN)])
+        pairs = [(i, name) for i, name in c.resolve(None, "equity") if i not in funds]
         ids = np.array([i for i, _ in pairs], dtype=np.int64)
         arr = self.store.bar_arrays(ids, None, c.cut, ["value"]) if len(ids) else {"instrument_id": ids, "day": ids, "value": ids}
         names = np.empty(int(ids.max()) + 1 if len(ids) else 0, dtype=object)

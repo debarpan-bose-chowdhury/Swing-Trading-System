@@ -31,7 +31,7 @@ from marketdata.core.models import day_before, next_day
 from marketdata.core.ports import CorporateActions, DailyBars
 from marketdata.errors import Busy, NotPublished
 from marketdata.services import mailer, reference, steps, symbols
-from marketdata.services.actions import fetch_actions, store_actions
+from marketdata.services.actions import LIQUID_INR, fetch_actions, log_vetted, store_actions, vet
 from marketdata.services.daypass import day_pass
 from marketdata.services.history import FIRST_DAY, shift
 from marketdata.services.run import CallLog, Progress, Run, RunResult, StepFailed, busy
@@ -93,6 +93,7 @@ def _backfill(cfg: dict, start: str, end: str | None, now: datetime, sources: So
             if run.newest < start:
                 run.failed.append(f"backfill: start {start} is after the newest final session {run.newest}")
                 return run.finish("backfill")
+            run.step("specialSessions", lambda: reference.special_sessions_step(run, start, run.newest))
             run.step("symbolChanges", lambda: symbols.symbol_changes_step(run, backfill=True))
             run.step("dailyBars", lambda: bars_by_day(run, start))
             run.step("instruments", lambda: reference.instruments_step(run))
@@ -298,8 +299,10 @@ def actions_pass(run: Run, start: str) -> None:
         for s, e in spans:
             progress.tick(s[:4])
             batches, rejections = fetch_actions(run, s, e, symbols, names=bulk, pad_from=s)
+            batches, told = vet(run, batches, least_value=LIQUID_INR)
             with run.write(None, data=bool(batches)) as w:
                 run.log_rejections(w, rejections)
+                log_vetted(run, w, told)
                 if batches:
                     found += store_actions(run, w, batches, None)
                     lo, hi = min(s, lo or s), max(e, hi or e)

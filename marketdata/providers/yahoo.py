@@ -292,7 +292,7 @@ def _actions(symbol: str, d: pd.DataFrame, start: str, end: str) -> list[Action]
     split_at = [(day, float(r)) for day, r in zip(dates, _ratios(d), strict=True) if r != 1]
     out = []
     for day, ratio in split_at:
-        if start <= day <= end:
+        if start <= day <= end and not 0.95 <= ratio <= 1.05:  # no real split: Yahoo writes a rights issue or a demerger this way
             out.append(Action(symbol, day, "split", ratio, None, NAME))
     for day, amount in zip(dates, divs, strict=True):
         if amount > 0 and start <= day <= end:

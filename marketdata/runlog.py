@@ -23,8 +23,8 @@ from types import TracebackType
 from marketdata.core.calendar import IST
 from marketdata.storage.duckdb_store import DB_NAME, inside_repo
 
-LOGGED = ("update", "backfill", "verify", "import-tri", "clear-refusal")  # the commands that write a log of their own
-NEEDS_STORE = ("import-tri", "clear-refusal")  # logged only on a home that holds a store (on one without they create no home)
+LOGGED = ("update", "backfill", "verify", "import-tri", "clear-refusal", "recheck-actions", "add-action")  # the commands that write a log of their own
+NEEDS_STORE = ("import-tri", "clear-refusal", "recheck-actions", "add-action")  # logged only on a home that holds a store (on one without they create no home)
 READ_ONLY = ("check", "status")  # their console records go to stderr: their stdout is their output
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
