@@ -6,7 +6,9 @@ STRATEGY_HOME; this stage gives it the day's world and writes what it decided af
    written. The code lock comes first: each strategy the account runs is fingerprinted in STRATEGY_HOME without importing any of
    it and must be the code fingerprinted at accept (risk.api.code_check). Then each entry (live, then each paper entry) is
    loaded with its accepted settings document (strategy_sdk.api.load_document, refusing any code but the checked one), and its
-   x.y.z version must match the entry's pin. Any of these failing: exit 1 and ACCOUNT_NOT_ACCEPTED naming the entry and why.
+   x.y.z version must match the entry's pin. The account or the code lock failing, or the live entry not loading: exit 1 and
+   ACCOUNT_NOT_ACCEPTED naming the entry and why. A paper entry that does not load fails alone: the run goes on without it,
+   partial, and names it (`--check` fails naming it).
 2. The gate: the market data store complete for the day, the benchmark's row, the portfolio sync, and today's rows for enough of
    the live portfolio's holdings (gate.maxMissingShare). Not ready: exit 3 and a retry, until the final attempt, which fails the
    day with the reason. The strategy's own schedule decides whether the day runs and rebalances; nothing else does.
@@ -46,13 +48,14 @@ import hashlib
 import logging
 import re
 import shutil
+import threading
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from time import monotonic
+from time import monotonic, perf_counter
 
 from app import fileio
 from app.cli import Gate
@@ -82,6 +85,7 @@ PAPER = "paper"
 CHECK_FAILED = "check_failed"  # a signal file whose session failed a check: written with the risk sells, the day done (DONE)
 DONE = ("ok", CHECK_FAILED)  # a portfolio whose signal file has one of these is written for the day (a rerun keeps it unless --force)
 RUN_BUDGET_S = 300  # design: the daily run gives its signals within 5 minutes; the digest says how long it took against this
+SESSION_LIMIT_S = RUN_BUDGET_S  # one strategy session may take the whole budget; past it the strategy is stopped for the day
 SCHEMA_VERSION = live_signal.SCHEMA_VERSION
 
 
@@ -170,23 +174,34 @@ def code_lock(accepted: risk_api.Accepted, home: Path) -> dict[str, str]:
     return prints
 
 
-def plans(cfg: dict, accepted: risk_api.Accepted, home: Path, prints: Mapping[str, str]) -> list[Plan]:
-    """The live entry, then each paper entry, as the accepted account names them, each loaded from home only when its code is the
-    fingerprint the code lock checked (prints). ValueError naming the entry for a strategy that does not load, settings that do not
-    fit it, or a pin its version does not match (both named)."""
-    out = []
+def plans(cfg: dict, accepted: risk_api.Accepted, home: Path, prints: Mapping[str, str]) -> tuple[list[Plan], list[str]]:
+    """(the live entry, then each paper entry that loads, as the accepted account names them, each loaded from home only when its
+    code is the fingerprint the code lock checked (prints); a digest line for each paper entry that does not). An entry fails for a
+    strategy that does not load, settings that do not fit it, or a pin its version does not match (both named): the live entry's
+    failure is a ValueError that stops the run, a paper entry's only that entry (the run goes on, partial)."""
+    out, refused = [], []
     refs = [("live", accepted.account.live, record.LIVE, "live", risk_dir(cfg))]
     refs += [(f"paper[{i}]", ref, paper_portfolio(ref), "paper", risk_dir(cfg) / PAPER / ref.label) for i, ref in enumerate(accepted.account.paper)]
     for where, ref, portfolio, mode, folder in refs:
         try:
-            loaded = sdk.load_document(ref.strategy, home, accepted.values[ref.values], f"{ref.values} ({where})", prints[ref.strategy])
-        except (StrategyInvalid, SettingsInvalid) as e:
-            raise ValueError(f"account.json {where}: {e}") from None
-        if not pin_matches(ref.pin, loaded.strategy.version):
-            raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {loaded.strategy.version}: the pin and "
-                             "the strategy's version must agree (change one, then run python -m risk accept)")
-        out.append(Plan(portfolio, ref, loaded, mode, where, folder))
-    return out
+            out.append(_plan(home, accepted, prints, where, ref, portfolio, mode, folder))
+        except ValueError as e:
+            if mode == "live":
+                raise
+            refused.append(f"Paper {ref.label}: FAILED ({e}); the live signals are written")
+    return out, refused
+
+
+def _plan(home: Path, accepted: risk_api.Accepted, prints: Mapping[str, str], where: str, ref, portfolio: str, mode: str,  # noqa: ANN001 - an account entry
+          folder: Path) -> Plan:
+    try:
+        loaded = sdk.load_document(ref.strategy, home, accepted.values[ref.values], f"{ref.values} ({where})", prints[ref.strategy])
+    except (StrategyInvalid, SettingsInvalid) as e:
+        raise ValueError(f"account.json {where}: {e}") from None
+    if not pin_matches(ref.pin, loaded.strategy.version):
+        raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {loaded.strategy.version}: the pin and "
+                         "the strategy's version must agree (change one, then run python -m risk accept)")
+    return Plan(portfolio, ref, loaded, mode, where, folder)
 
 
 def shadow_plan(cfg: dict, lead: Plan, accepted: risk_api.Accepted) -> Plan:
@@ -302,11 +317,12 @@ def run_day(env: DayEnv, plan: Plan, book: Book, flows: list | None, warnings: l
     same_nav(plan.portfolio, facts, row)
     caps = risk_api.caps(account, facts)  # the drawdown replay once, for both the room and the review
     runner = sdk.daily_runner(plan.loaded.strategy, plan.portfolio, plan.mode, saved)
-    ctx = runner.context(asof, env.cal, env.market, held, book.cash, row["nav"], risk_api.limits(account, facts, caps), env.charges)
+    port = SessionPort(env.market)
+    ctx = runner.context(asof, env.cal, port, held, book.cash, row["nav"], risk_api.limits(account, facts, caps), env.charges)
     for w in [*warnings, *(["NAV_JUMP"] if jump else []), *([saved.note] if saved.note else [])]:
         ctx.warn(w)
     try:
-        decision, failed = runner.session(ctx), None
+        decision, failed = timed_session(runner, ctx, port), None
     except StrategyCheckFailed as e:
         decision, failed = None, e
     orders = decision.orders if decision is not None else ()
@@ -323,6 +339,49 @@ def run_day(env: DayEnv, plan: Plan, book: Book, flows: list | None, warnings: l
             "rung": review.limits.drawdown.rung}
     state = dict(runner.state) if decision is not None else dict(saved.state)
     return Day(plan, row, review, sig, bool(decision is not None and decision.plan.rebalance), saved, state, stops)
+
+
+class SessionPort:
+    """The market port one session reads (the day's LiveMarket): closed when its session is stopped, so a strategy left running
+    in its thread reads nothing more, and never alongside the portfolios after it."""
+
+    def __init__(self, market: LiveMarket) -> None:
+        self._market, self.closed = market, False
+
+    def __getattr__(self, name: str):  # noqa: ANN204 - the port's own methods
+        if self.closed:
+            raise RuntimeError("this session was stopped at its time limit")
+        return getattr(self._market, name)
+
+
+def timed_session(runner, ctx, port: SessionPort):  # noqa: ANN001, ANN201 - strategy_sdk's SessionRunner, its context and Decision
+    """runner.session(ctx) in a daemon thread, stopped after SESSION_LIMIT_S: a strategy that hangs is that strategy's failed day
+    (SESSION_ERROR) and the run goes on; a thread the strategy starts is a daemon too, so it never keeps the process alive. A
+    KeyboardInterrupt the strategy raises is its failed day too: the operator's Ctrl-C reaches only this, the main thread, which
+    waits in short joins so it sees one at once (Windows included)."""
+    box: dict = {}
+
+    def work() -> None:
+        try:
+            box["decision"] = runner.session(ctx)
+        except BaseException as e:  # noqa: BLE001 - handed to the main thread below
+            box["error"] = e
+
+    worker = threading.Thread(target=work, name=f"session-{runner.portfolio}", daemon=True)
+    worker.start()
+    deadline = perf_counter() + SESSION_LIMIT_S  # its own clock: monotonic times the whole run
+    while worker.is_alive() and perf_counter() < deadline:
+        worker.join(0.25)
+    if worker.is_alive():
+        port.closed = True
+        raise StrategyCheckFailed("SESSION_ERROR", f"the session ran past its {SESSION_LIMIT_S:g}-second limit and was stopped",
+                                  warnings=tuple(ctx.warnings))
+    error = box.get("error")
+    if isinstance(error, KeyboardInterrupt):
+        raise StrategyCheckFailed("SESSION_ERROR", "KeyboardInterrupt raised by the strategy", warnings=tuple(ctx.warnings)) from None
+    if error is not None:
+        raise error
+    return box["decision"]
 
 
 def strategy_signal(env: DayEnv, plan: Plan, held: list[Held], book: Book, row: dict, facts: risk_api.Facts, decision,  # noqa: ANN001 - an SDK Decision or None
@@ -508,7 +567,9 @@ def check_config(cfg: dict, now: datetime) -> None:
     cash-flow file read as its sync reads it."""
     accepted = risk_api.accepted()
     home = sdk.home()
-    plans(cfg, accepted, home, code_lock(accepted, home))
+    _, refused = plans(cfg, accepted, home, code_lock(accepted, home))
+    if refused:  # the run would go on without them; the check names them all the same
+        raise ValueError("; ".join(refused))
     check_cash_flows(iso(now.date()))
 
 
@@ -524,7 +585,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     try:  # before the done-day check below: an account, its settings or code changed or broken always stops with the mail line
         accepted = risk_api.accepted()
         home = sdk.home()
-        strategies = plans(cfg, accepted, home, code_lock(accepted, home))  # the code lock first: no unchecked code is imported
+        strategies, refused = plans(cfg, accepted, home, code_lock(accepted, home))  # the code lock first: no unchecked code is imported
         check_since(strategies, asof)
     except (Refused, sdk.HomeRefused, ValueError) as e:  # NotAccepted is a Refused; ValueError: an entry that does not load or fit
         report.lines.append(f"{NOT_ACCEPTED}: {e}")
@@ -540,7 +601,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     report.block["account"] = {"version": accepted.version_no, "sha256": accepted.sha256}
     try:
         with market.busy_as(Gate), md.reading():  # one connection and one snapshot for the whole run; the update waits the seconds it takes
-            run_on(cfg, md, cal, asof_d, now, log, report, accepted, strategies, home, old)
+            run_on(cfg, md, cal, asof_d, now, log, report, accepted, strategies, home, old, refused)
         if "signalsFile" in report.block:
             report.lines.append(run_time_line(report, monotonic() - began))
             report.lines.append(report_line(cfg, asof, report, log))
@@ -564,19 +625,20 @@ def written(path: Path) -> dict | None:
 
 
 def run_on(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report,
-           accepted: risk_api.Accepted, strategies: list[Plan], home: Path, done: dict | None = None) -> None:
+           accepted: risk_api.Accepted, strategies: list[Plan], home: Path, done: dict | None = None, refused: Sequence[str] = ()) -> None:
     """The run for asof_d inside one snapshot of the store. done: the live signal file an unfinished earlier run of the day wrote
-    (that run's live portfolio, shadow and paper entries already written are kept; the rest is done)."""
+    (that run's live portfolio, shadow and paper entries already written are kept; the rest is done). refused: a digest line for
+    each paper entry that did not load (plans)."""
     live = record.open_record(record.LIVE) if record.has_record() else None
     try:
-        _run_with(cfg, md, cal, asof_d, now, log, report, live, accepted, strategies, home, done)
+        _run_with(cfg, md, cal, asof_d, now, log, report, live, accepted, strategies, home, done, refused)
     finally:
         if live is not None:
             live.close()
 
 
 def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datetime, log: logging.Logger, report: Report, live,  # noqa: ANN001 - the live record (portfolio.api.Portfolio)
-              accepted: risk_api.Accepted, strategies: list[Plan], home: Path, done: dict | None) -> None:
+              accepted: risk_api.Accepted, strategies: list[Plan], home: Path, done: dict | None, refused: Sequence[str]) -> None:
     asof, risk = iso(asof_d), risk_dir(cfg)
     lead, papers = strategies[0], strategies[1:]
     try:
@@ -625,6 +687,9 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
             log.warning("shadow failed (%s)", type(e).__name__, exc_info=True)
             report.partial = True
             lines.append(f"Shadow: FAILED ({paper_error(e)}); the live signals are written")
+    if refused:
+        report.partial = True
+        lines += refused
     for plan in papers:
         if done is not None and written(plan.folder / "signals" / f"signals_{asof}.json"):
             lines.append(f"Paper {plan.ref.label}: written by the earlier run")
