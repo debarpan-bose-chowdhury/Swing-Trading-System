@@ -489,25 +489,30 @@ def go_live(plan: Plan, asof: str, rec_id: str, now: datetime, log: logging.Logg
 
 
 # --- paper entries -----------------------------------------------------------------------------------------------
-def open_paper(plan: Plan, asof: str) -> bool:
-    """Open the paper portfolio with its startCapitalInr (an OPEN cash flow) when the record holds none yet; whether it did."""
+def open_paper(plan: Plan, asof: str) -> float | None:
+    """Open the paper portfolio with its startCapitalInr (an OPEN cash flow) when the record holds none yet: None when it did, else
+    the amount it was opened with (the portfolio keeps it, whatever startCapitalInr says now)."""
     with record.open_record(plan.portfolio, readonly=False) as rec:
         if shadow.start_day_of(rec) is not None:
-            return False
+            return next((float(e.payload["amount"]) for e in rec.events() if e.key == "OPEN"), float(plan.ref.start_capital_inr))
         events = [Event(plan.portfolio, "strategy", asof, "CashFlow", "OPEN",
                         {"type": "OPENING", "amount": round(float(plan.ref.start_capital_inr), 2)}, "MANUAL")]
         rec.record(events, RunRecord(f"{plan.portfolio}-start-{asof}-{uuid.uuid4().hex[:6]}", plan.portfolio, asof, asof, "ok",
                                      {"day": asof, "start": True}))
-    return True
+    return None
 
 
 def run_paper(env: DayEnv, plan: Plan, rec_id: str) -> tuple[Day, list[str]]:
     """A paper entry's day on its own record portfolio, and its go-live lines (its own go-live dates, as the live portfolio's)."""
-    started = open_paper(plan, env.asof)
+    opened, want = open_paper(plan, env.asof), round(float(plan.ref.start_capital_inr), 2)
     lines = go_live(plan, env.asof, rec_id, env.now, env.log)
     warnings: list[str] = []
+    if opened is not None and round(opened, 2) != want:  # read on the first run only (documented): a change is named, never applied
+        warnings.append(f"PAPER_START_CAPITAL_CHANGED:{want:.0f}")
+        lines.append(f"Paper {plan.ref.label}: startCapitalInr is {want:,.0f} in account.json, but the portfolio was opened with "
+                     f"{opened:,.0f} and keeps it (a new start capital needs a new paper entry)")
     book = shadow.apply(env.cfg, env.md, env.asof, rec_id, warnings.append, name=plan.portfolio, folder=plan.folder)
-    if started:
+    if opened is None:
         warnings.append(f"PAPER_STARTED:{plan.ref.start_capital_inr:.0f}")
     return run_day(env, plan, book, None, warnings), lines
 

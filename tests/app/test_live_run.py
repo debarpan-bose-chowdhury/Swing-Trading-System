@@ -699,6 +699,16 @@ class Paper(LiveEnv):
         with record.open_record(self.PORTFOLIO) as paper:
             self.assertEqual(len([e for e in paper.events() if e.key == "OPEN"]), 1)
 
+    def test_a_changed_start_capital_is_named_and_the_opening_amount_kept(self):
+        self.ok()
+        self.account(paper=[self.PAPER | {"startCapitalInr": 250000}], values={"values/tester_monthly.json": settings(top_n=1)})
+        report = self.ok(force=True)
+        self.assertIn("Paper tester.tester_monthly: startCapitalInr is 250,000 in account.json, but the portfolio was opened with 100,000 "
+                      "and keeps it (a new start capital needs a new paper entry)", report.lines)
+        self.assertIn("PAPER_START_CAPITAL_CHANGED:250000", self.paper_signals("tester.tester_monthly")["warnings"])
+        with record.open_record(self.PORTFOLIO) as paper:
+            self.assertEqual([e.get("amount") for e in paper.events() if e.key == "OPEN"], [100000.0])
+
     def test_paper_buys_follow_its_own_settings_sized_and_reviewed_on_its_own_capital(self):
         self.ok()
         sig = self.paper_signals("tester.tester_monthly")
