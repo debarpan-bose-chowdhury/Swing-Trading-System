@@ -80,7 +80,8 @@ Deba (asks by hand, reads the update's notes); market data (its one caller).
 ## 6. Runtime view
 
 `verify` asks each source in turn, collects its items, notes the ones that failed, and judges. Calls to one host are a pause apart
-(NSE 1 s, Google 5 s). A host that answers 403, 429 or 503 is not asked again by that process.
+(NSE 1 s, Google 5 s). NSE's API wants the cookies of its home page: on a 401 or 403 the home page is fetched once and the call
+made again. A host that answers 403, 429 or 503 (to that second call, for NSE) is not asked again by that process.
 
 ## 7. Deployment
 
