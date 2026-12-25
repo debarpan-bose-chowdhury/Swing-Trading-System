@@ -150,6 +150,8 @@ class SeedMarket(Protocol):
 
     def is_trading_day(self, day: str) -> bool: ...
 
+    def trades(self, ticker: str, day: str) -> bool: ...
+
     def price_range(self, ticker: str, start: str, end: str) -> tuple[float, float] | None: ...
 
 
@@ -158,8 +160,9 @@ def read_seed(path: Path, symbol: Callable[[str], str] = str, today: str | None 
     """One SEED buy per row of seed_positions.csv (first sync only); [] when the file does not exist. symbol maps a ticker as
     written (a broker symbol such as TATASTEEL-EQ) to the NSE symbol the record uses. With known (the store's symbols) and market:
 
-    - refused: a strategy share the store does not know (the sync would find no such holding, book its sale and put the real shares in
-      the own part), and an entry price more than SEED_SLACK outside every price since the entry date (the record keeps it for good);
+    - refused: a strategy share the store does not know, or knows but has no price of in the last month, such as HDFC, merged away in
+      2023 (the sync would find no such holding, book its sale and put the real shares in the own part), and an entry price more than
+      SEED_SLACK outside every price since the entry date (the record keeps it for good);
     - a line in notes only: an own share the store does not know (a share only BSE lists is one), and an entry date with no session
       (shares allotted or received off the market have such dates, and a day more or less moves only the tax term)."""
     events, seen = [], set()
@@ -195,6 +198,9 @@ def _check_seed(row: str, ticker: str, written: str, part: str, day: str, price:
         if part == "strategy" or hint:
             raise ValueError(f"{row}: the market data store has no share {written!r}{hint or '; write its NSE symbol as it is today'}")
         return [f"SEED_UNKNOWN {ticker} ({row}): no NSE share the store knows; right only for a share BSE alone lists"]
+    if part == "strategy" and not market.trades(ticker, today):
+        raise ValueError(f"{row}: {ticker} has not traded in the last month: write the symbol the share trades under today (a suspended "
+                         "share goes in the own part)")
     out = []
     if not market.is_trading_day(day):
         out.append(f"SEED_DATE {ticker} ({row}): {day} ({date.fromisoformat(day):%A}) was no trading session; booked as written")

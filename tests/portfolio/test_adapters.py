@@ -169,6 +169,7 @@ def test_price_range_covers_the_prices_as_traded_and_split_adjusted():
 
     s = StoreActions(Md())
     assert s.price_range("AAA", "2026-08-01", "2026-08-03") == (19.0, 105.0)
+    assert s.trades("AAA", "2026-08-20") and not s.trades("AAA", "2026-10-01")
     assert s.price_range("AAA", "2026-06-01", "2026-08-03") is None  # the store's prices start later: they can't judge that cost
 
 

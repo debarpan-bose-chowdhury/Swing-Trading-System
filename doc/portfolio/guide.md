@@ -89,7 +89,7 @@ starts again with it.
    notes) and add a `part` column with `own` on the rows that are yours and not the strategy's (default `strategy`). The ticker is the
    NSE symbol as it is today, in capitals (`TCS`, `M&M`, `BAJAJ-AUTO`; Angel One's `TCS-EQ` works too). The record can't take a seed
    back, so the first sync refuses the file, naming the row, and books nothing when the market data store does not know a strategy
-   share, or when `entry_price` is more than twice, or less than half, every price since `entry_date` (your first buy). It books
+   share or has no price of it in the last month (`HDFC`, merged away in 2023; put a suspended share in the `own` part), or when `entry_price` is more than twice, or less than half, every price since `entry_date` (your first buy). It books
    and names a date with no trading session (`SEED_DATE`) and an own share the store does not know (`SEED_UNKNOWN`). A holding
    left out comes in as UNSEEDED in your own part at Angel One's average price; move it later if it is the strategy's
    (section 6).

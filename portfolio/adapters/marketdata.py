@@ -103,6 +103,10 @@ class StoreActions:
     def symbols(self) -> frozenset[str]:
         return frozenset(self.md.instruments("equity").symbol)
 
+    def trades(self, ticker: str, day: str) -> bool:
+        """Whether the store has a price of ticker in the LOOKBACK_DAYS up to day."""
+        return self._close_by(ticker, day) is not None
+
     def price_range(self, ticker: str, start: str, end: str) -> tuple[float, float] | None:
         """(lowest, highest) price of ticker over the sessions from start to end, both as traded and split-adjusted (a cost from before a
         split may be written either way); None when the store has no price of it by start (LOOKBACK_DAYS), so the range would miss some."""

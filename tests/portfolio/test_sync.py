@@ -68,6 +68,7 @@ class FakeMarket:
     def __init__(self, closes=None, actions=(), holidays=()):
         self.closes_by = closes or {}  # (ticker, day) -> close
         self.acts, self.holidays, self.special = list(actions), set(holidays), set()
+        self.untraded = set()  # shares the store knows with no price of late
 
     def is_trading_day(self, day):
         return day in self.special or (date.fromisoformat(day).weekday() < 5 and day not in self.holidays)
@@ -86,6 +87,9 @@ class FakeMarket:
 
     def actions(self, tickers, after, upto):
         return [e for e in self.acts if e.get("ticker") in set(tickers) and after < e.day <= upto]
+
+    def trades(self, ticker, day):
+        return ticker not in self.untraded
 
     def price_range(self, ticker, start, end):
         found = [c for (t, d), c in self.closes_by.items() if t == ticker and start <= d <= end]
@@ -310,6 +314,7 @@ def test_malformed_seed_fails_the_first_sync(env):
     ("Tata Consultancy,10,2026-08-03,100", "row 3: the market data store has no share 'Tata Consultancy'"),
     ("aaa,10,2026-08-03,100", "row 3: the market data store has no share 'aaa'; did you mean AAA?"),
     ("aaa,10,2026-08-03,100,own", "row 3: the market data store has no share 'aaa'; did you mean AAA?"),
+    ("CCC,10,2026-08-03,100", "row 3: CCC has not traded in the last month: write the symbol the share trades under today"),
     ("AAA,10,2026-08-03,1000", "row 3: entry_price 1000 can't be right: AAA traded between 90 and 110 from 2026-08-03 on"),
     ("AAA-EQ,10,2026-08-03,10", "row 3: entry_price 10 can't be right"),
 ])
@@ -317,6 +322,7 @@ def test_a_seed_row_the_store_contradicts_fails_the_first_sync_with_nothing_book
     """N08: a misspelt ticker was booked, then its ESTIMATED sale, and the real shares went to the own part, so the strategy never
     managed them; a price ten times the market was taken too. The record can't take a seed back."""
     env.market.closes_by = {("AAA", "2026-08-03"): 90.0, ("AAA", "2026-09-01"): 110.0}
+    env.market.untraded = {"CCC"}
     Path(env.cfg["seedFile"]).write_text(f"ticker,qty,entry_date,entry_price,part\nBBB,1,2026-08-03,50\n{row}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=re.escape(f"seed.csv: {why}")):
         env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))

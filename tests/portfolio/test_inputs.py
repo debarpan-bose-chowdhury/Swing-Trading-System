@@ -65,7 +65,10 @@ def test_a_move_dated_before_the_shares_were_bought_is_refused(tmp_path):
     for e in (bought("2026-09-07", 5), bought("2026-09-09", 5)):
         book.apply(e)
         book.close_session()
-    read = lambda rows: inputs.read_moves(write(tmp_path, "m.csv", "date,ticker,qty,to\n" + rows), book, lambda t, d: 10.0, {}, TODAY)  # noqa: E731
+
+    def read(rows: str):
+        return inputs.read_moves(write(tmp_path, "m.csv", "date,ticker,qty,to\n" + rows), book, lambda t, d: 10.0, {}, TODAY)
+
     with pytest.raises(ValueError, match="row 2: 2025-09-08 is before the own part bought these AAA shares \\(2026-09-07\\)"):
         read("2025-09-08,AAA,5,strategy\n")
     assert len(read("2026-09-08,AAA,5,strategy\n2026-09-09,AAA,5,strategy\n")) == 2  # the oldest shares go first
