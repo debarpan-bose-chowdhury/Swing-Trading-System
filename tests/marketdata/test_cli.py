@@ -212,14 +212,16 @@ def test_backfill_command(tmp_path, capsys, monkeypatch):
 def test_import_tri(tmp_path, capsys):
     home = tmp_path / "home"
     build(home, LAST)
+    with Store.open(home) as store:
+        first, second = (round(v * 1.002, 2) for v in store.tri("NIFTY 50", "2026-12-11", "2026-12-14").value)  # a dividend more
     csv = tmp_path / "tri.csv"
-    csv.write_text('Date,Total Returns Index\n11 Dec 2026,"40,001.5"\n14 Dec 2026,40100.25\n', encoding="utf-8")
+    csv.write_text(f'Date,Total Returns Index\n11 Dec 2026,"{first:,}"\n14 Dec 2026,{second}\n', encoding="utf-8")
     code, out = run(["import-tri", str(csv)], env_for(home, tmp_path), capsys)
     assert code == 0 and "2 value(s)" in out and "NIFTY 50" in out
     store = Store.open(home)
     got = store.tri("NIFTY 50", "2026-12-11", None)
     store.close()
-    assert list(got.date) == ["2026-12-11", "2026-12-14"] and list(got.value) == [40001.5, 40100.25]
+    assert list(got.date) == ["2026-12-11", "2026-12-14"] and list(got.value) == [first, second]
     code, out = run(["import-tri", str(tmp_path / "absent.csv")], env_for(home, tmp_path), capsys)
     assert code == 1 and "absent.csv" in out
 
@@ -259,33 +261,37 @@ def test_import_tri_refuses_a_file_that_is_not_the_total_return_index(tmp_path, 
         assert history(store).equals(before)
 
 
-@pytest.mark.parametrize("by, side", [(1, "earlier"), (-1, "later")])
-def test_import_tri_refuses_values_dated_a_session_off(tmp_path, capsys, by, side):
-    """N09, the gap left: a file with each session's value on the next one's date was stored with exit 0. The level and the jumps are right."""
+def test_import_tri_refuses_values_that_do_not_move_with_the_price_index(tmp_path, capsys):
+    """N09, the gaps left: each file was stored with exit 0, its level and its jumps being possible. In the store the values go on."""
     home = tmp_path / "home"
     build(home, LAST)
     with Store.open(home, read_only=False) as store:
         ids = store.instruments("index")
-        bars = store.bars(ids.instrument_id[ids.symbol == "NIFTY 50"].tolist(), None, None)
-        moves = [1 + 0.01 * ((k * 7) % 5 - 2) for k in range(len(bars))]  # the fake index's own moves are too even to tell days apart
+        bars = store.bars(ids.instrument_id[ids.symbol == "NIFTY 50"].tolist(), None, None).tail(20)
+        moves = [1 + 0.01 * ((k * 7) % 5 - 2) for k in range(len(bars))]  # the fake index's own moves are too even
         close = 25000 * pd.Series(moves, index=bars.index).cumprod()
+        tri = pd.DataFrame({"index": "NIFTY 50", "date": bars.date, "value": close * [1.5 * 1.002 ** (k // 9) for k in range(len(bars))]})
         with store.write(LAST, 1) as w:
             w.upsert_bars(bars.assign(open=close, high=close, low=close, close=close), kind="index")
+            w.upsert_tri(tri, "test")
         before = history(store)
-    days = list(bars.date)[-10:]
-    true = dict(zip(days, close.tail(10) * 1.5, strict=True))
     csv = tmp_path / "tri.csv"
 
-    def load(values: dict) -> tuple[int, str]:
+    def load(values: pd.Series) -> tuple[int, str]:
         csv.write_text("Date,Total Returns Index\n" + "".join(f"{d},{v:.2f}\n" for d, v in values.items()), encoding="utf-8")
         return run(["import-tri", str(csv)], env_for(home, tmp_path), capsys)
 
-    dates, values = (days[1:], days[:-1]) if by == 1 else (days[:-1], days[1:])
-    code, out = load({d: true[v] for d, v in zip(dates, values, strict=True)})
-    assert code == 1 and f"moves as the price index did a session {side} around" in out, out
+    true = tri.set_index("date").value.tail(10)
+    one = true.copy()
+    one.iloc[4] *= 1.1
+    wrong = {"one value": one, "hundreds": (true / 100).round() * 100, "another index": true * 0.94, "net total return": true * 0.97,
+             "above": true * 1.01, "a session late": true.shift(1).dropna(), "a session early": true.shift(-1).dropna()}  # fmt: skip
+    for what, values in wrong.items():
+        code, out = load(values)
+        assert code == 1 and "a total return index gains only the dividends on it" in out, (what, out)
     with Store.open(home) as store:
         assert history(store).equals(before)
-    assert load(true)[0] == 0
+    assert load(true)[0] == 0 and load(true.iloc[[3]])[0] == 0  # a dividend's rise of 0.2% is in them
 
 
 def test_verify_refuses_a_bad_number(tmp_path, capsys):

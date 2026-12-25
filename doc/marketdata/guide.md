@@ -115,8 +115,10 @@ The CSV needs a `Date` column and a `Total Returns Index` or `Close` column. A f
 non-positive close, or two different closes on one date (an exact repeated row is dropped) is refused and nothing is stored. So is
 one that is not the index's total return: a price index file (`Open`, `High`, `Low` and `Close`, or the price index's own values),
 an `Index Name` other than the one asked for (`--name`, default `NIFTY 50`), a date after today, a value out of line with the price
-index of that day, a jump of over 35% between neighbouring days (the store's included), or values dated a session late or early (five
-daily changes in a row that follow the price index's of the day before or after better than those of their own day).
+index of that day, a jump of over 35% between neighbouring days (the store's included), or a change between neighbouring days that is
+not the price index's plus dividends (more than 0.02% below it or 0.5% above): a wrong, rounded or misdated value, or another index's.
+A file with no stored value within 12 days of it whose values are all off by one factor can't be told: compare its first value with
+the site's.
 A backtest run refuses a TRI with a gap of more than 5 sessions inside its span.
 
 Check the result:
