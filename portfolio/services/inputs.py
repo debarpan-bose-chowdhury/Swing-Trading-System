@@ -3,7 +3,8 @@
 - `cash_flows.csv` (date, type, amount_inr, note): CashFlow events. Exactly one OPENING row. DIVIDEND is refused: dividends come
   from the market data store now.
 - `seed_positions.csv` (ticker, qty, entry_date, entry_price[, part]): read on the first sync only, one SEED buy per row; part
-  `strategy` (default) or `own`. A seed moves no cash: those shares were bought before the record's opening cash.
+  `strategy` (default) or `own`. A seed moves no cash: those shares were bought before the record's opening cash. The record can't take
+  a seed back, so with the market data store at hand a row that can't be right is refused before anything is booked (SeedMarket).
 - `moves.csv` (date, ticker, qty, to): a Move of shares to the other part, valued at that day's close (no cash moves).
 - `corrections.csv` (trade_id, exit_price, exit_date): a Correct event for an ESTIMATED sale (trade_id as the journal export
   shows it); the strategy part's cash is adjusted by the price difference.
@@ -19,9 +20,10 @@ import hashlib
 import io
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Mapping
 from datetime import date
 from pathlib import Path
+from typing import Protocol
 
 from portfolio.core.book import Book
 from portfolio.core.events import FLOW_TYPES, PARTS, Event
@@ -124,9 +126,23 @@ def read_cash_flows(path: Path, imported: Mapping[str, Event], today: str) -> li
     return events
 
 
-def read_seed(path: Path, symbol: Callable[[str], str] = str, today: str | None = None) -> list[Event]:
+class SeedMarket(Protocol):
+    """What read_seed asks the market data store (portfolio.adapters.marketdata.StoreActions)."""
+
+    def is_trading_day(self, day: str) -> bool: ...
+
+    def price_range(self, ticker: str, start: str, end: str) -> tuple[float, float] | None: ...
+
+
+def read_seed(path: Path, symbol: Callable[[str], str] = str, today: str | None = None, known: Container[str] | None = None,
+              market: SeedMarket | None = None, notes: list[str] | None = None) -> list[Event]:
     """One SEED buy per row of seed_positions.csv (first sync only); [] when the file does not exist. symbol maps a ticker as
-    written (a broker symbol such as TATASTEEL-EQ) to the NSE symbol the record uses."""
+    written (a broker symbol such as TATASTEEL-EQ) to the NSE symbol the record uses. With known (the store's symbols) and market:
+
+    - refused: a strategy share the store does not know (the sync would find no such holding, book its sale and put the real shares in
+      the own part), and an entry price more than SEED_SLACK outside every price since the entry date (the record keeps it for good);
+    - a line in notes only: an own share the store does not know (a share only BSE lists is one), and an entry date with no session
+      (shares allotted or received off the market have such dates, and a day more or less moves only the tax term)."""
     events, seen = [], set()
     for n, raw in _rows(path, SEED_COLS, ("part",)):
         r = {**raw, "ticker": symbol(raw["ticker"])}
@@ -141,9 +157,32 @@ def read_seed(path: Path, symbol: Callable[[str], str] = str, today: str | None 
         qty = int(_number(path, n, "qty", r["qty"], whole=True))
         price = _number(path, n, "entry_price", r["entry_price"])
         day = _day(path, n, "entry_date", r["entry_date"], today)
+        if known is not None and market is not None and is_delivery(r["ticker"]):
+            found = _check_seed(f"{path}: row {n}", r["ticker"], raw["ticker"], part, day, price, today or day, known, market)
+            notes.extend(found) if notes is not None else None
         events.append(Event(PORTFOLIO, part, day, "Buy", f"SEED-{part}-{r['ticker']}", {"ticker": r["ticker"], "qty": qty, "price": price,
                                                                                          "charges": 0.0, "cashDelta": 0.0}, "SEED"))
     return events
+
+
+SEED_SLACK = 2.0  # an average cost lies among the prices since the first buy; a demerger or a wrong first date stays within twice
+
+
+def _check_seed(row: str, ticker: str, written: str, part: str, day: str, price: float, today: str, known: Container[str],
+                market: SeedMarket) -> list[str]:
+    """read_seed's checks of one row against the store: ValueError naming the row, or the lines that only say what looks odd."""
+    if ticker not in known:
+        hint = next((f"; did you mean {t}?" for t in (ticker.upper(),) if t in known), "")
+        if part == "strategy" or hint:
+            raise ValueError(f"{row}: the market data store has no share {written!r}{hint or '; write its NSE symbol as it is today'}")
+        return [f"SEED_UNKNOWN {ticker} ({row}): no NSE share the store knows; right only for a share BSE alone lists"]
+    out = []
+    if not market.is_trading_day(day):
+        out.append(f"SEED_DATE {ticker} ({row}): {day} ({date.fromisoformat(day):%A}) was no trading session; booked as written")
+    prices = market.price_range(ticker, day, today)
+    if prices is not None and not prices[0] / SEED_SLACK <= price <= prices[1] * SEED_SLACK:
+        raise ValueError(f"{row}: entry_price {price:g} can't be right: {ticker} traded between {prices[0]:g} and {prices[1]:g} from {day} on")
+    return out
 
 
 def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None], imported: Mapping[str, Event], today: str) -> list[Event]:

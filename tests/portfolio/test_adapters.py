@@ -157,6 +157,21 @@ def test_closes_and_day_bar_are_raw():
     assert s.day_bar("ZZZ", "2026-08-03") is None
 
 
+def test_price_range_covers_the_prices_as_traded_and_split_adjusted():
+    """A cost from before a 1:5 split may be written as paid (100) or as the broker shows it now (20)."""
+
+    class Md(FakeMarketData):
+        def bars(self, symbols, start=None, end=None, adjust="splits"):
+            by = {"raw": 1.0, "splits": 0.2}[adjust]
+            df = pd.DataFrame([("AAA", "2026-07-30", 95.0 * by, 105.0 * by, 100.0 * by), ("AAA", "2026-08-03", 19.0, 21.0, 20.0)],
+                              columns=["symbol", "date", "low", "high", "close"])
+            return df[df.symbol.isin(symbols) & (df.date >= start) & (df.date <= end)]
+
+    s = StoreActions(Md())
+    assert s.price_range("AAA", "2026-08-01", "2026-08-03") == (19.0, 105.0)
+    assert s.price_range("AAA", "2026-06-01", "2026-08-03") is None  # the store's prices start later: they can't judge that cost
+
+
 def test_no_market_data_store_or_a_busy_one_is_a_gate(monkeypatch):
     """The sync waits (exit 3) for a store that doesn't exist yet or that the market data update holds; it never guesses prices."""
     import marketdata.api as md_api

@@ -5,7 +5,8 @@ marketdata). Raw prices and raw share ratios, because the live record holds the 
   STORE_ACTION and the key `ACT-<ticker>-<ex_date>-<kind>`, so a sync that sees one twice adds it once. A split or bonus
   carries the ex-date's close (else the last one before it), at which a fraction of a share is paid in cash.
 - `closes`, `day_bar`: the day's close, and its (low, high, close), for valuation and for pricing a missed buy.
-- `is_trading_day`, `symbols`: the NSE calendar, and the stock symbols the store knows (to read a broker symbol).
+- `is_trading_day`, `symbols`, `price_range`: the NSE calendar, the stock symbols the store knows (to read a broker symbol) and a
+  stock's prices since a day (to check a seed row).
 - `open_market`, `reading`: the store opened read-only as marketdata's own config says, and its update holding it turned
   into this package's Gate.
 
@@ -101,6 +102,15 @@ class StoreActions:
 
     def symbols(self) -> frozenset[str]:
         return frozenset(self.md.instruments("equity").symbol)
+
+    def price_range(self, ticker: str, start: str, end: str) -> tuple[float, float] | None:
+        """(lowest, highest) price of ticker over the sessions from start to end, both as traded and split-adjusted (a cost from before a
+        split may be written either way); None when the store has no price of it by start (LOOKBACK_DAYS), so the range would miss some."""
+        if self._close_by(ticker, start) is None:
+            return None
+        since = (date.fromisoformat(start) - timedelta(days=LOOKBACK_DAYS)).isoformat()
+        frames = [self.md.bars([ticker], start=since, end=end, adjust=how) for how in ("raw", "splits")]
+        return min(float(f.low.min()) for f in frames), max(float(f.high.max()) for f in frames)
 
     def close_on(self, ticker: str, day: str) -> float | None:
         """The last raw close of ticker on or before day (within the look-back), or None."""

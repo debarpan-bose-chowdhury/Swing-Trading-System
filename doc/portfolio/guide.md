@@ -86,7 +86,11 @@ starts again with it.
    uv sync --frozen --project portfolio
    ```
 2. Fill `app/config/seed_positions.csv` with what you held before today (`ticker,qty,entry_date,entry_price`, from contract
-   notes) and add a `part` column with `own` on the rows that are yours and not the strategy's (default `strategy`). A holding
+   notes) and add a `part` column with `own` on the rows that are yours and not the strategy's (default `strategy`). The ticker is the
+   NSE symbol as it is today, in capitals (`TCS`, `M&M`, `BAJAJ-AUTO`; Angel One's `TCS-EQ` works too). The record can't take a seed
+   back, so the first sync refuses the file, naming the row, and books nothing when the market data store does not know a strategy
+   share, or when `entry_price` is more than twice, or less than half, every price since `entry_date` (your first buy). It books
+   and names a date with no trading session (`SEED_DATE`) and an own share the store does not know (`SEED_UNKNOWN`). A holding
    left out comes in as UNSEEDED in your own part at Angel One's average price; move it later if it is the strategy's
    (section 6).
 3. Put one `OPENING` row in `app/config/cash_flows.csv`: the strategy's cash on the first day.
@@ -218,6 +222,8 @@ start.
 |---|---|---|
 | `MISSED_BUY` | Angel One holds more than the record and no fill explains it; booked at the price implied by Angel One's average (the day's close when that is not usable) | Nothing, or a correction if the price is wrong |
 | `MISSED_SELL` | Angel One holds fewer; booked as an ESTIMATED sale at the last known price | Add the real price in `corrections.csv` |
+| `SEED_DATE` | First sync: a seed row's `entry_date` had no trading session; booked as written | Nothing if the shares were allotted or came off the market; otherwise the tax term is off by those days |
+| `SEED_UNKNOWN` | First sync: an own seed row's ticker is no NSE share the store knows | Nothing for a share only BSE lists; otherwise the real holding came in as `UNSEEDED` beside it |
 | `UNSEEDED` | First sync: a holding the seed file did not name, booked in your own part | Move it with `moves.csv` if it is the strategy's |
 | `STORE_ACTION` | The store's split or bonus replaced a split the record had inferred from Angel One (INFERRED_SPLIT) | Nothing |
 | `AWAITING_CREDIT` | The record has a split or bonus Angel One has not credited yet (the depository takes a few days); nothing booked | Nothing; it settles when Angel One credits the shares |

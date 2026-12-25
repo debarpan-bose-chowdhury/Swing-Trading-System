@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -85,6 +86,10 @@ class FakeMarket:
 
     def actions(self, tickers, after, upto):
         return [e for e in self.acts if e.get("ticker") in set(tickers) and after < e.day <= upto]
+
+    def price_range(self, ticker, start, end):
+        found = [c for (t, d), c in self.closes_by.items() if t == ticker and start <= d <= end]
+        return (min(found), max(found)) if found else None
 
     def closes(self, tickers, day):
         return {t: self.closes_by[(t, day)] for t in tickers if (t, day) in self.closes_by}
@@ -298,6 +303,36 @@ def test_malformed_seed_fails_the_first_sync(env):
     with pytest.raises(ValueError, match="qty 'ten'"):
         env.day(MON, FakeBroker())
     assert env.store.runs("sync")[-1].status == "failed"
+
+
+@pytest.mark.parametrize(("row", "why"), [
+    ("TSC,10,2026-08-03,100", "row 3: the market data store has no share 'TSC'; write its NSE symbol as it is today"),
+    ("Tata Consultancy,10,2026-08-03,100", "row 3: the market data store has no share 'Tata Consultancy'"),
+    ("aaa,10,2026-08-03,100", "row 3: the market data store has no share 'aaa'; did you mean AAA?"),
+    ("aaa,10,2026-08-03,100,own", "row 3: the market data store has no share 'aaa'; did you mean AAA?"),
+    ("AAA,10,2026-08-03,1000", "row 3: entry_price 1000 can't be right: AAA traded between 90 and 110 from 2026-08-03 on"),
+    ("AAA-EQ,10,2026-08-03,10", "row 3: entry_price 10 can't be right"),
+])
+def test_a_seed_row_the_store_contradicts_fails_the_first_sync_with_nothing_booked(env, row, why):
+    """N08: a misspelt ticker was booked, then its ESTIMATED sale, and the real shares went to the own part, so the strategy never
+    managed them; a price ten times the market was taken too. The record can't take a seed back."""
+    env.market.closes_by = {("AAA", "2026-08-03"): 90.0, ("AAA", "2026-09-01"): 110.0}
+    Path(env.cfg["seedFile"]).write_text(f"ticker,qty,entry_date,entry_price,part\nBBB,1,2026-08-03,50\n{row}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"seed.csv: {why}")):
+        env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0)]))
+    assert list(env.store.events("live")) == [] and env.store.runs("sync")[-1].status == "failed"
+
+
+def test_seed_rows_that_only_look_odd_are_booked_and_named(env):
+    """A share only BSE lists is no NSE symbol, and shares allotted or received off the market can be dated on a day with no session."""
+    env.market.closes_by = {("AAA", "2026-08-02"): 60.0}
+    Path(env.cfg["seedFile"]).write_text("ticker,qty,entry_date,entry_price,part\nAAA-EQ,10,2026-08-02,100\nBAJAJ-AUTO,1,2026-08-03,9,\n"
+                                         "BSEONLY,3,2026-08-03,5,own\n", encoding="utf-8")
+    r = env.day(MON, FakeBroker(holdings=[hold("AAA-EQ", 10, 100.0), hold("BAJAJ-AUTO-EQ", 1, 9.0), hold("BSEONLY", 3, 5.0)]))
+    assert [line.split(" (")[0] for line in r.lines if line.startswith("SEED_")] == ["SEED_DATE AAA", "SEED_UNKNOWN BSEONLY"]
+    assert any("2026-08-02 (Sunday) was no trading session" in line for line in r.lines)
+    assert {t: p.qty for t, p in env.book().positions("strategy").items()} == {"AAA": 10, "BAJAJ-AUTO": 1}
+    assert env.book().position("BSEONLY", "own").qty == 3 and not any("MISSED" in line for line in r.lines)
 
 
 def test_first_sync_without_holdings_stays_first(env):
