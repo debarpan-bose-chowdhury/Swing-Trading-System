@@ -106,8 +106,9 @@ the tie's limits are what they all allow. A setting can be in one tie only, and 
 An overlay may set a tuned setting. That value is just the starting point (the "Default" column in the report); every
 try writes its own value over it. `--check` refuses an overlay that leaves a setting outside its limits or off its grid,
 gives settings the strategy refuses (its own checks), runs another strategy than the study's, sets a tie's settings to
-different values (the starting point would be ambiguous), or changes where the holdout is (`evaluation.holdoutFile` or
-`evaluation.holdoutDays`). A combination of settings the strategy refuses when it is built counts as a failed try.
+different values (the starting point would be ambiguous), changes where the holdout is (`evaluation.holdoutFile` or
+`evaluation.holdoutDays`), or sets `window.start` or `window.end`: a study's tries always run from the strategy's first ready day
+to the day before the holdout start. A combination of settings the strategy refuses when it is built counts as a failed try.
 
 ### Goals
 
@@ -439,6 +440,7 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
 | `no market data store at ...` or `no NIFTY 50 index in the market data store` | This PC has no market data. Run `python -m marketdata backfill`, or use Beast. |
 | `... TRI ...` | The stored total return index doesn't cover the in-sample span. Import a newer one with `python -m marketdata import-tri FILE`. |
 | `the overlays leave X=... outside its limits` | An overlay sets a tunable setting to a value the strategy doesn't allow. Fix the overlay or use another. |
+| `...: window.start ...: a study can't use a window` | An overlay (or `backtest.json`) sets the first or last day. Take it out; the study picks its own days. |
 | `...: the overlays run the strategy '...'` | The study's `strategy` and the strategy its overlays run differ. Fix one of them. |
 | `...: the tie ...'s settings differ in the study's settings` | The overlays set a tie's settings to different values. Make them equal, or tune them separately. |
 | `...: ties settings the strategy doesn't declare` or `differ in kind, step or options` | Fix the tie's `settings` list. |
