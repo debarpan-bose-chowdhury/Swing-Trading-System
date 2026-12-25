@@ -227,13 +227,15 @@ def measured(store: Store, iid: int, day: str) -> float | None:
 
 
 def decide(a: Action, verdict: Verdict | None) -> tuple[Action | None, str]:
-    """(the action to store in place of a tape split, or None to leave it out; why). verdict None: the news was not asked."""
+    """(the action to store in place of a tape split, or None to leave it out; why). verdict None: the news was not asked. Unconfirmed,
+    a split of SURE or more stays only when nobody calls the move a crash (or, for a consolidation, a rally): one paper is enough."""
     said = verdict.line() if verdict else "news: not asked (thinly traded)"
     if verdict and verdict.confirmed:
         if verdict.kind == "demerger":
             return Action(a.symbol, a.ex_date, "demerger", None, None, NEWS_SOURCE), said
         return (a if verdict.kind in ("split", "bonus") else None), said
-    return (a if max(a.ratio, 1 / a.ratio) >= SURE else None), said
+    called = verdict is not None and verdict.kind in ("crash", "rally")
+    return (a if max(a.ratio, 1 / a.ratio) >= SURE and not called else None), said
 
 
 def vet(run: Run, batches: list[Batch], *, least_value: float = 0.0) -> tuple[list[Batch], list[tuple[Action, str]]]:

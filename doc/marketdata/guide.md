@@ -189,7 +189,7 @@ It asks every source, through the same code the update uses, for the same stocks
 ## 8a. Splits, demergers and crashes
 
 A split that only the prices show is a guess: a 33% crash looks the same. The update stores one only when a source lists it, the news
-confirms it (`doc/news/guide.md`), or the move is 2.5 times or more and nobody calls it a crash. On the day a liquid stock moves over
+confirms it (`doc/news/guide.md`), or the move is 2.5 times or more and nobody calls it a crash (news ADR 0001). On the day a liquid stock moves over
 30% with nothing to explain it, the update asks the news what it was. Each answer is in the run's summary and in the issues.
 
 **A store filled before 25 December 2026** holds guesses made without this check. Once, outside 20:30 to 23:30:

@@ -18,7 +18,7 @@ gives no ratio, and lists nothing for a crash.
 - `news/` is a package of its own that judges one move at a time from NSE's announcements and Google News.
 - Two separate publishers confirm; one does not.
 - Market data stores a price-only split only when a source lists it, the news confirms it, or the move is 2.5 times or more with
-  nobody calling it a crash. Of the store's guesses from 2007 to 2026, those of that size that NSE's list does not name are nearly all
+  nobody calling it a crash (a rally, for a consolidation): one paper is enough. Of the store's guesses from 2007 to 2026, those of that size that NSE's list does not name are nearly all
   unit splits of funds (GOLDBEES 1:100), which that list never carries.
 - The news decides what a move was, never its size: a demerger's ratio is the last close over the ex-date's open.
 

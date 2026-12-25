@@ -92,6 +92,17 @@ def test_a_price_only_split_needs_the_news_or_a_size_no_day_trades(tmp_path, cfg
     assert of(store) == ([(DAY, "split", ratio, "tape")] if kept else [])
 
 
+def test_a_large_price_only_split_that_one_paper_calls_a_crash_is_left_out(tmp_path, cfg, says):
+    """A split of 2.5 or more is stored on its size only when nobody calls the move a crash (ADR marketdata-0007), but a 67% fall that
+    one paper called a crash was stored as a 1:3 split: only two papers (a confirmed crash) left it out, so the loss was hidden."""
+    says("crash", 0.5)
+    store, r = updated(tmp_path, cfg, market_with_fall(3.0), tape=[Action("S05", DAY, "split", 3.0, None, "tape")])
+    assert of(store) == [] and "split 3 seen in the prices only, left out: news: crash (0.50)" in r.summary
+    says("rally", 0.5)  # a consolidation the same way round
+    store, _ = updated(tmp_path / "up", cfg, Market(NOW), tape=[Action("S05", DAY, "split", 0.2, None, "tape")])
+    assert of(store) == []
+
+
 def test_a_price_only_split_beside_a_listed_action_is_that_action(tmp_path, cfg, says):
     says("split", 1.0)
     listed, guess = Action("S05", DAY, "bonus", 2.0, None, "nse_site"), Action("S05", "2026-12-10", "split", 2.0, None, "tape")
