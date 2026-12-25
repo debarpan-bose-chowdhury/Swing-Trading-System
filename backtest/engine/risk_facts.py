@@ -7,8 +7,8 @@ imports risk.core only: risk.adapters read the live record and store, which a ba
   session's twr_index of this series plus today's point.
 - holdings: the book's quantities, today's raw Close (None when the name has no bar today: risk warns NO_ROW and never prices a
   sale on it) and the strategy's raw-price stop for it (None when it has none).
-- closes, adv_value and bucket: for the held names and every ticker the strategy proposes; adv_value is the median Close x Volume
-  of the last liquidity.advDays rows up to and including the session (the live adapter's rule); bucket is the feed's live cap
+- closes, adv_value and bucket: for the held names and every ticker the strategy proposes; adv_value is the median traded
+  value (PitData.traded_value) of the last liquidity.advDays rows up to and including the session (the live adapter's rule); bucket is the feed's live cap
   bucket (the View's members(), the strategy's source too), left out for a name in none (risk then uses SmallCap's caps).
 - surveillance: the session's surveillance dict (backtest/surv_proxy.py) as ports.Surveillance: age_days the trading days from the
   lists' day to the session (0 for the day's lists: the proxy, or the "not modelled" placeholder, which flags nothing), as the live
@@ -87,7 +87,7 @@ def _close(feed: Feed, t: str, asof: str) -> float | None:
 
 
 def median_value(feed: Feed, t: str, asof: str, n: int) -> float | None:
-    """Median raw Close x Volume over t's last n traded rows (a finite Close above 0) up to and including asof; None without one.
+    """Median traded value (PitData.traded_value) over t's last n traded rows (a finite Close above 0) up to and including asof; None without one.
     Reads the feed's cached arrays, and only as far back as n traded rows need (the window doubles while it holds fewer)."""
     a = feed.ohlcv(t)
     if a is None:
@@ -96,12 +96,12 @@ def median_value(feed: Feed, t: str, asof: str, n: int) -> float | None:
     k = n
     while True:
         lo = max(0, i - k)
-        close, volume = a["Close"][lo:i], a["Volume"][lo:i]
+        close, value = a["Close"][lo:i], a["Value"][lo:i]
         traded = np.isfinite(close) & (close > 0)
         if lo == 0 or traded.sum() >= n:
             break
         k *= 2
-    value = (close[traded] * volume[traded])[-n:]
+    value = value[traded][-n:]
     value = value[np.isfinite(value)]
     return float(np.median(value)) if len(value) else None
 

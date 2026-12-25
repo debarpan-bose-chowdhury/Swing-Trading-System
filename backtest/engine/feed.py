@@ -88,15 +88,17 @@ class Feed:
         return self.data.open_price(t, day)
 
     def ohlcv(self, t: str) -> dict[str, np.ndarray] | None:
-        """t's raw Open, High, Low, Close and Volume over its whole series (NaN for a missing value), built once and cached; None for
-        a ticker with no series. Read-only: callers slice up to their session (no look-ahead is their job)."""
+        """t's raw Open, High, Low, Close and Volume, and Value (PitData.traded_value), over its whole series (NaN for a missing
+        value), built once and cached; None for a ticker with no series. Read-only: callers slice up to their session (no look-ahead is their job)."""
         return self._arrays(t)
 
     def _arrays(self, t: str) -> dict[str, np.ndarray] | None:
         a = self._ohlcv.get(t)
         if a is None and t in self.data.dates:
             df = self.data.series[t]
-            a = self._ohlcv[t] = {c: df[c].to_numpy(dtype=float, na_value=np.nan) for c in OHLCV}
+            a = {c: df[c].to_numpy(dtype=float, na_value=np.nan) for c in OHLCV}
+            a["Value"] = self.data.traded_value(t)
+            self._ohlcv[t] = a
         return a
 
     def bar(self, t: str, day: str) -> dict[str, float] | None:
@@ -114,13 +116,13 @@ class Feed:
         return float(a["Close"][i - 1]) if i else None
 
     def adv_value(self, t: str, day: str, n: int = 20) -> float:
-        """Mean traded value (raw Close x Volume) over `t`'s last n rows strictly before `day` (no look-ahead: `day`'s own bar is
+        """Mean traded value (PitData.traded_value) over `t`'s last n rows strictly before `day` (no look-ahead: `day`'s own bar is
         not known at its open); rows without a value are left out. NaN when there is no such row."""
         a = self._arrays(t)
         i = int(np.searchsorted(self.data.dates[t], day, side="left")) if a is not None else 0
         if not i:
             return math.nan
-        v = a["Close"][max(0, i - n):i] * a["Volume"][max(0, i - n):i]
+        v = a["Value"][max(0, i - n):i]
         v = v[np.isfinite(v)]
         return float(v.mean()) if len(v) else math.nan
 
