@@ -49,6 +49,7 @@ after the run day stops the run before anything is written.
 import dataclasses
 import hashlib
 import logging
+import pickle
 import re
 import shutil
 import sys
@@ -323,6 +324,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
     caps = risk_api.caps(account, facts)
     runner = sdk.daily_runner(plan.loaded.strategy, plan.portfolio, plan.mode, saved)
     env.log.info("%s: session of %s starts", plan.portfolio, plan.name)  # the last line of a run a strategy's code ended
+    kept = pickle.dumps((held, book, row))  # bytes: the strategy's code can't change them in place
     port = SessionPort(env.market)
     ctx = runner.context(asof, env.cal, port, held, book.cash, row["nav"], risk_api.limits(account, facts, caps), env.charges)
     for w in [*warnings, *(["NAV_JUMP"] if jump else []), *([saved.note] if saved.note else [])]:
@@ -332,6 +334,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
     except StrategyCheckFailed as e:
         decision, failed = None, e
     env.accepted = accepted_again(plan.portfolio, sha256)  # the strategy's code ran in this process: nothing it could reach is trusted now
+    held, book, row = pickle.loads(kept)  # for the signal file and the record's Valued row
     account, rules = env.accepted.account, bucket_rules(env.cfg)
     orders = decision.orders if decision is not None else ()
     stops = dict(decision.stops) if decision is not None else dict(saved.stops)
@@ -687,6 +690,7 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     rec_id = f"{run_id}-{uuid.uuid4().hex[:6]}"  # the record's run: a forced rerun in the same second is its own
 
     shadow_start = cfg["shadow"]["enabled"] and shadow.start_day() is None  # the shadow starts from the live book before today's run
+    book_kept = pickle.dumps(live_book)  # for the shadow's start: the live strategy's code runs before it and can reach live_book
     lines = []
     if surv["status"] != "ok" and surv["gaps"]:
         lines.append(f"Surveillance gaps: NSE no longer serves the lists of {', '.join(surv['gaps'])}; the last known lists stay in use")
@@ -708,7 +712,7 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
         lines.append("Shadow: written by the earlier run")
     elif cfg["shadow"]["enabled"]:  # the shadow follows the live entry on its own simulated book, under the same review
         try:
-            lines += run_shadow(env, lead, live_book, rec_id, shadow_start)
+            lines += run_shadow(env, lead, pickle.loads(book_kept), rec_id, shadow_start)
         except Exception as e:  # noqa: BLE001 - any failure of the shadow: reported, the live signals are written
             log.warning("shadow failed (%s)", type(e).__name__, exc_info=True)
             report.partial = True

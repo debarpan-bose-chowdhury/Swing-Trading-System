@@ -296,8 +296,9 @@ environment and checks its lock (`.github/workflows/build.yml`).
 - **`.claude/settings.local.json`** still allows the commands of the deleted package; it is Deba's permission file to edit.
 
 - The live run's strategies run in the run's own process, so their code can reach the review's objects. After each session the run
-  parses the accepted account again from `risk.sqlite`, works out the facts and the caps again and checks the NAV, so limits changed in
-  memory have no effect on that portfolio or the next. Not closed: code that replaces functions of the running program (the review itself),
+  parses the accepted account again from `risk.sqlite`, works out the facts and the caps again and checks the NAV, and it writes the
+  holdings, the book and the NAV row as they were before the session, so limits or holdings changed in memory have no effect on that
+  portfolio's review or signal file, or on the next. Not closed: code that replaces functions of the running program (the review itself),
   that keeps a thread alive past its session, or that writes to `RISK_HOME`. Only a process of its own for each session, handing over its
   decision as data, closes those. Until then the code fingerprint you accept is the guard: read a strategy's code before you accept it.
 

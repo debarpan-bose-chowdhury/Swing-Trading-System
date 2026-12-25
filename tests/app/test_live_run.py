@@ -515,6 +515,50 @@ class LimitsInMemory(LiveEnv):
         self.assertIn("FOUND:True", self.signals()["warnings"])
         self.assertEqual([{k: sig[k] for k in keys} for sig in (self.signals(), self.shadow_signals(), self.paper_signals("other.other"))], want)
 
+    def test_a_strategy_that_changes_its_holdings_in_memory_changes_no_position_in_the_file(self):
+        """N05, the gap left: score set every ctx.holdings' qty to 0 and the live file listed the positions at 0, status ok."""
+        self.holding()
+        self.account()
+        self.ok()
+        keys = ("positions", "nav", "untracked")
+        want = {k: self.signals()[k] for k in keys}
+        self.assertTrue(want["positions"] and all(p["qty"] > 0 for p in want["positions"]))
+        self.change_the_book()
+        self.ok(force=True)
+        self.assertIn("CHANGED", self.signals()["warnings"])
+        self.assertEqual({k: self.signals()[k] for k in keys}, want)
+
+    def test_the_shadow_starts_from_the_live_book_as_it_was_before_the_session(self):
+        self.holding()
+        with record.open_record("live") as r:
+            want = {t: p.qty for t, p in r.book().positions("strategy").items()}
+        self.assertTrue(want)
+        self.change_the_book()
+        self.ok()
+        self.assertEqual({p["ticker"]: p["qty"] for p in self.shadow_signals()["positions"]}, want)
+
+    def holding(self) -> None:
+        self.flows([("2026-01-01", "OPENING", 700000 - 2500)])
+        self.book([("XYZ", 10, 250.0, "2026-06-01")])
+
+    def change_the_book(self) -> None:
+        """tester's score changes every holding, book and NAV row it finds in memory; accepted."""
+        path = self.strategy_home() / "tester" / "strategy.py"
+        code = path.read_text(encoding="utf-8")
+        attack = """    def score(self, ctx, universe):
+        import gc
+        for h in ctx.holdings:
+            object.__setattr__(h, "qty", 0)
+        for o in gc.get_objects():
+            if type(o).__name__ == "Book" and o.parts["strategy"].positions:
+                o.parts["own"].positions["FAKE"] = o.parts["strategy"].positions.popitem()[1]
+            if type(o) is dict and type(o.get("positions_value")) is float and "twr_index" in o:
+                o["positions_value"] = 1.0
+        ctx.warn("CHANGED")
+"""
+        path.write_text(code.replace("    def score(self, ctx, universe):\n", attack), encoding="utf-8")
+        self.account()
+
     def test_an_account_accepted_again_during_the_run_stops_that_portfolio(self):
         """The review never runs under limits other than the ones the run started with."""
         self.account()
