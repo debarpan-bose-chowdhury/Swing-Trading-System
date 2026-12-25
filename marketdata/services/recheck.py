@@ -6,6 +6,8 @@ before they existed. It plans the changes and writes them only when told to.
 - NSE's list is read again: a split or bonus it names replaces what a lower source stored for the day, and a demerger the store never
   kept is added, measured from the stored bars.
 - One event stored under two dates (twins), and Yahoo's split factors near 1, are dropped.
+- A guess the news said nothing about while a source could not be asked is kept as it is and listed as unchecked: dropping it on no
+  answer would turn a real split into a fall. Run the recheck again once the news answers. (One dated twice is still dropped as a twin.)
 
 An action the portfolio has already recorded is not changed there: run the portfolio's verify and reconcile after it.
 """
@@ -33,16 +35,19 @@ log = logging.getLogger("marketdata.recheck")
 
 
 class Plan(NamedTuple):
-    """drops: (instrument_id, ex_date, kind); adds: actions; lines: one a change, for the owner to read."""
+    """drops: (instrument_id, ex_date, kind); adds: actions; lines: one a change, for the owner to read; unchecked: one a guess kept
+    because the news could not be asked about it."""
 
     drops: list[tuple[int, str, str]]
     adds: list[Action]
     lines: list[str]
+    unchecked: list[str]
 
 
 def plan(store: Store, listed: list[Action], order: list[str], ask: Callable[[Claim], Verdict]) -> Plan:
     """What to change (see the module docstring). listed: the splits, bonuses and demergers NSE lists; order: the corporateActions sources, best first."""
     drops, adds, lines, gone = [], [], [], set()  # gone: drops as a set
+    unchecked: dict[tuple[int, str, str], str] = {}
     names = _instruments(store)
     symbol = {iid: s for s, (iid, _) in names.items()}
     rows = store.action_frame(None, None, None)
@@ -90,7 +95,11 @@ def plan(store: Store, listed: list[Action], order: list[str], ask: Callable[[Cl
             drop(key, "the prices of an action a source lists")
             continue
         a = Action(symbol[iid], day, kind, size, None, source)
-        new, why = decide(a, ask(Claim(a.symbol, names[a.symbol][1], day, size)) if _value(store, iid, day) >= LIQUID_INR else None)
+        verdict = ask(Claim(a.symbol, names[a.symbol][1], day, size)) if _value(store, iid, day) >= LIQUID_INR else None
+        if verdict is not None and verdict.kind is None and verdict.failed:
+            unchecked[key] = f"keep  {a.symbol} {day} {kind} {size:g} ({source}): {verdict.line()}"
+            continue
+        new, why = decide(a, verdict)
         if new is a:
             continue
         drop(key, why)
@@ -111,7 +120,7 @@ def plan(store: Store, listed: list[Action], order: list[str], ask: Callable[[Cl
         for a in [a for a in adds if (names[a.symbol][0], a.ex_date, _group(a.kind)) == lose]:
             adds.remove(a)
             lines.remove(next(x for x in lines if x.startswith(f"add   {a.symbol} {a.ex_date} {a.kind} ")))
-    return Plan(drops, adds, lines)
+    return Plan(drops, adds, lines, [line for key, line in unchecked.items() if key not in gone])
 
 
 def run_recheck(cfg: dict, env: Mapping[str, str], now: datetime, *, apply: bool, sources: object = None,

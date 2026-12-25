@@ -26,5 +26,6 @@ gives no ratio, and lists nothing for a crash.
 
 - A real split under 2.5 that no source lists and no two papers mention is left out and named in the run's notes; `marketdata add-action`
   stores it.
-- When both sources are down, a price-only split under 2.5 is left out, not guessed.
+- When both sources are down, the update leaves a new price-only split under 2.5 out, not guessed; `marketdata recheck-actions`
+  keeps a stored one and lists it as unchecked.
 - An evening update asks the news only on a day with such a move, a few seconds a stock.

@@ -230,6 +230,20 @@ def test_recheck_drops_the_crash_keeps_the_split_and_finds_the_demerger(tmp_path
     assert [(a.symbol, a.source) for a in asked.adds] == [("S05", "news")]
 
 
+def test_recheck_keeps_a_guess_the_news_could_not_be_asked_about(tmp_path, cfg):
+    """A recheck run while Google refused the address dropped 50 stored splits on no answer at all; a real 1:2 split dropped so reads as
+    a 50% fall in every backtest. A guess the news could not be asked about now stays as it is and is listed as unchecked."""
+    market = market_with_fall(2.0)
+    stored(tmp_path, market, [Action("S05", DAY, "split", 2.0, None, "tape")]).close()
+    src = sources(market)
+    src["nse_site"].actions = lambda start, end, symbols: []
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    found = run_recheck(cfg, env, NOW, apply=True, sources=src, ask=lambda c: Verdict(None, 0.0, (), ("nse", "google")))
+    assert (found.drops, found.adds) == ([], [])
+    assert found.unchecked == ["keep  S05 2026-12-09 split 2 (tape): news: nothing found; not asked: nse, google"]
+    assert [a[1] for a in of(Store.open(tmp_path / "home", read_only=True))] == ["split"]
+
+
 def test_recheck_puts_nses_split_in_place_of_a_guess_and_leaves_the_owners(tmp_path):
     guess, own = Action("S05", DAY, "split", 2.5, None, "tape"), Action("S06", DAY, "split", 3.0, None, "owner")
     store = stored(tmp_path, market_with_fall(2.5), [guess, own])
