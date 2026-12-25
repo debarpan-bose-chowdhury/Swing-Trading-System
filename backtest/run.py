@@ -687,7 +687,8 @@ def _fmt(x) -> str:
 
 
 # --- check and main -----------------------------------------------------------------------------------------------------
-def check(overlays=(), sets=(), strategy: str | None = None, account: str | None = None, settings: str | None = None) -> int:
+def check(overlays=(), sets=(), strategy: str | None = None, account: str | None = None, settings: str | None = None,
+          start: str | None = None, end: str | None = None) -> int:
     """Validate everything a run and a compare would use (a run's validate() included); report where the holdout starts. No network,
     no writes. Exit 3 when an upstream input is missing (as the run would), else 1 on a failed check."""
     notes = []
@@ -701,7 +702,7 @@ def check(overlays=(), sets=(), strategy: str | None = None, account: str | None
                 raise ValueError(f"{ov}: {e}") from e
         run_setup = config.setup(cfg)
         md = bt_data.open_market()
-        plan = validate(cfg, None, None, md=md)
+        plan = validate(cfg, start, end, md=md)  # --start and --end as the run would check them
         if not cfg["tax"]["confirmed"]:
             notes.append("tax schedule is a draft: set tax.confirmed once you have verified it")
         hs, pinned = holdout_of(cfg).peek_start(plan.data_end)
@@ -759,7 +760,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as done:  # --help exits 0, a usage error 1 (app.cli.parser); main returns the code, as hpo.run's does
         return done.code if isinstance(done.code, int) else cli.FAILED
     if args.check:
-        return check(args.overlay, args.set, args.strategy, args.account, args.settings)
+        return check(args.overlay, args.set, args.strategy, args.account, args.settings, args.start, args.end)
     try:
         if args.compare is not None:
             if args.open_holdout or args.reopen_holdout:

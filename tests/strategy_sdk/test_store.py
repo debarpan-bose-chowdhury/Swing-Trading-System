@@ -74,6 +74,7 @@ def test_a_portfolio_name_that_is_not_a_plain_file_name_is_refused(store, name):
 
 @pytest.mark.parametrize("raw, message", [
     ("{not json", "cannot be read"),
+    ("[" * 100_000 + "]" * 100_000, r"live\.json: cannot be read \(nested too deeply\)"),
     ("[]", "not a saved strategy memory"),
     (json.dumps({"schema": 2}), "not a saved strategy memory"),
 ])

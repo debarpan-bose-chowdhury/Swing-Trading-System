@@ -21,7 +21,7 @@ from marketdata.errors import Busy
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store import sqlite as pstore
-from tests.app.daily_helpers import DailyEnv
+from tests.app.daily_helpers import DailyEnv, settings
 from tests.app.live_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
@@ -435,6 +435,16 @@ class EvaluateStageTests(JournalEnv, DailyEnv):
         write_status(self.cfg, self.go(force=True), self.now)
         self.assertEqual(len(pd.read_csv(self.risk / "nav/positions_daily.csv")), 1)
         self.assertTrue(self.go().quiet)
+
+    def test_a_day_whose_strategy_check_failed_is_evaluated_and_named(self):
+        """The run writes the day with status check_failed (no strategy orders, positions valued): the evaluation takes it."""
+        self.account(values={"values/tester_daily.json": settings(fail=True)})
+        self.assertEqual(self.run_risk(force=True).status(), "partial")
+        self.assertEqual(json.loads((self.risk / "signals/signals_2026-09-25.json").read_text())["status"], "check_failed")
+        report = self.go()
+        self.assertEqual(report.status(), "ok", report.error)
+        self.assertEqual(list(pd.read_csv(self.risk / "nav/positions_daily.csv").ticker), ["XYZ"])
+        self.assertIn("The live strategy's check failed on 2026-09-25 (SECTION_ERROR): no strategy orders that day", report.lines)
 
     def test_waits_until_run_has_written_signals(self):
         (self.risk / "signals/signals_2026-09-25.json").unlink()

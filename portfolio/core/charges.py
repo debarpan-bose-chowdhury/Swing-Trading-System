@@ -12,16 +12,17 @@ group's charge exactly.
 """
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from numbers import Real
 
 RATES = ("sttPct", "nseTxnPct", "ipftPct", "sebiPct", "stampBuyPct", "gstPct", "dpSellInr", "dpGstPct")
 BROKERAGE = ("flatInr", "pct", "minInr")
 
 
-def check_costs(c: object, where: str) -> None:
+def check_costs(c: object, where: str, groups: Iterable[str] | None = None) -> None:
     """The cost model (costs.json's costs block, after any overlay): every rate and brokerage key present as a finite number of 0 or more,
-    slippageBpsPerSide an object of numbers of 0 or more, asOf text, nothing else. ValueError naming `where` and every faulty key, so
+    each rate in percent (a key ending in Pct, and brokerage.pct) below 1 (100%), slippageBpsPerSide an object of numbers of 0 or more
+    with one for each size group in groups (when given), asOf text, nothing else. ValueError naming `where` and every faulty key, so
     a bad rate stops the run instead of feeding sizing, simulated fills and the risk review."""
     if not isinstance(c, Mapping):
         raise ValueError(f"{where}: the cost model must be an object")
@@ -30,6 +31,8 @@ def check_costs(c: object, where: str) -> None:
     def number(key: str, v: object) -> None:
         if isinstance(v, bool) or not isinstance(v, Real) or not (math.isfinite(v) and v >= 0):
             bad.append(f"{key}={v!r} (a finite number of 0 or more)")
+        elif key.lower().endswith("pct") and v >= 1:
+            bad.append(f"{key}={v!r} (a rate below 1, which is 100%)")
 
     for k in RATES:
         number(k, c.get(k)) if k in c else bad.append(f"{k} missing")
@@ -46,6 +49,7 @@ def check_costs(c: object, where: str) -> None:
     else:
         for k, v in sl.items():
             number(f"slippageBpsPerSide.{k}", v)
+        bad += [f"slippageBpsPerSide.{g} missing (bps for every size group)" for g in (groups or ()) if g not in sl]
     if "asOf" in c and not isinstance(c["asOf"], str):
         bad.append(f"asOf={c['asOf']!r} (a date as text)")
     bad += [f"{k}: unknown key" for k in c if k not in (*RATES, "brokerage", "slippageBpsPerSide", "asOf")]

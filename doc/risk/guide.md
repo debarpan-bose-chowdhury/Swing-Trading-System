@@ -187,7 +187,10 @@ copy %STRATEGY_HOME%\momentum_rotation\settings\vol_adjusted_monthly.json %RISK_
 ```
 
 `accept` also records the code fingerprint of every strategy the account names (Strategy SDK ADR 0003): an edit to a strategy's
-folder in `STRATEGY_HOME` stops the run, naming the strategy, until you accept again.
+folder in `STRATEGY_HOME` stops the run, naming the strategy, until you accept again. Before it asks, it loads each entry with its
+values file as the daily run will, through the Strategy SDK, and refuses (nothing recorded) a strategy that does not import or
+whose own setup fails, settings it does not allow, another strategy's values file, or a pin its version does not match. A `since`
+after today is accepted with a note: the run stops on each day before it.
 
 ## 7. Commands
 
@@ -206,7 +209,7 @@ uv run --project risk python -m risk show-limits --portfolio momentum_rotation.v
 | Command | What it does | Exit 0 | Exit 1 |
 |---|---|---|---|
 | `check` (or `--check`) | Reads RISK_HOME, account.json and its values files as a run reads them; no network, no writes. Says whether the files are the accepted version | the files read (accepted or not: it says which) | a file does not read, RISK_HOME refused, the record does not verify |
-| `accept` | Checks the files, prints the change against the last accepted version (a diff per changed file), asks `Type yes to accept:` and records them as the next version. There is no flag that skips the question | accepted, or nothing to accept | anything but `yes`, a file refused (nothing recorded), the record does not verify, or another accept was recorded since the diff was shown |
+| `accept` | Checks the files and loads each entry as the daily run will, prints the change against the last accepted version (a diff per changed file), asks `Type yes to accept:` and records them as the next version. There is no flag that skips the question | accepted, or nothing to accept | anything but `yes`, a file refused (nothing recorded), the record does not verify, or another accept was recorded since the diff was shown |
 | `status` | The accepted version in force, when it was accepted, whether the files still match it, whether the record verifies, the live and paper strategies and the trading state. `--json`: one object with `home`, `acceptedVersion`, `acceptedAt`, `verified`, `filesMatch`, `live`, `paper`, `tradingState` | always, even when the files changed | RISK_HOME refused |
 | `verify` | Walks the record's hash chains, checks its triggers, and that the files are the last accepted version | the record verifies and the files match | a problem, one line each |
 | `show-limits [--portfolio NAME]` | The accepted limits for `live` (default) or a paper strategy, one per line. The rupee figures of the day are in the signal file's `limits` | shown | nothing accepted, or no such portfolio |

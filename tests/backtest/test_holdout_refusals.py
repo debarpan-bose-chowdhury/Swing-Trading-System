@@ -59,6 +59,7 @@ ROWS = {  # id: (argv given the world, exit code, text in stderr)
     "D13-5 overlay not JSON": (lambda w: ["--overlay", "bad.json"], 1, "bad.json: invalid JSON: Expecting value (line 1 column 10)"),
     "D13 overlay folder": (lambda w: ["--overlay", "dup"], 1, "dup: a folder, not a file"),
     "D12-1 check without a market data store": (lambda w: without_store(["--check"]), 3, "no market data store at "),
+    "PR39-D17 check with a start after the data": (lambda w: ["--check", "--start", "2099-01-01"], 1, "no sessions between 2099-01-01 and"),
     **{f"D14 --workers {n}": (lambda w, n=n: ["--compare", "backtest/config/ablate/no_stops.json", "--workers", n], 1,
                               f"argument --workers: '{n}' is not a whole number from 1 to 8") for n in ("0", "-1", "9", "99")},
 }

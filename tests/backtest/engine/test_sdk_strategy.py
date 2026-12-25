@@ -70,6 +70,9 @@ def test_a_backtest_market_gives_only_the_index_and_universe_it_loaded():
     with pytest.raises(ValueError, match="builds only 'cap_buckets'"):
         market.universe(UNIVERSE_KIND, {"top": 5}, "2024-01-01")
     assert market.universe(UNIVERSE_KIND, {}, "2024-01-01") == {"LargeCap": ["A", "B"]}
+    closes = pd.Series([1.0, 2.0], index=pd.DatetimeIndex(["2007-09-17", "2007-09-18"]))
+    assert PitMarket(SimpleNamespace(index_closes=lambda: closes, panels=view.panels), SimpleNamespace(series={})).first_day() == "2007-09-17"
+    assert PitMarket(SimpleNamespace(index_closes=lambda: closes[:0], panels=view.panels), SimpleNamespace(series={})).first_day() is None
 
 
 def test_a_backtest_market_refuses_any_read_past_the_session():

@@ -1,16 +1,17 @@
 """A strategy's fingerprint (design S11): sha256 over every file in its folder, so an edited strategy is told apart from the one
 risk accept recorded. Paths are relative and in / form, sorted, so the same files give the same fingerprint on Windows and Linux.
 
-Left out: Python's cache folders (__pycache__) and names starting with a dot (editor and system files). Every other file counts,
-a stray .pyc included. A link or a Windows junction that leads out of the folder is refused: the fingerprint must cover all the
-code the strategy runs (the SDK imports a strategy from its .py source only)."""
+Left out: Python's cache folders (__pycache__) and a .git folder (version control's own records, which change on every fetch).
+Every other file counts, dot-files and a stray .pyc included: code a strategy reads from any of them is under the lock. A link
+or a Windows junction that leads out of the folder is refused: the fingerprint must cover all the code the strategy runs (the
+SDK imports a strategy from its .py source only)."""
 
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
 
-SKIPPED_DIRS = frozenset({"__pycache__"})
+SKIPPED_DIRS = frozenset({"__pycache__", ".git"})
 CHUNK = 1 << 20
 
 
@@ -22,7 +23,7 @@ def files(folder: str | Path) -> list[Path]:
     out = []
     for p in root.rglob("*"):
         rel = p.relative_to(root)
-        if any(part.startswith(".") or part in SKIPPED_DIRS for part in rel.parts):
+        if any(part in SKIPPED_DIRS for part in rel.parts):
             continue
         if (p.is_symlink() or _is_junction(p)) and not p.resolve().is_relative_to(root):
             raise ValueError(f"{rel.as_posix()} links outside the strategy folder ({p.resolve()})")

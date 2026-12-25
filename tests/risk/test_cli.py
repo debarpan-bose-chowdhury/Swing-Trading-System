@@ -3,9 +3,11 @@ the table (0 done, 1 failed or refused)."""
 
 import io
 import json
+import re
 import sqlite3
 import sys
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +15,7 @@ from risk import cli
 from risk.home import current_files
 from risk.store.sqlite import FILE, RiskStore
 from tests.cli_run import tree
-from tests.risk.homes import edit_account, make_home, make_strategies
+from tests.risk.homes import edit_account, make_home, make_strategies, simple_values
 
 
 @pytest.fixture
@@ -41,6 +43,33 @@ def versions(home):
     with RiskStore.open(home) as store:
         current = store.accepted()
     return 0 if current is None else current.version_no
+
+
+@pytest.mark.parametrize("change, problem", [
+    (lambda home, sh: (home / "values" / "simple.json").write_text(json.dumps(simple_values(999)), encoding="utf-8"),
+     r"paper\[0\]: simple \(values/simple\.json \(paper\[0\]\)\): lookback_days: 999 is outside 5\.\.400"),
+    (lambda home, sh: edit_account(home, paper=[{"strategy": "simple", "pin": "0.4.x", "values": "values/simple.json", "startCapitalInr": 100000}]),
+     r"paper\[0\]\.pin 0\.4\.x does not match simple version 0\.3\.0"),
+    (lambda home, sh: (sh / "simple" / "strategy.py").write_text("import not_a_module\n", encoding="utf-8"),
+     r"paper\[0\]: simple: strategy\.py does not import \(ModuleNotFoundError"),
+    (lambda home, sh: (home / "values" / "simple.json").write_text(json.dumps({"strategy": "live_rules", "params": {}}), encoding="utf-8"),
+     r"paper\[0\]: .*is for 'live_rules', not simple"),
+])
+def test_accept_refuses_an_entry_the_daily_run_would_refuse(home, env, monkeypatch, capsys, change, problem):
+    """Accept loads each entry as the daily run will, before the question: settings out of range, a pin the version does not
+    match, a strategy that does not import and another strategy's values file are refused, and nothing is recorded."""
+    change(home, Path(env["STRATEGY_HOME"]))
+    assert accept(env, monkeypatch) == 1
+    captured = capsys.readouterr()
+    assert "account.json refused: the daily run would not run these entries; nothing recorded" in captured.err
+    assert re.search(problem, captured.err), captured.err
+    assert cli.PROMPT not in captured.out and versions(home) == 0
+
+
+def test_accept_notes_a_since_after_today(home, env, monkeypatch, capsys):
+    edit_account(home, live={"strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": "2099-01-01"})
+    assert accept(env, monkeypatch) == 0
+    assert "note: live_rules.live_rules since 2099-01-01 is after today: the daily run stops on each day before it until then" in capsys.readouterr().out
 
 
 def test_the_first_accept_shows_the_whole_file_and_records_version_1_on_yes(home, env, monkeypatch, capsys):
@@ -72,7 +101,7 @@ def test_only_exactly_yes_accepts(home, env, monkeypatch, capsys, text):
 
 def test_yes_after_a_change_records_version_2(home, env, monkeypatch, capsys):
     assert accept(env, monkeypatch) == 0
-    (home / "values" / "simple.json").write_text(json.dumps({"lookbackDays": 126}), encoding="utf-8")
+    (home / "values" / "simple.json").write_text(json.dumps(simple_values(126)), encoding="utf-8")
     assert accept(env, monkeypatch) == 0
     out = capsys.readouterr().out
     assert "+++ values/simple.json (current)" in out and "accepted version 2" in out
@@ -178,6 +207,37 @@ def test_check_is_0_and_says_whether_the_files_are_accepted(home, env, monkeypat
     assert "check ok" in capsys.readouterr().out
 
 
+def test_check_warns_on_a_do_not_trade_symbol_the_store_never_listed(home, env, monkeypatch, capsys):
+    """A misspelt doNotTrade symbol blocks nothing: check names it (or says it could not look, with no store)."""
+    from risk.adapters import marketdata as md_adapter
+
+    assert cli.main(["check"], env=env) == 0
+    assert "doNotTrade: empty" in capsys.readouterr().out
+    edit_account(home, doNotTrade=["INFY", "RELIANSE"])
+    monkeypatch.setattr(md_adapter, "unknown_symbols", lambda symbols: ["RELIANSE"])
+    assert cli.main(["check"], env=env) == 0
+    assert ("warning: doNotTrade names RELIANSE, which the market data store has never listed: check the spelling"
+            in capsys.readouterr().out)
+    monkeypatch.setattr(md_adapter, "unknown_symbols", lambda symbols: [])
+    assert cli.main(["check"], env=env) == 0
+    assert "doNotTrade: 2 symbols, each known to the market data store" in capsys.readouterr().out
+
+    def no_store(symbols):
+        raise cli.Refused("the market data store does not open (FileNotFoundError): the symbols were not checked")
+
+    monkeypatch.setattr(md_adapter, "unknown_symbols", no_store)
+    assert cli.main(["check"], env=env) == 0
+    assert "doNotTrade: the market data store does not open (FileNotFoundError)" in capsys.readouterr().out
+
+
+def test_verify_names_a_strategy_code_change(home, env, monkeypatch, capsys):
+    accept(env, monkeypatch)
+    (Path(env["STRATEGY_HOME"]) / "simple" / "strategy.py").write_text("# edited\n", encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["verify"], env=env) == 0
+    assert "strategy code: simple: its code changed since accepted version 1" in capsys.readouterr().out
+
+
 def test_check_after_accept_writes_nothing(home, env, monkeypatch, capsys):
     accept(env, monkeypatch)
     before = tree(home)
@@ -211,12 +271,21 @@ def test_show_limits_prints_the_accepted_static_limits(home, env, monkeypatch, c
     assert cli.main(["show-limits"], env=env) == 0
     out = capsys.readouterr().out
     for line in ("portfolio: live (live_rules 1.0.x)", "trading state: active", "drawdown: cushion, max drawdown 30%, multiplier 3.33",
-                 "heat cap: 12% of NAV", "minimum new order: lower of ₹25,000 and 3% of NAV", "name cap: LargeCap 10%, MidCap 8%, SmallCap 6%",
+                 "heat cap: 12% of NAV", "minimum new order: lower of Rs 25,000 and 3% of NAV", "name cap: LargeCap 10%, MidCap 8%, SmallCap 6%",
                  "max order: none", "NAV-based rupee figures"):
         assert line in out, line
     assert cli.main(["show-limits", "--portfolio", "simple.simple"], env=env) == 0
     out = capsys.readouterr().out
-    assert "portfolio: simple.simple (paper, simple 0.3.x)" in out and "start capital: ₹100,000" in out
+    assert "portfolio: simple.simple (paper, simple 0.3.x)" in out and "start capital: Rs 100,000" in out
+
+
+def test_status_and_show_limits_print_in_windows_cp1252(home, env, monkeypatch, capsys):
+    """Windows writes a pipe or a file in cp1252, which has no rupee sign: every line must encode there."""
+    accept(env, monkeypatch)
+    capsys.readouterr()
+    for args in (["status"], ["show-limits"], ["show-limits", "--portfolio", "simple.simple"]):
+        assert cli.main(args, env=env) == 0
+        capsys.readouterr().out.encode("cp1252")
 
 
 def test_show_limits_refuses_an_unknown_portfolio_or_nothing_accepted(home, env, monkeypatch, capsys):

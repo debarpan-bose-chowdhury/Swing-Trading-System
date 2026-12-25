@@ -11,6 +11,7 @@ from app.live.market_port import FIELDS, INDEX_MAX_GAP, INDEX_NAME, LiveMarket
 from app.shared import market
 from backtest.data import BENCHMARK_MAX_GAP
 from marketdata.core.models import Action
+from strategy_sdk.core.errors import LookaheadRefused
 from tests.app.live_helpers import bars
 from tests.app.store_helpers import make_store, weekdays
 
@@ -97,3 +98,18 @@ def test_a_stock_the_store_does_not_hold_is_an_empty_frame(md):
     assert p.bars("NOPE", None, DAY).empty
     assert p.panel("close", ["NOPE"], DAYS[-3], DAY)["NOPE"].isna().all()
     assert isinstance(p.panel("close", ["NOPE"], DAYS[-3], DAY), pd.DataFrame)
+
+
+def test_a_read_past_the_run_day_is_refused(md):
+    """A replay of an earlier day must not see a later one, even when a strategy calls the port itself (ctx._market): every read
+    past the run day is LookaheadRefused, as the backtest's port refuses it."""
+    earlier = LiveMarket(md, DAYS[-3], {"LargeCap": ["AAA"]}, market.calendar(md))
+    for read, what in ((lambda: earlier.bars("AAA", None, DAY), "bars AAA"), (lambda: earlier.panel("close", ["AAA"], None, DAY), "panel close"),
+                       (lambda: earlier.index_closes(INDEX_NAME, None, DAY), f"index {INDEX_NAME}")):
+        with pytest.raises(LookaheadRefused, match=f"{what}: asked up to {DAY}, after the run day {DAYS[-3]}"):
+            read()
+    assert str(earlier.bars("AAA", None, DAYS[-3]).index[-1])[:10] == DAYS[-3]
+
+
+def test_the_first_day_is_the_stores_first_benchmark_close(md):
+    assert port(md).first_day() == DAYS[0]

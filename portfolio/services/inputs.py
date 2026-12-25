@@ -83,6 +83,8 @@ def _number(path: Path, n: int, col: str, text: str, whole: bool = False, positi
 def _day(path: Path, n: int, col: str, text: str, today: str | None = None) -> str:
     try:
         d = date.fromisoformat(text)
+        if d.isoformat() != text:  # Python also reads 20260602 and 2026-W23-2: only the one written form is a date here
+            raise ValueError(text)
     except ValueError:
         raise ValueError(f"{path}: row {n}: {col} {text!r} is not a date (YYYY-MM-DD)") from None
     if today is not None and d.isoformat() > today:

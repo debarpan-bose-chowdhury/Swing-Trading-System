@@ -131,6 +131,8 @@ def _parsed(path: Path, text: bytes) -> object:
         raise ValueError(f"{path}: {error.args[0]}: named twice in one object") from None
     except json.JSONDecodeError as error:
         raise ValueError(f"{path}: invalid JSON: {error.msg} (line {error.lineno} column {error.colno})") from None
+    except RecursionError:
+        raise ValueError(f"{path}: invalid JSON: nested too deeply") from None
     except UnicodeDecodeError as error:
         raise ValueError(f"{path}: not UTF-8 text ({error.reason})") from None
 

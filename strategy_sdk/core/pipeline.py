@@ -52,7 +52,7 @@ def run_session(strategy: Strategy, ctx: SessionContext, data_status: str | None
             raise
         except LookaheadRefused as e:
             checks.fail("LOOKAHEAD", f"session: {e}")
-        except Exception as e:  # noqa: BLE001 - a failed day, never a crash of every strategy after this one
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - a failed day, never a crash of every strategy after this one (sys.exit too)
             checks.fail("SESSION_ERROR", f"{type(e).__name__}: {e}")
     except StrategyCheckFailed as e:
         ctx.state.clear()
@@ -153,7 +153,7 @@ class _Sections:
             self.checks.fail("SECTION_ERROR", f"{name}: {e.check}: {e.detail}")
         except LookaheadRefused as e:
             self.checks.fail("LOOKAHEAD", f"{name}: {e}")
-        except Exception as e:  # noqa: BLE001 - any failure inside a strategy's own code is that strategy's failed day
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - any failure inside a strategy's own code (sys.exit too) is its failed day
             self.checks.fail("SECTION_ERROR", f"{name}: {type(e).__name__}: {e}")
         finally:
             self.durations[name] = round(time.perf_counter() - start, 6)

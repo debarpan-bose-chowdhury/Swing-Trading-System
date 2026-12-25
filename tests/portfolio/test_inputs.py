@@ -32,6 +32,8 @@ def test_cash_flows_each_row_once_and_dividend_refused(tmp_path):
     ("date,type,amount\n2026-09-01,OPENING,1\n", "missing column"),
     ("date,type,amount_inr,note\n2026-09-01,OPENING,abc,x\n", "row 2: amount_inr 'abc' is not a number"),
     ("date,type,amount_inr,note\n2026-31-01,OPENING,1,x\n", "row 2: date"),
+    ("date,type,amount_inr,note\n20260602,OPENING,1,x\n", "row 2: date '20260602' is not a date \\(YYYY-MM-DD\\)"),
+    ("date,type,amount_inr,note\n2026-W23-2,OPENING,1,x\n", "row 2: date '2026-W23-2' is not a date"),
     ("date,type,amount_inr,note\n2099-01-01,OPENING,1,x\n", "in the future"),
     ("date,type,amount_inr,note\n2026-09-01,DEPOSIT,1,x\n", "exactly one OPENING"),
     ("date,type,amount_inr,note\n2026-09-01,OPENING,1,x\n2026-09-01,OPENING,1,x\n", "repeats an earlier row"),

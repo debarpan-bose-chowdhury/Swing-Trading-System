@@ -673,6 +673,14 @@ READERS = [pytest.param(fileio.read_json, id="app.fileio"), pytest.param(portfol
            pytest.param(lambda p: fileio.read_json_inside(p, p.parent, p.parent), id="app.read_json_inside")]
 
 
+@pytest.mark.parametrize("read", [*READERS, pytest.param(marketdata_files.read_json, id="marketdata.files")])
+def test_json_nested_too_deeply_is_named(read, tmp_path):
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"deep\.json: invalid JSON: nested too deeply"):
+        read(deep)
+
+
 @pytest.mark.parametrize("read", READERS)
 def test_a_json_file_that_cant_be_read_or_isnt_text_is_named(read, tmp_path, monkeypatch):
     latin, held = tmp_path / "latin.json", tmp_path / "held.json"

@@ -9,6 +9,7 @@ import dataclasses
 import json
 import os
 import shutil
+import threading
 from unittest.mock import patch
 
 from app.live import run
@@ -132,9 +133,30 @@ class AccountGate(LiveEnv):
         self.account(live={"strategy": "tester", "pin": "1.1.x", "values": LIVE_VALUES, "since": None})
         self.assert_refused(r"live\.pin 1\.1\.x does not match tester version 1\.0\.0")
 
-    def test_a_paper_pin_that_does_not_match_stops_the_run_before_anything_is_written(self):
-        self.account(paper=[{"strategy": "tester", "pin": "0.4.x", "values": "values/tester_monthly.json", "startCapitalInr": 100000}])
-        self.assert_refused(r"paper\[0\]\.pin 0\.4\.x does not match tester version 1\.0\.0")
+    def test_a_paper_entry_that_does_not_load_fails_alone_and_the_live_signals_are_written(self):
+        """A paper entry whose pin does not match, whose strategy does not import or whose own setup raises fails that entry only:
+        the live signals (and their RISK_* sells) are written, the run is partial and names the entry; --check names it too."""
+        self.other_strategy("broken")
+        (self.strategy_home() / "broken" / "strategy.py").write_text(
+            (self.strategy_home() / "broken" / "strategy.py").read_text(encoding="utf-8").replace(
+                "from strategy_sdk import", "import not_a_module  # noqa: F401\nfrom strategy_sdk import", 1), encoding="utf-8")
+        self.other_strategy("setup")
+        with (self.strategy_home() / "setup" / "strategy.py").open("a", encoding="utf-8") as f:
+            f.write("\n\ndef _broken(self, params=None):\n    raise KeyError('x')\n\n\nTester.__init__ = _broken\n")
+        self.account(paper=[{"strategy": "tester", "pin": "0.4.x", "values": "values/tester_monthly.json", "startCapitalInr": 100000},
+                            {"strategy": "broken", "pin": "1.0.x", "values": "values/broken.json", "startCapitalInr": 100000},
+                            {"strategy": "setup", "pin": "1.0.x", "values": "values/setup.json", "startCapitalInr": 100000}],
+                     values={"values/tester_monthly.json": settings(), "values/broken.json": {"strategy": "broken", "params": {}},
+                             "values/setup.json": {"strategy": "setup", "params": {}}})
+        report = self.run_risk()
+        self.assertEqual((report.status(), self.signals()["status"]), ("partial", "ok"))
+        text = "\n".join(report.lines)
+        self.assertRegex(text, r"Paper tester\.tester_monthly: FAILED \(account\.json paper\[0\]\.pin 0\.4\.x does not match tester version 1\.0\.0")
+        self.assertRegex(text, r"Paper broken\.broken: FAILED \(account\.json paper\[1\]: broken: strategy\.py does not import "
+                               r"\(ModuleNotFoundError")
+        self.assertRegex(text, r"Paper setup\.setup: FAILED \(account\.json paper\[2\]: setup: building it with its settings failed")
+        with self.assertRaisesRegex(ValueError, r"Paper tester\.tester_monthly: FAILED"):
+            run.check_config(self.cfg, NOW)
 
     def test_an_account_changed_after_the_days_signal_was_written_still_stops_the_run(self):
         """The account check comes before the done-day check: a rerun of a day already done sends the mail line too."""
@@ -371,6 +393,62 @@ class Review(LiveEnv):
         self.assertAlmostEqual(room.heat_room_inr, 0.12 * room.base_inr - heat_before, places=2)
         review = self.signals()["limits"]
         self.assertLess(review["heatRoomInr"], room.heat_room_inr)  # today's lower stops: more heat in use, less room
+
+    def test_a_session_that_hangs_is_stopped_and_the_run_goes_on(self):
+        """A live session that never returns is stopped at the limit: that day's strategy check fails (no strategy orders, the
+        risk sells still go out), the shadow and the rest of the run go on, and the strategy's thread reads nothing more."""
+        release, reads = threading.Event(), []
+
+        def hang(runner, ctx, *a, **kw):
+            if runner.portfolio != "live":
+                return real(runner, ctx, *a, **kw)
+            while not release.is_set():
+                try:
+                    ctx.bars("ABC", days=5)
+                    reads.append("ok")
+                except RuntimeError as e:
+                    reads.append(str(e))
+                release.wait(0.05)
+
+        real = sdk.SessionRunner.session
+        try:
+            with patch.object(run, "SESSION_LIMIT_S", 0.5), patch.object(sdk.SessionRunner, "session", hang):
+                report = self.run_risk()
+            sig = self.signals()
+            self.assertEqual((report.status(), sig["status"], sig["strategyCheck"]["check"]), ("partial", "check_failed", "SESSION_ERROR"))
+            self.assertEqual(sig["strategyCheck"]["detail"], "the session ran past its 0.5-second limit and was stopped")
+            self.assertEqual(self.shadow_signals()["status"], "ok")
+            release.wait(0.3)
+            self.assertEqual(reads[-1], "this session was stopped at its time limit")
+        finally:
+            release.set()
+
+    def test_a_keyboard_interrupt_or_a_thread_a_strategy_starts_never_ends_or_holds_the_run(self):
+        started = []
+
+        def stops(runner, ctx, *a, **kw):
+            started.append(threading.Thread(target=lambda: None))  # made in the session's thread: a daemon, as that thread is
+            raise KeyboardInterrupt
+
+        with patch.object(sdk.SessionRunner, "session", stops):
+            report = self.run_risk()
+        self.assertEqual((report.status(), self.signals()["strategyCheck"]["detail"]), ("partial", "KeyboardInterrupt raised by the strategy"))
+        self.assertTrue(all(t.daemon for t in started))
+
+    def test_an_unreadable_shadow_signal_file_is_named_and_the_run_is_partial(self):
+        """Thursday's shadow signal file is damaged before Friday's run: its orders would silently never fill, so the shadow fails
+        naming the file, the run is partial, and the live signals are written."""
+        now = self.set_day(THURSDAY)
+        self.surveillance(day=THURSDAY)
+        self.ok(now=now)
+        damaged = self.risk / "shadow" / "signals" / f"signals_{THURSDAY}.json"
+        damaged.write_text('{"asOf": "2026-09-24", "actions": [', encoding="utf-8")
+        now = self.set_day(FRIDAY)
+        self.surveillance()
+        report = self.run_risk(now=now)
+        self.assertEqual((report.status(), self.signals()["status"]), ("partial", "ok"))
+        self.assertTrue(any(line.startswith(f"Shadow: FAILED (ValueError: {damaged} cannot be read, so its orders would never be filled")
+                            for line in report.lines), report.lines)
 
     def test_the_memory_and_signal_file_come_after_the_record_so_a_failed_write_is_redone(self):
         """The record first, then the memory, then the signal file (its presence marks the day done). A failure after the record
@@ -620,6 +698,16 @@ class Paper(LiveEnv):
         self.ok(force=True)
         with record.open_record(self.PORTFOLIO) as paper:
             self.assertEqual(len([e for e in paper.events() if e.key == "OPEN"]), 1)
+
+    def test_a_changed_start_capital_is_named_and_the_opening_amount_kept(self):
+        self.ok()
+        self.account(paper=[self.PAPER | {"startCapitalInr": 250000}], values={"values/tester_monthly.json": settings(top_n=1)})
+        report = self.ok(force=True)
+        self.assertIn("Paper tester.tester_monthly: startCapitalInr is 250,000 in account.json, but the portfolio was opened with 100,000 "
+                      "and keeps it (a new start capital needs a new paper entry)", report.lines)
+        self.assertIn("PAPER_START_CAPITAL_CHANGED:250000", self.paper_signals("tester.tester_monthly")["warnings"])
+        with record.open_record(self.PORTFOLIO) as paper:
+            self.assertEqual([e.get("amount") for e in paper.events() if e.key == "OPEN"], [100000.0])
 
     def test_paper_buys_follow_its_own_settings_sized_and_reviewed_on_its_own_capital(self):
         self.ok()
