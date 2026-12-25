@@ -112,7 +112,10 @@ md import-tri <path to the CSV>
 ```
 
 The CSV needs a `Date` column and a `Total Returns Index` or `Close` column. A file with an unreadable date, a missing or
-non-positive close, or two different closes on one date (an exact repeated row is dropped) is refused and nothing is stored.
+non-positive close, or two different closes on one date (an exact repeated row is dropped) is refused and nothing is stored. So is
+one that is not the index's total return: a price index file (`Open`, `High`, `Low` and `Close`, or the price index's own values),
+an `Index Name` other than the one asked for (`--name`, default `NIFTY 50`), a date after today, a value out of line with the price
+index of that day, or a jump of over 35% between neighbouring days (the store's included).
 A backtest run refuses a TRI with a gap of more than 5 sessions inside its span.
 
 Check the result:

@@ -277,6 +277,7 @@ def _clear_refusal(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], 
 def _import_tri(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     from marketdata.providers.niftyindices import import_tri_csv
     from marketdata.services.run import next_run_id
+    from marketdata.services.tri_file import check_tri
     from marketdata.services.update import open_store
 
     if _no_store(cfg, env):
@@ -284,6 +285,7 @@ def _import_tri(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now
     df = import_tri_csv(args.csv, args.name)
     store = open_store(cfg, env)
     try:
+        check_tri(store, df, args.csv, now.astimezone(IST).date().isoformat())
         with store.hold(), store.write(None, next_run_id(store), kind="maintenance") as w:
             w.upsert_tri(df, source="niftyindices_csv")
     finally:

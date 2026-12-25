@@ -96,7 +96,9 @@ def test_tri_csv_import_matches_old(tmp_path):
         assert new.value.tolist() == OLD[name]["close"], name
         assert new.value.dtype == "float64" and set(new["index"]) == {"NIFTY 50"}, name  # always float (the old frame was int64 for whole numbers)
     assert sorted(OLD) == sorted(variants)
-    assert set(import_tri_csv(CSV, name="NIFTY BANK")["index"]) == {"NIFTY BANK"}
+    assert set(import_tri_csv(tmp_path / "close.csv", name="NIFTY BANK")["index"]) == {"NIFTY BANK"}  # the file names no index
+    with pytest.raises(ValueError, match="holds the index NIFTY 50, not NIFTY BANK"):  # N09: a file that does is held to it
+        import_tri_csv(CSV, name="NIFTY BANK")
 
 
 @pytest.mark.parametrize(

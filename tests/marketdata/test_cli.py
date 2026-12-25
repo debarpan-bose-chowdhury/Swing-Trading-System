@@ -212,15 +212,50 @@ def test_import_tri(tmp_path, capsys):
     home = tmp_path / "home"
     build(home, LAST)
     csv = tmp_path / "tri.csv"
-    csv.write_text('Date,Total Returns Index\n15 Dec 2026,"40,001.5"\n16 Dec 2026,40100.25\n', encoding="utf-8")
+    csv.write_text('Date,Total Returns Index\n11 Dec 2026,"40,001.5"\n14 Dec 2026,40100.25\n', encoding="utf-8")
     code, out = run(["import-tri", str(csv)], env_for(home, tmp_path), capsys)
     assert code == 0 and "2 value(s)" in out and "NIFTY 50" in out
     store = Store.open(home)
-    got = store.tri("NIFTY 50", "2026-12-15", None)
+    got = store.tri("NIFTY 50", "2026-12-11", None)
     store.close()
-    assert list(got.date) == ["2026-12-15", "2026-12-16"] and list(got.value) == [40001.5, 40100.25]
+    assert list(got.date) == ["2026-12-11", "2026-12-14"] and list(got.value) == [40001.5, 40100.25]
     code, out = run(["import-tri", str(tmp_path / "absent.csv")], env_for(home, tmp_path), capsys)
     assert code == 1 and "absent.csv" in out
+
+
+def history(store: Store):  # noqa: ANN201 - a frame
+    return store.tri("NIFTY 50", None, None)
+
+
+@pytest.mark.parametrize(
+    "text, reason",
+    [
+        ("Index Name,Date,Open,High,Low,Close\nNIFTY 50,14 Dec 2026,26000,26100,25900,26050\n", "this is the price index (Open, High, Low, Close)"),
+        ("Index Name,Date,Total Returns Index\nNIFTY BANK,14 Dec 2026,40000\n", "holds the index NIFTY BANK, not NIFTY 50"),
+        ("Date,Total Returns Index\n04 Jan 2030,40000\n", "2030-01-04 is in the future"),
+        ("Date,Total Returns Index\n14 Dec 2026,400\n", "NIFTY 50 of 400 on 2026-12-14 can't be its total return index: the price index closed at"),
+        ("PRICES", "these are the values of the price index NIFTY 50"),
+        ("JUMP", "one of them can't be right"),
+    ],
+)
+def test_import_tri_refuses_a_file_that_is_not_the_total_return_index(tmp_path, capsys, text, reason):
+    """N09: each was stored with exit 0 as the NIFTY 50 benchmark every backtest is judged against."""
+    home = tmp_path / "home"
+    build(home, LAST)
+    with Store.open(home) as store:
+        before = history(store)
+        ids = store.instruments("index")
+        price = store.bars(ids.instrument_id[ids.symbol == "NIFTY 50"].tolist(), None, None).tail(8)
+    if text == "PRICES":  # no Open, High and Low to give it away
+        text = "Date,Close\n" + "".join(f"{d},{c}\n" for d, c in zip(price.date, price.close, strict=True))
+    if text == "JUMP":  # within what the price index allows, but twice the days around it
+        text = f"Date,Total Returns Index\n{price.date.iloc[-3]},{price.close.iloc[-3] * 3}\n"
+    csv = tmp_path / "tri.csv"
+    csv.write_text(text, encoding="utf-8")
+    code, out = run(["import-tri", str(csv)], env_for(home, tmp_path), capsys)
+    assert code == 1 and "tri.csv: " in out and reason in out, out
+    with Store.open(home) as store:
+        assert history(store).equals(before)
 
 
 def test_verify_refuses_a_bad_number(tmp_path, capsys):

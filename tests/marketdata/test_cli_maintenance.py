@@ -8,7 +8,7 @@ from marketdata.storage.duckdb_store import DB_NAME, Store
 from tests.marketdata.fakes import FIRST, LAST
 from tests.marketdata.test_cli import build, env_for, run
 
-TRI_CSV = 'Date,Total Returns Index\n15 Dec 2026,"40,001.5"\n'
+TRI_CSV = 'Date,Total Returns Index\n14 Dec 2026,"40,001.5"\n'
 
 
 def refuse(home) -> None:
