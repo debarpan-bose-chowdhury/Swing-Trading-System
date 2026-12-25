@@ -210,6 +210,9 @@ go out, the other strategies carry on) and the email names the check:
 | `MISSING_STOP` | a buy without a stop, or with a stop not below its price |
 | `EMPTY_DECISION` | a rebalance day ends with no orders and nothing held, and no `cash_reason` |
 
+A strategy never ends the process: `os._exit` can't be caught as a failed check, so it fails the whole daily run (exit 1, a FAILED digest),
+the portfolios after it included.
+
 ## 11. Troubleshooting
 
 | You see | Do |

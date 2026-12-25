@@ -38,6 +38,9 @@ it is written last, after every portfolio, the digest and the HTML page. A run s
 the day unfinished, and the next run of the day keeps the portfolios already written and does the rest (shadow, paper entries,
 housekeeping, the page); --force reruns all of it.
 
+The command runs all this in a second process and waits for it (app.live.guard): a strategy's code that ends the process
+(os._exit, a crash) is a failed run, exit 1 with a digest, never a silent exit 0.
+
 Go-live (ADR portfolio-0013): when the accepted (label, version) differs from the record's current entry, it is recorded on its
 `since` when that is later than the current entry's day (or there is none), else on the run day (with a line saying so); a `since`
 after the run day stops the run before anything is written.
@@ -48,6 +51,7 @@ import hashlib
 import logging
 import re
 import shutil
+import sys
 import threading
 import uuid
 from collections import Counter
@@ -59,7 +63,7 @@ from time import monotonic, perf_counter
 
 from app import fileio
 from app.cli import Gate
-from app.live import shadow, surveillance
+from app.live import guard, shadow, surveillance
 from app.live import signal as live_signal
 from app.live.common import RETRY_MINUTES, SESSION_FINAL, Report, risk_dir, run_stage
 from app.live.market_port import INDEX_NAME, LiveMarket
@@ -317,6 +321,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
     same_nav(plan.portfolio, facts, row)
     caps = risk_api.caps(account, facts)  # the drawdown replay once, for both the room and the review
     runner = sdk.daily_runner(plan.loaded.strategy, plan.portfolio, plan.mode, saved)
+    env.log.info("%s: session of %s starts", plan.portfolio, plan.name)  # the last line of a run a strategy's code ended
     port = SessionPort(env.market)
     ctx = runner.context(asof, env.cal, port, held, book.cash, row["nav"], risk_api.limits(account, facts, caps), env.charges)
     for w in [*warnings, *(["NAV_JUMP"] if jump else []), *([saved.note] if saved.note else [])]:
@@ -587,6 +592,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     asof = iso(asof_d)
     report.keep = ("lastGoodAsOf",)
     report.block["asOf"] = asof
+    log.info("loading the account's strategies")
     try:  # before the done-day check below: an account, its settings or code changed or broken always stops with the mail line
         accepted = risk_api.accepted()
         home = sdk.home()
@@ -808,5 +814,10 @@ def digest(lead: Plan, sig: dict, notes: list[str]) -> list[str]:
     return lines + notes
 
 
+def work() -> None:
+    """The run itself, in the process app.live.guard starts for it."""
+    guard.finish(lambda: run_stage("run", run, check_config=check_config))
+
+
 if __name__ == "__main__":
-    run_stage("run", run, check_config=check_config)
+    sys.exit(guard.supervise())
