@@ -395,3 +395,42 @@ def test_an_error_in_the_strategys_own_setup_is_named(home):
     write(home, "rotation", body)
     with pytest.raises(StrategyInvalid, match=r"rotation: building it with its settings failed \(KeyError: 'lookback'\)"):
         api.load("rotation", home)
+
+
+IMPORTS = {"import": "import strategy_home_beta.helper as theirs", "from": "from strategy_home_beta import helper",
+           "importlib": "import importlib\n{pad}importlib.import_module('strategy_home_beta.helper')"}
+
+
+@pytest.mark.parametrize("first", [False, True], ids=["alone", "after beta"])
+@pytest.mark.parametrize("how", IMPORTS)
+def test_another_strategys_code_is_refused_whatever_was_loaded_before(home, how, first):
+    """D03: `import strategy_home_beta.rules` was refused when the strategy was loaded alone and worked once beta was loaded in the same
+    process, so the live run used code the strategy's own fingerprint does not cover."""
+    write(home, "beta", cls="Beta")
+    write(home, "alpha", IMPORTS[how].format(pad="") + "\n" + GOOD.format(cls="Alpha", name="alpha"), cls="Alpha")
+    if first:
+        api.load("beta", home)
+    with pytest.raises(StrategyInvalid, match=r"^alpha: strategy\.py does not import .*only its own folder's modules.*; beta, asked for by name") as e:
+        api.load("alpha", home)
+    assert "\n" not in str(e.value)
+    assert [(f.name, f.problem is None) for f in api.discover(home)] == [("alpha", False), ("beta", True)]  # as `list` shows them
+
+
+@pytest.mark.parametrize("how", IMPORTS)
+def test_another_strategys_code_is_refused_inside_a_section(home, how):
+    write(home, "beta", cls="Beta")
+    body = GOOD.format(cls="Alpha", name="alpha").replace("        return RunPlan(", f"        {IMPORTS[how].format(pad='        ')}\n        return RunPlan(")
+    write(home, "alpha", body)
+    alpha = api.load("alpha", home).strategy
+    api.load("beta", home)
+    with pytest.raises(ModuleNotFoundError, match="beta, asked for by name"):
+        alpha.schedule(None)
+
+
+def test_a_late_relative_import_still_finds_the_strategys_own_module(home):
+    """Two entries of the account may run one strategy: the second load leaves the first one's imports inside a section working."""
+    write(home, "rotation", GOOD.format(cls="Rotation", name="rotation").replace(
+        "        return RunPlan(", "        from . import late\n        assert late.HERE\n        return RunPlan("))
+    (home / "rotation" / "late.py").write_text("HERE = True\n", encoding="utf-8")
+    one, two = api.load("rotation", home).strategy, api.load("rotation", home).strategy
+    assert one.schedule(None) == two.schedule(None)

@@ -35,7 +35,7 @@ file mid-run). Set `STRATEGY_HOME` to that folder; the SDK refuses a home inside
 STRATEGY_HOME\
   momentum_rotation\        the folder's name is the strategy's name
     strategy.py             exactly one Strategy subclass with that name; may import the folder's other modules
-    regime.py               (relative imports: from . import regime)
+    regime.py               (relative imports: from . import regime; never another strategy's)
     universe.csv            files the strategy reads live in its folder, so the code lock covers them
     settings\               the settings files backtests and HPO name (--settings regime_weekly); the daily run reads the copy
                             in RISK_HOME\values\ that account.json names

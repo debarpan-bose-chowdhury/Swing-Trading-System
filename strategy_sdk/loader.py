@@ -16,7 +16,12 @@ pin is the risk manager's rule (risk.core.account.pin_matches): the loader repor
 A strategy's modules are imported from their .py source only, through the SDK's own finder: no bytecode cache is read or written
 (Python's checks a file's time in whole seconds and its size, so an edit within a second could run old code, and a stray .pyc in
 the folder could run code the fingerprint never saw), and STRATEGY_HOME stays free of __pycache__ folders. The fingerprint is taken
-before and after the import; a folder that changed in between is refused."""
+before and after the import; a folder that changed in between is refused.
+
+A strategy imports only its own modules, relatively. Another strategy's (import strategy_home_beta.rules) are refused by name whatever
+was loaded before, at load and in a section, since the importing strategy's fingerprint does not cover them. This guards against a
+mistake and is no sandbox: code that opens another folder's file and runs it (exec), puts the folder on sys.path, or searches
+sys.modules is not stopped."""
 
 from __future__ import annotations
 
@@ -27,6 +32,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import sys
 import types
 from collections.abc import Mapping, Sequence
@@ -43,7 +49,10 @@ ENTRY = "strategy.py"
 REPO = Path(__file__).resolve().parent.parent
 ENCODING = "utf-8-sig"  # Notepad may save a byte order mark
 _ONEDRIVE = re.compile(r"onedrive( - .+)?", re.IGNORECASE)
-_PACKAGE = "strategy_home_{name}"
+_PREFIX = "strategy_home_"
+# The package a strategy's modules are loaded as. The random end keeps one strategy's modules out of another's reach by name: under a
+# plain name Python takes a module loaded earlier in the process from sys.modules without asking any finder.
+_PACKAGE = _PREFIX + "{name}_" + secrets.token_hex(4)
 
 
 class HomeRefused(Exception):
@@ -260,6 +269,10 @@ class _SourceFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname: str, path: Sequence[str] | None, target: types.ModuleType | None = None) -> importlib.machinery.ModuleSpec | None:
         top, _, rest = fullname.partition(".")
         folder = self.folders.get(top)
+        if folder is None and top.startswith(_PREFIX):
+            raise ModuleNotFoundError(f"a strategy imports only its own folder's modules, relatively (from . import rules); "
+                                      f"{top.removeprefix(_PREFIX)}, asked for by name, may be another strategy, whose code this one's code "
+                                      "lock does not cover", name=fullname)
         if folder is None or not rest:
             return None
         if hidden := [p for p in rest.split(".") if p in SKIPPED_DIRS or p.startswith(".")]:  # the code lock does not cover them

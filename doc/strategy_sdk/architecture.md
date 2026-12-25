@@ -156,6 +156,9 @@ cash with a reason (0009), rebalance days per strategy (0010), the daily HTML pa
 
 - The import check is a guard against mistakes, not a sandbox: a strategy is Python and can do what Python can. The code lock and
   the private folder are what keep unknown code out.
+- The code lock covers a strategy's own folder. Importing another strategy's module is refused, whatever was loaded before; code that
+  reads another folder's file and runs it (`exec(open(...).read())`), puts that folder on `sys.path` or searches `sys.modules` gets round
+  the lock, and an edit there goes unseen. Copy shared code into each strategy's folder.
 - The callers build one store universe kind, `cap_buckets`; other store-built universes (top N by traded value, all NSE) need the
   ports to grow. A file universe works everywhere.
 - Pass or fail stays in the backtest's evaluation and the HPO gate until the Evaluator layer is built (ADR 0007).
