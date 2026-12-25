@@ -3,7 +3,8 @@
 Each item that names the company and is dated near the move is read for one event kind by its words. A split or bonus whose own ratio
 doesn't match the move doesn't count for it. Confidence is 1 - 0.5 ** publishers, the exchange counting as one, so one voice alone
 (0.5) confirms nothing (a company can crash in the week it files a notice about a coming demerger) and two (0.75) do. A confirmed
-split, bonus or demerger beats "crash": papers call a stock that goes ex-demerger a slump too.
+split, bonus or demerger beats "crash": papers call a stock that goes ex-demerger a slump too; so does an unconfirmed one that ties
+with it, as market data leaves a large price-only split out when a crash is the verdict.
 """
 
 import re
@@ -85,5 +86,5 @@ def judge(claim: Claim, items: Iterable[Item], failed: Iterable[str] = ()) -> Ve
         return Verdict(None, 0.0, (), failed)
     sure = {kind: 1 - 0.5 ** len(said) for kind, said in by.items()}
     facts = [k for k in FACTS if sure.get(k, 0) >= CONFIRMED]
-    kind = max(facts or sure, key=sure.get)  # the first of equals: dicts and FACTS keep their order
+    kind = max(facts or sure, key=lambda k: (sure[k], k in FACTS))  # of equals, a fact; then the first: dicts and FACTS keep their order
     return Verdict(kind, round(sure[kind], 4), tuple(by[kind].values()), failed)

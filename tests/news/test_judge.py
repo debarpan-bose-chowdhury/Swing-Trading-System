@@ -28,6 +28,14 @@ def test_a_confirmed_demerger_beats_more_papers_that_call_it_a_crash():
     assert v.kind == "demerger" and v.confirmed
 
 
+def test_one_voice_for_a_split_beats_one_for_a_crash():
+    """A tie went to whichever item came first, so one paper's "shares fall" ahead of NSE's split notice made the verdict a crash, and
+    market data then left a real large split out, which reads as a loss."""
+    nestle = Claim("NESTLEIND", "Nestle India", DAY, 10.0)
+    v = judge(nestle, said(("Mint", "Nestle India shares fall 90%? No, it is a quirk"), ("NSE", "NESTLEIND: sub-division from Rs 10 to Re 1")))
+    assert (v.kind, v.confidence) == ("split", 0.5)
+
+
 def test_a_crash_is_a_crash():
     zee = Claim("ZEEL", "Zee Entertainment Enterprises Limited", "2024-01-23", 1.49)
     v = judge(zee, [Item("2024-01-23", "Zee Entertainment shares plunge 30% as merger is off", "Mint"), Item("2024-01-23", "Zee Entertainment crashes", "ET")])
