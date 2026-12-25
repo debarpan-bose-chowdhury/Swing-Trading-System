@@ -61,6 +61,19 @@ class Guard(ShippedConfig):
         log = next((self.root / "app/data/logs").glob("live_run_*.log")).read_text(encoding="utf-8")
         self.assertIn("ERROR live.run: run failed: the run did not finish", log)
 
+    def test_a_process_that_ends_with_the_code_of_a_finished_run_is_a_failed_run(self):
+        """N02, the gap left: a strategy calling os._exit(100) read as a finished run with exit 0, and 101 to 103 as a false 1, 2 or 3."""
+        for code in (100, 101, 102, 103):
+            with self.subTest(code):
+                work = f"import os\nfrom app.live import guard\nguard.finish(lambda: (print(os.environ.get(guard.DONE_FILE)), os._exit({code})))"
+                result, mails, _ = self.supervise(work)
+                self.assertEqual((result, len(mails)), (1, 1))
+                self.assertIn(f"its process ended before the run did (exit code {code})", mails[0][1])
+
+    def test_an_exit_handler_that_changes_the_code_after_the_run_is_a_failed_run(self):
+        work = "import atexit, os\nfrom app.live import guard\natexit.register(os._exit, 100)\nguard.finish(lambda: __import__('sys').exit(1))"
+        self.assertEqual(self.supervise(work)[0], 1)
+
     def test_the_failed_run_keeps_the_last_good_day_clears_its_lock_and_names_what_it_wrote(self):
         risk = self.root / "app/data/risk"
         (risk / "signals").mkdir(parents=True)
