@@ -1,6 +1,7 @@
 """Domain records and frame schemas, and the checks every layer shares at its trust boundary. Dates are ISO YYYY-MM-DD text
 everywhere."""
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -13,6 +14,7 @@ Kind = Literal["equity", "index", "future", "option"]
 ActionKind = Literal["split", "bonus", "dividend", "demerger"]
 OptionType = Literal["CE", "PE"]
 KINDS = get_args(Kind)
+OWNER_SOURCE = "owner"  # an action the owner stored with add-action: it outranks every source
 CONTRACT_KINDS = ("future", "option")  # the derivatives: their bars carry open_interest; each has an underlying
 
 # Frame schemas: the columns a frame of each data set carries, in order.
@@ -106,6 +108,9 @@ class Action:
         if self.kind not in get_args(ActionKind):
             raise ValueError(f"kind must be one of {get_args(ActionKind)}, got {self.kind!r}")
         check_iso("ex_date", self.ex_date)
+        if any(size is not None and not math.isfinite(size) for size in (self.ratio, self.amount)):  # NaN is neither <= 0 nor > 0
+            got = self.ratio if self.amount is None else self.amount
+            raise ValueError(f"a {self.kind}'s size must be a finite number, got {got}: {self.symbol} {self.ex_date}")
         if self.kind == "dividend":
             if self.ratio is not None or self.amount is None or self.amount <= 0:
                 raise ValueError(f"a dividend needs amount > 0 and no ratio: {self.symbol} {self.ex_date}")

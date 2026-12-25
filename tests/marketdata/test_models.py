@@ -22,6 +22,13 @@ class Actions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Action("INFY", "2024-06-03", kind="dividend", ratio=ratio, amount=amount, source="yahoo")
 
+    def test_a_size_that_is_no_number_is_refused_for_every_kind(self):
+        """N01: NaN passed the `<= 0` test, so `add-action RELIANCE 2020-06-15 split nan` was stored."""
+        for size in (float("nan"), float("inf"), float("-inf")):
+            for kind in ("split", "bonus", "demerger", "dividend"):
+                with self.subTest(kind=kind, size=size), self.assertRaisesRegex(ValueError, f"a {kind}'s size must be a finite number.*INFY 2024-06-03"):
+                    Action("INFY", "2024-06-03", kind, *((None, size) if kind == "dividend" else (size, None)), "owner")
+
     def test_split_takes_no_amount(self):
         with self.assertRaises(ValueError):
             Action("INFY", "2024-06-03", kind="bonus", ratio=2.0, amount=1.0, source="nse_site")

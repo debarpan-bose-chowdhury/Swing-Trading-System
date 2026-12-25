@@ -153,7 +153,8 @@ md status --json  the same, for a program
 ```
 
 `check` exits 0 when the newest final session is stored and the last run was ok or partial, 3 when the store is behind or
-the history needs a backfill (each line names the command that fixes it), and 1 when the last run failed.
+the history needs a backfill (each line names the command that fixes it), and 1 when the last run failed or an
+entry you stored with `add-action` can't be right (section 8a's rules: `Wrong entry`).
 
 `status` also lists the sources skipped after a refused SmartAPI login. Fix the credentials, then let the next run try again:
 
@@ -213,7 +214,17 @@ md add-action SYMBOL 2026-04-30 demerger        the ratio is measured from the s
 md add-action SYMBOL 2026-04-30 split 1.5       new shares for each old one; also bonus, and dividend with Rs a share
 ```
 
-Its source is `owner`, which nothing replaces. A stored split or bonus of that day goes.
+Its source is `owner`, which nothing replaces. A stored split or bonus of that day goes. An entry that can't be right is refused with one
+line and exit 1, and nothing is written:
+
+- a day that is no trading session (special sessions, such as Sunday 2026-02-01, are sessions), after the last stored session, or with
+  no stored price of the stock before it;
+- a size that is no finite number, or a ratio that changes nothing (1); a bonus below 1 (a consolidation is a `split` below 1, 0.1 for 10:1);
+- a split beyond 1000 to 1 either way, or a bonus or demerger beyond 100. The widest real ones of 2007 to 2026 are a 1000:1 consolidation,
+  1:100 splits of gold funds, a bonus of 23 and a demerger of 20;
+- a dividend at or above the last close before the ex-date (AURUM's Rs 974 on a close of Rs 985.65 is taken).
+
+An entry stored before these rules is named by `md check` and `md status` (`Wrong entry`); storing a right one for the stock drops it.
 
 ## 9. Where to look when something is wrong
 
