@@ -154,9 +154,9 @@ name, so add a new row instead. A bad number, date or column is refused naming t
 
 | File | Columns | What it does |
 |---|---|---|
-| `app/config/cash_flows.csv` | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store |
+| `app/config/cash_flows.csv` | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store. A row dated before `OPENING` is refused (the opening cash holds that money). A `WITHDRAWAL` above the strategy's cash, after the day's trades and the file's other rows, is left out with a line and read again next sync |
 | `app/config/seed_positions.csv` | ticker, qty, entry_date, entry_price, part | First sync only |
-| `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves |
+| `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves. The date values the shares; one before they were bought is refused |
 | `<home>\inputs\corrections.csv` | trade_id, exit_price, exit_date | Fixes an ESTIMATED trade with the real price and date (trade_id as `journal.csv` shows it; for a short closed at expiry, the buy-back price) |
 | `<home>\inputs\notes.csv` | trade_id, notes, reason, tags | Your notes, shown in `journal.csv`; they change nothing in the record |
 

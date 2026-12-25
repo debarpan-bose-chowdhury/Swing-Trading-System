@@ -382,6 +382,41 @@ def test_deposit_is_an_external_flow(env):
     assert (env.book().cash, env.book().flows) == (350000.0, [(TUE, 50000.0)])
 
 
+def add_flows(env, *rows: str) -> None:
+    with open(env.cfg["cashFlowsFile"], "a", encoding="utf-8") as f:
+        f.write("".join(f"{r}\n" for r in rows))
+
+
+def test_a_withdrawal_of_more_than_the_cash_waits_until_the_cash_is_there(env):
+    """N07: a WITHDRAWAL above all the cash was booked and the record stood at Rs -4,00,000. The day's other rows and fills still go in, and
+    the row is booked once a deposit covers it."""
+    env.day(MON, FakeBroker())
+    add_flows(env, f"{TUE},WITHDRAWAL,700000,typo", f"{TUE},DEPOSIT,1000,top-up")
+    r = env.day(TUE, FakeBroker())
+    assert any("INPUT NOT READ (flows.csv): the WITHDRAWAL of 700000.00" in line and "cash, 301000.00" in line for line in r.lines), r.lines
+    assert r.partial and env.book().cash == 301000.0
+    add_flows(env, f"{WED},DEPOSIT,500000,missed")
+    assert not env.day(WED, FakeBroker()).partial and env.book().cash == 101000.0
+
+
+def test_a_withdrawal_the_days_sale_pays_for_is_booked_that_day(env):
+    """Legal: everything is in shares, they are sold, and the money is taken out on the same row date."""
+    env.intent("AAA", "BUY", 2900)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 2900, 100.0, "1")], holdings=[hold("AAA-EQ", 2900, 100.0)]))
+    left = env.book().cash
+    env.intent("AAA", "SELL", 2900, TUE)
+    add_flows(env, f"{TUE},WITHDRAWAL,200000,out")
+    r = env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 2900, 100.0, "2")]))
+    assert left < 200000 and not any("NOT READ" in line for line in r.lines) and 0 < env.book().cash < left + 90000
+
+
+def test_a_first_sync_with_a_withdrawal_above_the_opening_cash_fails(env):
+    add_flows(env, f"{MON},WITHDRAWAL,700000,typo")
+    with pytest.raises(ValueError, match="flows.csv: the WITHDRAWAL of 700000.00"):
+        env.day(MON, FakeBroker())
+    assert list(env.store.events("live")) == []
+
+
 def test_move_row_creates_move_event_once(env):
     env.day(MON, FakeBroker(holdings=[hold("CCC-EQ", 7, 40.0)]))  # CCC: own part, unknown
     (env.home / "inputs").mkdir(exist_ok=True)

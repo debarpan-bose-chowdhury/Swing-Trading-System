@@ -154,7 +154,7 @@ def check_inputs(today: str, env: Mapping[str, str] | None = None) -> list[str]:
     cfg = config.load_config(env=env)
     check_home(Path(cfg["home"]))
     inputs.read_seed(Path(cfg["seedFile"]), today=today)
-    inputs.read_cash_flows(Path(cfg["cashFlowsFile"]), {}, today)
+    inputs.read_cash_flows(Path(cfg["cashFlowsFile"]), None, today)
     charges(cfg).total("BUY", 1.0)
     try:
         broker_secrets(env)
@@ -203,7 +203,7 @@ def check_cash_flows(today: str) -> None:
     """Read the configured cash-flow file as the sync reads it (no record needed); ValueError naming what is wrong."""
     from portfolio.services import inputs
 
-    inputs.read_cash_flows(Path(config.load_config()["cashFlowsFile"]), {}, today)
+    inputs.read_cash_flows(Path(config.load_config()["cashFlowsFile"]), None, today)
 
 
 def exists(home: Path | None = None) -> bool:

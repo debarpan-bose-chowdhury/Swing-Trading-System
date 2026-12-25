@@ -30,6 +30,7 @@ from portfolio.core.events import FLOW_TYPES, PARTS, Event
 from portfolio.core.instruments import is_delivery, is_derivative
 
 PORTFOLIO = "live"
+WITHDRAWAL_SLACK = 1.0  # rupees: as the cash check (services.sync), paise of rounding are no gap
 FLOW_COLS = ("date", "type", "amount_inr", "note")
 SEED_COLS = ("ticker", "qty", "entry_date", "entry_price")
 MOVE_COLS = ("date", "ticker", "qty", "to")
@@ -102,9 +103,12 @@ def _kept(path: Path, prefix: str, keys: set[str], imported: Mapping[str, Event]
                          "was and add a new row for the change")
 
 
-def read_cash_flows(path: Path, imported: Mapping[str, Event], today: str) -> list[Event]:
-    """The new CashFlow events of cash_flows.csv (imported: the CashFlow events already in the record, by key)."""
-    events, keys, openings = [], set(), 0
+def read_cash_flows(path: Path, imported: Mapping[str, Event] | None, today: str) -> list[Event]:
+    """The new CashFlow events of cash_flows.csv (imported: the CashFlow events already in the record, by key; None: read without the
+    record, for a check). A new row dated before the OPENING row is refused: the opening cash already holds that money. A row the
+    record took before this rule stands, as rows are append-only."""
+    recorded, imported = imported is not None, imported or {}
+    events, keys, openings, rows, opened = [], set(), 0, {}, ""
     for n, r in _rows(path, FLOW_COLS):
         kind = r["type"].upper()
         if kind == "DIVIDEND":
@@ -118,12 +122,27 @@ def read_cash_flows(path: Path, imported: Mapping[str, Event], today: str) -> li
         if key in keys:
             raise ValueError(f"{path}: row {n} repeats an earlier row exactly; add a note to tell them apart")
         keys.add(key)
+        opened = day if kind == "OPENING" else opened
         if key not in imported:
+            rows[key] = n
             events.append(Event(PORTFOLIO, "strategy", day, "CashFlow", key, {"type": kind, "amount": amount, "note": r["note"]}, "MANUAL"))
     if (openings or imported or events) and openings != 1:
         raise ValueError(f"{path}: needs exactly one OPENING row (the cash at the start of the record), found {openings}")
+    if recorded and (early := next((e for e in events if e.day < opened), None)):
+        raise ValueError(f"{path}: row {rows[early.key]}: {early.get('type')} of {early.day} is before the OPENING row's {opened}: the opening "
+                         "cash already holds it")
     _kept(path, "CF", keys, imported, lambda e: f"{e.day} {e.get('type')} {e.get('amount')}")
     return events
+
+
+def withdrawal_problem(e: Event, cash: float) -> str | None:
+    """Why the new WITHDRAWAL e can't be booked on a book with cash (the day's trades and the file's other rows in it): it takes out more
+    than there is, by over WITHDRAWAL_SLACK. None when it can."""
+    amount = float(e.get("amount"))
+    if amount <= cash + WITHDRAWAL_SLACK:
+        return None
+    return (f"the WITHDRAWAL of {amount:.2f} on {e.day} is more than the strategy's cash, {cash:.2f}: not booked, read again next sync. If "
+            "the money did leave, add the DEPOSIT that is missing, or an OTHER row for cash the record lacks")
 
 
 class SeedMarket(Protocol):
@@ -187,7 +206,8 @@ def _check_seed(row: str, ticker: str, written: str, part: str, day: str, price:
 
 def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None], imported: Mapping[str, Event], today: str) -> list[Event]:
     """The new Move events of moves.csv; close(ticker, day) values the shares moved. A row whose day has no close in the
-    market data store is refused (it would skew the strategy's return), and is read again once the store has it."""
+    market data store is refused (it would skew the strategy's return), and is read again once the store has it. So is a row dated before
+    the shares it moves were bought, where the record knows that day (_bought_after)."""
     events, keys, moving = [], set(), {}
     for n, r in _rows(path, MOVE_COLS):
         to = r["to"].lower()
@@ -205,6 +225,8 @@ def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None]
         left = book.held(r["ticker"], src) - moving.get((src, r["ticker"]), 0)
         if left < qty:
             raise ValueError(f"{path}: row {n}: the {src} part holds {left} {r['ticker']} not yet moved, fewer than {qty} to move")
+        if late := _bought_after(book, r["ticker"], src, moving.get((src, r["ticker"]), 0), qty, day):
+            raise ValueError(f"{path}: row {n}: {day} is before the {src} part bought these {r['ticker']} shares ({late})")
         moving[src, r["ticker"]] = moving.get((src, r["ticker"]), 0) + qty
         price = close(r["ticker"], day)
         if not price:
@@ -215,6 +237,19 @@ def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None]
                                                                   "valuedOn": day}, "MANUAL"))
     _kept(path, "MOVE", keys, imported, lambda e: f"{e.get('valuedOn', e.day)} {e.get('ticker')} {e.get('qty')} to {e.get('to')}")
     return events
+
+
+def _bought_after(book: Book, ticker: str, part: str, skip: int, qty: int, day: str) -> str | None:
+    """The first purchase day after day among the lots a move of qty shares takes (oldest first, after the skip that earlier rows take), or
+    None. Only a lot from a fill or a seed counts: one the reconciliation found is dated the day it was found, after the real purchase."""
+    p = book.position(ticker, part)
+    start = 0
+    for lot in p.lots if p is not None else ():
+        end = start + lot.qty
+        if end > skip and start < skip + qty and lot.source in ("FILL", "SEED") and lot.acquired > day:
+            return lot.acquired
+        start = end
+    return None
 
 
 def read_corrections(path: Path, book: Book, imported: Mapping[str, Event], today: str | None = None) -> list[Event]:
