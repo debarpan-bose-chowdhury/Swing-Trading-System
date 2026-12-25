@@ -56,6 +56,19 @@ class XcheckHoldout(Runner):
             self.assertEqual(out, "")
             load.assert_not_called()  # refused before any data is read
 
+    def test_days_that_measure_nothing_are_refused_in_one_line(self):
+        """N13: a start after the end gave exit 0 with every figure null, and a day that does not exist a pandas traceback."""
+        for argv, said in ((("--start", "2022-01-01", "--end", "2021-01-01"), "--start 2022-01-01 is after --end 2021-01-01"),
+                           (("--start", "2022-02-30"), "--start 2022-02-30 is not a day (YYYY-MM-DD)"),
+                           (("--end", "20220105"), "--end 20220105 is not a day (YYYY-MM-DD)"),
+                           (("--start", self.days[400], "--end", self.days[400]), f"fewer than 2 sessions from {self.days[400]} to {self.days[400]}: "
+                                                                                 "nothing to measure"),
+                           (("--end", "1999-01-01"), "nothing to measure")):
+            with self.subTest(argv):
+                code, out, err = self.xcheck(*argv)
+                self.assertEqual((code, out, err.count("\n")), (1, "", 1), err)
+                self.assertTrue(err.startswith("xcheck: ") and err.endswith(said + "\n"), err)
+
     def test_an_unpinned_holdout_is_not_written(self):
         """No holdout file yet: xcheck cuts at the start a run would pin (the data's end less holdoutDays) but writes no file."""
         self.cfg["evaluation"]["holdoutFile"] = "hold/unpinned.json"

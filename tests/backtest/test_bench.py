@@ -2,6 +2,8 @@
 
 import re
 
+import pytest
+
 from app import cli
 from backtest import bench
 from tests.cli_run import REPO
@@ -13,6 +15,21 @@ def test_a_small_bench_runs_and_prints_its_timing_and_digest(monkeypatch, capsys
     out = capsys.readouterr().out
     assert re.search(r"^world: 40 tickers, ", out, re.M)
     assert re.search(r"^timed: 20 sessions .* ms/session; \d+ fills, final NAV [\d.]+; digest [0-9a-f]{16}$", out, re.M)
+
+
+@pytest.mark.parametrize("home, argv, said", [
+    ("", ("--tickers", "40", "--sessions", "20"), "HomeRefused("),
+    (None, ("--tickers", "0"), "--tickers and --sessions must be at least 1"),
+    (None, ("--tickers", "40", "--sessions", "-5"), "--tickers and --sessions must be at least 1"),
+])
+def test_a_bench_that_cannot_run_says_so_in_one_line(monkeypatch, capsys, home, argv, said):
+    """N13: without STRATEGY_HOME it was a HomeRefused traceback."""
+    monkeypatch.chdir(REPO)
+    if home is not None:
+        monkeypatch.setenv("STRATEGY_HOME", home)
+    assert bench.main(list(argv)) == cli.FAILED
+    err = capsys.readouterr().err
+    assert err.startswith("bench: FAILED: ") and said in err and err.count("\n") == 1
 
 
 def test_the_synthetic_calendar_closes_weekends_and_the_fixed_national_holidays():

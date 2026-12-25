@@ -16,6 +16,7 @@ import argparse
 import json
 import sys
 from dataclasses import dataclass
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -207,7 +208,21 @@ def main(argv: list[str] | None = None) -> int:
         return cli.FAILED
 
 
+def check_days(start: str | None, end: str | None) -> None:
+    """Refused for a --start or --end that is no day, or a start after the end."""
+    for flag, day in (("--start", start), ("--end", end)):
+        try:
+            ok = day is None or date.fromisoformat(day).isoformat() == day
+        except ValueError:
+            ok = False
+        if not ok:
+            raise run.Refused(f"{flag} {day} is not a day (YYYY-MM-DD)")
+    if start is not None and end is not None and start > end:
+        raise run.Refused(f"--start {start} is after --end {end}")
+
+
 def _check(a: argparse.Namespace) -> int:
+    check_days(a.start, a.end)
     cfg = config.load()
     if a.universe:
         cfg["universe"]["mode"] = a.universe
@@ -228,6 +243,8 @@ def _check(a: argparse.Namespace) -> int:
     history = yardstick_regime(close)
     start = a.start or first_known(history, data.index)
     end = a.end or data.index.Date.iloc[-1]
+    if len(close.loc[start:end]) < 2:
+        raise run.Refused(f"fewer than 2 sessions from {start} to {end}: nothing to measure")
     c, cap = config.run_costs(cfg), cfg["capital"]["inr"]
     rows = {"Nifty 50 (price)": stats(close.loc[start:end])}
     for s in SPECS:
