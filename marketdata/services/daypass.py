@@ -67,6 +67,14 @@ def _day_list(run: Run, past: Router | None, final: str, day: str) -> Fetched | 
     return got
 
 
+def _next_listed(run: Run, listed: str | None, day: str, skipped: set[str]) -> bool:
+    """Whether no session lies between listed and day but those that had no bars in this pass (holidays the calendar lacks, say)."""
+    p = shift(run.calendar, day, 1)
+    while p in skipped and p != listed:
+        p = shift(run.calendar, p, 1)
+    return p == listed
+
+
 def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence = (), update: bool = False) -> tuple | None:
     """Store days (sessions, oldest first) through router (its dailyBars order). wrapped: the router's per-stock sources (barstep.Alive),
     told each day which stocks are alive, so only those are asked of them. update: the daily update's pass, which logs a stock missing
@@ -83,7 +91,7 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
     rollback = run.cfg["quality"]
     empty: list[tuple[str, DayBars | None]] = []
     skipped, rolled, outage = set(), [], []
-    last, last_rows, newest, seen, before, refused = None, None, None, None, None, set()
+    last, last_rows, newest, seen, before, before_day, refused = None, None, None, None, None, None, set()
     progress = Progress("dailyBars", len(days))
     for day in days:
         progress.tick(day)
@@ -94,6 +102,8 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
         else:
             rows = run.store.bars(equity.instrument_id.tolist(), p, p)
             previous = rows[list(BAR_COLS)] if len(rows) else None
+        if before is not None and not _next_listed(run, before_day, day, skipped):
+            before = None  # days fills holes: a rename since then happened on a session between, not on this one
         listed = _day_list(run, past, final, day)
         names = sorted({i.symbol for i in listed.data if i.kind == "equity"}) if listed is not None and listed.data else listed_on(equity, day)
         if update:
@@ -146,7 +156,7 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
             run.log_rejections(w, got.rejections, skip=lambda r, a=alive: r.rule == "missing_all_sources" and (not update or r.symbol not in a))
         empty = []
         if listed is not None and listed.data:
-            before = {i.isin: i.symbol for i in listed.data if i.kind == "equity" and i.isin}
+            before, before_day = {i.isin: i.symbol for i in listed.data if i.kind == "equity" and i.isin}, day
         if roll:
             skipped.add(day)
             rolled.append(day)

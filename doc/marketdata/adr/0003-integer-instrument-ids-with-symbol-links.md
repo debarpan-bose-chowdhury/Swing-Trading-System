@@ -30,7 +30,8 @@ Writers pass frames keyed by symbol; the store maps each row to its id by date. 
 - The read API names each instrument by the symbol it holds on the view's day; an older symbol comes back under its current
   name.
 - Renames found inside a missed span are dated on their own day, because the update stores each day's instrument list with
-  that day's bars.
+  that day's bars. A pass that fills holes takes a rename as seen only between two sessions in a row. Until 25 Dec 2026 it compared each
+  day with the last one of the pass: a backfill of the special sessions dated 87 renames of 2020 to 2024 on 2024-01-20 (N10).
 - **Renames before ISINs are linked from NSE's symbol-change file and a manual map (21 Dec 2026, final review I-3).** NSE's
   day files from 2007 to about 2010 carry no ISIN, so the ISIN chain can't see a rename there, and the stock's history restarted
   at it (its momentum lookback with it). The old backtest linked those renames from NSE's `symbolchange.csv` and a manual table;
