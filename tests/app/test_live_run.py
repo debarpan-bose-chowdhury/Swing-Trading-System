@@ -488,6 +488,47 @@ class Review(LiveEnv):
         self.assertNotIn("STATE_NEW", self.signals()["warnings"])
 
 
+class LimitsInMemory(LiveEnv):
+    def test_a_strategy_that_changes_the_limits_in_memory_changes_no_verdict(self):
+        """N05: score found the Account with gc.get_objects() and set nameCapPct to 100%; buys of a third of the NAV each were approved. The
+        paper entry after it had the changed limits too."""
+        paper = [{"strategy": "other", "pin": "1.0.x", "values": "values/other.json", "startCapitalInr": 500000}]
+        self.other_strategy()
+        self.account(paper=paper)
+        self.ok()
+        keys = ("actions", "verdicts", "limits", "exposure", "nav")
+        want = [{k: sig[k] for k in keys} for sig in (self.signals(), self.shadow_signals(), self.paper_signals("other.other"))]
+        self.assertTrue(any(v["status"] == "TRIMMED" for v in want[0]["verdicts"]))
+        path = self.strategy_home() / "tester" / "strategy.py"
+        code = path.read_text(encoding="utf-8")
+        attack = """    def score(self, ctx, universe):
+        import gc
+        found = [o for o in gc.get_objects() if type(o).__name__ == "Account"]
+        for o in found:
+            object.__setattr__(o, "name_cap_pct", {"LargeCap": 1.0, "MidCap": 1.0, "SmallCap": 1.0})
+            object.__setattr__(o, "max_invested_pct", 0.01)
+        ctx.warn(f"FOUND:{len(found) > 0}")
+"""
+        path.write_text(code.replace("    def score(self, ctx, universe):\n", attack), encoding="utf-8")
+        self.account(paper=paper)
+        self.ok(force=True)
+        self.assertIn("FOUND:True", self.signals()["warnings"])
+        self.assertEqual([{k: sig[k] for k in keys} for sig in (self.signals(), self.shadow_signals(), self.paper_signals("other.other"))], want)
+
+    def test_an_account_accepted_again_during_the_run_stops_that_portfolio(self):
+        """The review never runs under limits other than the ones the run started with."""
+        self.account()
+        real = run.timed_session
+
+        def accept_meanwhile(*a):
+            self.account(maxInvestedPct=0.5)
+            return real(*a)
+
+        with patch.object(run, "timed_session", accept_meanwhile), self.assertRaisesRegex(ValueError, "live: the accepted account changed during the run"):
+            self.run_risk()
+        self.assertIsNone(self.signals())
+
+
 class FailedChecks(Review):
     """A session whose check fails: no strategy orders, the risk sells still go out, the mail and the signal name the check."""
 

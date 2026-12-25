@@ -304,9 +304,10 @@ def holdings(env: DayEnv, book: Book) -> list[Held]:
 
 
 def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
-    """One portfolio's day: its NAV row, the room with yesterday's stops, the SDK session, the review with today's stops and the
-    schema-3 signal. The NAV index leaves out the book's external flows (a simulated portfolio's are only what a demerger took out)."""
-    asof, account = env.asof, env.accepted.account
+    """One portfolio's day: its NAV row, the room with yesterday's stops, the SDK session, the review with today's stops
+    (under the account read afresh after the session: accepted_again) and the schema-3 signal. The NAV index leaves out the book's
+    external flows (a simulated portfolio's are only what a demerger took out)."""
+    asof, account, sha256 = env.asof, env.accepted.account, env.accepted.sha256
     saved = env.store.load(plan.portfolio, plan.loaded.name, plan.ref.label, plan.loaded.strategy.version, asof)
     held = holdings(env, book)
     names = {h.ticker for h in held}
@@ -319,7 +320,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
     before = {t: s for t, s in saved.stops.items() if t in names}
     facts = risk_api.facts_for(plan.portfolio, asof, before, account=account, bucket_rules=rules, charges_cfg=charges_cfg(env.cfg), md=env.md)
     same_nav(plan.portfolio, facts, row)
-    caps = risk_api.caps(account, facts)  # the drawdown replay once, for both the room and the review
+    caps = risk_api.caps(account, facts)
     runner = sdk.daily_runner(plan.loaded.strategy, plan.portfolio, plan.mode, saved)
     env.log.info("%s: session of %s starts", plan.portfolio, plan.name)  # the last line of a run a strategy's code ended
     port = SessionPort(env.market)
@@ -330,13 +331,16 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
         decision, failed = timed_session(runner, ctx, port), None
     except StrategyCheckFailed as e:
         decision, failed = None, e
+    env.accepted = accepted_again(plan.portfolio, sha256)  # the strategy's code ran in this process: nothing it could reach is trusted now
+    account, rules = env.accepted.account, bucket_rules(env.cfg)
     orders = decision.orders if decision is not None else ()
     stops = dict(decision.stops) if decision is not None else dict(saved.stops)
     proposal = [risk_api.ProposedOrder(o.ticker, o.side, int(o.qty), o.reason, o.priority, o.stop) for o in orders]
     facts = risk_api.facts_for(plan.portfolio, asof, {t: s for t, s in stops.items() if t in names}, account=account,
                                candidates=sorted({o.ticker for o in orders if o.side == "BUY"}), bucket_rules=rules,
                                charges_cfg=charges_cfg(env.cfg), md=env.md)
-    review = risk_api.review(account, proposal, facts, caps)
+    same_nav(plan.portfolio, facts, row)
+    review = risk_api.review(account, proposal, facts, risk_api.caps(account, facts))
     sig = strategy_signal(env, plan, held, book, row, facts, decision, failed, orders, stops)
     sig = live_signal.reviewed(sig, review, account, facts, {"version": env.accepted.version_no, "sha256": env.accepted.sha256})
     regime = (decision.facts if decision is not None else failed.facts).get("regime")
@@ -344,6 +348,17 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
             "rung": review.limits.drawdown.rung}
     state = dict(runner.state) if decision is not None else dict(saved.state)
     return Day(plan, row, review, sig, bool(decision is not None and decision.plan.rebalance), saved, state, stops)
+
+
+def accepted_again(portfolio: str, sha256: str) -> risk_api.Accepted:
+    """The accepted account parsed afresh from RISK_HOME's record, for the review after a session: a strategy can find the Account in
+    memory and change its limits (gc.get_objects, object.__setattr__), and the review then approved buys far over the name cap.
+    ValueError when it is no longer the version the run started with (sha256): accepted again meanwhile, so the next run uses it."""
+    accepted = risk_api.accepted()
+    if accepted.sha256 != sha256:
+        raise ValueError(f"{portfolio}: the accepted account changed during the run (now version {accepted.version_no}); nothing written "
+                         "for it, run again")
+    return accepted
 
 
 class SessionPort:
