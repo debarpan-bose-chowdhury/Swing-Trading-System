@@ -509,6 +509,18 @@ class FailedChecks(Review):
         self.assertEqual(len(self.nav_rows()), 1)  # the day is valued and recorded
         self.assertEqual(self.memory()["after"], {})  # the memory is as it was before the failed session
 
+    def test_a_memory_that_cannot_be_saved_still_sends_the_risk_sells(self):
+        """D01: a numpy number put into a stored object of ctx.state in place stopped the run at the save: exit 1 and no signal file."""
+        self.t2t_holding()
+        self.live_settings(top_n=3, spoil=True)
+        report = self.run_risk()
+        sig = self.signals()
+        self.assertEqual((report.status(), sig["status"]), ("partial", "check_failed"))
+        self.assertEqual([(a["ticker"], a["side"], a["reason"]) for a in sig["actions"]], [("XYZ", "SELL", "RISK_SURVEILLANCE")])
+        self.assertEqual(sig["strategyCheck"]["detail"], "memory (ctx.state): state.seen.n: int64 is not plain JSON (text, numbers, bools, None, "
+                                                         "lists, objects)")
+        self.assertEqual(self.memory()["after"], {})
+
     def test_orders_at_the_close_fail_the_daily_run(self):
         self.live_settings(at_close=True)
         report = self.run_risk()

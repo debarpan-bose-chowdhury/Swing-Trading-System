@@ -194,7 +194,7 @@ go out, the other strategies carry on) and the email names the check:
 | Code | Fails when |
 |---|---|
 | `DATA_NOT_READY` | the market data layer says the day is not complete |
-| `SECTION_ERROR` | a section raised, returned the wrong type, or a value that does not fit |
+| `SECTION_ERROR` | a section raised, returned the wrong type, or a value that does not fit; or `ctx.state` holds a value that can't be saved (a numpy number, a date, NaN), named by its place |
 | `SESSION_ERROR` | something outside the sections stopped the session |
 | `LOOKAHEAD` | a section was handed data after the run date |
 | `SHORT_HISTORY` | fewer sessions up to the day than the warm-up |

@@ -3,7 +3,8 @@ with a STRATEGY_HOME holding `tester`, a small SDK strategy whose behaviour its 
 
 tester: the day's cap-bucket universe, scored by the last close (ties by name), the top_n bought at equal weights with a stop
 stop_pct under the close; sell_all sells every holding; fail makes the score section raise (SECTION_ERROR); at_close plans its
-orders at the close (CLOSE_NOT_LIVE in a daily run); rebalance daily, on Fridays or never. Its memory counts its runs (ctx.state["runs"])
+orders at the close (CLOSE_NOT_LIVE in a daily run); spoil puts a numpy number into a stored object of its memory; rebalance daily,
+on Fridays or never. Its memory counts its runs (ctx.state["runs"])
 and its facts report a regime (active BULL), so the record's Valued row carries it."""
 
 import argparse
@@ -39,6 +40,7 @@ TESTER = textwrap.dedent('''
             "sell_all": Param.bool(default=False),
             "fail": Param.bool(default=False),
             "at_close": Param.bool(default=False),
+            "spoil": Param.bool(default=False),
         }
         warmup_days = 5
 
@@ -56,6 +58,11 @@ TESTER = textwrap.dedent('''
             return Universe(members, source="cap_buckets", empty_reason="" if members else "no stock in the cap buckets")
 
         def score(self, ctx, universe):
+            if self.p.spoil:
+                import numpy as np
+
+                ctx.state["seen"] = {"n": 1}
+                ctx.state["seen"]["n"] = np.int64(2)
             if self.p.fail:
                 raise RuntimeError("tester was told to fail")
             px = ctx.prices(tickers=sorted(universe.members), days=1)

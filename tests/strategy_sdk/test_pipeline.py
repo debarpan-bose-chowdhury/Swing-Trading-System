@@ -2,6 +2,7 @@
 
 import math
 import sys
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -687,3 +688,47 @@ def test_orders_for_the_run_day_or_a_holiday_fail_a_daily_run(mode):
     e = failed(SameDay(), mode=mode)
     assert (e.check, e.detail) == ("EXECUTE_DAY", f"orders planned for {DAY}, which is not a trading day after the run day {DAY}")
     assert "EXECUTE_DAY" not in codes(run_session(SameDay(), context(day=DAY, mode="backtest")))  # a backtest fills as it plans
+
+
+def _loop(m):
+    m["l"].append(m["l"])
+
+
+@pytest.mark.parametrize("change, shown", [
+    (lambda m: m.update(TCS=np.int64(3)), "state.m.TCS: int64 is not plain JSON"),
+    (lambda m: m["l"].append(date(2026, 12, 24)), "state.m.l[1]: date is not plain JSON"),
+    (lambda m: m["l"].append(pd.Timestamp("2026-12-24")), "state.m.l[1]: Timestamp is not plain JSON"),
+    (lambda m: m.update(s={1, 2}), "state.m.s: set is not plain JSON"),
+    (lambda m: m.update(x=float("nan")), "state.m.x: nan is not a JSON number"),
+    (lambda m: m.update({5: "x"}), "state.m: key 5 must be text"),
+    (lambda m: m.update(n=10**5000), "state.m: Exceeds the limit"),
+    (lambda m: m.update(t="\ud800"), "cannot be saved as text"),
+    (_loop, "state.m: a value that contains itself"),
+])  # fmt: skip
+def test_memory_changed_in_place_to_what_cannot_be_saved_is_that_strategys_failed_day(change, shown):
+    """D01: only an assignment to ctx.state checks its value, so a value put into a stored list or object passed the session and stopped
+    the daily run at the save: exit 1, no signal file, and the risk manager's sells lost."""
+    ctx = context()
+    ctx.state["m"] = {"l": [1]}
+
+    def score(self, ctx, universe):
+        change(ctx.state["m"])
+        return Minimal.score(self, ctx, universe)
+
+    with pytest.raises(StrategyCheckFailed) as e:
+        run_session(type("Forgets", (Minimal,), {"score": score})(), ctx, None)
+    assert e.value.check == "SECTION_ERROR" and e.value.detail.startswith("memory (ctx.state): ") and shown in e.value.detail
+    assert dict(ctx.state) == {"m": {"l": [1]}}  # as before the session
+
+
+def test_a_plain_change_in_place_is_kept():
+    ctx = context()
+    ctx.state["m"] = {"l": [1]}
+
+    def score(self, ctx, universe):
+        ctx.state["m"]["l"].append(2)
+        ctx.state["m"]["TCS"] = 3.5
+        return Minimal.score(self, ctx, universe)
+
+    run_session(type("Keeps", (Minimal,), {"score": score})(), ctx, None)
+    assert dict(ctx.state) == {"m": {"l": [1, 2], "TCS": 3.5}}
