@@ -393,6 +393,23 @@ def test_yahoo_drops_a_size_that_is_no_number():
     assert parse_subject("Dividend 50%", float("inf")) == []
 
 
+def test_add_action_refuses_a_ratio_typed_too_large_for_a_split_that_did_happen(tmp_path, cfg):
+    """N01, the gap left: 100 for a real 10-for-1 split (JSWSTEEL 2017-01-04) went in, as half the way to 100 in logarithms is 10."""
+    market = market_with_fall(2.0)
+    b = market.bars
+    for symbol, true in (("S06", 10.0), ("S07", 5.0)):
+        after = (b.symbol == symbol) & (b.date >= DAY)
+        b.loc[after, ["open", "high", "low", "close"]] /= true
+        b.loc[after, "low"] *= 0.97  # the day's range reached past the ratio
+    stored(tmp_path, market, []).close()
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    for symbol, size in (("S06", 100.0), ("S06", 20.0), ("S06", 5.0), ("S07", 50.0), ("S07", 10.0), ("S07", 2.5)):
+        with pytest.raises(ValueError, match=f"^{symbol} {DAY}: the stored prices don't show a split of {size:g}: .*add --confirm"):
+            add_action(cfg, env, symbol, DAY, "split", size)
+    for symbol, size in (("S06", 10.0), ("S07", 5.0)):
+        assert add_action(cfg, env, symbol, DAY, "split", size).ratio == size
+
+
 def test_add_action_refuses_a_split_the_prices_do_not_show_unless_confirmed(tmp_path, cfg):
     """N01: `add-action RELIANCE 2026-12-24 split 2`, which never happened, was stored; the evening's run then read the earlier prices
     halved and lost a due stop sale. The true size, a gap over a suspension and a consolidation go in unasked."""

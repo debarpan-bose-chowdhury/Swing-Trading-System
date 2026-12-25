@@ -18,6 +18,7 @@ from marketdata.storage.duckdb_store import Store
 # consolidation (SELMC 2021-03-09, 0.001) and 1:100 splits (GOLDBEES 2019-12-19 and other gold funds), a 22:1 bonus (23) and a
 # demerger that took 95% of the price (KESORAMIND 2025-03-10, 20). The smallest real one is a bonus of 1.0008 (GODREJIND 2015-01-05).
 MOST = {"split": 1000.0, "bonus": 100.0, "demerger": 100.0}  # a split's holds both ways: 1:1000 and 1000:1
+FARTHEST = 1.5  # the prices of a true split, bonus or demerger lie within this factor of its ratio
 LEAST_CHANGE = 1e-4  # a ratio this near 1 changes no price
 
 
@@ -86,9 +87,10 @@ def check_size(a: Action, closes: pd.Series) -> None:
 
 def check_shown(store: Store, a: Action, closes: pd.Series) -> None:
     """ValueError when the stored prices don't show a split, bonus or demerger: the last close before it over the first day's prices from it
-    on (its low to its high, whichever is nearest the ratio) must lie nearer the ratio than half the way to it, counted in logarithms. An
+    on (its low to its high, whichever is nearest the ratio) must lie nearer the ratio than half the way to it, counted in logarithms, and
+    within FARTHEST of it: half the way to 100 is 10, so a 10-for-1 split typed as 100 went in, and one of 5 typed as 10. An
     entry the prices don't show moves every earlier price, so a stock falls or rises that never did (a due stop sale vanished that way).
-    1,552 of the 1,580 stored actions with prices on both sides pass; the owner confirms a true one that does not. A day the stock did
+    1,548 of the 1,580 stored actions with prices on both sides pass; the owner confirms a true one that does not. A day the stock did
     not trade is judged by its next one, under either instrument of a shared symbol (a split can bring a new ISIN)."""
     if a.kind == "dividend":
         return
@@ -100,6 +102,6 @@ def check_shown(store: Store, a: Action, closes: pd.Series) -> None:
         raise ValueError(f"{what}: none is stored from that day on; {ask}")
     bar, ratio = after.iloc[0], math.log(a.ratio)
     low, high = math.log(before / bar.high), math.log(before / bar.low)
-    if max(0.0, ratio - high, low - ratio) >= abs(ratio) / 2:
+    if max(0.0, ratio - high, low - ratio) >= min(abs(ratio) / 2, math.log(FARTHEST)):
         raise ValueError(f"{what}: Rs {before:g} at the close before it, Rs {bar.low:g} to {bar.high:g} on {bar.date}; {ask} "
                          "(a split and a bonus of one day go in as one split, their ratios multiplied)")

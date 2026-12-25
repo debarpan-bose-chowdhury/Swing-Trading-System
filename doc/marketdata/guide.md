@@ -227,8 +227,9 @@ line and exit 1, and nothing is written:
   1:100 splits of gold funds, a bonus of 23 and a demerger of 20;
 - a dividend at or above the last close before the ex-date (AURUM's Rs 974 on a close of Rs 985.65 is taken);
 - a split, bonus or demerger the stored prices don't show: from the last close before the day to that day's prices (the next day it
-  traded, when it did not) they must move at least half the way to the ratio, and not half as far again past it. An entry for something
-  that never happened would move every earlier price, and hide a stop sale that is due. A few true ones don't show (28 of the 1,580 stored):
+  traded, when it did not) they must move at least half the way to the ratio, and not half as far again past it, and lie
+  within a factor of 1.5 of it (a 10-for-1 split typed as 100, or one of 5 typed as 10, is refused). An entry for something
+  that never happened would move every earlier price, and hide a stop sale that is due. A few true ones don't show (32 of the 1,580 stored):
   check the company's notice, then add `--confirm`. A split and a bonus of one day go in as one split, their ratios multiplied (EASEMYTRIP
   2022-11-21: a 1:2 split and a 3:1 bonus, `split 8`), since an entry replaces the day's other split or bonus.
 
