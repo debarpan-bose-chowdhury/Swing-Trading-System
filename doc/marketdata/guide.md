@@ -222,7 +222,12 @@ line and exit 1, and nothing is written:
 - a size that is no finite number, or a ratio that changes nothing (1); a bonus below 1 (a consolidation is a `split` below 1, 0.1 for 10:1);
 - a split beyond 1000 to 1 either way, or a bonus or demerger beyond 100. The widest real ones of 2007 to 2026 are a 1000:1 consolidation,
   1:100 splits of gold funds, a bonus of 23 and a demerger of 20;
-- a dividend at or above the last close before the ex-date (AURUM's Rs 974 on a close of Rs 985.65 is taken).
+- a dividend at or above the last close before the ex-date (AURUM's Rs 974 on a close of Rs 985.65 is taken);
+- a split, bonus or demerger the stored prices don't show: from the last close before the day to that day's prices (the next day it
+  traded, when it did not) they must move at least half the way to the ratio, and not half as far again past it. An entry for something
+  that never happened would move every earlier price, and hide a stop sale that is due. A few true ones don't show (28 of the 1,580 stored):
+  check the company's notice, then add `--confirm`. A split and a bonus of one day go in as one split, their ratios multiplied (EASEMYTRIP
+  2022-11-21: a 1:2 split and a 3:1 bonus, `split 8`), since an entry replaces the day's other split or bonus.
 
 An entry stored before these rules is named by `md check` and `md status` (`Wrong entry`); storing a right one for the stock drops it.
 
