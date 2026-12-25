@@ -256,7 +256,8 @@ A failed fetch makes the run partial, never half written: the next run catches u
 - **Exit 2 (busy):** another sync, live run or export holds `writer.lock`. Wait for it; the scheduled retry runs again.
 - **Exit 3 (gate):** the market data store is missing or its update holds it. Run `python -m marketdata update`, or wait.
 - **`verify` fails:** a row was changed by hand or the file is damaged. Every command refuses to write until it verifies.
-  With nothing running, copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
+  With nothing running, move `portfolio.sqlite-wal` and `portfolio.sqlite-shm` away when they are there (SQLite would write the old file's
+  last changes into the new one), copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
   next sync's holdings check brings back what changed since that backup as MISSED_BUY or MISSED_SELL lines (Angel One's
   tradebook shows only the day's own fills).
 - **`FAILED: tradebook` or `FAILED: holdings` in the digest:** the run is partial and skips the holdings check. The scheduled
