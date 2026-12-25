@@ -3,13 +3,31 @@ per side and group, and the check every loader runs before a rate is used (the d
 
 import copy
 import json
+import re
 import unittest
 from pathlib import Path
+
+import pytest
 
 from portfolio.core import charges
 
 REPO = Path(__file__).resolve().parents[2]
 COSTS = json.loads((REPO / "app/config/costs.json").read_text(encoding="utf-8"))["costs"]
+
+
+def test_a_cost_typed_in_percent_or_out_of_reach_is_refused_naming_it():
+    """N06: an STT of 10%, 100% slippage a side, a minimum brokerage above the flat fee and a date no program reads all passed --check."""
+    def bad(**changes) -> dict:
+        return {**COSTS, **changes}
+
+    for costs, part in ((bad(sttPct=0.1), "sttPct=0.1 (a fraction of at most 0.01, which is 1.0%)"), (bad(nseTxnPct=0.0030699), "nseTxnPct=0.0030699"),
+                        (bad(brokerage={"flatInr": 20, "pct": 0.1, "minInr": 5}), "brokerage.pct=0.1"),
+                        (bad(brokerage={"flatInr": 20, "pct": 0.001, "minInr": 50}), "brokerage.minInr=50 (at most brokerage.flatInr, 20"),
+                        (bad(slippageBpsPerSide={**COSTS["slippageBpsPerSide"], "LargeCap": 10000}), "slippageBpsPerSide.LargeCap=10000 (at most 1000"),
+                        (bad(asOf="30-09-2026"), "asOf='30-09-2026' (a date as text, YYYY-MM-DD)")):
+        with pytest.raises(ValueError, match=re.escape(part)):
+            charges.check_costs(costs, "costs.json")
+    charges.check_costs(bad(slippageBpsPerSide={"LargeCap": 0, "MidCap": 500, "SmallCap": 1000}, brokerage={"flatInr": 0, "pct": 0, "minInr": 0}), "x")
 
 
 class KnownValues(unittest.TestCase):

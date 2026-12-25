@@ -27,6 +27,7 @@ from tests.app.live_helpers import Env
 from tests.pids import dead_pid
 
 LIVE = json.loads(Path("app/config/live.json").read_text(encoding="utf-8"))  # read before the tests change the working directory
+BUCKET_RULES = json.loads(Path("app/config/config.json").read_text(encoding="utf-8"))["filter"]
 
 
 class ShippedConfigTests(unittest.TestCase):
@@ -116,6 +117,7 @@ class ValidationTests(Env):
 
     def test_tax(self):
         self.bad(lambda c: c["tax"]["rates"].update(stcgPct=-0.1), "tax")
+        self.bad(lambda c: c["tax"]["rates"].update(stcgPct=20), "tax.rates: stcgPct must be a fraction below 1")
 
     def test_gate(self):
         self.bad(lambda c: c["gate"].update(maxMissingShare=1.5), "gate")
@@ -125,6 +127,18 @@ class ValidationTests(Env):
     def test_evaluator(self):
         self.bad(lambda c: c["evaluator"].update(benchmark="^NOPE"), "benchmark")  # not an index the market data store holds
         self.bad(lambda c: c["evaluator"].update(riskFreeRatePct=-1), "riskFreeRatePct")
+        self.bad(lambda c: c["evaluator"].update(riskFreeRatePct=5.5), r"like 0.055 for 5.5% \(it is 5.5\)")  # N06: read as 550%
+
+    def test_mail(self):
+        """N06: recipients as plain text (each letter an address) and a port no server has passed --check; the digest was then lost."""
+        self.bad(lambda c: c["mail"].update(recipients="you@example.com"), r'mail.recipients must be a list of addresses')
+        self.bad(lambda c: c["mail"].update(recipients=["you"]), "mail.recipients")
+        self.bad(lambda c: c["mail"].update(smtpPort=99999), "mail.smtpPort=99999")
+        self.bad(lambda c: c["mail"].update(smtpHost=None), "mail.smtpHost=None")
+        self.bad(lambda c: c.pop("mail"), "mail: missing")
+        cfg = copy.deepcopy(self.cfg)
+        cfg["mail"] = {"smtpHost": "smtp.example.com", "smtpPort": 465, "sender": "a@example.com", "recipients": ["b@example.com", "<set later>"]}
+        live_common.validate(cfg, "run")
 
     def test_a_live_json_without_a_path_it_needs_is_refused_naming_it(self):
         Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {k: v for k, v in LIVE["paths"].items() if k != "costs"}}))
@@ -132,16 +146,29 @@ class ValidationTests(Env):
             live_common.load_config("run")
 
 
-    def load_with_costs(self, change) -> None:  # noqa: ANN001 - a function that changes the costs block in place
+    def load_with_costs(self, change=lambda c: None, filter_=None) -> None:  # noqa: ANN001 - a function that changes the costs block in place
         """load_config with costs.json changed by change (and a metadata config naming the three size groups)."""
         costs = json.loads(Path("config/costs.json").read_text())
         change(costs["costs"])
         Path("config/costs.json").write_text(json.dumps(costs))
-        Path("config/config.json").write_text(json.dumps({"filter": {"capBuckets": [{"name": n} for n in ("LargeCap", "MidCap", "SmallCap")]}}))
+        Path("config/config.json").write_text(json.dumps({"filter": filter_ or BUCKET_RULES}))
         Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {**LIVE["paths"], "costs": "config/costs.json",
                                                                          "metadataConfig": "config/config.json"}}))
         with patch.object(live_common, "CONFIG_PATH", "config/live.json"):
             live_common.load_config("run")
+
+    def test_a_bad_cap_bucket_is_refused_naming_the_file_and_key(self):
+        """N06: each of these passed --check; the run then failed on the universe, or traded a bucket with no names in it."""
+        first, *rest = BUCKET_RULES["capBuckets"]
+        self.load_with_costs()
+        for filter_, message in (({"capBuckets": [{**first, "topN": 0}, *rest]}, r"config.json: filter.capBuckets\[0\].topN=0"),
+                                 ({"capBuckets": [{**first, "topN": -5}, *rest]}, r"capBuckets\[0\].topN=-5"),
+                                 ({"capBuckets": [first, {**rest[0], "minMarketCap": "5e11"}, rest[1]]}, r"capBuckets\[1\].minMarketCap='5e11'"),
+                                 ({"capBuckets": [first, first, *rest]}, r"capBuckets\[1\].name='LargeCap'"),
+                                 ({"capBuckets": []}, "capBuckets must be a list with at least one bucket"),
+                                 ({"minInceptionDays": -1}, "filter.minInceptionDays=-1")):
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                self.load_with_costs(filter_=BUCKET_RULES | filter_)
 
     def test_a_cost_model_with_a_bad_rate_is_refused_naming_the_file_and_key(self):
         for change, message in ((lambda c: c.update(sttPct=-0.001), r"costs.json: costs: sttPct=-0.001"),
