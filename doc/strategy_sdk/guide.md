@@ -195,7 +195,7 @@ go out, the other strategies carry on) and the email names the check:
 |---|---|
 | `DATA_NOT_READY` | the market data layer says the day is not complete |
 | `SECTION_ERROR` | a section raised, returned the wrong type, or a value that does not fit; or `ctx.state` holds a value that can't be saved (a numpy number, a date, NaN), named by its place |
-| `SESSION_ERROR` | something outside the sections stopped the session |
+| `SESSION_ERROR` | something outside the sections stopped the session: in a daily run also a session past its 5 minutes, or code that ended its process |
 | `LOOKAHEAD` | a section was handed data after the run date |
 | `SHORT_HISTORY` | fewer sessions up to the day than the warm-up |
 | `CLOSE_NOT_LIVE` | a daily run plans orders at the close (it starts after the close) |
@@ -210,8 +210,9 @@ go out, the other strategies carry on) and the email names the check:
 | `MISSING_STOP` | a buy without a stop, or with a stop not below its price |
 | `EMPTY_DECISION` | a rebalance day ends with no orders and nothing held, and no `cash_reason` |
 
-A strategy never ends the process: `os._exit` can't be caught as a failed check, so it fails the whole daily run (exit 1, a FAILED digest),
-the portfolios after it included.
+The daily run gives each portfolio's strategy a process of its own, which ends after the session with every thread and process the strategy
+started. A strategy sees nothing of the run there but its context: market data, the calendar, its holdings, cash, NAV, room and memory. A
+`print` goes to the run's stderr. A backtest runs the strategy in its own process, so `os._exit` there ends the backtest.
 
 ## 11. Troubleshooting
 
