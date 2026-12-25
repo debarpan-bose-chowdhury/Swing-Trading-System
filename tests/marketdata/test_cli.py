@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from marketdata import cli
@@ -256,6 +257,35 @@ def test_import_tri_refuses_a_file_that_is_not_the_total_return_index(tmp_path, 
     assert code == 1 and "tri.csv: " in out and reason in out, out
     with Store.open(home) as store:
         assert history(store).equals(before)
+
+
+@pytest.mark.parametrize("by, side", [(1, "earlier"), (-1, "later")])
+def test_import_tri_refuses_values_dated_a_session_off(tmp_path, capsys, by, side):
+    """N09, the gap left: a file with each session's value on the next one's date was stored with exit 0. The level and the jumps are right."""
+    home = tmp_path / "home"
+    build(home, LAST)
+    with Store.open(home, read_only=False) as store:
+        ids = store.instruments("index")
+        bars = store.bars(ids.instrument_id[ids.symbol == "NIFTY 50"].tolist(), None, None)
+        moves = [1 + 0.01 * ((k * 7) % 5 - 2) for k in range(len(bars))]  # the fake index's own moves are too even to tell days apart
+        close = 25000 * pd.Series(moves, index=bars.index).cumprod()
+        with store.write(LAST, 1) as w:
+            w.upsert_bars(bars.assign(open=close, high=close, low=close, close=close), kind="index")
+        before = history(store)
+    days = list(bars.date)[-10:]
+    true = dict(zip(days, close.tail(10) * 1.5, strict=True))
+    csv = tmp_path / "tri.csv"
+
+    def load(values: dict) -> tuple[int, str]:
+        csv.write_text("Date,Total Returns Index\n" + "".join(f"{d},{v:.2f}\n" for d, v in values.items()), encoding="utf-8")
+        return run(["import-tri", str(csv)], env_for(home, tmp_path), capsys)
+
+    dates, values = (days[1:], days[:-1]) if by == 1 else (days[:-1], days[1:])
+    code, out = load({d: true[v] for d, v in zip(dates, values, strict=True)})
+    assert code == 1 and f"moves as the price index did a session {side} around" in out, out
+    with Store.open(home) as store:
+        assert history(store).equals(before)
+    assert load(true)[0] == 0
 
 
 def test_verify_refuses_a_bad_number(tmp_path, capsys):
