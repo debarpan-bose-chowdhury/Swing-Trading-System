@@ -86,6 +86,19 @@ class RunLockTests(InTempDir):
         with files.run_lock(self.cfg, "analyst"):
             self.assertEqual(self.lock.read_text(), str(os.getpid()))
 
+    def test_runs_started_together_are_busy_not_crashed(self):
+        """N04: of four live runs started together two ended with a traceback (ValueError: Paths don't have the same drive), exit 1: the
+        lock file itself was resolved while another run created or deleted it, and Windows then answers with a \\\\?\\ path."""
+        real = os.path.realpath
+
+        def as_windows(path, **kw):
+            return "\\\\?\\" + real(path, **kw) if str(path).endswith(".lock") else real(path, **kw)
+
+        with patch("app.shared.files.os.path.realpath", as_windows), files.run_lock(self.cfg, "analyst"):
+            self.assertEqual(self.lock.read_text(), str(os.getpid()))
+            with self.assertRaises(Busy), files.run_lock(self.cfg, "analyst"):
+                pass
+
     def test_a_lock_outside_the_working_directory_is_refused(self):
         self.cfg["paths"]["analyst"] = "../escape"
         with self.assertRaises(ValueError), files.run_lock(self.cfg, "analyst"):

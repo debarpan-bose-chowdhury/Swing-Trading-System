@@ -49,5 +49,6 @@ def read_json_or_none(path: Path) -> Any:
 
 
 def run_lock(cfg: dict, folder: str) -> AbstractContextManager[None]:
-    """The run lock of the stages that write cfg["paths"][folder] (app.fileio.exclusive_lock): `<folder>/.lock`."""
-    return fileio.exclusive_lock(safe_path(Path(cfg["paths"][folder]) / ".lock"), stale_after_hours=cfg["lock"]["staleAfterHours"])
+    """The run lock of the stages that write cfg["paths"][folder] (app.fileio.exclusive_lock): `<folder>/.lock`. Only the folder
+    is resolved: Windows gives a file another run is creating or deleting right then as `\\\\?\\C:\\...`, which safe_path refused."""
+    return fileio.exclusive_lock(safe_path(cfg["paths"][folder]) / ".lock", stale_after_hours=cfg["lock"]["staleAfterHours"])
