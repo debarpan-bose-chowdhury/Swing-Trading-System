@@ -202,7 +202,8 @@ md recheck-actions --apply              writes it
 ```
 
 `recheck-actions` takes some minutes: it reads NSE's list again from 2007 and asks the news about each liquid stock's guess that the
-list does not explain. Read its list first. An action the portfolio has
+list does not explain. Read its list first. A guess the news could not be asked about (`not asked: ...`) is kept and
+listed as `keep`; run the recheck again once the news answers. An action the portfolio has
 already recorded is not changed there; run `portfolio verify` and look at the next sync's lines.
 
 When no source has an action you know of:

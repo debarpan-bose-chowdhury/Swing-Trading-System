@@ -297,7 +297,8 @@ def _recheck(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: d
         return GATE
     found = run_recheck(cfg, env, now, apply=args.apply)
     done = "written" if args.apply else "nothing written (add --apply)"
-    print("\n".join([*found.lines, f"recheck-actions: {len(found.drops)} to drop, {len(found.adds)} to add; {done}"]))
+    later = f"; {len(found.unchecked)} kept unchecked (the news did not answer: run it again later)" if found.unchecked else ""
+    print("\n".join([*found.lines, *found.unchecked, f"recheck-actions: {len(found.drops)} to drop, {len(found.adds)} to add; {done}{later}"]))
     return OK
 
 
