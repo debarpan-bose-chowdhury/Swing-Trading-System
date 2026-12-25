@@ -20,7 +20,7 @@ export TLS_KEYFILE=certs/key.pem
 python -m app
 ```
 
-On PowerShell, use `$env:TLS_CERTFILE` and `$env:TLS_KEYFILE`. On Windows CMD, use `set TLS_CERTFILE=certs\cert.pem`.
+Without both it says so in one line and exits 1. On PowerShell, use `$env:TLS_CERTFILE` and `$env:TLS_KEYFILE`. On Windows CMD, use `set TLS_CERTFILE=certs\cert.pem`.
 The port can be changed with `PORT`.
 
 Check the health endpoint over HTTPS:
