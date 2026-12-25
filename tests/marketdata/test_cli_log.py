@@ -13,7 +13,7 @@ from marketdata.services import schedule, update
 from marketdata.services.run import busy
 from tests.marketdata.fakes import LAST, Market, ist, sources
 from tests.marketdata.test_cli import PLANTED_MARKER, build, env_for, result, run
-from tests.marketdata.test_cli_maintenance import TRI_CSV
+from tests.marketdata.test_cli_maintenance import tri_csv
 
 DUCKDB_ERROR = 'Catalog Error: Table with name nope does not exist!\nDid you mean "pg_enum"?'  # DuckDB's messages span lines
 
@@ -113,7 +113,7 @@ def test_maintenance_writes_log_to_their_own_file_on_a_home_with_a_store(tmp_pat
     env = env_for(home, tmp_path)
     build(home, LAST)
     csv = tmp_path / "tri.csv"
-    csv.write_text(TRI_CSV, encoding="utf-8")
+    csv.write_text(tri_csv(home), encoding="utf-8")
     assert run(["import-tri", str(csv)], env, capsys)[0] == 0
     assert run(["clear-refusal", "smartapi"], env, capsys)[0] == 0
     for command in ("import-tri", "clear-refusal"):
