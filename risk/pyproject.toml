@@ -7,8 +7,9 @@ name = "swing-trading-risk"
 version = "0.1.0"
 description = "Risk manager for the Swing-Trading-System: reviews every order of every strategy against the owner's accepted account.json (personal use)"
 requires-python = ">=3.12"
-# risk/core, the store and the command line need only the standard library. The adapters import portfolio.api and
-# marketdata.api, so this env carries exactly the portfolio env's dependencies (portfolio/pyproject.toml: what those two need).
+# risk/core, the store and the command line need only the standard library. The adapters import portfolio.api, marketdata.api
+# and strategy_sdk.api (fingerprints only), so this env carries exactly the portfolio env's dependencies (portfolio/pyproject.toml:
+# what those need; the SDK needs no more).
 dependencies = ["duckdb>=2,<3", "pandas>=3.0", "numpy", "pyarrow>=20", "requests>=2.31", "yfinance>=1.7"]
 
 [dependency-groups]

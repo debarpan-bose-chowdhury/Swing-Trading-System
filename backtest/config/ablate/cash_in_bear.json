@@ -1,4 +1,8 @@
 {
-  "_note": "Ablation: cash in BEAR (regime cap 0 instead of the live_rules values file's 1.0).",
-  "overrides": {"risk": {"exposure": {"regimeCap": {"BEAR": 0.0}}}}
+  "_note": "Ablation: cash in BEAR (regime cap 0 instead of the settings file's 1.0).",
+  "strategy": {
+    "params": {
+      "cap_bear": 0.0
+    }
+  }
 }

@@ -69,6 +69,10 @@ class AcceptedVersion:
     accepted_at: str
 
 
+CODE = "code:"  # a strategy's fingerprint among an accepted version's entries (risk.home keeps the rule)
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
 def check_home(home: Path | str, repo: Path = REPO, env: Mapping[str, str] | None = None) -> Path:
     """home resolved, or Refused naming RISK_HOME and the path: relative; under a OneDrive folder (a path part named OneDrive or
     "OneDrive - <org>", or under a folder an OneDrive* variable names: a sync client can lock or roll back the file mid-write);
@@ -283,12 +287,21 @@ class RiskStore:
         is read-only or does not verify. Nothing is recorded when it raises."""
         account = parse_account(account_text)
         values = dict(values_texts)
+        codes = {k: v for k, v in values.items() if k.startswith(CODE)}  # each strategy's fingerprint (risk.home: the code lock)
+        strategies = {f"{CODE}{name}" for name in account.strategies}
+        stray = sorted(set(codes) - strategies)
+        bad = sorted(k for k, v in codes.items() if not (isinstance(v, str) and _SHA256.fullmatch(v)))
+        if stray or bad:
+            parts = ([f"for strategies account.json does not name: {', '.join(stray)}"] if stray else []) + (
+                [f"not a sha256: {', '.join(bad)}"] if bad else [])
+            raise Refused(f"accept: code fingerprints {'; '.join(parts)}; nothing recorded")
         named = set(account.values_files)
-        missing, extra = sorted(named - set(values)), sorted(set(values) - named)
+        files = set(values) - set(codes)
+        missing, extra = sorted(named - files), sorted(files - named)
         if missing or extra:
             parts = ([f"missing {', '.join(missing)}"] if missing else []) + ([f"not named by account.json: {', '.join(extra)}"] if extra else [])
             raise Refused(f"accept: the values files are not the ones account.json names ({'; '.join(parts)}); nothing recorded")
-        for path in sorted(values):
+        for path in sorted(files):
             try:
                 parse_values(values[path], path)
             except ValueError as exc:

@@ -28,6 +28,7 @@ MIN_ORDER_SHARES = ("newPctOfNav", "adjustPctOfNav")
 PIN = re.compile(r"(\d+)\.(\d+)\.(\d+|x)")
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+SETTINGS_NAME = re.compile(r"[A-Za-z0-9_-]+", re.ASCII)  # a settings file's name, the second half of an entry's label
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9&-]*")
 
@@ -53,6 +54,13 @@ class StrategyRef:
     values: str
     since: str | None
     start_capital_inr: float | None
+
+    @property
+    def label(self) -> str:
+        """The entry's name: the strategy and its settings file's name (momentum_rotation.regime_weekly), as a backtest labels a
+        run of the same strategy and settings. One strategy can run live with one settings file and on paper with another."""
+        stem = re.split(r"[\\/]", self.values)[-1].removesuffix(".json")
+        return f"{self.strategy}.{stem}"
 
 
 @dataclass(frozen=True)
@@ -95,6 +103,11 @@ class Account:
     do_not_trade: tuple[str, ...]
 
     @property
+    def strategies(self) -> tuple[str, ...]:
+        """Every strategy the account runs, live first, then paper, each once."""
+        return tuple(dict.fromkeys(ref.strategy for ref in (self.live, *self.paper)))
+
+    @property
     def values_files(self) -> tuple[str, ...]:
         """Every values file the account names (live, then paper), each once, as paths relative to RISK_HOME."""
         return tuple(dict.fromkeys(ref.values for ref in (self.live, *self.paper)))
@@ -116,6 +129,8 @@ def parse_account(text: str) -> Account:
         raise AccountError([f"account: not valid JSON ({exc})"]) from None
     except json.JSONDecodeError as exc:
         raise AccountError([f"account: not valid JSON (line {exc.lineno}, column {exc.colno}: {exc.msg})"]) from None
+    except RecursionError:
+        raise AccountError(["account: not valid JSON (nested too deeply)"]) from None
     if not isinstance(doc, dict):
         raise AccountError(["account: must be a JSON object"])
     check = _Checker()
@@ -134,6 +149,8 @@ def parse_values(text: str, name: str) -> dict:
         doc = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_bad_constant)
     except ValueError as exc:
         raise ValueError(f"{name}: not valid JSON ({exc})") from None
+    except RecursionError:
+        raise ValueError(f"{name}: not valid JSON (nested too deeply)") from None
     if not isinstance(doc, dict):
         raise ValueError(f"{name}: must be one JSON object")
     return doc
@@ -205,7 +222,12 @@ def _is_day(value: object) -> bool:
 
 
 def _is_values_path(value: object) -> bool:
-    return isinstance(value, str) and value.startswith("values/") and value.endswith(".json") and ".." not in re.split(r"[\\/]", value)
+    """values/<...>/<name>.json inside RISK_HOME, no .. part; the file's name (the entry's label is the strategy and this name, and
+    names a paper portfolio and its folder) of letters, digits, _ and - only."""
+    if not (isinstance(value, str) and value.startswith("values/") and value.endswith(".json")):
+        return False
+    parts = re.split(r"[\\/]", value)
+    return ".." not in parts and bool(SETTINGS_NAME.fullmatch(parts[-1].removesuffix(".json")))
 
 
 class _Checker:
@@ -351,7 +373,8 @@ class _Checker:
         if "pin" in obj and not (isinstance(pin, str) and PIN.fullmatch(pin)):
             self.bad(_join(path, "pin"), "must be x.y.z or x.y.x (e.g. 1.0.x)")
         if "values" in obj and not _is_values_path(values):
-            self.bad(_join(path, "values"), "must be a .json path under values/ inside RISK_HOME (relative, no ..)")
+            self.bad(_join(path, "values"), "must be a .json path under values/ inside RISK_HOME (relative, no ..), its name of letters, "
+                     "digits, _ and -")
         since = self.day(obj, "since", path)
         capital = None
         if paper:
@@ -363,7 +386,9 @@ class _Checker:
         return StrategyRef(name, pin, values, since, capital)
 
     def paper(self, doc: object, live: StrategyRef | None) -> tuple[StrategyRef, ...] | None:
-        """The paper strategies: names unique and none the live strategy."""
+        """The paper entries: each label (strategy and settings file) once, and none the live entry's. A paper entry may run the live
+        strategy with another settings file (the live strategy on regime_weekly, the same strategy on paper with
+        vol_adjusted_monthly)."""
         if not isinstance(doc, list):
             self.bad("paper", "must be a list")
             return None
@@ -371,13 +396,13 @@ class _Checker:
         for i, entry in enumerate(doc):
             path = f"paper[{i}]"
             ref = self.ref(entry, path, paper=True)
-            name = entry.get("strategy") if isinstance(entry, dict) else None
-            if isinstance(name, str) and name:
-                if name in seen:
-                    self.bad(_join(path, "strategy"), f"{name} is already a paper strategy")
-                elif live is not None and name == live.strategy:
-                    self.bad(_join(path, "strategy"), f"{name} is the live strategy")
-                seen.add(name)
+            if ref is not None:
+                key = ref.label.casefold()  # Windows folders ignore case: paper-A.x and paper-a.x would share one
+                if key in seen:
+                    self.bad(path, f"{ref.label} (strategy and settings file, case ignored) is already a paper entry")
+                elif live is not None and key == live.label.casefold():
+                    self.bad(path, f"{ref.label} is the live entry (the same strategy and settings file, case ignored)")
+                seen.add(key)
             refs.append(ref)
         return None if None in refs else tuple(refs)
 

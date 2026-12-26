@@ -205,3 +205,55 @@ def test_space_from_plain_refuses_unknown_kind_and_keys():
     for coefficient in (True, "1", None):
         with pytest.raises(SpaceError, match="coefficients must be numbers"):
             space_from_plain([{"name": "a", "kind": "int", "low": 1, "high": 4}], [{"terms": {"a": coefficient}, "high": 2}])
+
+
+@pytest.mark.parametrize(
+    ("make", "message"),
+    [
+        (lambda: IntParam("a", 1.5, 4), "^a: low, high and step must be whole numbers$"),
+        (lambda: FloatParam("w", 1.0, 0.0), r"^w: needs finite low <= high \(got 1\.0\.\.0\.0\)$"),
+        (lambda: FloatParam("w", 0.0, float("inf")), "needs finite low <= high"),
+        (lambda: FloatParam("w", 0.0, 1.0, 0.0), r"^w: step must be a positive number \(got 0\.0\)$"),
+        (lambda: FloatParam("w", 0.0, 1.0, "x"), "step must be a positive number"),
+        (lambda: FloatParam("w", 0.0, 1.0, 0.3), "^w: high 1.0 is not on the step grid from 0.0 by 0.3$"),
+        (lambda: FloatParam("w", 0.0, 1.0, log=True), "^w: a log-scale setting needs low > 0$"),
+        (lambda: Choice("c", ("x", "y", "x")), "^c: choices repeat a value$"),
+        (lambda: LinearConstraint({}, 0, 1), "^a constraint needs at least one term$"),
+        (lambda: LinearConstraint({"a": 1}, 2, 1), "low 2 is above high 1"),
+        (lambda: SearchSpace(("a",), ()), "^not a setting: 'a'$"),
+        (lambda: SearchSpace((IntParam("a", 1, 4),), ("c",)), "^not a constraint: 'c'$"),
+        (lambda: SearchSpace((Choice("c", ("x",)),), (LinearConstraint({"c": 1}, 0, 1),)), "c is a choice, not a number"),
+    ],
+)
+def test_a_bad_setting_or_constraint_is_refused_naming_why(make, message):
+    with pytest.raises(SpaceError, match=message):
+        make()
+
+
+def test_narrowing_refuses_bad_limits_by_kind():
+    space = SearchSpace((IntParam("n", 1, 9, 2), FloatParam("w", 0.0, 1.0, 0.25), Choice("c", ("x", "y"))), ())
+    for over, message in (({"n": {"low": 1.5}}, r"limits must be whole numbers \(got 1\.5\)"),
+                          ({"w": {"low": "a"}}, r"limits must be numbers \(got 'a'\)"),
+                          ({"w": {"high": 2.0}}, "2.0 is outside the strategy's limits 0.0..1.0"),
+                          ({"w": {"low": 0.1}}, "0.1 is not on the step grid"),
+                          ({"w": {"low": 0.75, "high": 0.25}}, "low 0.75 is above high 0.25"),
+                          ({"c": {"low": "x"}}, "a choice has no low or high to narrow")):
+        with pytest.raises(SpaceError, match=message):
+            space.narrow(over)
+
+
+def test_points_outside_a_setting_are_not_in_it():
+    w = FloatParam("w", 0.0, 1.0, 0.25)
+    assert not w.contains("0.5") and not w.contains(1.5) and w.contains(0.5)
+    space = SearchSpace((IntParam("n", 1, 3),), ())
+    assert not space.contains({"n": 2, "extra": 1})
+    assert not space.contains({"n": 9})
+    with pytest.raises(SpaceError, match=r"settings named twice: \['n', 'n'\]"):
+        space.subset(["n", "n"])
+
+
+def test_plain_settings_need_their_parts():
+    with pytest.raises(SpaceError, match="^c: a choice needs choices$"):
+        space_from_plain([{"name": "c", "kind": "choice"}], [])
+    with pytest.raises(SpaceError, match="^a: needs low and high$"):
+        space_from_plain([{"name": "a", "kind": "int", "low": 1}], [])

@@ -1,4 +1,5 @@
-"""The study file: a JSON object naming the strategy, its overlays, the settings to tune (each may narrow low/high), the goal,
+"""The study file: a JSON object naming the strategy, its overlays, the settings to tune (each may narrow low/high, and may tie
+several of the strategy's settings to one value by listing them under "settings"), the goal,
 caps, sampler, number of tries, seed, workers and the engine that runs it (a name, None when the file names none; which
 names exist is the caller's business). load_study checks its shape and the hard caps, and puts the study's caps over the
 default caps bound by bound (a study may add a bound or tighten a default one, never loosen it); narrowing against the
@@ -24,6 +25,7 @@ _NAME = re.compile(r"[a-z0-9_]+")
 _REQUIRED = ("name", "strategy", "params", "tries")
 _KEYS = set(_REQUIRED) | {"overlays", "goal", "caps", "sampler", "seed", "workers", "engine"}
 _NARROW_KEYS = {"low", "high"}
+_ENTRY_KEYS = _NARROW_KEYS | {"settings"}  # settings: the strategy's settings a tie sets to one value (what each means is the engine's)
 _CAP_KEYS = {"min", "max"}
 
 
@@ -85,11 +87,15 @@ def _params(data: dict) -> dict[str, dict]:
         if not name:
             raise StudyError("params: a setting name is empty")
         if not isinstance(narrow, dict):
-            raise StudyError(f"params.{name}: must be an object holding at most low and high (got {narrow!r})")
-        stray = set(narrow) - _NARROW_KEYS
+            raise StudyError(f"params.{name}: must be an object holding at most low, high and settings (got {narrow!r})")
+        stray = set(narrow) - _ENTRY_KEYS
         if stray:
-            raise StudyError(f"params.{name}: unknown keys {', '.join(sorted(stray))} (only low and high)")
-        params[name] = dict(narrow)
+            raise StudyError(f"params.{name}: unknown keys {', '.join(sorted(stray))} (only low, high and settings)")
+        tied = narrow.get("settings")
+        if tied is not None and not (isinstance(tied, list) and len(tied) >= 2 and all(isinstance(t, str) and t for t in tied)
+                                     and len(set(tied)) == len(tied)):
+            raise StudyError(f"params.{name}.settings: a tie lists two or more different setting names (got {tied!r})")
+        params[name] = copy.deepcopy(narrow)
     return params
 
 

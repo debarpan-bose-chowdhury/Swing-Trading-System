@@ -1,4 +1,5 @@
-"""Run end to end: gate conditions, targets wait, idempotence, --force, status file, files written, housekeeping, digest."""
+"""The daily run end to end (app.live.run on the Strategy SDK, with tests.app.daily_helpers' tester): gate conditions, idempotence,
+--force, the status file, the files written, the strategy's memory, housekeeping and the digest."""
 
 import argparse
 import json
@@ -18,20 +19,22 @@ from app.shared.clock import IST
 from marketdata.errors import Busy
 from portfolio.api import Event, RunRecord, open_portfolio
 from risk.store.sqlite import RiskStore
-from tests.app.live_helpers import FRIDAY, LOG, NOW, THURSDAY, Env, bars
+from tests.app.daily_helpers import DailyEnv, settings
+from tests.app.live_helpers import FRIDAY, LOG, NOW, THURSDAY, bars
 from tests.app.store_helpers import status_sessions
 
-SUNDAY_LATE = datetime(2026, 9, 27, 22, 30, tzinfo=IST)
 SATURDAY = datetime(2026, 9, 26, 10, 0, tzinfo=IST)
+NOW_FRI_LATE = datetime(2026, 9, 25, 23, 0, tzinfo=IST)
 
 
-class RunEnv(Env):
+class RunEnv(DailyEnv):
+    """tester picks the top 2 of the SmallCap bucket by close (ABC and DEF, tied, by name) and buys them."""
+
     def setUp(self):
         super().setUp()
         for t in ("ABC", "DEF"):
             self.price(t)
         self.buckets(SmallCap=["ABC", "DEF", "XYZ"])
-        self.targets({"SmallCap": ["ABC", "DEF"]})
         self.surveillance()
 
     def ok(self, **kw):
@@ -49,10 +52,11 @@ class GateTests(RunEnv):
     def test_happy_path_writes_everything(self):
         report = self.ok()
         self.assertEqual(report.block["signals"], 2)
-        for f in ("signals/signals_2026-09-25.json", "state/positions.csv", "state/cooldown.csv", "state/deferred_drops.csv",
-                  "shadow/signals/signals_2026-09-25.json", "shadow/state/positions.csv", "backup/2026-09-25/state/positions.csv"):
+        for f in ("signals/signals_2026-09-25.json", "shadow/signals/signals_2026-09-25.json", "backup/2026-09-25/strategy_state/live.json",
+                  "backup/2026-09-25/strategy_state/shadow.json"):
             self.assertTrue((self.risk / f).exists(), f)
-        self.assertFalse((self.risk / "state/ladder_state.json").exists())  # the drawdown cap is the risk manager's
+        self.assertFalse((self.risk / "state").exists())  # the strategy's memory is the SDK's (STRATEGY_HOME/_state), the cap the risk manager's
+        self.assertEqual((self.memory()["day"], self.memory()["after"], self.memory("shadow")["after"]), (FRIDAY, {"runs": 1}, {"runs": 1}))
         with record.open_record(record.SHADOW) as shadow_record:
             self.assertEqual(shadow_record.book().cash, 700000.0)  # the shadow starts as a copy of the actual account
         self.assertEqual((len(self.nav_rows()), len(self.nav_rows("shadow"))), (1, 1))  # the NAV history is the record's
@@ -68,13 +72,13 @@ class GateTests(RunEnv):
         self.assertEqual({e.get("executionDate") for e in book.intents.values()}, {sig["executionDate"]})
         (valued,) = book.valuations.values()
         self.assertEqual((valued.day, valued.get("nav"), valued.get("twrIndex")), (FRIDAY, sig["nav"]["navInr"], sig["nav"]["twrIndex"]))
-        self.assertIs(valued.get("rebalance"), True)  # the day published a buy list: the portfolio's buy window counts it
+        self.assertIs(valued.get("rebalance"), True)  # the session rebalanced: the portfolio's buy window counts it
         with record.open_record(record.SHADOW) as shadow_record:
             self.assertIs(next(iter(shadow_record.book().valuations.values())).get("rebalance"), True)
 
     def test_forced_rerun_reverses_the_days_earlier_orders(self):
         self.ok()
-        self.targets({"SmallCap": ["ABC"]})
+        self.account(values={"values/tester_daily.json": settings(top_n=1)})
         self.run_risk(force=True)
         with record.open_record() as live:
             book = live.book()
@@ -108,6 +112,7 @@ class GateTests(RunEnv):
         """Finding 3: a shadow the record does not hold never continues an old shadow's ladder state, even once the live record has
         NAV rows; with that file gone the run goes on, and the shadow's start stays the record's one OPEN."""
         self.ok()
+        (self.risk / "shadow/state").mkdir(parents=True)  # the old shadow's folder: the run itself writes none
         (self.risk / "shadow/state/ladder_state.json").write_text("{}", encoding="utf-8")
         with patch.object(run.shadow, "start_day", return_value=None), self.assertRaisesRegex(ValueError, "ladder_state.json"):
             self.run_risk(force=True)
@@ -199,22 +204,23 @@ class GateTests(RunEnv):
         self.assertIn("LEDGER_PARTIAL", self.signals()["warnings"])
 
     def test_missing_ticker_share_above_10_percent_waits(self):
-        for t in [f"T{i}" for i in range(8)]:
+        for t in [f"T{i}" for i in range(10)]:
             self.price(t)
-        self.targets({"SmallCap": ["ABC", "DEF"]}, top_n=10)
-        self.book([(f"T{i}", 1, 250.0, "2026-01-05") for i in range(8)])
-        self.price("T0", days=self.days[:-1])  # 1 of 10 needed (8 held + 2 selected) is exactly 10%: fine
+        self.book([(f"T{i}", 1, 250.0, "2026-01-05") for i in range(10)])
+        self.price("T0", days=self.days[:-1])  # 1 of 10 held has no row today: exactly 10%, fine
         self.ok()
         self.price("T1", days=self.days[:-1])  # 2 of 10
-        self.assertIn("2 of 10 tickers have no row", self.gate(force=True))
+        self.assertIn("2 of 10 held tickers have no row", self.gate(force=True))
 
-    def test_tickers_without_a_row_are_skipped_with_a_warning(self):
-        extra = [f"T{i}" for i in range(9)]
-        for t in extra:
+    def test_a_held_ticker_without_a_row_is_valued_at_its_last_close_with_a_warning(self):
+        for t in [f"T{i}" for i in range(9)]:
             self.price(t)
-        self.targets({"SmallCap": ["ABC", "DEF", "NOROW", *extra]}, top_n=20)  # 1 of 12 selected names has no row
+        self.price("NOROW", closes=[200.0] * (len(self.days) - 1), days=self.days[:-1])
+        self.book([*[(f"T{i}", 1, 250.0, "2026-01-05") for i in range(9)], ("NOROW", 10, 180.0, "2026-01-05")])
         self.ok()
-        self.assertIn("NO_ROW:NOROW", self.signals()["warnings"])
+        pos = {p["ticker"]: p for p in self.signals()["positions"]}
+        self.assertEqual(pos["NOROW"]["closeInr"], 200.0)
+        self.assertIn("NO_ROW:NOROW", self.signals()["warnings"])  # the risk manager never prices a sale on it
 
     def test_empty_holiday_list_for_the_year_fails_the_run(self):
         self.set_calendar([])
@@ -234,87 +240,37 @@ class GateTests(RunEnv):
             self.assertFalse((self.risk / sub).exists(), sub)
 
 
-class TargetsTests(RunEnv):
-    def test_rebalance_day_waits_for_targets_until_sunday_22_00(self):
-        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
-        for now in (NOW_FRI_LATE, SATURDAY, datetime(2026, 9, 27, 21, 59, tzinfo=IST)):
-            with self.assertRaises(Gate):
-                self.run_risk(now)
-
-    def test_first_attempt_after_the_deadline_continues_without_targets(self):
-        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
-        self.book([("XYZ", 40, 280.0, "2026-01-05")])
-        self.price("XYZ", closes=[300.0] * 399 + [245.0])
-        report = self.run_risk(SUNDAY_LATE)
-        self.assertEqual(report.status(), "ok")
-        sig = self.signals()
-        self.assertEqual(sig["weekly"], {"included": False, "targetsFile": None})
-        self.assertEqual([a["reason"] for a in sig["actions"]], ["STOP"])  # stop-outs are never held back
-        self.assertTrue(any("no targets for week of 2026-09-25; exits only" in line for line in report.lines))
-        self.assertFalse(report.block["weekly"])
-        with record.open_record() as live:  # exits only: no buy list, so no rebalance for the portfolio's buy window
-            self.assertIs(next(iter(live.book().valuations.values())).get("rebalance"), False)
-
-    def test_without_targets_the_sizer_does_not_run(self):
-        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
-        self.run_risk(SUNDAY_LATE)
-        self.assertEqual(self.signals()["actions"], [])  # no ENTRY for the names a list would have selected
-
-    def test_bad_targets_files_count_as_missing(self):
-        for kw in ({"status": "failed"}, {"schema": 2}):
-            self.targets({"SmallCap": ["ABC"]}, **kw)
-            with self.assertRaises(Gate):
-                self.run_risk()
-        (self.analyst / "targets" / f"targets_{FRIDAY}.json").write_text("{not json")
-        with self.assertRaises(Gate):
-            self.run_risk()
-
-    def test_a_non_rebalance_day_needs_no_targets(self):
-        now = self.set_day(THURSDAY)
-        (self.analyst / "targets" / f"targets_{FRIDAY}.json").unlink()
+class MemoryTests(RunEnv):
+    def test_the_next_day_starts_from_the_memory_the_day_before_left(self):
+        self.now = self.set_day(THURSDAY)
         self.surveillance(day=THURSDAY)
-        self.price("ABC", days=self.days_to(THURSDAY))
-        self.price("DEF", days=self.days_to(THURSDAY))
-        report = self.run_risk(now)
-        self.assertEqual(report.status(), "ok")
-        self.assertEqual(self.signals()["weekly"], {"included": False, "targetsFile": None})
+        self.ok(now=self.now)
+        self.now = self.set_day(FRIDAY)
+        self.ok(now=self.now)
+        m = self.memory()
+        self.assertEqual((m["day"], m["before"], m["after"]), (FRIDAY, {"runs": 1}, {"runs": 2}))
+        self.assertEqual(set(m["stopsBefore"]), {"ABC", "DEF"})  # Thursday's buys and their stops: Friday's room counted them
 
-    def test_a_week_with_a_friday_holiday_rebalances_on_thursday(self):
-        self.set_calendar(["2026-09-25"])  # Friday holiday: Thursday is the last trading day of the week
-        now = self.set_day(THURSDAY)
-        self.targets({"SmallCap": ["ABC"]}, day=THURSDAY)
+    def test_a_forced_rerun_starts_from_the_memory_before_the_day(self):
+        self.ok()
+        self.run_risk(force=True)
+        self.assertEqual((self.memory()["before"], self.memory()["after"]), ({}, {"runs": 1}))
+
+    def test_a_memory_saved_for_a_later_day_stops_the_run_naming_it(self):
+        self.ok()
+        self.now = self.set_day(THURSDAY)
         self.surveillance(day=THURSDAY)
-        for t in ("ABC", "DEF"):
-            self.price(t, days=self.days_to(THURSDAY))
-        self.run_risk(now)
-        sig = self.signals()
-        self.assertEqual((sig["weekly"]["included"], [a["ticker"] for a in sig["actions"]]), (True, ["ABC"]))
-        self.assertEqual(sig["executionDate"], "2026-09-28")  # the holiday is skipped
+        with self.assertRaisesRegex(Exception, "saved for 2026-09-25, after 2026-09-24"):
+            self.run_risk(self.now, force=True)
 
-    def test_targets_regime_wins_on_the_rebalance_day_and_history_otherwise(self):
-        self.targets({"SmallCap": ["ABC"]}, regime=("TREND", "WEAK"))
-        self.run_risk()
-        self.assertEqual(self.signals()["regime"], {"raw": "TREND", "active": "WEAK"})
-        now = self.set_day(THURSDAY)
-        self.regimes([("2026-09-18", "BEAR", "BEAR"), (FRIDAY, "BULL", "BULL")])
-        self.surveillance(day=THURSDAY)
-        for t in ("ABC", "DEF"):
-            self.price(t, days=self.days_to(THURSDAY))
-        self.run_risk(now)
-        self.assertEqual(self.signals(THURSDAY)["regime"], {"raw": "BEAR", "active": "BEAR"})  # newest row on or before asOf
-
-    def test_missing_regime_history_is_unknown(self):
-        (self.analyst / "regime/regime_history.csv").unlink()
-        self.targets({}, regime=("BULL", "BULL"))
-        now = self.set_day(THURSDAY)
-        self.surveillance(day=THURSDAY)
-        for t in ("ABC", "DEF"):
-            self.price(t, days=self.days_to(THURSDAY))
-        self.run_risk(now)
-        self.assertEqual(self.signals(THURSDAY)["regime"], {"raw": "Unknown", "active": "Unknown"})
-
-
-NOW_FRI_LATE = datetime(2026, 9, 25, 23, 45, tzinfo=IST)
+    def test_a_new_live_strategy_starts_with_empty_memory_and_says_so(self):
+        self.ok()
+        memory = self.strategy_home() / "_state" / "live.json"
+        doc = json.loads(memory.read_text(encoding="utf-8")) | {"strategy": "older", "label": "older.weekly"}
+        memory.write_text(json.dumps(doc), encoding="utf-8")
+        self.run_risk(force=True)
+        self.assertIn("STATE_RESET:older.weekly", self.signals()["warnings"])
+        self.assertEqual(self.memory()["after"], {"runs": 1})
 
 
 class IdempotenceTests(RunEnv):
@@ -337,8 +293,9 @@ class IdempotenceTests(RunEnv):
         self.ok()
         self.run_risk(force=True)
         names = sorted(p.name for p in (self.risk / "signals").iterdir())
-        self.assertEqual(len(names), 2)
+        self.assertEqual(len(names), 3)  # the signal file, the one it superseded, and the finished file
         self.assertTrue(any(n.startswith("signals_2026-09-25.superseded_") for n in names))
+        self.assertIn("finished_2026-09-25.json", names)
         self.assertEqual(self.signals()["status"], "ok")
 
     def test_a_forced_rerun_does_not_duplicate_nav_rows_or_shadow_fills(self):
@@ -391,9 +348,6 @@ class FinalAttemptTests(RunEnv):
         self.assertTrue(run.final_attempt(cfg, datetime(2026, 9, 25, 7, 30, tzinfo=IST), thu))
         self.assertFalse(run.final_attempt(cfg, datetime(2026, 9, 24, 23, 45, tzinfo=IST), thu))
 
-    def test_targets_deadline_is_sunday_of_the_asof_week(self):
-        self.assertEqual(run.targets_deadline(self.cfg, datetime(2026, 9, 25).date()), datetime(2026, 9, 27, 22, 0, tzinfo=IST))
-
     def test_failed_run_writes_status_but_keeps_the_last_good_asof(self):
         report = Report("run", keep=("lastGoodAsOf",))
         report.error = "boom"
@@ -410,22 +364,35 @@ class StatusAndOutputTests(RunEnv):
         write_status(self.cfg, report, NOW_FRI_LATE)
         block = json.loads((self.risk / "risk_status.json").read_text())["run"]
         self.assertEqual(
-            {k: block[k] for k in ("status", "asOf", "lastGoodAsOf", "signals", "weekly", "signalsFile")},
-            {"status": "ok", "asOf": FRIDAY, "lastGoodAsOf": FRIDAY, "signals": 2, "weekly": True, "signalsFile": "signals/signals_2026-09-25.json"},
+            {k: block[k] for k in ("status", "asOf", "lastGoodAsOf", "signals", "rebalance", "signalsFile", "strategy")},
+            {"status": "ok", "asOf": FRIDAY, "lastGoodAsOf": FRIDAY, "signals": 2, "rebalance": True, "signalsFile": "signals/signals_2026-09-25.json",
+             "strategy": "tester.tester_daily 1.0.0"},
         )
 
     def test_signal_file_follows_the_schema(self):
         self.ok()
         sig = self.signals()
-        self.assertEqual(list(sig), ["schemaVersion", "runId", "generatedAt", "status", "asOf", "executionDate", "executionAt", "weekly", "regime",
-                                     "nav", "ladder", "exposure", "surveillance", "actions", "holds", "blocked", "positions", "untracked",
-                                     "warnings", "verdicts", "riskSells", "limits", "account"])  # schema 2 = schema 1 + the review's four
-        self.assertEqual((sig["schemaVersion"], sig["executionAt"], sig["runId"]), (2, "open", "risk-2026-09-25T21:45:00+05:30"))
+        self.assertEqual(list(sig), ["schemaVersion", "runId", "generatedAt", "status", "asOf", "portfolio", "mode", "strategy", "executionDate",
+                                     "executionAt", "plan", "strategyCheck", "checks", "trail", "durations", "facts", "cashReason", "nav",
+                                     "ladder", "exposure", "surveillance", "actions", "positions", "untracked", "warnings", "verdicts",
+                                     "riskSells", "limits", "account"])  # schema 3: the session's own parts, then the review's four
+        self.assertEqual((sig["schemaVersion"], sig["executionAt"], sig["runId"], sig["portfolio"], sig["mode"]),
+                         (3, "open", "risk-2026-09-25T21:45:00+05:30", "live", "live"))
+        self.assertEqual(sig["strategy"] | {"fingerprint": None}, {"name": "tester", "version": "1.0.0", "label": "tester.tester_daily",
+                                                                    "settingsFile": "values/tester_daily.json", "fingerprint": None})
+        self.assertEqual(len(sig["strategy"]["fingerprint"]), 64)
+        self.assertEqual(sig["plan"], {"runs": True, "rebalance": True, "ready": True, "reason": "daily schedule"})
+        self.assertIsNone(sig["strategyCheck"])
+        self.assertTrue(all(c["passed"] for c in sig["checks"]) and {"DATA_NOT_READY", "CLOSE_NOT_LIVE"} <= {c["code"] for c in sig["checks"]})
+        self.assertEqual({r["ticker"] for r in sig["trail"]}, {"ABC", "DEF", "XYZ"} & {r["ticker"] for r in sig["trail"]})
+        self.assertIn("total", sig["durations"])
+        self.assertEqual(sig["facts"], {"regime": {"raw": "BULL", "active": "BULL"}})
         self.assertEqual(
-            set(sig["actions"][0]), {"ticker", "bucket", "side", "kind", "qty", "refPriceInr", "notionalInr", "reason", "estChargesInr", "priority", "detail"}
+            set(sig["actions"][0]), {"ticker", "bucket", "side", "kind", "qty", "refPriceInr", "notionalInr", "reason", "estChargesInr", "priority",
+                                     "stop", "detail"}
         )
         self.assertEqual(set(sig["nav"]), {"navInr", "cashInr", "positionsValueInr", "investedPct", "twrIndex", "peakIndex", "drawdownPct"})
-        self.assertEqual(set(sig["exposure"]), {"regimeCap", "ladderCap", "finalCap", "heatPct", "heatCapPct"})
+        self.assertEqual(set(sig["exposure"]), {"ladderCap", "finalCap", "heatPct", "heatCapPct"})
         # the drawdown, ladder and heat figures are the risk manager's review's (a fresh book: at its peak, nothing at risk)
         self.assertEqual((sig["ladder"]["rung"], sig["ladder"]["flatLocked"], sig["nav"]["peakIndex"], sig["nav"]["drawdownPct"]), (None, False, 1.0, 0.0))
         self.assertEqual((sig["exposure"]["heatPct"], sig["exposure"]["heatCapPct"]), (0.0, 0.12))
@@ -473,55 +440,24 @@ class StatusAndOutputTests(RunEnv):
     def test_digest_summarises_the_run(self):
         report = self.ok()
         text = "\n".join(report.digest(NOW_FRI_LATE))
-        for s in ("Gate: passed", "NAV Rs 700,000", "Exposure cap: regime 100%", "Signals: ENTRY 2"):
+        for s in ("Gate: passed", "NAV Rs 700,000", "Exposure cap: 100% (the risk manager's)",
+                  "Strategy tester.tester_daily 1.0.0: rebalanced (daily schedule); session", "Signals: PICK 2"):
             self.assertIn(s, text)
         self.assertIn("[Risk] run OK", report.digest(NOW_FRI_LATE)[0])
 
-    def test_digest_lists_blocked_entries_and_missing_surveillance(self):
+    def test_digest_names_missing_surveillance(self):
         self.no_surveillance(FRIDAY)
-        (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-21", "release_after": "2026-10-05"}]).to_csv(
-            self.risk / "state/cooldown.csv", index=False)
         report = self.ok()
-        text = "\n".join(report.lines)
-        self.assertIn("Blocked: ABC ENTRY COOLDOWN", text)  # a missing list is the risk manager's entry block, not the strategy's
-        self.assertIn("Surveillance list missing", text)
-
-    def test_cooldown_row_is_removed_after_the_reentry_signal(self):
-        self.price("ABC", closes=[200.0 if d == "2026-08-03" else 250.0 for d in self.days])  # the stop day's close is below today's
-        (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-08-03", "trigger_adj_close": 999.0, "release_after": "2026-08-17"}]).to_csv(
-            self.risk / "state/cooldown.csv", index=False
-        )  # a file written before B-8: its stored price is not read, and the rewrite drops the column
-        self.ok()
-        self.assertEqual(list(pd.read_csv(self.risk / "state/cooldown.csv").columns), ["ticker", "trigger_date", "release_after"])
-        self.assertEqual(len(pd.read_csv(self.risk / "state/cooldown.csv")), 0)
-        self.assertIn("ABC", self.actions())
-
-    def test_cooldown_blocks_a_reselected_name_until_released(self):
-        (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "ABC", "trigger_date": "2026-09-20", "release_after": "2026-10-04"}]).to_csv(
-            self.risk / "state/cooldown.csv", index=False
-        )
-        self.ok()
-        self.assertEqual(self.signals()["blocked"], [{"ticker": "ABC", "intent": "ENTRY", "reason": "COOLDOWN"}])
-        self.assertEqual(len(pd.read_csv(self.risk / "state/cooldown.csv")), 1)
-
-    def test_cooldown_rows_expire_after_52_weeks(self):
-        (self.risk / "state").mkdir(parents=True)
-        pd.DataFrame([{"ticker": "OLD", "trigger_date": "2025-08-01", "release_after": "2025-08-15"}]).to_csv(
-            self.risk / "state/cooldown.csv", index=False
-        )
-        self.ok()
-        self.assertEqual(len(pd.read_csv(self.risk / "state/cooldown.csv")), 0)
+        self.assertIn("Surveillance list missing", "\n".join(report.lines))  # a missing list is the risk manager's entry block
 
     def test_sell_signals_come_before_buy_signals(self):
         self.price("XYZ", closes=[300.0] * 399 + [245.0])
         self.book([("XYZ", 40, 280.0, "2026-01-05")])
+        self.account(values={"values/tester_daily.json": settings(sell_all=True, top_n=2)})
         self.ok()
         acts = self.signals()["actions"]
-        self.assertEqual([a["side"] for a in acts], ["SELL", "BUY", "BUY"])
-        self.assertEqual(acts[0]["ticker"], "XYZ")
+        self.assertEqual([(a["side"], a["ticker"]) for a in acts], [("SELL", "XYZ"), ("BUY", "ABC"), ("BUY", "DEF")])
+        self.assertEqual(acts[0]["kind"], "EXIT")
 
     def test_an_empty_strategy_part_has_no_positions(self):
         self.book([])
@@ -540,12 +476,12 @@ class HousekeepingTests(RunEnv):
         today = NOW.date()
         d = lambda n: str(today - timedelta(days=n))
         old = [
-            self.touch(f"backup/{d(31)}/state/x.json", 0),
+            self.touch(f"backup/{d(31)}/nav/x.json", 0),
             self.touch("signals/signals_2024-01-05.json", 0),
             self.touch("shadow/signals/signals_2024-01-05.json", 0),
         ]
         new = [
-            self.touch(f"backup/{d(29)}/state/x.json", 0),
+            self.touch(f"backup/{d(29)}/nav/x.json", 0),
             self.touch("signals/signals_2026-09-18.json", 0),
         ]
         self.ok()
@@ -561,11 +497,12 @@ class HousekeepingTests(RunEnv):
         self.assertTrue(any("Backup/purge failed" in line for line in report.lines))
         self.assertTrue((self.risk / "signals/signals_2026-09-25.json").exists())
 
-    def test_backup_copies_state_and_shadow(self):
+    def test_backup_copies_the_strategies_memory_and_the_shadow(self):
         self.ok()
         backup = self.risk / "backup" / "2026-09-25"
-        for sub in ("state/positions.csv", "shadow/state/positions.csv"):
+        for sub in ("strategy_state/live.json", "strategy_state/shadow.json", "shadow/signals/signals_2026-09-25.json"):
             self.assertTrue((backup / sub).exists(), sub)
+
 
 class RecordSignalTests(unittest.TestCase):
     def live(self):

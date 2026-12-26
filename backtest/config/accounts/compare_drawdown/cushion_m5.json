@@ -1,16 +1,16 @@
 {
   "version": 1,
   "live": {
-    "strategy": "live_rules",
+    "strategy": "momentum_rotation",
     "pin": "1.0.x",
-    "values": "values/live_rules.json",
+    "values": "values/regime_weekly.json",
     "since": null
   },
   "paper": [
     {
-      "strategy": "simple",
-      "pin": "0.3.x",
-      "values": "values/simple.json",
+      "strategy": "momentum_rotation",
+      "pin": "1.0.x",
+      "values": "values/vol_adjusted_monthly.json",
       "startCapitalInr": 100000
     }
   ],

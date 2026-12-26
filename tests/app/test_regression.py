@@ -1,0 +1,46 @@
+"""tests.regression, the whole-system regression command: its suites match CI's, its coverage settings, and the per-package
+figures it holds to the floor. The suites themselves are not run here (that is the command's own job)."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from tests import regression
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_the_suites_are_cis_test_matrix():
+    build = (REPO / ".github/workflows/build.yml").read_text(encoding="utf-8")
+    assert [s.name for s in regression.SUITES] == re.findall(r"- suite: (\S+)", build)
+    for s in regression.SUITES:
+        assert " ".join(s.tests) in build, s.name
+
+
+def test_each_suite_runs_in_its_project_with_coverage_into_one_data_set(tmp_path):
+    rc = regression.rcfile(tmp_path, tmp_path / "sample")
+    text = rc.read_text(encoding="utf-8")
+    assert "branch = true" in text and "parallel = true" in text and (tmp_path / ".coverage").as_posix() in text
+    assert all(f"\n    {p}\n" in text for p in regression.PACKAGES)
+    assert "examples/momentum_rotation/" in text and (tmp_path / "sample/strategies/momentum_rotation").as_posix() in text
+    cmd = regression.command(regression.SUITES[1], rc)
+    assert cmd[:6] == ["uv", "run", "--frozen", "--no-sync", "--project", "portfolio"]
+    assert cmd[7:9] == ["-c", "portfolio/pyproject.toml"] and "--cov" in cmd and f"--cov-config={rc}" in cmd and "--cov-append" in cmd
+    assert "--project" not in regression.command(regression.SUITES[0], rc)
+
+
+def test_files_count_for_their_package_and_the_sample_copy_for_examples(tmp_path):
+    sample = tmp_path / "sample"
+    copy = sample / "strategies" / "momentum_rotation" / "strategy.py"
+    report = {"files": {
+        "app/live/run.py": {"summary": {"covered_lines": 90, "num_statements": 100, "covered_branches": 8, "num_branches": 10}},
+        str(REPO / "app" / "cli.py"): {"summary": {"covered_lines": 10, "num_statements": 10}},
+        "examples/momentum_rotation/book.py": {"summary": {"covered_lines": 19, "num_statements": 20}},
+        str(copy): {"summary": {"covered_lines": 1, "num_statements": 1}},
+        "/elsewhere/x.py": {"summary": {"covered_lines": 0, "num_statements": 50}},
+    }}
+    got = regression.per_package(report, sample)
+    assert (got["app"]["covered"], got["app"]["total"], got["app"]["files"], got["app"]["percent"]) == (108, 120, 2, 90.0)
+    assert (got["examples"]["files"], got["examples"]["percent"]) == (2, pytest.approx(95.2))
+    assert got["hpo"]["percent"] is None  # nothing measured: never counted as passing

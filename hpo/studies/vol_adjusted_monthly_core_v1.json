@@ -1,0 +1,49 @@
+{
+  "name": "vol_adjusted_monthly_core_v1",
+  "strategy": "momentum_rotation",
+  "overlays": [
+    "backtest/config/vol_adjusted_monthly.json"
+  ],
+  "params": {
+    "top_n": {
+      "settings": [
+        "bull_largecap_top_n",
+        "bull_midcap_top_n",
+        "bull_smallcap_top_n",
+        "trend_largecap_top_n",
+        "trend_midcap_top_n",
+        "trend_smallcap_top_n",
+        "weak_largecap_top_n",
+        "weak_midcap_top_n",
+        "weak_smallcap_top_n",
+        "bear_largecap_top_n",
+        "bear_midcap_top_n",
+        "bear_smallcap_top_n"
+      ]
+    },
+    "lookback": {
+      "settings": [
+        "bull_largecap_lookback",
+        "bull_midcap_lookback",
+        "bull_smallcap_lookback",
+        "trend_largecap_lookback",
+        "trend_midcap_lookback",
+        "trend_smallcap_lookback",
+        "weak_largecap_lookback",
+        "weak_midcap_lookback",
+        "weak_smallcap_lookback",
+        "bear_largecap_lookback",
+        "bear_midcap_lookback",
+        "bear_smallcap_lookback"
+      ]
+    },
+    "keep_rank": {},
+    "vol_adjust_days": {}
+  },
+  "goal": "windows.medianExcess",
+  "caps": {},
+  "sampler": "tpe",
+  "tries": 120,
+  "seed": 1,
+  "workers": 8
+}

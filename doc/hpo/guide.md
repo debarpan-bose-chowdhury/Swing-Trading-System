@@ -31,20 +31,19 @@ uv run --project hpo python -m hpo.run --help
 
 ## 3. Write a study
 
-A study is a JSON file in `hpo/studies/`. Two examples ship with the repo:
-
-`hpo/studies/simple_core_v1.json` tunes four of the simple design's settings:
+A study is a JSON file in `hpo/studies/`. For example, [vol_adjusted_monthly_core_v1.json](../../hpo/studies/vol_adjusted_monthly_core_v1.json)
+tunes four settings of the sample strategy on its `vol_adjusted_monthly` settings file:
 
 ```json
 {
-  "name": "simple_core_v1",
-  "strategy": "simple",
-  "overlays": ["backtest/config/simple.json"],
+  "name": "vol_adjusted_monthly_core_v1",
+  "strategy": "momentum_rotation",
+  "overlays": ["backtest/config/vol_adjusted_monthly.json"],
   "params": {
-    "topN": {},
-    "lookback": {},
-    "keepRank": {},
-    "volAdjustDays": {}
+    "top_n": {"settings": ["bull_largecap_top_n", "bull_midcap_top_n", "...", "bear_smallcap_top_n"]},
+    "lookback": {"settings": ["bull_largecap_lookback", "...", "bear_smallcap_lookback"]},
+    "keep_rank": {},
+    "vol_adjust_days": {}
   },
   "goal": "windows.medianExcess",
   "caps": {},
@@ -55,19 +54,19 @@ A study is a JSON file in `hpo/studies/`. Two examples ship with the repo:
 }
 ```
 
-`hpo/studies/live_rules_sizing_v1.json` (live_rules' two minimum order sizes) is retired: minimum orders are account.json's
-`minOrder`, set by Deba, not a strategy setting, so no study tunes them (nor the name caps, heat cap, cash buffer or drawdown
-cap).
+(The file lists all twelve regime and size-group settings in each tie; `...` stands for them here.) No study tunes the
+account's limits (minimum orders, name caps, heat cap, cash buffer, drawdown cap): they are `account.json`'s, set by Deba, not
+a strategy's settings.
 
 ### The fields
 
 | Field | Required | Meaning |
 |---|---|---|
 | `name` | yes | Lower case letters, digits and `_` only. The study's folder is `hpo/data/<name>/`. |
-| `strategy` | yes | `live_rules` or `simple`. |
-| `params` | yes | 1 to 8 settings. `{}` keeps the strategy's limits; `{"low": 2000, "high": 6000}` narrows them. |
+| `strategy` | yes | A strategy's name (a folder in `STRATEGY_HOME`, e.g. `momentum_rotation`); the overlays must run it. Its lifetime tries are counted under this name, whichever settings file the overlays choose. |
+| `params` | yes | 1 to 8 settings. `{}` keeps the strategy's limits; `{"low": 2.5, "high": 3.5}` narrows them; `{"settings": [...]}` makes a tie (below). |
 | `tries` | yes | 1 to 200 search tries. |
-| `overlays` | no | Backtest overlays applied in order, for example `backtest/config/compare/pit_0.json`. A `simple` study must list `backtest/config/simple.json`. |
+| `overlays` | no | Backtest overlays applied in order; they choose the strategy's settings file (for example `backtest/config/vol_adjusted_monthly.json`) and may add others such as `backtest/config/compare/pit_0.json`. |
 | `goal` | no | What to aim for (table below). Default `windows.medianExcess`. |
 | `caps` | no | Limits on metrics, for example `{"postTax.maxDrawdown": {"min": -0.35}}`. A try that breaks a cap scores worst. |
 | `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (tries every grid point once, in an order shuffled by the seed; refused when a float setting has no step or the grid has more than 100,000 points) or `cmaes` (a search that shifts and reshapes around the best tries; needs 10 finished tries first). |
@@ -79,44 +78,36 @@ Any other key is refused.
 
 ### Which settings exist
 
-`simple` has 7:
-
-| Setting | What it sets | Limits |
-|---|---|---|
-| `topN` | names held per bucket, every regime | 5 to 20, step 1 |
-| `lookback` | momentum look-back in days | 126 to 273, step 21 |
-| `momentumSkipDays` | most recent days left out of momentum | 0 to 42, step 21 |
-| `volAdjustDays` | days of volatility the momentum is divided by | 63 to 252, step 21 |
-| `keepRank` | a held name stays while it ranks this high; at least `topN` | 10 to 40, step 5 |
-| `largeShare` | LargeCap's share of the money | 0.4 to 0.7, step 0.1 |
-| `smallShare` | SmallCap's share (0 also sets SmallCap's `top_n` to 0) | 0.0 to 0.3, step 0.1 |
-
-MidCap gets what is left, which must be between 0.2 and 0.5.
-
-`live_rules` has 29, listed with their limits in `app/strategy/live_rules/tunables.py` (the first column is the name to
-use, for example `sizing.riskPerPositionPct` or `selector.lookback.BULL`). To print a list (change `live_rules` to `simple`
-for the other):
+A study can tune any setting the strategy declares in its `params` section (Strategy SDK guide, section 4): each has its kind,
+limits and step there, and the SDK checks every try's values against them. To list a strategy's settings:
 
 ```
-uv run --project hpo python -c "from app.strategy.registry import strategy_class; [print(p.key, p.low, p.high, p.step) for p in strategy_class('live_rules').tunables()[0]]"
+uv run --project strategy_sdk python -m strategy_sdk check NAME
 ```
+
+The sample strategy declares, among others, per regime (`bull`, `trend`, `weak`, `bear`) and size group (`largecap`,
+`midcap`, `smallcap`): `<regime>_<group>_top_n` (0 to 30, step 1), `<regime>_<group>_lookback` (21 to 273, step 21) and
+`<regime>_<group>_trend_ma` (0 to 250, step 25); and once: `keep_rank` (0 to 60), `vol_adjust_days` (0 to 252, step 21),
+`momentum_skip_days` (0 to 63, step 21), `risk_per_position`, `atr_multiplier` (0.5 to 10, step 0.25), the size groups'
+shares and the regime caps. `doc/strategy_sdk/examples.md` says what each does.
+
+**Ties.** A study setting with `"settings": [...]` is a name of the study's own that sets two or more declared settings to one
+value (in the example, `top_n` sets all twelve `*_top_n` settings). The tied settings must share their kind and step;
+the tie's limits are what they all allow. A setting can be in one tie only, and not tuned on its own as well.
 
 ### Rules for narrowing
 
 - You can narrow a setting's limits, never widen them.
 - A narrowed low or high must be on the setting's step grid (for `lookback`, 126, 147, 168 and so on).
-- A constraint between a tuned and an untuned setting still holds: the untuned one stays at its value with the overlays
-  applied.
+- An untuned setting stays at its value with the overlays applied.
 
 ### Overlays
 
 An overlay may set a tuned setting. That value is just the starting point (the "Default" column in the report); every
 try writes its own value over it. `--check` refuses an overlay that leaves a setting outside its limits or off its grid,
-breaks a constraint, undoes one of the strategy's fixed settings (for `simple`, a setting of `simple.json` it doesn't
-tune, such as the monthly rebalance), or changes where the holdout is (`evaluation.holdoutFile` or
-`evaluation.holdoutDays`). It also
-refuses an overlay that sets `strategy.label`, since the backtest records holdout openings under the label and the study
-counts them under the strategy's name.
+gives settings the strategy refuses (its own checks), runs another strategy than the study's, sets a tie's settings to
+different values (the starting point would be ambiguous), or changes where the holdout is (`evaluation.holdoutFile` or
+`evaluation.holdoutDays`). A combination of settings the strategy refuses when it is built counts as a failed try.
 
 ### Goals
 
@@ -148,18 +139,18 @@ one (for example `"exposure.longestCashSessions": {"max": 400}`) is refused. `--
 ## 4. Check before you run
 
 ```
-uv run --project hpo python -m hpo.run --check simple_core_v1
+uv run --project hpo python -m hpo.run --check vol_adjusted_monthly_core_v1
 ```
 
 You can give the study's name (a file in `hpo/studies/`) or its path. `--check` loads everything a run needs and writes
 nothing. On the synthetic test world it prints:
 
 ```
-study tiny: engine swing, strategy live_rules, 1 settings (stops.atrMultiplier), goal postTax.cagr, sampler grid, seed 1, 1 workers
+study tiny: engine swing, strategy momentum_rotation, 1 settings (atr_multiplier), goal postTax.cagr, sampler grid, seed 1, 1 workers
 overlays: none
 caps: {"exposure.investedShare": {"min": 0.2}, "exposure.longestCashSessions": {"max": 252}}
-in-sample: 2021-11-12 to 2023-02-23 (holdout starts 2023-02-24; opened 0 times for live_rules)
-lifetime tries for live_rules: 0
+in-sample: 2021-11-12 to 2023-02-23 (holdout starts 2023-02-24; opened 0 times for momentum_rotation)
+lifetime tries for momentum_rotation: 0
 tries: 3 (0 finished in hpo/data/tiny)
 check ok: nothing written
 ```
@@ -170,7 +161,7 @@ On a PC with no market data it stops with `gate not met: no market data store at
 ## 5. Run a study on Beast
 
 ```
-uv run --project hpo python -m hpo.run run simple_core_v1
+uv run --project hpo python -m hpo.run run vol_adjusted_monthly_core_v1
 ```
 
 It searches, then gates the best try, then writes the report. At the end it prints a few lines: the result, the report's
@@ -182,14 +173,14 @@ gate said no or an upstream input is missing.
 
 `run` refuses a study that already has tries; use `resume` for that.
 
-Timing on Beast (20 Dec 2026, `simple_core_v1` with 2 workers): 9.5 to 22 minutes a try. A run prints nothing until it
+Timing on Beast (20 Dec 2026, the old `simple_core_v1` study with 2 workers): 9.5 to 22 minutes a try. A run prints nothing until it
 ends; to see how far it got, count the finished tries in `hpo/data/<study>/trials.jsonl`.
 
 Before the first long run, do a small smoke test on Beast. Copy a study, then open the copy and change its `"name"` to
 `smoke`, `"tries"` to 4 and `"workers"` to 2 (the folder the results go to comes from `"name"`, not from the file name):
 
 ```
-copy hpo\studies\simple_core_v1.json hpo\studies\smoke.json
+copy hpo\studies\vol_adjusted_monthly_core_v1.json hpo\studies\smoke.json
 uv run --project hpo python -m hpo.run run smoke --data-dir hpo/data/smoke --ledger hpo/data/smoke/tries.json
 ```
 
@@ -213,7 +204,7 @@ to `--data-dir`. Delete `hpo\studies\smoke.json` afterwards.
 ## 7. Resume a study
 
 ```
-uv run --project hpo python -m hpo.run resume simple_core_v1
+uv run --project hpo python -m hpo.run resume vol_adjusted_monthly_core_v1
 ```
 
 `resume` carries on a stopped or crashed study: it re-runs the unfinished tries, then continues to `tries`, then gates.
@@ -232,13 +223,13 @@ and name the change (`--check` doesn't test this), for example:
 error: hpo/data/tiny: the conditions changed since its tries were scored (the study's goal changed from postTax.cagr to postTax.sharpe); start a new study under another name to tune on the new conditions
 ```
 
-Start a new study under a new name instead (for example `simple_core_v2`).
+Start a new study under a new name instead (for example `vol_adjusted_monthly_core_v2`).
 
 ## 8. Gate again, or rebuild the report
 
 ```
-uv run --project hpo python -m hpo.run gate simple_core_v1
-uv run --project hpo python -m hpo.run report simple_core_v1
+uv run --project hpo python -m hpo.run gate vol_adjusted_monthly_core_v1
+uv run --project hpo python -m hpo.run report vol_adjusted_monthly_core_v1
 ```
 
 `gate` judges the study again without searching. It runs only the plateau runs the study doesn't hold yet. It warns when
@@ -256,7 +247,7 @@ hold the study's lock, so another run of the study never sees a report and a can
 
 Open `hpo/data/<study>/report.html` in a browser. It is one page with no links or scripts. From the top:
 
-1. **Summary line**, for example "postTax.cagr: best 0.1541 after 3 tries in this study, 10 lifetime tries for live_rules,
+1. **Summary line**, for example "postTax.cagr: best 0.1541 after 3 tries in this study, 10 lifetime tries for momentum_rotation,
    holdout opened 0 times · gate not met: PBO and retention failed". Green on a pass; red when the gate is not met or no
    setting qualified.
 2. **The message** the command printed.
@@ -307,11 +298,11 @@ with small spaces.
 Only on a pass, and only you run this. The engine prints it, for example:
 
 ```
-uv run --project backtest python -m backtest.run --overlay backtest/config/simple.json --overlay hpo/data/simple_core_v1/candidate.json --strategy simple --open-holdout --reopen-holdout "hpo study simple_core_v1"
+uv run --project backtest python -m backtest.run --overlay backtest/config/vol_adjusted_monthly.json --overlay hpo/data/vol_adjusted_monthly_core_v1/candidate.json --open-holdout --reopen-holdout "hpo study vol_adjusted_monthly_core_v1"
 ```
 
-The command stacks the study's overlays, then the candidate. Because `simple` and `live_rules` are already recorded as
-opened, it adds `--reopen-holdout` with the study as the reason, so `backtest/holdout.json` records this opening. Every
+The command stacks the study's overlays, then the candidate (the tried settings as `strategy.params`). The holdout counts
+openings per label (`momentum_rotation.vol_adjusted_monthly` here); because that label is already recorded as opened, it adds `--reopen-holdout` with the study as the reason, so `backtest/holdout.json` records this opening. Every
 report shows how many times the holdout has been opened for the strategy.
 
 Think before you run it: each opening is one more look at the last two years, and it shows in every report from then on.
@@ -322,23 +313,23 @@ Think before you run it: each opening is one more look at the last two years, an
 Sharpe check uses its count. It only grows.
 
 - Never edit `hpo/tries.json` by hand. Commit it after a study, like `backtest/holdout.json`.
-- It was started with the designs already run by hand: `live_rules` with no overlay and with each overlay in
-  `backtest/config/ablate/` (8 distinct; `shipped.json` is the same as no overlay), and `simple`, `simple_keep30` and
-  `simple_no_small` (3). The minimum-order change of 14 Dec 2026 gave the `live_rules` designs new keys, and the removal
-  of unread keys from `analyst.json` and the old risk config on 21 Dec 2026 gave every design new keys again, and so did the
-  risk manager on 22 Dec 2026 (x.y.z strategy versions, the account limits leaving the strategy's settings, the account file's
-  SHA-256 in every key); the committed ledger keeps every set (56 for `live_rules`, 18 for `simple` after that change), so the
-  deflated Sharpe check counts each design more than once,
-  which only makes it stricter. On a fresh ledger this adds the current designs only (8 for `live_rules`): the keys from
-  before a change cannot be made again. It is safe to repeat and adds nothing already there:
+- It was started with the designs already run by hand: the old live strategy with no overlay and with each overlay in
+  `backtest/config/ablate/` (8 distinct; `shipped.json` is the same as no overlay), and the old simple design and its two
+  variants (3). Their keys changed with the minimum-order change of 14 Dec 2026, the removal of unread config keys on 21 Dec
+  2026 and the risk manager on 22 Dec 2026, and the committed ledger keeps every set (56 under `live_rules`, 18 under `simple`).
+  The Strategy SDK's `momentum_rotation` replaced both, and counts all their tries as its own (Deba, 23 Dec 2026: "One count for
+  the strategy"): `hpo/hand_run_designs.json` lists the names it carries (`carriedOver`), and `seed-ledger` copies their tries
+  under `momentum_rotation` (74). The deflated Sharpe check therefore counts each design more than once, which only makes it
+  stricter. A strategy that carries no earlier names gets the hand-run designs of the file instead. It is safe to repeat and
+  adds nothing already there:
 
   ```
   uv run --project hpo python -m hpo.run seed-ledger
   ```
 
-What counts as a distinct try: the strategy plus its risk and analyst configs after the settings are applied (paths
-left out). A universe or write-off overlay (`backtest/config/compare/*`) doesn't make a new try. A cost change under
-`analyst.costs` (like `half_slippage.json`) does: it is another look at the strategy, and counting more only makes the
+What counts as a distinct try: the run's label, the strategy's settings after the try's values are applied, the cost model
+and the account file's SHA-256. A universe or write-off overlay (`backtest/config/compare/*`) doesn't make a new try. A cost
+change under `costs` (like `half_slippage.json`) does: it is another look at the strategy, and counting more only makes the
 check stricter. A failed try doesn't count; an infeasible one does; plateau runs do.
 
 ## 12. Files a study writes
@@ -358,32 +349,13 @@ hpo/tries.json             in git: the lifetime ledger
 counted in any ledger other than `hpo/tries.json` never yields a candidate, and the store records which ledger it used, so
 it can't be resumed, gated or reported under another one. Paths with `"` or `%` in them are refused, because the printed commands couldn't be pasted into `cmd`.
 
-## 13. Add a strategy's tunables
+## 13. Tune a new strategy
 
-A strategy can be tuned when its class has three class methods (see `app/strategy/base.py`):
-
-1. `tunables()` returns its settings and constraints, using `TunableParam` and `LinearConstraint` from
-   `app/strategy/tunable.py`:
-
-   ```python
-   TunableParam("topN", "analyst", ("strategies.*.*.top_n",), "int", 5, 20, 1)
-   #            name    config     paths it writes           kind  low high step
-   LinearConstraint({"topN": 1.0, "keepRank": -1.0}, None, 0.0)   # topN - keepRank <= 0
-   ```
-
-   A path is dotted; `*` matches every key at that level and a number indexes a list. One setting may write several paths;
-   they always move together.
-2. `read_params(risk, analyst)` returns each setting's value in the configs.
-3. `apply_params(values, risk, analyst)` returns copies of the configs with the values written, raises any setting the
-   values imply, checks the constraints and runs the app's own validators; it raises `ValueError` for a bad combination.
-
-`LiveRules` already does all three from its `tunables()`, so a strategy built on it (like `Simple`) only declares its own
-`tunables()` and, if needed, overrides `_paths` and `_write`. Then add the class to `CLASSES` in
-`app/strategy/registry.py`, and add tests in `tests/app/` (limits, paths, a round trip through `apply_params`). Nothing in
-`app/` may import `hpo`, and live trading must not change.
-
-A study can then name the strategy. If a setting needs more history the higher it is, check that its config key's last
-part is in `HISTORY_LEAVES` in `hpo/adapters/swing.py`, so the study's start allows for it.
+Every strategy written on the Strategy SDK can be tuned as it is: its `params` section declares each setting's kind, limits and
+step, and that is the space a study searches (`strategy_sdk.api.settings_space`). There is nothing to register. Put the strategy
+in `STRATEGY_HOME`, write an overlay that runs it (`{"strategy": {"name": "NAME", "settings": "SETTINGS"}}`) and name both in the
+study. The study's first day is the latest first ready day over the tuned settings at the ends of their limits (the strategy's
+schedule says when it is ready), so every try starts on the same day. Nothing in `strategy_sdk/` may import `hpo`.
 
 ## 14. Add an engine adapter
 
@@ -467,5 +439,7 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
 | `no market data store at ...` or `no NIFTY 50 index in the market data store` | This PC has no market data. Run `python -m marketdata backfill`, or use Beast. |
 | `... TRI ...` | The stored total return index doesn't cover the in-sample span. Import a newer one with `python -m marketdata import-tri FILE`. |
 | `the overlays leave X=... outside its limits` | An overlay sets a tunable setting to a value the strategy doesn't allow. Fix the overlay or use another. |
-| `simple: ... must be ...` | A `simple` study is missing `backtest/config/simple.json` in its overlays, or another overlay undoes one of its fixed settings. |
+| `...: the overlays run the strategy '...'` | The study's `strategy` and the strategy its overlays run differ. Fix one of them. |
+| `...: the tie ...'s settings differ in the study's settings` | The overlays set a tie's settings to different values. Make them equal, or tune them separately. |
+| `...: ties settings the strategy doesn't declare` or `differ in kind, step or options` | Fix the tie's `settings` list. |
 | `tries ledger shrank` | Someone removed keys from `hpo/tries.json`. Restore it from git. |

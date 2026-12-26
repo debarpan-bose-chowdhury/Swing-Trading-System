@@ -1,4 +1,4 @@
-"""Shared fixtures for the Risk Manager tests: a synthetic data tree (targets, regime, status files), a portfolio record at a temp home
+"""Shared fixtures for the daily run's tests: a temp tree (the live stage's config files, the risk folder), a portfolio record at a temp home
 (cash flows, the strategy part's book, fills and sync runs, rebuilt from what the test sets) and a temp market data store (prices,
 market caps, surveillance lists, calendar) built from what the test sets, on first use after each change."""
 
@@ -18,48 +18,29 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
-from app.analyst import common as analyst_common
-from app.analyst import costs
 from app.live import common as live_common
 from app.live import run as live_run
-from app.live import surveillance as live_surveillance
 from app.live.common import Report
-from app.shared import market, record
+from app.shared import record
 from app.shared.clock import IST
 from app.shared.files import read_json_or_none
 from app.shared.market import COLS
-from app.strategy import configs, registry
-from app.strategy import values as strategy_values
-from app.strategy.context import Account, Context
-from app.strategy.live_rules import LiveRules
 from marketdata.api import MarketData
 from marketdata.core.models import Action
+from portfolio.core import charges as charge_model
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store import sqlite as pstore
-from risk import api as risk_api
 from risk.store.sqlite import RiskStore
 from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
-ACCEPTED = object()  # Env.targets: the file records the account version accepted now, and after each later accept
-# read before the tests change the working directory: live_rules' risk config (its default values with the buckets and costs) with
-# the live stage's config over it, so one cfg serves the strategy's Context and the live run
-def _deep(base: dict, over: dict) -> dict:
-    return {**base, **{k: _deep(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v for k, v in over.items()}}
-
-
-VALUES = configs.default_values(LiveRules)  # live_rules' settings: the values file a test account's live entry gets
-CFG = _deep(configs.build(VALUES)[0], live_common.load_config("run"))
+CFG = live_common.load_config("run")  # read before the tests change the working directory; each test points its paths at its tree
 META = Path("app/config/config.json").read_text(encoding="utf-8")
-# analyst.json with its paths in the test's tree (config/ and data/ under the temp root, as self.cfg's)
-ANALYST = json.dumps(json.loads(Path("app/config/analyst.json").read_text(encoding="utf-8")) | {"paths": {
-    "analyst": "data/analyst", "market": "data/market", "metadataConfig": "config/config.json", "calendar": "config/nse_calendar.json",
-    "logs": "data/logs"}})
-SIMPLE = json.loads(Path("backtest/config/simple.json").read_text(encoding="utf-8"))["overrides"]  # the simple design's settings
-ACCOUNT = {  # Deba's draft numbers (risk plan, account.json schema v1), live_rules live, no paper strategy unless a test adds one
+COSTS = Path("app/config/costs.json").read_text(encoding="utf-8")
+ACCOUNT = {  # Deba's numbers (account.json schema v1), the test strategy tester live (tests/app/daily_helpers.py), no paper strategy unless a test adds one
     "version": 1,
-    "live": {"strategy": "live_rules", "pin": "1.0.x", "values": "values/live_rules.json", "since": None},
+    "live": {"strategy": "tester", "pin": "1.0.x", "values": "values/tester_daily.json", "since": None},
     "paper": [],
     "tradingState": "active",
     "capitalCapInr": None,
@@ -86,7 +67,7 @@ NAME_CAP_PCT = {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}  # Deba's ac
 
 @dataclass(frozen=True)
 class Limits:
-    """A stand-in for the risk manager's LimitsView (app.strategy.base.LimitsLike), in rupees."""
+    """A stand-in for the risk manager's LimitsView (backtest.engine.strategy.LimitsLike), in rupees."""
 
     base_inr: float
     invested_cap_pct: float = 1.0
@@ -126,12 +107,9 @@ class Env(unittest.TestCase):
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
         self.cfg = copy.deepcopy(CFG)
-        self._follow: set[str] = set()  # targets days that record the accepted account (restamp_targets)
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
-            "risk": "data/risk", "analyst": "data/analyst", "metadataConfig": "config/config.json", "analystConfig": "config/analyst.json",
-            "logs": "data/logs"}.items()}
+            "risk": "data/risk", "metadataConfig": "config/config.json", "costs": "config/costs.json", "logs": "data/logs"}.items()}
         (self.root / "config").mkdir()
-        self.analyst_values = copy.deepcopy(VALUES["analyst"])  # live_rules' selection settings (a test may change one)
         self.home = self.root / "data" / "portfolio"
         (self.root / "config/portfolio.json").write_text(json.dumps({"cashFlowsFile": str(self.root / "config/cash_flows.csv"),
                                                                      "seedFile": str(self.root / "config/seed_positions.csv")}), encoding="utf-8")
@@ -142,8 +120,8 @@ class Env(unittest.TestCase):
         self.addCleanup(env.stop)
         self._flow_rows, self._book_rows, self._fill_rows, self._sync = [], [], [], ("ok", FRIDAY, ())
         (self.root / "config/config.json").write_text(META, encoding="utf-8")
-        (self.root / "config/analyst.json").write_text(ANALYST, encoding="utf-8")
-        self.analyst, self.risk = (self.root / "data" / n for n in ("analyst", "risk"))
+        (self.root / "config/costs.json").write_text(COSTS, encoding="utf-8")
+        self.risk = self.root / "data" / "risk"
         self.prices: dict[str, pd.DataFrame] = {}  # ticker (^NSEI for the benchmark) -> its bars in COLS
         self.cap_days: dict[str, dict[str, str]] = {}  # caps day -> symbol -> bucket
         self.surv_rows: list[tuple] = []  # surveillance rows: date, list, symbol, stage
@@ -158,24 +136,19 @@ class Env(unittest.TestCase):
         self.ledger_status()
         self.flows([("2026-01-01", "OPENING", 700000)])
         self.buckets(SmallCap=[], MidCap=[], LargeCap=[])
-        self.regimes([(FRIDAY, "BULL", "BULL")])
         self.book([])
         self.account()
 
     # --- the risk manager's home ---
     def values_of(self, strategy: str) -> dict:
-        """A strategy's values file: its default values (app.strategy.configs.default_values); simple's with the simple design's
-        overlay (backtest/config/simple.json) over them."""
-        values = configs.default_values(registry.strategy_class(strategy))
-        if strategy == "simple":
-            values = {part: _deep(values[part], SIMPLE.get(part, {})) for part in values}
-        return values
+        """A strategy's settings file: its defaults (no params set)."""
+        return {"strategy": strategy, "params": {}}
 
     def account(self, accept: bool = True, values: dict | None = None, **changes) -> dict:
         """Write RISK_HOME's account.json (ACCOUNT with top-level keys replaced) and the values files it names (each strategy's
         settings, or values: path -> object), and accept them as `python -m risk accept` would (accept False: leave them unaccepted)."""
         doc = copy.deepcopy(ACCOUNT) | changes
-        self._doc, self._cfg_values = doc, self.cfg_values()
+        self._doc = doc
         (self.risk_home / "values").mkdir(parents=True, exist_ok=True)
         (self.risk_home / "account.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
         texts = {}
@@ -188,7 +161,6 @@ class Env(unittest.TestCase):
                 last = store.accepted()
                 store.accept((self.risk_home / "account.json").read_text(encoding="utf-8"), texts, datetime.now(IST),
                              expected_version=None if last is None else last.version_no)
-            self.restamp_targets()
         return doc
 
     # --- the market data store ---
@@ -250,7 +222,7 @@ class Env(unittest.TestCase):
             groups.setdefault((r[1], r[0], r[2]), []).append(r)
         for (t, d, side), rows in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][2] != "BUY")):
             n = sum(r[3] * r[4] for r in rows)
-            charges = costs.sell_charges(self.cfg["costs"], n) if side == "SELL" else costs.buy_charges(self.cfg["costs"], n)
+            charges = charge_model.sell_charges(self.cfg["costs"], n) if side == "SELL" else charge_model.buy_charges(self.cfg["costs"], n)
             for j, r in enumerate(rows):
                 kind = r[5] if len(r) > 5 else "FILL"
                 share = charges * (r[3] * r[4]) / n if n and kind != "SEED" else 0.0
@@ -281,11 +253,6 @@ class Env(unittest.TestCase):
         self.cap_days[day] = by | {s: b for b, syms in symbols.items() for s in syms}
         self.changed()
 
-    def regimes(self, rows):
-        (self.analyst / "regime").mkdir(parents=True, exist_ok=True)
-        pd.DataFrame(rows, columns=["date", "raw_regime", "active_regime"]).assign(pending_regime="", pending_remaining_days=0).to_csv(
-            self.analyst / "regime/regime_history.csv", index=False)
-
     def price(self, ticker, closes=None, **kw):
         days = kw.pop("days", self.days)
         self.prices[ticker] = bars(ticker, days, closes, **kw)  # a price call always replaces the history
@@ -300,40 +267,6 @@ class Env(unittest.TestCase):
         """rows: (trade_date, ticker, side, qty, price[, kind]): fills of the strategy part (they move cash; book rows top up)."""
         self._fill_rows = list(rows)
         self.write_record()
-
-    def targets(self, selected=None, regime=("BULL", "BULL"), comp=None, day=FRIDAY, top_n=2, ma=150, status="ok", schema=1, strategy=True,
-                account=ACCEPTED):
-        """selected: {bucket: [tickers]}; the Analyst's target-file shape (only the fields the Risk Manager reads). account: the
-        accepted account version {version, sha256} the file records; by default the one accepted now and after every later accept
-        (as the Analyst's run after the owner's accept would build it), None for a file that records none."""
-        comp = comp or {"LargeCap": 0, "MidCap": 0, "SmallCap": 1}
-        selected = selected or {}
-        buckets = {b: {"strategy": {"top_n": top_n, "lookback": 126, "stock_trend_ma": ma} if strategy else None,
-                       "selected": [{"ticker": t, "rank": i, "price": 250.0, "trendMa": 240.0} for i, t in enumerate(selected.get(b, []), 1)]} for b in comp}
-        t = {"schemaVersion": schema, "status": status, "rebalanceDate": day, "regime": {"raw": regime[0], "active": regime[1]},
-             "composition": comp, "buckets": buckets}
-        self._follow.discard(day)
-        if account is ACCEPTED:
-            self._follow.add(day)
-            account = self.accepted_account()
-        if account is not None:
-            t["account"] = account
-        folder = self.analyst / "targets"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"targets_{day}.json").write_text(json.dumps(t))
-        return t
-
-    def accepted_account(self) -> dict:
-        """{version, sha256} of the account version accepted in RISK_HOME now (what the Analyst's signals records)."""
-        return analyst_common.account_of(risk_api.accepted(self.risk_home))
-
-    def restamp_targets(self) -> None:
-        """The targets files that follow the accepted account (targets' default) record the version accepted now."""
-        for day in self._follow:
-            path = self.analyst / "targets" / f"targets_{day}.json"
-            if path.exists():
-                t = json.loads(path.read_text())
-                path.write_text(json.dumps(t | {"account": self.accepted_account()}))
 
     def surveillance(self, day=FRIDAY, gsm=(), t2t=(), asm=None, bands=None):
         """The day's lists in the store, as marketdata's update stores them (GSM stage 1, T2T series BE)."""
@@ -350,7 +283,7 @@ class Env(unittest.TestCase):
         self.changed()
 
     # --- helpers ---
-    def set_day(self, asof, targets_expected=False):
+    def set_day(self, asof):
         """Make asof the run day: the ledger status and the run time (21:45 IST) point at it."""
         self.asof = asof
         self.ledger_status(good=asof)
@@ -359,33 +292,8 @@ class Env(unittest.TestCase):
     def days_to(self, asof):
         return [d for d in self.days if d <= asof]
 
-    def context(self, asof=None, targets=None, last_good=None, rebalance=None, lim: Limits | None = None) -> Context:
-        """The Context of a run on asof; lim: the risk manager's limits the strategy reads (default: limits(700000.0), Deba's
-        account.json for the default portfolio's cash)."""
-        lim = limits(700000.0) if lim is None else lim
-        asof = asof or self.asof
-        md = self.md
-        cal = market.calendar(md)
-        ctx = Context(self.cfg, asof, cal, md, LOG, live_run.bucket_symbols(md, self.cfg, asof), last_good=last_good, targets=targets,
-                      surv=live_surveillance.load(md, self.cfg, cal, asof), rebalance=targets is not None if rebalance is None else rebalance,
-                      reader=market.history, limits=lambda: lim)
-        return ctx
-
-    def portfolio(self, book=None, cash=700000.0) -> Account:
-        df = pd.DataFrame(self._book_rows, columns=BOOK_COLS[:5]) if book is None else book
-        df = df.astype({"qty": "int64", "avg_price": "float64"})
-        return Account("actual", self.risk / "state", pd.DataFrame(columns=record.NAV_COLS), self.risk / "signals", df, cash)
-
-    def cfg_values(self) -> dict:
-        """live_rules' settings as the test holds them (it may change one in self.cfg or self.analyst_values)."""
-        return strategy_values.split(self.cfg, self.analyst_values, registry.strategy_class("live_rules"))
-
     def run_risk(self, now=NOW, force=False):
-        """The live run on now. A strategy setting the test changed in self.cfg since the account was written goes into the live
-        values file, accepted, as the owner would put it there."""
-        if self.cfg_values() != self._cfg_values:
-            live = self._doc["live"]["values"]
-            self.account(values={live: self.cfg_values()}, **{k: v for k, v in self._doc.items() if k in ACCOUNT})
+        """The live run on now."""
         self.mark_nav_history()
         report = Report("run")
         live_run.run(self.cfg, now, LOG, report, argparse.Namespace(force=force, check=False), self.md)

@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from app.analyst import regime
 from app.report import evaluator
 from backtest import diagnose, tax, xcheck
 from backtest import run as runner
@@ -45,18 +44,17 @@ class Account(Engine):
         self.assertLess(got["maxChargeGapInr"], 0.01, got)
 
     def test_independent_charges_match_the_app(self):
-        from app.analyst import costs
+        from portfolio.core import charges as charge_model
         c = self.risk["costs"]
         for n in (500.0, 9000.0, 50000.0, 2e6):
-            self.assertAlmostEqual(xcheck.charges(c, "BUY", n), costs.buy_charges(c, n), places=6)
-            self.assertAlmostEqual(xcheck.charges(c, "SELL", n), costs.sell_charges(c, n), places=6)
+            self.assertAlmostEqual(xcheck.charges(c, "BUY", n), charge_model.buy_charges(c, n), places=6)
+            self.assertAlmostEqual(xcheck.charges(c, "SELL", n), charge_model.sell_charges(c, n), places=6)
 
 
 class Momentum(Engine):
     def test_plain_momentum_runs_and_stays_positive(self):
         close = pd.Series(self.data.index.Close.to_numpy(float), index=pd.DatetimeIndex(self.data.index.Date))
-        history = regime.regime_history(close, self.cfg["regime"]["persistenceWeeks"], regime.windows_of(self.cfg), **regime.shape_of(self.cfg))
-        nav = xcheck.momentum(self.data, history, self.cfg["composition"], self.risk["costs"], self.start, self.end, CAPITAL,
+        nav = xcheck.momentum(self.data, xcheck.yardstick_regime(close), xcheck.YARDSTICK_COMPOSITION, self.risk["costs"], self.start, self.end, CAPITAL,
                               xcheck.Spec("t", top_n=2, lookback=60, skip=5, min_adv_cr=0.0))
         self.assertEqual(len(nav), len([d for d in self.days if self.start <= d <= self.end]))
         self.assertTrue((nav > 0).all())
@@ -74,8 +72,8 @@ class OnTheEngine(Runner):
     def test_diagnose_lots_equal_tax_lots(self):
         kept: list = []
         runner.simulate(runner.validate(self.cfg, self.days[400], None), kept)
-        r, data, risk = kept[0]
-        df = diagnose.trades(r, data, risk["costs"])
+        r, data, run = kept[0]
+        df = diagnose.trades(r, data, run.costs)
         pieces = tax.lots(r.fills)
         closed = df[df.exitReason != "OPEN"].reset_index(drop=True)
         self.assertGreater(len(pieces), 5)
@@ -94,20 +92,20 @@ class OnTheEngine(Runner):
     def test_an_open_position_without_a_row_up_to_the_end_is_an_error(self):
         kept: list = []
         runner.simulate(runner.validate(self.cfg, self.days[400], None), kept)
-        r, data, risk = kept[0]
+        r, data, run = kept[0]
         held = r.fills.assign(q=r.fills.qty.where(r.fills.side == "BUY", -r.fills.qty)).groupby("ticker").q.sum()
         t = held[held > 0].index[0]
         with patch.object(data, "cut", lambda ticker, day: 0 if ticker == t else type(data).cut(data, ticker, day)):
             with self.assertRaisesRegex(ValueError, f"{t} is still held on .* but has no price row on or before it"):
-                diagnose.trades(r, data, risk["costs"])
+                diagnose.trades(r, data, run.costs)
 
     def test_reasons_out_of_step_with_the_fills_are_refused(self):
         kept: list = []
         runner.simulate(runner.validate(self.cfg, self.days[400], None), kept)
-        r, data, risk = kept[0]
+        r, data, run = kept[0]
         r.reasons.pop()
         with self.assertRaisesRegex(ValueError, "row-aligned"):
-            diagnose.trades(r, data, risk["costs"])
+            diagnose.trades(r, data, run.costs)
 
 
 if __name__ == "__main__":

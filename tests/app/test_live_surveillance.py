@@ -14,8 +14,8 @@ import pandas as pd
 from app.cli import Gate
 from app.live import probe, surveillance
 from app.live.common import Report, write_status
+from app.shared import market
 from app.shared.clock import IST
-from app.strategy.live_rules import surveil
 from tests.app.live_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
@@ -31,30 +31,16 @@ class ListTests(unittest.TestCase):
         self.assertEqual(d["gsm"], {"QRS": 3})
         self.assertEqual(d["t2t"], ["LMN", "ZZZ"])
         self.assertEqual(d["bandPct"], {"BND": 5.0, "WIDE": 20.0})
-        self.assertEqual(surveil.counts(d), {"asm": 2, "gsm": 1, "t2t": 2, "bands": 2})
+        self.assertEqual(surveillance.counts(d), {"asm": 2, "gsm": 1, "t2t": 2, "bands": 2})
 
     def test_a_list_without_rows_that_day_is_empty(self):
         d = surveillance.lists(ROWS[ROWS.list == "BAND"], "2026-09-25")
         self.assertEqual((d["asm"], d["gsm"], d["t2t"]), ({"LT": {}, "ST": {}}, {}, []))
 
 
-class RuleTests(Env):
-    """live_rules' warnings on a held name; entry blocks and exits are the risk manager's (tests/risk/test_checks.py, test_forced.py)."""
-
-    def setUp(self):
-        super().setUp()
-        self.s = surveillance.lists(ROWS, self.asof)
-
-    def test_warnings_for_held_names(self):
-        self.assertEqual(surveil.warn_flags(self.s, "XYZ"), ["ASM:XYZ"])
-        self.assertEqual(surveil.warn_flags(self.s, "BND"), [])  # a tight band blocks entries in the risk manager; no warning here
-        self.assertEqual(surveil.warn_flags(None, "XYZ"), [])
-        self.assertEqual(surveil.band(self.s, "BND"), 5.0)
-
-
 class LoadTests(Env):
     def load(self):
-        return surveillance.load(self.md, self.cfg, self.context().cal, self.asof)
+        return surveillance.load(self.md, self.cfg, market.calendar(self.md), self.asof)
 
     def test_todays_lists_serve_entries_and_exits(self):
         self.surveillance(gsm=["QRS"])

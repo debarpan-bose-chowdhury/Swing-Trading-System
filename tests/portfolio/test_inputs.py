@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from portfolio.core.book import Book
+from portfolio.core.events import Event
 from portfolio.services import inputs
 
 TODAY = "2026-09-21"
@@ -31,6 +32,8 @@ def test_cash_flows_each_row_once_and_dividend_refused(tmp_path):
     ("date,type,amount\n2026-09-01,OPENING,1\n", "missing column"),
     ("date,type,amount_inr,note\n2026-09-01,OPENING,abc,x\n", "row 2: amount_inr 'abc' is not a number"),
     ("date,type,amount_inr,note\n2026-31-01,OPENING,1,x\n", "row 2: date"),
+    ("date,type,amount_inr,note\n20260602,OPENING,1,x\n", "row 2: date '20260602' is not a date \\(YYYY-MM-DD\\)"),
+    ("date,type,amount_inr,note\n2026-W23-2,OPENING,1,x\n", "row 2: date '2026-W23-2' is not a date"),
     ("date,type,amount_inr,note\n2099-01-01,OPENING,1,x\n", "in the future"),
     ("date,type,amount_inr,note\n2026-09-01,DEPOSIT,1,x\n", "exactly one OPENING"),
     ("date,type,amount_inr,note\n2026-09-01,OPENING,1,x\n2026-09-01,OPENING,1,x\n", "repeats an earlier row"),
@@ -82,3 +85,46 @@ def test_correction_of_a_sale_that_is_not_estimated_refused(tmp_path):
 def test_notes_by_trade_id(tmp_path):
     p = write(tmp_path, "n.csv", "trade_id,notes,reason,tags\nS-1#1,why,stop,a;b\n")
     assert inputs.read_notes(p) == {"S-1#1": {"notes": "why", "reason": "stop", "tags": "a;b"}}
+
+
+@pytest.mark.parametrize(("text", "match"), [
+    ("ticker,qty,entry_date,entry_price,part\nAAA,10,2026-08-01,100,\nAAA,5,2026-08-02,90,\n", "row 3: AAA is seeded twice in the strategy part"),
+    ("ticker,qty,entry_date,entry_price,part\nAAA,10,2026-08-01,100,,extra\n", "row 2: more values than columns"),
+    ("ticker,qty,entry_date,entry_price,part\nAAA,10,2026-08-01,nan,\n", "row 2: entry_price must be a finite number"),
+    ("ticker,qty,entry_date,entry_price,part\nAAA,10,2026-08-01,0,\n", "row 2: entry_price must be above 0"),
+])
+def test_seed_rows_refused_by_row(tmp_path, text, match):
+    with pytest.raises(ValueError, match=match):
+        inputs.read_seed(write(tmp_path, "seed.csv", text))
+
+
+def test_a_file_open_elsewhere_or_in_the_windows_code_page_is_named(tmp_path, monkeypatch):
+    latin = tmp_path / "latin.csv"
+    latin.write_bytes("date,type,amount_inr,note\n2026-09-01,OPENING,1,caf\xe9\n".encode("cp1252"))
+    with pytest.raises(ValueError, match="not UTF-8 text; in Excel use Save As > CSV UTF-8"):
+        inputs.read_cash_flows(latin, {}, TODAY)
+    held = write(tmp_path, "held.csv", "date,type,amount_inr,note\n")
+    real = Path.read_text
+
+    def denied(self, *a, **k):
+        if Path(self) == held:
+            raise PermissionError(13, "in use")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    with pytest.raises(ValueError, match=r"held.csv: can't be read .*is it open in Excel\?"):
+        inputs.read_cash_flows(held, {}, TODAY)
+
+
+def test_a_move_names_its_part_and_needs_a_close(tmp_path):
+    bad = write(tmp_path, "m.csv", "date,ticker,qty,to\n2026-09-21,AAA,5,mine\n")
+    with pytest.raises(ValueError, match="row 2: to 'mine' must be one of"):
+        inputs.read_moves(bad, Book("live"), lambda t, d: None, {}, TODAY)
+
+
+def test_a_correction_row_once_per_sale(tmp_path):
+    p = write(tmp_path, "c.csv", "trade_id,exit_price,exit_date\nS-1#1,100,2026-09-21\n")
+    earlier = Event(inputs.PORTFOLIO, "strategy", "2026-09-20", "Correct", "COR-earlier", {"target": "S-1"}, "MANUAL")
+    imported = {earlier.key: earlier}
+    with pytest.raises(ValueError, match="row 2: S-1 is already corrected"):
+        inputs.read_corrections(p, Book("live"), imported)

@@ -28,8 +28,8 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Protocol
 
-from app.strategy.base import Order
 from backtest.engine.execution import Models, execute
+from backtest.engine.strategy import Order
 
 
 class FillFeed(Protocol):

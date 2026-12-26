@@ -155,3 +155,52 @@ def test_closes_and_day_bar_are_raw():
     assert s.closes(["AAA", "BBB", "ZZZ"], "2026-08-03") == {"AAA": 20.0}
     assert s.day_bar("AAA", "2026-08-03") == (19.0, 21.0, 20.0)
     assert s.day_bar("ZZZ", "2026-08-03") is None
+
+
+def test_no_market_data_store_or_a_busy_one_is_a_gate(monkeypatch):
+    """The sync waits (exit 3) for a store that doesn't exist yet or that the market data update holds; it never guesses prices."""
+    import marketdata.api as md_api
+    from portfolio.adapters import marketdata as md_adapter
+    from portfolio.errors import Gate
+
+    def missing():
+        raise FileNotFoundError("C:/MarketData/market.duckdb")
+
+    monkeypatch.setattr(md_api.MarketData, "open", staticmethod(missing))
+    with pytest.raises(Gate, match="no market data store yet .*run python -m marketdata backfill first"):
+        md_adapter.open_market()
+    with pytest.raises(Gate, match="the market data update holds the store: writer busy; the next try reads it"), md_adapter.reading():
+        raise md_api.Busy("writer busy")
+    with md_adapter.reading():
+        pass  # no error: nothing raised
+
+
+def test_store_closes_and_symbols():
+    """The record's prices from the store: a day's raw closes (a stock that didn't trade is left out), the last close on or before
+    a day, and the symbols the store knows."""
+
+    class Md(FakeMarketData):
+        def instruments(self, kind):
+            assert kind == "equity"
+            return pd.DataFrame({"symbol": ["AAA", "BBB"]})
+
+    store = StoreActions(Md())
+    assert store.closes(["AAA", "BBB", "AAA"], "2026-08-03") == {"AAA": 20.0}
+    assert store.closes([], "2026-08-03") == {}
+    assert (store.close_on("BBB", "2026-08-03"), store.close_on("CCC", "2026-08-03")) == (10.0, None)
+    assert store.symbols() == frozenset({"AAA", "BBB"})
+
+
+def test_the_command_runs_as_a_module(capsys):
+    import runpy
+    import sys
+
+
+    argv = sys.argv
+    sys.argv = ["portfolio", "--help"]
+    try:
+        with pytest.raises(SystemExit) as done:
+            runpy.run_module("portfolio", run_name="__main__")
+    finally:
+        sys.argv = argv
+    assert done.value.code == 0 and "sync" in capsys.readouterr().out

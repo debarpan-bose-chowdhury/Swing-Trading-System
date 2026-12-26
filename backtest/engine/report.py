@@ -66,6 +66,10 @@ WARNING_MEANINGS = {
     "NO_ROW": "the strategy's data check: a held name had no price row on the session (DELIST_GRACE says how the ledger held it)",
     "ATR_UNAVAILABLE": "a held name's ATR could not be computed, so it had no ATR stop that session",
     "LIQUIDITY": "a sell was larger than the liquidity limit of the name's average daily traded value",
+    "NOT_READY": "after the run's start the strategy's schedule said it was not ready (its readiness should stay once reached), "
+                 "so the run's first day may be wrong",
+    "CHECK_FAILED": "a check of the strategy's session failed, so the session sent no orders (the item names the check)",
+    "NAV_JUMP": "the NAV moved by more than the portfolio's jump limit in one session",
     "CAP_NOT_REACHED": "a cap needed a trim below the minimum order size, so the book stayed over the cap (the item is the excess in rupees)",
 }
 OTHER_WARNING = "raised by the strategy or the engine; see the strategy's documentation"
@@ -164,8 +168,8 @@ def _split_metrics(m: dict) -> dict:
 def build(result, *, config: dict, manifest: dict, labels: list[str], taxes: dict, post_tax: pd.Series, bench: pd.Series, bench_kind: str,
           windows_df: pd.DataFrame, verdict: dict, holdout, holdout_start: str, rf: float, days: int, capital: float,
           extra_warnings: dict | None = None) -> dict:
-    """The whole report dict (see the module text). result: loop.Result. config: {"backtest": the merged run config, "risk": ...,
-    "analyst": ...} as the run used them. taxes: tax.assess. post_tax: tax.post_tax_curve. bench: benchmark closes by ISO date
+    """The whole report dict (see the module text). result: loop.Result. config: {"backtest": the merged run config, "strategy": ...,
+    "costs": ...} as the run used them. taxes: tax.assess. post_tax: tax.post_tax_curve. bench: benchmark closes by ISO date
     ("tri" or "price"). windows_df / verdict / holdout: evaluation's output and the runner's holdout block ("not opened" when locked).
     rf: annual risk-free fraction; days: trading days per year; capital: the starting capital. extra_warnings: more "KIND:item" counts."""
     nav, fills = result.nav, result.fills

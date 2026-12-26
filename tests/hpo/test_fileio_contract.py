@@ -1,6 +1,7 @@
 """app/fileio.py, hpo/core (files.py, and the lock in store.py), marketdata (files.py, and the writer lock in storage/lock.py)
-and portfolio/files.py are four copies of one behaviour (ADR hpo-0007 keeps hpo/core free of repo code, ADR marketdata-0005
-keeps marketdata standalone, ADR portfolio-0011 the portfolio): the same cases run against each. The write, JSON and lock cases
+and portfolio/files.py are four copies of one behaviour (strategy_sdk/files.py a fifth, of the writer alone) (ADR hpo-0007 keeps
+hpo/core free of repo code, ADR marketdata-0005 keeps marketdata standalone, ADR portfolio-0011 the portfolio): the same cases
+run against each. The write, JSON and lock cases
 run against all four, the reused-process-id
 rule among them (a live process that started after its lock or take-over guard was written is not its holder; the start-time
 probe, _started, is patched as _running is).
@@ -33,6 +34,7 @@ from marketdata import files as marketdata_files
 from marketdata.storage import lock as marketdata_lock
 from portfolio import errors as portfolio_errors
 from portfolio import files as portfolio_files
+from strategy_sdk import files as sdk_files
 from tests.pids import dead_pid
 
 LOCKS = [
@@ -51,6 +53,7 @@ WRITERS = [
     pytest.param(hpo_files, id="hpo.core"),
     pytest.param(marketdata_files, id="marketdata.files"),
     pytest.param(portfolio_files, id="portfolio.files"),
+    pytest.param(sdk_files, id="strategy_sdk.files"),
 ]
 
 
@@ -135,6 +138,7 @@ def test_other_errors_are_not_retried(files, tmp_path, monkeypatch):
     assert (sleeps, list(tmp_path.iterdir())) == ([], [])
 
 
+@pytest.mark.parametrize("files", [p for p in WRITERS if p.id != "strategy_sdk.files"])  # the SDK copy writes only
 def test_a_key_named_twice_is_refused_at_any_depth(files):
     assert files.loads_unique('{"a": {"b": 1}, "c": [{"d": 2}]}') == {"a": {"b": 1}, "c": [{"d": 2}]}
     for text, name in (('{"a": 1, "a": 2}', "a"), ('{"x": [{"b": 1, "b": 1}]}', "b")):
@@ -577,3 +581,134 @@ def test_app_a_write_refused_for_good_says_the_file_is_open_in_another_program(t
     monkeypatch.setattr(fileio.time, "sleep", lambda seconds: None)
     with pytest.raises(PermissionError, match=f"^{re.escape(str(tmp_path / 'a.csv'))} is open in another program$"):
         fileio.write_text_atomic(tmp_path / "a.csv", "x")
+
+
+# --- a file another program holds (Windows: an antivirus, a sync client or a second run) ---------------------------------
+def _denied_for(monkeypatch, method: str, target: Path):
+    """Path.<method> raises PermissionError for target alone (what Windows gives while another program has the file open)."""
+    real = getattr(Path, method)
+
+    def denied(self, *a, **k):
+        if Path(self) == target:
+            raise PermissionError(13, "in use")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, method, denied)
+
+
+def test_a_lock_that_cant_be_created_is_busy_naming_it(impl, tmp_path, monkeypatch):
+    path = tmp_path / ".lock"
+
+    def denied(p):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(impl.locks, "_create_holding_own_pid", denied)
+    with pytest.raises(impl.Busy, match=r"\.lock can't be created .*another run may be holding or removing it"), impl.locks.exclusive_lock(path):
+        pass
+
+
+def test_a_lock_that_cant_be_read_is_busy_and_kept(impl, tmp_path, monkeypatch):
+    path = tmp_path / ".lock"
+    path.write_text(str(dead_pid()), encoding="utf-8")
+    _denied_for(monkeypatch, "read_text", path)
+    with pytest.raises(impl.Busy, match=r"\.lock can't be read .*another run may be holding it"), impl.locks.exclusive_lock(path):
+        pass
+    monkeypatch.undo()
+    assert path.exists()
+
+
+def test_a_take_over_guard_that_cant_be_created_is_busy_and_the_lock_kept(impl, tmp_path, monkeypatch):
+    path, old = tmp_path / ".lock", dead_pid()
+    path.write_text(str(old), encoding="utf-8")
+    real = impl.locks._create_holding_own_pid
+
+    def guard_denied(p):
+        if Path(p).name.endswith(".takeover"):
+            raise PermissionError(13, "in use")
+        return real(p)
+
+    monkeypatch.setattr(impl.locks, "_create_holding_own_pid", guard_denied)
+    with pytest.raises(impl.Busy, match=r"\.takeover can't be created .*taking .*over"), impl.locks.exclusive_lock(path):
+        pass
+    assert path.read_text(encoding="utf-8") == str(old)
+
+
+def test_a_take_over_guard_that_cant_be_read_is_busy(impl, tmp_path, monkeypatch):
+    path, guard, old = tmp_path / ".lock", tmp_path / ".lock.takeover", dead_pid()
+    path.write_text(str(old), encoding="utf-8")
+    guard.write_text(str(old), encoding="utf-8")
+    _denied_for(monkeypatch, "read_text", guard)
+    with pytest.raises(impl.Busy, match=r"\.takeover can't be read .*taking .*over"), impl.locks.exclusive_lock(path):
+        pass
+
+
+def test_a_stale_lock_that_cant_be_removed_is_busy_and_leaves_no_guard(impl, tmp_path, monkeypatch):
+    path, old = tmp_path / ".lock", dead_pid()
+    path.write_text(str(old), encoding="utf-8")
+    _denied_for(monkeypatch, "unlink", path)
+    with pytest.raises(impl.Busy, match=r"\.lock can't be removed .*another run may be holding it"), impl.locks.exclusive_lock(path):
+        pass
+    monkeypatch.undo()
+    assert path.read_text(encoding="utf-8") == str(old)
+    assert not (tmp_path / ".lock.takeover").exists()
+
+
+def test_a_lock_whose_holder_cant_be_read_after_its_run_is_left_alone(impl, tmp_path, monkeypatch):
+    """Releasing reads the lock to see it is still this process's: a lock gone or unreadable by then is not removed."""
+    path = tmp_path / ".lock"
+    with impl.locks.exclusive_lock(path):
+        path.unlink()
+    assert not path.exists()
+
+
+def test_process_ids_that_cant_be_a_process_read_as_none_and_are_not_running(impl):
+    for text in ("", "abc", "-5", "12 34", str(2**31)):
+        assert impl.locks._pid(text) is None, text
+    assert impl.locks._pid(" 42\n") == 42
+    assert not impl.locks._running(0)
+    assert impl.locks._running(os.getpid())
+
+
+READERS = [pytest.param(fileio.read_json, id="app.fileio"), pytest.param(portfolio_files.read_json, id="portfolio.files"),
+           pytest.param(lambda p: fileio.read_json_inside(p, p.parent, p.parent), id="app.read_json_inside")]
+
+
+@pytest.mark.parametrize("read", [*READERS, pytest.param(marketdata_files.read_json, id="marketdata.files")])
+def test_json_nested_too_deeply_is_named(read, tmp_path):
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"deep\.json: invalid JSON: nested too deeply"):
+        read(deep)
+
+
+@pytest.mark.parametrize("read", READERS)
+def test_a_json_file_that_cant_be_read_or_isnt_text_is_named(read, tmp_path, monkeypatch):
+    latin, held = tmp_path / "latin.json", tmp_path / "held.json"
+    latin.write_bytes(b'{"a": "\xe9"}')
+    held.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"latin\.json: not UTF-8 text"):
+        read(latin)
+    real_open, real_bytes = open, Path.read_bytes
+
+    def denied_bytes(self):
+        if Path(self) == held:
+            raise PermissionError(13, "Permission denied")
+        return real_bytes(self)
+
+    def denied_open(file, *a, **k):
+        if Path(file) == held:
+            raise PermissionError(13, "Permission denied")
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr(Path, "read_bytes", denied_bytes)
+    monkeypatch.setattr("builtins.open", denied_open)
+    with pytest.raises(OSError, match=r"held\.json: can't be read \(Permission denied\)"):
+        read(held)
+
+
+def test_portfolio_located_names_what_is_there_or_refuses(tmp_path):
+    (tmp_path / "Sub").mkdir()
+    (tmp_path / "Sub" / "a.json").write_text("{}", encoding="utf-8")
+    assert portfolio_files.located(tmp_path / "Sub" / "a.json") == (tmp_path / "Sub" / "a.json").resolve()
+    with pytest.raises(FileNotFoundError, match="no such file"):
+        portfolio_files.located(tmp_path / "Sub" / "b.json")

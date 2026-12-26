@@ -10,6 +10,7 @@ import pandas as pd
 
 from marketdata.api import MarketData
 from risk.core.ports import Surveillance
+from risk.errors import Refused
 
 NO_LISTS = Surveillance(asof=None, exit_lists=MappingProxyType({}), entry_blocked=frozenset(), band_pct=MappingProxyType({}), age_days=None)
 
@@ -28,6 +29,17 @@ class Prices:
 def open_market() -> MarketData:
     """The store at its configured home, read-only."""
     return MarketData.open()
+
+
+def unknown_symbols(tickers: Iterable[str]) -> list[str]:
+    """Those of tickers the market data store has never listed (a misspelt symbol), sorted; Refused when there is no store."""
+    try:
+        md = open_market()
+    except Exception as e:  # noqa: BLE001 - no store, or one that does not open: the check says so and goes on
+        raise Refused(f"the market data store does not open ({type(e).__name__}): the symbols were not checked") from None
+    with md:
+        known = set(md.instruments("equity").symbol)
+    return sorted(set(tickers) - known)
 
 
 def prices(view: MarketData, tickers: Iterable[str], asof: str, adv_days: int) -> Prices:

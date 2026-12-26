@@ -1,52 +1,60 @@
-"""The core's three ports over this repo: SwingTunable reads a strategy's limits and defaults from app/strategy, SwingGuard
-reads where backtest/holdout.json puts the holdout (never pinning or opening it), and SwingEvaluator runs one try on the
-backtest engine (backtest/run.py) with the settings written into the run's overrides; SwingFactory builds an evaluator inside
-a spawn worker. Also the lifetime try key, the fingerprint of the configs, account, in-sample inputs and code a study runs on, the overrides a set of settings
-changes (and the candidate overlay's overrides), the study's in-sample start and the check that a study's overlays don't
-escape the strategy's limits. ENGINE puts it together for the CLI (hpo/engines.py registers it as "swing"): the study's setup,
-the backtest command that opens the holdout for a candidate, and the designs already run by hand.
+"""The core's three ports over this repo's backtest engine and the Strategy SDK: SwingTunable reads a strategy's declared settings
+(strategy_sdk.api.settings_space: each with its kind, range and step) and their values in a study's settings, SwingGuard reads where
+backtest/holdout.json puts the holdout (never pinning or opening it), and SwingEvaluator runs one try on the backtest engine
+(backtest/run.py) with the try's settings written into the run's strategy.params; SwingFactory builds an evaluator inside a spawn
+worker. Also the lifetime try key, the fingerprint of the configs, account, strategy, in-sample inputs and code a study runs on, the
+candidate overlay of a set of settings, the study's in-sample start and the check that a study's overlays give valid settings.
+ENGINE puts it together for the CLI (hpo/engines.py registers it as "swing"): the study's setup, the backtest command that opens the
+holdout for a candidate, and the designs already run by hand.
 
-An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.validate that apply
-to a locked run; it never calls backtest.run.pin) and the engine cuts the data before the holdout start. The data (prices,
-index, universe, dividends, TRI and calendar) comes from the market data store through backtest.data, read-only, loaded cut
-before the holdout start: its prices and dividends are adjusted with the actions known the day before it, so a later split or
-dividend changes no try and no fingerprint. md arguments name the store a caller already opened (None: open it)."""
+A study names its strategy by the strategy's name (momentum_rotation): its lifetime tries are counted per strategy, whichever
+settings file a study starts from (Deba, Dec 23: "One count for the strategy"), and hpo/hand_run_designs.json carries the tries of
+the names a strategy replaced (live_rules and simple for momentum_rotation). The overlays choose the settings; the holdout openings
+stay keyed by the run's label (backtest.config.strategy_label: NAME.SETTINGS, e.g. momentum_rotation.vol_adjusted_monthly), as the
+backtest keys them. A study setting is one of the
+strategy's declared settings, or a tie: a name of the study's own with "settings" listing two or more declared settings that take
+one value together (momentum_rotation's top_n in every regime and size group). Which settings a study searches, and which it ties,
+is the study's choice; what each setting means is the strategy's.
+
+An evaluation never pins or opens the holdout: it builds the run's plan itself (the checks of backtest.run.validate that apply to
+a locked run; it never calls backtest.run.pin) and the engine cuts the data before the holdout start. The data (prices, index,
+universe, dividends, TRI and calendar) comes from the market data store through backtest.data, read-only, loaded cut before the
+holdout start: its prices and dividends are adjusted with the actions known the day before it, so a later split or dividend
+changes no try and no fingerprint. md arguments name the store a caller already opened (None: open it)."""
 
 import ast
 import contextlib
 import copy
 import hashlib
 import io
+import itertools
 import json
 import math
 import numbers
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from app.strategy import values as strategy_values
-from app.strategy.registry import strategy_class
-from app.strategy.tunable import as_plain
 from backtest import config, workers
 from backtest import data as bt_data
 from backtest import run as backtest_run
-from backtest.config import app_configs, deep_merge
 from backtest.engine.evaluation import HoldoutError
 from hpo.core.objectives import GOALS
 from hpo.core.ports import TrialResult
 from hpo.core.runner import in_sample_end, study_spaces
 from hpo.core.study import StudySpec
 from hpo.engines import Setup, shell_arg
+from strategy_sdk import api as sdk
+from strategy_sdk.api import HomeRefused
+from strategy_sdk.core.errors import SettingsInvalid, StrategyInvalid
 
 REPO = Path(__file__).resolve().parents[2]  # the checkout this adapter runs from
-SIMPLE = "backtest/config/simple.json"
 CASH_SHARE = 0.05  # a session with less than this share of the NAV invested counts as in cash
-# Settings that need more history the higher they are: they push the first known regime (or the first pick) later.
-HISTORY_LEAVES = frozenset({"lookback", "stock_trend_ma", "momentumSkipDays", "volAdjustDays", "smaFast", "smaSlow", "momentumDays",
-                            "persistenceWeeks"})
+DESIGNS = REPO / "hpo" / "hand_run_designs.json"  # the designs already run by hand (seed-ledger counts them)
+MAX_START_PROBES = 40  # settings tried for the in-sample start (each costs one bisection of the index)
 
 
 def _canonical(value):
@@ -60,19 +68,19 @@ def _canonical(value):
     return value
 
 
-def try_key(strategy: str, risk: dict, analyst: dict, account_sha256: str) -> str:
-    """The lifetime try key: sha256 of the canonical JSON (keys sorted, no spaces, ASCII, whole floats as ints) of
-    {"strategy", "risk", "analyst", "account"}: the risk and analyst configs with the settings applied (so every strategy value
-    the try runs with, app/strategy/values.py's subtrees, is in them) and the SHA-256 of the account.json every order of the try
-    is reviewed against (the same design under another account is another try). Dropped: the risk config's top-level "paths"
-    (none since the strategy's configs are built from its values file) and "costs" (costs are the analyst's, copied in) and the
-    analyst config's top-level "paths"; where the data lives is not a new try."""
-    if not (isinstance(account_sha256, str) and len(account_sha256) == 64):
-        raise ValueError(f"try_key: the account file's SHA-256 (64 hex digits), got {account_sha256!r}")
-    blob = {"strategy": strategy, "risk": {k: v for k, v in risk.items() if k not in ("paths", "costs")},
-            "analyst": {k: v for k, v in analyst.items() if k != "paths"}, "account": account_sha256}
+def _sha(blob: dict) -> str:
     text = json.dumps(_canonical(blob), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def try_key(label: str, settings: Mapping, costs: dict, account_sha256: str) -> str:
+    """The lifetime try key: sha256 of the canonical JSON (keys sorted, no spaces, ASCII, whole floats as ints) of {"strategy",
+    "settings", "costs", "account"}: the run's label, every setting the try runs with (the settings file, the overlays' params and
+    the try's own), the cost model, and the SHA-256 of the account.json every order of the try is reviewed against (the same design
+    under another account is another try). Where the data or the strategy folder lives is not a new try."""
+    if not (isinstance(account_sha256, str) and len(account_sha256) == 64):
+        raise ValueError(f"try_key: the account file's SHA-256 (64 hex digits), got {account_sha256!r}")
+    return _sha({"strategy": label, "settings": dict(settings), "costs": costs, "account": account_sha256})
 
 
 def _unnoted(value):
@@ -85,20 +93,18 @@ def _unnoted(value):
 
 
 def config_fingerprint(full: dict, inputs: dict | None = None) -> str:
-    """sha256 of the canonical JSON of what a study runs on: the backtest config `full` (backtest.json, then the study's
-    overlays, with the strategy's name), the strategy's risk and analyst configs with its overrides applied (its default values
-    file and analyst.json), without "paths" and without notes, what a run reads of live.json (config.live_settings: the
-    carry-over days and the evaluator), the SHA-256 of the account.json it names (config.load_account: an edit of the account
-    file refuses a resume though its path stays the same), and the inputs when given (in_sample_inputs). An edited overlay,
-    values file, app config or account file changes it; where the data lives doesn't."""
-    risk, analyst = app_configs(full)
-    cfg = {"backtest": {k: v for k, v in full.items() if k != "paths"},
-           "risk": {k: v for k, v in risk.items() if k != "paths"}, "analyst": {k: v for k, v in analyst.items() if k != "paths"},
-           "live": config.live_settings(), "account": config.load_account(full)[1]}
+    """sha256 of the canonical JSON of what a study runs on: the backtest config `full` (backtest.json, then the study's overlays)
+    without "paths" and without notes, the strategy's resolved settings and cost model (backtest.config.setup), the fingerprint of
+    the strategy's folder (its code and settings files), what a run reads of live.json (config.live_settings: the carry-over days
+    and the evaluator), the SHA-256 of the account.json it names (an edit of the account file refuses a resume though its path stays
+    the same), and the inputs when given (in_sample_inputs). An edited overlay, settings file, strategy file or account file changes
+    it; where the data lives doesn't."""
+    run = config.setup(full)
+    cfg = {"backtest": {k: v for k, v in full.items() if k != "paths"}, "settings": run.params, "costs": run.costs,
+           "strategyFingerprint": run.loaded.fingerprint, "live": config.live_settings(), "account": config.load_account(full)[1]}
     if inputs is not None:
         cfg["inputs"] = inputs
-    text = json.dumps(_canonical(_unnoted(cfg)), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(text.encode("ascii")).hexdigest()
+    return _sha(_unnoted(cfg))
 
 
 def _frame_hash(df: pd.DataFrame) -> str:
@@ -134,7 +140,8 @@ def _imported(tree: ast.AST) -> Iterator[str]:
 def code_files(root: Path) -> list[str]:
     """The repo-relative POSIX paths, sorted, of the Python files under root that this adapter's imports reach: from
     hpo/adapters/swing.py, every module an import names, and each package on the way (its __init__.py), followed as far as it
-    is a file under root. The standard library and installed packages are not, so they are left out."""
+    is a file under root. The standard library and installed packages are not, so they are left out; so is the strategy, whose
+    folder fingerprint is in the config fingerprint."""
     seen: set[Path] = set()
     todo = [__name__]
     while todo:
@@ -158,13 +165,13 @@ def code_hash(root: Path) -> str:
     return digest.hexdigest()
 
 
-def in_sample_inputs(strategy: str, cfg: dict, locked: str, md=None) -> dict:
+def in_sample_inputs(cfg: dict, locked: str, md=None) -> dict:
     """What a study's tries read besides the configs, as the backtest's manifest names it where it does: dataHash (the
     point-in-time data cut before the holdout start, membership included, in_sample_data_hash), engineVersion and
-    strategyVersion (labels: codeHash is what tells the code apart); and hashes of the dividends (the store's, as the engine
-    reads them, cut before the holdout), of the store's TRI rows before the holdout (None when it holds none), of the trading
-    calendar's days before the holdout (the store's calendar, which the config fingerprint doesn't hold) and of the code
-    (codeHash, code_hash of this checkout). A row, day or corporate action on or after the holdout start changes nothing;
+    strategyVersion (labels: codeHash and the strategy fingerprint tell the code apart); and hashes of the dividends (the store's,
+    as the engine reads them, cut before the holdout), of the store's TRI rows before the holdout (None when it holds none), of
+    the trading calendar's days before the holdout (the store's calendar, which the config fingerprint doesn't hold) and of the
+    code (codeHash, code_hash of this checkout). A row, day or corporate action on or after the holdout start changes nothing;
     neither does a commit that leaves the reached files alone. cfg is the study's backtest config."""
     md = md or bt_data.open_market()
     data = bt_data.load_pit(md, cfg, locked)
@@ -176,87 +183,105 @@ def in_sample_inputs(strategy: str, cfg: dict, locked: str, md=None) -> dict:
     cal = md.calendar()
     days = {"holidays": sorted(d for d in cal.holidays if d < locked), "open": sorted(d for d in cal.open if d < locked)}
     calendar = json.dumps(days, sort_keys=True)
-    return {"dataHash": in_sample_data_hash(data, locked),
-            "engineVersion": backtest_run.ENGINE_VERSION, "strategyVersion": str(strategy_class(strategy).version),
-            "dividends": hashlib.sha256(dividends.encode()).hexdigest(), "tri": tri,
+    return {"dataHash": in_sample_data_hash(data, locked), "engineVersion": backtest_run.ENGINE_VERSION,
+            "strategyVersion": config.setup(cfg).version, "dividends": hashlib.sha256(dividends.encode()).hexdigest(), "tri": tri,
             "calendar": hashlib.sha256(calendar.encode()).hexdigest(), "codeHash": code_hash(REPO)}
 
 
-def _diff(base: dict, new: dict, where: str) -> dict:
-    gone = sorted(set(base) - set(new))
-    if gone:
-        raise ValueError(f"{where}: the settings remove {', '.join(gone)}; overrides can only set values")
-    out = {}
-    for key, value in new.items():
-        old = base.get(key)
-        if isinstance(value, dict) and isinstance(old, dict):
-            inner = _diff(old, value, f"{where}.{key}")
-            if inner:
-                out[key] = inner
-        elif key not in base or old != value:
-            out[key] = copy.deepcopy(value)
-    return out
+# ---- the study's settings: declared settings and ties -------------------------------------------------------------------
 
 
-def changed_overrides(base_risk: dict, base_analyst: dict, risk: dict, analyst: dict) -> dict:
-    """{"risk": {...}, "analyst": {...}}: only the leaves of risk and analyst that differ from the base (a list that differs is
-    one leaf, written whole, as an override replaces a list), to deep-merge into a run config's overrides."""
-    return {"risk": _diff(base_risk, risk, "risk"), "analyst": _diff(base_analyst, analyst, "analyst")}
+def ties_of(spec: StudySpec) -> dict[str, tuple[str, ...]]:
+    """The study's ties: {study setting: the declared settings it sets}, for the study settings that list "settings". ValueError
+    when a declared setting is in two ties (one would overwrite the other's value) or is also tuned on its own."""
+    ties = {name: tuple(entry["settings"]) for name, entry in spec.params.items() if entry.get("settings")}
+    seen: dict[str, str] = {}
+    for name, names in ties.items():
+        for n in names:
+            if n in seen:
+                raise ValueError(f"{n}: in the ties {seen[n]} and {name}; a setting takes one value, so it can be in one tie")
+            if n in spec.params:
+                raise ValueError(f"{n}: tuned on its own and in the tie {name}; a setting takes one value")
+            seen[n] = name
+    return ties
 
 
-def apply_owned(cls: type, params: dict, risk: dict, analyst: dict) -> tuple[dict, dict]:
-    """cls.apply_params(params, risk, analyst): the (risk, analyst) a try's settings give, when they changed nothing outside the
-    class's own values (its STRATEGY_KEYS: the configs without those subtrees, app.strategy.values.remove, are equal before and
-    after). ValueError otherwise: checked here for every strategy, whatever its apply_params checks itself, so no try reaches an
-    account limit (account.json's) or another config key."""
-    tried = cls.apply_params(params, risk, analyst)
-    if strategy_values.remove(*tried, cls) != strategy_values.remove(risk, analyst, cls):
-        raise ValueError(f"{cls.name}: the settings changed a config key outside the strategy's values (its STRATEGY_KEYS); an "
-                         "account limit is account.json's")
-    return tried
+def _plain(name: str, p: sdk.Param) -> dict:
+    """One declared setting as the core's plain space item (a bool is a choice of False and True)."""
+    if p.kind == "int":
+        return {"name": name, "kind": "int", "low": p.low, "high": p.high, "step": p.step}
+    if p.kind == "float":
+        return {"name": name, "kind": "float", "low": p.low, "high": p.high, "step": p.step, "log": False}
+    return {"name": name, "kind": "choice", "choices": list(p.options) if p.kind == "choice" else [False, True]}
 
 
-def candidate_overrides(strategy: str, overlays: list[str], params: dict) -> dict:
-    """The overrides of a candidate overlay: what the settings change in the configs with the study's overlays applied, so the
-    candidate stacked after those overlays gives the configs the try ran on."""
-    risk, analyst = app_configs(backtest_run.load_config(overlays, strategy=strategy))
-    return changed_overrides(risk, analyst, *apply_owned(strategy_class(strategy), params, risk, analyst))
+def _tied_param(tie: str, names: tuple[str, ...], space: Mapping[str, sdk.Param]) -> dict:
+    """A tie's plain space item: its settings must share kind, step (and options); the range is what they all allow."""
+    if tie in space:
+        raise ValueError(f"{tie}: a tie's name can't be a setting the strategy declares")
+    unknown = [n for n in names if n not in space]
+    if unknown:
+        raise ValueError(f"{tie}: ties settings the strategy doesn't declare: {', '.join(unknown)}")
+    if len(set(names)) != len(names) or len(names) < 2:
+        raise ValueError(f"{tie}: a tie lists two or more different settings (got {list(names)})")
+    if len({(space[n].kind, space[n].step, space[n].options) for n in names}) != 1:
+        raise ValueError(f"{tie}: its settings differ in kind, step or options, so one value can't set them all: {', '.join(names)}")
+    first = space[names[0]]
+    item = _plain(tie, first)
+    if first.kind in ("int", "float"):
+        low, high = max(space[n].low for n in names), min(space[n].high for n in names)
+        if low > high:
+            raise ValueError(f"{tie}: its settings' ranges don't overlap")
+        if first.step is not None and any(not _on_grid(space[n].low - first.low, first.step) for n in names):
+            raise ValueError(f"{tie}: its settings' ranges sit on different step grids")
+        item |= {"low": low, "high": high}
+    return item
 
 
-def _index_before(md, locked: str) -> pd.DataFrame:
-    return bt_data.index_frame(md, locked)
+def _on_grid(distance: float, step: float) -> bool:
+    """Whether distance is a whole number of steps (to a billionth of a step: binary fractions like 0.1 aren't exact)."""
+    return abs(distance / step - round(distance / step)) < 1e-9
 
 
-def _check_run(cfg: dict, tri: list[str] | None, index_dates: list[str], start: str, end: str) -> None:
-    """backtest.run.validate's checks for a locked run: the run sections are valid and the stored TRI (its dates, if any) covers the
-    index's sessions from start to end; raises Refused (or ValueError for the config)."""
-    config.validate(cfg, config.RUN_SECTIONS)
-    why = backtest_run.tri_gap(tri, index_dates, start, end) if tri is not None else None
-    if why:
-        raise backtest_run.Refused(why)
-
-
-def check_span(cfg: dict, locked: str, start: str, end: str, md=None) -> None:
-    """The checks every try's run makes, made once before the study starts (each try would fail on them): Refused when the
-    stored TRI doesn't cover the in-sample span start..end, ValueError when the run config cfg is invalid."""
-    md = md or bt_data.open_market()
-    _check_run(cfg, backtest_run.tri_dates(md), list(_index_before(md, locked).Date.astype(str)), start, end)
-
-
-def overlay_try_key(strategy: str, overlays: list[str]) -> str:
-    """The lifetime try key of the strategy's configs with the overlays applied and no setting changed: a design run by hand."""
-    cls, cfg = strategy_class(strategy), backtest_run.load_config(overlays, strategy=strategy)
-    return try_key(strategy, *cls.apply_params({}, *app_configs(cfg)), config.load_account(cfg)[1])
-
-
+@dataclass(frozen=True)
 class SwingTunable:
-    """A strategy's tunable settings, limits and constraints (app/strategy), and their values in its overlaid configs."""
+    """The strategy's declared settings (strategy_sdk.api.settings_space) under the study's ties, and their values in the
+    settings the study's overlays give. `ties` maps each tie to the declared settings it sets; `overlays` are the study's (they
+    name the strategy whose space this is: backtest.json's strategy.name unless an overlay sets another)."""
+
+    ties: Mapping[str, tuple[str, ...]]
+    overlays: tuple[str, ...] = ()
 
     def space(self, strategy: str) -> tuple[list[dict], list[dict]]:
-        return as_plain(*strategy_class(strategy).tunables())
+        """Every declared setting, a tie in place of its settings. The SDK declares no constraints between settings: a
+        combination the strategy refuses (SettingsInvalid when it is built) is a failed try."""
+        declared = sdk.settings_space(_cls(list(self.overlays)))
+        tied = {n for names in self.ties.values() for n in names}
+        items = [_plain(n, p) for n, p in declared.items() if n not in tied]
+        return items + [_tied_param(name, names, declared) for name, names in self.ties.items()], []
 
     def defaults(self, strategy: str, overlays: list[str]) -> dict:
-        return strategy_class(strategy).read_params(*app_configs(backtest_run.load_config(overlays, strategy=strategy)))
+        """The value of every space setting in the settings the overlays give (a tie's: the one value its settings share). The
+        overlays are the study's, the same as the tunable's own (ValueError otherwise: the space and the values would disagree)."""
+        if self.overlays and tuple(overlays) != tuple(self.overlays):
+            raise ValueError(f"{strategy}: defaults asked for the overlays {list(overlays)}, the space is the study's {list(self.overlays)}")
+        values = config.setup(backtest_run.load_config(overlays)).params
+        out = dict(values)
+        for name, names in self.ties.items():
+            if len({json.dumps(values[n]) for n in names}) != 1:
+                raise ValueError(f"{strategy}: the tie {name}'s settings differ in the study's settings: "
+                                 + ", ".join(f"{n}={values[n]!r}" for n in names))
+            out[name] = values[names[0]]
+        return out
+
+    def expand(self, params: Mapping) -> dict:
+        """A try's settings with every tie written into each of its settings."""
+        return {n: value for name, value in params.items() for n in self.ties.get(name, (name,))}
+
+
+def _cls(overlays: list[str]) -> type:
+    """The class of the strategy the study's backtest config names (strategy.name), loaded from STRATEGY_HOME."""
+    return sdk.load(backtest_run.load_config(overlays)["strategy"]["name"], sdk.home()).cls
 
 
 class SwingGuard:
@@ -275,16 +300,10 @@ class SwingGuard:
         return self.holdout.peek_start(str(dates.iloc[-1]))[0]
 
     def openings(self, strategy: str) -> int:
-        return self.holdout.openings(strategy)
-
-
-def longest_lookback(analyst: dict) -> int:
-    """The longest look-back in sessions of an analyst config: a strategy's lookback plus selector.momentumSkipDays, its trend MA,
-    selector.volAdjustDays, and the regime's slow MA and momentum days."""
-    sel, regime = analyst["selector"], analyst["regime"]
-    per_bucket = [s for buckets in analyst["strategies"].values() for s in buckets.values()]
-    return int(max([s["lookback"] + sel.get("momentumSkipDays", 0) for s in per_bucket] + [s["stock_trend_ma"] for s in per_bucket]
-                   + [sel.get("volAdjustDays", 0), regime["smaSlow"], regime["momentumDays"]]))
+        """The holdout openings of the run the overlays give, keyed by its label (strategy names the study's strategy, whose run
+        that is)."""
+        del strategy  # the backtest keys openings by the run's label, which the overlays choose
+        return self.holdout.openings(config.strategy_label(self.cfg))
 
 
 def _number(value) -> float | None:
@@ -330,15 +349,37 @@ def _metrics(result: dict, curve: pd.Series, nav: pd.DataFrame) -> dict[str, flo
     return dict.fromkeys(GOALS) | metrics
 
 
-class SwingEvaluator:
-    """Runs one try of `strategy` on the backtest engine with the overlays applied: the market data store is opened and the
-    point-in-time data loaded once, when the evaluator is built, and every try reuses them."""
+def with_settings(cfg: dict, settings: Mapping) -> dict:
+    """A copy of the backtest config with the settings written over its strategy.params."""
+    out = copy.deepcopy(cfg)
+    out["strategy"]["params"] = {**out["strategy"].get("params", {}), **settings}
+    return out
 
-    def __init__(self, strategy: str, overlays: list[str], md=None):
-        self.strategy, self.overlays = strategy, list(overlays)
-        self.cls = strategy_class(strategy)
-        self.cfg = backtest_run.load_config(self.overlays, strategy=strategy)
-        self.risk, self.analyst = app_configs(self.cfg)
+
+def _check_run(cfg: dict, tri: list[str] | None, index_dates: list[str], start: str, end: str) -> None:
+    """backtest.run.validate's checks for a locked run: the run sections are valid and the stored TRI (its dates, if any) covers the
+    index's sessions from start to end; raises Refused (or ValueError for the config)."""
+    config.validate(cfg, config.RUN_SECTIONS)
+    why = backtest_run.tri_gap(tri, index_dates, start, end) if tri is not None else None
+    if why:
+        raise backtest_run.Refused(why)
+
+
+def check_span(cfg: dict, locked: str, start: str, end: str, md=None) -> None:
+    """The checks every try's run makes, made once before the study starts (each try would fail on them): Refused when the
+    stored TRI doesn't cover the in-sample span start..end, ValueError when the run config cfg is invalid."""
+    md = md or bt_data.open_market()
+    _check_run(cfg, backtest_run.tri_dates(md), list(bt_data.index_frame(md, locked).Date.astype(str)), start, end)
+
+
+class SwingEvaluator:
+    """Runs one try of the study's strategy on the backtest engine with the overlays applied: the market data store is opened and
+    the point-in-time data loaded once, when the evaluator is built, and every try reuses them."""
+
+    def __init__(self, strategy: str, overlays: list[str], ties: Mapping[str, tuple[str, ...]], md=None):
+        self.strategy, self.overlays, self.tunable = strategy, list(overlays), SwingTunable(dict(ties), tuple(overlays))
+        self.cfg = backtest_run.load_config(self.overlays)
+        self.label = config.strategy_label(self.cfg)  # the run's label: its holdout key and part of each try's key
         self.md = md or bt_data.open_market()
         guard = SwingGuard(self.overlays, self.md)
         self.locked, self.openings = guard.first_locked_day(), guard.openings(strategy)
@@ -349,23 +390,23 @@ class SwingEvaluator:
     def _plan(self, cfg: dict, start: str, end: str) -> backtest_run.Plan:
         """backtest.run.validate's checks for a locked run (the run sections, the stored TRI covering the span), without pinning."""
         _check_run(cfg, self.tri, self.index_dates, start, end)
-        return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.strategy}", prior_openings=self.openings)
+        return backtest_run.Plan(cfg, start, end, self.locked, label=f"hpo {self.label}", prior_openings=self.openings)
 
     def evaluate(self, params: dict, start: str, end: str) -> TrialResult:
+        """One try: the settings over the study's (ties written into each of their settings). A combination the strategy refuses
+        raises SettingsInvalid (a failed try)."""
         if end >= self.locked:
             raise ValueError(f"the end {end} is on or after the holdout start {self.locked}: the HPO engine never reads the holdout")
-        risk, analyst = apply_owned(self.cls, params, self.risk, self.analyst)
-        cfg = copy.deepcopy(self.cfg)
-        cfg["overrides"] = deep_merge(cfg["overrides"], changed_overrides(self.risk, self.analyst, risk, analyst))
-        kept: list = []
+        cfg = with_settings(self.cfg, self.tunable.expand(params))
+        kept: list = []  # simulate's setup refuses settings out of their declared ranges, or a combination the strategy refuses
         with contextlib.redirect_stdout(io.StringIO()):  # the engine's progress lines; the HPO runner reports its own
             result = backtest_run.simulate(self._plan(cfg, start, end), kept, data=self.data, md=self.md)
+        run = kept[0][2]
         curves = result["curves"]
         curve = pd.Series(curves["navPostTax"], index=pd.Index(curves["dates"], name="date"), dtype=float)
         return TrialResult(returns=curve.pct_change().iloc[1:], metrics=_metrics(result, curve, kept[0][0].nav), trades=len(result["trades"]),
-                           try_key=try_key(self.strategy, risk, analyst, result["manifest"]["account"]["sha256"]),
-                           lookback_sessions=max(longest_lookback(analyst), int(analyst["regime"]["minRows"])),
-                           manifest=result["manifest"])
+                           try_key=try_key(self.label, run.params, run.costs, result["manifest"]["account"]["sha256"]),
+                           lookback_sessions=sdk.history_sessions(run.strategy), manifest=result["manifest"])
 
 
 @dataclass(frozen=True)
@@ -374,92 +415,115 @@ class SwingFactory:
 
     strategy: str
     overlays: tuple[str, ...]
+    ties: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def __call__(self) -> SwingEvaluator:
         workers.init_worker()
-        return SwingEvaluator(self.strategy, list(self.overlays))
+        return SwingEvaluator(self.strategy, list(self.overlays), dict(self.ties))
 
 
-def in_sample_start(strategy: str, cfg: dict, locked: str, space, md=None) -> str:
-    """The study's first day (spec call 12): the first known regime of the index before the holdout start `locked`, with the
-    backtest config cfg and every setting of `space` that needs more history the higher it is (HISTORY_LEAVES) at its high
-    limit, and no earlier than the day the index first holds regime.minRows rows. Every try then starts on the same day."""
-    cls = strategy_class(strategy)
-    by_key = {p.key: p for p in cls.tunables()[0]}
-    highs = {p.name: p.high for p in space.params if any(path.rsplit(".", 1)[-1] in HISTORY_LEAVES for path in by_key[p.name].paths)}
-    _, analyst = cls.apply_params(highs, *app_configs(cfg))
-    index = _index_before(md or bt_data.open_market(), locked)
-    first = backtest_run.first_known_regime(index, analyst)
-    rows = analyst["regime"]["minRows"]
-    if len(index) < rows:
-        raise ValueError(f"{strategy}: the index holds {len(index)} sessions before the holdout, fewer than regime.minRows {rows}")
-    return max(first, str(index.Date.iloc[rows - 1]))
+def _probes(space, tuned: set[str]) -> Iterator[dict]:
+    """Settings that may push the first ready day later: the defaults, every tuned setting alone at each end of its range (every
+    option of a choice), then all at their lows and all at their highs."""
+    yield {}
+    ends = {p.name: (tuple(p.choices) if hasattr(p, "choices") else (p.low, p.high)) for p in space.params if p.name in tuned}
+    for name, values in ends.items():
+        for v in values:
+            yield {name: v}
+    for side in (0, -1):
+        yield {name: values[side] for name, values in ends.items()}
 
 
-def check_overlays(strategy: str, overlays: list[str]) -> None:
-    """Spec call 8: ValueError when with the overlays applied the configs are invalid, a tunable setting can't be read, is
-    outside its limits or off its step grid, a constraint between them doesn't hold, the strategy's fixed settings (its
-    class's check_fixed, when it has one) don't hold, or the overlays change where the holdout is (evaluation.holdoutFile or
-    evaluation.holdoutDays, refused by backtest.run.load_config) or what its holdout entry is called (strategy.label). An overlay may set a tuned setting: that
-    value is the study's starting point, and each try writes its own value over it. An unknown tuned setting is refused by
-    the study's space (study_spaces)."""
-    cls = strategy_class(strategy)
-    params, constraints = cls.tunables()
-    cfg = backtest_run.load_config(overlays, strategy=strategy)  # refuses an overlay that moves the holdout
-    if config.strategy_label(cfg) != strategy:  # the backtest keys holdout openings by the label, the HPO by the name
-        raise ValueError(f"{strategy}: the overlays set strategy.label {config.strategy_label(cfg)!r}; a study's holdout entry is its strategy name")
-    check_fixed = getattr(cls, "check_fixed", None)  # a design's settings it doesn't tune (simple's monthly rebalance)
-    if check_fixed is not None:
-        check_fixed(*app_configs(cfg))
+def in_sample_start(strategy: str, overlays: list[str], locked: str, space, tunable: SwingTunable, tuned: set[str], md=None) -> str:
+    """The study's first day: the latest first ready day (backtest.run.first_ready: the strategy's schedule says RunPlan.ready) on
+    the index before the holdout start `locked`, over the defaults and the tuned settings at the ends of their limits (_probes; a
+    combination the strategy refuses is skipped). Every try then starts on the same day."""
+    md = md or bt_data.open_market()
+    cfg = backtest_run.load_config(overlays)
+    index, cal = bt_data.index_frame(md, locked), md.calendar()
+    days = []
+    for probe in itertools.islice(_probes(space, tuned), MAX_START_PROBES):
+        try:
+            run = config.setup(with_settings(cfg, tunable.expand(probe)))
+        except (SettingsInvalid, StrategyInvalid):
+            continue
+        days.append(backtest_run.first_ready(index, backtest_run.build_strategy(run), cal, cfg["capital"]["inr"]))
+    if not days:
+        raise ValueError(f"{strategy}: the strategy refuses every probe of the study's settings")
+    return max(days)
+
+
+def check_overlays(strategy: str, overlays: list[str], tunable: SwingTunable) -> None:
+    """ValueError when with the overlays applied the strategy is not the study's (a study counts its lifetime tries under its
+    strategy's name), the settings are invalid (the SDK checks every value against its declaration and the strategy's own
+    checks), or a tie's settings hold different values (the study's starting point would be ambiguous). An overlay that changes
+    where the holdout is is refused by backtest.run.load_config. An unknown tuned setting is refused by the study's space."""
+    cfg = backtest_run.load_config(overlays)  # refuses an overlay that moves the holdout
+    if cfg["strategy"]["name"] != strategy:
+        raise ValueError(f"{strategy}: the overlays run the strategy {cfg['strategy']['name']!r}; a study's strategy is the name of the "
+                         "strategy its overlays run (they choose its settings)")
     try:
-        values = cls.read_params(*app_configs(cfg))
-    except (KeyError, ValueError) as error:
-        raise ValueError(f"{strategy}: with the overlays {overlays} a tunable setting can't be read or the config is invalid: {error}") from error
-    for p in params:
-        if not p.contains(values[p.key]):
-            raise ValueError(f"{strategy}: the overlays leave {p.key}={values[p.key]!r} outside its limits {p.low}..{p.high} step {p.step}")
-    for c in constraints:
-        if not c.holds(values):
-            raise ValueError(f"{strategy}: the overlays break the constraint {c} (total {c.total(values):g})")
+        tunable.defaults(strategy, overlays)
+    except (SettingsInvalid, StrategyInvalid) as error:
+        raise ValueError(f"{strategy}: with the overlays {overlays} the settings are invalid: {error}") from error
+
+
+def candidate_overlay(params: Mapping, tunable: SwingTunable) -> dict:
+    """The candidate overlay of a set of settings: strategy.params with every setting of the try (ties written out), to stack after
+    the study's overlays."""
+    return {"strategy": {"params": tunable.expand(params)}}
 
 
 class SwingEngine:
-    """The backtest engine of backtest/run.py over app/strategy, as the CLI uses it."""
+    """The backtest engine of backtest/run.py running Strategy SDK strategies, as the CLI uses it."""
 
-    errors = (backtest_run.Refused, HoldoutError)
+    errors = (backtest_run.Refused, HoldoutError, HomeRefused, StrategyInvalid)  # refusals named in one line, never a traceback
 
     def build_setup(self, spec: StudySpec) -> Setup:
-        """Refuses overlays that escape the strategy's limits, a space they don't allow, and a stored TRI that doesn't cover
+        """Refuses overlays that give invalid settings, a space the strategy doesn't allow, and a stored TRI that doesn't cover
         the in-sample span. With more than one worker, caps this process at one native thread, so the spawn workers it starts
         inherit the cap (backtest/workers.py)."""
         overlays = list(spec.overlays)
-        check_overlays(spec.strategy, overlays)
+        tunable = SwingTunable(ties_of(spec), tuple(overlays))
+        check_overlays(spec.strategy, overlays, tunable)
         md = bt_data.open_market()
-        tunable, guard = SwingTunable(), SwingGuard(overlays, md)
-        cfg, locked = backtest_run.load_config(overlays, strategy=spec.strategy), guard.first_locked_day()
+        guard = SwingGuard(overlays, md)
+        cfg, locked = backtest_run.load_config(overlays), guard.first_locked_day()
         limits, _ = study_spaces(spec, tunable)  # refuses a box outside the limits
-        start = in_sample_start(spec.strategy, cfg, locked, limits, md)  # the limits: plateau neighbours may step outside the box
-        check_span(cfg, locked, start, in_sample_end(start, locked), md)
+        start = in_sample_start(spec.strategy, overlays, locked, limits, tunable, set(spec.params), md)  # the limits: plateau
+        check_span(cfg, locked, start, in_sample_end(start, locked), md)  # neighbours may step outside the study's box
         if spec.workers > 1:
             workers.limit_threads()
-        fingerprint = config_fingerprint(cfg, in_sample_inputs(spec.strategy, cfg, locked, md))
-        return Setup(tunable, guard, SwingFactory(spec.strategy, tuple(overlays)), start,
-                     lambda params: candidate_overrides(spec.strategy, overlays, params), fingerprint)
+        fingerprint = config_fingerprint(cfg, in_sample_inputs(cfg, locked, md))
+        factory = SwingFactory(spec.strategy, tuple(overlays), tuple(sorted(tunable.ties.items())))
+        return Setup(tunable, guard, factory, start, lambda params: candidate_overlay(params, tunable), fingerprint)
 
     def holdout_command(self, spec: StudySpec, candidate: Path, openings: int) -> str:
         """The backtest command that opens the holdout for the candidate: the study's overlays, then the candidate; a strategy
         already opened is reopened with the study as the reason."""
         overlays = " ".join(f"--overlay {shell_arg(path)}" for path in (*spec.overlays, Path(candidate).as_posix()))
-        command = f"uv run --project backtest python -m backtest.run {overlays} --strategy {spec.strategy} --open-holdout"
+        command = f"uv run --project backtest python -m backtest.run {overlays} --open-holdout"
         return command + (f' --reopen-holdout "hpo study {spec.name}"' if openings else "")
 
     def seeds(self) -> list[tuple[str, str, str]]:
-        """The designs already run by hand on this data: live_rules alone and with each ablation overlay, and simple alone and
-        with each of its two variants."""
-        ablations = sorted(path.as_posix() for path in Path("backtest/config/ablate").glob("*.json"))
-        designs = [("live_rules", ()), *(("live_rules", (path,)) for path in ablations), ("simple", (SIMPLE,)),
-                   ("simple", (SIMPLE, "backtest/config/simple_keep30.json")), ("simple", (SIMPLE, "backtest/config/simple_no_small.json"))]
-        return [(strategy, " + ".join(overlays) or "(no overlay)", overlay_try_key(strategy, list(overlays))) for strategy, overlays in designs]
+        """The designs already run by hand on this data, as hpo/hand_run_designs.json lists them (stacks of overlays): (strategy
+        name, the overlays, the try key). A strategy that carries the tries of the names it replaced (carried_over) gets no seeds:
+        its hand-run designs are among those tries already, and seeding them again under new keys would count them twice."""
+        doc = json.loads(DESIGNS.read_text(encoding="utf-8"))
+        out = []
+        for overlays in doc["designs"]:
+            cfg = backtest_run.load_config(list(overlays))
+            name = cfg["strategy"]["name"]
+            if name in doc.get("carriedOver", {}):
+                continue
+            run, label = config.setup(cfg), config.strategy_label(cfg)
+            out.append((name, " + ".join(overlays) or "(no overlay)", try_key(label, run.params, run.costs, config.load_account(cfg)[1])))
+        return out
+
+    def carried_over(self) -> dict[str, list[str]]:
+        """{strategy: the names it replaced}: the seed-ledger command copies those names' tries under the strategy, so its lifetime
+        count keeps every design tried before the rename (hpo/hand_run_designs.json's carriedOver)."""
+        return {k: list(v) for k, v in json.loads(DESIGNS.read_text(encoding="utf-8")).get("carriedOver", {}).items()}
 
 
 ENGINE = SwingEngine()

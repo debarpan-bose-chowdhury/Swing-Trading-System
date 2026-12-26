@@ -333,3 +333,21 @@ def test_a_file_the_settings_name_is_read_under_the_name_the_file_system_lists(t
         assert located(tmp_path / "link" / "x.json") == f.resolve()
     with pytest.raises(FileNotFoundError):
         located(tmp_path / "a" / "missing.json")
+
+
+def test_an_unexpected_sync_error_is_mailed_named_and_exits_1(tmp_path, env, capsys, monkeypatch):
+    """An error the sync doesn't handle itself still reaches the owner: the digest mail names it, stderr names its type, and the
+    command exits 1 (nothing is written as if the day had synced)."""
+    import portfolio.api
+
+    fake_adapters(monkeypatch)
+    sent = mails(monkeypatch)
+
+    def broken(now, log, report, force=False, env=None):
+        raise RuntimeError("unexpected state")
+
+    monkeypatch.setattr(portfolio.api, "run_sync", broken)
+    assert cli.main(["sync"], env=env, now=EVENING) == 1
+    err = capsys.readouterr().err
+    assert "error: RuntimeError: unexpected state" in err
+    assert len(sent) == 1 and "unexpected state" in sent[0][1]

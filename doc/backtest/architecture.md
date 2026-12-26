@@ -16,7 +16,7 @@ known way for the engine itself to flatter or hide a result.
 
 The engine:
 
-- runs any strategy registered in `app/strategy/` (today: `live_rules`, the live trading rules);
+- runs any Strategy SDK strategy in `STRATEGY_HOME` (the sample: `momentum_rotation`) through the same pipeline as the daily run;
 - simulates one daily bar at a time on NSE sessions, with next-open fills, Angel One charges, dividends, delisting write-offs
   and FIFO capital-gains tax;
 - offers realism models (volume cap, circuit locks, size-based slippage), all off by default;
@@ -38,7 +38,7 @@ The engine:
 | Who | Expects |
 |---|---|
 | Deba (owner, sole user) | A trustworthy verdict per strategy; runs on Beast; reads the HTML report. |
-| Future strategy code | A small, stable interface (`app/strategy/base.py`). |
+| Strategy authors | Their strategy runs here unchanged, through the Strategy SDK (`doc/strategy_sdk/`). |
 | Readers of the public repo | No secrets, no data, no personal results in the repository. |
 
 ## 2. Constraints
@@ -47,8 +47,8 @@ The engine:
 |---|---|
 | Python 3.12, `uv`; the backtest is its own uv project (`backtest/pyproject.toml`) that depends on the root project. | Repo |
 | Dependencies: numpy, pandas, pyarrow only. No new runtime or dev dependency (the HTML is stdlib string building). | Deba's brief (12 Dec 2026) |
-| `app/config/*.json` is never edited by the backtest; experiments use in-memory overrides (`overrides`, `--overlay`, `--set`). | Repo rule |
-| Live behaviour must not change; every edit under `app/` keeps the app's tests and parity tests green. | Deba's brief (12 Dec 2026) |
+| `app/config/*.json` and the strategy's files are never edited by the backtest; experiments use in-memory changes (`--overlay`, `--set`, `strategy.params`, `costs`). | Repo rule |
+| A strategy's decisions in a backtest are the decisions it makes live: both run `strategy_sdk.api` on the same inputs. | Strategy SDK ADR 0004 |
 | Never read or commit `.env`; never place orders; never use `--force`; never push the private data branch or data archive. | Repo rule (public repo) |
 | Full price history lives only on Beast, so long runs are Deba's to start. | Deba's brief (12 Dec 2026) |
 | Tests are offline (network faked); `ruff check` passes. | Repo rule |
@@ -63,7 +63,8 @@ flowchart LR
   deba([Deba]) -- "run, compare, open holdout" --> bt[Backtest]
   bt -- "JSON + HTML report, verdict" --> deba
   bt -- "reads" --> store[(market data store: prices, index, universe, dividends, TRI, calendar)]
-  bt -- "reads" --> appcfg[(app/config: risk, analyst, bucket rules)]
+  bt -- "reads" --> appcfg[(app/config/costs.json, the account file)]
+  bt -- "loads" --> sdk[(STRATEGY_HOME: the strategy and its settings)]
   bt -- "reads / pins / records" --> hold[(backtest/holdout.json, committed)]
   bt -- "writes" --> btdata[(backtest/data: runs, data report, anomalies)]
 ```
@@ -71,10 +72,10 @@ flowchart LR
 | Neighbour | Interface |
 |---|---|
 | Market data module (`marketdata/`) | Prices, the `^NSEI` index, the point-in-time universe, dividends, the Nifty 50 TRI and the calendar, read through its read API in `backtest/data.py`. |
-| Stock Analyst (`app/analyst`) | Its config (composition, strategies, regime, selector, costs) and code (regime, selector, costs), used in memory. |
-| Live stage (`app/live`, `app/shared`, `app/report`) | The fill (`app.shared.fills.fill_action`), the signal's risk figures (`app.live.signal.risk_figures`), the evaluator's metrics. |
+| Live stage (`app/live`, `app/shared`, `app/report`) | The fill (`app.shared.fills.fill_action`) and the evaluator's metrics. |
+| Portfolio (`portfolio/`) | The cost model (`portfolio.core.charges`, rates in `app/config/costs.json`) and the simulated ledger (`portfolio/sim.py`). |
 | Risk manager (`risk/`) | `risk.core` only: the account schema (`--account FILE`, `account` in the config), `manager.review` and `manager.limits` on every session, the drawdown `Stepper`; the facts come from `backtest/engine/risk_facts.py` (`doc/risk/architecture.md`). |
-| Strategy layer (`app/strategy`) | The `Strategy` protocol and registry; `live_rules`' `decide()`, stops and sizing. |
+| Strategy SDK (`strategy_sdk/`) | `strategy_sdk.api.backtest_runner` runs a loaded strategy one session at a time; the engine's `backtest/engine/sdk_strategy.py` gives it the session's data (`PitMarket`) and its holdings. |
 
 ### Technical context
 
@@ -87,7 +88,7 @@ forked); with one worker the cases run one after another in the run's own proces
 
 | Goal | Approach |
 |---|---|
-| Replay the live rules exactly | The default strategy calls `app.strategy.live_rules.rules.decide()` (the same function the live run calls) with its state and NAV history passed in (ADR 5); fills use the live shadow book's own `fill_action` (ADR 3). |
+| Replay the live decisions exactly | The engine runs the strategy through `strategy_sdk.api.backtest_runner`, the same session pipeline the daily run calls through `daily_runner`; fills use the live shadow book's own `fill_action` (ADR 3). |
 | No look-ahead | The strategy sees only an as-of `View` whose reads are slices cut at the session; a locked run's data is cut before the holdout start; a canary test poisons all data after a day and requires every decision up to it to stay the same. |
 | Fail loudly | More than 5 (`data.BENCHMARK_MAX_GAP`) consecutive trading days without an index row that reach the run stop it; shorter gaps are carried and labelled (`BENCH_GAP`); a TRI that does not cover the run's span is refused; no stored dividends for the run's names is a report label. |
 | Trust a rewrite | A compat profile reproduces the old engine; a golden test proves it on synthetic data; a one-time parity run on Beast checked it on real data on 13 Dec 2026, after which the old engine was removed (ADR 1, ADR 7). |
@@ -99,10 +100,10 @@ forked); with one worker the cases run one after another in the run's own proces
 | Principle | Where |
 |---|---|
 | Single responsibility | One job per module: `clock` picks sessions, `feed` serves as-of data, `broker` queues and fills orders, `execution` holds the fill models, `ledger` keeps cash and positions, `loop` wires a session, `analyzer` computes metrics, `evaluation` cuts windows and keeps the holdout, `report` formats, `run.py` decides and orchestrates. Each has one reason to change. |
-| Open/closed | A new strategy is a new class plus a registry entry; a new slippage model implements the `Slippage` protocol. The loop does not change. |
-| Liskov substitution | Anything that meets the `Strategy`, `View`, `StoreLike` or `Slippage` protocol can stand in (tests use small fakes). |
+| Open/closed | A new strategy is a new folder in `STRATEGY_HOME`, with no engine change; a new slippage model implements the `Slippage` protocol. The loop does not change. |
+| Liskov substitution | Anything that meets the `Strategy`, `View` or `Slippage` protocol can stand in (tests use small fakes). |
 | Interface segregation | The strategy sees only the `View` (as-of data, its book, cash, open orders), not the feed, broker or ledger. |
-| Dependency inversion | `app/strategy` depends on its own protocols and imports nothing from `backtest`; the loop receives the strategy, broker, ledger, feed and models as arguments (strategy injection). |
+| Dependency inversion | `strategy_sdk` imports nothing from `backtest`, `risk` or `portfolio` (tests guard it); the engine's `Strategy` protocol is in `backtest/engine/strategy.py`; the loop receives the strategy, broker, ledger, feed and models as arguments (strategy injection). |
 
 ## 5. Building block view
 
@@ -125,24 +126,24 @@ flowchart TB
     analyzer --> report
     evaluation
   end
-  subgraph strategy["app/strategy/"]
-    base[base: protocols] --- registry --- live[live_rules]
+  subgraph strategy["strategy_sdk/"]
+    loader --- api --- core[core: blocks, checks, trail]
   end
   subgraph data["data (backtest/)"]
     btdata[data.py: the store] --- pit[pit.py PitData]
     dividends --- checks --- surv_proxy
   end
   subgraph tools["side tools (backtest/)"]
-    parity --- xcheck --- diagnose --- bench
+    xcheck --- diagnose --- bench
   end
   plan --> sim --> res
   sim --> engine
-  sim --> registry
+  sim --> adapter[engine/sdk_strategy.py]
+  adapter --> api
   sim --> pit
   res --> evaluation
   res --> report
   res --> tax[tax.py]
-  live -->|decide| rules[live_rules/rules.py]
 ```
 
 ### Level 2: the engine (`backtest/engine/`)
@@ -150,7 +151,7 @@ flowchart TB
 | Module | Job | Key points |
 |---|---|---|
 | `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `data.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored; compat returns the index's own dates and carries nothing. |
-| `feed.py` | Point-in-time market data. | Built once from `PitData`; `at(asof)` gives an `AsOf` view whose `store` has the two tiers the live code reads (`read_fresh`: the last 400 calendar days, `read_archive`: older), both `iloc` slices cut at the session; `open`, `bar`, `prev_close`, `adv_value` (strictly before the session), `has_row`, `last_date`, `last_close`, `bench_close`. |
+| `feed.py` | Point-in-time market data. | Built once from `PitData`; `at(asof)` gives an `AsOf` view (members, panels, index closes, the run's `PitData` as `data` for `sdk_strategy.PitMarket` to cut at the session); `open`, `bar`, `prev_close`, `adv_value` (strictly before the session), `has_row`, `last_date`, `last_close`, `bench_close`. |
 | `broker.py` | The order queue and the fill at each session's open. | Order lifetime `fill.carryOverDays`; oldest submission first; a ticker and side fills at most once per session; remainders from the cap or a lock, replaced by a new order of the same ticker and side (ADR 8). |
 | `execution.py` | Fill models. | `execute()` wraps `app.shared.fills.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
 | `portfolio/sim.py` (`SimLedger`, outside this folder) | Cash, positions, fills, dividends, write-offs, through the portfolio core's book (`doc/portfolio/`). | Paise rounding per fill or once a session (ADR 11); positions settle at `close_session()`, buys first; `delist()` with a grace and a write-off share (ADR 15); no I/O. |
@@ -168,8 +169,8 @@ flowchart TB
 | `backtest/tax.py` | FIFO lots, tax by sale date from the dated schedule, post-tax curve, taxed buy-and-hold of the benchmark. |
 | `backtest/data.py`, `pit.py` | Read the market data store (prices, index, point-in-time membership, dividends, TRI; cut before the holdout for a locked run) into `PitData`. |
 | `backtest/dividends.py`, `surv_proxy.py`, `checks.py` | Dividends loader, the surveillance proxy (off by default), calendar check and anomaly scan. |
-| `backtest/parity.py`, `xcheck.py`, `diagnose.py`, `bench.py`, `workers.py` | Parity with the live app's stored files, an independent accounting check and momentum baseline, the trade-by-trade loss report (`--losses`), the offline speed benchmark, one-thread process workers. |
-| `app/strategy/` | `base.py` (protocols), `registry.py` (`STRATEGIES`, `strategy_for`), `live_rules/` (the default strategy: `strategy.py`, `rules.py` with `decide()`, stops, sizing, exits, tax deferral, tunables; `doc/strategy/live_rules.md`). |
+| `backtest/xcheck.py`, `diagnose.py`, `bench.py`, `workers.py` | An independent accounting check and momentum baseline, the trade-by-trade loss report (`--losses`), the offline speed benchmark, one-thread process workers. |
+| `backtest/engine/strategy.py`, `sdk_strategy.py` | The engine's `Strategy` protocol (`Order`, `Decision`, `View`); `SdkStrategy`, which loads the strategy from `STRATEGY_HOME` and runs it through the Strategy SDK, and `PitMarket`, its as-of data. |
 
 ## 6. Runtime view
 
@@ -209,7 +210,7 @@ sequenceDiagram
 3. `broker.fill`: queued orders fill at the session's open through `execution.execute`; then `ledger.close_session()`.
 4. Owner restart: with `drawdownRestart` on, a drawdown cap locked at 0% for `afterSessions` sessions gets the account's
    `restartFrom` set to the session (risk ADR 0011).
-5. `strategy.on_session(View)`: for `live_rules`, weekly targets on rebalance days, then the live `decide()`; `View.limits()` is
+5. `strategy.on_session(View)`: the SDK session (schedule, universe, score, rank, exits, weights, checks); `View.limits()` is
    the risk manager's room before any order.
 6. The risk manager's review (`risk.core.manager.review`) of the new orders and every order still queued (risk ADR 0012); its
    result replaces the queue and the approved new orders and risk sells go to `broker.submit` for their execution date.
@@ -246,7 +247,7 @@ strategy makes goes through the `View`, cut at the session; `pit.py`'s as-of vie
 
 ### Money and tax
 
-Charges are Angel One's current rates for all years (`app.analyst.costs`), labelled. Cash is rounded to paise per fill (ADR
+Charges are Angel One's current rates for all years (`portfolio.core.charges`, rates in `app/config/costs.json`), labelled. Cash is rounded to paise per fill (ADR
 11). Tax is FIFO by sale date from `tax.schedule`, subtracted from the curve at each financial year's last simulated day;
 surcharge, loss carry-forward, 2018 grandfathering and dividend income tax are not modelled (labelled). Decisions use the pre-tax
 NAV, as live.
@@ -259,10 +260,10 @@ file) and a warnings table grouped by kind with what each kind means.
 
 ### Configuration
 
-`backtest/config/backtest.json` is the base; overlay files deep-merge over it in order; `--set` edits the strategy's settings in
-memory (`risk.<path>` or `analyst.<path>` of its values, added to `overrides`); `--account FILE` (or an overlay's `account`) names
+`backtest/config/backtest.json` is the base; overlay files deep-merge over it in order; `--set` edits the strategy's settings
+(`params.<name>`) or the cost model (`costs.<path>`) in memory; `--account FILE` (or an overlay's `account`) names
 the account.json every order is reviewed against. The manifest's config hash covers the merged backtest config, the strategy's
-risk and analyst configs as used and the account file's SHA-256.
+settings and cost model as used, the strategy's code fingerprint and the account file's SHA-256.
 
 ### Well-Architected pillars (cross-cutting)
 
@@ -307,7 +308,7 @@ risk and analyst configs as used and the account file's SHA-256.
 | Correctness | A STOP is re-issued while the volume cap spills a sale. | Never more is sold than held; the remainder is not doubled (broker test). |
 | Honesty | A run without `--open-holdout`. | Nothing on or after the holdout start is read or simulated, also through the strategy's history reads (runner test). |
 | Reproducibility | Two runs with the same manifest. | Identical results (determinism test). |
-| Reproducibility | The day loop on synthetic data. | NAV rows, fills and cash equal the stored results exactly (golden test, `tests/backtest/engine/golden.json`, first written by the old engine at commit 80f3d02 and re-baselined once, in a `moves-results:` commit, when the risk manager joined the loop; `oldEngine.static` keeps the old engine's run); the parity run on Beast on 13 Dec 2026 (final NAV within 0.1%, the same trade count) passed before the old engine was deleted, as ADR 1 records. |
+| Reproducibility | The day loop on synthetic data. | NAV rows, fills and cash equal the stored results exactly (golden test, `tests/backtest/engine/golden.json`, first written by the old engine at commit 80f3d02 and re-baselined twice, each in a `moves-results:` commit: when the risk manager joined the loop, and when the Strategy SDK replaced the old strategy layer (the same trades, NAV and fills; only the SDK's warnings and the signal digests changed); `oldEngine.static` keeps the old engine's run); the parity run on Beast on 13 Dec 2026 (final NAV within 0.1%, the same trade count) passed before the old engine was deleted, as ADR 1 records. |
 | Speed | A full 2008 to 2026 point-in-time default run on Beast. | Under 15 minutes. Measured on Beast on 13 Dec 2026: about 3 minutes for 2008-07-25 to 2024-12-10 (the span before the holdout). |
 
 ### Well-Architected pillars (quality)
@@ -336,7 +337,7 @@ risk and analyst configs as used and the account file's SHA-256.
 | Prices are split-adjusted. | Quantities are in adjusted units; a circuit-lock tolerance would widen before a big split. | Labelled; locks are off by default. |
 | Stocks are named by the symbol they hold now (`backtest/data.py`; kept, owner's decision). | `universe.excludePattern` is matched against today's names, so a company whose name began or stopped matching it later is judged by its name now on every date; and an NSE rename after the holdout start changes a locked run's in-sample `dataHash`. | Rare (the pattern drops rights-entitlement tickers); an HPO study begun before a rename is started again under a new name. |
 | Surveillance is not modelled unless the proxy is calibrated. | Entries into flagged names are allowed. | Labelled; `backtest.surv_proxy --calibrate`. |
-| The simple design is an overlay on `live_rules`. | It runs the `live_rules` class. | Each simple overlay sets `strategy.label` (`simple`, `simple_keep30`, `simple_no_small`), the holdout key, so it has its own holdout record; an overlay without a label shares `live_rules`'s. |
+| A strategy's settings files share its code. | `vol_adjusted_monthly` runs the same `momentum_rotation` code as `regime_weekly`. | Each settings file has its own label (`momentum_rotation.<settings>`), the holdout key, so it has its own holdout record; a variant overlay sets its own `strategy.label`. |
 
 ## 12. Glossary
 

@@ -23,7 +23,7 @@ REPO = Path(__file__).resolve().parents[2]
 EARLIER = "2026-12-10"  # a day with older lists than LAST's
 RULES = {"minInceptionDays": 30, "capBuckets": [{"name": "LargeCap", "minMarketCap": 1.6e9, "topN": 5},
                                                 {"name": "MidCap", "minMarketCap": 1.0e9, "topN": 5}]}
-CHARGES_CFG = {"costsFile": str(REPO / "app" / "config" / "analyst.json"),
+CHARGES_CFG = {"costsFile": str(REPO / "app" / "config" / "costs.json"),
                "segmentCosts": json.loads((REPO / "portfolio" / "config.json").read_text(encoding="utf-8"))["segmentCosts"]}
 STOPS = {"S00": 90.0}
 LONG_HALT = "2026-08-16"  # S10 has no bars from here: suspended 120 days before LAST, far outside the ADV window read
@@ -218,3 +218,11 @@ def test_an_asm_stage_that_is_not_a_number_reads_as_unreadable_and_does_not_stop
     from risk.core.ports import Surveillance
     surv = Surveillance.of("2026-12-22", {"ASM": {"AAA": "II", "BBB": "2", "CCC": "1.0", "DDD": 1.0, "EEE": "1.5", "FFF": "0"}, "GSM": {}}, 0)
     assert surv.entry_blocked == {"BBB", "CCC", "DDD"}  # whole-number text or floats count; "II", "1.5" and 0 do not
+
+
+def test_unknown_symbols_are_those_the_store_never_listed(md_home, monkeypatch):
+    monkeypatch.setattr(market, "open_market", lambda: MarketData.open(md_home, config()))
+    assert market.unknown_symbols(["S01", "S99", "NOPE"]) == ["NOPE", "S99"]
+    monkeypatch.setattr(market, "open_market", lambda: (_ for _ in ()).throw(FileNotFoundError("no store")))
+    with pytest.raises(market.Refused, match=r"the market data store does not open \(FileNotFoundError\): the symbols were not checked"):
+        market.unknown_symbols(["S01"])

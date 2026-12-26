@@ -1,0 +1,47 @@
+{
+  "_note": "The designs already run by hand on this data (each a stack of backtest overlays; [] is backtest.json alone), and the names whose lifetime tries a strategy carries: momentum_rotation replaced live_rules and simple, and counts all their tries (Deba, Dec 23: one count for the strategy). python -m hpo.run seed-ledger copies the carried tries and seeds the designs of any strategy that carries none.",
+  "carriedOver": {
+    "momentum_rotation": [
+      "live_rules",
+      "simple"
+    ]
+  },
+  "designs": [
+    [],
+    [
+      "backtest/config/ablate/cash_in_bear.json"
+    ],
+    [
+      "backtest/config/ablate/half_slippage.json"
+    ],
+    [
+      "backtest/config/ablate/no_drawdown.json"
+    ],
+    [
+      "backtest/config/ablate/no_drawdown_no_stops.json"
+    ],
+    [
+      "backtest/config/ablate/no_heat_cap.json"
+    ],
+    [
+      "backtest/config/ablate/no_stops.json"
+    ],
+    [
+      "backtest/config/ablate/same_strategy_12_1.json"
+    ],
+    [
+      "backtest/config/ablate/shipped.json"
+    ],
+    [
+      "backtest/config/vol_adjusted_monthly.json"
+    ],
+    [
+      "backtest/config/vol_adjusted_monthly.json",
+      "backtest/config/vol_adjusted_monthly_keep30.json"
+    ],
+    [
+      "backtest/config/vol_adjusted_monthly.json",
+      "backtest/config/vol_adjusted_monthly_no_small.json"
+    ]
+  ]
+}

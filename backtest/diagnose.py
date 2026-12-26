@@ -14,14 +14,14 @@ Positions still open on the last day are marked at that day's close with exit re
 import numpy as np
 import pandas as pd
 
-from app.analyst import costs
 from backtest import tax
+from portfolio.core import charges as charge_model
 
 HOLD_BANDS = [(0, 5, "<1w"), (5, 21, "1w-1m"), (21, 63, "1-3m"), (63, 252, "3-12m"), (252, 10**6, ">1y")]
 
 
 def _slip_part(c: dict, bucket: str, side: str, price: float) -> float:
-    bps = costs.slippage(c, bucket, 1.0)
+    bps = charge_model.slippage(c, bucket, 1.0)
     return price - price / (1 + bps) if side == "BUY" else price / (1 - bps) - price
 
 

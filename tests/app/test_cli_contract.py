@@ -22,8 +22,7 @@ def world(tmp_path, monkeypatch):
 
 
 def test_every_stage_and_probe_is_covered():
-    assert {"app.analyst.signals", "app.live.run", "app.live.surveillance", "app.report.evaluate", "app.analyst.probe",
-            "app.live.probe"} <= set(COMMANDS)
+    assert {"app.live.run", "app.live.surveillance", "app.report.evaluate", "app.live.probe"} <= set(COMMANDS)
 
 
 @pytest.mark.parametrize("module", COMMANDS)
@@ -43,7 +42,7 @@ def test_an_unknown_flag_exits_1_and_writes_nothing(module, world):
 
 
 @pytest.mark.parametrize(("module", "flag"), [("app.live.run", "--chek"), ("app.live.surveillance", "--chek"),
-                                                ("app.analyst.signals", "--check=yes")])
+                                                ("app.report.evaluate", "--check=yes")])
 def test_a_mistyped_check_runs_nothing(module, flag, world, monkeypatch):
     """A mistyped --check used to run the live stage (network, lock, writes); now it is a usage error before any socket exists."""
     made = []

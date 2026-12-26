@@ -2,7 +2,7 @@
 book and cash, the feed's raw bars and live cap buckets, the session's surveillance dict and the run's own NAV series. The backtest
 imports risk.core only: risk.adapters read the live record and store, which a backtest never touches.
 
-- nav and twr: the session's NAV row by portfolio.core.valuation.nav_row (the function live_rules' decide uses), each held name
+- nav and twr: the session's NAV row by portfolio.core.valuation.nav_row (the daily run's NAV row too), each held name
   valued at its last close on or before the session (its cost when it has none), with no external flow; twr is every earlier
   session's twr_index of this series plus today's point.
 - holdings: the book's quantities, today's raw Close (None when the name has no bar today: risk warns NO_ROW and never prices a
@@ -13,7 +13,8 @@ imports risk.core only: risk.adapters read the live record and store, which a ba
 - surveillance: the session's surveillance dict (backtest/surv_proxy.py) as ports.Surveillance: age_days the trading days from the
   lists' day to the session (0 for the day's lists: the proxy, or the "not modelled" placeholder, which flags nothing), as the live
   adapter counts them; None only when it has no lists.
-- charges: the Analyst's cost model (app.analyst.costs) as a ChargeModel.
+- charges: the run's cost model (backtest.config.setup: app/config/costs.json's costs with the config's costs applied, priced by
+  portfolio.core.charges) as a ChargeModel.
 """
 
 import math
@@ -24,25 +25,25 @@ from types import MappingProxyType
 
 import numpy as np
 
-from app.analyst import costs
 from backtest.engine.feed import Feed
 from marketdata.core.calendar import Calendar
+from portfolio.core import charges as charge_model
 from portfolio.core.valuation import nav_row
 from portfolio.sim import SimLedger
 from risk.core.ports import Facts, Holding, Surveillance
 
 
 class Charges:
-    """app.analyst.costs' buy and sell charges for one order of a notional (risk.core.ports.ChargeModel)."""
+    """portfolio.core.charges' buy and sell charges for one order of a notional (risk.core.ports.ChargeModel)."""
 
     def __init__(self, cost_cfg: Mapping) -> None:
         self._cfg = cost_cfg
 
     def buy(self, notional: float) -> float:
-        return costs.buy_charges(self._cfg, notional)
+        return charge_model.buy_charges(self._cfg, notional)
 
     def sell(self, notional: float) -> float:
-        return costs.sell_charges(self._cfg, notional)
+        return charge_model.sell_charges(self._cfg, notional)
 
 
 @dataclass
@@ -127,7 +128,7 @@ class Session:
 
 
 def session(feed: Feed, ledger: SimLedger, asof: str, cash: float, series: Series, cal: Calendar) -> Session:
-    """The book on asof: each name valued at its last close on or before asof (its cost when it has none), as live_rules' NAV row."""
+    """The book on asof: each name valued at its last close on or before asof (its cost when it has none), as the daily run's NAV row."""
     book = ledger.book()
     held, value = [], 0.0
     for t, qty, avg in zip(book.ticker, book.qty, book.avg_price, strict=True):

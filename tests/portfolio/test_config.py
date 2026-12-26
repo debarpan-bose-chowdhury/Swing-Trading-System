@@ -63,3 +63,35 @@ def test_a_named_file_outside_the_repo_the_home_and_the_overlay_folder_is_refuse
         config.load_config(over, env={"PORTFOLIO_HOME": str(tmp_path / "home")})
     over.write_text(json.dumps({"seedFile": str(over.parent / "seed.csv")}), encoding="utf-8")
     assert config.load_config(over, env={"PORTFOLIO_HOME": str(tmp_path / "home")})["seedFile"].endswith("seed.csv")
+
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"costsFile": ""}, "config costsFile must be a file path"),
+        ({"syncAfter": "25:00"}, "config syncAfter must be HH:MM IST, got '25:00'"),
+        ({"home": 7}, "config home must be null or a folder, got 7"),
+        ({"broker": {"minCallGapSeconds": True}}, r"broker.minCallGapSeconds must be like 1.0"),
+        ({"segmentCosts": {"FUT": {"txnPct": {"NFO": 1.5}}}}, r"segmentCosts.FUT.txnPct must give each exchange a fraction"),
+    ],
+)
+def test_each_config_rule_names_the_key_it_refuses(tmp_path, body, message):
+    with pytest.raises(ValueError, match=message):
+        config.load_config(overlay(tmp_path, body), env={})
+
+
+def test_notes_in_an_overlay_are_kept_out_of_the_check(tmp_path):
+    cfg = config.load_config(overlay(tmp_path, {"_comment": "mine", "broker": {"_comment": "also mine"}}), env={})
+    assert cfg["broker"]["timeoutSeconds"] == 15
+
+
+def test_segment_costs_are_checked_whole():
+    for segments, message in (([], "segmentCosts must be a mapping of segments"),
+                              ({"FUT": {"txnPct": {"NFO": 0.1}, "brokerage": "flat", "extra": 1}}, r"segmentCosts.FUT: unknown key\(s\) extra"),
+                              ({"FUT": {"txnPct": {}, "brokerage": "flat"}}, "segmentCosts.FUT needs txnPct"),
+                              ({"FUT": {"txnPct": {"NFO": 0.1}, "brokerage": "per-lot"}}, "segmentCosts.FUT.brokerage must be equity or flat"),
+                              ({"FUT": {"txnPct": {"NFO": 0.1}, "brokerage": "flat", "sttSellPct": 2}}, r"segmentCosts.FUT.sttSellPct must be a fraction")):
+        with pytest.raises(ValueError, match=message):
+            config._check_segments(segments)
+    config._check_segments({"_comment": "a note", "asOf": "2026-12-22", "DELIVERY": {"txnPct": {"BSE": 0.0}}})

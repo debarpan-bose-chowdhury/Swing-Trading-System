@@ -13,8 +13,11 @@ from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import read_json_or_none
 from app.shared.market import Calendar, MarketData
-from app.strategy.live_rules import surveil
 
+
+def counts(s: dict) -> dict:
+    """How many names each list holds, for the stage's report."""
+    return {"asm": len(s["asm"]["LT"]) + len(s["asm"]["ST"]), "gsm": len(s["gsm"]), "t2t": len(s["t2t"]), "bands": len(s["bandPct"])}
 
 def lists(rows: pd.DataFrame, day: str) -> dict:
     """One day's stored rows (list, symbol, stage) as the rules read them: asm {LT: symbol -> stage, ST: {}} (the store keeps no ASM
@@ -26,8 +29,8 @@ def lists(rows: pd.DataFrame, day: str) -> dict:
 
 
 def load(md: MarketData, cfg: dict, cal: Calendar, asof: str) -> dict:
-    """The newest stored lists on or before asof. entries: dated asof; exits: the lists when dated asof, else None (live_rules reads
-    them for its warnings only: entry blocks and exits are the risk manager's, which judges the lists' age by account.json
+    """The newest stored lists on or before asof. entries: dated asof; exits: the lists when dated asof, else None (a strategy
+    may read them for its own warnings: entry blocks and exits are the risk manager's, which judges the lists' age by account.json
     surveillance.maxListAgeDays); gaps: days on or before asof whose lists NSE no longer serves (the store keeps the last known lists,
     so those days count as stale)."""
     view = md.as_of(asof)
@@ -61,7 +64,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     if not s["entries"]:
         gap = f"; NSE no longer serves {', '.join(s['gaps'])}" if s["gaps"] else ""
         raise Gate(f"the market data store has no surveillance lists for {asof} yet (newest {s['asOf']}){gap}")
-    report.lines.append("Counts: " + ", ".join(f"{k} {v}" for k, v in surveil.counts(s["data"]).items()))
+    report.lines.append("Counts: " + ", ".join(f"{k} {v}" for k, v in counts(s["data"]).items()))
     report.block.update(asOf=asof)
 
 

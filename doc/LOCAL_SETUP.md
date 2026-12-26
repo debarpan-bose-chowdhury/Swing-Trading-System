@@ -1,9 +1,9 @@
 # Running Swing-Trading-System locally (no Docker)
 
 This system is a set of batch jobs. The market data module (`python -m marketdata <command>`) keeps every price, list and
-calendar in one DuckDB file in `MARKETDATA_HOME`; the Analyst and live stages (`python -m app.<package>.<stage>`) read
-it and write flat files under `app/data/`, every order reviewed by the risk manager (`python -m risk`) against your `account.json`
-in `RISK_HOME`. There is no queue. The only long-running process is an optional HTTPS
+calendar in one DuckDB file in `MARKETDATA_HOME`; the live stages (`python -m app.<package>.<stage>`) read it, run the
+strategies in `STRATEGY_HOME` (written on the Strategy SDK) and write flat files under `app/data/`, every order reviewed by the risk
+manager (`python -m risk`) against your `account.json` in `RISK_HOME`. There is no queue. The only long-running process is an optional HTTPS
 health endpoint used by CI. Everything below runs from the **repository root**, because config and data
 paths are relative.
 
@@ -46,10 +46,11 @@ uv run pytest tests/app             # offline: NSE and the broker are faked (the
 uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio -q   # offline: the broker is faked
 uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q
 uv run --project risk pytest -c risk/pyproject.toml tests/risk -q   # offline
+uv run --project strategy_sdk pytest -c strategy_sdk/pyproject.toml tests/strategy_sdk -q   # offline
+uv run --project strategy_sdk python -m strategy_sdk list || echo "FAILED: strategies"   # needs STRATEGY_HOME (section 5)
 uv run --project portfolio python -m portfolio check || echo "FAILED: portfolio"
 uv run --project risk python -m risk check || echo "FAILED: risk"   # needs RISK_HOME (section 5)
-for m in app.analyst.signals \
-         app.live.run app.live.surveillance app.report.evaluate; do
+for m in app.live.run app.live.surveillance app.report.evaluate; do
   python -m $m --check || echo "FAILED: $m"
 done
 ```
@@ -59,10 +60,11 @@ The same check loop in cmd (in a `.bat` file, write `%%m` for `%m`):
 ```bat
 python -m portfolio check || echo FAILED: portfolio
 python -m risk check || echo FAILED: risk
-for %m in (app.analyst.signals app.live.run app.live.surveillance app.report.evaluate) do @python -m %m --check || echo FAILED: %m
+python -m strategy_sdk list || echo FAILED: strategies
+for %m in (app.live.run app.live.surveillance app.report.evaluate) do @python -m %m --check || echo FAILED: %m
 ```
 
-`--check` validates config and imports, and the stage's own inputs where it has them (`app.analyst.signals`: placeholders; `portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.live.run`: `cash_flows.csv`) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
+`--check` validates config and imports, and the stage's own inputs where it has them (`portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `app.live.run`: `cash_flows.csv` and live.json's placeholders) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
@@ -85,16 +87,28 @@ Set `PORTFOLIO_HOME` the same way for the portfolio record (default `~/.portfoli
 must be outside OneDrive and outside the repo (`doc/portfolio/guide.md` section 2).
 
 Set `RISK_HOME` for the risk manager (no default: `setx RISK_HOME C:\Risk` in cmd, then a new window). It holds `account.json`,
-the strategies' values files and `risk.sqlite`, and must be outside OneDrive and outside the repo (`doc/risk/guide.md` section 3).
-Signals and the live run refuse to start without it.
+the accepted account versions and `risk.sqlite`, and must be outside OneDrive and outside the repo (`doc/risk/guide.md` section 3).
+The live run refuses to start without it.
+
+Set `STRATEGY_HOME` for the strategies the same way (no default: `setx STRATEGY_HOME C:\Strategies`), outside OneDrive and
+outside the repo: one folder per strategy (its code and the `settings\` files backtests and HPO read; the daily run reads the
+settings files account.json names in `RISK_HOME\values\`), and `_state\` (each portfolio's strategy memory, written by the
+daily run). To start with the sample, copy `examples\momentum_rotation` into it (`doc/strategy_sdk/examples.md`).
 
 ## 6. Configure (`app/config/`)
 
-1. `analyst.json`: the committed file holds the owner's values. Check the strategy values before the first live run. Signals refuses to run while `"placeholders"` is `true`.
-2. In `RISK_HOME`: write `account.json` (your limits: minimum order, name caps, heat cap, drawdown rule) and `values\live_rules.json` (copy `app/strategy/live_rules/values.json`), then `uv run --project risk python -m risk accept` (`doc/risk/guide.md` sections 4 to 7). `app/config/live.json` holds the live stage's own settings (gate, shadow, evaluator, tax rates).
+1. `live.json`: the live stage's own settings (gate, shadow, evaluator, tax rates, mail). The live run refuses to run while `"placeholders"` is `true` (its mail block holds example values). `costs.json` holds the cost model.
+2. In `RISK_HOME`: write `account.json` (the live strategy and its settings file, the paper strategies, your limits: minimum order, name caps, heat cap, drawdown rule), then `uv run --project risk python -m risk accept` (`doc/risk/guide.md` sections 4 to 7).
 3. `cash_flows.csv`: header-only; add an `OPENING` row before the first portfolio sync. Header: `date,type,amount_inr,note`.
 4. `seed_positions.csv`: add existing holdings if any, with `part` `own` on the ones that are not the strategy's (`doc/portfolio/guide.md` section 4).
-5. `mail.*` in `analyst.json` (the live stage and the portfolio sync mail there too), and in a market data overlay file named by `MARKETDATA_CONFIG` (`doc/marketdata/guide.md` section 11): optional.
+5. `mail.*` in `live.json` (the portfolio sync mails there too), and in a market data overlay file named by `MARKETDATA_CONFIG` (`doc/marketdata/guide.md` section 11): optional.
+
+**Upgrading a deployed config folder** (one made before the Strategy SDK, such as `C:\ProgramData\ticker-pipeline\config`, which the
+live container mounts over `app/config`): `analyst.json` is gone. Copy the new `costs.json` in (its rates are the ones
+`analyst.json`'s `costs` block held); in `live.json` add `placeholders`, `lock`, the `mail` block (move your real values from
+`analyst.json`'s `mail`) and the paths `logs`, `metadataConfig` and `costs`, drop `gate.targetsWaitUntil` and `paths.analystConfig`;
+in the portfolio config, `costsFile` is `app/config/costs.json` and `mailFile` is `app/config/live.json`. Until then the live run
+refuses to start, naming the missing key or file, and the portfolio sync stops at the missing cost file.
 
 ## 7. Run the pipeline
 
@@ -106,23 +120,26 @@ uv run --project marketdata python -m marketdata backfill   # ONE-TIME, slow, re
 uv run --project marketdata python -m marketdata update     # daily, after 20:00 IST (catches up missed days)
 uv run --project marketdata python -m marketdata status     # what is stored and why it is behind
 
-# Portfolio, analyst, live stage and risk manager
+# Portfolio, live stage and risk manager
 python -m portfolio sync               # the daily broker sync; needs ANGEL_* (read-only broker client); scheduled by: python -m portfolio schedule --install
 python -m portfolio status              # the record: last sync, both parts, cash, whether it verifies
 python -m app.live.surveillance         # daily, after the update
-python -m app.analyst.signals           # Fridays
-python -m app.live.run                  # daily: the strategy decides, the risk manager reviews
+python -m app.live.run                  # daily: each strategy decides on its own schedule, the risk manager reviews
 python -m app.report.evaluate
 uv run --project risk python -m risk status   # the accepted account version in force
 ```
 
 You place the orders by hand at the next open from the signal file, the risk manager's `RISK_*` sells included.
 
-Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` (read-only replay for signals: no lock, log file, status or mail).
+A day of `app.live.run` is done once it writes `signals/finished_<day>.json` in the risk folder, after the live, shadow and paper
+signal files and the HTML page. If the run stops before that (killed, or the machine off), the next run of the day keeps the signal
+files already written and does the rest; `--force` reruns the whole day.
+
+Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` where a stage offers it (`--help` lists each stage's flags).
 Exit codes, and what to do for each: CLAUDE.md, [Exit codes](../CLAUDE.md#exit-codes).
 
 Outputs to inspect: `marketdata status`, `<MARKETDATA_HOME>/logs/marketdata_update_<date>.log`,
-`app/data/analyst/targets/targets_<date>.json`, `app/data/risk/signals/signals_<asOf>.json`.
+`app/data/risk/signals/signals_<asOf>.json`, `app/data/risk/reports/report_<asOf>.html` (the day's page: each stock's trail).
 
 ## 8. Optional: health endpoint
 
@@ -145,7 +162,7 @@ claude
 Claude reads `CLAUDE.md` (commands, order, gotchas) and `.claude/settings.json` (pre-approved commands) from the repo. Example prompts:
 
 - "Run the market data update and summarise `marketdata status`."
-- "Run analyst signals with `--as-of 2026-09-25` and explain the targets."
+- "Check my strategy with `python -m strategy_sdk check NAME` and explain what fails."
 - "Run the live surveillance stage and tell me why any buys are blocked."
 - "Run the tests and fix any failures."
 
@@ -154,7 +171,7 @@ Keep secrets in `.env`; never paste them into prompts. Claude is configured not 
 
 ## 10. Optional: backtest
 
-The backtest is a separate uv project (`backtest/`) that reads `app/data/` and the market data store and writes only
+The backtest is a separate uv project (`backtest/`) that reads `app/`, `STRATEGY_HOME` and the market data store and writes only
 `backtest/data/`. It needs the store's history (`marketdata backfill`, section 7) first, and the Nifty 50 TRI for a holdout run
 (`marketdata import-tri FILE`).
 
@@ -177,8 +194,8 @@ Full guide: `doc/backtest/guide.md`.
 | Exit code 2 | a running process holds the lock (the message names its process id, and its age past `staleAfterHours`); wait, or stop that process if it is stuck. The store's `writer.lock` in `MARKETDATA_HOME` follows the same rules |
 | "no market data store at ..." | run `marketdata backfill` |
 | "the store at ... is at schema ..." | a pull brought a migration: run `marketdata update` once |
-| Signals refuses to start | `"placeholders": true` in `analyst.json` |
+| The live run refuses to start: placeholders | `"placeholders": true` in `live.json`: replace the example mail values |
 | `NO_SURVEILLANCE_DATA` | the store has no lists for the day yet: check `marketdata status`; `app.live.probe --check-nse` shows what NSE serves |
-| `ACCOUNT_NOT_ACCEPTED` (live run) or Signals refusing with "run python -m risk accept" | `account.json` or a values file changed since it was accepted: `uv run --project risk python -m risk accept` (`doc/risk/guide.md` section 8) |
+| `ACCOUNT_NOT_ACCEPTED` (live run) | `account.json`, a settings file or a strategy's code changed since it was accepted: `uv run --project risk python -m risk accept` (`doc/risk/guide.md` section 8) |
 | NSE/Yahoo errors | outbound access or rate limits; the module fails over to the next source and the next run catches up |
 | Ledger/probe fail | missing `ANGEL_*` env vars |

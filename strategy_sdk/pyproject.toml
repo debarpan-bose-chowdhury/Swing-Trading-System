@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-strategy-sdk"
+version = "0.1.0"
+description = "Strategy SDK for the Swing-Trading-System: building blocks for buy, sell and hold signals and their timing (personal use)"
+requires-python = ">=3.12"
+# The SDK needs the standard library, numpy and pandas only (it imports nothing else of the repository, ADR 0004); its tests also
+# read marketdata.core.calendar, which needs pandas alone.
+dependencies = ["pandas>=3.0", "numpy"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
+
+[tool.uv]
+# Same versions as the root uv.lock and the other envs, so a strategy runs on the numbers it is tested on.
+constraint-dependencies = ["numpy==2.5.3", "pandas==3.0.6"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/strategy_sdk"]
+pythonpath = [".."]
+addopts = "--strict-markers"
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
+
+[tool.setuptools]
+packages = []

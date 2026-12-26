@@ -1,6 +1,6 @@
 """Angel One SmartAPI, read-only market data: daily candles per stock and index, and the scrip master's instruments.
 
-A port of app.analyst.broker (routes, the client headers, the in-code TOTP, the session error codes) without the official SDK,
+A port of the old app.analyst.broker, since removed (routes, the client headers, the in-code TOTP, the session error codes) without the official SDK,
 which looks up the public IP at import and writes request headers to its log. Four endpoints exist here and no other: login
 (loginByPassword), logout, getCandleData and the scrip master file. Nothing here can trade or read the account.
 
@@ -10,7 +10,7 @@ in headers HttpClient redacts (X-PrivateKey, Authorization), and SmartAPI's erro
 
 A refused login (an error answer that isn't a rate limit, any HTTP 4xx, or no token) is never repeated: it latches the instance (every
 later call raises Paused, which the router neither retries nor asks again this run), so a wrong MPIN can't lock the account. The one
-exception, as app.analyst.broker: an invalid TOTP (AB1050) waits for the next 30 s step and tries once more. A session error (AG8001,
+exception, as that client did: an invalid TOTP (AB1050) waits for the next 30 s step and tries once more. A session error (AG8001,
 AG8002, AB8051) logs in again once per instance; another one after that latches too. Every login POST counts, failed ones and transport
 errors too, and an instance sends at most MAX_LOGIN_POSTS: then it latches. Missing or malformed credentials latch before any call.
 
@@ -47,20 +47,20 @@ LOGOUT = ROOT + "/rest/secure/angelbroking/user/v1/logout"
 CANDLES = ROOT + "/rest/secure/angelbroking/historical/v1/getCandleData"
 SCRIP_MASTER = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 
-# Client headers as app/config/analyst.json's broker block sets them; SmartAPI wants them present, not true.
+# Client headers as the old analyst.json's broker block set them; SmartAPI wants them present, not true.
 HEADERS = {"Content-Type": "application/json", "Accept": "application/json", "X-UserType": "USER", "X-SourceID": "WEB",
            "X-ClientLocalIP": "127.0.0.1", "X-ClientPublicIP": "127.0.0.1", "X-MACAddress": "00:00:00:00:00:00"}
 SESSION_ERRORS = {"AG8001", "AG8002", "AB8051"}  # invalid or expired token: log in again once
 INVALID_TOTP = {"AB1050"}  # wait for the next TOTP step and try once more
 TOTP_STEP = 30
-MAX_LOGIN_POSTS = 3  # per instance, as app.analyst.broker's loginAttempts: the first login, its one AB1050 retry, one re-login after a session error
+MAX_LOGIN_POSTS = 3  # per instance, as the old client's loginAttempts: the first login, its one AB1050 retry, one re-login after a session error
 SERIES = ("EQ", "BE", "BZ")  # scrip master symbols carry the series as a suffix, e.g. SBIN-EQ
 CHUNK_DAYS = 400
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def totp(secret: str, now: float, digits: int = 6, step: int = TOTP_STEP) -> str:
-    """RFC 6238 time-based one-time password (HMAC-SHA1) from a base32 secret, as app.analyst.broker.totp. Whitespace and hyphens
+    """RFC 6238 time-based one-time password (HMAC-SHA1) from a base32 secret, as the old client's totp. Whitespace and hyphens
     are dropped and case ignored, as authenticator apps show secrets; a secret that still isn't base32 raises ValueError."""
     clean = "".join(secret.split()).replace("-", "").upper()
     key = base64.b32decode(clean + "=" * (-len(clean) % 8))

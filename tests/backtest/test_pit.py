@@ -1,14 +1,10 @@
 import copy
 import unittest
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 
-from app.strategy.live_rules import LiveRules
 from backtest import pit
-from backtest.engine.feed import Feed
-from backtest.parity import Backtest
 from marketdata.core.universe import Membership
 from tests.backtest.helpers import BUCKETS, Engine, TreeCase, bars, weekdays
 
@@ -49,15 +45,13 @@ class PitTests(TreeCase):
 
 
 class PitModeEngine(Engine):
-    """The engine in point-in-time mode, on the synthetic world: with a membership that equals the static buckets it must reproduce
-    today-mode results exactly (each with its compat selection window: the per-bucket one on today's names, the single path on the
-    point-in-time universe); with a different membership only members can be picked. (Moved here from the deleted point-in-time
-    universe builder's tests; the membership is marketdata's, as load_pit attaches it.)"""
+    """The engine in point-in-time mode, on the synthetic world: with a membership that equals the static buckets it reproduces
+    today-mode results exactly; with a different membership only members are bought. (The membership is marketdata's, as load_pit
+    attaches it.)"""
 
     def membership(self, drop=(), move=None) -> Membership:
-        dates = Backtest(self.data, self.cfg, self.md.calendar()).dates
         rows = []
-        for d in dates:
+        for d in self.days:
             for b, syms in BUCKETS.items():
                 for i, s in enumerate(syms):
                     if s in drop:
@@ -71,37 +65,24 @@ class PitModeEngine(Engine):
         d.add_pit({}, mem)
         return d
 
-    def targets(self, data: pit.PitData, single_path: bool):
-        """date -> the default strategy's targets on `data` (LiveRules.targets with the parts of a View it reads)."""
-        feed, cal = Feed(data), self.md.calendar()
-        rules = LiveRules({"buckets": list(data.buckets)}, self.cfg, single_path)
-
-        def build(d: str) -> dict | None:
-            a = feed.at(d)
-            return rules.targets(SimpleNamespace(asof=d, cal=cal, index_closes=a.index_closes, members=a.members, panels=a.panels))
-        return build
+    @staticmethod
+    def bought(r) -> set[str]:
+        return set(r.fills.ticker[r.fills.side == "BUY"])
 
     def test_static_equivalent_membership_reproduces_the_static_engine(self):
-        d = self.pit_data(self.membership())
-        a, b = self.targets(self.data, False), self.targets(d, True)
-        for day in [x for x in Backtest(self.data, self.cfg, self.md.calendar()).dates if x >= self.days[300]][::7]:
-            self.assertEqual(a(day)["buckets"], b(day)["buckets"], day)
         self.end = self.days[470]
-        s1, _ = self.new(self.data, single_path=False)
-        s2, _ = self.new(d, single_path=True)
+        s1, _ = self.new(self.data)
+        s2, _ = self.new(self.pit_data(self.membership()))
         pd.testing.assert_frame_equal(s1.nav, s2.nav)
         pd.testing.assert_frame_equal(s1.fills, s2.fills)
         self.assertGreater(len(s1.fills), 0)
 
     def test_only_members_can_be_picked_and_labels_can_change_over_time(self):
-        dates = Backtest(self.data, self.cfg, self.md.calendar()).dates[100:140]
-        static = self.targets(self.data, False)
-        picks_all = {p["ticker"] for day in dates for e in static(day)["buckets"].values() for p in e["selected"]}
-        drop = sorted(picks_all)[:2]
-        mem = self.membership(drop=drop)
-        tg = self.targets(self.pit_data(mem), True)
-        got = {p["ticker"] for day in dates for e in tg(day)["buckets"].values() for p in e["selected"]}
-        self.assertTrue(got and not (got & set(drop)))
+        static, _ = self.new(self.data)
+        drop = sorted(self.bought(static))[:2]
+        moved, _ = self.new(self.pit_data(self.membership(drop=drop)))
+        self.assertTrue(self.bought(moved))
+        self.assertFalse(self.bought(moved) & set(drop))
         later = self.membership(move=("S1", "LargeCap", self.days[500]))
         self.assertIn("S1", later.at(self.days[600])["LargeCap"])
         self.assertNotIn("S1", later.at(self.days[400])["LargeCap"])

@@ -21,15 +21,47 @@ import numpy as np
 import pandas as pd
 
 from app import cli
-from app.analyst import regime
 from app.report import evaluator
+from app.shared.market import rebalance_dates
 from backtest import config, run
 from backtest import data as bt_data
 from backtest.engine import analyzer
 
+# The yardstick's own regime and group shares, fixed here so it stays independent of the strategy under test
+YARDSTICK_REGIME = {"persistenceWeeks": 4, "windows": (50, 200, 63)}
+YARDSTICK_COMPOSITION = {"LargeCap": 0.5, "MidCap": 0.3, "SmallCap": 0.2}
+
+
+def yardstick_regime(close: pd.Series) -> pd.DataFrame:
+    """The yardstick's own market regime, kept here so it never moves with a strategy's code: each day BULL (above the slow and
+    fast averages, positive momentum), TREND (above the slow one), WEAK (above the fast one) or BEAR, Unknown for the first
+    max(slow, momentum) + 9 days; read on the weekly rebalance dates, where BEAR becomes active at once and any other regime on its
+    persistenceWeeks-th week in a row. Rows: date, raw_regime, active_regime."""
+    fast, slow, mom = YARDSTICK_REGIME["windows"]
+    up = close.pct_change(mom) > 0.0
+    above_slow, above_fast = close > close.rolling(slow).mean(), close > close.rolling(fast).mean()
+    raw = pd.Series(np.select([above_slow & above_fast & up, above_slow, above_fast], ["BULL", "TREND", "WEAK"], "BEAR").astype(object),
+                    index=close.index)
+    raw.iloc[:max(slow, mom) + 9] = "Unknown"
+    rows, active, prev, streak = [], "Unknown", None, 0
+    for day, r in raw[rebalance_dates(close.index)].items():
+        streak, prev = (streak + 1 if r == prev else 1), r
+        if r == "BEAR" or streak >= YARDSTICK_REGIME["persistenceWeeks"]:
+            active = r
+        rows.append((day.date().isoformat(), r, active))
+    return pd.DataFrame(rows, columns=["date", "raw_regime", "active_regime"])
+
+
+def first_known(history: pd.DataFrame, index: pd.DataFrame) -> str:
+    """The yardstick's first day: its first weekly row with a known regime. Refused when the index never gives one."""
+    known = history[history.active_regime != "Unknown"]
+    if known.empty:
+        raise run.Refused(f"the index ({len(index)} rows to {index.Date.iloc[-1]}) never gives a known regime: nothing can be picked")
+    return str(known.date.iloc[0])
+
 
 def charges(c: dict, side: str, n: float) -> float:
-    """Broker schedule written out again (not app.analyst.costs): brokerage min(flat, pct) floored, exchange + SEBI + IPFT, GST on
+    """Broker schedule written out again (not portfolio.core.charges): brokerage min(flat, pct) floored, exchange + SEBI + IPFT, GST on
     brokerage and exchange, STT both sides, stamp on buys, DP plus its GST on sells."""
     b = c["brokerage"]
     brokerage = min(b["flatInr"], b["pct"] * n)
@@ -161,7 +193,7 @@ SPECS = [
 
 def main(argv: list[str] | None = None) -> int:
     p = cli.parser("backtest.xcheck")
-    p.add_argument("--start", help="first day (default: the first known regime)")
+    p.add_argument("--start", help="first day (default: the yardstick's first known regime)")
     p.add_argument("--end", help="last day (default: the day before the holdout start; a later end is refused)")
     p.add_argument("--universe", choices=["today", "pit"])
     a = p.parse_args(argv)
@@ -191,16 +223,15 @@ def _check(a: argparse.Namespace) -> int:
             print(f"xcheck: {flag} {day} is on or after the holdout start {hstart}: the holdout is locked (only backtest.run "
                   "--open-holdout opens it)", file=sys.stderr)
             return cli.FAILED
-    risk, analyst = config.app_configs(cfg)
     data = bt_data.load_pit(md, cfg, hstart)  # adjusted as of the day before the holdout start, as a locked run's
     close = pd.Series(data.index.Close.to_numpy(float), index=pd.DatetimeIndex(data.index.Date))
-    history = regime.regime_history(close, analyst["regime"]["persistenceWeeks"], regime.windows_of(analyst), **regime.shape_of(analyst))
-    start = a.start or run.first_known_regime(data.index, analyst)
+    history = yardstick_regime(close)
+    start = a.start or first_known(history, data.index)
     end = a.end or data.index.Date.iloc[-1]
-    c, cap = risk["costs"], cfg["capital"]["inr"]
+    c, cap = config.run_costs(cfg), cfg["capital"]["inr"]
     rows = {"Nifty 50 (price)": stats(close.loc[start:end])}
     for s in SPECS:
-        rows[s.name] = stats(momentum(data, history, analyst["composition"], c, start, end, cap, s))
+        rows[s.name] = stats(momentum(data, history, YARDSTICK_COMPOSITION, c, start, end, cap, s))
         print(f"{s.name}: {rows[s.name]}", flush=True)
     print(json.dumps(rows, indent=1))
     return cli.OK

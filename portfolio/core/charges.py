@@ -1,9 +1,9 @@
 """Angel One's charges as the portfolio's charge model. NSE delivery comes from the rates in the costs block of the file the
-config's costsFile names (app/config/analyst.json: the strategy's own model, one place for those rates); every other segment
+config's costsFile names (app/config/costs.json: the one cost model, which the daily run and the backtest use too); every other segment
 (BSE delivery, intraday, futures and options, currency, commodities) from the portfolio config's segmentCosts, Angel One's
 published rates, which add only what differs and take brokerage, SEBI, GST and DP from the costs block.
-The NSE delivery formula is a copy of app.analyst.costs (the portfolio
-imports nothing from app/, ADR 0011); tests/app/test_conventions.py checks that both give the same charges.
+The NSE delivery formula and the slippage of a simulated fill have their one home here (the portfolio imports nothing from
+app/, ADR 0011; the app and the backtest import this module).
 
 Angel One charges per order and scrip, not per fill: a sale filled in three tradebook rows pays one brokerage minimum and one
 DP charge. So the charges of a (ticker, day, side) group come from the model on the group's whole value, as the old
@@ -11,7 +11,50 @@ risk run's own cash used to, and are split across its rows in proportion to valu
 rows add up to the group's charge exactly.
 """
 
-from collections.abc import Mapping, Sequence
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from numbers import Real
+
+RATES = ("sttPct", "nseTxnPct", "ipftPct", "sebiPct", "stampBuyPct", "gstPct", "dpSellInr", "dpGstPct")
+BROKERAGE = ("flatInr", "pct", "minInr")
+
+
+def check_costs(c: object, where: str, groups: Iterable[str] | None = None) -> None:
+    """The cost model (costs.json's costs block, after any overlay): every rate and brokerage key present as a finite number of 0 or more,
+    each rate in percent (a key ending in Pct, and brokerage.pct) below 1 (100%), slippageBpsPerSide an object of numbers of 0 or more
+    with one for each size group in groups (when given), asOf text, nothing else. ValueError naming `where` and every faulty key, so
+    a bad rate stops the run instead of feeding sizing, simulated fills and the risk review."""
+    if not isinstance(c, Mapping):
+        raise ValueError(f"{where}: the cost model must be an object")
+    bad: list[str] = []
+
+    def number(key: str, v: object) -> None:
+        if isinstance(v, bool) or not isinstance(v, Real) or not (math.isfinite(v) and v >= 0):
+            bad.append(f"{key}={v!r} (a finite number of 0 or more)")
+        elif key.lower().endswith("pct") and v >= 1:
+            bad.append(f"{key}={v!r} (a rate below 1, which is 100%)")
+
+    for k in RATES:
+        number(k, c.get(k)) if k in c else bad.append(f"{k} missing")
+    b = c.get("brokerage")
+    if not isinstance(b, Mapping):
+        bad.append("brokerage missing (an object of flatInr, pct and minInr)")
+    else:
+        for k in BROKERAGE:
+            number(f"brokerage.{k}", b.get(k)) if k in b else bad.append(f"brokerage.{k} missing")
+        bad += [f"brokerage.{k}: unknown key" for k in b if k not in BROKERAGE]
+    sl = c.get("slippageBpsPerSide")
+    if not isinstance(sl, Mapping):
+        bad.append("slippageBpsPerSide missing (an object of bps per size group)")
+    else:
+        for k, v in sl.items():
+            number(f"slippageBpsPerSide.{k}", v)
+        bad += [f"slippageBpsPerSide.{g} missing (bps for every size group)" for g in (groups or ()) if g not in sl]
+    if "asOf" in c and not isinstance(c["asOf"], str):
+        bad.append(f"asOf={c['asOf']!r} (a date as text)")
+    bad += [f"{k}: unknown key" for k in c if k not in (*RATES, "brokerage", "slippageBpsPerSide", "asOf")]
+    if bad:
+        raise ValueError(f"{where}: " + "; ".join(bad))
 
 
 def _side(c: Mapping, n: float, buy: bool) -> float:
@@ -29,6 +72,12 @@ def buy_charges(c: Mapping, n: float) -> float:
 def sell_charges(c: Mapping, n: float) -> float:
     """Sell side including the DP charge (one sell per scrip per day)."""
     return _side(c, n, False) + c["dpSellInr"] * (1 + c["dpGstPct"])
+
+
+def slippage(c: Mapping, bucket: str, n: float) -> float:
+    """One side's slippage on notional n for a cap bucket (slippageBpsPerSide; a bucket not listed has none): what a simulated
+    fill (the shadow, the paper entries and a backtest's fixed model) adds to its price."""
+    return c["slippageBpsPerSide"].get(bucket, 0) / 10000 * n
 
 
 def segment_charges(c: Mapping, rates: Mapping, side: str, n: float, orders: int, exchange: str) -> float:
@@ -59,6 +108,8 @@ class Charges:
         self.segments = segments or {}
 
     def total(self, side: str, value: float) -> float:
+        """The NSE delivery charges of one order (BUY or SELL, value in rupees): what a strategy counts when it sizes its buys (the
+        Strategy SDK's ctx.charge), in a backtest and in the daily run alike."""
         if side == "BUY":
             return buy_charges(self.c, value)
         if side == "SELL":

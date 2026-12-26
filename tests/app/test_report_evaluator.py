@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import shutil
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -13,12 +14,14 @@ import pandas as pd
 from app.cli import Gate
 from app.live.common import Report, write_status
 from app.report import evaluate, evaluator, tax
+from app.shared import market
 from app.shared.clock import IST
 from app.shared.record import FILL_COLS, JOURNAL_COLS
 from marketdata.errors import Busy
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.store import sqlite as pstore
+from tests.app.daily_helpers import DailyEnv, settings
 from tests.app.live_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
@@ -256,7 +259,7 @@ class TradeStatsTests(JournalEnv):
     def build(self, rows, fills=None):
         navs = pd.DataFrame({"date": ["2026-05-01"], "nav": [100000.0], "positions_value": [50000.0], "flow": [0.0]})
         fills = fills if fills is not None else pd.DataFrame(columns=FILL_COLS).astype({"qty": "int64", "price": "float64"})
-        return evaluator.trade_stats(self.cfg, self.context().cal, FRIDAY, navs, self.journal(rows), fills)
+        return evaluator.trade_stats(self.cfg, market.calendar(self.md), FRIDAY, navs, self.journal(rows), fills)
 
     def test_hit_rate_payoff_ratio_and_expectancy(self):
         s = self.build([("A", "2026-01-01", "2026-02-01", 100.0, 120.0, 100, "FILLS"),   # +1,990
@@ -277,26 +280,40 @@ class TradeStatsTests(JournalEnv):
         self.assertAlmostEqual(s["turnover"], (20000 + 30000) / 2 / 100000)  # one-sided
         self.assertAlmostEqual(s["costDrag"], 10 / 100000)
 
-    def test_slippage_beyond_the_stop_by_bucket(self):
+    def stop_file(self, day: str, ticker: str, stop: float | None, positions: bool = True) -> None:
+        """A live signal file of the daily run (schema 3) whose STOP sells ticker, its stop in the holding's stopPrice; or, with
+        positions False, an older file with the stop in the action's detail."""
         folder = self.risk / "signals"
-        folder.mkdir(parents=True)
-        (folder / "signals_2026-02-02.json").write_text(
-            json.dumps({"actions": [{"ticker": "A", "bucket": "SmallCap", "reason": "STOP", "detail": {"stopPrice": 100.0}}]})
-        )
+        folder.mkdir(parents=True, exist_ok=True)
+        action = {"ticker": ticker, "bucket": "SmallCap", "side": "SELL", "reason": "STOP", "detail": {} if positions else {"stopPrice": stop}}
+        doc = {"schemaVersion": 3 if positions else 1, "actions": [action]}
+        if positions:
+            doc["positions"] = [{"ticker": ticker, "stopPrice": stop}]
+        (folder / f"signals_{day}.json").write_text(json.dumps(doc))
+
+    def buy_file(self, day: str, ticker: str) -> None:
+        (self.risk / "signals" / f"signals_{day}.json").write_text(json.dumps({"schemaVersion": 3, "positions": [], "actions": [
+            {"ticker": ticker, "bucket": "SmallCap", "side": "BUY", "reason": "PICK", "detail": {}}]}))
+
+    def test_slippage_beyond_the_stop_by_bucket(self):
+        self.stop_file("2026-02-02", "A", 100.0)
         s = self.build([("A", "2026-01-05", "2026-02-03", 130.0, 96.0, 100, "FILLS")])["rules"]["slippageBeyondStop"]
         self.assertAlmostEqual(s["all"]["mean"], 0.04)  # sold at 96 against a stop of 100
         self.assertEqual(s["SmallCap"]["count"], 1)
         self.assertEqual(self.build([("A", "2026-01-05", "2026-02-03", 130.0, 96.0, 100, "ESTIMATED")])["rules"]["slippageBeyondStop"]["all"], {"count": 0})
 
-    def test_whipsaw_rate_counts_stopped_names_reselected_within_4_weeks(self):
-        sig = self.risk / "signals"
-        sig.mkdir(parents=True)
-        for day, t in (("2026-02-02", "A"), ("2026-02-03", "B")):
-            (sig / f"signals_{day}.json").write_text(
-                json.dumps({"actions": [{"ticker": t, "bucket": "SmallCap", "reason": "STOP", "detail": {"stopPrice": 1.0}}]})
-            )
-        self.targets({"SmallCap": ["A"]}, day="2026-02-20")  # A re-selected 18 days later
-        self.targets({"SmallCap": ["B"]}, day="2026-04-10")  # B much later
+    def test_an_older_signal_file_gives_the_stop_in_its_detail_and_a_stop_with_no_price_is_left_out(self):
+        self.stop_file("2026-02-02", "A", 100.0, positions=False)
+        self.stop_file("2026-02-03", "B", None)
+        s = self.build([("A", "2026-01-05", "2026-02-03", 130.0, 96.0, 100, "FILLS"), ("B", "2026-01-05", "2026-02-04", 130.0, 90.0, 100, "FILLS")])
+        self.assertEqual(s["rules"]["slippageBeyondStop"]["all"]["count"], 1)  # B's STOP named no stop
+        self.assertAlmostEqual(s["rules"]["slippageBeyondStop"]["all"]["mean"], 0.04)
+
+    def test_whipsaw_rate_counts_stopped_names_bought_again_within_4_weeks(self):
+        self.stop_file("2026-02-02", "A", 1.0)
+        self.stop_file("2026-02-03", "B", 1.0)
+        self.buy_file("2026-02-20", "A")  # A bought again 18 days later
+        self.buy_file("2026-04-10", "B")  # B much later
         self.assertEqual(self.build([])["rules"]["whipsawRate"], 0.5)
 
     def test_signal_adherence_matches_shadow_signals_to_actual_fills(self):
@@ -332,7 +349,9 @@ class PositionRowTests(Env):
         self.assertEqual(evaluator.positions_rows(FRIDAY, [{**held[0], "ticker": "NONE"}], self.md, history), [])
 
 
-class EvaluateStageTests(JournalEnv):
+class EvaluateStageTests(JournalEnv, DailyEnv):
+    """After a daily run on the Strategy SDK (tests.app.daily_helpers' tester, holding XYZ and picking it again)."""
+
     def setUp(self):
         super().setUp()
         self.now = datetime(2026, 9, 25, 22, 30, tzinfo=IST)
@@ -340,7 +359,6 @@ class EvaluateStageTests(JournalEnv):
         self.price("XYZ")
         self.book([("XYZ", 40, 200.0, "2026-01-05")])
         self.surveillance()
-        self.targets({"SmallCap": ["XYZ"]})
         self.assertEqual(self.run_risk().status(), "ok")
         self.nav_history()
 
@@ -387,6 +405,7 @@ class EvaluateStageTests(JournalEnv):
         self.assertEqual(report.block["statsFile"], "reports/stats_2026-09-25.json")
 
     def test_statistics_only_on_the_stats_day(self):
+        shutil.rmtree(self.strategy_home() / "_state")  # setUp ran Friday: a run of Thursday after it would start from later memory
         self.set_day(THURSDAY)
         self.price("XYZ", days=self.days_to(THURSDAY))
         self.surveillance(day=THURSDAY)
@@ -394,13 +413,25 @@ class EvaluateStageTests(JournalEnv):
         self.nav_history()
         report = self.go(datetime(2026, 9, 24, 22, 30, tzinfo=IST))
         self.assertEqual(report.status(), "ok")
-        self.assertFalse((self.risk / "reports").exists())
+        # the live run writes the day's HTML page into reports/; the statistics and tax files come only on the stats day
+        self.assertEqual(sorted(p.name for p in (self.risk / "reports").glob("*.json")), [])
+        self.assertTrue(all(p.name.startswith("report_") and p.suffix == ".html" for p in (self.risk / "reports").iterdir()))
 
     def test_rerun_for_the_same_asof_is_a_no_op_and_positions_are_not_duplicated(self):
         self.go()
         write_status(self.cfg, self.go(force=True), self.now)
         self.assertEqual(len(pd.read_csv(self.risk / "nav/positions_daily.csv")), 1)
         self.assertTrue(self.go().quiet)
+
+    def test_a_day_whose_strategy_check_failed_is_evaluated_and_named(self):
+        """The run writes the day with status check_failed (no strategy orders, positions valued): the evaluation takes it."""
+        self.account(values={"values/tester_daily.json": settings(fail=True)})
+        self.assertEqual(self.run_risk(force=True).status(), "partial")
+        self.assertEqual(json.loads((self.risk / "signals/signals_2026-09-25.json").read_text())["status"], "check_failed")
+        report = self.go()
+        self.assertEqual(report.status(), "ok", report.error)
+        self.assertEqual(list(pd.read_csv(self.risk / "nav/positions_daily.csv").ticker), ["XYZ"])
+        self.assertIn("The live strategy's check failed on 2026-09-25 (SECTION_ERROR): no strategy orders that day", report.lines)
 
     def test_waits_until_run_has_written_signals(self):
         (self.risk / "signals/signals_2026-09-25.json").unlink()
@@ -451,7 +482,7 @@ class EvaluateStageTests(JournalEnv):
         self.assertIn("missing in: shadow", report.error)
 
     def test_evaluate_never_touches_signals_or_state(self):
-        before = {p: p.read_bytes() for p in (self.risk / "signals").iterdir()} | {p: p.read_bytes() for p in (self.risk / "state").iterdir()}
+        before = {p: p.read_bytes() for folder in (self.risk / "signals", self.strategy_home() / "_state") for p in folder.iterdir()}
         self.go()
         after = {p: p.read_bytes() for p in before}
         self.assertEqual(before, after)

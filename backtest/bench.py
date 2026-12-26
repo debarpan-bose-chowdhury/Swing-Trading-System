@@ -9,7 +9,7 @@ it for backtest.json (point-in-time, compat off, paise ledger, 5-session delisti
   python -m backtest.bench --sessions 600        only the first 600 sessions
   python -m backtest.bench --profile 20          cProfile top 20 by cumulative and by own time
   python -m backtest.bench --start-at 2016-01-01 --sessions 300   a slice later in the run (warm-up sessions still run first)
-  python -m backtest.bench --overlay backtest/config/simple.json  the simple design (about 30 names held for months)
+  python -m backtest.bench --overlay backtest/config/vol_adjusted_monthly.json  momentum_rotation's monthly settings (about 30 names held for months)
 
 Writes nothing outside a temporary directory. The digest is a hash of the NAV, fills, reasons, warnings, dividends and
 write-offs: a speed change with identical output leaves it unchanged.
@@ -134,12 +134,11 @@ def calendar() -> Calendar:
     return Calendar(dict.fromkeys((f"{y}-{md}" for y in years for md in HOLIDAYS if date.fromisoformat(f"{y}-{md}").weekday() < 5), "holiday"))
 
 
-def setup(overlays: list[str] = ()) -> tuple[dict, dict, dict]:
+def setup(overlays: list[str] = ()) -> tuple[dict, config.RunSetup]:
     from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
 
     cfg = runner.load_config(overlays)
-    risk, analyst = config.app_configs(cfg)
-    return cfg, risk, analyst
+    return cfg, config.setup(cfg)
 
 
 def digest(r: loop.Result) -> str:
@@ -173,21 +172,21 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
 
-    cfg, risk, analyst = setup(a.overlay)
+    cfg, run = setup(a.overlay)
     cal = calendar()
     t0 = time.perf_counter()
     data, divs, _ = build(a.tickers, a.seed, cal)
     feed = Feed(data)
-    start = runner.run_start(cfg, None, data.index, analyst)
+    strategy = runner.build_strategy(run)
+    start = runner.run_start(cfg, None, data.index, strategy, cal)
     sessions = clock.sessions(cal, feed, start, None, compat=cfg["engine"]["compat"])
     print(f"world: {len(data.series)} tickers, {len(data.index)} index rows, {sum(map(len, divs.by_date.values()))} dividends, "
           f"built in {time.perf_counter() - t0:.1f}s; run {sessions[0]} .. {sessions[-1]} = {len(sessions)} sessions", flush=True)
-    strategy = runner.build_strategy(cfg, risk, analyst)
     account, _ = config.load_account(cfg)
-    broker = Broker(config.carry_over_days(cfg), runner.execution_models(cfg, risk), account.liquidity_adv_days)
+    broker = Broker(config.carry_over_days(cfg), runner.execution_models(cfg, run), account.liquidity_adv_days)
     ledger = SimLedger(cfg["capital"]["inr"], paise=cfg["ledger"]["paise"])
     kw = {"delist_grace": cfg["ledger"]["delistGraceSessions"], "haircut": cfg["ledger"]["writeOffShare"], "account": account,
-          "charges": risk_facts.Charges(risk["costs"]), "restart_after": config.restart_after(cfg)}
+          "charges": risk_facts.Charges(run.costs), "restart_after": config.restart_after(cfg)}
     warm, timed = [], sessions
     if a.start_at:
         k = bisect.bisect_left(sessions, a.start_at)

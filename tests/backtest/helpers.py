@@ -1,17 +1,13 @@
 """Synthetic market data stores and app trees in a temp working directory (config paths are relative to the cwd, like the app):
 Market, a marketdata store written like a backfill; TreeCase, an empty tree with an empty store; World, the 900-session synthetic
-world in a store, with its live replay; Engine, that world with a risk config and the new engine in compat. Each case points
+world in a store; Engine, that world with the cost model and the engine in compat running the sample strategy. Each case points
 MARKETDATA_HOME at its own store, so code that opens the default store reads it (never a real one)."""
 
-import argparse
-import contextlib
 import copy
 import hashlib
-import io
 import json
 import logging
 import os
-import shutil
 import tempfile
 import unittest
 from collections.abc import Iterable
@@ -23,19 +19,15 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from app.analyst import signals
-from app.analyst.common import Report
 from app.shared.clock import IST
 from app.shared.market import COLS, INDEX_NAMES
-from app.strategy import configs
-from app.strategy.live_rules import LiveRules
 from backtest import data as bt_data
 from backtest import pit, surv_proxy
 from backtest.engine import clock, loop, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
-from backtest.parity import PICK_KEYS
+from backtest.engine.sdk_strategy import SdkStrategy
 from marketdata.api import MarketData
 from marketdata.config import load_config as market_config
 from marketdata.core.models import BAR_COLS, Action, Instrument
@@ -43,15 +35,19 @@ from marketdata.storage import migrations
 from marketdata.storage.duckdb_store import Store as MarketStore
 from portfolio.sim import SimLedger
 from risk.core.account import Account, parse_account
+from strategy_sdk import api as sdk
+from strategy_sdk.loader import load as load_strategy
+from tests.strategy_home import home_with_sample
 
 REPO = Path(__file__).resolve().parents[2]
-RISK_CFG, APP_CFG = configs.build(configs.default_values(LiveRules))  # live_rules' configs, read before the tests change the working directory
+COSTS = json.loads((REPO / "app/config/costs.json").read_text(encoding="utf-8"))["costs"]  # the one cost model, read before the cwd changes
 LIVE = json.loads((REPO / "app/config/live.json").read_text(encoding="utf-8"))
 LIVE_SETTINGS = {"shadow": {"carryOverDays": LIVE["shadow"]["carryOverDays"]}, "evaluator": LIVE["evaluator"]}  # backtest.config.live_settings()
 CARRY_OVER_DAYS = LIVE_SETTINGS["shadow"]["carryOverDays"]
 META = (REPO / "app/config/config.json").read_text(encoding="utf-8")
 LOG = logging.getLogger("test.world")
 NOW = datetime(2026, 9, 25, 21, 30, tzinfo=IST)
+SETTINGS = "regime_weekly"  # the sample's settings the engine cases run (examples/momentum_rotation/settings)
 BUCKETS = {"LargeCap": ["L1", "L2", "L3", "L4"], "MidCap": ["M1", "M2", "M3", "M4"], "SmallCap": ["S1", "S2", "S3", "S4", "S5"]}
 CAPITAL = 700000.0
 END = object()  # Engine.new: run to self.end (None runs to the data's last session)
@@ -82,8 +78,8 @@ def repo_config() -> dict:
 
 
 class PitStore:
-    """The engine's store before backtest.engine.feed.AsOfStore, kept as the oracle it is checked against: a drop-in for the Store
-    that app.strategy.context.history reads, whose fresh tier is the whole history up to `asof` and whose archive is always empty."""
+    """A store over a PitData as known on `asof` (the whole history up to it), as the shadow's Open read
+    (app.shared.market.history) reads one."""
 
     def __init__(self, data: pit.PitData):
         self.data, self.asof = data, None
@@ -94,8 +90,14 @@ class PitStore:
         df = self.data.series.get(key)
         return pd.DataFrame(columns=COLS) if df is None else df.iloc[:self.data.cut(key, self.asof)]
 
-    def read_archive(self, key: str) -> pd.DataFrame:
-        return pd.DataFrame(columns=COLS)
+    def as_of(self, asof: str) -> "PitStore":
+        """The store as known on asof, for app.shared.market.history (the shadow's Open read)."""
+        self.asof = asof
+        return self
+
+    def frame_compat(self, ticker: str, since: str | None) -> pd.DataFrame:
+        df = self.read_fresh(ticker)
+        return (df if since is None else df[df.Date >= since]).reset_index(drop=True)
 
     def actions(self, tickers, start=None, end=None, basis="raw") -> pd.DataFrame:
         """No corporate actions: the synthetic series are unadjusted, so the shadow (portfolio.adapters.marketdata.StoreActions)
@@ -236,12 +238,14 @@ def use_market(case: unittest.TestCase, home: Path) -> Market:
 
 def bt_config(app_config: str = "app/config", mode: str = "today") -> dict:
     """The parts of a backtest config backtest.data.load_pit reads."""
-    return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None},
-            "paths": {"appConfig": app_config}, "overrides": {}, "strategy": {"name": "live_rules", "singlePath": True}}
+    return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None,
+                         "groups": ["LargeCap", "MidCap", "SmallCap"]},
+            "paths": {"appConfig": app_config}, "costs": {},
+            "strategy": {"name": "momentum_rotation", "settings": "regime_weekly", "params": {}}}
 
 
 class TreeCase(unittest.TestCase):
-    """Temp cwd with app/config (the analyst and filter configs), backtest/data and an empty market data store (MARKETDATA_HOME)."""
+    """Temp cwd with app/config (the cap bucket rules), backtest/data and an empty market data store (MARKETDATA_HOME)."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -251,7 +255,6 @@ class TreeCase(unittest.TestCase):
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
         Path("app/config").mkdir(parents=True)
-        shutil.copy(REPO / "app/config/analyst.json", "app/config/analyst.json")  # the universe's buckets are the analyst composition
         Path("app/config/config.json").write_text(META, encoding="utf-8")  # the live bucket rules
         self.market = use_market(self, self.root / "marketdata")
 
@@ -320,55 +323,40 @@ class World(unittest.TestCase):
         Path(self.data_dir).mkdir(parents=True)
         self.market = use_market(self, self.root / "marketdata").write(list(self.frames.values()), caps=bucket_caps(BUCKETS, days[0]))
         self.md = self.market.open()
-        self.cfg = copy.deepcopy(APP_CFG)
-        self.cfg["placeholders"] = False
-        self.cfg["selector"].update(maxBucketFileAgeDays=10**6, maxMissingShare=1.0)
-        self.cfg["paths"] = {k: str(self.root / v) for k, v in {
-            "analyst": "data/analyst", "market": "data/market", "upstreamStorage": "data/storage",
-            "metadataConfig": "config/config.json", "calendar": "config/cal.json", "seed": "config/seed.csv", "logs": "data/logs"}.items()}
         Path("config").mkdir()
         Path("config/config.json").write_text(META, encoding="utf-8")
-        Path("config/cal.json").write_text(json.dumps({"holidays": [], "specialSessions": []}), encoding="utf-8")
-        Path("app/config").mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / "app/config/analyst.json", "app/config/analyst.json")  # the universe's buckets are the analyst composition
         self.data = bt_data.load_pit(self.md, bt_config("config"), None)
-
-    def live(self, as_of: str) -> dict:
-        """The app's own targets for the date: `python -m app.analyst.signals --as-of` on the synthetic tree."""
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            signals.run(self.cfg, NOW, LOG, Report("signals"), argparse.Namespace(force=False, as_of=as_of, check=False), md=self.md)
-        return json.loads(out.getvalue())
-
-    def view(self, t: dict) -> dict:
-        return {"regime": t["regime"], "composition": t["composition"],
-                "buckets": {b: {"strategy": e["strategy"], "selected": [{k: p[k] for k in PICK_KEYS if k in p} for p in e["selected"]]}
-                            for b, e in t["buckets"].items()}}
 
 
 class Engine(World):
-    """The synthetic world plus live_rules' risk config, and new(): the new engine with compat
-    components (the per-bucket window unless single_path, SimLedger paise=False, every execution model off unless models, compat sessions)."""
+    """The synthetic world plus the cost model (self.risk["costs"]), and new(): the engine with compat components (the sample
+    strategy on regime_weekly from a STRATEGY_HOME in the case's folder, SimLedger paise=False, every execution model off unless
+    models, compat sessions)."""
 
     def setUp(self):
         super().setUp()
-        self.risk = copy.deepcopy(RISK_CFG)
-        configs.validate_risk(self.risk)
+        self.risk = {"costs": copy.deepcopy(COSTS)}
+        self.strategies = home_with_sample(self.root)
         self.account = account()
         self.start, self.end = self.days[400], self.days[560]  # the rising market turns down inside this window
 
+    def sample(self, settings: str = SETTINGS) -> SdkStrategy:
+        """A fresh engine strategy: the sample built with one of its settings files, run session after session."""
+        path = self.strategies / "momentum_rotation" / "settings" / f"{settings}.json"
+        return SdkStrategy(sdk.backtest_runner(load_strategy("momentum_rotation", self.strategies, path).strategy), self.risk["costs"])
+
     def loop_kw(self, acct: Account | None = None) -> dict:
-        """loop.run's risk manager arguments: the case's account (or acct) and the analyst cost model."""
+        """loop.run's risk manager arguments: the case's account (or acct) and the cost model."""
         return {"account": acct or self.account, "charges": risk_facts.Charges(self.risk["costs"])}
 
-    def new(self, data: pit.PitData | None = None, *, single_path: bool = False, end=END, divs=None, haircut: float = 0.0,
+    def new(self, data: pit.PitData | None = None, *, end=END, divs=None, haircut: float = 0.0,
             grace: int = 0, restart_after: int | None = None, keep_signals: bool = False, strategy=None, surveillance=None,
             acct: Account | None = None, models: Models | None = None) -> tuple[loop.Result, SimLedger]:
         data = data or self.data
         feed, cal = Feed(data), self.md.calendar()
         ledger = SimLedger(CAPITAL, paise=False)
         broker = Broker(CARRY_OVER_DAYS, models or Models(self.risk["costs"]))
-        strategy = strategy or LiveRules(self.risk, self.cfg, single_path)
+        strategy = strategy or self.sample()
         sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end, compat=True)
         r = loop.run(feed, strategy, broker, ledger, sessions, divs, surveillance or surv_proxy.no_surveillance, cal,
                      account=acct or self.account, charges=risk_facts.Charges(self.risk["costs"]), delist_grace=grace, haircut=haircut,

@@ -162,19 +162,36 @@ def per_symbol(positions: pd.DataFrame) -> list[dict]:
     return [{**r, "plRank": i} for i, r in enumerate(rows, 1)]
 
 
-def stop_signals(risk: Path) -> dict[str, list[dict]]:
-    """ticker -> STOP signals (oldest first) from the signal files."""
+def signal_files(risk: Path) -> list[tuple[str, dict]]:
+    """The live signal files, oldest first: (day, its content)."""
+    return [(f.stem[8:], read_json_or_none(f) or {}) for f in sorted((risk / "signals").glob("signals_????-??-??.json"))]
+
+
+def stop_signals(files: list[tuple[str, dict]]) -> dict[str, list[dict]]:
+    """ticker -> its STOP signals (oldest first), each with the stop it broke: the held ticker's stopPrice in the same file
+    (positions; schema 3 and later) or, in an older file, the action's detail.stopPrice. A STOP with neither is left out."""
     out = {}
-    for f in sorted((risk / "signals").glob("signals_????-??-??.json")):
-        for a in (read_json_or_none(f) or {}).get("actions", []):
-            if a["reason"] == "STOP":
-                out.setdefault(a["ticker"], []).append({"asOf": f.stem[8:], "stopPrice": a["detail"]["stopPrice"], "bucket": a["bucket"]})
+    for day, sig in files:
+        stops = {p["ticker"]: p.get("stopPrice") for p in sig.get("positions", [])}
+        for a in sig.get("actions", []):
+            if a.get("reason") != "STOP":
+                continue
+            stop = stops.get(a["ticker"]) or (a.get("detail") or {}).get("stopPrice")
+            if stop:
+                out.setdefault(a["ticker"], []).append({"asOf": day, "stopPrice": float(stop), "bucket": a["bucket"]})
     return out
+
+
+def bought_again(files: list[tuple[str, dict]], ticker: str, after: date, weeks: int = 4) -> bool:
+    """Whether a live signal after the day `after`, within `weeks`, buys ticker again (the strategy picked it back)."""
+    return any(after < date.fromisoformat(day) <= after + timedelta(weeks=weeks)
+               and any(a["ticker"] == ticker and a.get("side") == "BUY" for a in sig.get("actions", [])) for day, sig in files)
 
 
 def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataFrame, fills: pd.DataFrame) -> dict:
     """Trades (journal), turnover and cost drag, and the rule figures: slippage beyond stop, whipsaw, time in market, adherence."""
-    risk, analyst = Path(cfg["paths"]["risk"]), Path(cfg["paths"]["analyst"])
+    risk = Path(cfg["paths"]["risk"])
+    files = signal_files(risk)
     j = journal[journal.source.isin(TRUSTED)].copy()
     pnl = j.net_pl.astype(float)
     wins, losses = pnl[pnl > 0], -pnl[pnl < 0]
@@ -189,7 +206,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
               "expectancyInr": num(p * wins.mean() - (1 - p) * losses.mean()) if p is not None and len(wins) and len(losses) else None,
               "turnover": num(traded / 2 / avg_nav) if avg_nav else None,
               "costDrag": num(j.est_charges.astype(float).sum() / avg_nav) if avg_nav and len(j) else None}
-    stops, slip = stop_signals(risk), []
+    stops, slip = stop_signals(files), []
     for r in j.itertuples():
         prior = [s for s in stops.get(r.ticker, []) if s["asOf"] < r.exit_date]
         if prior:
@@ -197,16 +214,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
             slip.append({"bucket": s["bucket"], "pct": (s["stopPrice"] - float(r.exit_price)) / s["stopPrice"]})
     sl = pd.DataFrame(slip, columns=["bucket", "pct"])
     stat = lambda x: {"count": len(x), "mean": num(x.mean()), "p95": num(x.quantile(0.95)), "p99": num(x.quantile(0.99))} if len(x) else {"count": 0}
-    reselected = 0
-    for t, sigs in stops.items():
-        d0 = date.fromisoformat(sigs[0]["asOf"])
-        for f in (analyst / "targets").glob("targets_????-??-??.json"):
-            when, tf = f.stem[8:], read_json_or_none(f) or {}
-            if d0 < date.fromisoformat(when) <= d0 + timedelta(weeks=4) and any(
-                x["ticker"] == t for b in tf.get("buckets", {}).values() for x in b["selected"]
-            ):
-                reselected += 1
-                break
+    reselected = sum(bought_again(files, t, date.fromisoformat(sigs[0]["asOf"])) for t, sigs in stops.items())
     near = date.fromisoformat(asof) - timedelta(days=7)
     sent = matched = 0
     for f in sorted((risk / "shadow" / "signals").glob("signals_????-??-??.json")):

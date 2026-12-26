@@ -4,8 +4,8 @@ import copy
 import math
 import unittest
 
-from app.analyst import costs
 from app.shared.fills import fill_action
+from portfolio.core import charges as charge_model
 
 C = {"brokerage": {"flatInr": 20, "pct": 0.001, "minInr": 5}, "sttPct": 0.001, "nseTxnPct": 3.0699e-05, "ipftPct": 1e-09,
      "sebiPct": 1e-06, "stampBuyPct": 0.00015, "gstPct": 0.18, "dpSellInr": 20, "dpGstPct": 0.18,
@@ -21,12 +21,12 @@ class FillActionTests(unittest.TestCase):
         fill, warn = fill_action(C, act("BUY", 20), 999.0, 10000.0, 0)
         price = 999.0 * (1 + 10 / 10000)  # 10 fit before charges; charges push the 10th over cash
         self.assertEqual(math.floor(10000.0 / price), 10)
-        self.assertGreater(10 * price + costs.buy_charges(C, 10 * price), 10000.0)
+        self.assertGreater(10 * price + charge_model.buy_charges(C, 10 * price), 10000.0)
         self.assertEqual(fill["qty"], 9)
         self.assertEqual(warn, "SHADOW_SHORTFALL:T")
-        self.assertEqual(fill["charges"], costs.buy_charges(C, 9 * price))
+        self.assertEqual(fill["charges"], charge_model.buy_charges(C, 9 * price))
         self.assertAlmostEqual(fill["charges"], 21.306632693346, places=9)  # pinned: a change to the charge schedule shows here
-        self.assertEqual(fill["cash_delta"], -(9 * price + costs.buy_charges(C, 9 * price)))
+        self.assertEqual(fill["cash_delta"], -(9 * price + charge_model.buy_charges(C, 9 * price)))
         self.assertGreaterEqual(10000.0 + fill["cash_delta"], 0)
 
     def test_buy_of_nothing_affordable_warns_without_a_fill(self):
@@ -40,9 +40,9 @@ class FillActionTests(unittest.TestCase):
         fill, warn = fill_action(C, act("SELL", 10), 200.0, 0.0, 4)
         n = 4 * 200.0 * (1 - 10 / 10000)
         self.assertEqual((fill["qty"], warn), (4, None))
-        self.assertEqual(fill["charges"], costs.sell_charges(C, n))
+        self.assertEqual(fill["charges"], charge_model.sell_charges(C, n))
         self.assertAlmostEqual(fill["charges"], 30.3290948752, places=9)  # pinned, with the DP charge on a sell
-        self.assertEqual(fill["cash_delta"], n - costs.sell_charges(C, n))
+        self.assertEqual(fill["cash_delta"], n - charge_model.sell_charges(C, n))
 
     def test_sell_with_nothing_held_is_no_fill(self):
         self.assertEqual(fill_action(C, act("SELL", 10), 200.0, 0.0, 0), (None, None))
@@ -55,7 +55,7 @@ class FillActionTests(unittest.TestCase):
         fill, _ = fill_action(C, act("BUY", 3), 101.123456, 1e6, 0, bps=0.0)  # no slippage: the price is the open
         self.assertEqual(fill["price"], 101.1235)
         n = 3 * 101.123456
-        self.assertEqual(fill["cash_delta"], -(n + costs.buy_charges(C, n)))
+        self.assertEqual(fill["cash_delta"], -(n + charge_model.buy_charges(C, n)))
 
     def test_an_unknown_bucket_has_no_slippage(self):
         fill, _ = fill_action(C, act("BUY", 3, "NoSlippage"), 100.0, 1e6, 0)

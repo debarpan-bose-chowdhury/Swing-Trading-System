@@ -9,7 +9,7 @@ import pandas as pd
 from app.cli import Gate
 from app.live.common import SESSION_FINAL, WEEKDAYS, Report, risk_dir
 from app.live.common import report_stage as run_stage
-from app.live.run import final_attempt
+from app.live.run import DONE, final_attempt
 from app.report import evaluator, tax
 from app.shared import market, record
 from app.shared.clock import iso
@@ -32,7 +32,7 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     report.block["asOf"] = asof
     sig = read_json_or_none(risk / "signals" / f"signals_{asof}.json")
     try:
-        if not sig or sig.get("status") != "ok":
+        if not sig or sig.get("status") not in DONE:  # a day whose strategy check failed is written too: its positions are valued
             raise Gate(f"Run has not written signals for {asof}")
     except Gate as g:
         if not final_attempt(cfg, now, asof_d):
@@ -59,6 +59,8 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     positions = pd.concat([old[old.date != asof], pd.DataFrame(new, columns=evaluator.POSITION_COLS).astype(str)], ignore_index=True)
     write_csv(positions, pos_file)
     report.block.update(navRows=len(rows["actual"]))
+    if failed := sig.get("strategyCheck"):
+        report.lines.append(f"The live strategy's check failed on {asof} ({failed['check']}): no strategy orders that day")
     report.lines.append(f"NAV rows for {asof} present (actual {len(rows['actual'])}, shadow {len(rows['shadow'])}); {len(new)} position rows written")
     if WEEKDAYS[asof_d.weekday()] == cfg["evaluator"]["statsDay"]:
         weekly(cfg, cal, asof, sig, rows["actual"], positions, report)

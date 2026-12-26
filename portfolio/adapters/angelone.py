@@ -5,7 +5,7 @@ pure readers of its replies: the day's fills of every instrument (`tradebook_row
 
 A thin client over `requests` instead of the official SDK, which looks up the public IP over the network at import time,
 creates a `logs/` folder in the working directory and writes request headers (API key, bearer token) to its log on errors.
-Endpoints and field names come from the SDK source and SmartAPI documentation excerpts; `probe --check-broker`
+Endpoints and field names come from the SDK source and SmartAPI documentation excerpts; `python -m portfolio probe`
 confirms them against the real account. Secrets, tokens and TOTP codes are never logged; only routes and error codes are.
 """
 

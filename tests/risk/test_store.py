@@ -16,7 +16,7 @@ from risk.errors import Refused
 from risk.home import Accepted, NotAccepted, current_files, files_hash, require_accepted, resolve_home
 from risk.store import sqlite as sqlite_store
 from risk.store.sqlite import FILE, RiskStore
-from tests.risk.homes import edit_account, make_home
+from tests.risk.homes import VALUES, edit_account, make_home, simple_values
 
 NOW = datetime(2026, 12, 22, 9, 30, tzinfo=UTC)
 REPO = Path(__file__).resolve().parents[2]
@@ -75,14 +75,14 @@ def test_current_files_reads_the_account_and_every_values_file_it_names(tmp_path
     text, values = current_files(home)
     assert json.loads(text)["live"]["strategy"] == "live_rules"
     assert sorted(values) == ["values/live_rules.json", "values/simple.json"]
-    assert json.loads(values["values/simple.json"]) == {"lookbackDays": 252}
+    assert json.loads(values["values/simple.json"]) == simple_values(252)
 
 
 def test_a_byte_order_mark_from_notepad_is_read_as_utf8(tmp_path):
     home = make_home(tmp_path, bom=True)
     text, _ = current_files(home)
     assert text.startswith("{")
-    (home / "values" / "simple.json").write_text("\ufeff" + json.dumps({"lookbackDays": 252}), encoding="utf-8")
+    (home / "values" / "simple.json").write_text("\ufeff" + json.dumps(simple_values(252)), encoding="utf-8")
     assert current_files(home)[1]["values/simple.json"].startswith("{")
 
 
@@ -457,7 +457,7 @@ def test_require_accepted_hands_back_the_accepted_version(tmp_path):
     accepted = require_accepted(home)
     assert isinstance(accepted, Accepted) and isinstance(accepted.account, Account) and accepted.account.heat_cap_pct == 0.12
     assert (accepted.version_no, accepted.sha256, accepted.accepted_at) == (1, version.sha256, NOW.isoformat())
-    assert accepted.values == {"values/live_rules.json": {"stopAtrMult": 2.0}, "values/simple.json": {"lookbackDays": 252}}
+    assert accepted.values == VALUES
     with pytest.raises(TypeError):
         accepted.values["values/simple.json"] = {}  # type: ignore[index]
 
@@ -466,8 +466,8 @@ def test_a_values_file_edited_after_the_check_does_not_change_what_was_handed_ba
     home = make_home(tmp_path)
     accept_current(home)
     accepted = require_accepted(home)
-    (home / "values" / "simple.json").write_text(json.dumps({"lookbackDays": 5}), encoding="utf-8")
-    assert accepted.values["values/simple.json"] == {"lookbackDays": 252}
+    (home / "values" / "simple.json").write_text(json.dumps(simple_values(5)), encoding="utf-8")
+    assert accepted.values["values/simple.json"] == simple_values(252)
     with pytest.raises(NotAccepted, match=r"values/simple\.json changed"):
         require_accepted(home)
 
@@ -480,11 +480,11 @@ def test_a_values_file_edited_during_the_check_is_not_handed_back(tmp_path, monk
 
     def read_then_edit(h):
         files = read(h)
-        (home / "values" / "simple.json").write_text(json.dumps({"lookbackDays": 5}), encoding="utf-8")
+        (home / "values" / "simple.json").write_text(json.dumps(simple_values(5)), encoding="utf-8")
         return files
 
     monkeypatch.setattr(home_module, "current_files", read_then_edit)
-    assert require_accepted(home).values["values/simple.json"] == {"lookbackDays": 252}
+    assert require_accepted(home).values["values/simple.json"] == simple_values(252)
 
 
 def test_nothing_accepted_yet_is_not_accepted(tmp_path):
@@ -505,7 +505,7 @@ def test_a_changed_account_after_accept_is_not_used(tmp_path):
 def test_a_changed_values_file_after_accept_is_not_used(tmp_path):
     home = make_home(tmp_path)
     accept_current(home)
-    (home / "values" / "simple.json").write_text(json.dumps({"lookbackDays": 126}), encoding="utf-8")
+    (home / "values" / "simple.json").write_text(json.dumps(simple_values(126)), encoding="utf-8")
     with pytest.raises(NotAccepted, match=r"values/simple\.json changed since accepted version 1"):
         require_accepted(home)
 
