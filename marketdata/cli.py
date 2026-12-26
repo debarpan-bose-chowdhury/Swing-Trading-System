@@ -8,7 +8,8 @@
   import-tri <csv> [--name N]   store a total return index from a niftyindices.com CSV
   recheck-actions [--apply]     check the stored splits against NSE's list and the news, find missed demergers and doubled actions;
                                 changes nothing without --apply
-  add-action SYMBOL DAY KIND [SIZE]   store a split, bonus, dividend or demerger no source gave
+  add-action SYMBOL DAY KIND [SIZE] [--confirm]   store a split, bonus, dividend or demerger no source gave (--confirm: one the stored
+                                prices don't show)
   verify [--sources A,B] [--years N] [--limit N] [--stress]   the source test: writes <home>/verify/<time>/summary.md and data; holds
                                 the writer lock (busy, exit 2, while an update or backfill runs)
   schedule --install|--show|--remove [--at HH:MM]   the Windows Task Scheduler task
@@ -112,6 +113,7 @@ def parser() -> Parser:
     add.add_argument("day", type=_day, help="the ex-date, YYYY-MM-DD")
     add.add_argument("kind", choices=("split", "bonus", "dividend", "demerger"))
     add.add_argument("size", type=float, nargs="?", help="new shares for each old one, Rs a share, or a demerger's price ratio (left out: measured)")
+    add.add_argument("--confirm", action="store_true", help="store a split, bonus or demerger that the stored prices don't show")
     ver = sub.add_parser("verify", help="the source test: compare the sources on real data and suggest their order (config is not changed)")
     ver.add_argument("--sources", help="comma-separated (default: every source config names for dailyBars, indexBars and corporateActions)")
     ver.add_argument("--years", type=_count, default=2, help="the window before the newest final session (default 2)")
@@ -275,6 +277,7 @@ def _clear_refusal(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], 
 def _import_tri(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
     from marketdata.providers.niftyindices import import_tri_csv
     from marketdata.services.run import next_run_id
+    from marketdata.services.tri_file import check_tri
     from marketdata.services.update import open_store
 
     if _no_store(cfg, env):
@@ -282,6 +285,7 @@ def _import_tri(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now
     df = import_tri_csv(args.csv, args.name)
     store = open_store(cfg, env)
     try:
+        check_tri(store, df, args.csv, now.astimezone(IST).date().isoformat())
         with store.hold(), store.write(None, next_run_id(store), kind="maintenance") as w:
             w.upsert_tri(df, source="niftyindices_csv")
     finally:
@@ -307,7 +311,7 @@ def _add_action(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now
 
     if _no_store(cfg, env):
         return GATE
-    a = add_action(cfg, env, args.symbol.upper(), args.day, args.kind, args.size)
+    a = add_action(cfg, env, args.symbol.upper(), args.day, args.kind, args.size, confirmed=args.confirm)
     print(f"stored {a.symbol} {a.ex_date} {a.kind} {a.ratio if a.amount is None else a.amount:g}")
     return OK
 

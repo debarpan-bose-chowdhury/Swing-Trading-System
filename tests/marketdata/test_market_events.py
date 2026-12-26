@@ -10,17 +10,18 @@ import news.api
 from marketdata.api import MarketData
 from marketdata.config import load_config
 from marketdata.core.calendar import SPECIAL_SESSIONS, Calendar
-from marketdata.core.models import Action
+from marketdata.core.models import Action, Instrument
 from marketdata.core.universe import FUND_ISIN
 from marketdata.providers.nse_site import parse_subject
 from marketdata.providers.yahoo import Yahoo
+from marketdata.read.report import health, verdict
 from marketdata.services.actions import measured, twins
 from marketdata.services.recheck import add_action, plan, run_recheck
 from marketdata.services.run import next_run_id
 from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import Store
 from news.api import Verdict
-from tests.marketdata.fakes import FIRST, INDICES, Market, ist, seed, sources
+from tests.marketdata.fakes import FIRST, HOLIDAY, INDICES, SPECIAL, Market, isin, ist, seed, sources
 from tests.marketdata.test_yahoo import Download, frame, grouped
 
 DAY, BEFORE, NOW = "2026-12-09", "2026-12-08", ist("2026-12-14")
@@ -278,3 +279,156 @@ def test_add_action_stores_the_owners_word_which_no_source_replaces(tmp_path, cf
     for bad in (("NOPE", DAY, "split", 2.0), ("S06", DAY, "demerger", None), ("S06", DAY, "split", None)):
         with pytest.raises(ValueError, match=r"NOPE|no fall|needs its size"):
             add_action(cfg, env, *bad)
+
+
+REFUSED = [
+    (DAY, "split", float("nan"), "finite number"), (DAY, "dividend", float("inf"), "finite number"), (DAY, "demerger", float("nan"), "finite number"),
+    (DAY, "bonus", float("nan"), "finite number"), (DAY, "split", float("inf"), "finite number"), (DAY, "dividend", float("nan"), "finite number"),
+    (DAY, "demerger", float("inf"), "finite number"), ("2026-12-12", "split", 2.0, "not a trading session \\(Saturday\\)"),
+    (DAY, "split", 1e9, "beyond any real one"), (DAY, "split", 1e-9, "beyond any real one"), (DAY, "bonus", 101.0, "beyond any real one"),
+    (DAY, "demerger", 1e9, "beyond any real one"),
+    (DAY, "split", 1.0, "changes nothing"), (DAY, "bonus", 1.00001, "changes nothing"), (DAY, "bonus", 0.5, "a bonus adds shares"),
+    ("2026-12-06", "split", 2.0, "not a trading session \\(Sunday\\)"), (HOLIDAY, "split", 2.0, "not a trading session \\(Tuesday\\)"),
+    ("2031-01-01", "split", 2.0, "after the last stored session"), ("1999-01-01", "split", 2.0, "no price of S06 before that day"),
+    (FIRST, "split", 2.0, "no price of S06 before that day"), (DAY, "dividend", 1_000_000.0, "not below the last close before it"),
+]  # fmt: skip
+
+
+def test_add_action_refuses_what_can_not_be_right_and_writes_nothing(tmp_path, cfg):
+    """N01: add-action stored a split of nan, of 1e9 or of 1, a split on a Sunday, in 2031 or in 1999, and a dividend of Rs 1,000,000,
+    all with exit 0. The owner's entry outranks every source, so each slip rewrote the price history until it was replaced."""
+    store = stored(tmp_path, Market(NOW), [])
+    before = store.action_frame(None, None, None), len(store.runs())
+    store.close()
+    for day, kind, size, why in REFUSED:
+        with pytest.raises(ValueError, match=why):
+            add_action(cfg, {"MARKETDATA_HOME": str(tmp_path / "home")}, "S06", day, kind, size)
+    store = Store.open(tmp_path / "home", read_only=True)
+    assert store.action_frame(None, None, None).equals(before[0]) and len(store.runs()) == before[1]
+    store.close()
+
+
+def test_add_action_refuses_a_dividend_of_the_whole_price_and_takes_one_just_below_it(tmp_path, cfg):
+    """AURUM (Majesco) paid Rs 974 on 2020-12-23 against a close of 985.65: 99% of the price is a real dividend, all of it is not."""
+    store = stored(tmp_path, Market(NOW), [])
+    close = float(store.bars(None, BEFORE, BEFORE).set_index("symbol").close["S06"])
+    store.close()
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    with pytest.raises(ValueError, match=f"Rs {close:g} on {BEFORE}"):
+        add_action(cfg, env, "S06", DAY, "dividend", close)
+    assert add_action(cfg, env, "S06", DAY, "dividend", round(close * 0.99, 2)).amount == pytest.approx(close * 0.99, abs=0.01)
+
+
+def test_add_action_takes_the_widest_real_actions_and_a_special_session(tmp_path, cfg):
+    stored(tmp_path, Market(NOW), []).close()
+    for day, kind, size in [(DAY, "split", 0.1), (DAY, "split", 100.0), (DAY, "split", 0.001), (DAY, "bonus", 23.0), (DAY, "bonus", 1.0008),
+                            (DAY, "demerger", 20.0), (SPECIAL, "split", 2.0)]:  # fmt: skip
+        assert add_action(cfg, {"MARKETDATA_HOME": str(tmp_path / "home")}, "S06", day, kind, size, confirmed=True).ratio == size
+
+
+def test_add_action_takes_a_day_the_share_was_suspended_and_a_session_the_calendar_lacks(tmp_path, cfg):
+    """A share is often suspended over its consolidation, so it has no bar on the ex-date; and a special session is one when bars show
+    it, whether or not the calendar has it."""
+    market = Market(NOW)
+    sunday = market.day(DAY).assign(date="2026-12-06")
+    market.bars = pd.concat([market.bars[~((market.bars.symbol == "S06") & (market.bars.date == DAY))], sunday[sunday.symbol != "S06"]], ignore_index=True)
+    stored(tmp_path, market, []).close()
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    assert add_action(cfg, env, "S06", DAY, "split", 0.1, confirmed=True).ratio == 0.1
+    assert add_action(cfg, env, "S06", "2026-12-06", "split", 0.5, confirmed=True).ratio == 0.5
+
+
+def test_a_wrong_owner_entry_is_named_by_check_and_dropped_by_the_right_one(tmp_path, cfg, caplog):
+    """N01: a stored `split nan` stopped the daily run ("a split needs ratio > 0") while check said ok; one on a wrong day must go too when
+    the right one is stored, as nothing else can remove it."""
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    store = stored(tmp_path, Market(NOW), [Action("S06", "2026-12-06", "split", 2.0, None, "owner"), Action("S06", BEFORE, "dividend", None, 1.0, "owner"),
+                                           Action("S07", DAY, "split", 1.0, None, "owner"), Action("S06", DAY, "split", 5.0, None, "owner")])
+    with store._writing() as con:  # as the old add-action stored it
+        con.execute("UPDATE actions SET ratio = 'nan' WHERE ratio = 5.0")
+    store.finish_run(99, "ok")
+    store.close()
+    code, lines = verdict(health(cfg, env, NOW))
+    assert code == 1 and [line.split(": ")[1] for line in lines] == ["S06 2026-12-06 split 2", "S06 2026-12-09 split nan", "S07 2026-12-09 split 1"]
+    add_action(cfg, env, "S06", DAY, "split", 2.0, confirmed=True)
+    assert "dropped the owner's earlier entry S06 2026-12-06 split 2: " in caplog.text
+    store = Store.open(tmp_path / "home", read_only=True)
+    assert of(store, "S06") == [(BEFORE, "dividend", None, "owner"), (DAY, "split", 2.0, "owner")]
+    store.close()
+    add_action(cfg, env, "S07", DAY, "split", 2.0, confirmed=True)
+    code, lines = verdict(health(cfg, env, NOW))
+    assert code == 0 and lines[0].startswith("ok")
+
+
+def test_add_action_finds_the_instrument_a_shared_symbol_had_on_the_day(tmp_path, cfg):
+    """GOLDBEES' 1:100 split came with a new ISIN, so two instruments share the symbol: add-action looked at the newer one only, whose
+    bars start after the split. Where the writer would put it on another one than the bars show, nothing is stored."""
+    stored(tmp_path, Market(NOW), []).close()
+    store = Store.open(tmp_path / "home", read_only=False)
+    old = store.bars(None, None, None).query("symbol == 'S06'")
+    with store.write("2026-12-11", next_run_id(store)) as w:
+        w.upsert_instruments([Instrument("S06", kind="equity", isin="INE999X01019", series="EQ")])
+        w.upsert_bars(old[old.date >= "2026-12-11"].drop(columns=["instrument_id"]))
+    store.close()
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    with pytest.raises(ValueError, match="can't tell which of the stocks named S06"):  # seed() leaves the older one first seen today
+        add_action(cfg, env, "S06", DAY, "split", 100.0, confirmed=True)
+    store = Store.open(tmp_path / "home", read_only=False)
+    assert store.actions(None, DAY, DAY) == []
+    with store.write(None, next_run_id(store), kind="maintenance") as w:
+        w.upsert_instruments([Instrument("S06", kind="equity", isin=isin(6), series="EQ", listed=FIRST)])
+    store.close()
+    add_action(cfg, env, "S06", DAY, "split", 100.0, confirmed=True)
+    store = Store.open(tmp_path / "home", read_only=True)
+    assert store.action_frame([int(old.instrument_id.iloc[0])], DAY, DAY).ratio.tolist() == [100.0]
+    store.close()
+
+
+def test_yahoo_drops_a_size_that_is_no_number():
+    """N01: Action now refuses a non-finite size, so a source must drop it: one such row would otherwise fail the whole answer."""
+    days = ["2026-12-07", BEFORE, DAY]
+    raw = frame(days, dividends={BEFORE: float("inf"), DAY: 2.0}, splits={days[0]: float("inf"), DAY: float("nan")})
+    got = Yahoo(download=Download(lambda tickers, kw: grouped({"S05.NS": raw}))).actions(days[0], DAY, ["S05"])
+    assert [(a.ex_date, a.kind, a.amount) for a in got] == [(DAY, "dividend", 2.0)]
+    assert parse_subject("Dividend 50%", float("inf")) == []
+
+
+def test_add_action_refuses_a_ratio_typed_too_large_for_a_split_that_did_happen(tmp_path, cfg):
+    """N01, the gap left: 100 for a real 10-for-1 split (JSWSTEEL 2017-01-04) went in, as half the way to 100 in logarithms is 10."""
+    market = market_with_fall(2.0)
+    b = market.bars
+    for symbol, true in (("S06", 10.0), ("S07", 5.0)):
+        after = (b.symbol == symbol) & (b.date >= DAY)
+        b.loc[after, ["open", "high", "low", "close"]] /= true
+        b.loc[after, "low"] *= 0.97  # the day's range reached past the ratio
+    stored(tmp_path, market, []).close()
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    for symbol, size in (("S06", 100.0), ("S06", 20.0), ("S06", 5.0), ("S07", 50.0), ("S07", 10.0), ("S07", 2.5)):
+        with pytest.raises(ValueError, match=f"^{symbol} {DAY}: the stored prices don't show a split of {size:g}: .*add --confirm"):
+            add_action(cfg, env, symbol, DAY, "split", size)
+    for symbol, size in (("S06", 10.0), ("S07", 5.0)):
+        assert add_action(cfg, env, symbol, DAY, "split", size).ratio == size
+
+
+def test_add_action_refuses_a_split_the_prices_do_not_show_unless_confirmed(tmp_path, cfg):
+    """N01: `add-action RELIANCE 2026-12-24 split 2`, which never happened, was stored; the evening's run then read the earlier prices
+    halved and lost a due stop sale. The true size, a gap over a suspension and a consolidation go in unasked."""
+    market = market_with_fall(2.0)
+    market.bars = market.bars[~((market.bars.symbol == "S05") & (market.bars.date == DAY))]  # suspended on the day: its next one tells
+    b = market.bars
+    up = (b.symbol == "S07") & (b.date >= DAY)
+    b.loc[up, ["open", "high", "low", "close"]] *= 10
+    gone = (b.symbol == "S08") & (b.date >= DAY)
+    market.bars = b[~gone]
+    stored(tmp_path, market, []).close()
+    env = {"MARKETDATA_HOME": str(tmp_path / "home")}
+    for symbol, kind, size in (("S06", "split", 2.0), ("S06", "split", 10.0), ("S06", "demerger", 3.0), ("S06", "bonus", 1.5), ("S06", "split", 0.1),
+                               ("S05", "split", 10.0), ("S07", "split", 10.0), ("S08", "split", 2.0)):  # fmt: skip
+        with pytest.raises(ValueError, match=f"^{symbol} {DAY}: the stored prices don't show a {kind} of {size:g}: .*add --confirm"):
+            add_action(cfg, env, symbol, DAY, kind, size)
+    store = Store.open(tmp_path / "home", read_only=True)
+    assert store.actions(None, DAY, DAY) == []
+    store.close()
+    for symbol, kind, size in (("S05", "split", 2.0), ("S05", "bonus", 2.0), ("S07", "split", 0.1)):
+        assert add_action(cfg, env, symbol, DAY, kind, size).ratio == size
+    assert add_action(cfg, env, "S06", DAY, "split", 2.0, confirmed=True).ratio == 2.0

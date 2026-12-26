@@ -149,6 +149,13 @@ def import_tri_csv(path: Path, name: str = "NIFTY 50") -> pd.DataFrame:
     close = next((cols[k] for k in CLOSE_NAMES if k in cols), None)
     if "date" not in cols or close is None:
         raise ValueError(f"{path}: needs a Date column and one of Close, Total Returns Index (found {list(raw.columns)})")
+    if _key(close) == "close" and (prices := [cols[k] for k in ("open", "high", "low") if k in cols]):
+        raise ValueError(f"{path}: this is the price index ({', '.join([*prices, close])}), not the total return index: download the Total "
+                         "Returns Index")
+    if (index := cols.get("indexname")) is not None:
+        other = next((n for n in raw[index].dropna().astype(str).str.strip() if _key(n) != _key(name)), None)
+        if other is not None:
+            raise ValueError(f"{path}: holds the index {other}, not {name} (--name says which index to store)")
     raw = raw[[cols["date"], close]].dropna(how="all")
     try:
         dates = [_date(d) for d in raw[cols["date"]].astype(str)]

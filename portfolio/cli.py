@@ -17,6 +17,7 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
@@ -67,7 +68,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     console.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
     root.addHandler(console)
     root.setLevel(logging.INFO)
-    handler = None
+    handler, cfg = None, None
     try:
         cfg = config.load_config(env=env)
         if command in LOGGED:
@@ -79,9 +80,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         log.info("exit %d: %s", code, e)
         return code
     except Exception as e:  # one line on stderr; the traceback goes to the command's log (or after the line when it keeps none)
-        plain = isinstance(e, (ValueError, OSError, Refused))
-        print(f"error: {e}" if plain else f"error: {type(e).__name__}: {e}", file=sys.stderr)
-        log.error("exit 1: %s", e, exc_info=not plain)
+        said = _damaged(e, cfg)
+        plain = said is not None or isinstance(e, (ValueError, OSError, Refused))
+        print(f"error: {said or e}" if plain else f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        log.error("exit 1: %s", said or e, exc_info=not plain)
         if handler is None and not plain:
             import traceback
 
@@ -92,6 +94,19 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         if handler is not None:
             root.removeHandler(handler)
             handler.close()
+
+
+def _damaged(e: BaseException, cfg: dict | None) -> str | None:
+    """What to say of a record file SQLite can't read (cut short, or not a database): the file, and where the backups are. None for any
+    other error, a locked file included."""
+    from portfolio.store.sqlite import FILE
+
+    damage = isinstance(e, sqlite3.DatabaseError) and (getattr(e, "sqlite_errorcode", 0) & 0xFF) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    if not damage or cfg is None:
+        return None
+    home = Path(cfg["home"])
+    return (f"{home / FILE} is damaged ({e}). Put back the newest good file from {home / 'backups'} "
+            "(doc/portfolio/guide.md, `verify` fails)")
 
 
 def _log_file(home: Path, command: str, now: datetime) -> logging.Handler | None:
@@ -150,7 +165,7 @@ def _sync(args, cfg: dict, env, now: datetime) -> int:
     except (Busy, Gate):
         raise
     except Exception as e:  # the digest names it, then main reports it as every command does
-        report.error = str(e) or repr(e)
+        report.error = _damaged(e, cfg) or str(e) or repr(e)
         _mail(cfg, env, report, ist)
         raise
     finally:

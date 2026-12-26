@@ -22,10 +22,11 @@ import pandas as pd
 from marketdata.config import CalendarRef, orders
 from marketdata.core.adjust import TAPE_SOURCE
 from marketdata.core.calendar import Calendar
-from marketdata.core.models import Action
+from marketdata.core.models import OWNER_SOURCE, Action
 from marketdata.core.ports import CorporateActions
-from marketdata.services.actions import LIQUID_INR, NEAR_DAYS, OWNER_SOURCE, _group, _instruments, _size, _value, decide, measured, twins
+from marketdata.services.actions import LIQUID_INR, NEAR_DAYS, _group, _instruments, _size, _value, decide, measured, twins
 from marketdata.services.backfill import chunks
+from marketdata.services.owner import check_day, check_shown, check_size, wrong_entries
 from marketdata.services.run import CallLog, next_run_id
 from marketdata.services.update import open_store, sources_for
 from marketdata.storage.duckdb_store import Store
@@ -151,25 +152,36 @@ def run_recheck(cfg: dict, env: Mapping[str, str], now: datetime, *, apply: bool
         store.close()
 
 
-def add_action(cfg: dict, env: Mapping[str, str], symbol: str, day: str, kind: str, size: float | None) -> Action:
+def add_action(cfg: dict, env: Mapping[str, str], symbol: str, day: str, kind: str, size: float | None, *,
+               confirmed: bool = False) -> Action:  # fmt: skip
     """Store an action the owner knows of (source owner: no source replaces it). size: a split's or bonus's ratio, a dividend's amount, a
-    demerger's price ratio (None: measured from the bars). A stored split or bonus of the day goes. ValueError when it can't be stored."""
+    demerger's price ratio (None: measured from the bars). A stored split or bonus of the day goes, and so
+    does an earlier owner entry of the stock that these rules refuse (stored before there were any). ValueError, and nothing written, when
+    it can't be stored: a day or a size that can't be right (services.owner) would rewrite the price history unchallenged, and so would a
+    split, bonus or demerger the stored prices don't show, unless confirmed."""
     store = open_store(cfg, env)
     try:
         with store.hold():
-            iid = _instruments(store).get(symbol, (None, None))[0]
-            if iid is None:
-                raise ValueError(f"{symbol}: no such stock in the store")
+            iid, closes = check_day(store, symbol, day)
             if kind == "demerger" and size is None and (size := measured(store, iid, day)) is None:
                 raise ValueError(f"{symbol} {day}: the stored prices show no fall to measure the demerger from; give its ratio")
             if size is None:
                 raise ValueError(f"a {kind} needs its size")
             a = Action(symbol, day, kind, *((None, size) if kind == "dividend" else (size, None)), OWNER_SOURCE)
+            check_size(a, closes)
+            if not confirmed:
+                check_shown(store, a, closes)
             rows: pd.DataFrame = store.action_frame([iid], day, day)
+            wrong = [e for e in wrong_entries(store, [iid]) if (e.day, e.kind) != (day, kind)]
             with store.write(None, next_run_id(store), kind="maintenance") as w:
+                if w.ids([symbol], [day]) != [iid]:  # two companies under one symbol whose listing days the store doesn't know
+                    raise ValueError(f"{symbol} {day}: the store can't tell which of the stocks named {symbol} this is")
                 if kind != "dividend":
                     w.drop_actions((iid, day, k) for k in rows.kind if k != "dividend")
+                w.drop_actions((iid, e.day, e.kind) for e in wrong)
                 w.upsert_actions([a], day)
+            for e in wrong:
+                log.warning("dropped the owner's earlier entry %s", e.text)
             return a
     finally:
         store.close()

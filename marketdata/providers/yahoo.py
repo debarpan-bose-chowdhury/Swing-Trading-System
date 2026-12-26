@@ -162,7 +162,7 @@ def _empty() -> pd.DataFrame:
 def _ratios(d: pd.DataFrame) -> np.ndarray:
     """Each row's split ratio (1 where there is none) from a ticker frame's Stock Splits column."""
     splits = pd.to_numeric(d.get("Stock Splits", pd.Series(0.0, index=d.index)), errors="coerce").fillna(0.0).to_numpy(np.float64)
-    return np.where(splits > 0, splits, 1.0)
+    return np.where((splits > 0) & np.isfinite(splits), splits, 1.0)
 
 
 def _unsplit(d: pd.DataFrame) -> pd.DataFrame:
@@ -295,7 +295,7 @@ def _actions(symbol: str, d: pd.DataFrame, start: str, end: str) -> list[Action]
         if start <= day <= end and not 0.95 <= ratio <= 1.05:  # no real split: Yahoo writes a rights issue or a demerger this way
             out.append(Action(symbol, day, "split", ratio, None, NAME))
     for day, amount in zip(dates, divs, strict=True):
-        if amount > 0 and start <= day <= end:
+        if 0 < amount < np.inf and start <= day <= end:
             later = 1.0
             for ex, ratio in split_at:
                 later *= ratio if ex > day else 1.0  # strictly after: a split on the dividend's own ex-date is not applied

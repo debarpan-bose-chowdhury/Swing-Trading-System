@@ -6,6 +6,9 @@ import pandas as pd
 import pytest
 
 from backtest import data as bt_data
+from backtest.engine.feed import Feed
+from backtest.engine.risk_facts import median_value
+from backtest.engine.sdk_strategy import PitMarket
 from marketdata.core.links import NSE_SOURCE, new_links
 from marketdata.core.models import Action
 from marketdata.storage.duckdb_store import Store
@@ -41,6 +44,23 @@ def test_load_pit_cuts_every_row_before_the_day(tree):
     data = bt_data.load_pit(tree.market.open(), bt_config(), DAYS[20])
     assert all(df.Date.iloc[-1] == DAYS[19] for df in data.series.values())
     assert data.index.Date.iloc[-1] == DAYS[19]
+
+
+def test_a_later_demerger_leaves_the_rupees_traded_as_they_were(tree):
+    """N11: ADANIENT on 2017-01-20 traded Rs 12.3 crore a day; its demergers of 2018 made that 7.7, below the strategy's 10, so a
+    backtest left out a stock the live run bought. Every reader of the traded value: the strategy, the slippage and the risk manager."""
+    before = tree.load("today")
+    assert not before.traded
+    tree.market.write(actions=[Action("AAA", DAYS[30], "demerger", 1.6, None, "test"), Action("AAA", DAYS[35], "split", 2.0, None, "test")])
+    data = tree.load("today")
+    assert data.series["AAA"].Close.iloc[0] == pytest.approx(100 / 1.6 / 2)
+    assert list(data.traded) == ["AAA"] and data.data_hash() != before.data_hash()
+    value = PitMarket(Feed(data).at(DAYS[25]), data).panel("value", ["AAA", "BBB"], None, DAYS[25])
+    assert (value.AAA == 100_000.0).all() and (value.BBB == 50_000.0).all()
+    feed = Feed(data)
+    assert feed.adv_value("AAA", DAYS[25]) == median_value(feed, "AAA", DAYS[25], 20) == 100_000.0
+    assert len(bt_data.cut(data, DAYS[33]).traded["AAA"]) == 33
+    assert not bt_data.load_pit(tree.market.open(), bt_config(), DAYS[30]).traded  # not in a locked run's prices yet either
 
 
 def test_a_renamed_symbol_is_one_series_under_its_new_name(tree):

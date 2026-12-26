@@ -182,7 +182,7 @@ class SessionContext:
                since: str | None = None) -> pd.DataFrame:
         """A price panel up to and including the day: the last `days` sessions, or the rows from `since` (an ISO day), or all.
         Fields: close, open, high, low (each day's own price), adj_close (adjusted for every split and dividend known on the
-        day), volume, value (close x volume). LookaheadRefused if the port gives a later row."""
+        day), volume, value (the rupees traded, close x volume as they were that day). LookaheadRefused if the port gives a later row."""
         if days is not None and since is not None:
             raise ValueError("prices: give days or since, not both")
         frame = self._market.panel(field_name, tickers, since if since is not None else self._start(days), self.day)

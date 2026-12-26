@@ -58,6 +58,25 @@ def test_backfill_resumes(tmp_path, cfg):
     assert len(store.bars([int(renamed.instrument_id.iloc[0])], None, None)) == len(days)
 
 
+def test_a_backfill_that_fills_holes_leaves_a_rename_on_its_day(tmp_path, cfg):
+    """N10: a second backfill asked only for the special sessions the calendar had lacked, and each was compared with the one before it in
+    the pass, years earlier. TATAGLOBAL's rename of 2020 went to 2024-01-20, so a replay of 2021 named the stock TATAGLOBAL."""
+    store, _, src = setup(tmp_path)
+    run_backfill(cfg, "2026-08-24", "2026-09-11", src, store, now=ist(LAST), env={})
+
+    def links() -> list[tuple]:
+        t = store.links()
+        return list(t[t.old == OLD][["new", "date", "source", "inferred"]].itertuples(index=False, name=None))
+
+    assert links() == [(NEW, "2026-09-01", "ISIN", False)]
+    holes = ["2026-08-26", "2026-09-08"]
+    with store.write(None, 99) as w:
+        w._con.execute("DELETE FROM bars WHERE CAST(date AS VARCHAR) IN (?, ?)", holes)
+    src["nse_files"].calls.clear()
+    r = run_backfill(cfg, "2026-08-24", "2026-09-11", src, store, now=ist(LAST), env={})
+    assert r.sessions == holes and links() == [(NEW, "2026-09-01", "ISIN", False)]
+
+
 def test_backfill_by_stock_split_at_history_start(tmp_path, cfg):
     cfg["sources"]["dailyBars"]["order"] = ["nse_files", "smartapi", "yahoo"]  # this test's order, not the packaged one
     store, market, src = setup(tmp_path, stocks=12)  # one write a stock: a short market keeps the test short

@@ -3,6 +3,7 @@ status exit codes, all against a temporary home."""
 
 import json
 import socket
+import sqlite3
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -55,6 +56,30 @@ def seed_record(tmp_path):
     with SqliteStore.open(tmp_path / "home") as s:
         s.append([Event("live", "strategy", "2026-09-01", "CashFlow", "OPEN", {"type": "OPENING", "amount": 1000.0}, "MANUAL")],
                  RunRecord("s1", "sync", "t", "t", "ok", {"day": "2026-09-01", "reconciled": True}))
+
+
+@pytest.mark.parametrize("damage", ["cut", "junk"])
+def test_a_damaged_record_is_one_line_naming_the_file_and_the_backups(tmp_path, env, capsys, damage):
+    """N14: a file cut short or overwritten was a sqlite3.DatabaseError traceback."""
+    seed_record(tmp_path)
+    path = tmp_path / "home" / "portfolio.sqlite"
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    con.close()
+    path.write_bytes(path.read_bytes()[:-5000] if damage == "cut" else b"not a database" * 500)
+    for argv in (["verify"], ["status"], ["status", "--json"], ["export"]):
+        assert cli.main(argv, env=env) == 1
+        out, err = capsys.readouterr()
+        lines = [line for line in err.splitlines() if line.startswith("error: ")]
+        assert out == "" and "Traceback" not in err and len(lines) == 1, (argv, err)
+        if argv != ["export"]:  # it needs the market data store first
+            assert f"{path} is damaged (" in lines[0] and str(tmp_path / "home" / "backups") in lines[0], (argv, err)
+
+
+def test_a_locked_record_is_not_called_damaged(tmp_path):
+    e = sqlite3.OperationalError("database is locked")
+    e.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    assert cli._damaged(e, {"home": str(tmp_path)}) is None
 
 
 def test_status_json_fields(tmp_path, env, capsys):

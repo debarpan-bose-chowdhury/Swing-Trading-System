@@ -15,12 +15,14 @@ Writes nothing outside a temporary directory. The digest is a hash of the NAV, f
 write-offs: a speed change with identical output leaves it unchanged.
 """
 
+import argparse
 import bisect
 import cProfile
 import hashlib
 import io
 import json
 import pstats
+import sys
 import time
 from datetime import date
 
@@ -170,8 +172,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--profile", type=int, default=0, help="print the cProfile top N")
     p.add_argument("--dump", default=None, help="also write the cProfile stats to this file (pstats format)")
     a = p.parse_args(argv)
+    try:
+        return _bench(a)
+    except Exception as e:  # one line and exit 1, as backtest.run
+        print(f"bench: FAILED: {e!r}", file=sys.stderr)
+        return cli.FAILED
+
+
+def _bench(a: argparse.Namespace) -> int:
     from backtest import run as runner  # noqa: PLC0415 - the runner's own wiring helpers
 
+    if a.tickers < 1 or (a.sessions is not None and a.sessions < 1):
+        raise ValueError("--tickers and --sessions must be at least 1")
     cfg, run = setup(a.overlay)
     cal = calendar()
     t0 = time.perf_counter()
@@ -193,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         warm, timed = sessions[:k], sessions[k:]
     if a.sessions:
         timed = timed[:a.sessions]
+    if not timed:
+        raise ValueError(f"no session on or after --start-at {a.start_at}: the last one is {sessions[-1]}")
     if warm:
         t0 = time.perf_counter()
         loop.run(feed, strategy, broker, ledger, warm, divs, surv_proxy.no_surveillance, cal, **kw)

@@ -30,6 +30,7 @@ RETRY_MINUTES = 60
 # Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
 CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
 TRADING_DAYS_PER_YEAR = 252  # evaluator.tradingDaysPerYear
+MAX_RISK_FREE_RATE = 0.25  # evaluator.riskFreeRatePct is a fraction: 5.5 for 5.5% is refused, not read as 550%
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
@@ -113,11 +114,52 @@ def load_config(stage: str = "run") -> dict:
     if missing:
         raise ValueError(f"live.json paths: missing {', '.join(missing)}")
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
-    cfg["buckets"] = [b["name"] for b in fileio.read_json(cfg["paths"]["metadataConfig"])["filter"]["capBuckets"]]
+    where = cfg["paths"]["metadataConfig"]
+    metadata = fileio.read_json(where)
+    cfg["buckets"] = cap_buckets(metadata.get("filter") if isinstance(metadata, dict) else None, f"{where}: filter")
     cfg["costs"] = fileio.read_json(cfg["paths"]["costs"]).get("costs")
     check_costs(cfg["costs"], f"{cfg['paths']['costs']}: costs", cfg["buckets"])
     validate(cfg, stage)
     return cfg
+
+
+def cap_buckets(rules: object, where: str) -> list[str]:
+    """The names of the cap buckets, highest first, of the metadata config's filter; ValueError naming `where` and the first faulty key.
+    The store refuses some of these only once the run reads the universe, and a bucket of no names not at all."""
+    if not isinstance(rules, dict):
+        raise ValueError(f"{where}: missing (an object of minInceptionDays and capBuckets)")
+    if not _num(rules.get("minInceptionDays")):
+        raise ValueError(f"{where}.minInceptionDays={rules.get('minInceptionDays')!r}: must be a number of days of 0 or more")
+    buckets = rules.get("capBuckets")
+    if not isinstance(buckets, list) or not buckets:
+        raise ValueError(f"{where}.capBuckets must be a list with at least one bucket")
+    names: list[str] = []
+    for i, b in enumerate(buckets):
+        at = f"{where}.capBuckets[{i}]"
+        if not isinstance(b, dict):
+            raise ValueError(f"{at} must be an object of name, minMarketCap and topN")
+        if not isinstance(b.get("name"), str) or not b["name"] or b["name"] in names:
+            raise ValueError(f"{at}.name={b.get('name')!r}: must be text, and each bucket's its own")
+        if not _num(b.get("minMarketCap")):
+            raise ValueError(f"{at}.minMarketCap={b.get('minMarketCap')!r}: must be a number of rupees of 0 or more")
+        if not _int(b.get("topN"), 1):
+            raise ValueError(f"{at}.topN={b.get('topN')!r}: must be an integer of 1 or more (leave the bucket out to hold none of it)")
+        names.append(b["name"])
+    return names
+
+
+def _check_mail(mail: object) -> None:
+    """The mail block: a placeholder ("<set at deployment>") is allowed and only skips the mail (app.shared.mailer)."""
+    if not isinstance(mail, dict):
+        raise ValueError("mail: missing (an object of smtpHost, smtpPort, sender and recipients)")
+    for k in ("smtpHost", "sender"):
+        if not isinstance(mail.get(k), str) or not mail[k]:
+            raise ValueError(f"mail.{k}={mail.get(k)!r}: must be text")
+    if not _int(mail.get("smtpPort"), 1) or mail["smtpPort"] > 65535:
+        raise ValueError(f"mail.smtpPort={mail.get('smtpPort')!r}: must be a port number, 1 to 65535")
+    to = mail.get("recipients")
+    if not isinstance(to, list) or not all(isinstance(r, str) and ("@" in r or r.startswith("<")) for r in to):
+        raise ValueError('mail.recipients must be a list of addresses, like ["you@example.com"]')
 
 
 def validate(cfg: dict, stage: str) -> None:
@@ -135,8 +177,9 @@ def validate(cfg: dict, stage: str) -> None:
     ev = cfg["evaluator"]
     if not _int(ev.get("tradingDaysPerYear", TRADING_DAYS_PER_YEAR), 1) or ev["statsDay"] not in WEEKDAYS:
         raise ValueError("evaluator.tradingDaysPerYear an integer of 1 or more and statsDay a weekday like 'Fri'")
-    if ev["benchmark"] not in market.INDEX_NAMES or not _num(ev["riskFreeRatePct"]):
-        raise ValueError(f"evaluator.benchmark must be one of {sorted(market.INDEX_NAMES)} and riskFreeRatePct a number of 0 or more")
+    if ev["benchmark"] not in market.INDEX_NAMES or not _num(ev["riskFreeRatePct"], 0, MAX_RISK_FREE_RATE):
+        raise ValueError(f"evaluator.benchmark must be one of {sorted(market.INDEX_NAMES)} and riskFreeRatePct a fraction from 0 to "
+                         f"{MAX_RISK_FREE_RATE}, like 0.055 for 5.5% (it is {ev['riskFreeRatePct']!r})")
     if not _int(cfg["signals"]["retentionWeeks"], 1):
         raise ValueError("signals.retentionWeeks must be an integer of 1 or more")
     sv = cfg["surveillance"]
@@ -145,6 +188,9 @@ def validate(cfg: dict, stage: str) -> None:
     rates = cfg["tax"]["rates"]
     if not (all(_num(v) for k, v in rates.items() if k not in ("from", "asOf")) and is_date(rates.get("from"))):
         raise ValueError("tax.rates: the rates numbers of 0 or more and from the ISO date they took effect (the backtest's last schedule row)")
+    if high := [k for k, v in rates.items() if k.endswith("Pct") and v >= 1]:
+        raise ValueError(f"tax.rates: {', '.join(high)} must be a fraction below 1, like 0.2 for 20%")
+    _check_mail(cfg.get("mail"))
     if not _num(cfg["lock"]["staleAfterHours"], 0):
         raise ValueError("lock.staleAfterHours must be a finite number of 0 or more")
 

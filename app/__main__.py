@@ -1,8 +1,9 @@
-"""HTTPS entry point for the swing trading system."""
+"""The optional HTTPS health server (`python -m app`): answers GET /health and nothing else. The daily run is app.live.run."""
 
 import json
 import os
 import ssl
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -44,7 +45,8 @@ def main() -> None:
     keyfile = os.environ.get("TLS_KEYFILE")
 
     if not certfile or not keyfile:
-        raise RuntimeError("TLS_CERTFILE and TLS_KEYFILE must be set for HTTPS.")
+        sys.exit("python -m app is the optional HTTPS health server (GET /health): set TLS_CERTFILE and TLS_KEYFILE to its certificate and "
+                 "key files (the daily run is python -m app.live.run)")
 
     tls_server(("0.0.0.0", port), certfile, keyfile).serve_forever()
 

@@ -13,6 +13,7 @@ import pandas as pd
 
 from marketdata.core.calendar import IST, Calendar
 from marketdata.services.history import BENCHMARK, history_problems, standing_refusals
+from marketdata.services.owner import wrong_entries
 from marketdata.storage.duckdb_store import Store
 
 DATASETS = ("bars", "caps", "surveillance", "tri", "calendar")
@@ -29,7 +30,8 @@ class Status:
     stored (the update fixes them); history: why the stored history can't be trusted (a backfill fixes it). running: the update or
     backfill still writing ({} if none): run_id, started and last_write (UTC); its steps commit one by one, so a reader that needs a
     whole day waits for it. Told by the store, not a PID (a container sees it too); a mark whose last write is older than
-    lock.staleAfterHours was left by a run that died and is not shown. It is not a reason the store is behind."""
+    lock.staleAfterHours was left by a run that died and is not shown. It is not a reason the store is behind.
+    wrong_entries: the owner's stored actions that can't be right (services.owner), as they stand now, one line each."""
 
     newest_stored: dict[str, str]
     newest_final: str
@@ -41,6 +43,7 @@ class Status:
     stale: list[str] = field(default_factory=list)
     history: list[str] = field(default_factory=list)
     running: dict = field(default_factory=dict)
+    wrong_entries: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -93,6 +96,7 @@ def build_status(store: Store, cfg: dict, calendar: Calendar, now: datetime, cut
         stale=sorted(stale),
         history=history,
         running=_running(store, cfg, now),
+        wrong_entries=[e.text for e in wrong_entries(store)],
     )
 
 

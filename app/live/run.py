@@ -3,27 +3,28 @@ STRATEGY_HOME; this stage gives it the day's world and writes what it decided af
 
 1. The account: RISK_HOME's account.json and settings files must be the version last accepted with `python -m risk accept`
    (risk.api.accepted), checked before the done-day check; otherwise exit 1 and the mail line ACCOUNT_NOT_ACCEPTED, and nothing is
-   written. The code lock comes first: each strategy the account runs is fingerprinted in STRATEGY_HOME without importing any of
-   it and must be the code fingerprinted at accept (risk.api.code_check). Then each entry (live, then each paper entry) is
-   loaded with its accepted settings document (strategy_sdk.api.load_document, refusing any code but the checked one), and its
-   x.y.z version must match the entry's pin. The account or the code lock failing, or the live entry not loading: exit 1 and
-   ACCOUNT_NOT_ACCEPTED naming the entry and why. A paper entry that does not load fails alone: the run goes on without it,
-   partial, and names it (`--check` fails naming it).
+   written. The code lock comes first: each strategy the account runs is fingerprinted in STRATEGY_HOME without importing any of it
+   and must be the code fingerprinted at accept (risk.api.code_check). Then each entry (live, then each paper entry) is loaded in a
+   process of its own (app.live.session) with its accepted settings document (strategy_sdk.api.load_document, refusing any code but
+   the checked one), and its x.y.z version must match the entry's pin. The account or the code lock failing, or the live entry not
+   loading: exit 1 and ACCOUNT_NOT_ACCEPTED naming the entry and why. A paper entry that does not load fails alone: the run goes on
+   without it, partial, and names it (`--check` fails naming it).
 2. The gate: the market data store complete for the day, the benchmark's row, the portfolio sync, and today's rows for enough of
    the live portfolio's holdings (gate.maxMissingShare). Not ready: exit 3 and a retry, until the final attempt, which fails the
    day with the reason. The strategy's own schedule decides whether the day runs and rebalances; nothing else does.
 3. The live portfolio: its book from the record; its NAV row worked out here (portfolio.core.valuation.nav_row: positions at their
    last close; the strategy never computes NAV) and checked against the risk manager's facts (one figure); the risk manager's room
    (risk.api.limits, with yesterday's stops) in the strategy's context; one SDK session (live mode, its memory from
-   STRATEGY_HOME/_state); the orders reviewed with the session's stops (risk.api.review); the signal file (schema 3: the review's
-   orders as actions, risk sells with RISK_* reasons even where the strategy bought or held, verdicts, limits, the accepted
-   account, and the session's plan, checks, trail, step durations and facts); the record's Intents and Valued row; the review in
-   risk.sqlite; the go-live of the accepted entry (its label, strategy.settings, and version).
+   STRATEGY_HOME/_state) in the strategy's own process, which gives its decision back as data; the orders reviewed with the
+   session's stops (risk.api.review); the signal file (schema 3: the review's orders as actions, risk sells with RISK_* reasons even
+   where the strategy bought or held, verdicts, limits, the accepted account, and the session's plan, checks, trail, step durations
+   and facts); the record's Intents and Valued row; the review in risk.sqlite; the go-live of the accepted entry (its label,
+   strategy.settings, and version).
    A session whose check fails (strategy_sdk's StrategyCheckFailed) places no strategy orders; the risk manager's own sells still
    go out, the signal file (status check_failed) and the mail name the check, and the run is partial. Like an ok day, that day is
    done once the run finishes: a rerun needs --force (a check that failed on the data or the code fails again until either changes).
    The live record and signal file are written here: the live run is done.
-4. The shadow portfolio: the live strategy and settings (its own instance) on its own simulated book (every earlier signal of its
+4. The shadow portfolio: the live strategy and settings (its own process) on its own simulated book (every earlier signal of its
    own filled at the open), its own memory, under the same review on its own facts. A shadow that fails, for any reason, marks
    the run partial and names the error type; the live signals stand.
 5. Each paper entry on its own record portfolio paper-<label> (opened with its startCapitalInr on its first run; its earlier
@@ -38,31 +39,36 @@ it is written last, after every portfolio, the digest and the HTML page. A run s
 the day unfinished, and the next run of the day keeps the portfolios already written and does the rest (shadow, paper entries,
 housekeeping, the page); --force reruns all of it.
 
+No strategy's code runs in this process (app.live.session): one that hangs, crashes or ends its process is a failed check of that
+strategy, and the run goes on. The command runs all this in a second process and waits for it (app.live.guard), so a run that dies
+all the same is exit 1 with a digest, never a silent exit 0.
+
 Go-live (ADR portfolio-0013): when the accepted (label, version) differs from the record's current entry, it is recorded on its
 `since` when that is later than the current entry's day (or there is none), else on the run day (with a line saying so); a `since`
 after the run day stops the run before anything is written.
 """
 
-import dataclasses
+import contextlib
 import hashlib
 import logging
 import re
 import shutil
-import threading
+import sys
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from time import monotonic, perf_counter
+from time import monotonic
 
 from app import fileio
 from app.cli import Gate
-from app.live import shadow, surveillance
+from app.live import guard, session, shadow, surveillance
 from app.live import signal as live_signal
 from app.live.common import RETRY_MINUTES, SESSION_FINAL, Report, risk_dir, run_stage
 from app.live.market_port import INDEX_NAME, LiveMarket
+from app.live.strategy_process import Held
 from app.report import daily as daily_report
 from app.shared import market, record
 from app.shared.clock import IST, iso
@@ -76,7 +82,7 @@ from risk.core.account import StrategyRef, pin_matches
 from risk.core.checks import FALLBACK_BUCKET
 from risk.errors import Refused
 from strategy_sdk import api as sdk
-from strategy_sdk.core.errors import SettingsInvalid, StateInvalid, StrategyCheckFailed, StrategyInvalid
+from strategy_sdk.core.errors import StateInvalid, StrategyCheckFailed, StrategyInvalid
 
 DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 NOT_ACCEPTED = "ACCOUNT_NOT_ACCEPTED"
@@ -147,15 +153,16 @@ class Plan:
 
     portfolio: str
     ref: StrategyRef
-    loaded: sdk.Loaded
+    loaded: session.StrategyProcess
     mode: str
     where: str
     folder: Path
+    twin: session.StrategyProcess | None = None  # the live entry's: the shadow's process, started with the others
 
     @property
     def name(self) -> str:
         """How the mail names it: the entry's label (strategy.settings) and version."""
-        return f"{self.ref.label} {self.loaded.strategy.version}"
+        return f"{self.ref.label} {self.loaded.version}"
 
 
 def paper_portfolio(ref: StrategyRef) -> str:
@@ -174,17 +181,26 @@ def code_lock(accepted: risk_api.Accepted, home: Path) -> dict[str, str]:
     return prints
 
 
-def plans(cfg: dict, accepted: risk_api.Accepted, home: Path, prints: Mapping[str, str]) -> tuple[list[Plan], list[str]]:
-    """(the live entry, then each paper entry that loads, as the accepted account names them, each loaded from home only when its
-    code is the fingerprint the code lock checked (prints); a digest line for each paper entry that does not). An entry fails for a
-    strategy that does not load, settings that do not fit it, or a pin its version does not match (both named): the live entry's
-    failure is a ValueError that stops the run, a paper entry's only that entry (the run goes on, partial)."""
+def plans(cfg: dict, accepted: risk_api.Accepted, home: Path, prints: Mapping[str, str],
+          processes: contextlib.ExitStack) -> tuple[list[Plan], list[str]]:
+    """(the live entry, then each paper entry that loads, as the accepted account names them, each loaded from home in a process of its own
+    (ended by processes), only when its code is the fingerprint the code lock checked (prints); a digest line for each paper entry
+    that does not). An entry fails for a strategy that does not load, settings that do not fit it, or a pin its version does not
+    match (both named): the live entry's failure is a ValueError that stops the run, a paper entry's only that entry (the run goes
+    on, partial)."""
     out, refused = [], []
     refs = [("live", accepted.account.live, record.LIVE, "live", risk_dir(cfg))]
     refs += [(f"paper[{i}]", ref, paper_portfolio(ref), "paper", risk_dir(cfg) / PAPER / ref.label) for i, ref in enumerate(accepted.account.paper)]
-    for where, ref, portfolio, mode, folder in refs:
+    started = []
+    for where, ref, *_ in refs:  # all started first: they load side by side
+        started.append(session.StrategyProcess(ref.strategy, home, accepted.values[ref.values], f"{ref.values} ({where})", prints[ref.strategy]))
+        processes.callback(started[-1].close)
+    twin = started[0].another() if cfg["shadow"]["enabled"] else None
+    if twin is not None:
+        processes.callback(twin.close)
+    for (where, ref, portfolio, mode, folder), loaded in zip(refs, started, strict=True):
         try:
-            out.append(_plan(home, accepted, prints, where, ref, portfolio, mode, folder))
+            out.append(_plan(loaded, where, ref, portfolio, mode, folder, twin if mode == "live" else None))
         except ValueError as e:
             if mode == "live":
                 raise
@@ -192,23 +208,22 @@ def plans(cfg: dict, accepted: risk_api.Accepted, home: Path, prints: Mapping[st
     return out, refused
 
 
-def _plan(home: Path, accepted: risk_api.Accepted, prints: Mapping[str, str], where: str, ref, portfolio: str, mode: str,  # noqa: ANN001 - an account entry
-          folder: Path) -> Plan:
+def _plan(loaded: session.StrategyProcess, where: str, ref: StrategyRef, portfolio: str, mode: str, folder: Path,
+          twin: session.StrategyProcess | None) -> Plan:
     try:
-        loaded = sdk.load_document(ref.strategy, home, accepted.values[ref.values], f"{ref.values} ({where})", prints[ref.strategy])
-    except (StrategyInvalid, SettingsInvalid) as e:
+        version = loaded.version
+    except StrategyInvalid as e:
         raise ValueError(f"account.json {where}: {e}") from None
-    if not pin_matches(ref.pin, loaded.strategy.version):
-        raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {loaded.strategy.version}: the pin and "
+    if not pin_matches(ref.pin, version):
+        raise ValueError(f"account.json {where}.pin {ref.pin} does not match {ref.strategy} version {version}: the pin and "
                          "the strategy's version must agree (change one, then run python -m risk accept)")
-    return Plan(portfolio, ref, loaded, mode, where, folder)
+    return Plan(portfolio, ref, loaded, mode, where, folder, twin)
 
 
-def shadow_plan(cfg: dict, lead: Plan, accepted: risk_api.Accepted) -> Plan:
-    """The shadow follows the live entry: same strategy and settings, its own instance (nothing a strategy keeps on itself passes
-    between the two), book and memory."""
-    own = dataclasses.replace(lead.loaded, strategy=lead.loaded.cls(dict(accepted.values[lead.ref.values]["params"])))
-    return Plan(record.SHADOW, lead.ref, own, "shadow", "live", shadow.root(cfg))
+def shadow_plan(cfg: dict, lead: Plan) -> Plan:
+    """The shadow follows the live entry: same strategy and settings, its own process (nothing a strategy keeps passes between the
+    two), book and memory."""
+    return Plan(record.SHADOW, lead.ref, lead.twin, "shadow", "live", shadow.root(cfg))
 
 
 def check_since(strategies: list[Plan], asof: str) -> None:
@@ -221,18 +236,6 @@ def check_since(strategies: list[Plan], asof: str) -> None:
 
 
 # --- one portfolio's day -----------------------------------------------------------------------------------------
-@dataclass(frozen=True)
-class Held:
-    """One holding of the strategy part as the SDK reads it (strategy_sdk.core.context.HoldingLike)."""
-
-    ticker: str
-    qty: int
-    avg_cost: float
-    opened: str
-    close: float | None
-    value: float
-
-
 @dataclass
 class DayEnv:
     """What every portfolio of the day shares: the store, the calendar, the one market port, the account, the memory store, the
@@ -300,10 +303,11 @@ def holdings(env: DayEnv, book: Book) -> list[Held]:
 
 
 def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
-    """One portfolio's day: its NAV row, the room with yesterday's stops, the SDK session, the review with today's stops and the
-    schema-3 signal. The NAV index leaves out the book's external flows (a simulated portfolio's are only what a demerger took out)."""
-    asof, account = env.asof, env.accepted.account
-    saved = env.store.load(plan.portfolio, plan.loaded.name, plan.ref.label, plan.loaded.strategy.version, asof)
+    """One portfolio's day: its NAV row, the room with yesterday's stops, the SDK session, the review with today's stops
+    (under the account read afresh after the session: accepted_again) and the schema-3 signal. The NAV index leaves out the book's
+    external flows (a simulated portfolio's are only what a demerger took out)."""
+    asof, account, sha256 = env.asof, env.accepted.account, env.accepted.sha256
+    saved = env.store.load(plan.portfolio, plan.loaded.name, plan.ref.label, plan.loaded.version, asof)
     held = holdings(env, book)
     names = {h.ticker for h in held}
     navs = record.nav_history(book)
@@ -315,73 +319,40 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
     before = {t: s for t, s in saved.stops.items() if t in names}
     facts = risk_api.facts_for(plan.portfolio, asof, before, account=account, bucket_rules=rules, charges_cfg=charges_cfg(env.cfg), md=env.md)
     same_nav(plan.portfolio, facts, row)
-    caps = risk_api.caps(account, facts)  # the drawdown replay once, for both the room and the review
-    runner = sdk.daily_runner(plan.loaded.strategy, plan.portfolio, plan.mode, saved)
-    port = SessionPort(env.market)
-    ctx = runner.context(asof, env.cal, port, held, book.cash, row["nav"], risk_api.limits(account, facts, caps), env.charges)
-    for w in [*warnings, *(["NAV_JUMP"] if jump else []), *([saved.note] if saved.note else [])]:
-        ctx.warn(w)
+    caps = risk_api.caps(account, facts)
+    env.log.info("%s: session of %s starts", plan.portfolio, plan.name)
+    day = session.Day(plan.portfolio, plan.mode, asof, env.cal, held, book.cash, row["nav"], risk_api.limits(account, facts, caps), env.charges, saved,
+                      [*warnings, *(["NAV_JUMP"] if jump else []), *([saved.note] if saved.note else [])])
     try:
-        decision, failed = timed_session(runner, ctx, port), None
+        (decision, state), failed = plan.loaded.session(day, env.market, SESSION_LIMIT_S), None
     except StrategyCheckFailed as e:
-        decision, failed = None, e
+        decision, state, failed = None, dict(saved.state), e
+    env.accepted = accepted_again(plan.portfolio, sha256)
+    account, rules = env.accepted.account, bucket_rules(env.cfg)
     orders = decision.orders if decision is not None else ()
     stops = dict(decision.stops) if decision is not None else dict(saved.stops)
     proposal = [risk_api.ProposedOrder(o.ticker, o.side, int(o.qty), o.reason, o.priority, o.stop) for o in orders]
     facts = risk_api.facts_for(plan.portfolio, asof, {t: s for t, s in stops.items() if t in names}, account=account,
                                candidates=sorted({o.ticker for o in orders if o.side == "BUY"}), bucket_rules=rules,
                                charges_cfg=charges_cfg(env.cfg), md=env.md)
-    review = risk_api.review(account, proposal, facts, caps)
+    same_nav(plan.portfolio, facts, row)
+    review = risk_api.review(account, proposal, facts, risk_api.caps(account, facts))
     sig = strategy_signal(env, plan, held, book, row, facts, decision, failed, orders, stops)
     sig = live_signal.reviewed(sig, review, account, facts, {"version": env.accepted.version_no, "sha256": env.accepted.sha256})
     regime = (decision.facts if decision is not None else failed.facts).get("regime")
     row |= {"bench_close": env.bench, "active_regime": regime.get("active", "Unknown") if isinstance(regime, Mapping) else "Unknown",
             "rung": review.limits.drawdown.rung}
-    state = dict(runner.state) if decision is not None else dict(saved.state)
     return Day(plan, row, review, sig, bool(decision is not None and decision.plan.rebalance), saved, state, stops)
 
 
-class SessionPort:
-    """The market port one session reads (the day's LiveMarket): closed when its session is stopped, so a strategy left running
-    in its thread reads nothing more, and never alongside the portfolios after it."""
-
-    def __init__(self, market: LiveMarket) -> None:
-        self._market, self.closed = market, False
-
-    def __getattr__(self, name: str):  # noqa: ANN204 - the port's own methods
-        if self.closed:
-            raise RuntimeError("this session was stopped at its time limit")
-        return getattr(self._market, name)
-
-
-def timed_session(runner, ctx, port: SessionPort):  # noqa: ANN001, ANN201 - strategy_sdk's SessionRunner, its context and Decision
-    """runner.session(ctx) in a daemon thread, stopped after SESSION_LIMIT_S: a strategy that hangs is that strategy's failed day
-    (SESSION_ERROR) and the run goes on; a thread the strategy starts is a daemon too, so it never keeps the process alive. A
-    KeyboardInterrupt the strategy raises is its failed day too: the operator's Ctrl-C reaches only this, the main thread, which
-    waits in short joins so it sees one at once (Windows included)."""
-    box: dict = {}
-
-    def work() -> None:
-        try:
-            box["decision"] = runner.session(ctx)
-        except BaseException as e:  # noqa: BLE001 - handed to the main thread below
-            box["error"] = e
-
-    worker = threading.Thread(target=work, name=f"session-{runner.portfolio}", daemon=True)
-    worker.start()
-    deadline = perf_counter() + SESSION_LIMIT_S  # its own clock: monotonic times the whole run
-    while worker.is_alive() and perf_counter() < deadline:
-        worker.join(0.25)
-    if worker.is_alive():
-        port.closed = True
-        raise StrategyCheckFailed("SESSION_ERROR", f"the session ran past its {SESSION_LIMIT_S:g}-second limit and was stopped",
-                                  warnings=tuple(ctx.warnings))
-    error = box.get("error")
-    if isinstance(error, KeyboardInterrupt):
-        raise StrategyCheckFailed("SESSION_ERROR", "KeyboardInterrupt raised by the strategy", warnings=tuple(ctx.warnings)) from None
-    if error is not None:
-        raise error
-    return box["decision"]
+def accepted_again(portfolio: str, sha256: str) -> risk_api.Accepted:
+    """The accepted account parsed afresh from RISK_HOME's record, for the review after a session. ValueError when it is no longer the
+    version the run started with (sha256): accepted again meanwhile (the next run uses it), or changed by the strategy's process."""
+    accepted = risk_api.accepted()
+    if accepted.sha256 != sha256:
+        raise ValueError(f"{portfolio}: the accepted account changed during the run (now version {accepted.version_no}); nothing written "
+                         "for it, run again")
+    return accepted
 
 
 def strategy_signal(env: DayEnv, plan: Plan, held: list[Held], book: Book, row: dict, facts: risk_api.Facts, decision,  # noqa: ANN001 - an SDK Decision or None
@@ -405,7 +376,7 @@ def strategy_signal(env: DayEnv, plan: Plan, held: list[Held], book: Book, row: 
         "schemaVersion": SCHEMA_VERSION, "runId": env.run_id, "generatedAt": datetime.now(IST).isoformat(timespec="seconds"),
         "status": "ok" if failed is None else CHECK_FAILED,
         "asOf": asof, "portfolio": plan.portfolio, "mode": plan.mode,
-        "strategy": {"name": plan.loaded.name, "version": plan.loaded.strategy.version, "label": plan.ref.label, "settingsFile": plan.ref.values,
+        "strategy": {"name": plan.loaded.name, "version": plan.loaded.version, "label": plan.ref.label, "settingsFile": plan.ref.values,
                      "fingerprint": plan.loaded.fingerprint},
         "executionDate": plan_.execute_on if plan_ is not None and plan_.execute_on else iso(env.cal.execution_date(date.fromisoformat(asof))),
         "executionAt": "open",
@@ -432,7 +403,7 @@ def strategy_signal(env: DayEnv, plan: Plan, held: list[Held], book: Book, row: 
 def commit(env: DayEnv, day: Day, rec_id: str) -> Path:
     """The day's record entries, then the strategy's memory, then the signal file last (its presence marks the day done)."""
     record_day(env.cfg, day, rec_id, env.now)
-    env.store.save(day.plan.portfolio, day.plan.loaded.name, day.plan.ref.label, day.plan.loaded.strategy.version, env.asof, day.saved.state,
+    env.store.save(day.plan.portfolio, day.plan.loaded.name, day.plan.ref.label, day.plan.loaded.version, env.asof, day.saved.state,
                    day.state, day.saved.stops, day.stops)
     sig = day.signal
     path = day.plan.folder / "signals" / f"signals_{sig['asOf']}.json"
@@ -469,7 +440,7 @@ def go_live(plan: Plan, asof: str, rec_id: str, now: datetime, log: logging.Logg
     """Record the accepted entry (its label, strategy.settings, and version) of plan's portfolio when the record's current go-live
     entry is another one (Portfolio.go_live; ADR portfolio-0013), on the day go_live_day picks: a new settings file is a new
     go-live, so every result can be told apart by what made it. The digest lines it adds (none when nothing changed)."""
-    label, version = plan.ref.label, plan.loaded.strategy.version
+    label, version = plan.ref.label, plan.loaded.version
     with record.open_record(plan.portfolio, readonly=False) as writer:
         day, note = go_live_day(writer.live_strategy(), label, version, plan.ref.since, asof)
         if day is None:
@@ -524,7 +495,7 @@ def run_shadow(env: DayEnv, lead: Plan, live_book: Book, rec_id: str, start: boo
         shadow.seed(live_book, env.asof)
     warnings: list[str] = []
     book = shadow.apply(env.cfg, env.md, env.asof, rec_id, warnings.append)
-    day = run_day(env, shadow_plan(env.cfg, lead, env.accepted), book, warnings)
+    day = run_day(env, shadow_plan(env.cfg, lead), book, warnings)
     commit(env, day, f"{rec_id}-signal")
     lines = [f"Shadow warning: {w}" for w in day.signal["warnings"]] + [f"Shadow: {len(day.signal['actions'])} signals"]
     if day.signal["strategyCheck"] is not None:
@@ -572,13 +543,20 @@ def check_config(cfg: dict, now: datetime) -> None:
     cash-flow file read as its sync reads it."""
     accepted = risk_api.accepted()
     home = sdk.home()
-    _, refused = plans(cfg, accepted, home, code_lock(accepted, home))
+    with contextlib.ExitStack() as processes:
+        _, refused = plans(cfg, accepted, home, code_lock(accepted, home), processes)
     if refused:  # the run would go on without them; the check names them all the same
         raise ValueError("; ".join(refused))
     check_cash_flows(iso(now.date()))
 
 
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:  # noqa: ANN001 - argparse.Namespace
+    with contextlib.ExitStack() as processes:  # the strategies' (app.live.session): none outlives the run
+        _run(cfg, now, log, report, args, md, processes)
+
+
+def _run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None,  # noqa: ANN001 - argparse.Namespace
+         processes: contextlib.ExitStack) -> None:
     began = monotonic()
     md = md or market.open_market()
     with market.busy_as(Gate):  # before the calendar the day isn't known: a store the update holds is a plain retry
@@ -587,10 +565,11 @@ def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md:
     asof = iso(asof_d)
     report.keep = ("lastGoodAsOf",)
     report.block["asOf"] = asof
+    log.info("loading the account's strategies")
     try:  # before the done-day check below: an account, its settings or code changed or broken always stops with the mail line
         accepted = risk_api.accepted()
         home = sdk.home()
-        strategies, refused = plans(cfg, accepted, home, code_lock(accepted, home))  # the code lock first: no unchecked code is imported
+        strategies, refused = plans(cfg, accepted, home, code_lock(accepted, home), processes)  # the code lock first: no unchecked code is imported
         check_since(strategies, asof)
     except (Refused, sdk.HomeRefused, ValueError) as e:  # NotAccepted is a Refused; ValueError: an entry that does not load or fit
         report.lines.append(f"{NOT_ACCEPTED}: {e}")
@@ -808,5 +787,10 @@ def digest(lead: Plan, sig: dict, notes: list[str]) -> list[str]:
     return lines + notes
 
 
+def work() -> None:
+    """The run itself, in the process app.live.guard starts for it."""
+    guard.finish(lambda: run_stage("run", run, check_config=check_config))
+
+
 if __name__ == "__main__":
-    run_stage("run", run, check_config=check_config)
+    sys.exit(guard.supervise())

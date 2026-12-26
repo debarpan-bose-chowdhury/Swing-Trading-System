@@ -8,7 +8,7 @@ is read-only. One run writes all its events, its run row and the book's snapshot
    day already synced ok is synced again only if the tradebook has a fill the record does not hold (an MCX trade after 23:30).
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); each raw reply is kept in
    <home>/snapshots/<kind>_<day>.json. Then the funds, for step 7's cash line only.
-3. First sync only: SEED buys from the seed file.
+3. First sync only: SEED buys from the seed file; a row that can't be right (inputs.read_seed) fails the sync with nothing booked.
 4. Cash flows from cash_flows.csv; corporate actions from the market data store for the held tickers over a window that
    reaches back the grace (ADR 0009); on the first sync, the seeded tickers' actions with that day as their ex-date (the seed
    cannot show them yet). A split or bonus with no lot bought before its ex-date is skipped: it would scale nothing.
@@ -422,7 +422,7 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
             return []
 
     if first:
-        seeds = inputs.read_seed(Path(cfg["seedFile"]), lambda t: nse_symbol(t, known), today)
+        seeds = inputs.read_seed(Path(cfg["seedFile"]), lambda t: nse_symbol(t, known), today, known, market, lines)
         for e in seeds:
             run.add(e)
         run.settle()
@@ -438,8 +438,10 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
     new_flows = read_flows() if first else soft(path.name, read_flows)  # the first sync needs its opening cash: an error fails it
     if first and not any(e.get("type") == "OPENING" for e in [*imported.values(), *new_flows]):
         raise ValueError(f"{path}: the OPENING row (the cash at the start of the record) is needed before the first sync")
+    withdrawals = [e for e in new_flows if e.get("type") == "WITHDRAWAL"]  # after the day's trades: a sale may pay for one
     for e in new_flows:
-        run.add(e)
+        if e not in withdrawals:
+            run.add(e)
     for e in actions:
         run.add(e)
     lines += [f"DEMERGER {e.get('ticker')} {e.day}: its cost is now 1/{float(e.get('ratio')):.3g} of before (from prices; the company's letter gives the"
@@ -499,6 +501,15 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
               for t in sorted({f["ticker"] for f in fills if f.get("exchange") == "BSE" and f.get("segment") == "DELIVERY"} - set(known))]
     lines += [f"CHECK_UNITS {t}: currency and commodity quantities are recorded as units; if the contract note counts lots, tell Claude"
               for t in sorted({f["ticker"] for f in fills if instruments.exchange_of(f["ticker"]) in (*instruments.CURRENCY, *instruments.COMMODITY)})]
+    for e in withdrawals:
+        problem = inputs.withdrawal_problem(e, run.book.cash)
+        if problem is None:
+            run.add(e)
+        elif first:
+            raise ValueError(f"{path}: {problem}")
+        else:
+            lines.append(f"INPUT NOT READ ({path.name}): {problem}")
+            report.partial = True
     moves = {k: e for k, e in stored.items() if e.kind == "Move"}
     for e in soft("moves.csv", lambda: inputs.read_moves(inputs_dir / "moves.csv", book, market.close_on, moves, today)):
         run.add(e)

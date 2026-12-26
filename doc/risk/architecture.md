@@ -263,6 +263,7 @@ environment and checks its lock (`.github/workflows/build.yml`).
 | [0011](adr/0011-no-regime-condition-on-re-risking.md) | Re-risking no longer waits for a BULL or TREND regime |
 | [0012](adr/0012-queued-orders-re-reviewed-each-session.md) | Queued backtest orders are reviewed again each session |
 | [0013](adr/0013-shadow-reviewed-under-the-account.md) | The shadow portfolio is reviewed under the account |
+| [0014](adr/0014-each-strategy-session-in-its-own-process.md) | Each strategy session runs in a process of its own |
 
 ## 10. Quality requirements
 
@@ -294,6 +295,11 @@ environment and checks its lock (`.github/workflows/build.yml`).
   a record whose NAV index starts again at 1.0. Delete the check, and this line, after the first live run on Beast.
 - **`Accepted.values` inner objects are plain dicts**: a caller could change its own copy; the live run deep-copies before use.
 - **`.claude/settings.local.json`** still allows the commands of the deleted package; it is Deba's permission file to edit.
+
+- Each strategy session runs in a process of its own and hands its decision over as data (ADR 0014), so nothing a strategy changes in memory
+  reaches the review, a signal file or the record. Not closed: that process runs as the same Windows user, so its code can still write to
+  `RISK_HOME`, the portfolio record or a signal file on disk. Only another Windows user or a sandbox closes that. Until then the code fingerprint
+  you accept is the guard: read a strategy's code before you accept it.
 
 ## 12. History
 

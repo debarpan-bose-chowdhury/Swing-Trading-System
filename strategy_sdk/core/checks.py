@@ -4,7 +4,8 @@ StrategyCheckFailed: that strategy sends no signals that day, the caller emails 
 | Code | Fails when |
 |---|---|
 | DATA_NOT_READY | the market data layer says the day is not complete |
-| SECTION_ERROR | a section raised, or returned the wrong type, or a value in its answer is not what the field takes |
+| SECTION_ERROR | a section raised, or returned the wrong type, or a value in its answer is not what the field takes; or the memory
+  (ctx.state) holds a value that can't be saved |
 | SESSION_ERROR | something outside the sections stopped the session (a data port error, for one) |
 | LOOKAHEAD | a section was handed data after the run date (a faulty data port) |
 | SHORT_HISTORY | the calendar has fewer sessions up to the day than the strategy's warm-up |

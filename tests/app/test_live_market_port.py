@@ -62,6 +62,19 @@ def test_panels_have_every_session_and_the_backtests_value(md):
         p.panel("vwap", ["AAA"], None, DAY)
 
 
+def test_value_is_what_was_traded_before_a_demerger(tmp_path):
+    """N11: a demerger lowers the earlier closes and not the volumes, so for 20 sessions the liquidity test read too little."""
+    store = make_store(tmp_path, [bars("AAA", DAYS, 100.0, volume=1000.0), bars("^NSEI", DAYS, 20000.0, rng=0.0)],
+                       actions=[Action("AAA", DAYS[-5], "demerger", 1.6, None, "test"), Action("AAA", DAYS[-9], "split", 2.0, None, "test")])
+    try:
+        p = port(store, {"LargeCap": ["AAA"]})
+        assert p.panel("close", ["AAA"], None, DAY)["AAA"].iloc[-6] == pytest.approx(100 / 1.6)
+        np.testing.assert_allclose(p.panel("value", ["AAA"], None, DAY)["AAA"].to_numpy(float), 100_000.0)
+        assert list(p.bars("AAA", None, DAY).columns) == list(FIELDS)
+    finally:
+        store.close()
+
+
 def test_reads_end_at_the_day_and_load_each_stock_once_for_the_day(md):
     p = port(md)
     p.panel("close", ["AAA", "BBB"], "2026-09-01", DAY)

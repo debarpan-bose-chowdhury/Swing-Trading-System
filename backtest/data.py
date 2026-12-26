@@ -33,6 +33,7 @@ import logging
 from datetime import date, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from app import cli, fileio
@@ -107,6 +108,18 @@ def _series(md: MarketData, symbols: list[str], adjusted_as_of: str | None = Non
     return out, unknown
 
 
+def _traded(md: MarketData, series: dict[str, pd.DataFrame], before: str | None) -> dict[str, np.ndarray]:
+    """name -> its rupees traded a row (the day's own close x volume), for the names of series with a demerger before `before` (None:
+    any): PitData's traded. A demerger on or after `before` is not in the prices either."""
+    acts = md.actions(list(series), end=None if before is None else day_before(before))
+    names = sorted(set(acts.symbol[acts.kind == "demerger"]) & set(series))
+    if not names:
+        return {}
+    with md.reading():
+        value = md.panel("close", names, adjust="raw") * md.panel("volume", names, adjust="raw")
+    return {t: value[t].reindex(series[t].Date.to_numpy(str)).to_numpy(float) for t in names}
+
+
 def load_pit(md: MarketData, cfg: dict, before: str | None) -> PitData:
     """The point-in-time data of cfg's universe (module text), every row, index row and membership row dated on or after `before`
     left out and the prices adjusted as of the day before it (None: all, adjusted as of the store's newest day). Raises MissingInput
@@ -128,7 +141,7 @@ def load_pit(md: MarketData, cfg: dict, before: str | None) -> PitData:
                     ", ".join(unknown[:20]) + (" ..." if len(unknown) > 20 else ""))
     if not series or index.empty:
         raise MissingInput(f"no stored prices or no {INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
-    data = PitData(series, index, buckets)
+    data = PitData(series, index, buckets, _traded(md, series, before))
     if membership is not None:
         data.add_pit({}, membership)
     return data if before is None else cut(data, before)
@@ -137,7 +150,8 @@ def load_pit(md: MarketData, cfg: dict, before: str | None) -> PitData:
 def cut(data: PitData, before: str) -> PitData:
     """data without anything dated on or after `before`: series rows (a series left empty is dropped), index rows and membership rows."""
     series = {t: df.iloc[:n] for t, df in data.series.items() if (n := int(data.dates[t].searchsorted(before, side="left")))}
-    out = PitData(series, data.index[data.index.Date < before].reset_index(drop=True), data.buckets)
+    traded = {t: v[:len(series[t])] for t, v in data.traded.items() if t in series}
+    out = PitData(series, data.index[data.index.Date < before].reset_index(drop=True), data.buckets, traded)
     m = data.membership
     if m is not None:
         out.add_pit({}, type(m)(m.table[m.table.date < before].reset_index(drop=True), m.names, {d: n for d, n in m.holes.items() if d < before}))

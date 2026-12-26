@@ -45,6 +45,46 @@ def test_cash_flow_file_refused_by_name(tmp_path, text, match):
     assert str(p) in str(err.value)
 
 
+def test_a_flow_from_before_the_record_began_is_refused_unless_already_booked(tmp_path):
+    """N07: the opening cash is what was there on its day, so an earlier deposit was counted twice. A row booked before this rule can't be
+    taken out of the file (rows are append-only), so it never stops a sync, and a check without the record can't tell and says nothing."""
+    p = write(tmp_path, "f.csv", "date,type,amount_inr,note\n2026-08-31,DEPOSIT,5000,x\n2026-09-01,OPENING,300000,start\n2026-09-01,DEPOSIT,1,y\n")
+    with pytest.raises(ValueError, match="row 2: DEPOSIT of 2026-08-31 is before the OPENING row's 2026-09-01"):
+        inputs.read_cash_flows(p, {}, TODAY)
+    unchecked = inputs.read_cash_flows(p, None, TODAY)
+    assert len(unchecked) == 3 and inputs.read_cash_flows(p, {e.key: e for e in unchecked}, TODAY) == []
+
+
+def bought(day: str, qty: int, source: str = "FILL") -> Event:
+    return Event("live", "own", day, "Buy", f"B-{day}", {"ticker": "AAA", "qty": qty, "price": 10.0, "charges": 0.0, "cashDelta": 0.0}, source)
+
+
+def test_a_move_dated_before_the_shares_were_bought_is_refused(tmp_path):
+    """N07: the row's day only values the shares, so a wrong year was taken and valued at that year's price."""
+    book = Book("live")
+    for e in (bought("2026-09-07", 5), bought("2026-09-09", 5)):
+        book.apply(e)
+        book.close_session()
+
+    def read(rows: str):
+        return inputs.read_moves(write(tmp_path, "m.csv", "date,ticker,qty,to\n" + rows), book, lambda t, d: 10.0, {}, TODAY)
+
+    with pytest.raises(ValueError, match="row 2: 2025-09-08 is before the own part bought these AAA shares \\(2026-09-07\\)"):
+        read("2025-09-08,AAA,5,strategy\n")
+    assert len(read("2026-09-08,AAA,5,strategy\n2026-09-09,AAA,5,strategy\n")) == 2  # the oldest shares go first
+    with pytest.raises(ValueError, match="row 3: 2026-09-08 is before .*2026-09-09"):
+        read("2026-09-08,AAA,5,strategy\n2026-09-08,AAA,1,strategy\n")
+
+
+def test_a_move_dated_before_the_day_a_purchase_was_found_is_taken(tmp_path):
+    """The PC was off on the day of the purchase: the reconciliation books it a day later, and the move is dated the real day."""
+    book = Book("live")
+    book.apply(bought("2026-09-09", 5, "BROKER_AVG"))
+    book.close_session()
+    p = write(tmp_path, "m.csv", "date,ticker,qty,to\n2026-09-08,AAA,5,strategy\n")
+    assert len(inputs.read_moves(p, book, lambda t, d: 10.0, {}, TODAY)) == 1
+
+
 def test_changed_cash_flow_row_refused(tmp_path):
     p = write(tmp_path, "f.csv", "date,type,amount_inr,note\n2026-09-01,OPENING,300000,start\n")
     imported = {e.key: e for e in inputs.read_cash_flows(p, {}, TODAY)}

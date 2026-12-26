@@ -86,7 +86,11 @@ starts again with it.
    uv sync --frozen --project portfolio
    ```
 2. Fill `app/config/seed_positions.csv` with what you held before today (`ticker,qty,entry_date,entry_price`, from contract
-   notes) and add a `part` column with `own` on the rows that are yours and not the strategy's (default `strategy`). A holding
+   notes) and add a `part` column with `own` on the rows that are yours and not the strategy's (default `strategy`). The ticker is the
+   NSE symbol as it is today, in capitals (`TCS`, `M&M`, `BAJAJ-AUTO`; Angel One's `TCS-EQ` works too). The record can't take a seed
+   back, so the first sync refuses the file, naming the row, and books nothing when the market data store does not know a strategy
+   share or has no price of it in the last month (`HDFC`, merged away in 2023; put a suspended share in the `own` part), or when `entry_price` is more than twice, or less than half, every price since `entry_date` (your first buy). It books
+   and names a date with no trading session (`SEED_DATE`) and an own share the store does not know (`SEED_UNKNOWN`). A holding
    left out comes in as UNSEEDED in your own part at Angel One's average price; move it later if it is the strategy's
    (section 6).
 3. Put one `OPENING` row in `app/config/cash_flows.csv`: the strategy's cash on the first day.
@@ -150,9 +154,9 @@ name, so add a new row instead. A bad number, date or column is refused naming t
 
 | File | Columns | What it does |
 |---|---|---|
-| `app/config/cash_flows.csv` | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store |
+| `app/config/cash_flows.csv` | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store. A row dated before `OPENING` is refused (the opening cash holds that money). A `WITHDRAWAL` above the strategy's cash, after the day's trades and the file's other rows, is left out with a line and read again next sync |
 | `app/config/seed_positions.csv` | ticker, qty, entry_date, entry_price, part | First sync only |
-| `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves |
+| `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves. The date values the shares; one before they were bought is refused |
 | `<home>\inputs\corrections.csv` | trade_id, exit_price, exit_date | Fixes an ESTIMATED trade with the real price and date (trade_id as `journal.csv` shows it; for a short closed at expiry, the buy-back price) |
 | `<home>\inputs\notes.csv` | trade_id, notes, reason, tags | Your notes, shown in `journal.csv`; they change nothing in the record |
 
@@ -218,6 +222,8 @@ start.
 |---|---|---|
 | `MISSED_BUY` | Angel One holds more than the record and no fill explains it; booked at the price implied by Angel One's average (the day's close when that is not usable) | Nothing, or a correction if the price is wrong |
 | `MISSED_SELL` | Angel One holds fewer; booked as an ESTIMATED sale at the last known price | Add the real price in `corrections.csv` |
+| `SEED_DATE` | First sync: a seed row's `entry_date` had no trading session; booked as written | Nothing if the shares were allotted or came off the market; otherwise the tax term is off by those days |
+| `SEED_UNKNOWN` | First sync: an own seed row's ticker is no NSE share the store knows | Nothing for a share only BSE lists; otherwise the real holding came in as `UNSEEDED` beside it |
 | `UNSEEDED` | First sync: a holding the seed file did not name, booked in your own part | Move it with `moves.csv` if it is the strategy's |
 | `STORE_ACTION` | The store's split or bonus replaced a split the record had inferred from Angel One (INFERRED_SPLIT) | Nothing |
 | `AWAITING_CREDIT` | The record has a split or bonus Angel One has not credited yet (the depository takes a few days); nothing booked | Nothing; it settles when Angel One credits the shares |
@@ -250,7 +256,8 @@ A failed fetch makes the run partial, never half written: the next run catches u
 - **Exit 2 (busy):** another sync, live run or export holds `writer.lock`. Wait for it; the scheduled retry runs again.
 - **Exit 3 (gate):** the market data store is missing or its update holds it. Run `python -m marketdata update`, or wait.
 - **`verify` fails:** a row was changed by hand or the file is damaged. Every command refuses to write until it verifies.
-  With nothing running, copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
+  With nothing running, move `portfolio.sqlite-wal` and `portfolio.sqlite-shm` away when they are there (SQLite would write the old file's
+  last changes into the new one), copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
   next sync's holdings check brings back what changed since that backup as MISSED_BUY or MISSED_SELL lines (Angel One's
   tradebook shows only the day's own fills).
 - **`FAILED: tradebook` or `FAILED: holdings` in the digest:** the run is partial and skips the holdings check. The scheduled

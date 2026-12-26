@@ -8,7 +8,14 @@ from marketdata.storage.duckdb_store import DB_NAME, Store
 from tests.marketdata.fakes import FIRST, LAST
 from tests.marketdata.test_cli import build, env_for, run
 
-TRI_CSV = 'Date,Total Returns Index\n15 Dec 2026,"40,001.5"\n'
+TRI_CSV = 'Date,Total Returns Index\n14 Dec 2026,"40,001.5"\n'
+
+
+def tri_csv(home) -> str:
+    """A file import-tri takes: the store's own value of the day, a dividend more (it refuses one that does not fit the values around it)."""
+    with Store.open(home) as store:
+        value = store.tri("NIFTY 50", "2026-12-14", "2026-12-14").value.iloc[0]
+    return f'Date,Total Returns Index\n14 Dec 2026,"{value * 1.002:,.2f}"\n'
 
 
 def refuse(home) -> None:
@@ -39,7 +46,7 @@ def test_maintenance_writes_do_not_become_the_last_run(tmp_path, capsys):
     assert run(["check"], env, capsys)[0] == 1
 
     csv = tmp_path / "tri.csv"
-    csv.write_text(TRI_CSV, encoding="utf-8")
+    csv.write_text(tri_csv(home), encoding="utf-8")
     assert run(["import-tri", str(csv)], env, capsys)[0] == 0
     assert run(["clear-refusal", "smartapi"], env, capsys)[0] == 0
     code, out = run(["check"], env, capsys)

@@ -13,6 +13,7 @@ import bisect
 import io
 import json
 import logging
+import math
 import re
 import zipfile
 from collections.abc import Callable, Iterator
@@ -298,7 +299,7 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
             amount = face_value * percent / 100
         else:
             continue
-        if amount > 0:
+        if 0 < amount < math.inf:
             out.append(("dividend", amount))
     return out
 

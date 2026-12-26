@@ -35,7 +35,7 @@ file mid-run). Set `STRATEGY_HOME` to that folder; the SDK refuses a home inside
 STRATEGY_HOME\
   momentum_rotation\        the folder's name is the strategy's name
     strategy.py             exactly one Strategy subclass with that name; may import the folder's other modules
-    regime.py               (relative imports: from . import regime)
+    regime.py               (relative imports: from . import regime; never another strategy's)
     universe.csv            files the strategy reads live in its folder, so the code lock covers them
     settings\               the settings files backtests and HPO name (--settings regime_weekly); the daily run reads the copy
                             in RISK_HOME\values\ that account.json names
@@ -194,8 +194,8 @@ go out, the other strategies carry on) and the email names the check:
 | Code | Fails when |
 |---|---|
 | `DATA_NOT_READY` | the market data layer says the day is not complete |
-| `SECTION_ERROR` | a section raised, returned the wrong type, or a value that does not fit |
-| `SESSION_ERROR` | something outside the sections stopped the session |
+| `SECTION_ERROR` | a section raised, returned the wrong type, or a value that does not fit; or `ctx.state` holds a value that can't be saved (a numpy number, a date, NaN), named by its place |
+| `SESSION_ERROR` | something outside the sections stopped the session: in a daily run also a session past its 5 minutes, or code that ended its process |
 | `LOOKAHEAD` | a section was handed data after the run date |
 | `SHORT_HISTORY` | fewer sessions up to the day than the warm-up |
 | `CLOSE_NOT_LIVE` | a daily run plans orders at the close (it starts after the close) |
@@ -209,6 +209,10 @@ go out, the other strategies carry on) and the email names the check:
 | `MISSING_PRICE` | a stock an order needs has no price on the run date |
 | `MISSING_STOP` | a buy without a stop, or with a stop not below its price |
 | `EMPTY_DECISION` | a rebalance day ends with no orders and nothing held, and no `cash_reason` |
+
+The daily run gives each portfolio's strategy a process of its own, which ends after the session with every thread and process the strategy
+started. A strategy sees nothing of the run there but its context: market data, the calendar, its holdings, cash, NAV, room and memory. A
+`print` goes to the run's stderr. A backtest runs the strategy in its own process, so `os._exit` there ends the backtest.
 
 ## 11. Troubleshooting
 

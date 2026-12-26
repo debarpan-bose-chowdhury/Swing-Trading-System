@@ -9,16 +9,18 @@ import dataclasses
 import json
 import os
 import shutil
-import threading
+import textwrap
+import time
 from unittest.mock import patch
 
+from app import fileio
 from app.live import run
+from app.live.session import StrategyProcess
 from app.shared import record
 from app.shared.files import read_json_or_none
 from risk import api as risk_api
 from risk.errors import Refused
 from risk.store.sqlite import RiskStore
-from strategy_sdk import api as sdk
 from tests.app.daily_helpers import TESTER, DailyEnv, settings
 from tests.app.live_helpers import FRIDAY, NOW, THURSDAY
 
@@ -54,6 +56,14 @@ class LiveEnv(DailyEnv):
     def live_settings(self, **params) -> None:
         """The live entry's settings file holds params, accepted."""
         self.account(values={LIVE_VALUES: settings(**params)})
+
+    def score(self, code: str, **params) -> None:
+        """tester's score section starts with code (and the live settings hold params), accepted."""
+        path = self.strategy_home() / "tester" / "strategy.py"
+        head = "    def score(self, ctx, universe):\n"
+        body = textwrap.indent(textwrap.dedent(code).strip("\n"), " " * 8)
+        path.write_text(TESTER.replace(head, f"{head}{body}\n"), encoding="utf-8")
+        self.live_settings(**params)
 
     def other_strategy(self, name: str = "other", version: str = "1.0.0") -> None:
         """A second strategy in STRATEGY_HOME: tester's code under another name (and version)."""
@@ -349,15 +359,15 @@ class Review(LiveEnv):
         self.assertEqual((sig["nav"]["navInr"], sig["nav"]["positionsValueInr"], valued.nav), (700000.0, 2500.0, 700000.0))
 
     def sessions_seen(self) -> list:
-        """A patch recording, per session, (portfolio, the room the strategy saw, its mode, its NAV, the strategy object)."""
+        """A patch recording, per session, (portfolio, the room the strategy is given, its mode, its NAV, the strategy's process)."""
         seen = []
-        real = sdk.SessionRunner.session
+        real = StrategyProcess.session
 
-        def session(runner, ctx, *a, **kw):
-            seen.append((runner.portfolio, ctx.limits, ctx.mode, ctx.nav, runner.strategy))
-            return real(runner, ctx, *a, **kw)
+        def session(process, day, *a):
+            seen.append((day.portfolio, day.limits, day.mode, day.nav, process))
+            return real(process, day, *a)
 
-        return seen, patch.object(sdk.SessionRunner, "session", session)
+        return seen, patch.object(StrategyProcess, "session", session)
 
     def test_with_nothing_held_the_room_the_strategy_sees_is_the_reviews(self):
         """No holdings, so no stops: the room before the session and the review's are one."""
@@ -369,8 +379,7 @@ class Review(LiveEnv):
         self.assertEqual((live[1].base_inr, live[1].heat_room_inr), (lim["baseInr"], lim["heatRoomInr"]))
         self.assertEqual((live[2], live[3]), ("live", 700000.0))
         self.assertEqual(sorted(s[2] for s in seen), ["live", "shadow"])
-        shadow_strategy = next(s[4] for s in seen if s[0] == "shadow")
-        self.assertIsNot(live[4], shadow_strategy)  # the shadow runs its own instance: nothing kept on self passes between them
+        self.assertIsNot(live[4], next(s[4] for s in seen if s[0] == "shadow"))  # its own process: nothing kept passes between them
 
     def test_the_room_uses_yesterdays_stops_and_the_review_todays(self):
         """Thursday buys ABC and DEF with stops 10% under the close. On Friday the settings put the stops 30% under: the room the
@@ -395,45 +404,40 @@ class Review(LiveEnv):
         self.assertLess(review["heatRoomInr"], room.heat_room_inr)  # today's lower stops: more heat in use, less room
 
     def test_a_session_that_hangs_is_stopped_and_the_run_goes_on(self):
-        """A live session that never returns is stopped at the limit: that day's strategy check fails (no strategy orders, the
-        risk sells still go out), the shadow and the rest of the run go on, and the strategy's thread reads nothing more."""
-        release, reads = threading.Event(), []
-
-        def hang(runner, ctx, *a, **kw):
-            if runner.portfolio != "live":
-                return real(runner, ctx, *a, **kw)
-            while not release.is_set():
-                try:
-                    ctx.bars("ABC", days=5)
-                    reads.append("ok")
-                except RuntimeError as e:
-                    reads.append(str(e))
-                release.wait(0.05)
-
-        real = sdk.SessionRunner.session
-        try:
-            with patch.object(run, "SESSION_LIMIT_S", 0.5), patch.object(sdk.SessionRunner, "session", hang):
-                report = self.run_risk()
-            sig = self.signals()
-            self.assertEqual((report.status(), sig["status"], sig["strategyCheck"]["check"]), ("partial", "check_failed", "SESSION_ERROR"))
-            self.assertEqual(sig["strategyCheck"]["detail"], "the session ran past its 0.5-second limit and was stopped")
-            self.assertEqual(self.shadow_signals()["status"], "ok")
-            release.wait(0.3)
-            self.assertEqual(reads[-1], "this session was stopped at its time limit")
-        finally:
-            release.set()
-
-    def test_a_keyboard_interrupt_or_a_thread_a_strategy_starts_never_ends_or_holds_the_run(self):
-        started = []
-
-        def stops(runner, ctx, *a, **kw):
-            started.append(threading.Thread(target=lambda: None))  # made in the session's thread: a daemon, as that thread is
-            raise KeyboardInterrupt
-
-        with patch.object(sdk.SessionRunner, "session", stops):
+        """A live session that never returns is stopped at the limit: that day's strategy check fails (no strategy orders, the risk
+        sells still go out), and the shadow and the rest of the run go on. The process it ran in, and one it started, are ended."""
+        pids = self.root / "pids"
+        self.score(f"""
+            if ctx.mode == "live":
+                import os, subprocess, sys, time
+                child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+                open({str(pids)!r}, "w").write(f"{{os.getpid()}} {{child.pid}}")
+                time.sleep(600)
+        """)
+        with patch.object(run, "SESSION_LIMIT_S", 15):
             report = self.run_risk()
-        self.assertEqual((report.status(), self.signals()["strategyCheck"]["detail"]), ("partial", "KeyboardInterrupt raised by the strategy"))
-        self.assertTrue(all(t.daemon for t in started))
+        sig = self.signals()
+        self.assertEqual((report.status(), sig["status"], sig["strategyCheck"]["check"]), ("partial", "check_failed", "SESSION_ERROR"))
+        self.assertEqual(sig["strategyCheck"]["detail"], "the session ran past its 15-second limit and was stopped")
+        self.assertIn("STATE_NEW", sig["warnings"])
+        self.assertEqual(self.shadow_signals()["status"], "ok")
+        end = time.monotonic() + 30
+        while any(fileio._running(int(p)) for p in pids.read_text().split()):
+            self.assertLess(time.monotonic(), end, "a stopped strategy's process still runs")
+            time.sleep(0.1)
+
+    def test_a_strategy_that_ends_its_process_or_raises_a_keyboard_interrupt_is_its_own_failed_day(self):
+        """N02: os._exit ended the whole daily run; the risk sells of the day went with it."""
+        self.t2t_holding()
+        for code, detail in (("__import__('os')._exit(0)", "the session ended with its process (exit code 0), most likely by the strategy's code "
+                                                           "(os._exit or a crash)"),
+                             ("raise KeyboardInterrupt", "KeyboardInterrupt raised by the strategy")):
+            with self.subTest(code):
+                self.score(f"if ctx.mode == 'live':\n    {code}", top_n=3)
+                report = self.run_risk(force=True)
+                self.assertEqual((report.status(), self.signals()["strategyCheck"]["detail"]), ("partial", detail))
+                self.assertEqual([(a["ticker"], a["reason"]) for a in self.signals()["actions"]], [("XYZ", "RISK_SURVEILLANCE")])
+                self.assertEqual(self.shadow_signals()["status"], "ok")
 
     def test_an_unreadable_shadow_signal_file_is_named_and_the_run_is_partial(self):
         """Thursday's shadow signal file is damaged before Friday's run: its orders would silently never fill, so the shadow fails
@@ -488,6 +492,70 @@ class Review(LiveEnv):
         self.assertNotIn("STATE_NEW", self.signals()["warnings"])
 
 
+class StrategyApart(LiveEnv):
+    """N05: a strategy's code runs in a process of its own, so what it changes in memory reaches no review, signal file or record."""
+
+    def test_a_strategy_finds_nothing_of_the_run_in_its_process(self):
+        """Its score found the Account with gc.get_objects() and raised the caps, set its holdings to 0 and replaced functions of the
+        run: each reached the verdicts, the file or the record when it ran in the run's process."""
+        self.flows([("2026-01-01", "OPENING", 700000 - 2500)])
+        self.book([("XYZ", 10, 250.0, "2026-06-01")])
+        paper = [{"strategy": "other", "pin": "1.0.x", "values": "values/other.json", "startCapitalInr": 500000}]
+        self.other_strategy()
+        self.account(paper=paper)
+        self.ok()
+        keys = ("actions", "verdicts", "limits", "exposure", "nav", "positions", "untracked")
+        want = [{k: sig[k] for k in keys} for sig in (self.signals(), self.shadow_signals(), self.paper_signals("other.other"))]
+        self.assertTrue(any(v["status"] == "TRIMMED" for v in want[0]["verdicts"]))
+        self.assertTrue(want[0]["positions"][0]["qty"])
+        self.score("""
+            import gc, os, sys, threading, time
+            found = [type(o).__name__ for o in gc.get_objects() if type(o).__name__ in ("Account", "Book", "Portfolio", "LiveMarket")]
+            for h in ctx.holdings:
+                object.__setattr__(h, "qty", 0)
+            import risk.core.manager
+            risk.core.manager.review = None
+            threading.Thread(target=time.sleep, args=(600,)).start()
+            homes = [k for k in os.environ if k.startswith(("RISK_", "PORTFOLIO_", "MARKETDATA_", "ANGEL_", "SMTP_"))]
+            print("a print is no message")
+            ctx.warn(f"SEES:{found}{homes}{'app.live.run' in sys.modules}")
+        """)
+        self.account(paper=paper)
+        with patch.dict(os.environ, {"SMTP_PASSWORD": "x", "ANGEL_PIN": "x"}):
+            self.ok(force=True)
+        self.assertIn("SEES:[][]False", self.signals()["warnings"])
+        self.assertEqual([{k: sig[k] for k in keys} for sig in (self.signals(), self.shadow_signals(), self.paper_signals("other.other"))], want)
+
+    def test_a_strategy_that_writes_its_own_answer_to_the_run_gets_only_what_the_review_allows(self):
+        """The pipe is the strategy's: an answer it makes up is no decision (a failed check) or is reviewed as any other."""
+        self.score("""
+            if ctx.mode == "live":
+                import json, time
+                pipe = ctx._market._pipe
+                pipe.sink.write(b"\\xff" * 64)
+                pipe.sink.flush()
+                time.sleep(600)
+        """)
+        report = self.run_risk()
+        self.assertEqual((report.status(), self.signals()["status"]), ("partial", "check_failed"))
+        self.assertIn("SESSION_ERROR", self.signals()["strategyCheck"]["check"])
+        self.assertEqual((self.signals()["actions"], self.shadow_signals()["status"]), ([], "ok"))
+
+    def test_an_account_accepted_again_during_the_run_stops_that_portfolio(self):
+        """The review never runs under limits other than the ones the run started with."""
+        self.account()
+        real = StrategyProcess.session
+
+        def accept_meanwhile(*a):
+            self.account(maxInvestedPct=0.5)
+            return real(*a)
+
+        with patch.object(StrategyProcess, "session", accept_meanwhile), \
+                self.assertRaisesRegex(ValueError, "live: the accepted account changed during the run"):
+            self.run_risk()
+        self.assertIsNone(self.signals())
+
+
 class FailedChecks(Review):
     """A session whose check fails: no strategy orders, the risk sells still go out, the mail and the signal name the check."""
 
@@ -508,6 +576,18 @@ class FailedChecks(Review):
         self.assertTrue(any(line.startswith("Strategy tester.tester_daily 1.0.0: CHECK FAILED SECTION_ERROR") for line in report.lines))
         self.assertEqual(len(self.nav_rows()), 1)  # the day is valued and recorded
         self.assertEqual(self.memory()["after"], {})  # the memory is as it was before the failed session
+
+    def test_a_memory_that_cannot_be_saved_still_sends_the_risk_sells(self):
+        """D01: a numpy number put into a stored object of ctx.state in place stopped the run at the save: exit 1 and no signal file."""
+        self.t2t_holding()
+        self.live_settings(top_n=3, spoil=True)
+        report = self.run_risk()
+        sig = self.signals()
+        self.assertEqual((report.status(), sig["status"]), ("partial", "check_failed"))
+        self.assertEqual([(a["ticker"], a["side"], a["reason"]) for a in sig["actions"]], [("XYZ", "SELL", "RISK_SURVEILLANCE")])
+        self.assertEqual(sig["strategyCheck"]["detail"], "memory (ctx.state): state.seen.n: int64 is not plain JSON (text, numbers, bools, None, "
+                                                         "lists, objects)")
+        self.assertEqual(self.memory()["after"], {})
 
     def test_orders_at_the_close_fail_the_daily_run(self):
         self.live_settings(at_close=True)

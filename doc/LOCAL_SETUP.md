@@ -136,6 +136,11 @@ A day of `app.live.run` is done once it writes `signals/finished_<day>.json` in 
 signal files and the HTML page. If the run stops before that (killed, or the machine off), the next run of the day keeps the signal
 files already written and does the rest; `--force` reruns the whole day.
 
+The run works in a second Python process that the first waits for (`app/live/guard.py`), so Task Manager shows both, plus
+one for each portfolio's strategy until its session is over (`app/live/session.py`, [risk ADR 0014](risk/adr/0014-each-strategy-session-in-its-own-process.md)).
+A strategy that crashes, hangs or ends its process is that strategy's failed check (`SESSION_ERROR`). When the run's own process dies, the
+command exits 1 and mails a FAILED digest naming the signal files written before it ended. Ending the first process ends the others.
+
 Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` where a stage offers it (`--help` lists each stage's flags).
 Exit codes, and what to do for each: CLAUDE.md, [Exit codes](../CLAUDE.md#exit-codes).
 

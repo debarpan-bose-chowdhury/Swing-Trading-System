@@ -347,6 +347,7 @@ settings and cost model as used, the strategy's code fingerprint and the account
 | Session | One NSE trading day the engine simulates. |
 | As-of view (`View`) | What a strategy may read on a session: data cut at that session, its book, cash and open orders. |
 | Bucket | LargeCap, MidCap or SmallCap: the universe's size groups, each with its own strategy settings and costs. |
+| Traded value | The rupees traded in a stock on a day: that day's own close x volume, whatever came later. The strategy's `value`, the slippage's and the risk manager's average use it. Until 25 Dec 2026 a later demerger lowered it, so a backtest left out stocks the live run bought (N11); results of runs that hold or rank a demerged stock differ from older ones. |
 | Point-in-time (PIT) universe | Bucket membership as it was on each rebalance date, ranked by traded value from the market data store, dead names included. |
 | Today's names | The current bucket members applied to all of history (survivorship-biased). |
 | Overlay | A partial `backtest.json` deep-merged over the config (`--overlay`). |

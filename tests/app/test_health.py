@@ -57,9 +57,15 @@ class HealthEndpointTests(unittest.TestCase):
             self.assert_security_headers(response.headers)
 
     def test_main_requires_tls_cert_and_key(self) -> None:
-        with patch.dict(os.environ, {"PORT": "9000", "TLS_CERTFILE": "cert.pem"}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "TLS_CERTFILE and TLS_KEYFILE must be set for HTTPS"):
-                app_main.main()
+        """N03: a RuntimeError traceback; now one line on stderr saying what the command is and what to set, exit 1."""
+        env = {k: v for k, v in os.environ.items() if k not in ("TLS_CERTFILE", "TLS_KEYFILE")}
+        for given in ({}, {"TLS_CERTFILE": "cert.pem"}, {"TLS_KEYFILE": "key.pem"}):
+            with self.subTest(given):
+                done = subprocess.run([sys.executable, "-m", "app"], env=env | given, capture_output=True, text=True, timeout=60, check=False,
+                                      cwd=Path(app_main.__file__).resolve().parents[1])
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                (line,) = done.stderr.splitlines()
+                self.assertRegex(line, "^python -m app is the optional HTTPS health server.*set TLS_CERTFILE and TLS_KEYFILE")
 
     @patch("app.__main__.ssl.create_default_context")
     @patch("app.__main__.ThreadingHTTPServer")

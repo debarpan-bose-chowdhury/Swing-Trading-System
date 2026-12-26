@@ -456,9 +456,13 @@ def in_sample_start(strategy: str, overlays: list[str], locked: str, space, tuna
 def check_overlays(strategy: str, overlays: list[str], tunable: SwingTunable) -> None:
     """ValueError when with the overlays applied the strategy is not the study's (a study counts its lifetime tries under its
     strategy's name), the settings are invalid (the SDK checks every value against its declaration and the strategy's own
-    checks), or a tie's settings hold different values (the study's starting point would be ambiguous). An overlay that changes
+    checks), or a tie's settings hold different values (the study's starting point would be ambiguous), or window.start or
+    window.end is set (a study picks its own days, so either was dropped without a word). An overlay that changes
     where the holdout is is refused by backtest.run.load_config. An unknown tuned setting is refused by the study's space."""
     cfg = backtest_run.load_config(overlays)  # refuses an overlay that moves the holdout
+    if window := [f"window.{k} {v}" for k, v in cfg["window"].items() if k in ("start", "end") and v is not None]:
+        raise ValueError(f"{strategy}: {' and '.join(window)}: a study can't use a window; its tries run from the strategy's first ready day to "
+                         "the day before the holdout start. Take it out of the study's overlays (or backtest.json)")
     if cfg["strategy"]["name"] != strategy:
         raise ValueError(f"{strategy}: the overlays run the strategy {cfg['strategy']['name']!r}; a study's strategy is the name of the "
                          "strategy its overlays run (they choose its settings)")

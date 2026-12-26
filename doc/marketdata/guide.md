@@ -112,7 +112,13 @@ md import-tri <path to the CSV>
 ```
 
 The CSV needs a `Date` column and a `Total Returns Index` or `Close` column. A file with an unreadable date, a missing or
-non-positive close, or two different closes on one date (an exact repeated row is dropped) is refused and nothing is stored.
+non-positive close, or two different closes on one date (an exact repeated row is dropped) is refused and nothing is stored. So is
+one that is not the index's total return: a price index file (`Open`, `High`, `Low` and `Close`, or the price index's own values),
+an `Index Name` other than the one asked for (`--name`, default `NIFTY 50`), a date after today, a value out of line with the price
+index of that day, a jump of over 35% between neighbouring days (the store's included), or a change between neighbouring days that is
+not the price index's plus dividends (more than 0.02% below it or 0.5% above): a wrong, rounded or misdated value, or another index's.
+A file with no stored value within 12 days of it whose values are all off by one factor can't be told: compare its first value with
+the site's.
 A backtest run refuses a TRI with a gap of more than 5 sessions inside its span.
 
 Check the result:
@@ -153,7 +159,8 @@ md status --json  the same, for a program
 ```
 
 `check` exits 0 when the newest final session is stored and the last run was ok or partial, 3 when the store is behind or
-the history needs a backfill (each line names the command that fixes it), and 1 when the last run failed.
+the history needs a backfill (each line names the command that fixes it), and 1 when the last run failed or an
+entry you stored with `add-action` can't be right (section 8a's rules: `Wrong entry`).
 
 `status` also lists the sources skipped after a refused SmartAPI login. Fix the credentials, then let the next run try again:
 
@@ -213,7 +220,23 @@ md add-action SYMBOL 2026-04-30 demerger        the ratio is measured from the s
 md add-action SYMBOL 2026-04-30 split 1.5       new shares for each old one; also bonus, and dividend with Rs a share
 ```
 
-Its source is `owner`, which nothing replaces. A stored split or bonus of that day goes.
+Its source is `owner`, which nothing replaces. A stored split or bonus of that day goes. An entry that can't be right is refused with one
+line and exit 1, and nothing is written:
+
+- a day that is no trading session (special sessions, such as Sunday 2026-02-01, are sessions), after the last stored session, or with
+  no stored price of the stock before it;
+- a size that is no finite number, or a ratio that changes nothing (1); a bonus below 1 (a consolidation is a `split` below 1, 0.1 for 10:1);
+- a split beyond 1000 to 1 either way, or a bonus or demerger beyond 100. The widest real ones of 2007 to 2026 are a 1000:1 consolidation,
+  1:100 splits of gold funds, a bonus of 23 and a demerger of 20;
+- a dividend at or above the last close before the ex-date (AURUM's Rs 974 on a close of Rs 985.65 is taken);
+- a split, bonus or demerger the stored prices don't show: from the last close before the day to that day's prices (the next day it
+  traded, when it did not) they must move at least half the way to the ratio, and not half as far again past it, and lie
+  within a factor of 1.5 of it (a 10-for-1 split typed as 100, or one of 5 typed as 10, is refused). An entry for something
+  that never happened would move every earlier price, and hide a stop sale that is due. A few true ones don't show (32 of the 1,580 stored):
+  check the company's notice, then add `--confirm`. A split and a bonus of one day go in as one split, their ratios multiplied (EASEMYTRIP
+  2022-11-21: a 1:2 split and a 3:1 bonus, `split 8`), since an entry replaces the day's other split or bonus.
+
+An entry stored before these rules is named by `md check` and `md status` (`Wrong entry`); storing a right one for the stock drops it.
 
 ## 9. Where to look when something is wrong
 

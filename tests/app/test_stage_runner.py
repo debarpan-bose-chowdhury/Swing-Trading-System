@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 from app.cli import Gate
 from app.live import common as live_common
+from app.live import run as live_run
 from app.stage import IST
 from portfolio.api import Busy as RecordBusy
 from tests.pids import dead_pid
@@ -30,13 +31,15 @@ SHIPPED = ["config.json", "costs.json", "live.json", "indices.json", "cash_flows
 
 
 def main(module: str, *argv: str, now: datetime | None = None) -> tuple[int, str, str]:
-    """Run `python -m module argv` in this process: (exit code, stdout, stderr)."""
+    """Run `python -m module argv` in this process: (exit code, stdout, stderr). The daily run's work runs here too, not in the second
+    process app.live.guard starts (tests/app/test_live_guard.py)."""
     out, err = io.StringIO(), io.StringIO()
     with contextlib.ExitStack() as stack:
         stack.enter_context(warnings.catch_warnings())
         warnings.filterwarnings("ignore", r".* found in sys.modules after import of package", RuntimeWarning)  # runpy re-runs the module
         stack.enter_context(patch.object(sys, "argv", [module, *argv]))
         stack.enter_context(patch("app.shared.mailer.send"))
+        stack.enter_context(patch("app.live.guard.supervise", lambda: live_common.run_stage("run", live_run.run, check_config=live_run.check_config)))
         if now:
             stack.enter_context(patch("app.stage.datetime")).now.return_value = now
         stack.enter_context(contextlib.redirect_stdout(out))

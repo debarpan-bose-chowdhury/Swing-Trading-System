@@ -11,10 +11,13 @@ INDEX_KEY = "NSEI"  # the benchmark's key in the data hash ("^NSEI") and the ind
 
 
 class PitData:
-    """All tickers' history in memory. `series` maps symbol -> frame (Date as ISO text, ascending); `index` is the benchmark."""
+    """All tickers' history in memory. `series` maps symbol -> frame (Date as ISO text, ascending); `index` is the benchmark. `traded`
+    maps a stock with a demerger to its rupees traded, one per row of its frame: a demerger lowers the earlier closes and leaves the
+    volumes, so there Close x Volume is less than what was traded (N11). Every other stock's is Close x Volume."""
 
-    def __init__(self, series: dict[str, pd.DataFrame], index: pd.DataFrame, buckets: dict[str, list[str]]):
-        self.series, self.index, self.buckets = series, index, buckets
+    def __init__(self, series: dict[str, pd.DataFrame], index: pd.DataFrame, buckets: dict[str, list[str]],
+                 traded: dict[str, np.ndarray] | None = None):
+        self.series, self.index, self.buckets, self.traded = series, index, buckets, traded or {}
         self.membership = None  # set by add_pit: a point-in-time universe instead of the static buckets
         self._static = {b: set(s) for b, s in buckets.items()}
         self._reindex()
@@ -60,12 +63,19 @@ class PitData:
         row = self.index[self.index.Date == asof]
         return float(row.Close.iloc[0]) if len(row) else None
 
+    def traded_value(self, key: str) -> np.ndarray:
+        """The rupees traded of `key` on each of its rows, as they were on the day (no later action changes them)."""
+        if key in self.traded:
+            return self.traded[key]
+        close, volume = (self.series[key][c].to_numpy(dtype=float, na_value=np.nan) for c in ("Close", "Volume"))
+        return close * volume
+
     def panels(self) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """Date-by-ticker AdjClose and traded value (raw Close x Volume) over the whole history, built once."""
+        """Date-by-ticker AdjClose and traded value (traded_value) over the whole history, built once."""
         if self._panels is None:
             idx = lambda df: pd.DatetimeIndex(df.Date)
             adj = pd.DataFrame({k: pd.Series(df.AdjClose.to_numpy(float), index=idx(df)) for k, df in self.series.items()}).sort_index()
-            value = pd.DataFrame({k: pd.Series((df.Close * df.Volume).to_numpy(float), index=idx(df)) for k, df in self.series.items()}).sort_index()
+            value = pd.DataFrame({k: pd.Series(self.traded_value(k), index=idx(df)) for k, df in self.series.items()}).sort_index()
             self._panels = (adj, value)
         return self._panels
 
@@ -77,4 +87,7 @@ class PitData:
         for key, df in sorted({**self.series, "^" + INDEX_KEY: self.index}.items()):
             h.update(key.encode())
             h.update(pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes())
+        for key, value in sorted(self.traded.items()):
+            h.update(key.encode())
+            h.update(value.tobytes())
         return h.hexdigest()

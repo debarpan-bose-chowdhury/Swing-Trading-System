@@ -99,19 +99,25 @@ def check_stage(component: Component, stage: str, check_config: Callable[[dict, 
     return 0
 
 
-def run_stage(component: Component, stage: str, run: Callable, argv: list[str] | None = None,
-              extra_args: Callable[[argparse.ArgumentParser], None] | None = None,
-              check_config: Callable[[dict, datetime], None] | None = None,
-              read_only: Callable[[argparse.Namespace], bool] | None = None) -> None:
-    """Parse argv, then `--check` or run the stage. `extra_args(parser)` adds the stage's flags; `check_config(cfg, now)` is what
-    `--check` adds for this stage; `read_only(args)` true means a run that writes nothing: no log file, lock, status or digest."""
+def arguments(component: Component, stage: str, argv: list[str] | None = None,
+              extra_args: Callable[[argparse.ArgumentParser], None] | None = None) -> argparse.Namespace:
+    """argv parsed with the flags every stage of the package has and the stage's own (extra_args); a usage error exits 1, --help 0."""
     p = parser(f"app.{component.name}.{stage}")
     p.add_argument("--check", action="store_true", help="check the config and the stage's inputs only: no network, lock, log file or writes")
     if component.force:
         p.add_argument("--force", action="store_true", help="supersede the output this run would otherwise leave alone")
     if extra_args:
         extra_args(p)
-    args = p.parse_args(sys.argv[1:] if argv is None else argv)
+    return p.parse_args(sys.argv[1:] if argv is None else argv)
+
+
+def run_stage(component: Component, stage: str, run: Callable, argv: list[str] | None = None,
+              extra_args: Callable[[argparse.ArgumentParser], None] | None = None,
+              check_config: Callable[[dict, datetime], None] | None = None,
+              read_only: Callable[[argparse.Namespace], bool] | None = None) -> None:
+    """Parse argv, then `--check` or run the stage. `extra_args(parser)` adds the stage's flags; `check_config(cfg, now)` is what
+    `--check` adds for this stage; `read_only(args)` true means a run that writes nothing: no log file, lock, status or digest."""
+    args = arguments(component, stage, argv, extra_args)
     if args.check:
         sys.exit(check_stage(component, stage, check_config))
 
@@ -150,6 +156,19 @@ def run_stage(component: Component, stage: str, run: Callable, argv: list[str] |
         sys.exit(exit_code(busy))
     if report is not None and report.error:
         sys.exit(FAILED)
+
+
+def report_failure(component: Component, stage: str, report: object) -> None:
+    """Log, record and mail a run of the stage that could not do so itself (its process ended): report holds its error. The run lock is
+    taken as a run takes it, so a dead run's is cleared; when another run holds it already, that run's status and digest stand."""
+    cfg = component.load_config(stage)
+    log = _logger(component, stage, datetime.now(IST), component.logs(cfg))
+    log.error("%s failed: %s", stage, report.error)
+    try:
+        with component.lock(cfg):
+            _finish(component, cfg, report, log)
+    except Busy as busy:
+        log.error("%s", busy)
 
 
 def _finish(component: Component, cfg: dict, report: object, log: logging.Logger) -> None:

@@ -378,6 +378,14 @@ class TestSwingAdapter(SwingWorld):
             with pytest.raises(ValueError, match="moved.json: evaluation.holdoutFile: an overlay can't move the holdout"):
                 refused()
 
+    def test_an_overlay_cannot_set_the_window(self):
+        """N12: window.start and window.end were dropped without a word, and the study ran from the first ready day all the same."""
+        for window, named in (({"start": "2021-01-01"}, "window.start 2021-01-01"), ({"end": "2022-01-03"}, "window.end 2022-01-03"),
+                              ({"start": "2021-01-01", "end": "2022-01-03"}, "window.start 2021-01-01 and window.end 2022-01-03")):
+            with self.subTest(window), pytest.raises(ValueError, match=f"{STRATEGY}: {named}: a study can't use a window"):
+                check_overlays(STRATEGY, [MONTHLY_OVERLAY, self.overlay("w", {"window": window})], SwingTunable({}))
+        check_overlays(STRATEGY, [self.overlay("w", {"window": {"start": None}})], SwingTunable({}))
+
     def test_the_study_s_strategy_is_the_strategy_its_overlays_run(self):
         """A study counts its tries under the strategy's name; overlays that run another strategy are refused, a label is not."""
         other = self.overlay("other", {"strategy": {"name": "other"}})

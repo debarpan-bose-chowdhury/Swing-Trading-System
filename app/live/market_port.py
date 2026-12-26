@@ -3,7 +3,8 @@ bulk and kept for the day, so the live, shadow and paper strategies share one da
 
 What it gives is what a backtest's port gives (backtest.engine.sdk_strategy.PitMarket), so a strategy decides alike in both:
 - prices: open, high, low, close split-adjusted; adj_close total-adjusted (dividends too); volume split-adjusted and rounded to
-  whole shares; value = close x volume (the traded value the backtest's point-in-time data builds);
+  whole shares; value = close x volume (the traded value the backtest's point-in-time data builds), the raw ones for a stock with
+  a demerger, which lowers the earlier closes and not the volumes (N11);
 - each stock's own bars with those six fields;
 - one index, NIFTY 50 (the benchmark a backtest loads; another name is refused, so a strategy never reads an index live that its
   backtests could not), its rows without a close left out, and each run of at most INDEX_MAX_GAP trading days without a row
@@ -34,7 +35,7 @@ FIELDS = ("open", "high", "low", "close", "volume", "adj_close")
 INDEX_NAME = "NIFTY 50"
 INDEX_MAX_GAP = 5  # the backtest's BENCHMARK_MAX_GAP (backtest.data): tests/app/test_live_market_port.py checks they agree
 UNIVERSE_KIND = "cap_buckets"
-_EMPTY = pd.DataFrame({f: pd.Series(dtype=float) for f in FIELDS}, index=pd.Index([], dtype=object))
+_EMPTY = pd.DataFrame({f: pd.Series(dtype=float) for f in (*FIELDS, "value")}, index=pd.Index([], dtype=object))
 
 
 class LiveMarket:
@@ -68,12 +69,17 @@ class LiveMarket:
         self.loads += 1
         split = self.view.bars(need, start, self.day, adjust="splits")
         total = self.view.panel("close", need, start, self.day, adjust="total")
+        acts = self.view.actions(need, start)
+        demerged = sorted(set(acts.symbol[acts.kind == "demerger"]))
+        raw = self.view.bars(demerged, start, self.day, adjust="raw") if demerged else None
         for t, rows in split.groupby("symbol", sort=False):
             days = pd.Index(rows.date.to_numpy(str), dtype=object)
             adj = total[t].reindex(days).to_numpy(float) if t in total.columns else np.full(len(days), np.nan)
             self._frames[t] = pd.DataFrame({"open": rows.open.to_numpy(float), "high": rows.high.to_numpy(float),
                                             "low": rows.low.to_numpy(float), "close": rows.close.to_numpy(float),
                                             "volume": np.rint(rows.volume.to_numpy(float)), "adj_close": adj}, index=days)
+            own = raw[raw.symbol == t] if t in demerged else self._frames[t]
+            self._frames[t]["value"] = own.close.to_numpy(float) * own.volume.to_numpy(float)
         for t in need:
             self._frames.setdefault(t, _EMPTY)
             self._from[t] = start
@@ -98,13 +104,13 @@ class LiveMarket:
         self._load(names, start)
         frames = [self._span(self._frames[t], start, end) for t in names]
         days = pd.Index(self._sessions(start, end, frames), dtype=object)
-        cols = {t: (f["close"] * f["volume"] if field_name == "value" else f[field_name]).reindex(days) for t, f in zip(names, frames, strict=True)}
+        cols = {t: f[field_name].reindex(days) for t, f in zip(names, frames, strict=True)}
         return pd.DataFrame(cols, index=days, columns=names, dtype=float)
 
     def bars(self, ticker: str, start: str | None, end: str) -> pd.DataFrame:
         self._until(end, f"bars {ticker}")
         self._load([ticker], start)
-        return self._span(self._frames[ticker], start, end).copy()
+        return self._span(self._frames[ticker], start, end)[list(FIELDS)].copy()
 
     def index_closes(self, name: str, start: str | None, end: str) -> pd.Series:
         if name != INDEX_NAME:

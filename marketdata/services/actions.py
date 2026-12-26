@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from marketdata.config import orders
 from marketdata.core.adjust import NICE_RATIOS, TAPE_RULES, TAPE_SOURCE, clash_text, first_per_kind
-from marketdata.core.models import Action
+from marketdata.core.models import OWNER_SOURCE, Action
 from marketdata.core.ports import CorporateActions
 from marketdata.core.validate import Rejection
 from marketdata.errors import NotPublished
@@ -35,7 +35,7 @@ NEAR_DAYS = 5  # calendar days a listed action may lie from the price break it e
 TWIN_DAYS = 15  # calendar days between two sources' dates of one event; a company's own equal dividends come a quarter apart
 LIQUID_INR = 1e7  # a day's traded value from which a move is asked about when there are thousands (backfill, recheck)
 MIN_DEMERGER = 1.03  # a price fall below this on the ex-date is the day's own move: the scheme took no value out
-NEWS_SOURCE, OWNER_SOURCE = "news", "owner"
+NEWS_SOURCE = "news"
 
 
 class Batch(NamedTuple):

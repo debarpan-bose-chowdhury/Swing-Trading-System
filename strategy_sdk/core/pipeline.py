@@ -28,7 +28,7 @@ import pandas as pd
 
 from strategy_sdk.core.checks import CODES, Checks
 from strategy_sdk.core.context import SessionContext
-from strategy_sdk.core.errors import LookaheadRefused, StrategyCheckFailed
+from strategy_sdk.core.errors import LookaheadRefused, StateInvalid, StrategyCheckFailed
 from strategy_sdk.core.strategy import Strategy
 from strategy_sdk.core.trace import Trail
 from strategy_sdk.core.types import Decision, ExitPlan, NoTradeBand, Order, Ranked, RunPlan, Target, Targets, Universe
@@ -47,7 +47,12 @@ def run_session(strategy: Strategy, ctx: SessionContext, data_status: str | None
     start = time.perf_counter()
     try:
         try:
-            return _run(strategy, ctx, data_status, checks, trail, durations, start)
+            decision = _run(strategy, ctx, data_status, checks, trail, durations, start)
+            try:
+                ctx.state.check()
+            except StateInvalid as e:  # changed in place, so no assignment refused it; found at the save it would cost the day's signal file
+                checks.fail("SECTION_ERROR", f"memory (ctx.state): {e}")
+            return decision
         except StrategyCheckFailed:
             raise
         except LookaheadRefused as e:

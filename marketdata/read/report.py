@@ -42,7 +42,7 @@ def health(cfg: dict, env: Mapping[str, str], now: datetime) -> Health:
 
 def verdict(h: Health) -> tuple[int, list[str]]:
     """(exit code, lines): 3 with no store, stale data or history not backfilled, or when the last run ended behind; 1 when the last run
-    failed (whatever else holds); else 0."""
+    failed or a stored owner entry can't be right (whatever else holds); else 0."""
     st = h.status
     if st is None:
         return GATE, [f"Missing: no market data store in {h.home}: run python -m marketdata backfill --from {h.cfg.get('historyStart')}"]
@@ -62,6 +62,9 @@ def verdict(h: Health) -> tuple[int, list[str]]:
     elif status == "behind":
         lines.append(f"Behind: the last run (run {run}) ended behind; python -m marketdata update says why")
         code = GATE
+    for entry in st.wrong_entries:
+        lines.append(f"Wrong entry: {entry}; store the right one with python -m marketdata add-action, which drops it")
+        code = FAILED
     if code == OK:
         lines.append(f"ok: stock bars stored through {st.newest_stored.get('bars')}, the newest final session is {st.newest_final}; last run {_run(st)}")
     return code, lines
