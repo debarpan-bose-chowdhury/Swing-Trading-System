@@ -141,9 +141,10 @@ def check_index(rows: pd.DataFrame, name: str, days: list[str]) -> tuple[pd.Data
 
 def index_step(run: Run, names: list[str], start: str | None = None, end: str | None = None) -> None:
     """Each index's sessions through end (default the newest final session): after its newest stored bar, or, from a backfill (start
-    given), every session from start it lacks. One fetch over the sessions wanted and one write per index. An index with nothing stored
-    needs a backfill (behind) unless start is given. A session no source gave is an index_missing issue, but the newest final session,
-    which may not be out yet: the next run asks again, and for the benchmark that is "behind", for another index a note."""
+    given), every session from start it lacks. One fetch over the sessions wanted, the sessions one source lacks asked of the next
+    (_index_bars), and one write per index. An index with nothing stored needs a backfill (behind) unless start is given. A session no
+    source gave is an index_missing issue, but the newest final session, which may not be out yet: the next run asks again, and for the
+    benchmark that is "behind", for another index a note."""
     order = run.order.get("indexBars")
     if not names or not order:
         return
@@ -163,16 +164,12 @@ def index_step(run: Run, names: list[str], start: str | None = None, end: str | 
         if not wanted:
             continue
         try:
-            got = run.router.fetch("indexBars", name, wanted[0], wanted[-1])
+            kept, rejections = _index_bars(run, name, wanted)
         except NotPublished:
             _lag(run, name, f"{wanted[0]} .. {wanted[-1]} not published yet", run.newest in wanted)
             continue
-        kept, bad = (None, [])
-        if got.data is not None and len(got.data):
-            kept, bad = check_index(got.data, name, run.calendar.sessions_between(day_before(wanted[0]), wanted[-1]))
-            kept = kept[kept.date.isin(wanted)]
         with run.write(None, data=kept is not None and not kept.empty) as w:
-            run.log_rejections(w, [*got.rejections, *bad])
+            run.log_rejections(w, rejections)
             if (kept is None or kept.empty) and wanted == [run.newest]:
                 _lag(run, name, f"{run.newest} not out yet", True)  # only the newest wanted: a lag, not a failure
                 continue
@@ -189,6 +186,34 @@ def index_step(run: Run, names: list[str], start: str | None = None, end: str | 
             _lag(run, name, f"{run.newest} not out yet", True)
     if failed:
         raise StepFailed(f"no source gave index bars for {', '.join(failed)}")
+
+
+def _index_bars(run: Run, name: str, wanted: list[str]) -> tuple[pd.DataFrame | None, list[Rejection]]:
+    """(wanted's checked bars, None when no source gave any row; the rejections). The first source to answer may lack some sessions, or
+    give a bad bar for one: the sources after it in the order are asked for the span of those. Not for the newest session, which may
+    not be out yet: the next run asks for it. NotPublished only when the first ask raises it."""
+    order, router, missing = run.order["indexBars"], run.router, wanted
+    frames, rejections = [], []
+    while missing:
+        try:
+            got = router.fetch("indexBars", name, missing[0], missing[-1])
+        except NotPublished:
+            if not frames:
+                raise
+            break
+        rejections += got.rejections
+        if got.data is None or not len(got.data):
+            break  # every source left was asked
+        kept, bad = check_index(got.data, name, run.calendar.sessions_between(day_before(missing[0]), missing[-1]))
+        rejections += bad
+        frames.append(kept[kept.date.isin(missing)])
+        missing = [d for d in missing if d not in set(kept.date) and d != run.newest]
+        later = order[order.index(got.source) + 1 :]
+        if not later:
+            break
+        router = run.router_for({"indexBars": later})
+    full = [f for f in frames if not f.empty]
+    return (pd.concat(full, ignore_index=True) if full else frames[0] if frames else None), rejections
 
 
 def _lag(run: Run, name: str, what: str, newest: bool) -> None:

@@ -86,6 +86,8 @@ to the next one, for what is still missing, when:
 - its circuit breaker is open, or it paused itself (a refused login);
 - its history starts after the date asked.
 
+Index bars are asked this way day by day: the sessions the first source lacks are asked of the ones after it.
+
 Rules that keep this safe:
 
 - **Retries.** A call is tried up to 3 times; after a failure it waits about 2 seconds, then about 4 (each ±25% jitter). "Not
@@ -240,7 +242,8 @@ with md.reading(): ...                        # many calls on one connection
 fetches every session since.
 
 calendar → symbol changes (NSE's symbol-change file once a week, run mark `symbolChanges`, and the manual map) → stock bars,
-one day at a time (each day's instrument list, listings, delistings and renames with its bars) →
+one day at a time (each day's instrument list, listings, delistings and renames with its bars; for the newest session, NSE's
+listing file and the stocks only the day's file names, as the listing file has no ETFs) →
 sample check → instruments (today's list) → market caps → index bars → corporate actions → surveillance lists → TRI →
 futures and options → health summary (and mail, when set).
 
