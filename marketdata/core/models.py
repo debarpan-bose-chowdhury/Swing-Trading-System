@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
 Kind = Literal["equity", "index", "future", "option"]
-ActionKind = Literal["split", "bonus", "dividend"]
+ActionKind = Literal["split", "bonus", "dividend", "demerger"]
 OptionType = Literal["CE", "PE"]
 KINDS = get_args(Kind)
 CONTRACT_KINDS = ("future", "option")  # the derivatives: their bars carry open_interest; each has an underlying
@@ -91,7 +91,9 @@ class Instrument:
 
 @dataclass(frozen=True)
 class Action:
-    """A corporate action. A split or bonus ratio is old shares to new shares (a 1:5 split is 5.0); a dividend has an amount a share."""
+    """A corporate action. A split or bonus ratio is new shares for each old one (a 1:5 split is 5.0); a dividend has an amount a share. A
+    demerger's ratio is the price before over the price after the business left (always above 1): the share count stays the same. A
+    source that only names a demerger leaves its ratio None, and the store measures it from the bars (services.actions.measured)."""
 
     symbol: str
     ex_date: str
@@ -107,6 +109,9 @@ class Action:
         if self.kind == "dividend":
             if self.ratio is not None or self.amount is None or self.amount <= 0:
                 raise ValueError(f"a dividend needs amount > 0 and no ratio: {self.symbol} {self.ex_date}")
+        elif self.kind == "demerger":
+            if self.amount is not None or not (self.ratio is None or self.ratio > 1):
+                raise ValueError(f"a demerger needs ratio > 1 (or None: not measured yet) and no amount: {self.symbol} {self.ex_date}")
         elif self.ratio is None or self.ratio <= 0 or self.amount is not None:
             raise ValueError(f"a {self.kind} needs ratio > 0 and no amount: {self.symbol} {self.ex_date}")
 

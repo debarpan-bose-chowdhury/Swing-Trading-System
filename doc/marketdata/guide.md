@@ -186,6 +186,35 @@ It asks every source, through the same code the update uses, for the same stocks
   evening's retries stop at 23:30, so run verify outside 20:30 to 23:30, or the next update waits for the next start-up,
   log-on or the next day's 20:30 run.
 
+## 8a. Splits, demergers and crashes
+
+A split that only the prices show is a guess: a 33% crash looks the same. The update stores one only when a source lists it, the news
+confirms it (`doc/news/guide.md`), or the move is 2.5 times or more and nobody calls it a crash (news ADR 0001). On the day a liquid stock moves over
+30% with nothing to explain it, the update asks the news what it was. Each answer is in the run's summary and in the issues.
+
+**A store filled before 25 December 2026** holds guesses made without this check. Once, outside 20:30 to 23:30:
+
+```
+md update                               migrates the store to schema 4
+md backfill --from 2009-10-17           adds the special sessions NSE's holiday list lacks, and missing index days
+md recheck-actions                      lists what it would change; writes nothing
+md recheck-actions --apply              writes it
+```
+
+`recheck-actions` takes some minutes: it reads NSE's list again from 2007 and asks the news about each liquid stock's guess that the
+list does not explain. Read its list first. A guess the news could not be asked about (`not asked: ...`) is kept and
+listed as `keep`; run the recheck again once the news answers. An action the portfolio has
+already recorded is not changed there; run `portfolio verify` and look at the next sync's lines.
+
+When no source has an action you know of:
+
+```
+md add-action SYMBOL 2026-04-30 demerger        the ratio is measured from the stored prices
+md add-action SYMBOL 2026-04-30 split 1.5       new shares for each old one; also bonus, and dividend with Rs a share
+```
+
+Its source is `owner`, which nothing replaces. A stored split or bonus of that day goes.
+
 ## 9. Where to look when something is wrong
 
 The scheduled task reports busy and behind to Task Scheduler as 0, because a restart can't fix either. So Task Scheduler's
@@ -193,7 +222,7 @@ The scheduled task reports busy and behind to Task Scheduler as 0, because a res
 
 1. **`md status`**: the verdict, the last run and why it is behind or failed.
 2. **The run log**, `<home>\logs\marketdata_<command>_<YYYY-MM-DD>.log` (one file per command and IST day, e.g.
-   `marketdata_update_2026-12-14.log`). `update`, `backfill`, `verify`, `import-tri` and `clear-refusal` append to theirs: a
+   `marketdata_update_2026-12-14.log`). `update`, `backfill`, `verify`, `import-tri`, `clear-refusal`, `recheck-actions` and `add-action` append to theirs: a
    "started" line, each step's start and end ("step dailyBars: started", "step dailyBars: done in 812 s"), a long pass's
    count of items started at most once a minute ("dailyBars: 1200 of 4747 (2012-07-03)"), the summary, the real exit code
    (and "reported to Task Scheduler as 0" when that differs), and the traceback of anything unexpected, which the console

@@ -11,7 +11,10 @@ Book-keeping rules (the old backtest ledger's, kept bit for bit; tests/backtest/
 - `held` counts the session's pending fills;
 - a Sell above `held` raises at apply when refuse_oversell is set (the backtest, as the old ledger's apply); otherwise (live) it is
   capped at settle, with an OVERSELL flag;
-- dividends, splits, bonus issues, moves, write-offs and corrections need settled positions: under PER_SESSION a pending fill makes
+- a demerger leaves the share count and lowers each lot's cost by its price ratio: the rest of the cost belongs to the new company's
+  shares, which the broker credits later (they join the own part as any holding not seen before). In the strategy part the value that
+  left is an external flow, so the return index does not read it as a loss;
+- dividends, splits, bonus issues, demergers, moves, write-offs and corrections need settled positions: under PER_SESSION a pending fill makes
   them raise (the old ledger's rule); under PER_FILL they close the session first (the live sync books a day's moves after its fills);
 - dividends and write-offs round cash at once under both policies; a write-off settles at once;
 - the own part holds no cash: its fills move shares only;
@@ -37,7 +40,7 @@ from portfolio.core.money import Rounding, cents
 
 ENTRY_SOURCE = {"FILL": "FILLS", "SIMULATED": "FILLS", "SEED": "SEED", "UNKNOWN": "UNKNOWN", "BROKER_AVG": "BROKER_AVG",
                 "ESTIMATED": "FILLS", "MANUAL": "FILLS", "STORE_ACTION": "FILLS", "CONVERTED": "FILLS"}
-SETTLED_KINDS = ("Dividend", "Split", "Bonus", "Move", "WriteOff", "Correct")
+SETTLED_KINDS = ("Dividend", "Split", "Bonus", "Demerger", "Move", "WriteOff", "Correct")
 # A reconciliation's fills (portfolio.core.reconcile) come after the day's real fills have settled, so they close the session
 # first, as a SETTLED kind does: the replay of the log then settles in the order the sync did.
 ADJUSTMENT_SOURCES = ("BROKER_AVG", "UNKNOWN", "ESTIMATED")
@@ -290,6 +293,21 @@ class Book:
 
     def _bonus(self, e: Event) -> list[str]:
         return self._scale(e, lambda lots, part: lotmod.bonus(lots, float(e.get("ratio")), e.day, f"{e.key}:{part}")[1])
+
+    def _demerger(self, e: Event) -> list[str]:
+        t, ratio = e.get("ticker"), float(e.get("ratio"))
+        for part in ("strategy", "own"):
+            p = self.position(t, part)
+            lots = [lot for lot in p.lots if lot.acquired < e.day] if p else []
+            if not lots:
+                continue
+            left = sum(lot.qty * lot.price for lot in lots) * (1 - 1 / ratio)  # the cost that goes to the new shares
+            for lot in lots:
+                lot.price /= ratio
+            p.avg -= left / p.qty
+            if part == "strategy":
+                self.flows.append((e.day, -sum(lot.qty for lot in lots) * float(e.get("valuePerShare"))))
+        return []
 
     def _cashflow(self, e: Event) -> list[str]:
         kind, amount = e.get("type"), float(e.get("amount"))

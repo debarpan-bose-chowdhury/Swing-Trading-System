@@ -81,7 +81,7 @@ def weekly(cfg: dict, cal: Calendar, asof: str, sig: dict, navs: pd.DataFrame, p
     opened = dict(zip(held.ticker, held.entry_date, strict=True))
     book = [{"ticker": p["ticker"], "entry_date": opened.get(p["ticker"], "UNKNOWN"), "avg": p["avgCostInr"], "close": p["closeInr"]}
             for p in sig["positions"]]
-    reports = tax.estimate(journal, cfg["tax"]["rates"], navs, book, asof)
+    reports = tax.estimate(journal, cfg["tax"]["rates"], navs, book, asof, stt_pct=cfg["costs"]["sttPct"])
     for year, rep in reports.items():
         write_json(risk / "reports" / f"tax_{year}.json", rep)
     cur = reports[tax.fy(asof)]

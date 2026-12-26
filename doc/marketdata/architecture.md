@@ -43,7 +43,7 @@ serve. The router checks a source instance against each port with `isinstance`.
 |---|---|---|
 | `DailyBars` | Raw open, high, low, close, volume and traded value per stock and day (`bars(day)` for the whole market, `history(symbol)` per stock) | `nse_files` (whole market), `smartapi`, `yahoo` |
 | `IndexBars` | Index open, high, low, close | `nse_files`, `smartapi`, `yahoo` |
-| `CorporateActions` | Splits, bonuses and dividends with ex-dates | `nse_files` (from `prev_close`), `nse_site`, `yahoo` |
+| `CorporateActions` | Splits, bonuses, dividends and demergers (no ratio) with ex-dates | `nse_files` (from `prev_close`), `nse_site`, `yahoo` |
 | `Instruments` | Symbol, ISIN, series, listing date, name | `nse_site`, `nse_files`, `smartapi` (scrip master) |
 | `SymbolChanges` | Renames listed by the source: old symbol, new symbol, the day the new one applies from | `nse_files` (NSE's `symbolchange.csv`) |
 | `MarketCaps` | Market cap per stock for one session | `nse_site` |
@@ -58,7 +58,8 @@ start, hourly budget) and the environment variables it needs (`credentials`). Th
 `DailyBars.whole_market` is true for a source that gives the whole market in one call. On a source that also serves
 `Instruments`, it also means the source can give a past day's instrument list, not only today's.
 
-Corporate actions count only what changes the number of ordinary shares. A bonus of preference shares, debentures or the like
+Splits, bonuses, dividends and demergers are kept (ADR 0007). A demerger changes no share count: it scales earlier prices, never volume.
+Splits and bonuses count only what changes the number of ordinary shares. A bonus of preference shares, debentures or the like
 (NSE's "Bonus Ncrps 4:1": non-convertible redeemable preference shares; also CRPS, "preference", "redeemable", "debenture", NCD) is
 not an equity bonus and gives no action: the bhavcopy showed no price jump on such ex-dates (TVSMOTOR, TVSHLTD, SIYSIL). A split
 and a bonus on one ex-date are kept as two actions and adjust by their product (AHCL 24 Apr 2026: split 5, bonus 2, a raw jump of
@@ -134,7 +135,7 @@ can sit side by side.
 |---|---|---|
 | `instruments` | `instrument_id` | kind (`equity`, `index`, `future`, `option`), segment, current symbol, underlying, expiry, strike, option type, lot and tick size, ISIN, series, name, listed, delisted, first seen |
 | `bars` | `instrument_id`, `date` | raw open, high, low, close, previous close, volume, value, open interest (empty for stocks), source, first seen |
-| `actions` | `instrument_id`, `ex_date`, `kind` | split, bonus or dividend: ratio or amount, source, first seen |
+| `actions` | `instrument_id`, `ex_date`, `kind` | split, bonus, dividend or demerger: ratio or amount, source, first seen |
 | `symbol_links` | `old`, `new`, `date` | renames: ISIN chains, NSE's symbol-change file, the manual map (source, refused, held and inferred flags) |
 | `market_caps` | `instrument_id`, `date` | market cap, source |
 | `calendar` | `date` | `trading`, `holiday` or `special` |

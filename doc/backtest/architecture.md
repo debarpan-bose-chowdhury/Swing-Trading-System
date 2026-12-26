@@ -250,7 +250,8 @@ strategy makes goes through the `View`, cut at the session; `pit.py`'s as-of vie
 Charges are Angel One's current rates for all years (`portfolio.core.charges`, rates in `app/config/costs.json`), labelled. Cash is rounded to paise per fill (ADR
 11). Tax is FIFO by sale date from `tax.schedule`, subtracted from the curve at each financial year's last simulated day;
 surcharge, loss carry-forward, 2018 grandfathering and dividend income tax are not modelled (labelled). Decisions use the pre-tax
-NAV, as live.
+NAV, as live. The gain is taken after STT, which the law does not allow as a cost, so the backtest's tax is slightly low; the live
+estimate adds STT back.
 
 ### Labels and warnings
 

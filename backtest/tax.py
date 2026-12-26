@@ -1,7 +1,8 @@
 """Post-tax overlay. Decisions run on the pre-tax NAV exactly as live does; this module only reads the fills afterwards.
 
 Lots are matched FIFO per ticker (the demat rule), by the portfolio core's reduce_fifo. Net P&L per lot piece = price difference less the buy and sell charges
-allocated to it, the same "net_pl" convention as the live trading journal (so STT is treated as deductible: slightly conservative).
+allocated to it, the same "net_pl" convention as the live trading journal (so STT is treated as deductible, which the law does not
+allow: the tax here is slightly too low; the live estimate, app.report.tax, adds it back).
 Rates come from the dated schedule in backtest.json by sale date. Within a financial year: short-term losses offset long-term
 gains, long-term losses offset nothing, the long-term exemption applies once per year (against the lowest-rate gains first),
 and tax = gains x the sale-date rates. The tax is deducted from the equity curve on the last simulated day of the financial year.

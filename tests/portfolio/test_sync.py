@@ -144,8 +144,8 @@ def test_first_sync_seeds_records_fills_and_reconciles(env):
     assert (r.status(), broker.logged_out, broker.calls) == ("ok", True, ["tradebook", "positions", "holdings", "funds"])
     assert {t: p.qty for t, p in b.positions("strategy").items()} == {"AAA": 10, "BBB": 5}
     assert {t: (p.qty, p.entry_source) for t, p in b.positions("own").items()} == {"BAJAJ-AUTO": (2, "SEED"), "CCC": (7, "UNKNOWN")}
-    charges = Charges(COSTS).total("BUY", 3 * 50.0 + 2 * 51.0)
-    assert b.cash == round(300000 - 252.0 - charges, 2)  # one charge for the two fills of one order; seeds move no cash
+    charges = Charges(COSTS).total("BUY", 3 * 50.0) + Charges(COSTS).total("BUY", 2 * 51.0)
+    assert b.cash == round(300000 - 252.0 - charges, 2)  # each order pays its own brokerage; seeds move no cash
     assert any(line.startswith("UNSEEDED CCC") for line in r.lines)
     assert (env.home / "snapshots" / f"holdings_{MON}.json").exists() and (env.home / "backups" / f"portfolio_{MON}.sqlite").exists()
     assert env.store.verify().ok

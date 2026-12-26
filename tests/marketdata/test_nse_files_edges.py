@@ -117,7 +117,7 @@ def test_tape_and_prev_close_disagree():
     acts = {a.symbol: a for a in contract.check_actions(src, "2024-01-15", "2024-01-31")}
     e = acts["EEE"]
     assert (e.ex_date, e.kind, e.ratio, e.source) == ("2024-01-16", "split", 4.0, "nse_prev_close"), "prev_close's date and ratio win"
-    assert acts["AAA"].source == "tape", "where they agree the tape's action is kept, on prev_close's date"
+    assert acts["AAA"].source == "nse_prev_close", "where NSE's prev_close shows it too, it is no guess from prices alone"
     note = [n for n in src.notes if n.startswith("EEE ")]
     assert len(note) == 1 and "using 2024-01-16" in note[0] and "using 4" in note[0]
 

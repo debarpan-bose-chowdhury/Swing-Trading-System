@@ -47,6 +47,7 @@ from marketdata.core.calendar import IST, STATUSES
 from marketdata.core.links import ISIN_SOURCE, combine, resolve
 from marketdata.core.models import BAR_COLS, CAP_COLS, KINDS, SURV_COLS, TRI_COLS, Action, Instrument, check_iso, check_kind, day_before, need_columns
 from marketdata.core.names import kept_links
+from marketdata.core.universe import FUND_ISIN
 from marketdata.errors import Busy
 from marketdata.storage import migrations
 from marketdata.storage.lock import WriterLock
@@ -159,15 +160,12 @@ def _same_issuer(a: str | None, b: str | None) -> bool:
     return _same_isin_prefix(a, b, 7)
 
 
-FUND_UNITS = "INF"  # the ISIN prefix of a mutual fund's units (ETFs among them)
-
-
 def _same_security(a: str | None, b: str | None) -> bool:
     """The first nine characters (_same_isin_prefix), but for a fund's units (INF) the fund house alone (the first seven): a fund's
     nine-character prefix is shared by its other schemes, and a scheme's ISIN changes on a merger or a plan change while its exchange
     symbol stays (ICICIGOLD, BSLNIFTY and 26 other ETFs on the 2007 fill), so under one symbol a new ISIN of the same fund house is
     the same ETF, not another security that needs its own symbol."""
-    if a is not None and b is not None and a.startswith(FUND_UNITS) and b.startswith(FUND_UNITS):
+    if a is not None and b is not None and a.startswith(FUND_ISIN) and b.startswith(FUND_ISIN):
         return _same_isin_prefix(a, b, 7)
     return _same_isin_prefix(a, b, 9)
 
@@ -1139,7 +1137,7 @@ class Writer:
                             f"{inst.symbol} ({inst.kind}) has the ISIN {inst.isin}, another security of the issuer of {idx.rows[iid]['symbol']}"
                             f" (id {iid}, ISIN {other}): give it its own symbol"
                         )
-                    if other is not None and inst.isin is not None and other.startswith(FUND_UNITS) and inst.isin.startswith(FUND_UNITS):
+                    if other is not None and inst.isin is not None and other.startswith(FUND_ISIN) and inst.isin.startswith(FUND_ISIN):
                         self._note(
                             "fund_house_changed",
                             f"{inst.symbol}: ISIN {other} (id {iid}) and now {inst.isin}, of another fund house: stored as a new instrument;"

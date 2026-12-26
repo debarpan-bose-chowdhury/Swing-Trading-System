@@ -299,9 +299,9 @@ def holdings(env: DayEnv, book: Book) -> list[Held]:
     return out
 
 
-def run_day(env: DayEnv, plan: Plan, book: Book, flows: list | None, warnings: list[str]) -> Day:
+def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
     """One portfolio's day: its NAV row, the room with yesterday's stops, the SDK session, the review with today's stops and the
-    schema-3 signal. flows: the external flows the NAV index leaves out (the live portfolio's; None for a simulated one)."""
+    schema-3 signal. The NAV index leaves out the book's external flows (a simulated portfolio's are only what a demerger took out)."""
     asof, account = env.asof, env.accepted.account
     saved = env.store.load(plan.portfolio, plan.loaded.name, plan.ref.label, plan.loaded.strategy.version, asof)
     held = holdings(env, book)
@@ -309,7 +309,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, flows: list | None, warnings: l
     navs = record.nav_history(book)
     prior = navs[navs.date < asof]
     prev = prior.iloc[-1] if len(prior) else None
-    flow = flow_between(flows, prev.date, asof) if flows is not None and prev is not None else 0.0
+    flow = flow_between(record.flows(book), prev.date, asof) if prev is not None else 0.0
     row, jump = nav_row(asof, float(sum(h.value for h in held)), book.cash, flow, prev)
     rules = bucket_rules(env.cfg)
     before = {t: s for t, s in saved.stops.items() if t in names}
@@ -514,7 +514,7 @@ def run_paper(env: DayEnv, plan: Plan, rec_id: str) -> tuple[Day, list[str]]:
     book = shadow.apply(env.cfg, env.md, env.asof, rec_id, warnings.append, name=plan.portfolio, folder=plan.folder)
     if opened is None:
         warnings.append(f"PAPER_STARTED:{plan.ref.start_capital_inr:.0f}")
-    return run_day(env, plan, book, None, warnings), lines
+    return run_day(env, plan, book, warnings), lines
 
 
 # --- the shadow --------------------------------------------------------------------------------------------------
@@ -524,7 +524,7 @@ def run_shadow(env: DayEnv, lead: Plan, live_book: Book, rec_id: str, start: boo
         shadow.seed(live_book, env.asof)
     warnings: list[str] = []
     book = shadow.apply(env.cfg, env.md, env.asof, rec_id, warnings.append)
-    day = run_day(env, shadow_plan(env.cfg, lead, env.accepted), book, None, warnings)
+    day = run_day(env, shadow_plan(env.cfg, lead, env.accepted), book, warnings)
     commit(env, day, f"{rec_id}-signal")
     lines = [f"Shadow warning: {w}" for w in day.signal["warnings"]] + [f"Shadow: {len(day.signal['actions'])} signals"]
     if day.signal["strategyCheck"] is not None:
@@ -672,7 +672,7 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     if env.market.carried:
         lines.append(f"Index gaps: {INDEX_NAME} had no close on {', '.join(env.market.carried)}; the previous close was used, as a backtest does")
     if done is None:
-        day = run_day(env, lead, live_book, record.flows(live_book), warnings)
+        day = run_day(env, lead, live_book, warnings)
         lines += go_live(lead, asof, rec_id, now, log)
         path, sig, rebalance = commit(env, day, rec_id), day.signal, day.rebalance  # the live run is done here: the shadow and paper never stop it
     else:  # an earlier run of the day wrote the live portfolio and stopped before it finished: keep it, do the rest

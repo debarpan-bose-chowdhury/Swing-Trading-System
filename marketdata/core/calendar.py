@@ -6,6 +6,12 @@ import pandas as pd
 
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
 STATUSES = ("trading", "holiday", "special")
+# Sessions NSE held on a weekend or a holiday that its holiday list doesn't carry (Budget days, disaster-recovery drills, Muhurat). A
+# backfill adds those of its range (services.reference.special_sessions_step).
+# The weekends are every one from 2007-09-22 to 2026-12-24 with a price file in NSE's archive (all asked on 2026-12-25).
+# shortcut: a hand-kept list, add a session NSE announces by circular; upgrade when NSE serves them as data.
+SPECIAL_SESSIONS = ("2009-10-17", "2010-02-06", "2012-01-07", "2012-03-03", "2012-04-28", "2012-09-08", "2013-05-11", "2014-03-22", "2015-02-28",
+                    "2020-02-01", "2024-01-20", "2024-03-02", "2024-05-18", "2025-02-01", "2025-10-21", "2026-02-01")  # fmt: skip
 
 
 class Calendar:

@@ -7,9 +7,8 @@ Conventions (one place, so the report, the verdict and xcheck agree):
   mean(daily return - rf / days) / std(daily return, ddof=1) x sqrt(days); Sortino divides by the downside deviation of the
   daily excess return (sqrt of the mean of min(0, excess) ** 2 over all days) instead; days = trading days per year
   (live.json evaluator.tradingDaysPerYear, 252). Every float is rounded to 6 decimals (evaluator.num), as the old report.
-- maxDrawdown comes from evaluator.perf (kept for agreement with the old report). perf compounds the daily returns, so the
-  first point of its curve is the NAV after the first daily return (the second NAV), and the running peak starts there, not at
-  the starting NAV: a drop on the first day from the starting NAV is missed (NAV 100, 95, 97 gives maxDrawdown 0, not -5%).
+- maxDrawdown comes from evaluator.perf: the largest fall from a running peak that starts at the starting NAV (NAV 100, 95, 97 gives
+  -5%).
 - maxDrawdownDays (here) and timeUnderWaterDays (evaluator.drawdown_days, the rule of the live drawdownDurationDays) are
   computed on the full NAV curve (starting NAV included), in calendar days, with one peak/recovery rule: a spell starts on the
   last date the curve stood at its running peak and ends on the first later date it is back at or above that peak (or the last

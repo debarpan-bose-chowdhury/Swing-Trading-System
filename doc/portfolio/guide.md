@@ -224,6 +224,7 @@ start.
 | `CREDIT_OVERDUE` | The same, still not credited after `actionGraceDays`; the ticker is held back and the sync is partial | Ask Angel One about the missing shares |
 | `AWAITING_STORE` | Angel One shows a new quantity at the same value (a split or bonus) and the store has no action for it yet; nothing booked | Nothing; the store usually catches up within days |
 | `INFERRED_SPLIT` | The store still had nothing after `actionGraceDays`, so a split at Angel One's ratio was booked (source BROKER_AVG); if the store later has the action, the sync replaces this one with it | Nothing; check the ratio if it looks odd |
+| `DEMERGER` | The stock went ex-demerger: part of its cost moved out, and the share count stayed. The new company's shares join your own part when Angel One credits them | For tax, use the cost split in the company's letter |
 | `UNPRICED` | A missing buy with no usable price; nothing booked | Look at the ticker |
 | `SELL_WITHOUT_SIGNAL` | A sale with no open sell order and more than your own part holds; the rest is booked from the strategy part | Move it back with `moves.csv` if it was yours |
 | `EXPIRED` | A contract reached its expiry; closed at Angel One's last price (0 if none) as an ESTIMATED trade | Add the settlement price in `corrections.csv` |
