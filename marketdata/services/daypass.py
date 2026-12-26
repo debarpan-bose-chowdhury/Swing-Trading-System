@@ -4,7 +4,9 @@ and renames linked on the day they happened (steps.store_instruments). A span ca
 backfilled; the backfill runs it over every session it lacks, the update over the sessions after its newest stored one.
 
 A past day's list comes from the whole-market instrument sources (each day's file); the newest final session's from the whole
-instruments order, whose first source may serve today's list only. With no list, the stored stocks listed that day are asked.
+instruments order, whose first source may serve today's list only, joined with that day's own file (the order's first list may leave
+ETFs out); when that file is not out, every stock with a bar the session before is asked too (one delisted that day logs one
+missing_all_sources). With no list, the stored stocks listed that day are asked.
 
 A session no source has any bar for, followed by one that has, is an issue (day_missing: a holiday the calendar lacks, most likely);
 empty sessions at the end fail the pass and are asked again next run, unless (backfill) the session after them has stored stock bars,
@@ -56,15 +58,45 @@ def listed_on(equity: pd.DataFrame, day: str) -> list[str]:
     return sorted(equity.symbol[(starts <= day) & (ends > day)])
 
 
-def _day_list(run: Run, past: Router | None, final: str, day: str) -> Fetched | None:
-    router = run.router if day == final else past
+def _fetch_list(router: Router | None, day: str) -> Fetched | None:
     if router is None or not router.order.get("instruments"):
         return None
     try:
-        got = router.fetch("instruments", day)
+        return router.fetch("instruments", day)
     except NotPublished:
         return None
-    return got
+
+
+def _day_list(run: Run, past: Router | None, final: str, day: str) -> tuple[Fetched | None, bool]:
+    """The day's instrument list, and whether the day's own file (past) answered. A past day's list comes from its own file. The
+    newest final session's comes from the whole instruments order, and its stocks are joined with that day's own file when it is
+    out: the first source may serve a listing that leaves some kinds out (NSE's EQUITY_L.csv lists no ETFs), and fetch_day_bars
+    keeps only the names on the list, so every ETF's bar was lost each newest session (Beast, 21-24 Dec 2026). A stock on both, by
+    symbol or ISIN (a rename's old symbol in the file, its new one on the site), keeps the order's record."""
+    own = _fetch_list(past, day)
+    has_own = own is not None and bool(own.data)
+    if day != final:
+        return own, has_own
+    got = _fetch_list(run.router, day)
+    notes = (got.rejections if got is not None else []) + (own.rejections if own is not None else [])
+    if not has_own:
+        if got is not None:
+            return Fetched(got.data, got.source, notes), False
+        return (Fetched(None, None, notes) if notes else None), False
+    if got is None or not got.data:
+        return Fetched(own.data, own.source, notes), True
+    stocks = [i for i in got.data if i.kind == "equity"]
+    named, isins = {i.symbol for i in stocks}, {i.isin for i in stocks if i.isin}
+    extra = [i for i in own.data if i.kind == "equity" and i.symbol not in named and not (i.isin and i.isin in isins)]
+    return Fetched(list(got.data) + extra, got.source, notes), True
+
+
+def _with_previous(names: list[str], listed: Fetched | None, equity: pd.DataFrame, previous: pd.DataFrame) -> list[str]:
+    """names and every stock with a bar the session before: the newest session asked without its own file. A stock whose ISIN the
+    list already names under another symbol (renamed today) is left out, so it is not asked under both."""
+    isins = {i.isin for i in listed.data if i.kind == "equity" and i.isin} if listed is not None and listed.data else set()
+    renamed = set(equity.symbol[equity["isin"].isin(isins)]) - set(names)  # a symbol two instruments share is a plain set member
+    return sorted(set(names) | (set(previous.symbol) - renamed))
 
 
 def _next_listed(run: Run, listed: str | None, day: str, skipped: set[str]) -> bool:
@@ -104,8 +136,10 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
             previous = rows[list(BAR_COLS)] if len(rows) else None
         if before is not None and not _next_listed(run, before_day, day, skipped):
             before = None  # days fills holes: a rename since then happened on a session between, not on this one
-        listed = _day_list(run, past, final, day)
+        listed, has_own = _day_list(run, past, final, day)
         names = sorted({i.symbol for i in listed.data if i.kind == "equity"}) if listed is not None and listed.data else listed_on(equity, day)
+        if day == final and not has_own and previous is not None:
+            names = _with_previous(names, listed, equity, previous)
         if update:
             alive = alive_symbols(run, equity, p, day) | (set(names) - set(equity.symbol))  # a stock the store doesn't hold yet is new
             for source in wrapped:

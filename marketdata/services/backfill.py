@@ -29,6 +29,7 @@ from marketdata.config import CalendarRef, SourceSet, load_env
 from marketdata.core.calendar import IST, Calendar
 from marketdata.core.models import day_before, next_day
 from marketdata.core.ports import CorporateActions, DailyBars
+from marketdata.core.universe import FUND_ISIN
 from marketdata.errors import Busy, NotPublished
 from marketdata.services import mailer, reference, steps, symbols
 from marketdata.services.actions import LIQUID_INR, fetch_actions, log_vetted, store_actions, vet
@@ -168,7 +169,7 @@ def bars_by_day(run: Run, start: str) -> None:
     if first > run.newest:
         return
     have = run.store.bar_dates(first, run.newest) | set(run.store.issues(first, kinds=["day_missing"]).date)
-    have -= refused_days(run, first)
+    have -= refused_days(run, first) | fundless_days(run, first)
     days = [d for d in run.calendar.sessions_between(day_before(first), run.newest) if d not in have]
     day_pass(run, days, run.router_for({"dailyBars": names}))
 
@@ -193,6 +194,17 @@ def refused_days(run: Run, first: str) -> set[str]:
     stored = run.store.bars([int(ids[s]) for s in set(wanted.symbol)], first, run.newest)
     have = set(zip(stored.symbol, stored.date, strict=True))
     return {d for s, d in zip(wanted.symbol, wanted.date, strict=True) if (s, d) not in have}
+
+
+def fundless_days(run: Run, first: str) -> set[str]:
+    """The sessions stored with stock bars but no fund's, though an earlier one from first on has some: funds trade every session, so
+    these were stored from a list without them (before Dec 2026 the newest session's was: EQUITY_L names no fund)."""
+    held = run.store.instruments("equity")
+    is_fund = held["isin"].astype(object).fillna("").astype(str).str.startswith(FUND_ISIN)
+    if not is_fund.any():
+        return set()
+    funds = run.store.bar_dates(first, run.newest, [int(i) for i in held.instrument_id[is_fund]])
+    return {d for d in run.store.bar_dates(first, run.newest) if d > min(funds)} - funds if funds else set()
 
 
 def reach_check(run: Run, start: str) -> None:

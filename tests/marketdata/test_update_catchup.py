@@ -2,6 +2,7 @@
 backfill-complete mark, the dormant-stock rule, corporate actions (the tape window, the per-stock fallback) and the index checks."""
 
 import math
+from dataclasses import replace
 
 import pandas as pd
 import pytest
@@ -57,7 +58,7 @@ def test_gap_caught_up_stores_a_stock_listed_and_delisted_inside_it(tmp_path, cf
     assert (r.status, r.sessions) == ("ok", ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"])
     assert stock_dates(store, BRIEF) == ["2026-12-09", "2026-12-10"]
     assert BRIEF in set(store.instruments("equity").symbol)
-    assert [a[0] for a in src["nse_files"].asked("instruments")] == r.sessions[:-1]  # each missed day's list; the newest from the site
+    assert [a[0] for a in src["nse_files"].asked("instruments")] == r.sessions  # each day's own file; the newest joins it with the site's
 
 
 def test_rename_inside_the_gap_linked_on_its_day(tmp_path, cfg):
@@ -375,3 +376,73 @@ def test_upsert_apart_on_the_store_leaves_out_only_the_refused_and_writes_nothin
         assert stored == {f"S{i:03d}" for i in range(40)}
     held = store.instruments("equity")
     assert len(held) == 42 and set(held[held.symbol.isin(["AAA", "BBB"])]["isin"]) == {"INE111A01011", "INE222B01012"}
+
+
+def test_the_newest_session_keeps_the_stocks_its_first_list_leaves_out(tmp_path, cfg):
+    """Beast, 21-24 Dec 2026: the newest session's names came from the site's listing alone (EQUITY_L.csv has no ETFs), and the day
+    pass keeps only the listed names, so every ETF's bar was dropped each day while status said ok. That day's own file is joined in."""
+    store, market, src = setup(tmp_path, ist("2026-12-14"))
+    site = src["nse_site"].instruments
+    left_out = {market.symbol(n, "2026-12-14") for n in (3, 4)}  # as an ETF is left out of EQUITY_L.csv
+    src["nse_site"].instruments = lambda as_of: [i for i in site(as_of) if i.symbol not in left_out]
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert r.status == "ok" and r.sessions[-1] == "2026-12-14"
+    for symbol in sorted(left_out):
+        assert "2026-12-14" in stock_dates(store, symbol), symbol
+
+
+def test_the_newest_sessions_joined_list_takes_a_renamed_stock_once(tmp_path, cfg):
+    """The day's file may still carry a rename's old symbol while the site's list has the new one (same ISIN): the joined list keeps
+    the site's record only, so the stock ends the day under its new symbol."""
+    store, _, src = setup(tmp_path, ist(RENAMED), through="2026-08-31")
+    files = src["nse_files"].instruments
+    src["nse_files"].instruments = lambda as_of: [replace(i, symbol=OLD) if i.symbol == NEW else i for i in files(as_of)]
+    r = run_update(cfg, ist(RENAMED), src, store, env={})
+    assert r.status == "ok" and r.sessions == [RENAMED]
+    held = store.instruments("equity")
+    assert held.symbol[held["isin"] == isin(3)].tolist() == [NEW]
+    assert RENAMED in stock_dates(store, NEW)
+
+
+def test_without_the_newest_days_file_every_stock_with_a_bar_before_is_asked(tmp_path, cfg):
+    """With the day's own file not out, a per-stock source fills the newest session: the stocks the site's list leaves out are still
+    asked, because they had a bar the session before."""
+    store, market, src = setup(tmp_path, ist("2026-12-08"))
+    site = src["nse_site"].instruments
+    left_out = market.symbol(4, "2026-12-08")
+    src["nse_site"].instruments = lambda as_of: [i for i in site(as_of) if i.symbol != left_out]
+    src["nse_files"].fail = raiser(NotPublished("nse_files", "not out"), "bars", "2026-12-08")
+    files = src["nse_files"].instruments
+    src["nse_files"].instruments = lambda as_of: [] if as_of == "2026-12-08" else files(as_of)
+    r = run_update(cfg, ist("2026-12-08"), src, store, env={})
+    assert r.sessions == ["2026-12-08"]
+    assert "2026-12-08" in stock_dates(store, left_out)
+
+
+def test_without_the_newest_days_file_a_stock_renamed_that_day_is_asked_once(tmp_path, cfg):
+    """No day's file on a rename's day: the stock had its bar the session before under its old symbol, and the site lists the new
+    one. It is asked under the new symbol only (both would store one instrument's day twice)."""
+    store, _, src = setup(tmp_path, ist(RENAMED), through="2026-08-31")
+    src["nse_files"].fail = raiser(NotPublished("nse_files", "not out"), "bars", RENAMED)
+    files = src["nse_files"].instruments
+    src["nse_files"].instruments = lambda as_of: [] if as_of == RENAMED else files(as_of)
+    r = run_update(cfg, ist(RENAMED), src, store, env={})
+    assert r.sessions == [RENAMED]
+    asked = {s for name in ("smartapi", "yahoo") for args in src[name].asked("bars") if args[0] == RENAMED for s in args[1]}
+    asked |= {args[0] for name in ("smartapi", "yahoo") for args in src[name].asked("history") if args[1] <= RENAMED <= args[2]}
+    assert NEW in asked and OLD not in asked
+    assert RENAMED in stock_dates(store, NEW)
+
+
+def test_without_the_newest_days_file_a_symbol_two_instruments_share_is_asked(tmp_path, cfg):
+    """Two stored instruments may share a symbol (GOLDBEES took a new ISIN at its split): the previous-session stocks are matched
+    by set, so such a symbol is asked like any other."""
+    store, _, src = setup(tmp_path, ist("2026-12-08"))
+    with store.hold(), write(store) as w:
+        w.upsert_instruments([Instrument(symbol="S05", kind="equity", isin="INF000X01019", series="EQ", listed="2026-01-01", delisted="2026-01-02")])
+    src["nse_files"].fail = raiser(NotPublished("nse_files", "not out"), "bars", "2026-12-08")
+    files = src["nse_files"].instruments
+    src["nse_files"].instruments = lambda as_of: [] if as_of == "2026-12-08" else files(as_of)
+    r = run_update(cfg, ist("2026-12-08"), src, store, env={})
+    assert r.sessions == ["2026-12-08"]
+    assert "2026-12-08" in stock_dates(store, "S05")
