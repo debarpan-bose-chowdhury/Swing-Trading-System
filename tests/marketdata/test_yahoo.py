@@ -377,3 +377,11 @@ def test_a_split_on_a_zero_volume_row_still_applies_to_the_rows_before_it():
     df = Yahoo(download=Download(answer)).history("SBIN", "2024-01-01", "2024-01-03")
     assert list(df.date) == ["2024-01-01", "2024-01-03"]
     assert list(df.close) == [200.0, 100.0] and list(df.volume) == [1000.0, 2000.0]
+
+
+def test_an_answer_without_a_volume_column_keeps_every_row():
+    """With no Volume column there is nothing to judge a filler row by, so every row stays (validation then rejects the null)."""
+    dates = ["2024-01-01", "2024-01-02"]
+    src = Yahoo(download=Download(lambda t, kw: grouped({x: frame(dates).drop(columns="Volume") for x in t})))
+    df = src.history("SBIN", "2024-01-01", "2024-01-02")
+    assert list(df.date) == dates and df.volume.isna().all()
