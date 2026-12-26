@@ -343,3 +343,37 @@ def test_recorded_download_reports_each_download_with_its_outcome():
     gone = logs_failure("OLD.NS", reason=UNSERVED)
     assert Yahoo(download=recorded_download(seen.append, gone)).history("OLD", "2024-01-01", "2024-01-03").empty
     assert [r.outcome for r in seen] == ["ok", "error", "no_data"]
+
+
+def test_a_zero_volume_stock_row_is_left_out_but_an_index_row_is_kept():
+    """Yahoo fills a session a stock didn't trade with a zero-volume row, not always at the last close (SHERVANI 321.75 against 305.70
+    on 24 Dec 2026): it is no bar, so it is left out of bars() and history(). An index's volume may be 0, so its rows stay."""
+    dates = ["2024-01-01", "2024-01-02", "2024-01-03"]
+
+    def answer(tickers, kw):
+        out = {}
+        for x in tickers:
+            f = frame(dates, close=[100.0, 105.0, 101.0])
+            f.loc[pd.Timestamp("2024-01-02"), "Volume"] = 0
+            out[x] = f
+        return grouped(out)
+
+    src = Yahoo(download=Download(answer))
+    assert list(src.bars("2024-01-02", ["SBIN"]).date) == []
+    assert list(src.history("SBIN", "2024-01-01", "2024-01-03").date) == ["2024-01-01", "2024-01-03"]
+    assert list(src.index_bars("NIFTY 50", "2024-01-01", "2024-01-03").date) == dates
+
+
+def test_a_split_on_a_zero_volume_row_still_applies_to_the_rows_before_it():
+    """Yahoo may record a split on a session the stock didn't trade: that row is left out, but its ratio still makes the rows
+    before it raw again."""
+    dates = ["2024-01-01", "2024-01-02", "2024-01-03"]
+
+    def answer(tickers, kw):
+        f = frame(dates, close=100.0, volume=2000, splits={"2024-01-02": 2.0})
+        f.loc[pd.Timestamp("2024-01-02"), "Volume"] = 0
+        return grouped(dict.fromkeys(tickers, f))
+
+    df = Yahoo(download=Download(answer)).history("SBIN", "2024-01-01", "2024-01-03")
+    assert list(df.date) == ["2024-01-01", "2024-01-03"]
+    assert list(df.close) == [200.0, 100.0] and list(df.volume) == [1000.0, 2000.0]

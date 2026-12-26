@@ -15,8 +15,10 @@ missing). recorded_download reports each download to a CallRecord sink (build_so
 Yahoo's prices and volumes are split-adjusted even with auto_adjust=False, so stock bars are made raw again: each download runs to
 today (no end), so every later split is seen; a row's Open, High, Low and Close are multiplied by the product of the split ratios
 (new shares per old; a consolidation's is below 1) whose ex-date is after the row's date, and its Volume divided by it (rounded to
-whole shares, kept float like the module's adjusted volumes); then rows are cut to [start, end]. Index bars are left as Yahoo gives
-them: an index has no splits.
+whole shares, kept float like the module's adjusted volumes); then rows are cut to [start, end]. A stock row with a volume of 0 is
+left out: Yahoo fills a session a stock didn't trade with a zero-volume row, mostly the last close but not always (SHERVANI 321.75
+against 305.70 on 24 Dec 2026), and storing it would make up a price; the stock is then missing from Yahoo for that session, as it is
+from NSE's file. Index bars are left as Yahoo gives them: an index has no splits, and its volume may be 0.
 
 Yahoo's dividends are on today's split-adjusted share basis; actions() turns each one back to the share basis of its own ex-date (the
 Action contract) by multiplying by every split after it (a split on the dividend's own ex-date is not applied: Yahoo's figure for
@@ -178,6 +180,16 @@ def _unsplit(d: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _traded(unsplit: pd.DataFrame, given: pd.DataFrame) -> pd.DataFrame:
+    """unsplit without the sessions whose volume Yahoo gave as 0: a session the stock didn't trade, which Yahoo fills (not a bar).
+    Dropped after _unsplit, so a split Yahoo records on such a row still applies to the rows before it; judged on Yahoo's own volume,
+    so a tiny volume that rounds to 0 once unsplit stays."""
+    if "Volume" not in given.columns:
+        return unsplit
+    idle = given.index[(pd.to_numeric(given["Volume"], errors="coerce") == 0).to_numpy()]
+    return unsplit[~unsplit.index.isin(idle)]
+
+
 class Yahoo:
     """DailyBars (per stock, 50 to a download), IndexBars and CorporateActions from Yahoo. download defaults to yfinance.download."""
 
@@ -225,7 +237,7 @@ class Yahoo:
         raw = self._fetch(list(tickers), start=start, end=next_day(last)) if index else self._fetch(list(tickers), start=start)
         frames = []
         for symbol, given in _per_ticker(raw, tickers):
-            answer = given if index else _unsplit(given)
+            answer = given if index else _traded(_unsplit(given), given)
             prices = [c for c in PRICE if c != "Volume" and c in answer.columns]
             d = answer.dropna(how="all", subset=prices) if prices else answer.iloc[0:0]
             out = pd.DataFrame({"symbol": symbol, "date": d.index.to_numpy(dtype=object)})
