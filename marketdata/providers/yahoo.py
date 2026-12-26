@@ -18,6 +18,9 @@ today (no end), so every later split is seen; a row's Open, High, Low and Close 
 whole shares, kept float like the module's adjusted volumes); then rows are cut to [start, end]. Index bars are left as Yahoo gives
 them: an index has no splits.
 
+A stock row with zero volume is left out: Yahoo fills a day the stock didn't trade with a flat bar, sometimes at a price it never had,
+where NSE's file has no row. The stock is then missing, as on any other source. An unknown volume is kept, and so is an index's zero.
+
 Yahoo's dividends are on today's split-adjusted share basis; actions() turns each one back to the share basis of its own ex-date (the
 Action contract) by multiplying by every split after it (a split on the dividend's own ex-date is not applied: Yahoo's figure for
 that day is already on the new basis). Splits are read up to today for that, whatever end is asked.
@@ -221,7 +224,8 @@ class Yahoo:
 
     # --- downloads ------------------------------------------------------------------------------------------------
     def _bars(self, tickers: dict[str, str], start: str, last: str, index: bool = False) -> pd.DataFrame:
-        """BAR_COLS from start to last. Stocks are downloaded to today and made raw (_unsplit); indices to last, as given."""
+        """BAR_COLS from start to last. Stocks are downloaded to today, made raw (_unsplit) and cut to the days they traded; indices to
+        last, as given."""
         raw = self._fetch(list(tickers), start=start, end=next_day(last)) if index else self._fetch(list(tickers), start=start)
         frames = []
         for symbol, given in _per_ticker(raw, tickers):
@@ -233,6 +237,8 @@ class Yahoo:
                 out[col] = pd.to_numeric(d[src], errors="coerce").to_numpy() if src in d.columns else float("nan")
             for col in ("prev_close", "value", "open_interest"):
                 out[col] = float("nan")
+            if not index:
+                out = out[out.volume != 0]  # after _unsplit, so a split on such a day still counts; an unknown (NaN) volume is kept
             frames.append(out[(out.date >= start) & (out.date <= last)].drop_duplicates("date", keep="last"))
         return _concat(frames)
 

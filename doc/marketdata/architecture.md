@@ -41,7 +41,7 @@ serve. The router checks a source instance against each port with `isinstance`.
 
 | Port | Gives | Sources that serve it |
 |---|---|---|
-| `DailyBars` | Raw open, high, low, close, volume and traded value per stock and day (`bars(day)` for the whole market, `history(symbol)` per stock) | `nse_files` (whole market), `smartapi`, `yahoo` |
+| `DailyBars` | Raw open, high, low, close, volume and traded value per stock and day (`bars(day)` for the whole market, `history(symbol)` per stock); a stock that didn't trade has no row (Yahoo's zero-volume filler is left out) | `nse_files` (whole market), `smartapi`, `yahoo` |
 | `IndexBars` | Index open, high, low, close | `nse_files`, `smartapi`, `yahoo` |
 | `CorporateActions` | Splits, bonuses, dividends and demergers (no ratio) with ex-dates | `nse_files` (from `prev_close`), `nse_site`, `yahoo` |
 | `Instruments` | Symbol, ISIN, series, listing date, name | `nse_site`, `nse_files`, `smartapi` (scrip master) |

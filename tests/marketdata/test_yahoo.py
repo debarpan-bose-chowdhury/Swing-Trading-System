@@ -200,6 +200,34 @@ def test_rows_without_prices_are_dropped():
     assert list(df.symbol) == ["A"]  # B's NaN row on the 3rd (another ticker's date) is not a bar
 
 
+def test_a_stock_row_with_zero_volume_is_left_out():
+    """Yahoo fills a day a stock didn't trade with a flat bar of no volume, sometimes at a price it never had (SHERVANI, 24 Dec 2026)."""
+    idle = frame(DAYS, close=321.75)
+    idle.loc[idle.index[1:2], "Volume"] = 0
+    dl = Download(lambda t, kw: grouped({"SBIN.NS": frame(DAYS), "IDLE.NS": idle}))
+    assert list(Yahoo(download=dl).bars("2024-01-02", ["SBIN", "IDLE"]).symbol) == ["SBIN"]
+    df = Yahoo(download=Download(lambda t, kw: grouped({"IDLE.NS": idle}))).history("IDLE", "2024-01-01", "2024-01-03")
+    assert list(df.date) == ["2024-01-01", "2024-01-03"]
+
+
+def test_a_stock_row_with_unknown_volume_is_kept():
+    unknown = frame(DAYS).assign(Volume=np.nan)
+    df = Yahoo(download=Download(lambda t, kw: grouped({"SBIN.NS": unknown}))).history("SBIN", "2024-01-01", "2024-01-03")
+    assert list(df.date) == DAYS and df.volume.isna().all()
+
+
+def test_a_split_on_a_day_without_trades_still_scales_the_rows_before_it():
+    d = frame(DAYS, close=300.0, volume=2000, splits={"2024-01-02": 2.0})
+    d.loc[d.index[1:2], "Volume"] = 0
+    df = Yahoo(download=Download(lambda t, kw: grouped({"SBIN.NS": d}))).history("SBIN", "2024-01-01", "2024-01-03")
+    assert list(df.date) == ["2024-01-01", "2024-01-03"] and list(df.close) == [600.0, 300.0] and list(df.volume) == [1000.0, 2000.0]
+
+
+def test_an_index_row_with_zero_volume_is_kept():
+    dl = Download(lambda t, kw: grouped({x: frame(DAYS, volume=0) for x in t}))
+    assert list(Yahoo(download=dl).index_bars("SENSEX", "2024-01-01", "2024-01-03").date) == DAYS
+
+
 def test_single_level_columns():
     df = Yahoo(download=Download(lambda t, kw: frame(DAYS, close=5.0))).history("SBIN", "2024-01-01", "2024-01-03")
     assert list(df.close) == [5.0, 5.0, 5.0]
