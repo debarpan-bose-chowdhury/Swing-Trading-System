@@ -114,7 +114,8 @@ class Guard(ShippedConfig):
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "run: check ok"), done.stderr)
         done = self.command("--check", RISK_HOME=str(self.root / "riskhome2"), HARD_EXIT="1")
         self.assertEqual((done.returncode, done.stdout), (1, ""))
-        self.assertIn("run: check FAILED: its process ended before the run did (exit code 0)", done.stderr)
+        self.assertIn("run: check FAILED: ", done.stderr)
+        self.assertIn("loading ended with its process (exit code 0)", done.stderr)
         self.assertEqual(tree(self.root / "app"), before)
 
     @pytest.mark.slow
