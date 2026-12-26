@@ -57,7 +57,7 @@ def test_gap_caught_up_stores_a_stock_listed_and_delisted_inside_it(tmp_path, cf
     assert (r.status, r.sessions) == ("ok", ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"])
     assert stock_dates(store, BRIEF) == ["2026-12-09", "2026-12-10"]
     assert BRIEF in set(store.instruments("equity").symbol)
-    assert [a[0] for a in src["nse_files"].asked("instruments")] == r.sessions[:-1]  # each missed day's list; the newest from the site
+    assert [a[0] for a in src["nse_files"].asked("instruments")] == r.sessions  # each day's list; the newest's adds to the site's, which has no funds
 
 
 def test_rename_inside_the_gap_linked_on_its_day(tmp_path, cfg):

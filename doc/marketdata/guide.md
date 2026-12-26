@@ -102,6 +102,8 @@ md backfill
   that symbol continues the same series. Another fund house's units under the symbol start a new series, with an issue
   `fund_house_changed`. A company's other security under one symbol is still refused (`instrument_refused`). A day whose bar
   was left out that way is asked again, once, by the next backfill.
+- A session stored without its ETFs (the newest session of every run before the fix of 26 Dec 2026, as NSE's listing file names
+  none) is asked again by the next backfill. So are index days a source lacked: each is asked of the next source in the order.
 
 Then the TRI. The backfill fetches its history from niftyindices.com, and each update then adds the new sessions. The site
 has two addresses for it: the one that answers is asked first from then on, and the log has a warning for each that failed,
