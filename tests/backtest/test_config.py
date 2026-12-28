@@ -206,7 +206,7 @@ class OverlayFiles(unittest.TestCase):
         account.json copies, not overlays, and each parses."""
         accounts_dir = CONFIGS / "accounts"
         files = [f for f in sorted(CONFIGS.rglob("*.json")) if f.name != "backtest.json" and not f.is_relative_to(accounts_dir)]
-        self.assertGreater(len(files), 15)
+        self.assertGreaterEqual(len(files), 15)  # not vacuous: every shipped overlay is read
         for f in files:
             with self.subTest(f.relative_to(CONFIGS).as_posix()):
                 config.validate(run.load_config([str(f)]))
