@@ -9,7 +9,7 @@ window for every size group where the old static cases used one per group, and t
 with moves-results: and lists each case's change.
 Regenerate them only in such a commit: per case its NAV rows and fills (as frames with their dtypes), reasons, warnings, dividends,
 write-offs, restarts, the inputs the case picked and, per session, a SHA-256 of the signal's canonical JSON. Its oldEngine block
-keeps the old engine's static run and the old report's figures on it (test_analyzer.py), which no new run can reproduce."""
+keeps the old engine's static run and the old report's figures on it (test_evaluator_parity.py), which no new run can reproduce."""
 
 import copy
 import json

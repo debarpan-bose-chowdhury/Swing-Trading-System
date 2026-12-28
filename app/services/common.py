@@ -30,7 +30,6 @@ ENGINE_CONFIG = "app/config/engine.json"
 SESSION_FINAL = "20:00"  # a session is final after this IST time (the market data store's final cut-off)
 # Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
 CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
-WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
 def risk_dir(cfg: dict) -> Path:
