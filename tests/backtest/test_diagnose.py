@@ -1,4 +1,4 @@
-"""Loss report and independent cross-checks on the synthetic world, run through the engine in compat."""
+"""Loss report and independent cross-checks on the synthetic world, run through the engine."""
 
 import unittest
 from unittest.mock import patch

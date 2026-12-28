@@ -3,7 +3,7 @@
 The world: the weekdays from 2007-09-17 less the fixed-date national holidays (calendar()), a regime-switching index, ~800 tickers listed and delisted at
 staggered dates, a point-in-time membership reconstituted every quarter (top 100 LargeCap, next 150 MidCap, next 250 SmallCap
 by a size score), halted days, back-adjusted dividends with cash credits. The engine is wired as backtest/run.py simulate wires
-it for backtest.json (point-in-time, compat off, paise ledger, 5-session delisting grace, the live configs unchanged).
+it for backtest.json (point-in-time, paise ledger, 5-session delisting grace, the live configs unchanged).
 
   python -m backtest.bench                       the full run; prints ms/session and a digest of the result
   python -m backtest.bench --sessions 600        only the first 600 sessions
@@ -191,7 +191,7 @@ def _bench(a: argparse.Namespace) -> int:
     feed = Feed(data)
     strategy = runner.build_strategy(run)
     start = runner.run_start(cfg, None, data.index, strategy, cal)
-    sessions = clock.sessions(cal, feed, start, None, compat=cfg["engine"]["compat"])
+    sessions = clock.sessions(cal, feed, start, None)
     print(f"world: {len(data.series)} tickers, {len(data.index)} index rows, {sum(map(len, divs.by_date.values()))} dividends, "
           f"built in {time.perf_counter() - t0:.1f}s; run {sessions[0]} .. {sessions[-1]} = {len(sessions)} sessions", flush=True)
     account, _ = config.load_account(cfg)

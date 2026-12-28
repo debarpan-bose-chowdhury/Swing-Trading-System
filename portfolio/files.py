@@ -1,7 +1,7 @@
 """File writes, JSON reads and the record's writer lock for the portfolio: its copy of app/fileio.py's writer, reader and lock
 (CONVENTIONS §3). The portfolio imports nothing from app/ (ADR 0011), so it keeps its own copy, as marketdata/files.py and
 hpo/core do, and tests/hpo/test_fileio_contract.py runs the same write, JSON and lock cases against every copy. read_json_inside
-and lock_held are app's alone (the portfolio uses neither).
+is app's alone (the portfolio does not use it).
 
 A write goes to a per-process temp file in the same folder, is flushed to disk and then moved over the target, so a reader
 sees the old file or the new one, never a part. On Windows a reader that still has the target open makes the move fail for a

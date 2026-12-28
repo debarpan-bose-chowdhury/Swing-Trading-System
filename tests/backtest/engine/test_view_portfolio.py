@@ -40,7 +40,7 @@ class ViewPortfolio(ViewEnv):
     def test_strategy_sees_holdings_and_lots(self):
         feed, cal = Feed(self.data), self.md.calendar()
         ledger, strategy = SimLedger(CAPITAL, paise=True), Recorder()
-        sessions = clock.sessions(cal, feed, self.start, self.days[410], compat=False)
+        sessions = clock.sessions(cal, feed, self.start, self.days[410])
         loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal,
                  **self.loop_kw())
         day, pv, book, cash = strategy.seen[-1]
@@ -61,7 +61,7 @@ class ViewPortfolio(ViewEnv):
     def test_open_orders_are_the_brokers_queue(self):
         feed, cal = Feed(self.data), self.md.calendar()
         ledger, strategy = SimLedger(CAPITAL, paise=True), Recorder()
-        sessions = clock.sessions(cal, feed, self.start, self.days[405], compat=False)
+        sessions = clock.sessions(cal, feed, self.start, self.days[405])
         loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal,
                  **self.loop_kw())
         self.assertEqual(strategy.seen[0][1].open_orders(), [])  # nothing queued before the first decision
@@ -70,7 +70,7 @@ class ViewPortfolio(ViewEnv):
 
     def test_looking_at_the_portfolio_changes_no_number(self):
         feed, cal = Feed(self.data), self.md.calendar()
-        sessions = clock.sessions(cal, feed, self.start, self.days[420], compat=False)
+        sessions = clock.sessions(cal, feed, self.start, self.days[420])
         runs = []
         for look in (False, True):
             r = loop.run(feed, Recorder(look), Broker(5, Models(self.risk["costs"])), SimLedger(CAPITAL, paise=True), sessions, None,
@@ -86,7 +86,7 @@ class ViewPortfolio(ViewEnv):
         gap = pit.PitData(series, self.data.index.copy(), self.data.buckets)
         feed, cal = Feed(gap), self.md.calendar()
         strategy = Recorder()
-        sessions = clock.sessions(cal, feed, self.start, self.days[406], compat=False)
+        sessions = clock.sessions(cal, feed, self.start, self.days[406])
         loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), SimLedger(CAPITAL, paise=True), sessions, None,
                  surv_proxy.no_surveillance, cal, **self.loop_kw())
         day, pv, _, _ = next(s for s in strategy.seen if s[0] == self.days[404])

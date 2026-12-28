@@ -1,6 +1,6 @@
 """Synthetic market data stores and app trees in a temp working directory (config paths are relative to the cwd, like the app):
 Market, a marketdata store written like a backfill; TreeCase, an empty tree with an empty store; World, the 900-session synthetic
-world in a store; Engine, that world with the cost model and the engine in compat running the sample strategy. Each case points
+world in a store; Engine, that world with the cost model and the engine running the sample strategy. Each case points
 MARKETDATA_HOME at its own store, so code that opens the default store reads it (never a real one)."""
 
 import copy
@@ -329,9 +329,9 @@ class World(unittest.TestCase):
 
 
 class Engine(World):
-    """The synthetic world plus the cost model (self.risk["costs"]), and new(): the engine with compat components (the sample
-    strategy on regime_weekly from a STRATEGY_HOME in the case's folder, SimLedger paise=False, every execution model off unless
-    models, compat sessions)."""
+    """The synthetic world plus the cost model (self.risk["costs"]), and new(): the engine (the sample strategy on
+    regime_weekly from a STRATEGY_HOME in the case's folder, SimLedger paise=False, every execution model off unless models, NSE
+    calendar sessions)."""
 
     def setUp(self):
         super().setUp()
@@ -357,7 +357,7 @@ class Engine(World):
         ledger = SimLedger(CAPITAL, paise=False)
         broker = Broker(CARRY_OVER_DAYS, models or Models(self.risk["costs"]))
         strategy = strategy or self.sample()
-        sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end, compat=True)
+        sessions = clock.sessions(cal, feed, self.start, self.end if end is END else end)
         r = loop.run(feed, strategy, broker, ledger, sessions, divs, surveillance or surv_proxy.no_surveillance, cal,
                      account=acct or self.account, charges=risk_facts.Charges(self.risk["costs"]), delist_grace=grace, haircut=haircut,
                      restart_after=restart_after, keep_signals=keep_signals)

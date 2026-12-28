@@ -28,7 +28,7 @@ The engine:
 | Priority | Quality | What it means here |
 |---|---|---|
 | 1 | Correctness (no flattering) | No look-ahead in decisions or fills, survivorship handled (point-in-time universe), every data gap either stops the run or is labelled in the report. |
-| 2 | Reproducibility | Same manifest, same result (determinism test); the compat profile keeps the old engine's sessions, rounding and grace. |
+| 2 | Reproducibility | Same manifest, same result (determinism test). |
 | 3 | Honesty of the verdict | The holdout cannot be read without being recorded; the benchmark is taxed like the strategy. |
 | 4 | Speed | A full 2008 to 2026 point-in-time default run on Beast in under 15 minutes; `--compare` in parallel. |
 | 5 | Changeability | A new strategy or execution model without touching the loop. |
@@ -91,7 +91,7 @@ forked); with one worker the cases run one after another in the run's own proces
 | Replay the live decisions exactly | The engine runs the strategy through `strategy_sdk.api.backtest_runner`, the same session pipeline the daily run calls through `daily_runner`; fills use the live shadow book's own `fill_action` (ADR 3). |
 | No look-ahead | The strategy sees only an as-of `View` whose reads are slices cut at the session; a locked run's data is cut before the holdout start; a canary test poisons all data after a day and requires every decision up to it to stay the same. |
 | Fail loudly | More than 5 (`data.BENCHMARK_MAX_GAP`) consecutive trading days without an index row that reach the run stop it; shorter gaps are carried and labelled (`BENCH_GAP`); a TRI that does not cover the run's span is refused; no stored dividends for the run's names is a report label. |
-| Trust a rewrite | A compat profile keeps the old engine's sessions, rounding and grace; a golden test holds the day loop to its stored results on synthetic data (first written by the old engine, re-baselined since); a one-time parity run on Beast checked it on real data on 13 Dec 2026, after which the old engine was removed (ADR 1, ADR 7). |
+| Trust a rewrite | A golden test holds the day loop to its stored results on synthetic data (first written by the old engine, re-baselined since); a one-time parity run on Beast checked it on real data on 13 Dec 2026, after which the old engine was removed (ADR 1, ADR 7). |
 | Speed | Same algorithms on numpy arrays with identical output (ADR 6); cached per-session work in the strategy and ledger; `--compare` in a process pool. |
 | Overfitting | Rolling windows plus a holdout opened once per strategy and recorded (ADR 13). |
 
@@ -150,7 +150,7 @@ flowchart TB
 
 | Module | Job | Key points |
 |---|---|---|
-| `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `data.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored; compat returns the index's own dates and carries nothing. |
+| `clock.py` | The run's sessions. | NSE calendar trading days cut to the index's span; a day with no index row is still a session, its index close the previous one carried forward (`feed.carry_bench` adds the row to the run's index, so the benchmark, the regime and the NAV rows all see it; the loop raises `BENCH_GAP:<date>`); gaps in the warm-up before the start are carried too, so a session's index view does not depend on `--start`, but they are not sessions and raise no warning; more than `data.BENCHMARK_MAX_GAP` (5) such days in a row that reach the run raise `no benchmark row for <first> to <last>: ...`, while such a gap wholly before the start is left as stored. |
 | `feed.py` | Point-in-time market data. | Built once from `PitData`; `at(asof)` gives an `AsOf` view (members, panels, index closes, the run's `PitData` as `data` for `sdk_strategy.PitMarket` to cut at the session); `open`, `bar`, `prev_close`, `adv_value` (strictly before the session), `has_row`, `last_date`, `last_close`, `bench_close`. |
 | `broker.py` | The order queue and the fill at each session's open. | Order lifetime `fill.carryOverDays`; oldest submission first; a ticker and side fills at most once per session; remainders from the cap or a lock, replaced by a new order of the same ticker and side (ADR 8). |
 | `execution.py` | Fill models. | `execute()` wraps `app.shared.fills.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
@@ -289,7 +289,7 @@ SHA-256.
 | [0004](adr/0004-strategy-protocol-in-app.md) | A strategy protocol in the app's strategy layer (superseded: the protocol is in `backtest/engine/strategy.py` and strategies are Strategy SDK folders). |
 | [0005](adr/0005-injection-over-patching.md) | Inject dependencies instead of patching them. |
 | [0006](adr/0006-numpy-stop-path-rebuilt-daily.md) | Numpy stop path, rebuilt every session. |
-| [0007](adr/0007-realism-off-by-default-and-compat-profile.md) | Realism models off by default, and a compat profile. |
+| [0007](adr/0007-realism-off-by-default-and-compat-profile.md) | Realism models off by default, and a compat profile (removed 28 Dec 2026). |
 | [0008](adr/0008-volume-cap-and-remainder-replacement.md) | Volume cap with spill-over, and remainder replacement. |
 | [0009](adr/0009-circuit-locks-inferred-from-prices.md) | Circuit locks inferred from prices, with a default band per bucket (`execution.circuitBandPct`, off by default). |
 | [0010](adr/0010-square-root-slippage.md) | Size-based (square-root) slippage (available, off, needs k per bucket). |
@@ -333,7 +333,7 @@ SHA-256.
 | Circuit locks use a band per bucket, not each name's dated band (ADR 9). | Off by default, so locked days are fillable; when on, a name whose real band differs from its bucket's is judged against the wrong band. | `execution.circuitBandPct` names the bands and the report labels them; dated per-name bands would plug into `CircuitLock`'s per-name lookup. |
 | The verdict's tax is not like for like (ADR 13). | The benchmark is taxed as if sold at each window or holdout end (`buy_and_hold_after_tax`), but the strategy's post-tax curve (`tax.post_tax_curve`) is charged only the tax realised by each 31 March, so its unrealised gains and the current year's realised tax are not charged at a window end. This tilts pass/fail toward the strategy: small for short holds, larger for long ones. | Disclosed on every report (beside the windows and the holdout, and as a label) and in the guide. The proper fix: value the strategy as if liquidated at each window's start and end (tax on its open lots and on the year's realised gains), as the benchmark is. |
 | No calibrated `k` for square-root slippage (ADR 10). | Size-based slippage is a modelling choice per study. | The report names `k`. |
-| A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row that reach the run stop a default run (one wholly before its start does not). | Each carried day is a `BENCH_GAP` warning and is listed in a label; `backtest.checks --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, start after it, or use the compat engine for that run. |
+| A gap in the stored `^NSEI` index (ADR 2). | A short gap (the real data lacks 2019-02-13 and 2019-03-29) is simulated on the previous index close, slightly blurring that day's regime and benchmark; more than 5 missing days in a row that reach the run stop a default run (one wholly before its start does not). | Each carried day is a `BENCH_GAP` warning and is listed in a label; `backtest.checks --scan` lists missing days first (`calendar.noIndexRow`); for a long gap fix the index data, or start after it. |
 | The old ladder could get stuck in cash (not an engine fault). | After a drop of 15% or more, a small account's orders fell under the fixed ₹25,000 minimum, nothing was bought, the NAV stayed flat and the ladder never stepped back (its step up needed the NAV above its 20-day low); the run showed years of flat NAV. | Seen on Beast (calendar clock, from April 2013). The risk manager's cushion rule re-risks as the index recovers, the steps kind lost the NAV-minimum condition, and the minimum order is the lower of the rupee figure and a NAV share (risk ADRs 0008 and 0011); a cap locked at 0% still waits for the owner's restart, simulated by `drawdownRestart`. |
 | Rolling windows come from one continuous run. | Windows are not independent tests. | Stated on every report; the holdout is the out-of-sample test. |
 | Holdout lock depends on the committed file. | Editing or deleting `backtest/holdout.json` resets it. | The file is committed, so changes show in git history. |
@@ -354,7 +354,6 @@ SHA-256.
 | Point-in-time (PIT) universe | Bucket membership as it was on each rebalance date, ranked by traded value from the market data store, dead names included. |
 | Today's names | The current bucket members applied to all of history (survivorship-biased). |
 | Overlay | A partial `backtest.json` deep-merged over the config (`--overlay`). |
-| Compat profile | `backtest/config/compat.json`: the engine set to the old engine's behaviour. |
 | Remainder | The part of an order the volume cap or a circuit lock held back, carried to the next session. |
 | Delisting grace | Sessions a held name may go without a row before it is written off (`ledger.delistGraceSessions`). |
 | Write-off share | The share of a written-off name's last close that is lost (`ledger.writeOffShare`). |

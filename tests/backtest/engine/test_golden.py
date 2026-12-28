@@ -1,4 +1,4 @@
-"""The day loop in compat, with the risk manager reviewing every order against the default backtest account, equals its stored runs in
+"""The day loop, with the risk manager reviewing every order against the default backtest account, equals its stored runs in
 golden.json exactly, in the static and the point-in-time universe, with dividends and a vanished name and with the simulated
 owner's restart of a locked drawdown cap; plus determinism, the look-ahead canary, the accounting invariants and the delisting
 grace.
@@ -94,7 +94,7 @@ def case_owner_restart(e: Engine, inputs: dict):
 
 
 def case_grace_zero_gap(e: Engine, inputs: dict):
-    """inputs: a ticker held for ten sessions and a day one bar of it is missing (compat: grace 0)."""
+    """inputs: a ticker held for ten sessions and a day one bar of it is missing (grace 0)."""
     series = copy.deepcopy(e.data.series)
     series[inputs["ticker"]] = series[inputs["ticker"]][series[inputs["ticker"]].Date != inputs["missing"]].reset_index(drop=True)
     return e.new(pit.PitData(series, e.data.index.copy(), e.data.buckets), grace=0)
@@ -123,7 +123,7 @@ def assert_same(t: unittest.TestCase, case: str, new: loop.Result, ledger: SimLe
 
 
 class Golden(Engine):
-    def test_compat_static_equals_the_stored_run(self):
+    def test_static_equals_the_stored_run(self):
         self.assertEqual(pd.Timestamp(self.end).weekday(), 4)  # the run ends on a complete week
         new, ledger = case_static(self)
         assert_same(self, "static", new, ledger)
@@ -132,7 +132,7 @@ class Golden(Engine):
         self.assertGreaterEqual(len({s["facts"]["regime"]["active"] for s in new.signals}), 2)  # at least two distinct active regimes
         self.assertEqual(len(new.signals), len(new.nav))
 
-    def test_point_in_time_compat_equals_the_stored_run(self):
+    def test_point_in_time_equals_the_stored_run(self):
         new, ledger = case_pit_static(self)
         assert_same(self, "pitStatic", new, ledger)
         self.assertGreater(len(new.fills), 10)
@@ -144,13 +144,13 @@ class Golden(Engine):
         self.assertFalse(new.fills.equals(same.fills))  # not vacuous: the changes reach the trades
         self.assertGreater(len(new.fills), 10)
 
-    def test_compat_with_dividends_and_a_vanished_name_equals_the_stored_run(self):
+    def test_dividends_and_a_vanished_name_equal_the_stored_run(self):
         case = GOLDEN["dividendsVanish"]["inputs"]
         new, ledger = case_dividends_vanish(self, case)
         assert_same(self, "dividendsVanish", new, ledger)
         self.assertEqual([d["ticker"] for d in new.dividends], [case["dividend"][0]])
         self.assertEqual([v["ticker"] for v in new.delisted], [case["gone"]])
-        self.assertEqual(new.delisted[0]["trade_date"], self.days[self.days.index(case["last"]) + 1])  # compat: no grace
+        self.assertEqual(new.delisted[0]["trade_date"], self.days[self.days.index(case["last"]) + 1])  # grace 0
 
     def test_owner_restart_equals_the_stored_run(self):
         case = GOLDEN["ownerRestart"]["inputs"]
@@ -284,9 +284,9 @@ class DelistGrace(Engine):
         self.assertEqual(r.warnings[f"DELIST_GRACE:{stale}"], 1)
         self.assert_valued_at_last_close(r, ledger, cut, missing)  # the stale name at its last close (day `last`)
 
-        # under compat (grace 0) the same session writes it off; with grace 5 the sixth session without a bar does
-        compat, _ = self.new(cut, grace=0, end=missing)
-        self.assertEqual([(v["ticker"], v["trade_date"]) for v in compat.delisted], [(stale, missing)])
+        # with grace 0 the same session writes it off; with grace 5 the sixth session without a bar does
+        zero, _ = self.new(cut, grace=0, end=missing)
+        self.assertEqual([(v["ticker"], v["trade_date"]) for v in zero.delisted], [(stale, missing)])
         full, _ = self.new(cut, grace=5)
         self.assertEqual([(v["ticker"], v["trade_date"]) for v in full.delisted], [(stale, self.days[i + 8])])
         self.assertEqual(full.warnings[f"DELIST_GRACE:{stale}"], 5)
@@ -310,7 +310,7 @@ class Wiring(Engine):
 
         feed, cal = Feed(self.data), self.md.calendar()
         ledger, strategy = SimLedger(CAPITAL, paise=True), BuyOnce()
-        sessions = clock.sessions(cal, feed, self.start, self.days[405], compat=False)
+        sessions = clock.sessions(cal, feed, self.start, self.days[405])
         calls = []
         r = loop.run(feed, strategy, Broker(5, Models(self.risk["costs"])), ledger, sessions, None, surv_proxy.no_surveillance, cal,
                      **self.loop_kw(account(minOrder=LOOSE_MIN)), progress=lambda *a: calls.append(a), keep_signals=True)
@@ -334,7 +334,7 @@ class Wiring(Engine):
                 return Decision([], {"date": view.asof, "cash": view.cash}, [])
 
         feed, cal = Feed(self.data), self.md.calendar()
-        sessions = clock.sessions(cal, feed, self.start, self.days[403], compat=False)
+        sessions = clock.sessions(cal, feed, self.start, self.days[403])
         r = loop.run(feed, Idle(), Broker(5, Models(self.risk["costs"])), SimLedger(CAPITAL, paise=True), sessions, None,
                      surv_proxy.no_surveillance, cal, **self.loop_kw())
         self.assertEqual(len(r.fills), 0)

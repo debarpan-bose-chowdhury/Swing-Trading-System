@@ -38,7 +38,6 @@ class ConfigTests(unittest.TestCase):
             (lambda c: c["strategy"].update(settings=None), "strategy: name a strategy folder in STRATEGY_HOME"),
             (lambda c: c["strategy"].update(name="Momentum Rotation"), "strategy.name: lower case letters, digits and _"),
             (lambda c: c["strategy"].update(settings="Weekly!"), "strategy.settings: a settings file's name"),
-            (lambda c: c["engine"].update(compat="yes"), "engine: compat true/false"),
             (lambda c: c["capital"].update(inr=0), "capital: inr greater than 0"),
             (lambda c: c["fill"].update(carryOverDays=-1), "fill: carryOverDays null"),
             (lambda c: c["tax"]["schedule"][0].update(stcgPct=-0.1), "tax.schedule: rates, exemption and cess must be numbers"),
