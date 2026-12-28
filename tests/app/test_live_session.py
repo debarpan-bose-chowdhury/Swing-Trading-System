@@ -1,4 +1,4 @@
-"""app/live/session.py: what the daily run takes from a strategy's process. The answers here are made up in this process; the runs with real
+"""app/adapters/session.py: what the daily run takes from a strategy's process. The answers here are made up in this process; the runs with real
 ones are in test_live_run (StrategyApart, and the sessions that hang or end)."""
 
 import copy
@@ -7,8 +7,8 @@ import pickle
 import unittest
 from types import MappingProxyType
 
-from app.live import session
-from app.live.strategy_process import plain
+from app.adapters import session
+from app.adapters.strategy_process import plain
 from marketdata.core.calendar import Calendar
 from strategy_sdk import api as sdk
 from strategy_sdk.core.errors import LookaheadRefused, StrategyCheckFailed

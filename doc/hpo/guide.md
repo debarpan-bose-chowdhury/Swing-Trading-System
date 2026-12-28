@@ -389,7 +389,8 @@ let a study run on another backtest engine:
    | `holdout_command(spec, candidate, openings)` | The command you run to open the holdout with the candidate overlay, quoting paths with `shell_arg`; or None when the engine has no holdout, and then nothing is printed. |
    | `seeds()` | The designs already run by hand, as `(strategy, label, try key)`, for `seed-ledger`; `[]` when there are none. |
    | `carried_over()` (optional) | `{strategy: [the names it replaced]}`: `seed-ledger` copies those names' tries under the strategy first. Not part of the `Engine` protocol; an engine without it carries nothing. |
-   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. An upstream input not there yet is an `app.cli.Gate` instead (such as `backtest.data.MissingInput`); it prints as `gate not met: …` with exit 3 and needs no entry here. |
+   | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. An upstream input not there yet goes in `gates` instead. |
+   | `gates` | The engine's exceptions that mean "not ready yet" (an upstream input missing, such as `backtest.data.MissingInput`). They print as `gate not met: …` with exit 3, retried by the next attempt. |
 
    `SwingEngine` at the end of `hpo/adapters/swing.py` is the full example; `FakeEngine` in `tests/hpo/fakes.py` is the
    smallest one.

@@ -1,4 +1,4 @@
-"""The daily run's market-data port (app.live.market_port.LiveMarket): the numbers a backtest's point-in-time data gives for the same
+"""The daily run's market-data port (app.adapters.market_port.LiveMarket): the numbers a backtest's point-in-time data gives for the same
 day (backtest.data builds each stock from the store's frame_compat: split-adjusted prices, total-adjusted AdjClose, whole-share
 volume, value = Close x Volume), every session in a panel's rows, the index's short gaps carried as a backtest's clock carries them,
 and the one index and universe a backtest has."""
@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.live.market_port import FIELDS, INDEX_MAX_GAP, INDEX_NAME, LiveMarket
-from app.shared import market
+from app.adapters import market
+from app.adapters.market_port import FIELDS, INDEX_MAX_GAP, INDEX_NAME, LiveMarket
 from backtest.data import BENCHMARK_MAX_GAP
 from marketdata.core.models import Action
 from strategy_sdk.core.errors import LookaheadRefused
@@ -126,3 +126,11 @@ def test_a_read_past_the_run_day_is_refused(md):
 
 def test_the_first_day_is_the_stores_first_benchmark_close(md):
     assert port(md).first_day() == DAYS[0]
+
+
+def test_meets_the_sdk_market_port_contract(md):
+    """One contract, two ports (strategy_sdk.contract): the shapes a strategy reads are a backtest's (tests/backtest/engine/test_sdk_strategy.py)."""
+    from app.adapters.market_port import UNIVERSE_KIND
+    from strategy_sdk.contract import check_market_port
+
+    check_market_port(port(md), DAY, ["AAA", "BBB", "ZZZ"], INDEX_NAME, UNIVERSE_KIND)

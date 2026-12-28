@@ -29,7 +29,7 @@ class DailyBenchTests(DailyEnv):
 
     def bench(self, *argv: str) -> tuple[int, dict | None]:
         before, here = dict(os.environ), Path.cwd()
-        with mock.patch.object(daily_bench, "load_config", side_effect=lambda stage: json.loads(json.dumps(self.cfg))), \
+        with mock.patch.object(daily_bench, "load_config", side_effect=lambda stage, env=None: json.loads(json.dumps(self.cfg))), \
              mock.patch.object(daily_bench.market, "open_market", return_value=self.md), \
              mock.patch.object(daily_bench, "now", return_value=daily_bench.evening(self.days[-1])), mock.patch("builtins.print"):
             code = daily_bench.main(["--out", "out", *argv])

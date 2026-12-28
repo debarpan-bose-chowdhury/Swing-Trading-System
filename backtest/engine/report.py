@@ -22,9 +22,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from app.fileio import write_text_atomic
 from backtest import tax
 from backtest.engine import analyzer
+from backtest.files import write_text_atomic
 
 SCHEMA_VERSION = 2
 MAX_POINTS = 1000

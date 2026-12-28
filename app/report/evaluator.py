@@ -7,14 +7,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.live.common import TRADING_DAYS_PER_YEAR
+from app.adapters import record
+from app.adapters.market import add_trading_days
+from app.core.clock import iso
+from app.files import read_json_or_none, read_table
 from app.report.tax import TRUSTED, fy
-from app.shared import record
-from app.shared.clock import iso
-from app.shared.files import read_json_or_none, read_table
-from app.shared.market import add_trading_days
+from app.services.common import TRADING_DAYS_PER_YEAR
 
-TRADED_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # the fill kinds (app.shared.record.fills_frame) that moved money; a seed predates the record
+TRADED_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # the fill kinds (app.adapters.record.fills_frame) that moved money; a seed predates the record
 
 DAYS = TRADING_DAYS_PER_YEAR  # also the length of the trailing252 window (a label, not a scaling)
 POSITION_COLS = ["date", "ticker", "qty", "close", "value", "day_pl", "day_return", "drawdown"]

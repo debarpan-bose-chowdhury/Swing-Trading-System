@@ -12,7 +12,7 @@ Every signal must be explained (design S12). The trail is in each signal file, w
 
 ## Decision
 
-- `app.report.daily` renders the day's signal files (live, shadow, each paper entry) into `reports/report_<day>.html` in the risk folder: per portfolio the plan, a failed check, the facts, the orders with the risk manager's verdicts, the trail of every stock, the checks, the warnings and the step durations, under the run time.
+- `app.adapters.page` renders the day's signal files (live, shadow, each paper entry) into `reports/report_<day>.html` in the risk folder: per portfolio the plan, a failed check, the facts, the orders with the risk manager's verdicts, the trail of every stock, the checks, the warnings and the step durations, under the run time.
 - A page that cannot be written never stops the run. Pages are purged with the signal files.
 - The exception is recorded in CONVENTIONS §16.
 

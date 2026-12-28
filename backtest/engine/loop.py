@@ -36,8 +36,6 @@ from functools import cache, partial
 
 import pandas as pd
 
-from app.live.signal import risk_figures
-from app.shared.record import NAV_COLS
 from backtest.engine import risk_facts
 from backtest.engine.broker import Broker, Pending
 from backtest.engine.feed import AsOf, Feed
@@ -49,8 +47,11 @@ from risk.core import manager
 from risk.core.account import Account
 from risk.core.checks import FALLBACK_BUCKET
 from risk.core.drawdown import CapState, Stepper, volatility_cap
+from risk.core.figures import risk_figures
 from risk.core.manager import Caps, LimitsView, Review
 from risk.core.ports import ChargeModel, Facts, ProposedOrder, Surveillance
+
+NAV_COLS = ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"]  # the daily run's NAV rows' columns
 
 
 @dataclass

@@ -18,13 +18,13 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
-from app.live import common as live_common
-from app.live import run as live_run
-from app.live.common import Report
-from app.shared import record
-from app.shared.clock import IST
-from app.shared.files import read_json_or_none
-from app.shared.market import COLS
+from app.adapters import record
+from app.adapters.market import COLS
+from app.core.clock import IST
+from app.files import read_json_or_none
+from app.services import common as live_common
+from app.services import run as live_run
+from app.services.common import Report
 from marketdata.api import MarketData
 from marketdata.core.models import Action
 from portfolio.core import charges as charge_model
@@ -35,7 +35,8 @@ from risk.store.sqlite import RiskStore
 from tests.app.store_helpers import make_store
 
 LOG = logging.getLogger("test.risk")
-CFG = live_common.load_config("run")  # read before the tests change the working directory; each test points its paths at its tree
+ENGINE_HOME = str(Path(tempfile.gettempdir()).resolve() / "engine-home-of-the-tests")  # resolved only: each test points paths at its tree
+CFG = live_common.load_config("run", {"ENGINE_HOME": ENGINE_HOME})  # read before the tests change the working directory; each test points its paths at its tree
 META = Path("app/config/config.json").read_text(encoding="utf-8")
 COSTS = Path("app/config/costs.json").read_text(encoding="utf-8")
 ACCOUNT = {  # Deba's numbers (account.json schema v1), the test strategy tester live (tests/app/daily_helpers.py), no paper strategy unless a test adds one
@@ -108,14 +109,15 @@ class Env(unittest.TestCase):
         self.addCleanup(os.chdir, previous)
         self.cfg = copy.deepcopy(CFG)
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
-            "risk": "data/risk", "metadataConfig": "config/config.json", "costs": "config/costs.json", "logs": "data/logs"}.items()}
+            "risk": "data/risk", "metadataConfig": "config/config.json", "costs": "config/costs.json", "logs": "data/risk/logs"}.items()}
         (self.root / "config").mkdir()
         self.home = self.root / "data" / "portfolio"
         (self.root / "config/portfolio.json").write_text(json.dumps({"cashFlowsFile": str(self.root / "config/cash_flows.csv"),
                                                                      "seedFile": str(self.root / "config/seed_positions.csv")}), encoding="utf-8")
         self.risk_home = self.root / "riskhome"
         env = mock.patch.dict(os.environ, {"PORTFOLIO_HOME": str(self.home), "PORTFOLIO_CONFIG": str(self.root / "config/portfolio.json"),
-                                           "RISK_HOME": str(self.risk_home)})
+                                           "RISK_HOME": str(self.risk_home),
+                                           "ENGINE_HOME": self.cfg["paths"]["risk"]})
         env.start()
         self.addCleanup(env.stop)
         self._flow_rows, self._book_rows, self._fill_rows, self._sync = [], [], [], ("ok", FRIDAY, ())

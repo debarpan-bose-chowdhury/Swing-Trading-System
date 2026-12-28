@@ -1,4 +1,4 @@
-"""Realised-gain tax estimate per financial year from the realised lot pieces of the portfolio record (app.shared.record.journal_frame:
+"""Realised-gain tax estimate per financial year from the realised lot pieces of the portfolio record (app.adapters.record.journal_frame:
 one row per lot piece, each with its own buy date, so long or short term goes by each lot). An estimate, not tax advice."""
 
 from datetime import date
@@ -6,8 +6,8 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app.shared.clock import is_date
-from portfolio.core.lots import anniversary, holding_is_long
+from app.core.clock import is_date
+from portfolio.api import anniversary, holding_is_long
 
 NOTE = ("Estimate only, not tax advice. Securities transaction tax is not deducted. Dividends (taxed at your slab rate), "
         "surcharge, loss carry-forward, indexation, business-income treatment and the renumbered "

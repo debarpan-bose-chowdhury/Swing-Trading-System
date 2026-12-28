@@ -9,7 +9,7 @@ and mails him.
 
 Amended (27 Dec 2026, docs audit): there is no Analyst, Signals stage, targets file or `TARGETS_FROM_OLDER_ACCOUNT`. The signal
 file carries the accepted version and its sha256, and the live run checks after each session that the accepted version is still
-the one it started with (`accepted_again` in `app/live/run.py`). Accept also records each named strategy's code fingerprint and
+the one it started with (`accepted_again` in `app/services/run.py`). Accept also records each named strategy's code fingerprint and
 loads each entry before the question (Strategy SDK ADR 0003; architecture §6).
 
 ## Context

@@ -28,7 +28,7 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from app import cli
+from hpo import errors as cli
 from hpo.core import report
 from hpo.core.files import write_text_atomic
 from hpo.core.runner import Outcome, StudyNotStarted, StudyStarted, gate_study, in_sample_end, run_study
@@ -108,13 +108,15 @@ def _study(args: argparse.Namespace) -> tuple[StudySpec, Engine]:
 
 
 @contextlib.contextmanager
-def _refusing(errors: tuple[type[Exception], ...]) -> Iterator[None]:
-    """An engine's own refusals as the CLI's (exit 1, the message alone); a busy lock stays busy, and a missing upstream input
-    (a cli.Gate, such as the swing engine's MissingInput) stays a gate not met (exit 3), as in backtest.run."""
+def _refusing(errors: tuple[type[Exception], ...], gates: tuple[type[Exception], ...] = ()) -> Iterator[None]:
+    """An engine's own refusals as the CLI's (exit 1, the message alone); a busy lock stays busy, and a missing upstream input (one
+    of the engine's gates, such as the swing engine's MissingInput) is a gate not met (exit 3), as in backtest.run."""
     try:
         yield
     except (Busy, cli.Gate):
         raise
+    except gates as error:
+        raise cli.Gate(_line(error)) from None
     except errors as error:
         raise cli.Refused(_line(error)) from None
 
@@ -281,7 +283,7 @@ def _seed_ledger(args: argparse.Namespace) -> int:
     ledger, strategies = TryLedger(Path(args.ledger)), set()
     for name in ENGINES:
         engine = load_engine(name)
-        with _refusing(engine.errors):
+        with _refusing(engine.errors, engine.gates):
             for strategy, old_names in getattr(engine, "carried_over", dict)().items():  # the tries of the names it replaced
                 for old in old_names:
                     keys = ledger.keys(old)
@@ -312,7 +314,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     elif args.study is None:
         raise cli.Refused(f"{args.command} needs a study")
     spec, engine = _study(args)
-    with _refusing(engine.errors):
+    with _refusing(engine.errors, engine.gates):
         ctx = _Context(args, spec, engine, engine.build_setup(spec), Path(args.data_dir) / spec.name)
         if args.check is not None:
             return _check(ctx)

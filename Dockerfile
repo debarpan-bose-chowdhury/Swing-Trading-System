@@ -19,4 +19,4 @@ ENV PORT=8080 \
 EXPOSE 8080
 USER appuser
 
-CMD ["python", "-m", "app"]
+CMD ["python", "-m", "app", "serve"]

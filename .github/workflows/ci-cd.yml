@@ -19,8 +19,8 @@ permissions:
 # Four images are built from this repo (all Python):
 #   swing-trading-system  role=service  HTTPS health service, staged, DAST-scanned and deployed
 #   swing-trading-market  role=batch    market data module (python -m marketdata); built, smoke-run and scanned only
-#   swing-trading-live    role=batch    daily run of the account's strategies (Strategy SDK) under the risk manager (app.live,
-#                                       app.report); same handling as the market image
+#   swing-trading-live    role=batch    daily run of the account's strategies (Strategy SDK) under the risk manager (the Engine,
+#                                       python -m app); same handling as the market image
 #   swing-trading-portfolio role=batch  the portfolio record's daily sync (python -m portfolio); built, smoke-run and scanned only
 #                                       (not listed in the staging, DAST or production jobs below)
 #                                       (the live image runs from Windows Task Scheduler; the market data update
@@ -38,7 +38,7 @@ jobs:
 
   # Same-repo PRs also build/stage/scan (without moving :latest) so deployment problems surface before merge.
   # The market image's smoke-run executes inside this workflow, so a broken market image blocks staging.
-  # The live image smokes `app.live.run --help`: it imports the live run and the Strategy SDK, so a missing copy in the image fails
+  # The live image smokes `python -m app run --help`: it imports the live run and the Strategy SDK, so a missing copy in the image fails
   # here; live.run --check also reads cash_flows.csv, which ships header-only until the owner adds the OPENING row.
   build-docker:
     needs: ci
@@ -54,7 +54,7 @@ jobs:
           {"name": "swing-trading-market", "language": "python", "dockerfile": "Dockerfile.market",
            "role": "batch", "smoke-command": "python -m marketdata --help"},
           {"name": "swing-trading-live", "language": "python", "dockerfile": "Dockerfile.live",
-           "role": "batch", "smoke-command": "python -m app.live.run --help"},
+           "role": "batch", "smoke-command": "python -m app run --help"},
           {"name": "swing-trading-portfolio", "language": "python", "dockerfile": "Dockerfile.portfolio",
            "role": "batch", "smoke-command": "python -m portfolio --help"}
         ]

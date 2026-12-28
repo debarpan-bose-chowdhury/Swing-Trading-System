@@ -11,12 +11,12 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
+from app.adapters import market
+from app.adapters.record import FILL_COLS, JOURNAL_COLS
 from app.cli import Gate
-from app.live.common import Report, write_status
+from app.core.clock import IST
 from app.report import evaluate, evaluator, tax
-from app.shared import market
-from app.shared.clock import IST
-from app.shared.record import FILL_COLS, JOURNAL_COLS
+from app.services.common import Report, write_status
 from marketdata.errors import Busy
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
@@ -355,7 +355,7 @@ class PositionRowTests(Env):
     def test_positions_rows_value_day_pl_and_drawdown_from_the_high(self):
         self.price("XYZ", closes=[100.0] * 397 + [120.0, 110.0, 108.0])
         held = [{"ticker": "XYZ", "qty": 10, "trackStart": self.days[-3], "avgCostInr": 100.0}]
-        from app.shared.market import history
+        from app.adapters.market import history
         row, = evaluator.positions_rows(FRIDAY, held, self.md, history)
         self.assertEqual((row["value"], row["day_pl"], row["close"]), (1080.0, -20.0, 108.0))
         self.assertAlmostEqual(row["drawdown"], 108 / 120 - 1, places=5)

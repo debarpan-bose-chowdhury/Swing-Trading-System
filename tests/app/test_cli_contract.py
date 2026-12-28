@@ -10,7 +10,7 @@ import pytest
 from app import cli
 from tests.cli_run import REPO, main_modules, run, tree
 
-COMMANDS = main_modules("app", skip=("app.__main__",))  # app.__main__ is the HTTPS /health service: it takes no command line
+COMMANDS = main_modules("app", skip=("app.server",))  # app.server is the HTTPS /health service (python -m app serve): it takes no command line
 
 
 @pytest.fixture
@@ -21,8 +21,8 @@ def world(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_every_stage_and_probe_is_covered():
-    assert {"app.live.run", "app.live.surveillance", "app.report.evaluate", "app.live.probe"} <= set(COMMANDS)
+def test_every_stage_is_covered():
+    assert {"app.services.run", "app.services.surveillance", "app.report.evaluate"} <= set(COMMANDS)
 
 
 @pytest.mark.parametrize("module", COMMANDS)
@@ -41,7 +41,7 @@ def test_an_unknown_flag_exits_1_and_writes_nothing(module, world):
     assert tree(world) == before
 
 
-@pytest.mark.parametrize(("module", "flag"), [("app.live.run", "--chek"), ("app.live.surveillance", "--chek"),
+@pytest.mark.parametrize(("module", "flag"), [("app.services.run", "--chek"), ("app.services.surveillance", "--chek"),
                                                 ("app.report.evaluate", "--check=yes")])
 def test_a_mistyped_check_runs_nothing(module, flag, world, monkeypatch):
     """A mistyped --check used to run the live stage (network, lock, writes); now it is a usage error before any socket exists."""
@@ -58,13 +58,6 @@ def test_a_mistyped_check_runs_nothing(module, flag, world, monkeypatch):
     assert (code, made) == (cli.FAILED, [])
     assert "usage:" in err
     assert tree(world) == before
-
-
-def test_live_probe_check_alone_is_a_usage_error(world):
-    """app.live.probe needs --check-nse: --check alone exits 1 (it used to exit argparse's 2, which means busy)."""
-    code, _, err = run("app.live.probe", "--check")
-    assert code == cli.FAILED
-    assert "--check-nse" in err
 
 
 def test_exit_table_matches_claude_md():

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
-# Live stage under the risk manager (app.live.run, app.live.surveillance, app.report.evaluate, the probe). Signals only: no broker
-# access and no Angel One secrets. Separate from the other images so the batch images stay independent. Stages run by overriding
-# the command, e.g. `python -m app.report.evaluate`; pure Python (pandas, numpy, pyarrow, requests). The account's strategies are
+# The Engine under the risk manager (python -m app run, surveillance, evaluate). Signals only: no broker access and no Angel One
+# secrets. Separate from the other images so the batch images stay independent. Stages run by overriding the command, e.g.
+# `python -m app evaluate`; its output goes to ENGINE_HOME, mounted at /data/engine; pure Python (pandas, numpy, pyarrow, requests). The account's strategies are
 # loaded through the Strategy SDK from STRATEGY_HOME, mounted at /data/strategies (strategies live outside the repository and the
 # image); RISK_HOME (account.json, its values files and risk.sqlite) is mounted at /data/risk.
 FROM python:3.12-slim
@@ -24,12 +24,13 @@ COPY marketdata ./marketdata
 COPY portfolio ./portfolio
 COPY risk ./risk
 COPY strategy_sdk ./strategy_sdk
-RUN mkdir -p app/data /data/portfolio /data/risk /data/strategies \
-    && chown appuser:appgroup app/data /data/portfolio /data/risk /data/strategies
+RUN mkdir -p /data/engine /data/portfolio /data/risk /data/strategies \
+    && chown appuser:appgroup /data/engine /data/portfolio /data/risk /data/strategies
 
 ENV PYTHONPATH=/app \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    ENGINE_HOME=/data/engine \
     MARKETDATA_HOME=/data/marketdata \
     PORTFOLIO_HOME=/data/portfolio \
     RISK_HOME=/data/risk \
@@ -37,4 +38,4 @@ ENV PYTHONPATH=/app \
 
 USER appuser
 
-CMD ["python", "-m", "app.live.run"]
+CMD ["python", "-m", "app", "run"]

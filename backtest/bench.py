@@ -29,13 +29,13 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app import cli
-from app.shared.market import COLS
 from backtest import config, pit, surv_proxy
+from backtest import errors as cli
 from backtest.dividends import Dividends
 from backtest.engine import clock, loop, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.feed import Feed
+from marketdata.api import COMPAT_COLS as COLS
 from marketdata.core.calendar import Calendar
 from portfolio.sim import SimLedger
 

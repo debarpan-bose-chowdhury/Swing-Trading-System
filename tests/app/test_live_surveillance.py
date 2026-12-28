@@ -1,21 +1,18 @@
-"""NSE surveillance: the store's lists as the rules read them, entry/exit rules, stale lists and gaps, the stage and the probe (NSE always
-faked)."""
+"""NSE surveillance: the store's lists as the rules read them, entry/exit rules, stale lists and gaps, and the stage."""
 
 import argparse
-import contextlib
-import io
-import json
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pandas as pd
 
+from app.adapters import market
 from app.cli import Gate
-from app.live import probe, surveillance
-from app.live.common import Report, write_status
-from app.shared import market
-from app.shared.clock import IST
+from app.core.clock import IST
+from app.services import surveillance
+from app.services.common import Report, write_status
+from marketdata.api import surveillance_lists
 from tests.app.live_helpers import FRIDAY, LOG, THURSDAY, Env
 from tests.app.store_helpers import status_sessions
 
@@ -24,18 +21,9 @@ ROWS = pd.DataFrame([("ASM", "XYZ", "2"), ("ASM", "ABC", "1"), ("GSM", "QRS", "3
 
 
 class ListTests(unittest.TestCase):
-    def test_one_days_stored_rows_as_the_rules_read_them(self):
-        d = surveillance.lists(ROWS, "2026-09-25")
-        self.assertEqual(d["asOf"], "2026-09-25")
-        self.assertEqual(d["asm"], {"LT": {"XYZ": 2, "ABC": 1}, "ST": {}})  # the store keeps no ASM term
-        self.assertEqual(d["gsm"], {"QRS": 3})
-        self.assertEqual(d["t2t"], ["LMN", "ZZZ"])
-        self.assertEqual(d["bandPct"], {"BND": 5.0, "WIDE": 20.0})
-        self.assertEqual(surveillance.counts(d), {"asm": 2, "gsm": 1, "t2t": 2, "bands": 2})
-
-    def test_a_list_without_rows_that_day_is_empty(self):
-        d = surveillance.lists(ROWS[ROWS.list == "BAND"], "2026-09-25")
-        self.assertEqual((d["asm"], d["gsm"], d["t2t"]), ({"LT": {}, "ST": {}}, {}, []))
+    def test_counts_of_one_days_lists(self):
+        """The lists as marketdata.api.surveillance_lists reads them (tests/marketdata/test_surveillance_lists.py), counted for the digest."""
+        self.assertEqual(surveillance.counts(surveillance_lists(ROWS, "2026-09-25")), {"asm": 2, "gsm": 1, "t2t": 2, "bands": 2})
 
 
 class LoadTests(Env):
@@ -136,63 +124,6 @@ class StageTests(Env):
         self.assertTrue(self.go(now=datetime(2026, 9, 26, 21, 15, tzinfo=IST)).quiet)  # Saturday
         self.set_calendar(["2026-09-25"])
         self.assertTrue(self.go().quiet)  # holiday
-
-
-class ProbeTests(unittest.TestCase):
-    def test_describe_json_csv_and_html(self):
-        self.assertIn("columns: symbol, stage", "\n".join(probe.describe("gsm", json.dumps({"data": [{"symbol": "A", "stage": 1}]}).encode())))
-        self.assertIn("CSV columns: Symbol, Stage", "\n".join(probe.describe("asm", b"Symbol, Stage\nA,1\n")))
-        html = b'<a href="/files/asm_list.csv">x</a><script>load("/api/gsm.json")</script>'
-        out = "\n".join(probe.describe("gsm", html))
-        self.assertIn("/files/asm_list.csv", out)
-        self.assertIn("/api/gsm.json", out)
-
-    def test_probe_prints_findings_and_never_cookies(self):
-        class Client:
-            def __init__(self, *a, **k):
-                pass
-
-            def get(self, url):
-                if "gsm" in url.lower():
-                    raise OSError("blocked")
-                return b"Symbol,Stage\nA,1\n"
-
-        out = io.StringIO()
-        with patch.object(probe, "NseClient", Client), contextlib.redirect_stdout(out):
-            code = probe.run(["--check-nse", "--url", "https://x.test/extra.csv"])
-        text = out.getvalue()
-        self.assertEqual(code, 1)  # a source failed
-        self.assertIn("asm: CSV columns: Symbol, Stage", text)
-        self.assertIn("gsm: failed", text)
-        self.assertIn("url1: CSV columns", text)
-        self.assertNotIn("cookie", text.lower())
-
-    def test_a_refused_home_page_still_checks_every_source(self):
-        class HomeRefused:  # NSE's home page often answers 403 while the sources answer
-            def __init__(self, *a, **k):
-                pass
-
-            def get(self, url):
-                if url == probe.NSE_HOME:
-                    raise OSError("HTTP 403")
-                return b"Symbol,Stage\nA,1\n"
-
-        out = io.StringIO()
-        with patch.object(probe, "NseClient", HomeRefused), contextlib.redirect_stdout(out):
-            self.assertEqual(probe.run(["--check-nse"]), 0)
-        text = out.getvalue()
-        self.assertIn("not reachable", text)
-        for name in probe.CANDIDATES:
-            self.assertIn(f"{name}: CSV columns: Symbol, Stage", text)
-
-    def test_describe_unparseable_json_falls_back_to_a_csv_header(self):
-        self.assertIn("CSV columns", "\n".join(probe.describe("x", b"{not json")))
-
-    def test_probe_check_flag(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(probe.run(["--check-nse", "--check"]), 0)
-        self.assertIn("probe: check ok", out.getvalue())
 
 
 if __name__ == "__main__":

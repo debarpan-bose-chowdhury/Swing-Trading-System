@@ -1,4 +1,4 @@
-"""The portfolio's public API: what the live app, the shadow run and the risk manager use (a strategy reads its holdings,
+"""The portfolio's public API: what the Engine (the daily run: its live, shadow and paper portfolios) and the risk manager use (a strategy reads its holdings,
 cash and NAV through the Strategy SDK's context, not this API). A portfolio is a named event log in a
 store; its book is rebuilt from the newest snapshot plus the events after it, and its view is the read-only PortfolioView.
 
@@ -19,15 +19,21 @@ from pathlib import Path
 
 from portfolio import config
 from portfolio.core.book import Book, fold
+from portfolio.core.charges import Charges, check_costs  # noqa: F401 - public: the cost model the Engine prices orders with
 from portfolio.core.events import Event
+from portfolio.core.lots import anniversary, holding_is_long  # noqa: F401 - public: the holding-period rule (the Engine's tax report)
 from portfolio.core.money import Rounding
 from portfolio.core.ports import EventStore, RunRecord
+from portfolio.core.valuation import flow_between, nav_row  # noqa: F401 - public: the NAV row the Engine records
 from portfolio.core.view import PortfolioView, view_of
 from portfolio.errors import Busy, Gate, Refused  # noqa: F401 - public: what the API raises (exit 2, 3, 1)
+from portfolio.services.simulate import Pending, open_with_cash, opening, seed, simulate, start_day_of  # noqa: F401 - public: simulated portfolios
 from portfolio.store import replay
 
-__all__ = ["Book", "Busy", "Event", "Gate", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord", "charges",
-           "check_cash_flows", "check_inputs", "exists", "open_portfolio", "run_sync"]
+__all__ = ["Book", "Busy", "Charges", "Event", "Gate", "Pending", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord",
+           "anniversary", "charges", "check_cash_flows", "check_costs", "check_inputs", "exists", "flow_between",
+           "holding_is_long", "nav_row", "open_portfolio", "open_with_cash", "opening", "run_sync", "seed", "simulate",
+           "start_day_of", "store_actions"]
 
 
 class Portfolio:
@@ -222,3 +228,11 @@ def open_portfolio(name: str = "live", home: Path | None = None, readonly: bool 
 
     home = Path(home) if home is not None else Path(config.load_config()["home"])
     return Portfolio(name, SqliteStore.open(home, readonly=readonly), home, readonly, rounding)
+
+
+def store_actions(md, name: str):  # noqa: ANN001, ANN201 - marketdata.api.MarketData; adapters.marketdata.StoreActions, imported lazily
+    """What simulate reads of the market data store for the portfolio called name: its corporate actions and each day's open (the
+    store's market port, portfolio.adapters.marketdata.StoreActions)."""
+    from portfolio.adapters.marketdata import StoreActions
+
+    return StoreActions(md, name)

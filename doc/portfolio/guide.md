@@ -287,7 +287,7 @@ The live run records which strategy runs the live portfolio, and from when, with
 (or none is recorded), otherwise the run day; a `since` after the run day stops the run. `p.live_strategy()` and
 `python -m portfolio status` show it; each paper strategy's portfolio keeps its own (its `since`, else its first run day).
 
-`app.shared.record` is the live app's one meeting point with it. The backtest uses `portfolio.sim.SimLedger`, which folds the
+`app.adapters.record` is the live app's one meeting point with it. The backtest uses `portfolio.sim.SimLedger`, which folds the
 same core's book with no store.
 
 ## 12. Exit codes

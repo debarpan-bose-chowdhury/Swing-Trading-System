@@ -1,4 +1,4 @@
-"""The daily run's market port (app.live.market_port.LiveMarket) gives a strategy what a backtest's port gives it
+"""The daily run's market port (app.adapters.market_port.LiveMarket) gives a strategy what a backtest's port gives it
 (backtest.engine.sdk_strategy.PitMarket over the same store, design 6.7), so the sample decides alike live and in a backtest: on
 the backtest world's store (a halted stock, a late start, an early end, an illiquid name), on days before, inside and after
 those, every field's panel, each stock's bars, the index's closes and the cap buckets match, and the sample's session on an empty
@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.live.market_port import FIELDS, INDEX_NAME, LiveMarket
-from app.shared import market
+from app.adapters import market
+from app.adapters.market_port import FIELDS, INDEX_NAME, LiveMarket
 from backtest.engine.feed import Feed
 from backtest.engine.sdk_strategy import PitMarket
 from strategy_sdk import api as sdk

@@ -36,7 +36,7 @@ class Suite:
 
 
 SUITES = (  # build.yml's test matrix
-    Suite("app", None, ("tests/app", "tests/test_one_place.py")),
+    Suite("app", "app", ("tests/app", "tests/test_one_place.py")),
     Suite("portfolio", "portfolio", ("tests/portfolio",)),
     Suite("risk", "risk", ("tests/risk",)),
     Suite("strategy_sdk", "strategy_sdk", ("tests/strategy_sdk",)),
