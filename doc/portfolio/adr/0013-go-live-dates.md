@@ -7,6 +7,10 @@ Date: 2026-12-22
 Accepted (Deba, 22 Dec 2026, from the PR 37 review: "Implement 1 to 5", point 5, and "Build it this way"; the step below that
 differs from the first wording he confirmed as "Live run records it").
 
+Amended (27 Dec 2026, docs audit): a paper portfolio is named `paper-<label>`, the label being `<strategy>.<settings file>`
+(such as `paper-momentum_rotation.vol_adjusted_monthly`, `app/live/run.py`). The live run now calls `go_live` for the live
+portfolio and for each paper portfolio, so a go-live is recorded.
+
 ## Context
 
 One strategy runs the live portfolio at a time, and Deba changes it by hand. Without a record of when each strategy started,

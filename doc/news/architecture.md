@@ -81,7 +81,8 @@ Deba (asks by hand, reads the update's notes); market data (its one caller).
 
 `verify` asks each source in turn, collects its items, notes the ones that failed, and judges. Calls to one host are a pause apart
 (NSE 1 s, Google 5 s). NSE's API wants the cookies of its home page: on a 401 or 403 the home page is fetched once and the call
-made again. A host that answers 403, 429 or 503 (to that second call, for NSE) is not asked again by that process.
+made again. A host that answers 403, 429 or 503 is not asked again by that process, and neither is NSE when the call made
+again after the home page still gets 401 or 403.
 
 ## 7. Deployment
 

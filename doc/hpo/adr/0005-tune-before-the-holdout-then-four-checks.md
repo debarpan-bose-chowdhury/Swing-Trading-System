@@ -6,6 +6,11 @@ Date: 13 Dec 2026
 
 Accepted (Deba, 13 Dec 2026).
 
+Amended (27 Dec 2026, docs audit): the start is now the latest first ready day (`backtest.run.first_ready`: the strategy's
+schedule says `RunPlan.ready`) over up to 40 probes of the settings: the defaults, each tuned setting alone at each end of
+its limits (every option of a choice), then all at their lows and all at their highs (`in_sample_start` in
+`hpo/adapters/swing.py`). The first-known-regime rule went with `live_rules`.
+
 ## Context
 
 The best of many tries looks better than it is. Re-tuning inside each walk-forward window is another option, but it costs

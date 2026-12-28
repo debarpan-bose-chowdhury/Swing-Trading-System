@@ -30,7 +30,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Market data (sibling `marketdata/`, owns every price, action, list and calendar)
 - Docs: `doc/marketdata/guide.md`, `doc/marketdata/architecture.md`, `doc/marketdata/adr/`. Install: `uv sync --project marketdata`.
-- Commands: `uv run --project marketdata python -m marketdata update [--scheduled] | backfill [--from D] [--to D] | check | status [--json] | verify | import-tri FILE | recheck-actions [--apply] | add-action SYMBOL DAY KIND [SIZE] | schedule --install|--show|--remove | clear-refusal smartapi`. Tests: `uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q`.
+- Commands: `uv run --project marketdata python -m marketdata update [--scheduled] | backfill [--from D] [--to D] | check | status [--json] | verify | import-tri FILE | recheck-actions [--apply] | add-action SYMBOL DAY KIND [SIZE] [--confirm] | schedule --install|--show|--remove | clear-refusal smartapi`. Tests: `uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q`.
 - A split only the prices show, and a large move of a liquid stock, are checked with `news/` before anything is stored (marketdata ADR 0007).
 - `marketdata/` imports nothing from `app/`, `backtest/` or `hpo/`; `marketdata/core/` imports only the standard library, pandas, numpy and `marketdata.core` (`tests/marketdata/test_boundary.py`). DuckDB code stays in `marketdata/storage/` (`duckdb_store.py`, `migrations.py`).
 - Secrets (`ANGEL_*`, `SMTP_USER`, `SMTP_PASSWORD`) come from the environment or the git-ignored `marketdata/credentials.env`. Never read, print or commit that file; never log or store a secret.
@@ -72,7 +72,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Run: `backtest.run [--overlay FILE ...] [--set params.<name>=V|costs.<path>=V ...] [--strategy NAME] [--settings NAME|FILE] [--account FILE] [--start D] [--end D] [--losses]` -> `backtest/data/runs/run_*.json` and `.html` (--overlay deep-merges a partial backtest.json, stacked in order, e.g. `backtest/config/vol_adjusted_monthly.json`; --set edits one of the strategy's settings in memory, e.g. `--set params.risk_per_position=0.01`; --settings picks the strategy's settings file; --account reviews every order against that account.json copy, default `backtest/config/accounts/default.json`; backtest keys change only through an overlay; --losses writes the trade-by-trade loss report). `--compare [OVERLAY ...] [--workers N]`: one case per overlay in parallel processes (default `backtest/config/compare/` pit_0, pit_50, pit_100, today; e.g. `--compare backtest/config/ablate` switches one layer off at a time: a folder means its `*.json` files, sorted; a wildcard is refused, as cmd does not expand it). `--strategy NAME` that changes the class runs under the label NAME, not an overlay's `strategy.label`.
 - Holdout: the last 730 days are locked; a run without `--open-holdout` ends the day before `backtest/holdout.json`'s start. `--open-holdout` is recorded in that file (commit it); a second opening for a strategy needs `--reopen-holdout "<reason>"`. Never open the holdout unless Deba asks.
 - Data: prices, dividends, the point-in-time universe and the Nifty 50 TRI come from the market data store (`marketdata import-tri FILE` stores the TRI). Stages: `backtest.checks --check|--scan` (store there; calendar check and anomaly scan), `backtest.surv_proxy --snapshot|--calibrate`, `backtest.xcheck` (independent accounting and a plain momentum baseline, stops at the holdout start), `backtest.bench` (offline speed benchmark).
-- Reads `app/`, `app/data/`, `STRATEGY_HOME` and the market data store only; never writes them. Not copied into any Docker image.
+- Reads `app/`, `STRATEGY_HOME` and the market data store only; never writes them. Not copied into any Docker image.
 
 ## HPO (sibling `hpo/`, tunes a strategy's settings on the backtest engine)
 - Docs: `doc/hpo/architecture.md`, `doc/hpo/adr/`, `doc/hpo/guide.md`. Install: `uv sync --project hpo`.
@@ -101,8 +101,8 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 `app/data/risk/signals/signals_<asOf>.json` (schema 3: the reviewed orders, verdicts, risk sells, limits, the accepted account version, and the session's plan, checks, per-stock trail, facts and step durations; the shadow's and each paper entry's in their own folders), `app/data/risk/reports/report_<asOf>.html` (the day's page), `<RISK_HOME>/risk.sqlite`, `<STRATEGY_HOME>/_state/<portfolio>.json`.
 
 ## Gotchas
-- `live.json` holds the owner's deployment values (mail); check it before a first live run. While it has `"placeholders": true`, the live run refuses to start.
+- The committed `live.json` has `"placeholders": false` and example mail values (`"<set at deployment>"`), so the live run starts and the mail is skipped until the owner sets them; check it before a first live run. Only while it has `"placeholders": true` does the live run refuse to start.
 - Until the store holds the day's surveillance lists, `app.live.surveillance` waits (exit 3) and buys are blocked as `NO_SURVEILLANCE_DATA`. Every ASM name sits under LT (the store keeps no ASM term).
-- Until `marketdata verify` is run and an order chosen, every source list is a placeholder (`"chosen": false`); `marketdata status` says so.
+- A source list whose order has not been chosen from `marketdata verify` is a placeholder (`"chosen": false`); `marketdata status` says so. Prices, indices and corporate actions are chosen (`"chosen": true`); the other lists are still placeholders.
 - After a pull with a schema migration, run `marketdata update` once: every reader refuses the store until then.
 - `cash_flows.csv` needs an `OPENING` row. Unset SMTP just skips email.

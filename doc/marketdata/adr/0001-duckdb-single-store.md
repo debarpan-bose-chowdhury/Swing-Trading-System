@@ -6,6 +6,10 @@ Date: 2026-12-14
 
 Accepted (Deba, 14 Dec 2026). Decided: Deba ("Use DuckDB").
 
+Amended (27 Dec 2026, docs audit): `duckdb` is now also a dependency of the portfolio and risk projects, and the images
+that install it are `swing-trading-market`, `swing-trading-live` and `swing-trading-portfolio` (README, CI/CD); there are no
+analyst or risk images.
+
 ## Context
 
 Market data lived in three places with three designs: CSV and Parquet files per ticker for prices, dated CSV files for

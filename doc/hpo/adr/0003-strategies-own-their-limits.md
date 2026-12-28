@@ -6,6 +6,13 @@ Date: 13 Dec 2026
 
 Accepted (Deba, 13 Dec 2026).
 
+Amended (27 Dec 2026, docs audit): `app/strategy/`, `TunableParam`, `tunables()`, `read_params()`, `apply_params()`,
+`live_rules` and `regime.minRows` are gone. A strategy now declares its settings and limits as Strategy SDK `Param`s in its
+`params` section, read with `strategy_sdk.api.settings_space` (`hpo/adapters/swing.py`'s `SwingTunable`), so every SDK
+strategy is tunable; the SDK declares no constraints between settings, and a combination the strategy refuses when it is
+built (`SettingsInvalid`) is a failed try. Nothing in `strategy_sdk/` imports `hpo`. The narrowing rule and the plateau's
+use of the strategy's limits still hold.
+
 ## Context
 
 A tuner that can set any number to anything will find nonsense that happens to fit the past. The limits of each setting

@@ -1,6 +1,8 @@
 """What risk accept asks of the Strategy SDK (strategy_sdk.api; design S11): the fingerprint of every strategy account.json names
-(the code check compares them before a run), and whether each entry loads as the daily run will load it. The risk manager runs no
-strategy code itself: the SDK hashes the folder in STRATEGY_HOME and, for the entry check, loads the strategy with its settings."""
+(the code check compares them before a run), and whether each entry loads as the daily run will load it. The fingerprint only
+hashes the folder in STRATEGY_HOME. The entry check runs strategy code: it loads each strategy with its settings in the accept
+process itself (the SDK imports the strategy's module and runs its __init__), with RISK_HOME set. The daily run, by contrast, runs
+strategy code only in a separate process without RISK_HOME (app/live/session.py, ADR 0014)."""
 
 from collections.abc import Iterable, Mapping
 

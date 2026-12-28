@@ -6,6 +6,9 @@ Date: 2026-12-21
 
 Accepted (Deba, 21 Dec 2026). Decided: Deba ("Record everything"; live runs one strategy at a time).
 
+Amended (27 Dec 2026, docs audit): the live run, not the risk run, marks a Valued event `rebalance: true`, on a day the
+strategy's own session rebalanced; each strategy's schedule decides its rebalance days (`app/live/run.py`, `app/shared/record.py`).
+
 ## Context
 
 Holdings outside the tracked symbols were invisible: no value, no P&L. Live trading runs one strategy at a time (the signals

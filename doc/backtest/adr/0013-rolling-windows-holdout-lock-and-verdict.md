@@ -6,6 +6,14 @@ Date: 2026-12-12
 
 Accepted (Deba's choice for overfitting and the verdict, 12 Dec 2026).
 
+Amended (27 Dec 2026, docs audit): the label's default is `<strategy.name>.<settings>` (e.g. `momentum_rotation.regime_weekly`,
+`backtest/config.py` `strategy_label`), so `--strategy NAME` that changes the class keys the run as `NAME.<settings>`, and
+`--settings` with another file drops the config's label the same way. The recorded openings are
+`momentum_rotation.regime_weekly`, `momentum_rotation.vol_adjusted_monthly` and its `_keep30` and `_no_small` variants (the old
+`live_rules`, `simple`, `simple_keep30`, `simple_no_small`); the overlays are `backtest/config/vol_adjusted_monthly*.json`, and
+`vol_adjusted_monthly.json` sets no label. The committed `backtest/holdout.json` holds no start (`"start": null`): each checkout
+pins its own on its first run that needs it. `backtest.parity` no longer exists.
+
 ## Context
 
 Every design tried so far lost to the Nifty over 2008 to 2026. Running a strategy again and again over the same history and

@@ -1,9 +1,10 @@
 """A strategy's memory between sessions (ctx.state), such as cooldown dates or the day a stock was first bought.
 
-The SDK keeps one StrategyState per strategy and portfolio and saves it after each session (the loader's store, step 4); the core
-only defines it. Values must be plain JSON (text, numbers, bools, None, lists and string-keyed objects) so the saved file is readable
-and a backtest can rebuild it; anything else is refused when it is set, or at the end of the session (check) when it was put into a
-stored list or object in place. NaN and infinities are refused too (JSON has no such value)."""
+The SDK keeps one StrategyState per strategy and portfolio; the daily run saves it after each session (strategy_sdk.store), and a
+backtest keeps it in its SessionRunner and saves nothing. The core only defines it. Values must be plain JSON (text, numbers,
+bools, None, lists and string-keyed objects) so the saved file is readable and a backtest can rebuild it; anything else is refused
+when it is set, or at the end of the session (check) when it was put into a stored list or object in place. NaN and infinities are
+refused too (JSON has no such value)."""
 
 from __future__ import annotations
 

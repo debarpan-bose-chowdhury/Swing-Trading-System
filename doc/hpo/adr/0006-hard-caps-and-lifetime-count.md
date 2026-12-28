@@ -21,4 +21,4 @@ strategy's lifetime try count next to the best value.
 - A study that needs more must be split, which shows in the lifetime count.
 - The plateau check adds at most 16 runs (two neighbours per setting) on top of the 200.
 - The summary line reads, for example: "postTax.cagr: best 0.1541 after 3 tries in this study, 10 lifetime tries for
-  live_rules, holdout opened 0 times".
+  momentum_rotation, holdout opened 0 times".

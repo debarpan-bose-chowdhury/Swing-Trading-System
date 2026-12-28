@@ -10,7 +10,7 @@ the [decision records](adr/). The design it was built from (Dec 22, 2026, decisi
 `risk/` is an independent guard between every strategy and the orders. For one portfolio and one session it takes the
 strategy's proposed orders and the facts (the portfolio record's strategy part, the market data store's closes, average traded
 value, cap buckets and surveillance lists) and returns a review: every order APPROVED, TRIMMED, REFUSED or MERGED (into a risk
-sell) with the rule that bound, plus its own sells. It reads only `account.json` and its values files in `RISK_HOME`, as last accepted with
+sell) with the rule that bound, plus its own sells (status `RISK_SELL`). It reads only `account.json` and its values files in `RISK_HOME`, as last accepted with
 `python -m risk accept`. It holds no strategy rule (ADR 0001) and places no order (ADR 0006).
 
 ### Quality goals
@@ -30,7 +30,7 @@ HPO (run every try under an account file).
 ## 2. Constraints
 
 - `risk/core` imports only the standard library; nothing in `risk/` imports `app`, `backtest` or `hpo`; `portfolio.api` and
-  `marketdata.api` only in `risk/adapters/`, and `strategy_sdk.api` only in `risk/adapters/strategies.py` (the code fingerprints);
+  `marketdata.api` only in `risk/adapters/`, and `strategy_sdk.api` only in `risk/adapters/strategies.py` (the code fingerprints and the entry load at accept);
   neither the Strategy SDK nor the sample strategy imports `risk` (`tests/risk/test_boundary.py`,
   `tests/app/test_conventions.py`).
 - `RISK_HOME` outside the repository (public) and outside OneDrive; refused by name otherwise.
@@ -54,7 +54,7 @@ HPO (run every try under an account file).
 
 | Neighbour | Interface |
 |---|---|
-| The live stage (`app/live/run.py`) | `risk.api.accepted`, `facts_for`, `limits`, `review`, `record_review`; `app/live/signal.py` turns a review into the schema-3 signal file |
+| The live stage (`app/live/run.py`) | `risk.api.accepted`, `code_check`, `facts_for`, `caps`, `limits`, `review`, `record_review`; `app/live/signal.py` turns a review into the schema-3 signal file |
 | The Strategy SDK (`risk/adapters/strategies.py`) | `strategy_sdk.api.fingerprint` of every strategy the account names, recorded at accept and checked before every run (Strategy SDK ADR 0003) |
 | The backtest (`backtest/engine/loop.py`, `risk_facts.py`, `backtest/config.py`) | `risk.core` only: `parse_account`, `manager.review`, `manager.limits`, `drawdown.Stepper`, `volatility_cap` |
 | The HPO engine | Through the backtest; a study's `account` file is part of every try's key |
@@ -88,8 +88,9 @@ risk/                      its own uv project (pyproject.toml, uv.lock; ADR 0009
   store/sqlite.py          RISK_HOME/risk.sqlite: accepted versions and reviews, append-only, hash chains, triggers; check_home
   adapters/portfolio.py    the strategy part on a day (NAV, cash, quantities, own tickers, index) and the record's charges
   adapters/marketdata.py   closes, last closes, ADV, buckets, surveillance lists and their age, weekly rebalance days
+  adapters/strategies.py   for accept: each named strategy's code fingerprint, and each entry loaded through the Strategy SDK
   home.py                  RISK_HOME, the current files, require_accepted (the gate every run passes)
-  api.py                   the one entry point: accepted, facts_for, caps, limits, review, review_json, record_review
+  api.py                   the one entry point: accepted, code_check, facts_for, caps, limits, review, review_json, record_review
   cli.py, __main__.py      python -m risk accept | status [--json] | verify | check | show-limits [--portfolio NAME]
   errors.py                exit codes, Refused, the parser (a copy of app/cli.py's)
 ```
@@ -135,8 +136,8 @@ There is no risk image: `Dockerfile.live` copies `risk/` and sets `RISK_HOME=/da
 | 14 | `MinOrder` | `MIN_ORDER` | below the new or top-up minimum (dropped) |
 | 15 | `MaxOrdersPerDay` | `MAX_ORDERS_PER_DAY` | past the day's count (buys only) |
 
-Outside the chain: `BAD_ORDER` (a side other than BUY or SELL, an empty ticker, a quantity not a whole number above 0, a repeat
-ticker), `RISK_OVERRIDE`, `MERGED_INTO_RISK_SELL`, and for strategy sells `HELD_QTY` (trimmed to held), `OWN_PART`, `NOT_HELD`. A new limit is a new class
+Outside the chain: `BAD_ORDER` (a side other than BUY or SELL, an empty ticker, a quantity not a whole number above 0, a priority
+not a whole number, a stop not a number, a repeat ticker), `RISK_OVERRIDE`, `MERGED_INTO_RISK_SELL`, and for strategy sells `HELD_QTY` (trimmed to held), `OWN_PART`, `NOT_HELD`. A new limit is a new class
 in `CHECKS` and a key in the schema (open/closed); `tests/risk/test_checks.py` keeps the order documented.
 
 `limits(account, facts)` is the room after today's risk sells and before any strategy order: what `View.limits()` gives a
@@ -164,7 +165,7 @@ or before the day, which resets the peak. Empty and one-day series give 100%.
 | Table | Rows | Columns |
 |---|---|---|
 | `schema_version` | one | `version` (1) |
-| `accepted` | one per accepted version, numbered from 1 | `version_no`, `sha256` (files_hash of the texts), `account_text`, `values_json` (path -> text), `accepted_at`, `prev_hash`, `row_hash` |
+| `accepted` | one per accepted version, numbered from 1 | `version_no`, `sha256` (files_hash of the texts), `account_text`, `values_json` (path -> text, plus one `code:<strategy>` -> fingerprint per strategy the account names, part of `sha256`), `accepted_at`, `prev_hash`, `row_hash` |
 | `reviews` | one per portfolio, session and run (unique) | `seq`, `portfolio`, `asof`, `run_id`, `review_json`, `prev_hash`, `row_hash` |
 | `heads` | one after every write | `seq`, `tbl`, `row_no`, `row_hash` |
 
@@ -174,7 +175,8 @@ or before the day, which resets the peak. Empty and one-day series give 100%.
   row the heads do not record (a deleted last row), and a missing or changed trigger. Every write runs `verify()` inside its
   `BEGIN IMMEDIATE` transaction and is refused while it fails.
 - `accept` takes `expected_version`, the version the diff was shown against, and refuses if another was recorded since.
-- Readers open the file read-only (`mode=ro`), which creates nothing.
+- Readers open the file read-only (`mode=ro`), which creates nothing. A read-only open that meets a hot journal (a writer killed
+  mid-commit) first opens the file once for writing, which rolls the unfinished commit back.
 
 ## 6. Runtime view
 
@@ -182,9 +184,17 @@ or before the day, which resets the peak. Empty and one-day series give 100%.
 
 1. `cli.cmd_accept` reads account.json (UTF-8 with or without a byte order mark) and every values file it names; any refusal
    records nothing.
-2. The record must verify. If the files hash to the last accepted version: "nothing to accept", exit 0.
-3. A unified diff per changed file against the last accepted texts; `Type yes to accept:` on stdin; anything but `yes` is exit 1.
-4. `RiskStore.accept` re-parses, checks the values files are exactly those named, and appends the version with its hash and head.
+2. The code lock (`risk/adapters/strategies.py`): the fingerprint of every strategy the account names, from `STRATEGY_HOME`,
+   joins the files as a `code:<strategy>` entry; then each entry (live, then each paper entry) is loaded with its settings through
+   the Strategy SDK, and an entry the daily run would refuse (a strategy that does not load or whose own setup fails, settings
+   that do not fit, a pin its version does not match) is refused before the question. That load runs in the accept process
+   itself: it imports the strategy and runs its `__init__`, with `RISK_HOME` set, unlike the daily run's own process for it.
+3. The record must verify. If the files and fingerprints hash to the last accepted version: "nothing to accept", exit 0 (a
+   change to a strategy's code alone is a new version).
+4. A unified diff per changed file or fingerprint against the last accepted texts; `Type yes to accept:` on stdin; anything but
+   `yes` is exit 1.
+5. `RiskStore.accept` re-parses, checks the values files are exactly those named and the fingerprints are those of the named
+   strategies, and appends the version with its hash and head; then a backup to `RISK_HOME/backups/risk_<day>.sqlite`.
 
 ### Live review (`app.live.run`, once a trading day)
 
@@ -293,7 +303,8 @@ environment and checks its lock (`.github/workflows/build.yml`).
 - **The live run refuses an old `ladder_state.json`** (`app/live/run.py` `stale_state`): a one-time migration check. It guards the
   old `app/risk` `state/` files (the ladder state and its CSVs) from before the portfolio record, which would otherwise sit next to
   a record whose NAV index starts again at 1.0. Delete the check, and this line, after the first live run on Beast.
-- **`Accepted.values` inner objects are plain dicts**: a caller could change its own copy; the live run deep-copies before use.
+- **`Accepted.values` inner objects are plain dicts**: a caller could change its own copy; the live run hands each strategy's
+  process a copy of its settings over a pipe (ADR 0014), so the strategy never holds the accepted object.
 - **`.claude/settings.local.json`** still allows the commands of the deleted package; it is Deba's permission file to edit.
 
 - Each strategy session runs in a process of its own and hands its decision over as data (ADR 0014), so nothing a strategy changes in memory

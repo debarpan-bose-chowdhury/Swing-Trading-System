@@ -6,6 +6,12 @@ Date: 13 Dec 2026
 
 Accepted (build decision, Tasks 10 and 11). Refines spec call 10.
 
+Amended (27 Dec 2026, docs audit): the risk and analyst configs, `apply_params`, `regime.minRows` and `strategy.singlePath`
+are gone. The key is now the sha256 of `{"strategy": the run's label (NAME.SETTINGS, or an overlay's strategy.label),
+"settings": every resolved Strategy SDK setting the try runs with, "costs": the cost model, "account": the account file's
+SHA-256}` (`try_key` in `hpo/adapters/swing.py`), so the same design under another `account.json` is another try, and a
+cost overlay still counts as its own try.
+
 ## Context
 
 The deflated Sharpe's N is the number of distinct settings ever tried for a strategy. Two studies that try the same

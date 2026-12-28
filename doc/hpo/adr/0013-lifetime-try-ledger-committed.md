@@ -6,6 +6,12 @@ Date: 13 Dec 2026
 
 Accepted (in the design Deba approved on 13 Dec 2026).
 
+Amended (27 Dec 2026, docs audit): the overlays `simple_keep30.json` and `simple_no_small.json` are now
+`vol_adjusted_monthly_keep30.json` and `vol_adjusted_monthly_no_small.json` (`hpo/hand_run_designs.json`). The Strategy
+SDK's `momentum_rotation` replaced `live_rules` and `simple`: `seed-ledger` copies the tries of the names it carries
+(`carriedOver`) under `momentum_rotation` and seeds no designs for it. The committed ledger holds 56 keys under
+`live_rules`, 18 under `simple` and 74 under `momentum_rotation` (guide section 11).
+
 ## Context
 
 The deflated Sharpe check needs N, the number of distinct settings ever tried for a strategy. If that count lived in a

@@ -8,6 +8,9 @@ Accepted (Deba, 2026-12-22). Decided: Deba ("Account.json would contain the conf
 will be updated by user only manually and it will decide which startegy runs etc."), with his draft of the file pasted in the
 risk thread.
 
+Amended (27 Dec 2026, docs audit): there is no Analyst stage or targets file; the live run (`app/live/run.py`) loads each entry
+it names with its accepted settings through the Strategy SDK.
+
 ## Context
 
 The limits lived in `app/config/risk.json` inside the public repository, mixed with strategy settings and plumbing, and any

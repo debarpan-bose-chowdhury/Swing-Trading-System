@@ -13,8 +13,8 @@ is read-only. One run writes all its events, its run row and the book's snapshot
    reaches back the grace (ADR 0009); on the first sync, the seeded tickers' actions with that day as their ex-date (the seed
    cannot show them yet). A split or bonus with no lot bought before its ex-date is skipped: it would scale nothing.
 5. Today's fills of every instrument (ADR 0012), oldest fill first: delivery shares on NSE or BSE routed to a part, buys and
-   sales alike split fill by fill (core.routing); intraday trades and contracts to the own part; charges per (ticker, side)
-   group at the segment's rates, split by value (on a rerun the same day a booked fill keeps its charges and the new ones
+   sales alike split fill by fill (core.routing); intraday trades and contracts to the own part; charges per (ticker, side,
+   exchange) group at the segment's rates, split by value (on a rerun the same day a booked fill keeps its charges and the new ones
    share the rest). An intraday buy still open at
    the day's end was converted to delivery and joins the own part's shares.
 6. Moves and corrections from <home>/inputs.
@@ -149,7 +149,7 @@ def awaiting_since(store: EventStore, before: str) -> dict[str, str]:
 
 
 def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], since: str, today: str) -> list[Event]:
-    """The store's splits, bonus issues and dividends of the held tickers with ex-dates in (since, today], a key once (an
+    """The store's splits, bonus issues, demergers and dividends of the held tickers with ex-dates in (since, today], a key once (an
     action the store learned late arrives on a later sync). A new split or bonus of a ticker whose split the record inferred
     from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one first."""
     out = []

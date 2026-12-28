@@ -65,6 +65,7 @@ C:\Risk\
     regime_weekly.json          the live entry's settings file (section 6)
     vol_adjusted_monthly.json   one file per paper entry
   risk.sqlite            the record: every accepted version and every day's review; never edit it by hand
+  backups\               risk_<day>.sqlite after every accept and every review, kept 30 days (section 11)
 ```
 
 ## 4. account.json, key by key
@@ -72,7 +73,7 @@ C:\Risk\
 Write it in Notepad and save it as UTF-8. Every key below is required unless it says optional; an unknown key, a key given twice,
 a wrong type or a value out of range is refused by its path (for example `drawdown.multiplier: must be > 0`), and every problem
 is listed at once. A half-saved file is refused as not valid JSON; it is never read as defaults. Percentages are fractions:
-`0.10` is 10%. A complete file (backtest/config/accounts/default.json holds the same):
+`0.10` is 10%. A complete file (backtest/config/accounts/default.json holds the same, with `"since": null`):
 
 ```json
 {
@@ -194,7 +195,9 @@ after today is accepted with a note: the run stops on each day before it.
 
 ## 7. Commands
 
-Run from the repository folder. None of them writes account.json or a values file; only `accept` writes, to `risk.sqlite`.
+Run from the repository folder. None of them writes account.json or a values file; only `accept` writes, to `risk.sqlite` and a copy of it in
+`backups\risk_<day>.sqlite` (copies older than 30 days are removed). A read-only command that finds a half-written commit (a
+writer killed mid-commit) opens `risk.sqlite` once for writing, which rolls that commit back.
 
 ```
 uv run --project risk python -m risk check
@@ -208,9 +211,9 @@ uv run --project risk python -m risk show-limits --portfolio momentum_rotation.v
 
 | Command | What it does | Exit 0 | Exit 1 |
 |---|---|---|---|
-| `check` (or `--check`) | Reads RISK_HOME, account.json and its values files as a run reads them; no network, no writes. Says whether the files are the accepted version | the files read (accepted or not: it says which) | a file does not read, RISK_HOME refused, the record does not verify |
+| `check` (or `--check`) | Reads RISK_HOME, account.json and its values files as a run reads them; no network, no writes. Says whether the files are the accepted version and, when they are, whether each strategy's code in `STRATEGY_HOME` is still the one fingerprinted at accept; warns about `doNotTrade` symbols the market data store has never listed | the files read (accepted or not: it says which) | a file does not read, RISK_HOME refused, the record does not verify |
 | `accept` | Checks the files and loads each entry as the daily run will, prints the change against the last accepted version (a diff per changed file), asks `Type yes to accept:` and records them as the next version. There is no flag that skips the question | accepted, or nothing to accept | anything but `yes`, a file refused (nothing recorded), the record does not verify, or another accept was recorded since the diff was shown |
-| `status` | The accepted version in force, when it was accepted, whether the files still match it, whether the record verifies, the live and paper strategies and the trading state. `--json`: one object with `home`, `acceptedVersion`, `acceptedAt`, `verified`, `filesMatch`, `live`, `paper`, `tradingState` | always, even when the files changed | RISK_HOME refused |
+| `status` | The accepted version in force, when it was accepted, whether the files still match it, whether the record verifies, whether each strategy's code is still the one fingerprinted at accept (`strategy code:`), the live and paper strategies and the trading state. `--json`: one object with `home`, `acceptedVersion`, `acceptedAt`, `verified`, `filesMatch`, `codeMatch`, `code`, `live`, `paper`, `tradingState` | always, even when the files changed | RISK_HOME refused |
 | `verify` | Walks the record's hash chains, checks its triggers, and that the files are the last accepted version | the record verifies and the files match | a problem, one line each |
 | `show-limits [--portfolio NAME]` | The accepted limits for `live` (default) or a paper strategy, one per line. The rupee figures of the day are in the signal file's `limits` | shown | nothing accepted, or no such portfolio |
 
@@ -224,7 +227,7 @@ C:\...\Swing-Trading-System> uv run --project risk python -m risk accept
 -  "drawdown": {"kind": "cushion", "maxDrawdownPct": 0.30, "multiplier": 3.33, "restartFrom": null},
 +  "drawdown": {"kind": "cushion", "maxDrawdownPct": 0.30, "multiplier": 3.33, "restartFrom": "2027-03-01"},
 Type yes to accept: yes
-accepted version 4 (sha256 5c1f0e2a9b7d): the next run uses it
+accepted version 4 (sha256 5c1f0e2a9b7d): the next run uses it; backup risk_2027-02-26.sqlite
 ```
 
 ## 8. When account.json changed and was not accepted
@@ -246,8 +249,8 @@ hand, `.venv\Scripts\python.exe -m app.live.run`, or let the next scheduled retr
 | 16:30, retried to 23:30 | The portfolio sync records the day's fills | `portfolio sync --scheduled` (its own task) |
 | 20:30, retried to 23:30 | The market data update stores the day's prices and surveillance lists | `marketdata update` (its own task) |
 | 20:15, retried to 22:15 | The surveillance counts, once the lists are stored | `python -m app.live.surveillance` |
-| 21:45 daily | The live run: each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written | `python -m app.live.run` |
-| 22:30 daily | NAV checks, weekly statistics and the tax estimate | `python -m app.report.evaluate` |
+| 21:45 Mon-Thu, retried to 08:00 (Friday's to Monday 08:00) | The live run: each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written | `python -m app.live.run` |
+| 22:30 Mon-Fri, retried to 08:00 | NAV checks, weekly statistics and the tax estimate | `python -m app.report.evaluate` |
 | Next morning | **You place the orders by hand** from `app\data\risk\signals\signals_<date>.json`, the `RISK_*` sells included | |
 
 The live run, for the live portfolio, then the shadow, then each paper entry: loads the strategy named in the accepted

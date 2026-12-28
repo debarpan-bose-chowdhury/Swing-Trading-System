@@ -1,15 +1,17 @@
 """Backfill and first fill (architecture.md §8, Backfill): fill every session from start to the newest final session that the store lacks, resumable.
 
-Order: calendar (each year not stored yet, and the newest year) -> symbol changes (NSE's symbol-change file and the manual map, as
-exact links, before any day is stored: services.symbols) -> stock bars by day from the whole-market sources over every session
-from start (or their history start) that has no stock bars (daypass.day_pass: one write a session holding the day's instrument list,
-its renames as symbol links, and its bars) -> instruments (today's list) -> stock bars by stock from the per-stock sources, for the
-range no whole-market source reaches (one write a stock, the range split at each source's history_start; resumes after the last stock
-done) -> a reach check (a span before every source's history start is reported, never ok) -> index bars a year at a time, each
-session an index lacks -> corporate actions a year at a time from the whole-market and site sources over the span not checked yet,
-then once over the whole range from the per-stock sources (first_seen is each action's ex-date) -> TRI, each session it lacks. The
-lock is held throughout; every write commits on its own, so a stopped backfill keeps what it stored and the next call goes on from
-there, and a later call from an earlier start fills the earlier span.
+Order: calendar (each year not stored yet, and the newest year) -> special sessions (calendar.SPECIAL_SESSIONS in the range, which
+NSE's holiday list lacks: reference.special_sessions_step) -> symbol changes (NSE's symbol-change file and the manual map, as exact
+links, before any day is stored: services.symbols) -> stock bars by day from the whole-market sources over every session from start
+(or their history start) that has no stock bars (daypass.day_pass: one write a session holding the day's instrument list, its
+renames as symbol links, and its bars) -> instruments (today's list) -> stock bars by stock from the per-stock sources, for the
+range no whole-market source reaches (one write a stock, the range split at each source's history_start; resumes after the last
+stock done) -> a reach check (a span before every source's history start is reported, never ok) -> index bars a year at a time, each
+session an index lacks -> inferred holidays (the weekdays before 2011 no file had a bar for: reference.inferred_holidays_step) ->
+corporate actions a year at a time from the whole-market and site sources over the span not checked yet, then once over the whole
+range from the per-stock sources (first_seen is each action's ex-date) -> TRI, each session it lacks. The lock is held throughout;
+every write commits on its own, so a stopped backfill keeps what it stored and the next call goes on from there, and a later call
+from an earlier start fills the earlier span.
 
 A backfill that ends with no failed step moves run mark backfillFrom down to its start when its range joins the span already covered
 (history_mark: never over a hole between them); until the mark reaches config historyStart the update reports behind.

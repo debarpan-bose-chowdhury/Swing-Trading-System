@@ -7,6 +7,11 @@ Date: 2026-12-22
 Accepted (Deba, 2026-12-22). Decided: Deba ("Yes, as suggested"), on the risk thread's proposal of five additions and seven clash
 resolutions to his account.json draft.
 
+Amended (27 Dec 2026, docs audit): live_rules and simple are now one Strategy SDK strategy, `momentum_rotation` 1.0.0, with the
+settings files `regime_weekly` and `vol_adjusted_monthly` (`examples/momentum_rotation/`). A paper portfolio is
+`paper-<label>`, the label being the strategy and its settings file's name (`paper-momentum_rotation.vol_adjusted_monthly`), so one
+strategy can run on paper with several settings files (`risk/core/account.py`).
+
 ## Context
 
 Deba's draft held the version, the live strategy (pin and values file), the paper list, `capitalCapInr`, the stepped ladder

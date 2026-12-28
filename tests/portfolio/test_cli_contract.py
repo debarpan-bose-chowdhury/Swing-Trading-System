@@ -220,6 +220,18 @@ def test_missing_secrets_are_named_never_their_values(tmp_path, env, capsys, mon
     assert "ANGEL_MPIN" in text and "ANGEL_CLIENT_CODE" in text and "ANGEL_API_KEY" not in text and "KEY-SECRET-VALUE" not in text
 
 
+
+def test_missing_secrets_error_names_only_the_variable_the_loader_reads(tmp_path):
+    """The missing-secret error named PORTFOLIO_CREDENTIALS, a variable the loader never reads: only MARKETDATA_CREDENTIALS
+    (else marketdata/credentials.env) picks the file, so the message named a setting that does nothing."""
+    from portfolio.credentials import broker_secrets
+
+    with pytest.raises(ValueError) as err:
+        broker_secrets({"MARKETDATA_CREDENTIALS": str(tmp_path / "none.env")})
+    text = str(err.value)
+    assert "PORTFOLIO_CREDENTIALS" not in text
+    assert "MARKETDATA_CREDENTIALS" in text and "marketdata/credentials.env" in text
+
 EVENING = cli.datetime(2026, 12, 21, 16, 30, tzinfo=cli.IST)
 
 

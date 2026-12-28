@@ -1,5 +1,5 @@
 {
-  "_note": "Ablation: 12-1 momentum (252-session lookback, 21-session skip), 5 stocks a group, the same in every regime.",
+  "_note": "Ablation: 12-1 momentum (252-session lookback, 21-session skip), 5 stocks a group and a 150-session trend filter in all four regimes. ranker_bear is not changed, so on regime_weekly a BEAR market still ranks by the bear composite.",
   "strategy": {
     "params": {
       "bull_largecap_top_n": 5,

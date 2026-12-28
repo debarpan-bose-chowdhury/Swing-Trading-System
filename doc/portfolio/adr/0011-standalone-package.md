@@ -6,6 +6,11 @@ Date: 2026-12-22
 
 Accepted (Deba, 22 Dec 2026, from the PR 37 review: "Implement 1 to 5", point 1, "Standalone").
 
+Amended (27 Dec 2026, docs audit): `app.analyst.costs` is gone, and `portfolio/core/charges.py` is no longer a copy: it is
+the charge formula's one home, which the app and the backtest import. The cost rates are the costs block of
+`app/config/costs.json` (`costsFile`); `app/config/analyst.json` is gone. `tests/app/test_conventions.py` checks only the exit
+codes.
+
 ## Context
 
 The portfolio was part of the root project. It imported `app.cli` (exit codes and the three run-ending exceptions),

@@ -6,6 +6,12 @@ Date: 13 Dec 2026
 
 Accepted (build decision, Task 11 and its review).
 
+Amended (27 Dec 2026, docs audit): the app's risk and analyst configs are no longer part of the fingerprint. It now hashes
+`backtest.json` with the overlays (without paths and notes), the strategy's resolved Strategy SDK settings, the cost model,
+the strategy folder's fingerprint, what a run reads of `live.json` and the account file's SHA-256, plus the in-sample
+inputs, which now include `codeHash` (`config_fingerprint` and `in_sample_inputs` in `hpo/adapters/swing.py`). The study
+recorded also holds its `engine` (ADR 0020).
+
 ## Context
 
 A resumed study must score its new tries the same way as its old ones, or the best try and the checks mix two
@@ -22,8 +28,7 @@ On its first run a store records in `conditions.json`:
 - the study: strategy, overlays, params as written (with their narrowing), goal, sampler and seed;
 - a config fingerprint: sha256 of `backtest.json` with the overlays' contents and of the app's risk and analyst configs
   with the overlays applied, without paths and without notes, and of the in-sample inputs: the point-in-time data's
-  data cut before the holdout start, its point-in-time membership table cut there too (so in pit mode the hash differs
-  from the manifest's `dataHash`, which hashes the whole table, and a later `--build-pit` doesn't stop a resume), the
+  data cut before the holdout start, its point-in-time membership table cut there too (the same hash as a locked run's manifest `dataHash`), the
   dividends, the imported TRI's rows and the trading calendar's holidays and special sessions before the holdout start, the backtest's `ENGINE_VERSION` and the strategy class's `version` (not the git commit, which
   any commit changes). The swing adapter loads the data once per command for this (about 0.16 s on the test world; more
   on the full data);

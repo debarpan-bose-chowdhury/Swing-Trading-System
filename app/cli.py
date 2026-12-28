@@ -1,6 +1,7 @@
 """What every command line here shares: the exit codes, the three exceptions that end a run with one of them, the argument
-parser and the mapping from an exception to its exit code. Imports only the standard library, so backtest, hpo/run.py and
-marketdata can use it without the live runner. TABLE is the one source of the exit table's wording; CLAUDE.md shows it."""
+parser and the mapping from an exception to its exit code. Imports only the standard library, so backtest and hpo/run.py can
+use it without the live runner; the standalone marketdata, portfolio, risk and news keep their own copies (marketdata/errors.py,
+portfolio/errors.py, risk/errors.py, news/errors.py). TABLE is the one source of the exit table's wording; CLAUDE.md shows it."""
 
 import argparse
 import sys

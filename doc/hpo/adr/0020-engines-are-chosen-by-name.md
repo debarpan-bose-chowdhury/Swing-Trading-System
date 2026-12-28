@@ -32,7 +32,9 @@ engine would have needed its own command line or an edit to `hpo/run.py`.
 - A new engine is one adapter module with an `Engine` object and one line in `ENGINES` (guide section 14).
 - Existing study files stay valid and run on `swing`. A store started before the engine was recorded is refused, since
   its recorded study has no engine; no such store exists outside the tests.
-- `seed-ledger` seeds every registered engine's designs.
+- `seed-ledger` seeds every registered engine's designs. It first copies, under each strategy, the tries of the names it
+  replaced, which an engine may give through an optional `carried_over()` (not part of the `Engine` protocol); the swing
+  engine gives no designs for a strategy that carries names.
 - The lifetime ledger is keyed by strategy name, so two engines that tune a strategy of the same name share its count.
   Counting more is the conservative side for the deflated Sharpe.
 - `tests/hpo/test_cli.py` runs a study end to end on a fake engine registered in the test, with the swing entry made

@@ -6,6 +6,11 @@ Date: 2026-12-12
 
 Accepted (Deba's choice, 12 Dec 2026). The old core was deleted after the parity run on Beast on 13 Dec 2026.
 
+Amended (27 Dec 2026, docs audit): there is no `app/strategy/` any more; the default strategy is the Strategy SDK sample
+`momentum_rotation` on its `regime_weekly` settings (`strategy` in `backtest/config/backtest.json`). The golden test now holds the
+loop to its own stored runs, re-baselined twice (the risk manager, then the Strategy SDK); the old engine's run is kept only in
+`golden.json`'s `oldEngine` block, which no new run reproduces (`tests/backtest/engine/test_golden.py`).
+
 ## Context
 
 The old engine (`backtest/replay.py`, `fills.py`, `world.py`, `targets.py`, about 3.4k lines with its tools) replayed the live

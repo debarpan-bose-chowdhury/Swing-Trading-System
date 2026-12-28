@@ -21,7 +21,8 @@ permissions:
 #   swing-trading-market  role=batch    market data module (python -m marketdata); built, smoke-run and scanned only
 #   swing-trading-live    role=batch    daily run of the account's strategies (Strategy SDK) under the risk manager (app.live,
 #                                       app.report); same handling as the market image
-#   swing-trading-portfolio role=batch  the portfolio record's daily sync (python -m portfolio); same handling as the market image
+#   swing-trading-portfolio role=batch  the portfolio record's daily sync (python -m portfolio); built, smoke-run and scanned only
+#                                       (not listed in the staging, DAST or production jobs below)
 #                                       (the live image runs from Windows Task Scheduler; the market data update
 #                                       runs natively, so nothing is deployed)
 # `images` cannot be shared through `env` at job level, so each job below lists what it needs.

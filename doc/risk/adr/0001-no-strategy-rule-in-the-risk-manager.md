@@ -6,6 +6,10 @@ Date: 2026-12-22
 
 Accepted (Deba, 2026-12-22). Decided: Deba ("No strategy rule should be in the risk manager.").
 
+Amended (27 Dec 2026, docs audit): `app/strategy/live_rules/` and `doc/strategy/live_rules.md` were removed when the Strategy SDK
+replaced the strategy layer; the strategy rules now live in each Strategy SDK strategy, and the former live_rules is the sample
+`examples/momentum_rotation` ([../../strategy_sdk/examples.md](../../strategy_sdk/examples.md)).
+
 ## Context
 
 `app/risk/` was both the live_rules strategy and the account's guard. `LiveRules.on_session` called `app.risk.run.decide`, so the
@@ -18,7 +22,7 @@ ladder, the heat cap and the stops), and nothing checked a strategy's orders bef
 
 The risk manager (`risk/`) is a guard between every strategy and the orders, as NautilusTrader's RiskEngine, LEAN's risk models
 and Zipline's trading controls are. It holds account limits only. Every strategy rule moves to the strategy
-(`app/strategy/live_rules/`, [../../strategy/live_rules.md](../../strategy/live_rules.md)). Every order of every strategy, live,
+(`app/strategy/live_rules/`, `doc/strategy/live_rules.md`; both since removed). Every order of every strategy, live,
 shadow, paper and backtest, passes through `risk.core.manager.review`, which approves, trims or refuses it and may add its own
 sells. A strategy sees its room only through the read-only `View.limits()` and cannot import `risk`
 (`tests/risk/test_boundary.py`).

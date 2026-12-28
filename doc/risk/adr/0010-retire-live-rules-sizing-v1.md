@@ -6,6 +6,10 @@ Date: 2026-12-22
 
 Accepted (made during the build, Task 8b, 2026-12-22; open to Deba's correction).
 
+Amended (27 Dec 2026, docs audit): `STRATEGY_KEYS` and the live_rules strategy are gone; a study tunes a Strategy SDK strategy's
+declared settings (hpo ADR 0009 is superseded), and the only study is `hpo/studies/vol_adjusted_monthly_core_v1.json`.
+`hpo/tries.json` holds no live_rules_sizing_v1 tries.
+
 ## Context
 
 `hpo/studies/live_rules_sizing_v1.json` tuned live_rules' sizing, including the two minimum orders (`sizing.minNewOrderInr` and

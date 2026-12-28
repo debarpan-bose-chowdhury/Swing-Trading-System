@@ -6,6 +6,11 @@ Date: 2026-12-12
 
 Accepted (12 Dec 2026).
 
+Amended (27 Dec 2026, docs audit): the session order has two more steps. After the session is closed the simulated owner restart
+runs (a drawdown cap locked at 0% for `drawdownRestart.afterSessions` sessions is restarted), and after the strategy the risk
+manager reviews its new orders and every order still queued before anything is queued (risk ADR 0012). The order is in
+`backtest/engine/loop.py` and architecture section 6.
+
 ## Context
 
 The default strategy is the live rule set: a drawdown ladder, ATR stops rebuilt from each position's track start, a heat cap,

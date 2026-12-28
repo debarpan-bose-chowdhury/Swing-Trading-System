@@ -6,6 +6,9 @@ Date: 2026-12-21
 
 Accepted (Deba, 21 Dec 2026: "it should be run at least once like the logic of marketdata").
 
+Amended (27 Dec 2026, docs audit): `analyst_status.json` and the `app/analyst` package are gone; the live run's gate reads
+the record's last sync (`record.sync_status`, `app/live/run.py`).
+
 ## Context
 
 The sync ran as the analyst's Ledger stage (`python -m app.analyst.ledger`), set up by hand in Task Scheduler for Monday to

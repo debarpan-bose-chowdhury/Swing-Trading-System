@@ -7,6 +7,9 @@ Date: 2026-12-22
 Accepted (Deba, 2026-12-22). Decided: Deba approved the design ("Build it this way"), asked for the ladder and its numbers to be
 re-validated against standard practice, and on that review chose "Cushion rule".
 
+Amended (27 Dec 2026, docs audit): `simple` is now `momentum_rotation` with the settings file `vol_adjusted_monthly`
+(`examples/momentum_rotation/settings/`).
+
 ## Context
 
 The drawdown ladder (10/15/20/25% drawdown to 75/50/25/0% invested, one rung back up per week in a BULL or TREND regime with

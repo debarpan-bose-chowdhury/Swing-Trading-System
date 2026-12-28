@@ -6,6 +6,11 @@ Date: 2026-12-12
 
 Accepted (12 Dec 2026).
 
+Amended (27 Dec 2026, docs audit): `strategy.singlePath` is gone (an overlay that sets it is refused as an unknown key) and the
+runner forces no selection window; the selection path belonged to the old strategy code. The golden test now holds the loop to
+its own stored runs (re-baselined twice), not to the old `replay.simulate`; compat keeps only the old engine's sessions, rounding
+and grace. No report carries a selection-path label.
+
 ## Context
 
 The rewrite must not change a trusted result without an explained reason. Two kinds of change are in play:

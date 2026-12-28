@@ -8,6 +8,10 @@ Accepted (14 Dec 2026). Decided: Deba for the requirement ("The task scheduler s
 solution if a run is missed due to device being offline", design review). Running natively rather than in Docker is plan
 decision 6.
 
+Amended (27 Dec 2026, docs audit): there are no analyst or risk containers. The live and portfolio images read the store
+through a bind mount of `MARKETDATA_HOME` (`/data/marketdata`; README, `docker run` of the live image); whether DuckDB's lock
+crosses that mount is still to be checked on Beast (architecture.md, section 11).
+
 ## Context
 
 The old data stages ran in Docker from several Task Scheduler entries, and some relied on timing gaps instead of locks.

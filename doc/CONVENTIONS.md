@@ -16,17 +16,17 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 ## 2. Command lines
 
-- **Entry point.** Run as `python -m <package>.<module>`; defines `main(argv: list[str] | None = None) -> int` and calls `sys.exit(main())`.
+- **Entry point.** Run as `python -m <package>.<module>`; defines `main(argv: list[str] | None = None) -> int` and calls `sys.exit(main())`. The app stages are the exception: `app.live.surveillance` and `app.report.evaluate` call `app.stage.run_stage` at module level, `app.live.run` calls `sys.exit(guard.supervise())` (the run in a second process) and `app.live.probe` calls `sys.exit(run(sys.argv[1:]))`.
 - **Parsing.** `app.cli.parser(prog)`: argparse, unknown flags refused, usage error exits 1, `--help` exits 0, kebab-case flags.
 - **`--check`.** No network, no writes; calls the real run's side-effect-free `validate`.
-- **Order.** Side effects (writes, locks, holdout pins, mail) come only after every validation and refusal, for compare after every plan's. The parent pins; workers never do. Read-only modes such as `--as-of` write nothing and take no lock.
+- **Order.** Side effects (writes, locks, holdout pins, mail) come only after every validation and refusal, for compare after every plan's. The parent pins; workers never do. Read-only modes write nothing and take no lock.
 - **Paths.** A missing path is refused by name; a wildcard is refused (cmd does not expand it); where documented, a folder means its sorted `*.json` files.
 
-*Check:* `test_cli_contract.py` per suite, over every `__main__` module: `--help` 0; `--bogus` 1 and no writes; `--check` no writes.
+*Check:* `test_cli_contract.py` in the app, backtest, hpo, news, portfolio and risk suites, over their `__main__` modules: `--help` 0; `--bogus` 1 and no writes; `--check` no writes. `tests/marketdata/` and `tests/strategy_sdk/` have no such file: market data's `test_cli.py` checks `--help` 0 and usage errors 1, and no test checks the SDK's command line this way.
 
 ## 3. File I/O
 
-All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk/` go through `app/fileio.py` (standalone `marketdata/`, `portfolio/` and `strategy_sdk/` through their copies, `marketdata/files.py`, `portfolio/files.py` and `strategy_sdk/files.py` (writes only), §16); `risk/` writes only its own SQLite file, `RISK_HOME/risk.sqlite`, with the stdlib `sqlite3` (never account.json or a values file):
+All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk/` go through `app/fileio.py` (standalone `marketdata/`, `portfolio/` and `strategy_sdk/` through their copies, `marketdata/files.py`, `portfolio/files.py` and `strategy_sdk/files.py` (writes only), §16); `risk/` writes only its own SQLite file, `RISK_HOME/risk.sqlite`, and its backups, `RISK_HOME/backups/risk_<day>.sqlite` after each accept and review (kept 30 days), with the stdlib `sqlite3` (never account.json or a values file):
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
 - **Lock (`exclusive_lock`, `lock_held`):** a lock with a live PID is never taken over, whatever its age or the clock says, unless that process started more than 2 s after the lock was last written: it can't have written it, so the PID was reused (a power cut, then a restart). The start is Windows' process creation time (`GetProcessTimes`), a stamp the clock can't move afterwards, compared with the lock's mtime; where it can't be read (not Windows, access denied, the process gone) a live PID stays busy, and a lock this process holds is never taken over. One with a dead PID or a reused one, or holding no PID and written before the last boot, is stale and is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). The guard holds the taker's PID and a guard left behind is judged the same way: a stale one is removed with a warning, a live one or one holding no PID written since the boot gives exit 2. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. Gates checking another stage's lock use the same test. *Known limits:* off Windows a reused PID is busy until the lock is removed by hand (Linux keeps a process start in ticks since the boot, and the boot time it is read against moves with every clock step, which would bring back two holders); and on Windows a clock stepped back more than 2 s between a holder's start and its lock write makes that lock read as a reused PID (marketdata's `refresh()` never dates its lock back).
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
@@ -127,7 +127,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 
 ## 12. Packaging and locks
 
-- Today: seven uv projects (the root, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`, `strategy_sdk`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
+- Today: eight uv projects (the root, `backtest`, `hpo`, `marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
 - **Lock conflicts.** Never hand-merge a lock: take either side, then `uv lock`.
 - **Installs.** Nothing is built from source, so no setup script runs. CI installs with `uv sync --frozen --no-build --no-install-project --no-install-local` and runs with `uv run --frozen --no-sync`; Docker uses `uv sync --frozen` with `UV_NO_BUILD=1` and installs only the app (`--no-dev --no-install-project`).
 - **uv version.** 0.11.32, the version that wrote the locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles (`Dockerfile.live`, `Dockerfile.market`, `Dockerfile.portfolio`) in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
@@ -138,7 +138,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 
 - **Config.** Root `pyproject.toml`; ruff pinned in the root `dev` group; line length 160.
 - **Rules.** `E, F, W, I, B, C4, SIM, UP, PLW, D100, D104, T20, ANN201`, plus `ANN001` where scoped. `BLE001` is added in PR-H.
-- **First-party packages:** `app`, `backtest`, `hpo`, `marketdata`, `portfolio`, `risk`, `strategy_sdk`, `tests` (`known-first-party` in the root `pyproject.toml`).
+- **First-party packages:** `app`, `backtest`, `hpo`, `marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`, `tests` (`known-first-party` in the root `pyproject.toml`).
 - **Format.** `ruff format`, adopted in PR-W.
 
 *Check:* `ruff check` in CI.
@@ -150,7 +150,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
   - `test`: one matrix line per component, each writing `coverage-<component>.xml`;
   - `sonar`: reads every coverage report.
 - **A new component** adds one matrix line and one Sonar report path.
-- **`ci-cd.yml`** builds the images and deploys `/health`, for `main` only.
+- **`ci-cd.yml`** runs on pushes and pull requests to `main`: it builds the images, deploys `/health` to staging and runs the DAST scan (same-repo pull requests too); only a push to `main` deploys to production.
 - **Actions** are pinned by SHA (exception in §16).
 
 *Check:* review of workflow diffs; the PR's own checks.

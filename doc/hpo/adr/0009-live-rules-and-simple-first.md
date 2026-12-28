@@ -6,6 +6,10 @@ Date: 13 Dec 2026
 
 Accepted (Deba, 13 Dec 2026: "Live rules and simple").
 
+Superseded (27 Dec 2026, docs audit) by Strategy SDK ADR 0005 (`doc/strategy_sdk/adr/0005-sample-strategy-in-examples.md`):
+`live_rules` and `simple` were replaced by `examples/momentum_rotation` with the settings `regime_weekly` and
+`vol_adjusted_monthly`, and every SDK strategy is tunable through its declared settings. The text below is history.
+
 ## Context
 
 The simple design was `live_rules` plus the overlay `backtest/config/simple.json`, recorded in the holdout under the name

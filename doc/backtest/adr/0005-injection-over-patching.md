@@ -10,6 +10,12 @@ Amended by risk ADRs 0001 and 0005 (22 Dec 2026): `decide()` now lives in `app/s
 is `app.live.run`; the loop also receives the account and its charge model, and the risk manager's review is injected the
 same way (no patching).
 
+Amended (27 Dec 2026, docs audit): `app/strategy/` and its registry are gone. The strategy is a Strategy SDK folder in
+`STRATEGY_HOME` loaded by `strategy_sdk.api.load` and run through `strategy_sdk.api.backtest_runner`; the engine's protocols are
+`Strategy`, `View` and `LimitsLike` (`backtest/engine/strategy.py`), `Slippage` (`backtest/engine/execution.py`) and
+`FillFeed`/`FillLedger` (`backtest/engine/broker.py`); there is no `StoreLike`. With one worker every `--compare` case runs in the
+parent process, one after another, sharing one market data store object.
+
 ## Context
 
 The old engine ran the live `app.risk.run.decide()` by swapping `load_state` and `read_nav` process-wide with

@@ -69,7 +69,7 @@ a strategy's settings.
 | `overlays` | no | Backtest overlays applied in order; they choose the strategy's settings file (for example `backtest/config/vol_adjusted_monthly.json`) and may add others such as `backtest/config/compare/pit_0.json`. |
 | `goal` | no | What to aim for (table below). Default `windows.medianExcess`. |
 | `caps` | no | Limits on metrics, for example `{"postTax.maxDrawdown": {"min": -0.35}}`. A try that breaks a cap scores worst. |
-| `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (tries every grid point once, in an order shuffled by the seed; refused when a float setting has no step or the grid has more than 100,000 points) or `cmaes` (a search that shifts and reshapes around the best tries; needs 10 finished tries first). |
+| `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (tries every grid point once, in an order shuffled by the seed; refused when a float setting has no step or the grid has more than 100,000 points) or `cmaes` (a search that shifts and reshapes around the best tries; it samples from the first batch, and from 10 finished tries on each batch starts from the best tenth of them). |
 | `seed` | no | A whole number, default 0. The same seed gives the same tries. |
 | `workers` | no | How many backtests run at once, default 1, at most 32. Use 8 on Beast. On a PC with fewer CPUs a batch still holds `workers` tries (so the tries don't depend on the PC), but they run on one process per CPU. |
 | `engine` | no | The backtest engine that runs the study, default `swing` (this repo's `backtest/run.py`). Section 14 adds one. |
@@ -89,7 +89,7 @@ The sample strategy declares, among others, per regime (`bull`, `trend`, `weak`,
 `midcap`, `smallcap`): `<regime>_<group>_top_n` (0 to 30, step 1), `<regime>_<group>_lookback` (21 to 273, step 21) and
 `<regime>_<group>_trend_ma` (0 to 250, step 25); and once: `keep_rank` (0 to 60), `vol_adjust_days` (0 to 252, step 21),
 `momentum_skip_days` (0 to 63, step 21), `risk_per_position`, `atr_multiplier` (0.5 to 10, step 0.25), the size groups'
-shares and the regime caps. `doc/strategy_sdk/examples.md` says what each does.
+shares and the regime caps. Each declaration's `doc` text in `examples/momentum_rotation/strategy.py` says what it does.
 
 **Ties.** A study setting with `"settings": [...]` is a name of the study's own that sets two or more declared settings to one
 value (in the example, `top_n` sets all twelve `*_top_n` settings). The tied settings must share their kind and step;
@@ -156,6 +156,9 @@ tries: 3 (0 finished in hpo/data/tiny)
 check ok: nothing written
 ```
 
+The openings count is the run label's (`NAME.SETTINGS`, or an overlay's `strategy.label`), though the line names the study's
+strategy.
+
 On a PC with no market data it stops with `gate not met: no market data store at ...: run python -m marketdata backfill first`
 (exit 3, as for any missing upstream input).
 
@@ -195,12 +198,15 @@ to `--data-dir`. Delete `hpo\studies\smoke.json` afterwards.
 ## 6. Stop a study
 
 - Press Ctrl-C once: the study stops after the running tries finish and are saved. It prints the resume command and
-  exits 1. A stop during the last search batch still gates the tries that finished.
+  exits 1. A stop during the last search batch goes on to the gate, but the gate starts no plateau run once stopped: when
+  a neighbour of the best try still needs one, it prints "Stopped during the plateau runs ..." and exits 1, and `resume`
+  finishes the gate.
 - Press Ctrl-C twice: with one worker it stops at once. With several workers it waits for the backtests already running
   to end, then drops their results; on Beast that can take a few minutes, so wait. Those tries run again on resume, with
   the same settings. Finished tries are never lost. Don't press a third time.
-- Ctrl-C before the search starts or while the report is being written stops at once: one line with the resume command,
-  exit 1.
+- Ctrl-C before the search starts, or during `report`, stops at once: one line with the resume command, exit 1. During
+  `run`, `resume` and `gate` the candidate and the report are written inside the stop handling, so a first Ctrl-C there only
+  sets the stop flag and the command ends with its result's exit code.
 
 ## 7. Resume a study
 
@@ -279,7 +285,7 @@ Open `hpo/data/<study>/report.html` in a browser. It is one page with no links o
 |---|---|
 | ok | Ran and stayed within the caps. |
 | infeasible | Ran but broke a cap (or lacked the goal metric). Scored worst. Counts as a lifetime try. |
-| failed | The backtest raised, for example an app validator refused the combination. The error is in the table. Not a lifetime try. |
+| failed | The backtest raised, for example the strategy refused the combination when it was built (`SettingsInvalid`). The error is in the table. Not a lifetime try. |
 | unfinished | Started but not finished (a stop or a crash). `resume` runs it. |
 
 ### The verdict
@@ -304,7 +310,8 @@ uv run --project backtest python -m backtest.run --overlay backtest/config/vol_a
 
 The command stacks the study's overlays, then the candidate (the tried settings as `strategy.params`). The holdout counts
 openings per label (`momentum_rotation.vol_adjusted_monthly` here); because that label is already recorded as opened, it adds `--reopen-holdout` with the study as the reason, so `backtest/holdout.json` records this opening. Every
-report shows how many times the holdout has been opened for the strategy.
+report shows how many times the holdout has been opened for that label; the line names the study's strategy ("opened N
+times for momentum_rotation"), but the count is the run label's.
 
 Think before you run it: each opening is one more look at the last two years, and it shows in every report from then on.
 
@@ -369,7 +376,7 @@ let a study run on another backtest engine:
    | Port | Methods | Must |
    |---|---|---|
    | `Evaluator` | `evaluate(params, start, end) -> TrialResult` | Run one backtest with the settings over the ISO dates `start` to `end`. Return daily post-tax returns indexed by ISO session date (one row per session), flat metrics with every goal key (None when it can't be computed), the trade count, the lifetime try key, the longest look-back in sessions, and a manifest. Never read a day on or after the holdout. Raise on a bad combination; the runner logs it as a failed try. |
-   | `Tunable` | `space(strategy)`, `defaults(strategy, overlays)` | Give the settings, limits and constraints as plain data (`{"name", "kind", "low", "high", "step"}` and `{"terms", "low", "high"}`), and each setting's current value. |
+   | `Tunable` | `space(strategy)`, `defaults(strategy, overlays)` | Give the settings, limits and constraints as plain data (`{"name", "kind", "low", "high", "step"}`, with `"log"` for a float and `{"name", "kind": "choice", "choices"}` for a choice; and `{"terms", "low", "high"}`), and each setting's current value. |
    | `HoldoutGuard` | `first_locked_day()`, `openings(strategy)` | Give the holdout's first day as an ISO date and the count of openings. Read only. |
 
    Also give an `EvaluatorFactory`: a callable with no arguments that builds the evaluator inside a worker. It must pickle,
@@ -381,6 +388,7 @@ let a study run on another backtest engine:
    | `build_setup(spec)` | A `Setup`: the three ports, the factory, the study's first day, a function from a try's settings to the candidate overlay's overrides, and a fingerprint of the configs the study runs on (so an edited config file stops a resume). Refuse a study the engine can't run with `ValueError`. |
    | `holdout_command(spec, candidate, openings)` | The command you run to open the holdout with the candidate overlay, quoting paths with `shell_arg`; or None when the engine has no holdout, and then nothing is printed. |
    | `seeds()` | The designs already run by hand, as `(strategy, label, try key)`, for `seed-ledger`; `[]` when there are none. |
+   | `carried_over()` (optional) | `{strategy: [the names it replaced]}`: `seed-ledger` copies those names' tries under the strategy first. Not part of the `Engine` protocol; an engine without it carries nothing. |
    | `errors` | The engine's own exceptions that mean "refused" (missing data, a config it won't run). They print as one line with exit 1. An upstream input not there yet is an `app.cli.Gate` instead (such as `backtest.data.MissingInput`); it prints as `gate not met: …` with exit 3 and needs no entry here. |
 
    `SwingEngine` at the end of `hpo/adapters/swing.py` is the full example; `FakeEngine` in `tests/hpo/fakes.py` is the
@@ -439,7 +447,7 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
 | `caps.<metric>: ... loosens the default ...` | A study can only tighten the two stuck-in-cash caps. Remove the cap or tighten it. |
 | `no market data store at ...` or `no NIFTY 50 index in the market data store` | This PC has no market data. Run `python -m marketdata backfill`, or use Beast. |
 | `... TRI ...` | The stored total return index doesn't cover the in-sample span. Import a newer one with `python -m marketdata import-tri FILE`. |
-| `the overlays leave X=... outside its limits` | An overlay sets a tunable setting to a value the strategy doesn't allow. Fix the overlay or use another. |
+| `...: with the overlays [...] the settings are invalid: X: ... is outside LOW..HIGH` | An overlay sets a tunable setting to a value the strategy doesn't allow (or one its own checks refuse). Fix the overlay or use another. |
 | `...: window.start ...: a study can't use a window` | An overlay (or `backtest.json`) sets the first or last day. Take it out; the study picks its own days. |
 | `...: the overlays run the strategy '...'` | The study's `strategy` and the strategy its overlays run differ. Fix one of them. |
 | `...: the tie ...'s settings differ in the study's settings` | The overlays set a tie's settings to different values. Make them equal, or tune them separately. |

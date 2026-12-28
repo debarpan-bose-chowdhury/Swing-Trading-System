@@ -8,7 +8,8 @@ are in the [decision records](adr/).
 `portfolio/` is the only code that books a fill, a lot, cash, a corporate action, realised or unrealised P&L, a NAV row or
 an open order, for the live account, the shadow portfolio and the backtest. It replaced three book-keepers: the analyst's
 CSV ledger and journal, the old risk run's cash and the shadow's own files, and the backtest's in-memory ledger and lot matcher.
-Any strategy reads it through a read-only view; strategy rules (stops, cooldown, deferrals) stay with the strategy, and the account's limits (the drawdown cap among them) with the
+A strategy reads its holdings, cash and NAV through the Strategy SDK's session context, which the daily run and the backtest
+build from the book (`strategy_sdk/core/context.py`); strategy rules (stops, cooldown, deferrals) stay with the strategy, and the account's limits (the drawdown cap among them) with the
 risk manager (`doc/risk/`).
 
 ## 2. Layout
@@ -16,15 +17,17 @@ risk manager (`doc/risk/`).
 ```
 portfolio/
   core/          standard library only: the model and its rules
-    events.py    the 12 event kinds, their payload checks, the canonical text the store hashes
+    events.py    the 14 event kinds, their payload checks, the canonical text the store hashes
     lots.py      Lot, FIFO reduction, split and bonus on lots, the 12-month long-term rule
     book.py      Book: the state of one portfolio; fold(events) moves it; snapshot()/restore()
     money.py     Rounding: PER_FILL (live, shadow) or PER_SESSION (the backtest's compat mode)
     valuation.py positions value, NAV row, external flow, time-weighted index, NAV jump
-    charges.py   Charges: Angel One's delivery charges per (ticker, day, side) group (a copy of the app's formula)
-    view.py      PortfolioView, the read-only snapshot a strategy gets
+    charges.py   Charges: Angel One's charges per (ticker, day, side, exchange) group; the one home of the charge formula,
+                 which the app and the backtest import
+    view.py      PortfolioView, the read-only snapshot of one day (`Portfolio.view`, the backtest's `SimLedger.view`)
     routing.py   which part a broker fill belongs to
     reconcile.py the book against the broker's quantities -> adjustment events
+    instruments.py how a symbol names its instrument: delivery share, INTRADAY:<symbol> or <exchange>:<tradingsymbol> (ADR 0012)
     ports.py     EventStore and RunRecord
   store/
     sqlite.py    the live store: one file, hash chain, snapshots, backups, triggers against UPDATE and DELETE
@@ -38,9 +41,10 @@ portfolio/
     exports.py   the Excel copies
     schedule.py  the "Portfolio Sync" Windows task (its own copy of market data's layout)
     mailer.py    the sync's digest by mail
+    probe.py     `portfolio probe`: each read endpoint's field names and types, never values
   api.py         the public entry point (open_portfolio, run_sync, check_inputs, exists)
   sim.py         SimLedger: the backtest's ledger over the same core
-  cli.py         python -m portfolio sync [--scheduled] | schedule | status | verify | export | check
+  cli.py         python -m portfolio sync [--force] [--scheduled] | schedule | status | verify | export | check | probe
   errors.py      exit codes, Busy, Gate, Refused, the parser (a copy of app/cli.py)
   files.py       atomic writer, strict JSON reader, the writer lock (a copy of app/fileio.py)
   credentials.py the Angel One secrets: environment, then the one credentials file
@@ -52,8 +56,9 @@ portfolio/
 
 - `portfolio/core` imports only the standard library (`tests/portfolio/test_boundary.py`).
 - The rest of `portfolio/` imports the standard library, pandas and requests, and `marketdata.api` only in
-  `adapters/marketdata.py`; nothing from `app/` (ADR 0011). Its copies of app's exit codes, writer and lock, and charge
-  formula are checked against the originals (`tests/hpo/test_fileio_contract.py`, `tests/app/test_conventions.py`).
+  `adapters/marketdata.py`; nothing from `app/` (ADR 0011). Its copies of app's exit codes, writer and lock are checked
+  against the originals (`tests/hpo/test_fileio_contract.py`, `tests/app/test_conventions.py`). The charge formula is not a
+  copy: `core/charges.py` is its one home, and the app and the backtest import it.
 - `app/`, `backtest/` and `hpo/` reach the portfolio through `portfolio.api`, its adapters, `portfolio.sim` and the pure
   core, never its store, services or config (`tests/app/test_conventions.py`, `test_layers`). In the live app,
   `app.shared.record` is the one module that turns the record into the frames the live run and the evaluator read; the risk manager reads it through `portfolio.api` in its adapters.
@@ -62,7 +67,7 @@ portfolio/
 ## 4. The events
 
 Each event names its portfolio, its part (`strategy` or `own`), its IST day, its kind, a payload, its source (FILL, SEED,
-BROKER_AVG, ESTIMATED, UNKNOWN, STORE_ACTION, MANUAL, SIMULATED), a key unique within the portfolio and the run that wrote it.
+BROKER_AVG, ESTIMATED, UNKNOWN, STORE_ACTION, MANUAL, SIMULATED, CONVERTED: an intraday buy converted to delivery), a key unique within the portfolio and the run that wrote it.
 
 | Kind | Effect on the book |
 |---|---|
@@ -78,6 +83,7 @@ BROKER_AVG, ESTIMATED, UNKNOWN, STORE_ACTION, MANUAL, SIMULATED), a key unique w
 | `Intent` | An open order a strategy wants; routes the next fills; expires after its execution date by the live stage's carry-over (`app/config/live.json` `shadow.carryOverDays`) |
 | `Reverse` | Earlier events stop counting (a forced rerun of a day reverses that day's Intents, Valued and simulated fills) |
 | `Valued` | The day's NAV row: closes, positions value, NAV, flow, TWR index |
+| `GoLive` | A change of the live strategy and its version from that day (ADR 0013); the book keeps the newest as `live_strategy` |
 
 The book keeps, next to the lots, the running average cost and holding start exactly as the old ledgers computed them, so a
 strategy's stops, sizing and tax deferral behave as before; the lots serve tax and the journal. A seeded random test checks
@@ -95,7 +101,7 @@ that the lot quantities add up to the position after every session.
 - **Hash chain:** `hash = sha256(prev_hash + canonical(event))` from a genesis of 64 zeros. `verify` walks the chain and
   replays every portfolio against every snapshot; an append refuses to write while the chain is broken. The chain is tamper
   evidence, not a lock.
-- **Writer lock:** `<home>/writer.lock` (`app.fileio.exclusive_lock`) around every write; `Portfolio.record_with` runs the
+- **Writer lock:** `<home>/writer.lock` (`portfolio.files.exclusive_lock`, the portfolio's own copy) around every write; `Portfolio.record_with` runs the
   caller's build of its events inside the lock, so what it read cannot change before it appends.
 - **Loading:** the newest snapshot plus the events after it; a Reverse that reaches before the snapshot, or a book as of an
   earlier day (`book(upto=day)`), replays the whole log.
@@ -111,8 +117,9 @@ that the lot quantities add up to the position after every session.
    the tradebook: MCX and NCO can trade that evening, so a day with trades is synced (partial until the 23:58 run), and one without
    writes nothing, nor does a login that fails (the next trigger looks again). A special-session day (the calendar's `special`, such as the evening Muhurat session) stays partial
    until the 23:58 run, so every trigger syncs again. The 23:58 run reads the tradebook even on a day already synced `ok`,
-   and syncs again only when a fill came in since (an MCX trade after 23:30); a login that fails then writes nothing. A sync
-   before the 15:30 close is partial.
+   and syncs again only when a fill came in since (an MCX trade after 23:30); a login that fails then writes nothing. A day already synced `ok`
+   is also synced again, on any trigger, when the store now has a split, bonus or demerger of a held share that the record
+   lacks (`_action_waits`, ADR 0014). A sync before the 15:30 close is partial.
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply. Then
    fetch the funds (only if the tradebook came), for the cash line of step 7.
 3. First sync: SEED buys from the seed file (no cash moves). A row the market data store contradicts fails the sync, nothing booked.
@@ -129,9 +136,9 @@ that the lot quantities add up to the position after every session.
    part up to what its open sell orders still ask for (and no more than it holds), then your own part up to what it holds,
    then the rest from the strategy part, flagged SELL_WITHOUT_SIGNAL when no sell order names it. Fills are routed oldest
    first, by fill time, whatever order Angel One lists them in. A buy list ends a stock's buy window only on a rebalance day
-   (a Valued event with `rebalance: true`, which the risk run writes on a day with weekly targets), not on a daily valuation. Intraday trades (`INTRADAY:<symbol>`) and contracts
+   (a Valued event with `rebalance: true`, which the live run writes when the strategy's own session rebalanced: its schedule decides), not on a daily valuation. Intraday trades (`INTRADAY:<symbol>`) and contracts
    (`<exchange>:<tradingsymbol>`) go to your own part and may go short; an intraday buy left open was converted to delivery
-   and joins your own part's shares. Charges per (ticker, day, side) group at the segment's rates, brokerage once an order (each order id) and DP once a day, split by value; on a second run the same
+   and joins your own part's shares. Charges per (ticker, day, side, exchange) group at the segment's rates (an NSE and a BSE fill of one stock on one day are two groups), brokerage once an order (each order id) and DP once a day, split by value; on a second run the same
    day, a fill already booked keeps its charges and the new fills share the group's total less what is booked (not below 0). A missed
    buy found by reconcile is routed the same way.
 6. Moves and corrections from the input files.
@@ -170,8 +177,8 @@ The live run's gate reads the newest sync run row: it waits until the sync for i
   self-installed at-least-once schedule and a digest mail that names a failure once.
 - **Performance:** the fold is incremental; the backtest folds a book with no store and no hashing, and its golden numbers
   are unchanged.
-- **SOLID:** one job per module; a new broker or store is a new adapter behind a port; strategies depend on the read-only
-  `PortfolioView`, not on the store.
+- **SOLID:** one job per module; a new broker or store is a new adapter behind a port; strategies depend on the SDK's session
+  context (holdings, cash, NAV), not on the store.
 
 ## 9. Known shortcuts and limits
 

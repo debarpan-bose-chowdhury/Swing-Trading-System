@@ -6,6 +6,10 @@ Date: 2026-12-22
 
 Accepted (made during the build, Task 4, 2026-12-22, after the portfolio became standalone; open to Deba's correction).
 
+Amended (27 Dec 2026, docs audit): `risk/adapters/strategies.py` also imports `strategy_sdk.api` and `strategy_sdk.core.errors`
+(the code fingerprints and the entry load at accept; Strategy SDK ADR 0003, `tests/risk/test_boundary.py`). There is no Analyst;
+the live run and the backtest import `risk`, and HPO reaches it through the backtest.
+
 ## Context
 
 The plan first had `risk/` join the root project, because the portfolio had no environment of its own then. PR 37 then made the

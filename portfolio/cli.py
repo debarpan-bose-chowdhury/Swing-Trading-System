@@ -10,6 +10,7 @@ app's digests), and a failure only when it is not the same as the one before.
     verify            walk the hash chain and replay every portfolio against its snapshots (exit 1 naming the first bad seq)
     export            rewrite the Excel copies in <home>/exports from the record
     check             config, home, seed and cash-flow files read as a sync will read them: no network, no writes
+    probe             log in to Angel One and list each read endpoint's field names and types (never values); writes nothing
 --check (before a command, or alone) is check.
 """
 

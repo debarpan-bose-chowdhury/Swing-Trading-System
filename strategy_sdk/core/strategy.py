@@ -5,7 +5,8 @@ universe, score, rank, exits, weights). There is no free-form method: the SDK ru
 class that leaves any of them out. check_class names every problem at once, so one load shows them all.
 
 Order of a session's sections: schedule -> universe -> score -> rank -> exits -> weights. Exits come before weights so a strategy
-sizes what it keeps after its own sells (the live rules sell first, then size, and the sample keeps their trades exactly)."""
+sizes what it keeps after its own sells (the sample, examples/momentum_rotation, sells first and then sizes, as the rules it
+replaced did)."""
 
 from __future__ import annotations
 

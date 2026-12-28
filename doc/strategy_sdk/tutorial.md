@@ -52,7 +52,7 @@ next session's open. For a monthly strategy use `"monthly"`; for your own rule r
 
 The size groups on the day, keeping only stocks with enough history. Every stock left out carries its reason into the trail. To
 trade your own list instead, put `universe.csv` in the strategy's folder (a `symbol` column, optional `group`, `from`, `to`) and
-use `universes.from_file(ctx, Path(__file__).parent / "universe.csv")`.
+use `universes.from_file(ctx, Path(__file__).parent / "universe.csv")`, adding `from pathlib import Path` at the top of the file.
 
 ## 5. Score and rank
 
@@ -74,18 +74,24 @@ use `universes.from_file(ctx, Path(__file__).parent / "universe.csv")`.
     def exits(self, ctx):
         stops, sells = {}, {}
         for h in ctx.holdings:
-            bars = {f: ctx.prices(f, [h.ticker], days=260)[h.ticker] for f in ("high", "low", "close")}
+            bars = ctx.bars(h.ticker, days=260)
+            if bars.empty:
+                continue
             path = signals.trailing_stop(bars["high"], bars["low"], bars["close"], h.opened, self.p.atr_multiplier, 20, 0.05, 0.25)
             stop = path.on(ctx.day)
-            if stop is not None:
+            if stop is not None and math.isfinite(stop):
                 stops[h.ticker] = stop
                 if bars["close"].iloc[-1] <= stop:
                     sells[h.ticker] = Exit("STOP")
         return ExitPlan(sells, stops)
 ```
 
-Every holding gets a stop (the risk manager uses them for its heat cap); a close at or below the stop sells. To sell what no
-longer ranks, read `ctx.ranked` on a rebalance day and add an `Exit("DROP")`.
+Every holding its prices give a stop for gets one (the risk manager uses them for its heat cap); a close at or below the stop
+sells. `ctx.bars` gives the stock's own rows, so a day it has no bar is left out, not a gap (`ctx.prices` has a row for every
+session, with NaN where a stock has no bar). A holding with no rows is skipped, and a stop that is not a finite number (no close
+on the day, for one) is left out, because a stop that is not a price above 0 fails `BAD_EXIT` for the whole strategy; the SDK
+then warns `NO_PRICE` and `NO_STOP` for that holding instead. To sell what no longer ranks, read `ctx.ranked` on a rebalance day and
+add an `Exit("DROP")`.
 
 ## 7. Weights
 
@@ -99,7 +105,8 @@ longer ranks, read `ctx.ranked` on a rebalance day and add an `Exit("DROP")`.
 
 Equal weights over the picks with 5% kept in cash, each buy with a first stop 10% under the day's close. The SDK turns the weights
 into whole-share orders; the risk manager then trims or refuses what breaks the account's limits. To size by risk instead, read
-`ctx.limits` and return `Target(..., shares=n)`.
+`ctx.limits` and return `Targets([Target(ticker, group, shares=n, stop=stop), ...])`, adding `Target, Targets` to the file's
+`from strategy_sdk import` line.
 
 ## 8. Backtest it
 

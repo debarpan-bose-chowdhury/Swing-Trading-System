@@ -11,7 +11,8 @@
     ],
     "deny": [
       "Read(./.env)",
-      "Read(./*.env)"
+      "Read(./*.env)",
+      "Read(./marketdata/credentials.env)"
     ]
   }
 }

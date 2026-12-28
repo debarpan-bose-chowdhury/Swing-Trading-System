@@ -6,6 +6,9 @@ Date: 13 Dec 2026
 
 Accepted (Deba, 13 Dec 2026). Chosen over building it inside `backtest/` and over a thin Optuna script.
 
+Amended (27 Dec 2026, docs audit): `app/strategy/` is gone; `hpo/adapters/swing.py` now implements the ports over
+`backtest/run.py` and the Strategy SDK (`strategy_sdk.api`).
+
 ## Context
 
 Deba asked for a professional, independent component that any strategy and any backtest engine can use. Building inside
