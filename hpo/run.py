@@ -345,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     except cli.Gate as error:  # an upstream input missing (no point-in-time universe, no index): the next attempt retries
         print(f"gate not met: {_line(error)}", file=sys.stderr)
         return cli.GATE
-    except KeyboardInterrupt:  # a second Ctrl-C during a search, or one outside it (setup, writing the report)
+    except KeyboardInterrupt:  # a second Ctrl-C during run, resume or gate (their report writing included), or one outside them (setup, report)
         print(_interrupted(args), file=sys.stderr)
         return 1
     except (cli.Refused, StudyError, ValueError, OSError, RuntimeError, BrokenProcessPool) as error:

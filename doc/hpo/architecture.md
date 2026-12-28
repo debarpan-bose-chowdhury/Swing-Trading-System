@@ -78,7 +78,7 @@ flowchart LR
     hpo -- "declared settings and their values" --> app
     bt -- "reads" --> data
     bt -- "uses the strategy and configs" --> app
-    hpo -- "reads the start and the openings count" --> holdout
+    hpo -- "reads the start and the run label's openings count" --> holdout
     hpo -- "adds try keys" --> ledger
     hpo -- "store, report, candidate" --> out
     deba -- "runs the printed holdout command" --> bt
@@ -155,7 +155,7 @@ depend on `hpo`.
 | Piece | Job |
 |---|---|
 | `SwingTunable` | A strategy's declared settings and limits (`strategy_sdk.api.settings_space`) under the study's ties, and their values with the overlays applied (`defaults`); `expand` writes a tie into each of its settings. The SDK declares no constraints between settings: a combination the strategy refuses is a failed try. |
-| `SwingGuard` | The holdout start: pinned in the holdout file, else what a run would pin for the index's last date (`peek_start`, which writes nothing). The holdout file and length come from the base config only. Also the openings count per strategy. |
+| `SwingGuard` | The holdout start: pinned in the holdout file, else what a run would pin for the index's last date (`peek_start`, which writes nothing). The holdout file and length come from the base config only. Also the openings count of the run's label (`NAME.SETTINGS`, or an overlay's `strategy.label`), which is what the backtest records openings under. |
 | `SwingEvaluator` / `SwingFactory` | Runs one try on the backtest engine with the settings written into the run's `strategy.params`; loads the point-in-time data once per worker; returns post-tax daily returns indexed by ISO session date, the metrics, and the exposure metrics. The factory pickles, for the `spawn` pool. |
 | `try_key` | The lifetime try key: the run's label, every setting the try runs with, the cost model and the account file's SHA-256 (ADR 0017). |
 | `config_fingerprint` | sha256 of what a study runs on: backtest.json with the overlays (without paths and notes), the strategy's resolved settings, the cost model, the strategy folder's fingerprint, what a run reads of live.json and the account file's SHA-256, plus `in_sample_inputs` (ADR 0016). |
@@ -191,9 +191,10 @@ writes the candidate and the report, and prints the engine's holdout command on 
 1. Load and check the study file. Refuse paths holding `"` or `%`.
 2. Check the overlays against the strategy's limits; build the strategy's space and narrow it to the study's box.
 3. Ask the guard for the holdout start. The in-sample span runs from the study's start to the day before the holdout.
-   The start is the latest first-known-regime day with every tuned look-back-type setting at the strategy's high limit
-   (not the study's narrowed high, since plateau neighbours may step one past the box), and no earlier
-   than the session where the index first holds `regime.minRows` rows, so every try covers the same days.
+   The start is the latest first ready day (`backtest.run.first_ready`: the strategy's schedule says `RunPlan.ready`) over
+   up to 40 probes: the defaults, each tuned setting alone at each end of the strategy's limits (every option of a choice),
+   then all at their lows and all at their highs (the strategy's limits, not the study's narrowed box, since plateau
+   neighbours may step one past the box; a combination the strategy refuses is skipped), so every try covers the same days.
 4. Check that an imported TRI covers the span.
 5. Take the study's lock. A second run of the same study stops here with exit 2.
 6. Check the store: `run` needs an empty one, `resume`, `gate` and `report` a started one. Record the conditions on the
@@ -247,15 +248,17 @@ which changes nothing.
 
 ### A try that fails
 
-When the backtest raises (an app validator refuses the combination, the engine refuses the run), the try is logged as
+When the backtest raises (the strategy refuses the combination when it is built, with the Strategy SDK's `SettingsInvalid`, or the engine refuses the run), the try is logged as
 `failed` with the error text and scored worst. It is not a lifetime try. The study goes on.
 
 ### Ctrl-C
 
 The first Ctrl-C sets a stop flag: the study stops once the running tries are recorded (exit 1, with the resume command).
-Workers ignore Ctrl-C, so a running backtest finishes. A stop during the last search batch still gates what finished. A
-second Ctrl-C stops at once: a try running in the main process is dropped, a worker pool still lets its running tries end,
-and the dropped tries run again on resume.
+Workers ignore Ctrl-C, so a running backtest finishes. A stop during the last search batch goes on to the gate, but the
+gate starts no plateau run once stopped: if a neighbour of the best try still needs a run it exits 1 ("Stopped during the
+plateau runs"), and resuming the study finishes the gate. Only a study with fewer than 2 qualified tries (no setting
+qualified) or whose best try's neighbours have all run gets its verdict then. A second Ctrl-C stops at once: a try running
+in the main process is dropped, a worker pool still lets its running tries end, and the dropped tries run again on resume.
 
 ## 7. Deployment view
 
@@ -265,7 +268,7 @@ and the dropped tries run again on resume.
 | Laptop | Tests, `--check` on whatever data it holds, small studies. | Tests need no market data. |
 
 Inside one run: the main process holds the store, the ledger and the sampler. With `workers` above 1 a `spawn` process
-pool starts `workers` processes; each builds one `SwingEvaluator` (one data load) and caps its native threads to one. Only
+pool starts `min(workers, CPU count)` processes (a batch of `workers` tries then queues on fewer); each builds one `SwingEvaluator` (one data load) and caps its native threads to one. Only
 the main process writes files.
 
 Files on disk:
@@ -287,9 +290,9 @@ hpo/tries.json.lock        while a run reads or adds keys
 ### Holdout safety (WAF: security)
 
 - The guard reads the holdout's start and length from the base `backtest.json` only. An overlay that changes
-  `evaluation.holdoutFile` or `evaluation.holdoutDays` is refused (by `backtest.run.load_config`, for every backtest run), and
-  so is one that sets `strategy.label` (the backtest records holdout openings under the label; the study counts them under the
-  strategy's name).
+  `evaluation.holdoutFile` or `evaluation.holdoutDays` is refused (by `backtest.run.load_config`, for every backtest run). An
+  overlay may set `strategy.label`: the backtest records holdout openings under the run's label, and the guard counts them under
+  that same label, so the study's openings count and the printed command's `--reopen-holdout` follow it.
 - The core refuses a span that reaches the holdout, and refuses a try whose returns reach it (logged as failed).
 - The evaluator never calls `backtest.run.pin`, which pins an unpinned holdout. It repeats `backtest.run.validate`'s checks
   for a locked run and the engine cuts the data at the holdout start.
@@ -325,7 +328,7 @@ ledger lock is taken for every read and add and waits up to 10 seconds.
 ### Recorded conditions (WAF: reliability)
 
 The first run records the in-sample span, the caps, the study (strategy, overlays, settings with their narrowing, goal,
-sampler, seed), the ledger's path relative to the repo root and a fingerprint of the configs and the in-sample inputs (data
+sampler, seed, engine), the ledger's path relative to the repo root and a fingerprint of the configs and the in-sample inputs (data
 with its point-in-time membership, dividends, TRI and trading calendar before the holdout, engine and strategy versions, and the code the adapter's imports reach). `run`, `resume`, `gate` and `report` refuse a store whose
 conditions changed, naming the change. Only `tries` and `workers` may change (ADR 0016).
 
