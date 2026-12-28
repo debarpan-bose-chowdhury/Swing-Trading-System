@@ -289,3 +289,172 @@ def test_a_process_at_the_low_integrity_level_can_read_but_not_write_the_users_f
     out = subprocess.run([sys.executable, "-c", code, str(target)], capture_output=True, text=True, cwd=REPO, check=True).stdout
     assert out.split() == ["kept", "refused"]
     assert target.read_text(encoding="utf-8") == "kept"
+
+
+class FakeDll:
+    """A Windows DLL whose functions return what results gives (1 by default) and record their arguments."""
+
+    def __init__(self, **results):
+        self.results, self.calls = results, []
+
+    def __getattr__(self, name):
+        dll = self
+
+        class Function:
+            argtypes = restype = None
+
+            def __call__(self, *args):
+                dll.calls.append((name, args))
+                return dll.results.get(name, 1)
+
+        function = Function()
+        object.__setattr__(self, name, function)
+        return function
+
+
+def windows_dlls(**results):
+    """ctypes as on Windows: os.name nt, WinDLL giving the fakes, get_last_error 5 (access denied)."""
+    dlls = {"kernel32": FakeDll(**results), "advapi32": FakeDll(**results)}
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch.object(processes.os, "name", "nt"))
+    stack.enter_context(patch.object(processes.ctypes, "WinDLL", side_effect=lambda name, **kw: dlls[name], create=True))
+    stack.enter_context(patch.object(processes.ctypes, "get_last_error", return_value=5, create=True))
+    return stack, dlls
+
+
+def test_no_writes_lowers_the_token_to_low_integrity_and_fails_closed():
+    stack, dlls = windows_dlls()
+    with stack:
+        processes.no_writes()
+    (name, args), = [c for c in dlls["advapi32"].calls if c[0] == "SetTokenInformation"]
+    assert args[1] == processes._TOKEN_INTEGRITY_LEVEL and args[3] > 0
+    assert any(c[0] == "CloseHandle" for c in dlls["kernel32"].calls)
+    assert [c[1][0] for c in dlls["advapi32"].calls if c[0] == "ConvertStringSidToSidW"] == ["S-1-16-4096"]
+    for failing, message in (("OpenProcessToken", "cannot open this process's token"), ("ConvertStringSidToSidW", "cannot make the low"),
+                             ("SetTokenInformation", "cannot lower this process")):
+        stack, dlls = windows_dlls(**{failing: 0})
+        with stack, pytest.raises(OSError, match=f"{message}.*Windows error 5"):
+            processes.no_writes()
+
+
+def test_the_job_caps_memory_on_windows_and_warns_when_it_cannot_be_made(caplog):
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    child._handle = 7  # what Windows' Popen keeps
+    stack, dlls = windows_dlls(CreateJobObjectW=9)
+    with stack:
+        assert processes.tie(child) == 9
+    (_, (job, kind, limits, size)), = [c for c in dlls["kernel32"].calls if c[0] == "SetInformationJobObject"]
+    assert (job, kind) == (9, processes._EXTENDED_LIMITS)
+    stack, dlls = windows_dlls(CreateJobObjectW=0)
+    with stack:
+        assert processes.tie(child) == 0
+    assert "is not tied to this one (Windows error 5)" in caplog.text
+    stack, dlls = windows_dlls()
+    with stack:
+        processes.end(9)
+    assert dlls["kernel32"].calls == [("CloseHandle", (9,))]
+
+
+def test_the_limits_set_the_job_memory_flag_and_its_cap():
+    limits = processes._Limits(flags=processes._KILL_ON_JOB_CLOSE | processes._JOB_MEMORY)
+    limits.memory[1] = processes.MEMORY_LIMIT
+    assert limits.flags & 0x200 and limits.memory[1] == 4 * 1024**3
+
+
+def test_a_strategy_process_that_cannot_drop_its_write_rights_runs_nothing():
+    from app.adapters import strategy_process
+
+    with patch.object(processes, "die_with_parent"), patch.object(processes, "no_writes", side_effect=OSError("cannot lower")), \
+            patch.object(strategy_process.os, "_exit", side_effect=SystemExit) as exit_, patch.object(strategy_process.Pipe, "take") as take, \
+            contextlib.redirect_stderr(io.StringIO()) as err:  # fmt: skip
+        with pytest.raises(SystemExit):
+            strategy_process.main()
+    exit_.assert_called_once_with(1)
+    take.assert_not_called()  # no task read, no strategy loaded
+    assert "strategy process: cannot lower" in err.getvalue()
+
+
+def test_a_stage_logs_to_the_console_only_until_engine_home_is_usable(monkeypatch, tmp_path):
+    from app.services import stage
+
+    monkeypatch.delenv("ENGINE_HOME", raising=False)
+    assert stage.early_logs() is None
+    monkeypatch.setenv("ENGINE_HOME", str(tmp_path))
+    assert stage.early_logs() == tmp_path.resolve() / "logs"
+
+
+def test_the_lock_reads_a_windows_process_through_its_handle():
+    """app.fileio's Windows side (the run lock's holder): running, its start time, both refused or gone."""
+    from app import fileio
+
+    def on_windows(**results):
+        dlls = {"kernel32": FakeDll(**results)}
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.object(fileio.os, "name", "nt"))
+        stack.enter_context(patch("ctypes.WinDLL", side_effect=lambda name, **kw: dlls[name], create=True))
+        stack.enter_context(patch("ctypes.get_last_error", return_value=fileio._WINDOWS_ACCESS_DENIED, create=True))
+        return stack, dlls
+
+    stack, dlls = on_windows(OpenProcess=3)
+    with stack:
+        assert isinstance(fileio._started(1234), float)
+        assert fileio._running(1234) is False  # its exit code (0 here) is not STILL_ACTIVE: it ended
+    assert [c[0] for c in dlls["kernel32"].calls].count("CloseHandle") == 2
+    for results, started, running in (({"OpenProcess": 0}, None, True),  # access denied: someone else's, still running
+                                      ({"OpenProcess": 3, "GetProcessTimes": 0, "GetExitCodeProcess": 0}, None, True)):
+        stack, _ = on_windows(**results)
+        with stack:
+            assert (fileio._started(1234), fileio._running(1234)) == (started, running)
+    stack, _ = on_windows()
+    with stack:
+        assert fileio._running(0) is False
+
+
+def test_the_strategys_side_of_the_pipe_asks_the_run_and_raises_what_it_refuses():
+    """app.adapters.strategy_process's Pipe and RemoteMarket, in this process: each read is one JSON ask and one pickled answer."""
+    import pickle
+
+    from app.adapters import strategy_process
+    from strategy_sdk.api import LookaheadRefused
+
+    source, sink = io.BytesIO(), io.BytesIO()
+    answers = [{"value": v} for v in ("panel", "bars", "closes", {"Large": ["A"]}, {"A"}, "2008-01-01")]
+    for a in [*answers, {"error": LookaheadRefused("2026-10-09 is after the session")}]:
+        send(source, pickle.dumps(a))
+    source.seek(0)
+    market = strategy_process.RemoteMarket(strategy_process.Pipe(source, sink))
+    got = [market.panel("close", ("A",), None, "2026-10-02"), market.bars("A", None, "2026-10-02"),
+           market.index_closes("NIFTY 50", None, "2026-10-02"), market.universe("caps", {"k": 1}, "2026-10-02"), market.symbols(),
+           market.first_day()]
+    assert got == [a["value"] for a in answers]
+    with pytest.raises(LookaheadRefused):
+        market.bars("A", None, "2026-10-09")
+    sink.seek(0)
+    asks = []
+    while (body := receive(sink)) is not None:
+        asks.append(json.loads(body))
+    assert [a["name"] for a in asks] == [*strategy_process.READS, "bars"]
+    assert asks[0] == {"kind": "ask", "name": "panel", "args": ["close", ["A"], None, "2026-10-02"]}
+    pipe = strategy_process.Pipe(io.BytesIO(), io.BytesIO())
+    pipe.tell(kind="loaded", version="1.0.0", room=strategy_process.read_only({"a": 1}))
+    pipe.sink.seek(0)
+    assert json.loads(receive(pipe.sink)) == {"kind": "loaded", "version": "1.0.0", "room": {"a": 1}}
+    with patch.object(strategy_process.os, "_exit", side_effect=SystemExit(1)), pytest.raises(SystemExit):
+        pipe.take()  # the run is gone: the process ends
+    with pytest.raises(TypeError, match="is not plain JSON"):
+        strategy_process.plain(object())
+
+
+def test_the_boot_time_without_a_boot_clock(monkeypatch):
+    """Windows has no CLOCK_BOOTTIME: the boot is now less the tick count; elsewhere without it, unknown."""
+    import time as time_module
+
+    from app import fileio
+
+    monkeypatch.delattr(time_module, "CLOCK_BOOTTIME", raising=False)
+    monkeypatch.setattr(fileio.os, "name", "posix")
+    assert fileio._boot_time() is None
+    monkeypatch.setattr(fileio.os, "name", "nt")
+    monkeypatch.setattr("ctypes.WinDLL", lambda name, **kw: FakeDll(GetTickCount64=60_000), raising=False)
+    assert abs(fileio._boot_time() - (time_module.time() - 60)) < 5
