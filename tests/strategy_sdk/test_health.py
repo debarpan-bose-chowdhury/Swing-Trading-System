@@ -74,3 +74,12 @@ def test_the_sample_calendar_and_lines():
 def test_the_command_prints_lines_without_json(capsys):
     assert cli.main(["health", "--ci"], env={}) == 0
     assert capsys.readouterr().out.startswith("strategy_sdk health: ok ready template loads")
+
+
+def test_the_dry_run_world_for_another_layer():
+    """strategy_sdk.api.dry_run_world: the fixed day, calendar, market and template text another layer's dry run uses."""
+    from strategy_sdk import api
+
+    day, calendar, market, text = api.dry_run_world("health_sample")
+    assert day == health.SAMPLE_DAY and calendar.is_trading_day(day) and sorted(market.symbols()) == ["AAA", "BBB", "CCC"]
+    assert "class HealthSample(" in text and 'name = "health_sample"' in text

@@ -165,7 +165,7 @@ Outputs to inspect: `marketdata status`, `<MARKETDATA_HOME>/logs/marketdata_upda
 ```bash
 mkdir -p certs && openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
   -subj /CN=localhost -keyout certs/key.pem -out certs/cert.pem
-TLS_CERTFILE=certs/cert.pem TLS_KEYFILE=certs/key.pem PORT=8080 python -m app serve
+TLS_CERTFILE=certs/cert.pem TLS_KEYFILE=certs/key.pem PORT=8080 python -m health serve
 curl -k https://localhost:8080/health      # {"status":"ok"}
 ```
 

@@ -1,185 +1,192 @@
+"""python -m app health: the Engine's report meets the health contract (health.core.model.parse); its freshness follows the Engine's own
+scheduled task, its signal check the run's own finished_<asOf>.json; the dry run is one session in the Engine's own strategy process."""
+
+import hashlib
 import json
-import os
-import runpy
-import shutil
-import socket
-import ssl
 import subprocess
-import sys
-import threading
-import unittest
-from http.server import ThreadingHTTPServer
-from pathlib import Path
-from unittest.mock import Mock, patch
-from urllib.error import HTTPError
-from urllib.request import urlopen
+from datetime import datetime
+from unittest.mock import patch
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+from app import health
+from health.core.model import Status, parse
+from tests.cli_run import run
 
-import app.server as app_main
-from app.server import ApplicationHandler
-
-
-class HealthEndpointTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), ApplicationHandler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-
-    def tearDown(self) -> None:
-        self.server.shutdown()
-        self.thread.join()
-        self.server.server_close()
-
-    def test_health_endpoint_returns_ok(self) -> None:
-        with urlopen(f"{self.url}/health", timeout=2) as response:
-            self.assertEqual(response.status, 200)
-            self.assertEqual(json.load(response), {"status": "ok"})
-            self.assertEqual(response.headers.get("Strict-Transport-Security"), "max-age=31536000; includeSubDomains")
-
-    def test_unknown_endpoint_returns_not_found(self) -> None:
-        with self.assertRaises(HTTPError) as error:
-            urlopen(f"{self.url}/unknown")
-
-        self.assertEqual(error.exception.code, 404)
-        self.assert_security_headers(error.exception.headers)
-
-    def assert_security_headers(self, headers) -> None:
-        for name, value in app_main.SECURITY_HEADERS.items():
-            self.assertEqual(headers.get(name), value, name)
-        self.assertEqual(headers.get("Server"), "app")
-
-    def test_health_response_has_security_headers(self) -> None:
-        with urlopen(f"{self.url}/health", timeout=2) as response:
-            self.assert_security_headers(response.headers)
-
-    def test_main_requires_tls_cert_and_key(self) -> None:
-        """N03: a RuntimeError traceback; now one line on stderr saying what the command is and what to set, exit 1."""
-        env = {k: v for k, v in os.environ.items() if k not in ("TLS_CERTFILE", "TLS_KEYFILE")}
-        for given in ({}, {"TLS_CERTFILE": "cert.pem"}, {"TLS_KEYFILE": "key.pem"}):
-            with self.subTest(given):
-                done = subprocess.run([sys.executable, "-m", "app", "serve"], env=env | given, capture_output=True, text=True, timeout=60, check=False,
-                                      cwd=Path(app_main.__file__).resolve().parents[1])
-                self.assertEqual((done.returncode, done.stdout), (1, ""))
-                (line,) = done.stderr.splitlines()
-                self.assertRegex(line, "^python -m app serve is the optional HTTPS health server.*set TLS_CERTFILE and TLS_KEYFILE")
-
-    @patch("app.server.ssl.create_default_context")
-    @patch("app.server.ThreadingHTTPServer")
-    def test_main_uses_default_port_when_not_configured(self, mock_server, mock_create_context) -> None:
-        server = Mock()
-        original_socket = object()
-        server.socket = original_socket
-        wrapped_socket = object()
-        mock_server.return_value = server
-        context = Mock()
-        context.options = 0
-        context.wrap_socket.return_value = wrapped_socket
-        mock_create_context.return_value = context
-
-        with patch.dict(os.environ, {"TLS_CERTFILE": "cert.pem", "TLS_KEYFILE": "key.pem"}, clear=True):
-            app_main.main()
-
-        mock_server.assert_called_once_with(("0.0.0.0", 8080), ApplicationHandler)
-        mock_create_context.assert_called_once_with(app_main.ssl.Purpose.CLIENT_AUTH)
-        context.load_cert_chain.assert_called_once_with(certfile="cert.pem", keyfile="key.pem")
-        self.assertEqual(context.minimum_version, app_main.ssl.TLSVersion.TLSv1_2)
-        self.assertEqual(context.options, 0)
-        context.wrap_socket.assert_called_once_with(original_socket, server_side=True, do_handshake_on_connect=False)
-        self.assertIs(server.socket, wrapped_socket)
-        server.serve_forever.assert_called_once_with()
-
-    @patch("app.server.ssl.create_default_context")
-    @patch("app.server.ThreadingHTTPServer")
-    def test_main_uses_configured_port(self, mock_server, mock_create_context) -> None:
-        server = Mock()
-        original_socket = object()
-        server.socket = original_socket
-        wrapped_socket = object()
-        mock_server.return_value = server
-        context = Mock()
-        context.options = 0
-        context.wrap_socket.return_value = wrapped_socket
-        mock_create_context.return_value = context
-
-        with patch.dict(os.environ, {"PORT": "9000", "TLS_CERTFILE": "cert.pem", "TLS_KEYFILE": "key.pem"}, clear=True):
-            app_main.main()
-
-        mock_server.assert_called_once_with(("0.0.0.0", 9000), ApplicationHandler)
-        mock_create_context.assert_called_once_with(app_main.ssl.Purpose.CLIENT_AUTH)
-        context.load_cert_chain.assert_called_once_with(certfile="cert.pem", keyfile="key.pem")
-        self.assertEqual(context.minimum_version, app_main.ssl.TLSVersion.TLSv1_2)
-        self.assertEqual(context.options, 0)
-        context.wrap_socket.assert_called_once_with(original_socket, server_side=True, do_handshake_on_connect=False)
-        self.assertIs(server.socket, wrapped_socket)
-        server.serve_forever.assert_called_once_with()
-
-    @patch("app.server.ThreadingHTTPServer")
-    @patch("app.server.ssl.create_default_context")
-    def test_module_run_executes_main_entrypoint(self, mock_create_context, mock_server) -> None:
-        server = Mock()
-        original_socket = object()
-        server.socket = original_socket
-        wrapped_socket = object()
-        mock_server.return_value = server
-        context = Mock()
-        context.options = 0
-        context.wrap_socket.return_value = wrapped_socket
-        mock_create_context.return_value = context
-
-        script_path = Path(__file__).resolve().parents[2] / "app" / "__main__.py"
-        with patch.dict(os.environ, {"PORT": "7000", "TLS_CERTFILE": "cert.pem", "TLS_KEYFILE": "key.pem"}, clear=True), \
-                patch.object(sys, "argv", ["app", "serve"]), self.assertRaises(SystemExit) as done:  # fmt: skip
-            runpy.run_path(str(script_path), run_name="__main__")
-        self.assertEqual(done.exception.code, 0)
-
-        self.assertEqual(mock_server.call_args.args[0], ("0.0.0.0", 7000))
-        self.assertEqual(mock_server.call_args.args[1].__name__, "ApplicationHandler")
-        mock_create_context.assert_called_once_with(app_main.ssl.Purpose.CLIENT_AUTH)
-        context.load_cert_chain.assert_called_once_with(certfile="cert.pem", keyfile="key.pem")
-        self.assertEqual(context.minimum_version, app_main.ssl.TLSVersion.TLSv1_2)
-        self.assertEqual(context.options, 0)
-        context.wrap_socket.assert_called_once_with(original_socket, server_side=True, do_handshake_on_connect=False)
-        self.assertIs(server.socket, wrapped_socket)
-        server.serve_forever.assert_called_once_with()
+IST = health.IST
+WEEKDAYS = lambda day: datetime.fromisoformat(day).weekday() < 5  # noqa: E731 - the tests' calendar
+OK_CHECK = lambda: (0, "")  # noqa: E731 - every stage's --check passes
 
 
-
-@pytest.fixture
-def tls_port(tmp_path):
-    """(port, certificate) of app_main.tls_server on loopback, with a throwaway self-signed certificate for 127.0.0.1."""
-    openssl = shutil.which("openssl")
-    if openssl is None:
-        pytest.skip("needs the openssl command to make a throwaway certificate")
-    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
-                    "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
-    server = app_main.tls_server(("127.0.0.1", 0), str(cert), str(key))
-    server.handle_error = lambda request, address: None  # an idle client's handshake ends in an error when it closes
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield server.server_port, cert
-    server.shutdown()
-    thread.join()
-    server.server_close()
+def at(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=IST)
 
 
-def test_an_idle_client_does_not_stop_health(tls_port) -> None:
-    """B-9: the TLS handshake ran inside accept(), so one client that connected and sent nothing stopped /health for everyone."""
-    port, cert = tls_port
-    with socket.create_connection(("127.0.0.1", port)):
-        client = ssl.create_default_context(cafile=str(cert))  # verifies the throwaway certificate, host name included
-        with urlopen(f"https://127.0.0.1:{port}/health", timeout=5, context=client) as response:
-            assert (response.status, json.load(response)) == (200, {"status": "ok"})
+def beast(tmp_path, monkeypatch, **seams):
+    monkeypatch.setenv("ENGINE_HOME", str(tmp_path))
+    seams = {"windows": False, "trading_day": WEEKDAYS, "stage_check": OK_CHECK} | seams
+    return health.report({"ENGINE_HOME": str(tmp_path)}, False, False, at("2026-12-29T09:00:00"), **seams)
 
 
-def test_an_idle_client_is_dropped_after_the_timeout(tls_port) -> None:
-    """B-9: the handler's timeout covers the handshake, so an idle client holds its thread for that long only."""
-    assert ApplicationHandler.timeout == 10  # seconds; shortened below so the test is quick
-    port, _ = tls_port
-    with patch.object(ApplicationHandler, "timeout", 0.2), socket.create_connection(("127.0.0.1", port)) as idle:
-        idle.settimeout(5)
-        assert idle.recv(1) == b""  # the server gave up and closed the connection
+def by_name(doc: dict) -> dict:
+    return {c["name"]: c for c in doc["checks"]}
+
+
+def status_file(tmp_path, **stages) -> None:
+    (tmp_path / health.api.STATUS_FILE).write_text(json.dumps(stages), encoding="utf-8")
+
+
+@pytest.mark.parametrize(("argv", "dry"), [(["--ci"], False), (["--ci", "--dry-run"], True)])
+def test_the_ci_report_meets_the_contract(argv, dry):
+    code, out, _ = run("app.__main__", "health", "--json", *argv)
+    report = parse(out, "engine", "ci", dry)
+    assert report.status is Status.OK and code == 0 and report.paths == ()
+    assert [(c.name, c.tier) for c in report.checks] == [("config", "ready"), *([("sample session", "works")] if dry else [])]
+
+
+def test_the_people_lines_and_a_failed_config():
+    code, out, _ = run("app.__main__", "health", "--ci")
+    assert code == 0 and out.startswith("engine health: ok ready config:")
+    with patch("app.services.common.load_config", side_effect=ValueError("live.json: broken")):
+        doc = health.report({}, True, False)
+    assert by_name(doc)["config"]["detail"] == "ValueError: live.json: broken" and health.exit_code(doc) == 1
+
+
+def test_the_beast_report_meets_the_contract(tmp_path, monkeypatch):
+    status_file(tmp_path, **{stage: {"status": "ok", "asOf": "2026-12-28", "runDate": "2026-12-28"} for stage in health.STAGES})
+    doc = beast(tmp_path, monkeypatch)
+    report = parse(json.dumps(doc), "engine", "beast", False)
+    assert report.status is Status.DEGRADED and report.paths == (str(tmp_path),)  # no finished day yet: degraded
+    assert [c.name for c in report.checks] == ["engine home", "stage checks", "last surveillance", "last run", "last evaluate",
+                                               "live signal file"]
+    assert health.exit_code(doc) == 0
+
+
+def test_no_engine_home_fails_and_checks_nothing_in_it():
+    doc = health.report({}, False, False, at("2026-12-29T09:00:00"), windows=False, stage_check=OK_CHECK)
+    assert [c["name"] for c in doc["checks"]] == ["engine home", "stage checks"] and doc["paths"] == []
+    assert "ENGINE_HOME is not set" in doc["checks"][0]["detail"] and health.exit_code(doc) == 1
+
+
+def test_a_stage_check_that_fails_or_crashes(tmp_path, monkeypatch):
+    got = by_name(beast(tmp_path, monkeypatch, stage_check=lambda: (1, "run: check ok\nevaluate: check FAILED: no costs\n")))
+    assert got["stage checks"]["detail"] == "python -m app check exited 1: evaluate: check FAILED: no costs"
+    got = by_name(beast(tmp_path, monkeypatch, stage_check=lambda: (3, "")))
+    assert got["stage checks"]["detail"].endswith("exited 3: no message")
+    got = by_name(beast(tmp_path, monkeypatch, stage_check=lambda: (_ for _ in ()).throw(subprocess.TimeoutExpired("app", 50))))
+    assert got["stage checks"]["status"] == "failed" and got["stage checks"]["detail"].startswith("TimeoutExpired")
+
+
+def test_the_stage_check_runs_python_m_app_check_in_its_own_process():
+    done = subprocess.CompletedProcess([], 1, stdout="run: check ok\n", stderr="evaluate: FAILED\n")
+    with patch.object(health.subprocess, "run", return_value=done) as ran:
+        assert health._every_stage_check() == (1, "run: check ok\nevaluate: FAILED\n")
+    argv, kw = ran.call_args
+    assert argv[0][1:] == ["-m", "app", "check"] and (kw["cwd"], kw["timeout"], kw["capture_output"]) == (health.REPO, 50, True)
+
+
+def test_the_scheduled_tasks_on_windows(tmp_path, monkeypatch):
+    answers = {"Engine Surveillance": 0, "Engine Run": 1, "Engine Evaluate": 0}
+    with patch("app.adapters.schedule.run_schtasks", side_effect=lambda argv: subprocess.CompletedProcess(argv, answers[argv[-1]])):
+        got = by_name(beast(tmp_path, monkeypatch, windows=True))["scheduled tasks"]
+        assert got["status"] == "degraded" and got["detail"].startswith("not installed: Engine Run")
+        answers["Engine Run"] = 0
+        assert by_name(beast(tmp_path, monkeypatch, windows=True))["scheduled tasks"]["status"] == "ok"
+
+
+@pytest.mark.parametrize(("block", "level", "detail"), [
+    (None, "failed", "no run has finished yet (expected one for 2026-12-28)"),
+    ({"status": "ok", "asOf": "2026-12-28"}, "ok", "run for 2026-12-28: ok"),
+    ({"status": "partial", "asOf": "2026-12-28"}, "degraded", "run for 2026-12-28: partial"),
+    ({"status": "failed", "asOf": "2026-12-28"}, "failed", "run for 2026-12-28: failed"),
+    ({"status": "ok", "asOf": "2026-12-24"}, "failed", "the newest run is for 2026-12-24 (ok); expected 2026-12-28"),
+    ({"status": "ok", "runDate": "2026-12-28"}, "ok", "run for 2026-12-28: ok"),
+])
+def test_the_last_run_against_its_window(tmp_path, monkeypatch, block, level, detail):
+    status_file(tmp_path, **({"run": block} if block else {}))
+    got = by_name(beast(tmp_path, monkeypatch))["last run"]
+    assert (got["status"], got["detail"]) == (level, detail)
+
+
+def test_a_status_file_or_calendar_that_does_not_read(tmp_path, monkeypatch):
+    (tmp_path / health.api.STATUS_FILE).write_text("[", encoding="utf-8")
+    got = by_name(beast(tmp_path, monkeypatch))["last runs"]
+    assert got["status"] == "failed" and "cannot be read" in got["detail"]
+    status_file(tmp_path)
+    got = by_name(beast(tmp_path, monkeypatch, trading_day=None))["last runs"]  # no store here: the calendar does not read
+    assert got["status"] == "unknown" and got["detail"].startswith("the market data calendar did not read")
+    got = by_name(beast(tmp_path, monkeypatch, trading_day=lambda day: False))["last run"]
+    assert (got["status"], got["detail"]) == ("ok", "no run window has closed in the last 30 days")
+
+
+def test_the_store_calendar_answers_trading_days():
+    class Cal:
+        def is_trading_day(self, day):
+            return day == "2026-12-28"
+
+    with patch("app.adapters.market.open_market", return_value=object()), patch("app.adapters.market.calendar", return_value=Cal()):
+        is_trading = health._store_calendar()
+    assert (is_trading("2026-12-28"), is_trading("2026-12-25")) == (True, False)
+
+
+@pytest.mark.parametrize(("stage", "now", "expected"), [
+    ("run", "2026-12-28T07:59:00", "2026-12-24"),  # Friday's window ends Monday 08:00; Thursday's ended Friday 08:00
+    ("run", "2026-12-28T08:00:00", "2026-12-25"),
+    ("evaluate", "2026-12-29T07:00:00", "2026-12-25"),
+    ("evaluate", "2026-12-29T08:00:00", "2026-12-28"),
+    ("surveillance", "2026-12-28T22:14:00", "2026-12-25"),  # 20:15 for two hours, the same evening
+    ("surveillance", "2026-12-28T22:15:00", "2026-12-28"),
+])
+def test_the_expected_day_follows_the_engines_own_schedule(stage, now, expected):
+    assert health._expected_day(stage, at(now), WEEKDAYS) == expected
+
+
+def test_a_holiday_is_no_expected_day():
+    assert health._expected_day("run", at("2026-12-28T08:00:00"), lambda day: WEEKDAYS(day) and day != "2026-12-25") == "2026-12-24"
+
+
+def test_durations():
+    assert [health._duration(t).total_seconds() / 60 for t in ("PT2H", "PT10H15M", "PT45M")] == [120, 615, 45]
+    with pytest.raises(ValueError, match="not a duration"):
+        health._duration("P1D")
+
+
+def test_the_live_signal_file(tmp_path, monkeypatch):
+    signals = tmp_path / "signals"
+    signals.mkdir()
+    assert by_name(beast(tmp_path, monkeypatch))["live signal file"]["status"] == "degraded"
+    live = signals / "signals_2026-12-28.json"
+    live.write_text('{"orders": []}', encoding="utf-8")
+    mark = signals / "finished_2026-12-28.json"
+    mark.write_text(json.dumps({"asOf": "2026-12-28", "liveSha256": hashlib.sha256(live.read_bytes()).hexdigest()}), encoding="utf-8")
+    (signals / "finished_2026-12-24.json").write_text("{}", encoding="utf-8")  # an older day is not read
+    got = by_name(beast(tmp_path, monkeypatch))["live signal file"]
+    assert (got["status"], got["data"]) == ("ok", {"asOf": "2026-12-28"})
+    live.write_text('{"orders": ["BUY"]}', encoding="utf-8")
+    got = by_name(beast(tmp_path, monkeypatch))["live signal file"]
+    assert got["status"] == "failed" and "changed after the run wrote it" in got["detail"]
+    mark.write_text("{", encoding="utf-8")
+    assert by_name(beast(tmp_path, monkeypatch))["live signal file"]["detail"].startswith("finished_2026-12-28.json: JSONDecodeError")
+
+
+def test_a_dry_run_that_fails_or_buys_wrong():
+    with patch("app.adapters.session.StrategyProcess", side_effect=OSError("no process")):
+        got = health._works()
+    assert (got["status"], got["detail"]) == ("failed", "OSError: no process")
+
+    class OneBuy:
+        def __init__(self, *args):
+            pass
+
+        def session(self, day, market, limit_s):
+            return type("D", (), {"orders": [type("O", (), {"ticker": "AAA", "side": "BUY"})()]})(), {}
+
+    with patch("app.adapters.session.StrategyProcess", OneBuy):
+        got = health._works()
+    assert got["status"] == "failed" and "buys AAA (expected 2)" in got["detail"]
+
+
+def test_lines_and_exit_codes():
+    doc = {"checks": [health._check("a", "ready", "ok", "x  y\nz"), health._check("b", "fresh", "unknown", "?")]}
+    assert health.lines(doc) == ["engine health: ok ready a: x y z", "engine health: unknown fresh b: ?"]
+    assert health.exit_code(doc) == 3 and len(health._check("c", "ready", "ok", "w" * 400)["detail"]) == 300

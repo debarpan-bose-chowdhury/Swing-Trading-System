@@ -8,8 +8,7 @@ WORKDIR /app
 RUN addgroup --system --gid 10001 appgroup \
     && adduser --system --uid 10001 --ingroup appgroup --no-create-home appuser
 
-COPY app ./app
-RUN mkdir -p app/data && chown appuser:appgroup app/data
+COPY health ./health
 
 ENV PORT=8080 \
     PYTHONPATH=/app \
@@ -19,4 +18,4 @@ ENV PORT=8080 \
 EXPOSE 8080
 USER appuser
 
-CMD ["python", "-m", "app", "serve"]
+CMD ["python", "-m", "health", "serve"]

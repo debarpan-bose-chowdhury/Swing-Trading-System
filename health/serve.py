@@ -1,5 +1,5 @@
 """The HTTPS health server (`python -m health serve`, decision 7): answers GET /health with {"status": "ok"} and nothing else, as CI/CD's
-service image, staging, the security scan and production expect. Moved here from app/__main__.py unchanged in behaviour; it reports
+service image, staging, the security scan and production expect. Moved here from app/server.py unchanged in behaviour; it reports
 that the service is up, not the layers' health (that is `python -m health`)."""
 
 

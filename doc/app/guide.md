@@ -45,7 +45,7 @@ robocopy app\data\logs %ENGINE_HOME%\logs /E /MOVE
 | `python -m app check` | All three `--check`s: config and imports, no network, lock, log or write |
 | `python -m app status [--json]` | How each stage's last run ended (`risk_status.json`) |
 | `python -m app schedule --install \| --show \| --remove` | The three Task Scheduler tasks (Windows) |
-| `python -m app serve` | The optional HTTPS `/health` (`TLS_CERTFILE`, `TLS_KEYFILE`, `PORT`) |
+| `python -m app health` | The Engine's own health in the health contract (`--json`, `--ci`, `--dry-run`); `python -m health` asks it |
 
 On Beast the tasks run `app\.venv\Scripts\python.exe -m app <stage>` in the repository folder; by hand, `uv run --project app python
 -m app <command>` works the same.
