@@ -69,7 +69,7 @@ simulates the shadow and paper fills (`portfolio.services.simulate`, asked throu
 
 | Module | Job |
 |---|---|
-| `__main__.py` | The command line: `run`, `surveillance`, `evaluate`, `check`, `status`, `schedule`, `serve`; each imports only what it runs |
+| `__main__.py` | The command line: `run`, `surveillance`, `evaluate`, `check`, `status`, `schedule`, `health`; each imports only what it runs |
 | `api.py` | What another layer may ask: `home()`, `status()` (read-only) |
 | `cli.py`, `fileio.py`, `files.py` | Exit codes and exceptions; the atomic writer, `read_json`, the run lock; safe paths (the working directory or `ENGINE_HOME`) |
 | `core/clock.py`, `core/home.py`, `core/window.py` | IST and ISO dates; `ENGINE_HOME` checked; the retry window and its last try |
@@ -80,7 +80,7 @@ simulates the shadow and paper fills (`portfolio.services.simulate`, asked throu
 | `adapters/record.py` | The portfolio record through `portfolio.api` |
 | `adapters/session.py`, `adapters/strategy_process.py`, `adapters/processes.py` | The run's side and the strategy's side of a session; the job object, memory cap and integrity level |
 | `adapters/page.py`, `adapters/mailer.py`, `adapters/schedule.py` | The day's HTML page; the digest mail; the three Windows tasks |
-| `server.py` | The optional HTTPS `/health` (`python -m app serve`; standard library only) |
+| `health.py` | Its own health in the health contract (`python -m app health`; the health layer asks it) |
 | `report/` | The evaluation (`evaluate`, `evaluator`, `tax`) until the Evaluator layer |
 
 ## 6. Runtime: one day
@@ -99,7 +99,7 @@ simulates the shadow and paper fills (`portfolio.services.simulate`, asked throu
 
 Beast (Windows, cmd): `app\.venv\Scripts\python.exe -m app <stage>` from the repository folder, started by the three tasks
 `schedule --install` makes (S4U, IgnoreNew, StartWhenAvailable, WakeToRun). The container image `Dockerfile.live` runs `python -m app run`
-with `ENGINE_HOME=/data/engine`; `Dockerfile` runs `python -m app serve`.
+with `ENGINE_HOME=/data/engine`; `Dockerfile` runs the health layer's `python -m health serve`.
 
 ## 8. Cross-cutting concepts
 

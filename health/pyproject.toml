@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-health"
+version = "0.1.0"
+description = "Health check layer for the Swing-Trading-System: asks every layer for its own health and reports one verdict (personal use)"
+requires-python = ">=3.12"
+# The standard library only: each layer answers through its own command, in its own environment.
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/health"]
+pythonpath = [".."]
+addopts = "--strict-markers"
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
+
+[tool.setuptools]
+packages = []

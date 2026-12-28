@@ -1,0 +1,99 @@
+{
+  "account": {
+    "version": 1,
+    "live": {
+      "strategy": "live_rules",
+      "pin": "1.0.x",
+      "values": "values/live_rules.json",
+      "since": "2026-12-22"
+    },
+    "paper": [
+      {
+        "strategy": "simple",
+        "pin": "0.3.x",
+        "values": "values/simple.json",
+        "startCapitalInr": 100000
+      }
+    ],
+    "tradingState": "active",
+    "capitalCapInr": null,
+    "drawdown": {
+      "kind": "cushion",
+      "maxDrawdownPct": 0.3,
+      "multiplier": 3.33,
+      "restartFrom": null
+    },
+    "volatilityCap": {
+      "targetPct": null,
+      "windowDays": 60
+    },
+    "maxInvestedPct": 1.0,
+    "heatCapPct": 0.12,
+    "cashBufferPct": 0.02,
+    "minOrder": {
+      "newInr": 25000,
+      "adjustInr": 10000,
+      "newPctOfNav": 0.03,
+      "adjustPctOfNav": 0.015
+    },
+    "maxOrderInr": null,
+    "maxOrdersPerDay": null,
+    "nameCapPct": {
+      "LargeCap": 0.1,
+      "MidCap": 0.08,
+      "SmallCap": 0.06
+    },
+    "liquidity": {
+      "advDays": 20,
+      "maxParticipationPct": {
+        "LargeCap": 0.01,
+        "MidCap": 0.01,
+        "SmallCap": 0.005
+      }
+    },
+    "surveillance": {
+      "blockEntryBandPct": 5,
+      "exitOn": [
+        "GSM",
+        "T2T"
+      ],
+      "maxListAgeDays": 3
+    },
+    "doNotTrade": []
+  },
+  "nav": 1000000,
+  "closes": {
+    "AAA": 100.0,
+    "BBB": 100.0
+  },
+  "proposal": [
+    {
+      "ticker": "AAA",
+      "side": "BUY",
+      "qty": 500,
+      "reason": "sample",
+      "priority": 1,
+      "stop": 90.0
+    },
+    {
+      "ticker": "BBB",
+      "side": "BUY",
+      "qty": 2000,
+      "reason": "sample",
+      "priority": 2,
+      "stop": 90.0
+    }
+  ],
+  "expect": [
+    {
+      "ticker": "AAA",
+      "status": "APPROVED",
+      "qtyOut": 500
+    },
+    {
+      "ticker": "BBB",
+      "status": "TRIMMED",
+      "qtyOut": 1000
+    }
+  ]
+}

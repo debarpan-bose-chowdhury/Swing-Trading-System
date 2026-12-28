@@ -120,6 +120,10 @@ def parser() -> Parser:
     ver.add_argument("--years", type=_count, default=2, help="the window before the newest final session (default 2)")
     ver.add_argument("--limit", type=_count, help="only the first N stocks of the list")
     ver.add_argument("--stress", action="store_true", help="also step each source's call rate up to its declared limit")
+    h = sub.add_parser("health", help="this layer's health for python -m health (marketdata.health): reads the store only, no source called")
+    h.add_argument("--json", action="store_true", help="the health contract's JSON report")
+    h.add_argument("--ci", action="store_true", help="CI mode: no home, the config only")
+    h.add_argument("--dry-run", action="store_true", help="also take the fixed sample through a fresh store in a temporary folder")
     sched = sub.add_parser("schedule", help="the Windows Task Scheduler task that runs the update daily, at start-up and at log-on")
     what = sched.add_mutually_exclusive_group(required=True)
     what.add_argument("--install", action="store_true")
@@ -151,8 +155,24 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return FAILED
     except SystemExit as e:  # --help
         return OK if e.code in (None, 0) else FAILED
+    if args.command == "health":  # its own verdict for every failure, the config's included: never the usual error line alone
+        return _health(args, os.environ if env is None else env, now or datetime.now(IST))
     with console(args.command, args.verbose):  # one line a record; the INFO records only with -v
         return _main(args, os.environ if env is None else env, now or datetime.now(IST))
+
+
+def _health(args: argparse.Namespace, given: Mapping[str, str], now: datetime) -> int:
+    from marketdata import health
+
+    try:
+        env = config.load_env(given)
+        cfg = config.load_config(env=env)
+    except Exception as e:  # noqa: BLE001 - a config that does not read is the report's failed check
+        print(f"error: {_one_line(e)}", file=sys.stderr)
+        env, cfg = given, None
+    doc = health.report(cfg, env, args.ci, args.dry_run, now)
+    print(json.dumps(doc) if args.json else "\n".join(health.lines(doc)))
+    return health.exit_code(doc)
 
 
 def _main(args: argparse.Namespace, given: Mapping[str, str], now: datetime) -> int:

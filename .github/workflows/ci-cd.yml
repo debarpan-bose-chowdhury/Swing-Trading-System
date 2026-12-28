@@ -17,7 +17,7 @@ permissions:
 # All pipeline logic is shared and lives in CI-CD; this file only supplies this repo's inputs.
 #
 # Four images are built from this repo (all Python):
-#   swing-trading-system  role=service  HTTPS health service, staged, DAST-scanned and deployed
+#   swing-trading-system  role=service  HTTPS health service (python -m health serve), staged, DAST-scanned and deployed
 #   swing-trading-market  role=batch    market data module (python -m marketdata); built, smoke-run and scanned only
 #   swing-trading-live    role=batch    daily run of the account's strategies (Strategy SDK) under the risk manager (the Engine,
 #                                       python -m app); same handling as the market image
@@ -38,8 +38,10 @@ jobs:
 
   # Same-repo PRs also build/stage/scan (without moving :latest) so deployment problems surface before merge.
   # The market image's smoke-run executes inside this workflow, so a broken market image blocks staging.
-  # The live image smokes `python -m app run --help`: it imports the live run and the Strategy SDK, so a missing copy in the image fails
-  # here; live.run --check also reads cash_flows.csv, which ships header-only until the owner adds the OPENING row.
+  # Each batch image's smoke-run is its layer's own health check in CI mode (doc/health/guide.md): `python -m app health --ci` loads
+  # every stage's config and imports every stage (the live run and the Strategy SDK), so a missing copy in the image fails here, as
+  # does `python -m marketdata health --ci` or `python -m portfolio health --ci` for theirs. The service image runs
+  # `python -m health serve`, the HTTPS /health that staging and the scan call.
   build-docker:
     needs: ci
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
@@ -52,11 +54,11 @@ jobs:
           {"name": "swing-trading-system", "language": "python", "dockerfile": "Dockerfile",
            "role": "service", "compose-service": "app", "health-url": "https://localhost:8080/health"},
           {"name": "swing-trading-market", "language": "python", "dockerfile": "Dockerfile.market",
-           "role": "batch", "smoke-command": "python -m marketdata --help"},
+           "role": "batch", "smoke-command": "python -m marketdata health --ci"},
           {"name": "swing-trading-live", "language": "python", "dockerfile": "Dockerfile.live",
-           "role": "batch", "smoke-command": "python -m app run --help"},
+           "role": "batch", "smoke-command": "python -m app health --ci"},
           {"name": "swing-trading-portfolio", "language": "python", "dockerfile": "Dockerfile.portfolio",
-           "role": "batch", "smoke-command": "python -m portfolio --help"}
+           "role": "batch", "smoke-command": "python -m portfolio health --ci"}
         ]
     secrets:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}

@@ -1,7 +1,7 @@
 # Swing-Trading-System
 
 Batch-job pipeline for NSE data, signals and risk checks. Python 3.12 or later, managed with `uv`. No server (except an optional
-stdlib HTTPS `/health`). Market data is one DuckDB file in `MARKETDATA_HOME` (outside the repo); the Engine's output (signals, the
+stdlib HTTPS `/health`, `python -m health serve`). Market data is one DuckDB file in `MARKETDATA_HOME` (outside the repo); the Engine's output (signals, the
 strategies' memory, reports, logs) is flat files in `ENGINE_HOME` (outside the repo). The portfolio record (fills, lots, cash, NAV) is one SQLite file in `PORTFOLIO_HOME`
 (outside the repo). The risk manager's limits (`account.json`), the strategies' settings files and its record (`risk.sqlite`) are
 in `RISK_HOME` (outside the repo). Strategies are written on the Strategy SDK and live in `STRATEGY_HOME` (outside the repo).
@@ -30,7 +30,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Engine (`app/`, runs the day for the account's live and paper strategies under the risk manager)
 - Docs: `doc/app/guide.md`, `doc/app/architecture.md`, `doc/app/adr/`. Its own environment (`uv sync --project app`); its three scheduled tasks run `app\.venv`'s python.
-- Commands: `python -m app run [--check] [--force] | surveillance | evaluate | check | status [--json] | schedule --install|--show|--remove | serve` (`serve`: the optional HTTPS `/health`). Tests: `uv run pytest tests/app`, or `uv run --project app pytest -c app/pyproject.toml tests/app`.
+- Commands: `python -m app run [--check] [--force] | surveillance | evaluate | check | status [--json] | schedule --install|--show|--remove | health [--json] [--ci] [--dry-run]` (`health`: its own health in the health contract). Tests: `uv run pytest tests/app`, or `uv run --project app pytest -c app/pyproject.toml tests/app`.
 - `ENGINE_HOME` (no default; outside OneDrive and outside the repo) holds `signals/`, the shadow's and paper portfolios' folders, `reports/`, `backup/`, `risk_status.json`, the run lock and `logs/`.
 - The Engine runs the day only: each strategy decides on its own schedule (the SDK), the risk manager reviews, the portfolio record simulates the shadow and paper fills. `app/core/` imports only the standard library; the Engine asks the other layers only through their `api.py` (`tests/app/test_boundary.py`).
 - A strategy's code runs only in its own process: an allowlisted environment (no secret, no `*_HOME`), a memory cap, a capped pipe and, on Windows, the low integrity level (it can read but not write the user's files).
@@ -89,8 +89,14 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Never open or pin the holdout from HPO: it only prints the `backtest.run --open-holdout` command for the user to run.
 - Never edit `hpo/tries.json` by hand: it is the lifetime try ledger, it only grows, and it is committed. Writes go only to `hpo/data/` (git-ignored) and `hpo/tries.json`.
 
+## Health (sibling `health/`, one verdict on every layer's health)
+- Docs: `doc/health/guide.md`, `doc/health/architecture.md`, `doc/health/adr/`. Its own environment (`uv sync --project health`; standard library only).
+- Commands: `uv run --project health python -m health [--dry-run] [--ci] [--json] [--only LAYER] | check | serve`. It runs each layer's own `python -m <layer> health --json` (`app` for the Engine) in that layer's own environment (`<layer>\.venv`, made with `uv sync --project <layer>`), with a time limit, and adds the machine's disk. By hand only on Beast; CI's `health` job runs `--ci --dry-run` and its verdict passes or fails the pipeline. `serve` is the HTTPS `/health` (`TLS_CERTFILE`, `TLS_KEYFILE`, `PORT`).
+- Levels: ok, degraded (exit 0, named), failed (exit 1), unknown, could not tell (exit 3); the worst wins. Each layer's own command decides its checks; the health layer imports no layer and no layer imports it (`tests/health/test_boundary.py`, `test_layers`).
+- A dry run writes only to a temporary folder, on a fixed sample in the repository; never the store, a record or a home. Tests: `uv run --project health pytest -c health/pyproject.toml tests/health`.
+
 ## Exit codes
-Every command (the Engine's, the probes, risk, backtest, hpo) exits with one of these; the constants and this table's wording are in `app/cli.py` (`app.cli.TABLE`).
+Every command (the Engine's, the probes, risk, backtest, hpo, health) exits with one of these; the constants and this table's wording are in `app/cli.py` (`app.cli.TABLE`).
 
 | Code | Meaning | Operator action |
 |---|---|---|

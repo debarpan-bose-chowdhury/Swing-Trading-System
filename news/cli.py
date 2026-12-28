@@ -3,10 +3,12 @@
 
     verify SYMBOL DAY K [--name NAME]   K is the close before divided by the day's price: 2 for a halving, 0.5 for a doubling
     check                               imports and sources: no network, no writes
+    health [--json] [--ci] [--dry-run]  the layer's own health for python -m health (news.health); no network, no writes
 --check (before a command, or alone) is check. Nothing here writes a file.
 """
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 
@@ -24,6 +26,10 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("k", metavar="K", type=float, help="close before / price on the day (2 for a halving)")
     v.add_argument("--name", help="the company's name, as papers write it")
     sub.add_parser("check", help="imports and sources only: no network, no writes")
+    h = sub.add_parser("health", help="this layer's health for python -m health: no network, no writes")
+    h.add_argument("--json", action="store_true", help="the health contract's JSON report")
+    h.add_argument("--ci", action="store_true", help="CI mode")
+    h.add_argument("--dry-run", action="store_true", help="also judge the fixed sample")
     return p
 
 
@@ -35,6 +41,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check or args.command == "check":
         print(f"check ok: sources {', '.join(api.SOURCES)}")
         return OK
+    if args.command == "health":
+        from news import health
+
+        doc = health.report(args.ci, args.dry_run)
+        print(json.dumps(doc) if args.json else "\n".join(health.lines(doc)))
+        return health.exit_code(doc)
     if args.command is None:
         build_parser().print_usage(sys.stderr)
         return FAILED

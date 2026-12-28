@@ -218,7 +218,7 @@ Tunes a strategy's settings on the backtest engine, keeping every try in `hpo/tr
 `Dockerfile` builds the HTTPS service image; `Dockerfile.market` builds the market data image (default command
 `python -m marketdata update`, store in `MARKETDATA_HOME=/data/marketdata`, a volume at deployment); `Dockerfile.live` builds the live image (default command
 `python -m app run`, no broker secrets; strategies mounted at `STRATEGY_HOME=/data/strategies`); `Dockerfile.portfolio`
-builds the portfolio image (`python -m portfolio`). The service image starts the HTTPS service (`python -m app serve`). Mount a directory containing `cert.pem` and
+builds the portfolio image (`python -m portfolio`). The service image starts the HTTPS service (`python -m health serve`). Mount a directory containing `cert.pem` and
 `key.pem`, and pass their paths into the container:
 
 ```bash
@@ -244,12 +244,12 @@ retries (5, against production's 3).
 
 ## Project layout
 
-- `app/__main__.py`: HTTPS server and `/health` endpoint.
+- `health/`: the health layer (its own `pyproject.toml`, standard library only): `python -m health` asks every layer's own `health` command and gives one verdict; `python -m health serve` is the HTTPS `/health` endpoint.
 - `marketdata/`: market data module (its own `pyproject.toml`; `core/`, `providers/`, `storage/`, `services/`, `read/`, `api.py`, `cli.py`, `config.json`).
 - `news/`: the news layer (its own `pyproject.toml`; `core/` pure rules, `adapters/` NSE and Google News, `api.py`, `cli.py`): says whether a price move was a split, bonus, demerger, crash or rally.
 - `portfolio/`: the portfolio record (`core/` pure model, `store/`, `adapters/` for Angel One, the market data store and the cost model, `services/` sync, inputs and exports, `api.py`, `sim.py`, `cli.py`, `config.json`).
 - `strategy_sdk/`: the Strategy SDK (its own `pyproject.toml`; `core/` blocks, checks and trail, `loader.py`, `api.py`, `cli.py`, `template.py`). `examples/momentum_rotation/`: the sample strategy (not part of the SDK).
-- `app/`: the Engine (its own `pyproject.toml`; `__main__.py` the command line, `api.py`, `core/` pure rules (clock, ENGINE_HOME, the retry window), `services/` the day (`run`, `surveillance`, `shadow`, `signal`, `guard`, `stage`, `common`), `adapters/` its way out (`market`, `market_port`, `record`, `session` and `strategy_process` run each strategy in its own walled process, `processes`, `page` the day's HTML page, `mailer`, `schedule` its Windows tasks), `server.py` the optional HTTPS `/health`). `app/report/`: the evaluation (`evaluate`, `evaluator`, `tax`) until the Evaluator layer.
+- `app/`: the Engine (its own `pyproject.toml`; `__main__.py` the command line, `api.py`, `core/` pure rules (clock, ENGINE_HOME, the retry window), `services/` the day (`run`, `surveillance`, `shadow`, `signal`, `guard`, `stage`, `common`), `adapters/` its way out (`market`, `market_port`, `record`, `session` and `strategy_process` run each strategy in its own walled process, `processes`, `page` the day's HTML page, `mailer`, `schedule` its Windows tasks), `health.py` its own health (`python -m app health`)). `app/report/`: the evaluation (`evaluate`, `evaluator`, `tax`) until the Evaluator layer.
 - `risk/`: the risk manager (its own `pyproject.toml`; `core/` pure review, `store/`, `adapters/`, `api.py`, `cli.py`).
 - `app/config/`: `config.json` (the cap bucket rules), `costs.json` (the cost model), `engine.json`, `live.json`, and the portfolio's `seed_positions.csv` and `cash_flows.csv`.
 - The Engine's output lives in `ENGINE_HOME`, market data in `MARKETDATA_HOME`, both outside the repo.

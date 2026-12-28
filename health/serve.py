@@ -1,4 +1,7 @@
-"""The optional HTTPS health server (`python -m app serve`): answers GET /health and nothing else. The daily run is `python -m app run`."""
+"""The HTTPS health server (`python -m health serve`, decision 7): answers GET /health with {"status": "ok"} and nothing else, as CI/CD's
+service image, staging, the security scan and production expect. Moved here from app/server.py unchanged in behaviour; it reports
+that the service is up, not the layers' health (that is `python -m health`)."""
+
 
 import json
 import os
@@ -39,14 +42,15 @@ class ApplicationHandler(BaseHTTPRequestHandler):
         self.send_error(404)
 
 
-def main() -> None:
-    port = int(os.environ.get("PORT", "8080"))
-    certfile = os.environ.get("TLS_CERTFILE")
-    keyfile = os.environ.get("TLS_KEYFILE")
+def serve(environ: dict[str, str] | None = None) -> None:
+    env = os.environ if environ is None else environ
+    port = int(env.get("PORT", "8080"))
+    certfile = env.get("TLS_CERTFILE")
+    keyfile = env.get("TLS_KEYFILE")
 
     if not certfile or not keyfile:
-        sys.exit("python -m app serve is the optional HTTPS health server (GET /health): set TLS_CERTFILE and TLS_KEYFILE to its certificate and "
-                 "key files (the daily run is python -m app run)")
+        sys.exit("python -m health serve is the HTTPS health server (GET /health): set TLS_CERTFILE and TLS_KEYFILE to its certificate and "
+                 "key files")
 
     tls_server(("0.0.0.0", port), certfile, keyfile).serve_forever()
 
@@ -62,5 +66,3 @@ def tls_server(address: tuple[str, int], certfile: str, keyfile: str) -> Threadi
     return server
 
 
-if __name__ == "__main__":
-    main()

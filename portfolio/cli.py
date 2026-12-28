@@ -51,6 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("export", help="rewrite the Excel copies from the record")
     sub.add_parser("check", help="config and inputs only: no network, no writes")
     sub.add_parser("probe", help="log in to Angel One and list each read endpoint's field names and types (never values); writes nothing")
+    h = sub.add_parser("health", help="this layer's health for python -m health (portfolio.health): no network, no writes")
+    h.add_argument("--json", action="store_true", help="the health contract's JSON report")
+    h.add_argument("--ci", action="store_true", help="CI mode: no home or record, the config only")
+    h.add_argument("--dry-run", action="store_true", help="also book the fixed sample's fills on an in-memory ledger")
     return p
 
 
@@ -60,6 +64,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     except SystemExit as e:  # --help is 0; a usage error printed its usage and is 1
         return OK if e.code in (None, 0) else FAILED
     command = "check" if args.check else args.command
+    if command == "health":
+        from portfolio import health
+
+        doc = health.report(os.environ if env is None else env, args.ci, args.dry_run, now)
+        print(json.dumps(doc) if args.json else "\n".join(health.lines(doc)))
+        return health.exit_code(doc)
     if command is None:
         build_parser().print_usage(sys.stderr)
         return FAILED

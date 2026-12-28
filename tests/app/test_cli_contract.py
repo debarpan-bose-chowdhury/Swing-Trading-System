@@ -10,7 +10,7 @@ import pytest
 from app import cli
 from tests.cli_run import REPO, main_modules, run, tree
 
-COMMANDS = main_modules("app", skip=("app.server",))  # app.server is the HTTPS /health service (python -m app serve): it takes no command line
+COMMANDS = main_modules("app")
 
 
 @pytest.fixture
