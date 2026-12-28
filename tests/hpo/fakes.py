@@ -106,6 +106,7 @@ class FakeEngine:
     overlay sets overrides.risk.a; the holdout command is a made-up one that names the candidate and the strategy."""
 
     errors = ()
+    gates = ()
 
     def __init__(self):
         self.guard = FakeGuard()

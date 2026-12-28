@@ -6,7 +6,7 @@ Date: 2026-12-12
 
 Accepted (12 Dec 2026).
 
-Amended by risk ADR 0005 (22 Dec 2026): `app/risk/` was split; the shared fill function is now `app.shared.fills.fill_action`
+Amended by risk ADR 0005 (22 Dec 2026): `app/risk/` was split; the shared fill function is now `portfolio.core.fills.fill_action`
 and the shadow book `app/live/shadow.py`. The rounding is unchanged.
 
 ## Context

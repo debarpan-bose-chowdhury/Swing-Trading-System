@@ -43,3 +43,5 @@ engine would have needed its own command line or an edit to `hpo/run.py`.
 - Amended 15 Dec 2026 (fix PR, P0-4): `hpo/run.py` may import `app.cli`, the exit codes every command shares, and nothing
   else from `app`. `app/cli.py` imports only the standard library (`tests/hpo/test_engines.py` checks it), so the command
   line gains no dependency an engine would have to install.
+- Amended 28 Dec 2026 (Engine rebuild): `hpo/run.py` imports nothing from `app`: its exit codes are its own copy, `hpo/errors.py`
+  (`tests/app/test_conventions.py` keeps it equal to `app/cli.py`), and an engine names its "not ready yet" errors in `gates`.

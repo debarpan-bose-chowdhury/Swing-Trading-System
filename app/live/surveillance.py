@@ -5,28 +5,18 @@ the day's lists and no update is writing it, and is a gate (exit 3, retried) unt
 import logging
 from datetime import datetime
 
-import pandas as pd
-
 from app.cli import Gate
 from app.live.common import Report, risk_dir, run_stage
 from app.shared import market
 from app.shared.clock import iso
 from app.shared.files import read_json_or_none
 from app.shared.market import Calendar, MarketData
+from marketdata.api import surveillance_lists
 
 
 def counts(s: dict) -> dict:
     """How many names each list holds, for the stage's report."""
     return {"asm": len(s["asm"]["LT"]) + len(s["asm"]["ST"]), "gsm": len(s["gsm"]), "t2t": len(s["t2t"]), "bands": len(s["bandPct"])}
-
-def lists(rows: pd.DataFrame, day: str) -> dict:
-    """One day's stored rows (list, symbol, stage) as the rules read them: asm {LT: symbol -> stage, ST: {}} (the store keeps no ASM
-    term, so every ASM name sits under LT), gsm symbol -> stage, t2t symbols, bandPct symbol -> band %."""
-    on = {name: rows[rows.list == name] for name in ("ASM", "GSM", "T2T", "BAND")}
-    return {"asOf": day, "asm": {"LT": dict(zip(on["ASM"].symbol, on["ASM"].stage.astype(int), strict=True)), "ST": {}},
-            "gsm": dict(zip(on["GSM"].symbol, on["GSM"].stage.astype(int), strict=True)), "t2t": sorted(on["T2T"].symbol),
-            "bandPct": dict(zip(on["BAND"].symbol, on["BAND"].stage.astype(float), strict=True))}  # fmt: skip
-
 
 def load(md: MarketData, cfg: dict, cal: Calendar, asof: str) -> dict:
     """The newest stored lists on or before asof. entries: dated asof; exits: the lists when dated asof, else None (a strategy
@@ -39,7 +29,7 @@ def load(md: MarketData, cfg: dict, cal: Calendar, asof: str) -> dict:
     if rows.empty:
         return {"data": None, "status": "missing", "asOf": None, "entries": False, "exits": None, "gaps": gaps}
     day = rows.date.max()  # a stored day holds all four lists, so a list with older rows was empty that day
-    data = lists(rows[rows.date == day], day)
+    data = surveillance_lists(rows[rows.date == day], day)
     entries = day == asof
     return {"data": data, "status": "ok" if entries else "stale", "asOf": day, "entries": entries, "exits": data if entries else None,
             "gaps": gaps}

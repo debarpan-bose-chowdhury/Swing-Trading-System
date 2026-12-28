@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import cli, fileio
+from backtest import files as backtest_files
 from hpo.core import files as hpo_files
 from hpo.core import store as hpo_store
 from marketdata import errors as marketdata_errors
@@ -50,6 +51,7 @@ BOOT_LOCKS = [  # the copies with the before-boot rule and the staleAfterHours w
 ]
 WRITERS = [
     pytest.param(fileio, id="app.fileio"),
+    pytest.param(backtest_files, id="backtest.files"),
     pytest.param(hpo_files, id="hpo.core"),
     pytest.param(marketdata_files, id="marketdata.files"),
     pytest.param(portfolio_files, id="portfolio.files"),
@@ -527,7 +529,8 @@ def test_app_an_old_format_lock_written_before_the_machine_started_is_taken_over
     assert [r.getMessage() for r in caplog.records] == [f"took over stale lock {path} of process {named}"]
 
 
-def test_app_read_json_names_the_file_in_every_error_and_read_json_inside_refuses_a_file_outside(tmp_path):
+@pytest.mark.parametrize("fileio", [fileio, backtest_files], ids=["app.fileio", "backtest.files"])
+def test_app_read_json_names_the_file_in_every_error_and_read_json_inside_refuses_a_file_outside(tmp_path, fileio):
     good, twice, broken, folder = tmp_path / "good.json", tmp_path / "twice.json", tmp_path / "broken.json", tmp_path / "folder"
     good.write_text('{"a": [1]}', encoding="utf-8")
     twice.write_text('{"a": {"b": 1, "b": 2}}', encoding="utf-8")

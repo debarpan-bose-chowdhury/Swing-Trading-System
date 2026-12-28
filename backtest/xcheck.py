@@ -23,12 +23,12 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app import cli
 from app.report import evaluator
-from app.shared.market import rebalance_dates
 from backtest import config, run
 from backtest import data as bt_data
+from backtest import errors as cli
 from backtest.engine import analyzer
+from marketdata.core.calendar import rebalance_dates
 
 # The yardstick's own regime and group shares, fixed here so it stays independent of the strategy under test
 YARDSTICK_REGIME = {"persistenceWeeks": 4, "windows": (50, 200, 63)}

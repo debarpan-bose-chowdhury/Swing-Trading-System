@@ -37,6 +37,8 @@ class Setup:
 class Engine(Protocol):
     errors: tuple[type[Exception], ...]
     """The engine's own refusals (missing data, a config it won't run): the CLI prints them as one line and exits 1."""
+    gates: tuple[type[Exception], ...]
+    """The engine's "not ready yet" errors (an upstream input missing): the CLI prints them as a gate not met and exits 3."""
 
     def build_setup(self, spec: StudySpec) -> Setup:
         """The study's setup; refuses (ValueError or one of errors) a study the engine can't run as written."""

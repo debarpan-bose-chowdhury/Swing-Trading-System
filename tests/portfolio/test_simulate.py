@@ -16,12 +16,12 @@ class Market:
     def open_on(self, ticker: str, day: str) -> float | None:
         return self.opens.get((ticker, day))
 
-    def actions(self, tickers, after, upto):  # noqa: ANN001, ANN201
+    def actions(self, tickers, after, upto):  # noqa: ANN001, ANN201 - the adapter's duck types
         self.asked.append((sorted(tickers), after, upto))
         return [e for e in self._actions if e.get("ticker") in tickers and after < e.day <= upto]
 
 
-def day(rec, market, asof, orders, run="r1", carry=7, warn=None):  # noqa: ANN001, ANN201
+def day(rec, market, asof, orders, run="r1", carry=7, warn=None):  # noqa: ANN001, ANN201 - the record and the fake market
     return simulate(rec, market, asof, run, orders, COSTS, carry, 5, (warn if warn is not None else []).append)
 
 

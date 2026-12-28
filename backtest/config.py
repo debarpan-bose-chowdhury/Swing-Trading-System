@@ -26,10 +26,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
-from app.fileio import read_json, read_json_inside
-from app.live import common as live_common
-from app.live import shadow
-from app.shared.files import safe_path
+from backtest.files import read_json, read_json_inside, safe_path
 from portfolio.core.charges import check_costs
 from risk.core.account import Account, AccountError, parse_account
 from strategy_sdk import api as sdk
@@ -38,6 +35,9 @@ SETTINGS_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")  # a strategy or settings
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
 
 CONFIG_PATH = "backtest/config/backtest.json"
+LIVE_CONFIG = "app/config/live.json"  # the evaluator block and today's tax rates (read as files: the backtest imports nothing of the Engine)
+ENGINE_CONFIG = "app/config/engine.json"  # the Engine's shadow.carryOverDays
+CARRY_OVER_DAYS = 7  # engine.json shadow.carryOverDays when it is left out
 COSTS_PATH = "app/config/costs.json"  # the one cost model (portfolio.core.charges reads its rates; the daily run uses it too)
 REPO_ROOT = os.path.realpath(Path(__file__).resolve().parents[1])
 
@@ -157,7 +157,7 @@ def _capital(cfg: dict) -> None:
 def _fill(cfg: dict) -> None:
     carry = cfg["fill"]["carryOverDays"]
     if not (carry is None or _int(carry, 0)):
-        raise ValueError("fill: carryOverDays null (use live.json shadow.carryOverDays) or an integer of 0 or more")
+        raise ValueError("fill: carryOverDays null (use engine.json shadow.carryOverDays) or an integer of 0 or more")
 
 
 def _tax(cfg: dict) -> None:
@@ -273,7 +273,7 @@ def load(path: str = CONFIG_PATH, sections=SECTIONS) -> dict:
 def current_tax_row(live_path: str | Path | None = None) -> dict:
     """The tax schedule's last row: live.json's tax.rates (the rates in force since its `from` date, which the live tax report
     uses), as a schedule row. live_path: live.json's path, default the working directory's app/config/live.json."""
-    rates = read_json(Path(live_path) if live_path is not None else safe_path(live_common.CONFIG_PATH))["tax"]["rates"]
+    rates = read_json(Path(live_path) if live_path is not None else safe_path(LIVE_CONFIG))["tax"]["rates"]
     return {k: rates[k] for k in ("from", "stcgPct", "ltcgPct", "ltcgExemptionInr", "cessPct")}
 
 
@@ -291,10 +291,10 @@ def bucket_names(cfg: dict) -> list[str]:
 
 
 def live_settings() -> dict:
-    """What a run reads of app/config/live.json, the live stage's file and their one place: shadow.carryOverDays (the days an
-    unfilled signal is retried) and the evaluator block (the risk-free rate, the days per year). Read as stored, not validated."""
-    live = read_json(safe_path(live_common.CONFIG_PATH))
-    return {"shadow": {"carryOverDays": shadow.carry_over_days(live)}, "evaluator": live["evaluator"]}
+    """What a run reads of the Engine's settings files, their one place: engine.json's shadow.carryOverDays (the days an unfilled
+    signal is retried) and live.json's evaluator block (the risk-free rate, the days per year). Read as stored, not validated."""
+    engine, live = read_json(safe_path(ENGINE_CONFIG)), read_json(safe_path(LIVE_CONFIG))
+    return {"shadow": {"carryOverDays": engine.get("shadow", {}).get("carryOverDays", CARRY_OVER_DAYS)}, "evaluator": live["evaluator"]}
 
 
 def carry_over_days(cfg: dict) -> int:

@@ -19,8 +19,6 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from app.shared.clock import IST
-from app.shared.market import COLS, INDEX_NAMES
 from backtest import data as bt_data
 from backtest import pit, surv_proxy
 from backtest.engine import clock, loop, risk_facts
@@ -28,8 +26,10 @@ from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
 from backtest.engine.sdk_strategy import SdkStrategy
+from marketdata.api import COMPAT_COLS as COLS
 from marketdata.api import MarketData
 from marketdata.config import load_config as market_config
+from marketdata.core.calendar import IST
 from marketdata.core.models import BAR_COLS, Action, Instrument
 from marketdata.storage import migrations
 from marketdata.storage.duckdb_store import Store as MarketStore
@@ -46,6 +46,7 @@ LIVE_SETTINGS = {"shadow": {"carryOverDays": LIVE["shadow"]["carryOverDays"]}, "
 CARRY_OVER_DAYS = LIVE_SETTINGS["shadow"]["carryOverDays"]
 META = (REPO / "app/config/config.json").read_text(encoding="utf-8")
 LOG = logging.getLogger("test.world")
+INDEX_NAMES = {"^NSEI": "NIFTY 50", "^NSEBANK": "NIFTY BANK", "^BSESN": "SENSEX"}  # a config index key -> the store's name
 NOW = datetime(2026, 9, 25, 21, 30, tzinfo=IST)
 SETTINGS = "regime_weekly"  # the sample's settings the engine cases run (examples/momentum_rotation/settings)
 BUCKETS = {"LargeCap": ["L1", "L2", "L3", "L4"], "MidCap": ["M1", "M2", "M3", "M4"], "SmallCap": ["S1", "S2", "S3", "S4", "S5"]}

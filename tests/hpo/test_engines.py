@@ -35,16 +35,17 @@ def test_a_broken_entry_is_refused_naming_it(monkeypatch, entry):
 
 
 def test_the_cli_imports_no_engine():
-    """hpo/run.py loads an engine only when a study names it; of the repo's code it imports only app/cli.py, the stdlib-only exit codes."""
+    """hpo/run.py loads an engine only when a study names it; it imports nothing of the Engine (app/) or the backtest (its exit
+    codes are its own copy, hpo/errors.py)."""
     probe = "import sys, hpo.run; print(sorted(m for m in sys.modules if m.split('.')[0] in ('app', 'backtest') or m.startswith('hpo.adapters')))"
     result = subprocess.run([sys.executable, "-c", probe], cwd=REPO, capture_output=True, text=True, check=True)
-    assert result.stdout.strip() == "['app', 'app.cli']", result.stdout
+    assert result.stdout.strip() == "[]", result.stdout
 
 
 def test_the_cli_module_imports_only_the_standard_library():
-    """app/cli.py, the one module of app that hpo/run.py imports (ADR hpo-0020), imports only the standard library, so the
+    """hpo/errors.py, hpo/run.py's exit codes (its copy of app/cli.py; ADR hpo-0020), imports only the standard library, so the
     command line needs nothing an engine would have to install."""
-    tree = ast.parse((REPO / "app/cli.py").read_text(encoding="utf-8"))
+    tree = ast.parse((REPO / "hpo/errors.py").read_text(encoding="utf-8"))
     imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     imported |= {"." * node.level + (node.module or "") for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     assert imported

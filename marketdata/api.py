@@ -299,3 +299,13 @@ class MarketData:
         last = dict(zip(idx.symbol, idx.last_bar, strict=True))
         index_last = {n: (v if isinstance(v := last.get(n), str) else None) for n in self._shared.cfg.get("indices", [])}
         return build_status(self._shared.store, self._shared.cfg, self._c.calendar, now, self.cut, index_last)
+
+
+def surveillance_lists(rows: pd.DataFrame, day: str) -> dict:
+    """One day's stored surveillance rows (list, symbol, stage) as the risk rules read them: asm {LT: symbol -> stage, ST: {}} (the
+    store keeps no ASM term, so every ASM name sits under LT), gsm symbol -> stage, t2t symbols, bandPct symbol -> band %. The daily
+    run's lists and the backtest's snapshots, one implementation."""
+    on = {name: rows[rows.list == name] for name in ("ASM", "GSM", "T2T", "BAND")}
+    return {"asOf": day, "asm": {"LT": dict(zip(on["ASM"].symbol, on["ASM"].stage.astype(int), strict=True)), "ST": {}},
+            "gsm": dict(zip(on["GSM"].symbol, on["GSM"].stage.astype(int), strict=True)), "t2t": sorted(on["T2T"].symbol),
+            "bandPct": dict(zip(on["BAND"].symbol, on["BAND"].stage.astype(float), strict=True))}  # fmt: skip

@@ -7,7 +7,7 @@ from typing import Literal, Protocol
 
 import pandas as pd
 
-from app.shared.market import Calendar
+from marketdata.core.calendar import Calendar
 from portfolio.core.view import PortfolioView
 
 
