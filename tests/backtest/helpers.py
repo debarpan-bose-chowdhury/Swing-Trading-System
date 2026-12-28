@@ -42,7 +42,8 @@ from tests.strategy_home import home_with_sample
 REPO = Path(__file__).resolve().parents[2]
 COSTS = json.loads((REPO / "app/config/costs.json").read_text(encoding="utf-8"))["costs"]  # the one cost model, read before the cwd changes
 LIVE = json.loads((REPO / "app/config/live.json").read_text(encoding="utf-8"))
-LIVE_SETTINGS = {"shadow": {"carryOverDays": LIVE["shadow"]["carryOverDays"]}, "evaluator": LIVE["evaluator"]}  # backtest.config.live_settings()
+ENGINE = json.loads((REPO / "app/config/engine.json").read_text(encoding="utf-8"))
+LIVE_SETTINGS = {"shadow": {"carryOverDays": ENGINE["shadow"]["carryOverDays"]}, "evaluator": LIVE["evaluator"]}  # backtest.config.live_settings()
 CARRY_OVER_DAYS = LIVE_SETTINGS["shadow"]["carryOverDays"]
 META = (REPO / "app/config/config.json").read_text(encoding="utf-8")
 LOG = logging.getLogger("test.world")

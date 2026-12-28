@@ -113,12 +113,12 @@ class Sandbox:
                                              encoding="utf-8")
         (root / "cash_flows.csv").write_text(f"date,type,amount_inr,note\n2000-01-01,OPENING,{START_CASH:.0f},bench\n", encoding="utf-8")
         self.env = {"RISK_HOME": str(self.risk_home), "STRATEGY_HOME": str(self.strategy_home), "PORTFOLIO_HOME": str(root / "portfolio"),
-                    "PORTFOLIO_CONFIG": str(root / "portfolio.json")}
+                    "PORTFOLIO_CONFIG": str(root / "portfolio.json"), "ENGINE_HOME": str(root / "risk")}
 
     def config(self) -> dict:
-        """live.json's config (read where the bench starts) with every path in the sandbox: the config files it reads copied
-        there, the folders it writes made there (the run writes only inside its working folder, which is the sandbox)."""
-        cfg = load_config("run")
+        """The Engine's config (engine.json and live.json, read where the bench starts) with every path in the sandbox: the config
+        files it reads copied there, the folders it writes made there (ENGINE_HOME is the sandbox's risk folder)."""
+        cfg = load_config("run", self.env)
         paths = {}
         for key, value in cfg["paths"].items():
             src = Path(value)
