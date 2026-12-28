@@ -6,6 +6,10 @@ Date: 2026-12-12
 
 Accepted; available and off by default. It needs a `k` per bucket, which is not shipped.
 
+Amended (27 Dec 2026, docs audit): the ADV window is the run's account.json `liquidity.advDays`, and the traded value is
+`PitData.traded_value` (`backtest/engine/feed.py`): the store's raw close x raw volume, which for a stock with a demerger differs
+from the series' Close x Volume (`backtest/data.py`).
+
 ## Context
 
 Today's slippage is a fixed number of basis points per bucket and side (`costs.slippageBpsPerSide`: LargeCap 10, MidCap 25,

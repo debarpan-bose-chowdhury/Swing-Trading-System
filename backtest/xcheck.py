@@ -1,10 +1,12 @@
-"""Independent checks of the judge, written without the app's decide(), sizer, stops or ladder.
+"""Independent checks of the judge, written without the strategy's or the risk manager's code (no Strategy SDK strategy, sizer,
+stops or drawdown rule).
 
 1. account(): rebuilds the NAV of a finished run from its fills alone (cash, then shares at each day's close) and recomputes every fill's
    charges with a separate implementation of the broker schedule. A gap means the engine's own accounting is wrong.
 2. momentum(): a plain weekly momentum portfolio on the same point-in-time universe, prices and charges. No stops, no ladder, no
    regime-dependent parameters. It answers "is there anything to earn in this universe with this data?" and gives a yardstick for
-   each layer the real system adds. Positions are held in adjusted shares (AdjClose), so dividends on Yahoo names are reinvested.
+   each layer the real system adds. Positions are held in adjusted shares (AdjClose, from the market data store), so
+   dividends are reinvested.
    Its figures are backtest.engine.analyzer.metrics, the run report's own conventions (only the portfolio is independent).
 
 CLI, from the repo root: python -m backtest.xcheck [--start D] [--end D] [--universe pit]

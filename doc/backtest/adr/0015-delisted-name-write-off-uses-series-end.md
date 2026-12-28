@@ -12,7 +12,7 @@ A held name whose data stops must leave the book. The ledger (`SimLedger.delist`
 with `feed.last_date(t)`: the date of the last row of the name's whole loaded series. On a session before that date the engine
 already knows whether the series will end, which is a later fact. Concretely, with a grace of N sessions:
 
-- a name whose data stops for good is written off exactly N sessions after its last row, at its last close times
+- a name whose data stops for good is written off on the (N+1)th session after its last row (the first with grace 0), at its last close times
   (1 - `ledger.writeOffShare`), because the engine knows no row will come;
 - a name whose data pauses and later resumes is never written off, however long the gap, because its last row lies in the
   future; it is held and valued at its last close.

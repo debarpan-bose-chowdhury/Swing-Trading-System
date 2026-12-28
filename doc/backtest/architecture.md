@@ -2,8 +2,8 @@
 
 This describes the backtest in `backtest/` as built on the event-driven core in `backtest/engine/`. The user guide is
 [guide.md](guide.md); the decisions are in [adr/](adr/); the history of the earlier engine is [history.md](history.md).
-Personal use: the backtest reads `app/` and `app/data/`, writes only `backtest/data/` (git-ignored) and
-`backtest/holdout.json`, never places orders and is not copied into any Docker image.
+Personal use: the backtest reads `app/config/`, the strategy in `STRATEGY_HOME` and the market data store (nothing under `app/`
+is read for data), writes only `backtest/data/` (git-ignored) and `backtest/holdout.json`, never places orders and is not copied into any Docker image.
 
 ## 1. Introduction and goals
 
@@ -28,7 +28,7 @@ The engine:
 | Priority | Quality | What it means here |
 |---|---|---|
 | 1 | Correctness (no flattering) | No look-ahead in decisions or fills, survivorship handled (point-in-time universe), every data gap either stops the run or is labelled in the report. |
-| 2 | Reproducibility | Same manifest, same result (determinism test); the compat profile reproduces the old engine exactly. |
+| 2 | Reproducibility | Same manifest, same result (determinism test); the compat profile keeps the old engine's sessions, rounding and grace. |
 | 3 | Honesty of the verdict | The holdout cannot be read without being recorded; the benchmark is taxed like the strategy. |
 | 4 | Speed | A full 2008 to 2026 point-in-time default run on Beast in under 15 minutes; `--compare` in parallel. |
 | 5 | Changeability | A new strategy or execution model without touching the loop. |
@@ -80,7 +80,7 @@ flowchart LR
 ### Technical context
 
 A run is a local Python process started from the repo root with `uv run --project backtest python -m backtest.run`. It reads
-files, uses no network (the only subprocess is `git rev-parse HEAD` for the manifest) and writes the report files. `--compare`
+files, uses no network (the only subprocesses are `git rev-parse HEAD` and `git status --porcelain` for the manifest's commit) and writes the report files. `--compare`
 runs its cases in a pool of min(`compute.workers` or `--workers`, number of cases) worker processes (spawned, not
 forked); with one worker the cases run one after another in the run's own process.
 
@@ -91,7 +91,7 @@ forked); with one worker the cases run one after another in the run's own proces
 | Replay the live decisions exactly | The engine runs the strategy through `strategy_sdk.api.backtest_runner`, the same session pipeline the daily run calls through `daily_runner`; fills use the live shadow book's own `fill_action` (ADR 3). |
 | No look-ahead | The strategy sees only an as-of `View` whose reads are slices cut at the session; a locked run's data is cut before the holdout start; a canary test poisons all data after a day and requires every decision up to it to stay the same. |
 | Fail loudly | More than 5 (`data.BENCHMARK_MAX_GAP`) consecutive trading days without an index row that reach the run stop it; shorter gaps are carried and labelled (`BENCH_GAP`); a TRI that does not cover the run's span is refused; no stored dividends for the run's names is a report label. |
-| Trust a rewrite | A compat profile reproduces the old engine; a golden test proves it on synthetic data; a one-time parity run on Beast checked it on real data on 13 Dec 2026, after which the old engine was removed (ADR 1, ADR 7). |
+| Trust a rewrite | A compat profile keeps the old engine's sessions, rounding and grace; a golden test holds the day loop to its stored results on synthetic data (first written by the old engine, re-baselined since); a one-time parity run on Beast checked it on real data on 13 Dec 2026, after which the old engine was removed (ADR 1, ADR 7). |
 | Speed | Same algorithms on numpy arrays with identical output (ADR 6); cached per-session work in the strategy and ledger; `--compare` in a process pool. |
 | Overfitting | Rolling windows plus a holdout opened once per strategy and recorded (ADR 13). |
 
@@ -112,7 +112,7 @@ forked); with one worker the cases run one after another in the run's own proces
 ```mermaid
 flowchart TB
   subgraph cli["backtest/run.py (runner and CLI)"]
-    plan[validate: configs, strategy, lock, TRI, PIT, price files, sessions; then pin the holdout]
+    plan[validate: configs, strategy, account, models, store index, lock, TRI, sessions, ready day; then pin the holdout]
     sim[simulate: build engine, run loop]
     res[build_result: tax, windows, holdout, verdict]
     cmp[compare: process pool]
@@ -186,7 +186,7 @@ sequenceDiagram
   U->>R: python -m backtest.run [--overlay ...] [--open-holdout]
   R->>R: load + validate config, read index
   R->>H: peek start (no write)
-  R->>R: refuse a locked end, check TRI, PIT universe, price files, sessions, minRows
+  R->>R: refuse a locked end, check TRI, sessions, the strategy's first ready day
   R->>H: pin start (first time only, after every check)
   R->>R: load PitData, cut before holdout start (locked run)
   R->>L: run(feed, strategy, broker, ledger, sessions, ...)
@@ -230,9 +230,10 @@ one after another in the parent), and the parent writes every report and prints 
 | Any checkout of the repo | `run --check`, the offline test suite on synthetic data (`tests/backtest`), `backtest.bench`. |
 | CI (`.github/workflows/ci-cd.yml`) | The app tests (`tests/app`), which guard the live code the default strategy calls. The backtest suite is run locally with its own project. |
 
-Files: inputs from the market data store, `app/data/` and `app/config/` (read-only); outputs under `backtest/data/`
+Files: inputs from the market data store, `STRATEGY_HOME` and `app/config/` (read-only); outputs under `backtest/data/`
 (git-ignored): `runs/`, `data_report.json`, `anomalies.csv`.
-`backtest/holdout.json` is the one output that is committed.
+`backtest/holdout.json` is the one output that is committed. The committed file holds no start (`"start": null`), only the
+strategies' recorded openings: each checkout pins its own start (its data end minus 730 days) on its first run that needs it.
 
 ## 8. Cross-cutting concepts
 
@@ -256,21 +257,23 @@ estimate adds STT back.
 ### Labels and warnings
 
 Every report carries labels for each modelling choice that can move a result (universe, holdout state, engine mode, rounding,
-grace, write-off share, selection path, realism models, prices adjusted, benchmark kind, tax state, surveillance, dividends
-file) and a warnings table grouped by kind with what each kind means.
+grace, write-off share, realism models, the day prices are adjusted as of, benchmark kind, tax state, surveillance, no stored
+dividends) and a warnings table grouped by kind with what each kind means.
 
 ### Configuration
 
 `backtest/config/backtest.json` is the base; overlay files deep-merge over it in order; `--set` edits the strategy's settings
 (`params.<name>`) or the cost model (`costs.<path>`) in memory; `--account FILE` (or an overlay's `account`) names
 the account.json every order is reviewed against. The manifest's config hash covers the merged backtest config, the strategy's
-settings and cost model as used, the strategy's code fingerprint and the account file's SHA-256.
+settings and cost model as used, the strategy's code fingerprint and version, what the run read of `app/config/live.json`
+(`shadow.carryOverDays` and the `evaluator` block, so an edit there changes every run's hash and file name) and the account file's
+SHA-256.
 
 ### Well-Architected pillars (cross-cutting)
 
 | Pillar | How the backtest meets it |
 |---|---|
-| Reliability | Deterministic runs (same inputs, same result; tested); fail loudly on data gaps (more than 5 consecutive trading days without an index row that reach the run; shorter gaps are carried and labelled `BENCH_GAP`, so a finished run is not proof of a gap-free index; a TRI that does not cover the span, `regime.minRows` not met before the first session); labels for the gaps that do not stop a run; outputs are written atomically. |
+| Reliability | Deterministic runs (same inputs, same result; tested); fail loudly on data gaps (more than 5 consecutive trading days without an index row that reach the run; shorter gaps are carried and labelled `BENCH_GAP`, so a finished run is not proof of a gap-free index; a TRI that does not cover the span, a start before the strategy's schedule is ready); labels for the gaps that do not stop a run; outputs are written atomically. |
 | Security | No secrets: the backtest reads no `.env` and has no broker block; it never places orders; no network during a run; the HTML has no scripts and no web addresses; data and results stay in git-ignored `backtest/data/`; public-repo rules (no data archive, no private branch pushed). |
 | Cost optimization | Run time is the main cost: numpy hot paths, cached per-session work, parallel compare; the charges model (Angel One, current rates) and tax are part of every result, so a strategy's own costs are never left out. |
 | Operational excellence | A manifest in every report (git commit, config hash, data hash, strategy and version, engine version, Python and package versions, span, wall time); a progress line per 5% with an ETA; `--check` before a run; exit codes; offline tests; this document, the ADRs and the guide. |
@@ -283,7 +286,7 @@ settings and cost model as used, the strategy's code fingerprint and the account
 | [0001](adr/0001-rewrite-the-core.md) | Rewrite the core from scratch. |
 | [0002](adr/0002-event-driven-daily-loop.md) | Event-driven daily loop on the NSE calendar. |
 | [0003](adr/0003-next-open-fills.md) | Next-open fills, as TradingView's broker emulator. |
-| [0004](adr/0004-strategy-protocol-in-app.md) | A strategy protocol in the app's strategy layer. |
+| [0004](adr/0004-strategy-protocol-in-app.md) | A strategy protocol in the app's strategy layer (superseded: the protocol is in `backtest/engine/strategy.py` and strategies are Strategy SDK folders). |
 | [0005](adr/0005-injection-over-patching.md) | Inject dependencies instead of patching them. |
 | [0006](adr/0006-numpy-stop-path-rebuilt-daily.md) | Numpy stop path, rebuilt every session. |
 | [0007](adr/0007-realism-off-by-default-and-compat-profile.md) | Realism models off by default, and a compat profile. |
@@ -310,7 +313,7 @@ settings and cost model as used, the strategy's code fingerprint and the account
 | Honesty | A run without `--open-holdout`. | Nothing on or after the holdout start is read or simulated, also through the strategy's history reads (runner test). |
 | Reproducibility | Two runs with the same manifest. | Identical results (determinism test). |
 | Reproducibility | The day loop on synthetic data. | NAV rows, fills and cash equal the stored results exactly (golden test, `tests/backtest/engine/golden.json`, first written by the old engine at commit 80f3d02 and re-baselined twice, each in a `moves-results:` commit: when the risk manager joined the loop, and when the Strategy SDK replaced the old strategy layer (the same trades, NAV and fills; only the SDK's warnings and the signal digests changed); `oldEngine.static` keeps the old engine's run); the parity run on Beast on 13 Dec 2026 (final NAV within 0.1%, the same trade count) passed before the old engine was deleted, as ADR 1 records. |
-| Speed | A full 2008 to 2026 point-in-time default run on Beast. | Under 15 minutes. Measured on Beast on 13 Dec 2026: about 3 minutes for 2008-07-25 to 2024-12-10 (the span before the holdout). |
+| Speed | A full 2008 to 2026 point-in-time default run on Beast. | Under 15 minutes. Measured on Beast on 13 Dec 2026: about 3 minutes for 2008-07-25 to 2024-12-10 (the span before Beast's own holdout start). |
 
 ### Well-Architected pillars (quality)
 

@@ -1,5 +1,6 @@
 """Point-in-time data: the price history loaded once (read-only; backtest.data fills it from the market data store) and the wide
-panels the target builder slices (the engine's as-of view of it is backtest/engine/feed.py). Nothing here touches the network or
+panels the engine's as-of view slices (backtest/engine/feed.py's AsOf.panels, read by a strategy through
+backtest/engine/sdk_strategy.py's PitMarket). Nothing here touches the network or
 writes under app/."""
 
 import hashlib

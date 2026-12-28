@@ -4,9 +4,14 @@
 > the metadata pipeline and the backtest's own data stages (`bhav`, `universe`, `prep`, `pituniverse`). The names below are
 > history; the current commands are in `doc/backtest/guide.md`.
 
+> **Note (27 Dec 2026, docs audit):** the Strategy SDK (`strategy_sdk/`, `doc/strategy_sdk/`) has since replaced the strategy
+> layer: `live_rules` and `simple` are one sample strategy, `examples/momentum_rotation` (version 1.0.0), with the settings
+> `regime_weekly` and `vol_adjusted_monthly`, run through `strategy_sdk.api.backtest_runner`. The old names below are history;
+> their holdout openings are recorded under the new labels in `backtest/holdout.json`.
+
 > **Current design: `doc/backtest/architecture.md` (how it is built) and `doc/backtest/guide.md` (how to use it).** This file is the decision history, the real-data findings and the runtime measurements as they were written; where they differ, those two documents and the code are right (for example the tests now live in `tests/backtest`, and `universe.mode: "pit"` is built).
 
-Companion to `Backtest Engine.docx` (the TDD). The TDD stays the requirements source; where this plan differs, the difference is listed in section 1 and was decided with you. Written 2026-10-03 from a read of `app/risk/*`, `app/analyst/*`, `app/market/*` and `app/config/*`.
+Companion to `Backtest Engine.docx` (the TDD, which is not kept in this repository). The TDD stays the requirements source; where this plan differs, the difference is listed in section 1 and was decided with you. Written 2026-10-03 from a read of `app/risk/*`, `app/analyst/*`, `app/market/*` and `app/config/*`.
 
 ## 1. Decisions that change the TDD
 

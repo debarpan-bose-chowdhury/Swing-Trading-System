@@ -155,7 +155,7 @@ Shipped overlays:
 | `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. |
 | `backtest/config/vol_adjusted_monthly.json` | momentum_rotation on its `vol_adjusted_monthly` settings (monthly 12-1 momentum over volatility, 10 stocks a group, wide stops; the account's limits still apply). |
 | `backtest/config/vol_adjusted_monthly_keep30.json`, `vol_adjusted_monthly_no_small.json` | Stacked on `vol_adjusted_monthly.json`: hold while in the top 30; no small caps. Each sets its own `strategy.label`. |
-| `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_drawdown`, `no_stops`, `no_drawdown_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`; `no_drawdown` and `no_heat_cap` name an account copy in `backtest/config/accounts/`). |
+| `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_drawdown`, `no_stops`, `no_drawdown_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`; `no_drawdown`, `no_heat_cap`, `no_stops` and `no_drawdown_no_stops` name an account copy in `backtest/config/accounts/`; the two without stops also lift the heat cap, which reads the stop distance). |
 
 An overlay may change the strategy (`strategy.name`, `strategy.settings`, `strategy.params`, `strategy.label`), the cost model
 (`costs`, merged over `app/config/costs.json`'s `costs`) and any backtest key.
@@ -250,11 +250,12 @@ holdout is: an `--overlay` that changes `evaluation.holdoutFile` or `evaluation.
   are cut there: nothing on or after the start can be read. An `--end` on or after the start is refused.
 - **Open once per strategy.** `--open-holdout` runs through the end of the data, scores the holdout against the taxed Nifty 50
   TRI and records the opening (date, strategy version, config hash, result) under the strategy's label (`strategy.label`,
-  else `strategy.name`). It needs the stored TRI (section 2.4): without it the opening is refused before anything is pinned
+  else `<strategy.name>.<settings>`, section 3). It needs the stored TRI (section 2.4): without it the opening is refused before anything is pinned
   or recorded.
 - **Reopen with a reason.** A second opening for the same label is refused unless you give
   `--reopen-holdout "<reason>"`. The opening number and the reason appear on the report's first line.
-- **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. `momentum_rotation.regime_weekly`,
+- **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. The committed file holds no
+  start (`"start": null`): each checkout pins its own on its first run that needs it. `momentum_rotation.regime_weekly`,
   `momentum_rotation.vol_adjusted_monthly` and its two variants are recorded as already opened (their earlier runs, under the old
   names live_rules, simple, simple_keep30 and simple_no_small, went through 2026), so their next opening needs a reason.
 
@@ -304,7 +305,7 @@ and as a label. A close pass deserves a second look (architecture section 11).
 | Manifest and config | Git commit (ending in `-dirty` when the work tree had uncommitted changes), config and data hashes, strategy and version, engine version, Python and package versions, span, wall time; the full config the run used. |
 
 Metric definitions travel with the numbers (`metrics.definitions` in the JSON). The main Sharpe and Sortino are daily returns
-times the square root of 252, with the risk-free rate from the risk config (`evaluator.riskFreeRatePct`). `sharpeTV` and
+times the square root of 252, with the risk-free rate from `app/config/live.json` (`evaluator.riskFreeRatePct`). `sharpeTV` and
 `sortinoTV` are TradingView-style extras: monthly returns, a 2% annual risk-free rate, not annualised (from TradingView's docs,
 not checked against its trades). Profit factor is gross wins / gross losses of the closed round trips (TradingView's
 definition, from its docs, not checked against its trades). Turnover is two-sided per year; `chargesShare` is charges over the
@@ -315,9 +316,10 @@ starting capital.
 Labels say which modelling choices produced the numbers, so two reports can be compared: the holdout state, the universe
 (point-in-time with its residual bias, or today's names "biased upward"), charges at current Angel One rates, tax simplifications
 and whether the tax table is confirmed, the owner's drawdown restart, surveillance, the engine mode (calendar or compat sessions,
-paise rounding, delisting grace, write-off share, selection path), the realism models, split-adjusted prices, that windows are
-cut from one run, the benchmark (TRI or price index), that the verdict's tax is not like for like (the verdict line above),
-"No dividends file" when it applies, index rows on days the calendar calls closed, and trading days the index has no row for
+paise rounding, delisting grace, write-off share), the realism models, the day the prices are split-adjusted as of (the store's
+newest day, or for a locked run the day before the holdout start), that windows are cut from one run, the benchmark (TRI or price
+index), that the verdict's tax is not like for like (the verdict line above), "No dividends in the market data store for these
+names" when it applies, index rows on days the calendar calls closed, and trading days the index has no row for
 ("index gaps").
 
 ### Warnings in plain words
@@ -325,14 +327,14 @@ cut from one run, the benchmark (TRI or price index), that the verdict's tax is 
 | Warning | Meaning |
 |---|---|
 | `DELIST_GRACE:<name>` | A held name had no price row on a session. The engine keeps holding it, valued at its last close, for up to `ledger.delistGraceSessions` sessions (default 5). If its data comes back it simply carries on; if its data has stopped for good, it is sold at its last close minus the write-off share once the grace runs out. |
-| `NO_ROW:<name>` | The strategy's own data check saw the same missing row (`DELIST_GRACE` says what the engine did). |
+| `NO_ROW:<name>` | The strategy's own data check, or the risk manager's review of the held names, saw the same missing row (`DELIST_GRACE` says what the engine did). |
 | `VOLUME_CAP:<name>` | An order was bigger than the volume cap allowed that session; the rest waits for the next session's open. |
 | `CIRCUIT_LOCK:<name>` | The session looked locked at a price band, so the order waited. |
 | `SHADOW_NO_OPEN:<name>` | No usable open on the fill session; the order is retried until it expires. |
 | `SHADOW_SHORTFALL:<name>` | A buy cost more than the cash after charges and was cut to what cash covered. |
 | `INDEX_ROW_ON_CLOSED_DAY:<date>` | The index has a row on a day the NSE calendar calls closed (not simulated). |
 | `BENCH_GAP:<date>` | The Nifty index has no row for this trading day; the previous close was used (for the price-index benchmark, the regime and the NAV row; a stored TRI keeps its own dates). The day is still simulated. A label lists the dates. Gaps before the run's start are carried too but are not sessions, so they raise no warning. More than 5 in a row that reach the run stop it. |
-| `ATR_UNAVAILABLE`, `CAP_NOT_REACHED` | Raised by the live rules or the risk manager: no ATR stop that session; a cap needed a trim below the minimum order size. |
+| `ATR_UNAVAILABLE`, `CAP_NOT_REACHED` | Raised by the strategy (the sample `momentum_rotation` raises both) or, for `CAP_NOT_REACHED`, the risk manager: no ATR stop that session; a cap needed a trim below the minimum order size. |
 | `REFUSED:<rule>`, `TRIMMED:<rule>`, `RISK_SELL:<reason>` | The risk manager's verdicts, counted per order: an order refused or cut by that check, or one of its own sells (`doc/risk/guide.md` section 10). |
 
 ## 8. Adding a strategy
@@ -378,7 +380,7 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | | `windowYears`, `stepYears` | `3`, `1` | Rolling window length and step. |
 | | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
 | | `holdoutFile` | `"backtest/holdout.json"` | Where the holdout start and openings are kept. |
-| `tax` | `schedule` | 3 dated rows (2008-04-01, 2018-04-01, 2024-07-23) | STCG, LTCG, LTCG exemption and cess by sale date. |
+| `tax` | `schedule` | 2 dated rows (2008-04-01, 2018-04-01), then `app/config/live.json`'s `tax.rates` (from 2024-07-23) appended as the last row on load | STCG, LTCG, LTCG exemption and cess by sale date; today's rates are edited in `live.json`. |
 | | `confirmed` | `true` | Reports call the schedule a draft while false. |
 | `account` | path | `backtest/config/accounts/default.json` | The account.json every order is reviewed against (`--account FILE` wins); its SHA-256 is in the config hash. Its values paths are not read. |
 | `drawdownRestart` | `enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a drawdown cap locked at 0% after that many sessions (the account's `restartFrom` set to that day; not the live rule; labelled). See 5.1. |
@@ -390,7 +392,7 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | | `excludePattern` | `-RE\d*$` | A regular expression: names that match are left out of the universe. |
 | `compute` | `workers` | `8` | Processes for `--compare` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Anomaly-scan thresholds (`backtest.checks --scan`). |
-| `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go and inputs come from. Market data comes from the store in `MARKETDATA_HOME`. |
+| `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go (`data`) and the app's config is read from (`appConfig`); `appData` is not read. Market data comes from the store in `MARKETDATA_HOME`. |
 
 ## 10. Troubleshooting
 

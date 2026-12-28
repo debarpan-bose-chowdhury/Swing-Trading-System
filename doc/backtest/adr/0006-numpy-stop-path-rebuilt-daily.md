@@ -10,6 +10,9 @@ Amended by risk ADR 0001 (22 Dec 2026): the stop engine moved with the strategy'
 `app/strategy/live_rules/stops.py`, and its tests to `tests/app/strategy/test_live_rules_stops_numpy.py` and
 `test_live_rules_speedups.py`. The algorithm and this decision are unchanged.
 
+Amended (27 Dec 2026, docs audit): `app/strategy/` is gone. The ATR stop path rebuilt from the track start is now the sample
+strategy's own code, `examples/momentum_rotation/stops.py` (tests under `tests/examples/`), not engine or app code.
+
 ## Context
 
 Profiling the old engine on synthetic data found 86% of run time inside `decide()`, mostly `monitor.holdings` rebuilding each
