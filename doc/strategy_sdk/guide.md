@@ -55,7 +55,7 @@ there. The ten sections, all required (a class that leaves one out is refused, n
 | `name` | the folder's name: lower case letters, digits and `_`, starting with a letter |
 | `version` | `x.y.z`; account.json pins it (`1.0.x`) and the daily run refuses another |
 | `params` | the settings, each a `Param` with its type, range, default and a line of text; HPO searches these ranges |
-| `warmup_days` | the sessions of history the strategy needs before it can trade |
+| `warmup_days` | the sessions of history the strategy needs before it can trade (`SHORT_HISTORY` before then) |
 | `schedule(ctx)` | a `RunPlan`: does it run today, does today rebalance, and when do its orders execute |
 | `universe(ctx)` | a `Universe`: the eligible stocks with their group, and every stock left out with the reason |
 | `score(ctx, universe)` | a pandas Series of one number per stock, over the whole price table at once |
@@ -65,6 +65,10 @@ there. The ten sections, all required (a class that leaves one out is refused, n
 
 A session runs them in that order. Exits come before weights, so the weights see what is being sold. A day that runs but does not
 rebalance runs only the exits: holdings are watched every day, buys wait for the rebalance.
+
+Not a section: `history_sessions()` gives the most sessions of history the strategy, with its settings, reads before a day. HPO
+keeps that many sessions between the days a try is fitted on and the days it is checked on. It defaults to `warmup_days` and may not be fewer; a
+strategy whose settings read further back (a longer look-back, a slower average) overrides it, as `momentum_rotation` does.
 
 What a strategy keeps from one session to the next (a cooldown date, the last regime) goes in `ctx.state`; the SDK keeps it per
 portfolio and puts it back as it was when a session fails. Facts for the record and the report (the market regime, for one) go in
@@ -86,6 +90,9 @@ a later row is refused (`LOOKAHEAD`).
 | `ctx.limits` | the risk manager's room before any order (name caps, heat, cash, minimum orders), to size buys inside it |
 | `ctx.charge(side, value)` | the portfolio's estimate of one order's charges |
 | `ctx.mode` | live, paper, shadow or backtest |
+| `ctx.plan`, `ctx.eligible`, `ctx.ranked`, `ctx.exits_plan` | this session's answers of `schedule`, `universe`, `rank` and `exits` (None before that section ran, and `eligible` and `ranked` on a day without a rebalance) |
+| `ctx.scratch` | working values one section leaves for a later section of the same session; never saved |
+| `ctx.facts`, `ctx.unknown(tickers)` | what the sections reported this session; the tickers the market data layer has never heard of |
 
 ### The blocks
 
@@ -144,8 +151,8 @@ uv run --project strategy_sdk python -m strategy_sdk fingerprint NAME      the f
 uv run --project strategy_sdk python -m strategy_sdk new NAME              write a starting strategy that passes check
 ```
 
-Exit 0 when the command did what it says, 1 when it refused (the message names the problem). None of them reads a broker or
-places an order.
+Exit 0 when the command did what it says, 1 when it refused (the message names the problem); `list` prints every strategy and
+exits 1 when any of them does not load. None of them reads a broker or places an order.
 
 ## 7. Backtest and tune
 
@@ -193,8 +200,8 @@ go out, the other strategies carry on) and the email names the check:
 
 | Code | Fails when |
 |---|---|
-| `DATA_NOT_READY` | the market data layer says the day is not complete |
-| `SECTION_ERROR` | a section raised, returned the wrong type, or a value that does not fit; or `ctx.state` holds a value that can't be saved (a numpy number, a date, NaN), named by its place |
+| `DATA_NOT_READY` | the caller passes the market data layer's status and it says the day is not complete; today neither the daily run nor the backtest passes it, so this check passes, and the daily run's gate holds its sessions until the day's data is complete |
+| `SECTION_ERROR` | a section raised, returned the wrong type, or a value that does not fit; or `ctx.state` holds a value that can't be saved (a numpy value other than a float64, which is saved as a float; a date; NaN), named by its place |
 | `SESSION_ERROR` | something outside the sections stopped the session: in a daily run also a session past its 5 minutes, or code that ended its process |
 | `LOOKAHEAD` | a section was handed data after the run date |
 | `SHORT_HISTORY` | fewer sessions up to the day than the warm-up |
@@ -204,7 +211,7 @@ go out, the other strategies carry on) and the email names the check:
 | `EMPTY_SCORE` | no stock has a score |
 | `BAD_SCORE` | a score that is not finite, for a stock outside the universe, or repeated |
 | `BAD_EXIT` | an exit of a stock not held or of more shares than held; a stop that is not a price above 0 |
-| `BAD_TARGET` | a weight outside 0 to 1, weights above 1 in all, shares worth more than the portfolio |
+| `BAD_TARGET` | a weight outside 0 to 1, weights above 1 in all, shares worth more than the portfolio, a target that sells more of a stock than its exit does |
 | `NO_NAV` | weight targets on a portfolio whose value is not above 0 |
 | `MISSING_PRICE` | a stock an order needs has no price on the run date |
 | `MISSING_STOP` | a buy without a stop, or with a stop not below its price |

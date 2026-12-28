@@ -249,8 +249,9 @@ class Check(_Reduce):
 
 @dataclass(frozen=True)
 class Decision(_Reduce):
-    """A session's result: the run plan, the orders (sells first, then buys, each by priority then ticker), the stop of every
-    holding that has one, the trail (one entry per stock the session touched), the checks and the seconds each step took."""
+    """A session's result: the run plan, the orders (sells first, then buys, each by priority, ties in the strategy's own order),
+    the stop of every holding that has one, the trail (one entry per stock the session touched), the checks and the seconds each
+    step took."""
 
     plan: RunPlan
     orders: tuple[Order, ...] = ()

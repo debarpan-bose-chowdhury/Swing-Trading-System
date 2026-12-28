@@ -94,8 +94,11 @@ run strategies from account.json through the same interface).
 
 ### One session (`run_session`)
 
-1. `schedule`: a `RunPlan`. A day that does not run returns the plan alone.
-2. Checks: the data is ready, enough sessions for the warm-up, the orders' day and time fit the mode.
+1. Checks: the data is ready (`DATA_NOT_READY`, which fails only when the caller passes the market data layer's status; neither
+   the daily run nor the backtest does today) and enough sessions for the warm-up (`SHORT_HISTORY`); a day that does not run can
+   still fail them.
+2. `schedule`: a `RunPlan`, then, for a day that runs, the check that the orders' day and time fit the mode. A day that does not
+   run returns the plan alone.
 3. On a rebalance day: `universe`, `score`, `rank`, each answer checked and noted in the trail.
 4. `exits`: sells and a stop for every holding (every day the strategy runs, so holdings are watched daily).
 5. On a rebalance day: `weights`, then the targets become whole-share orders (rupee targets at the day's close, rounded down;
@@ -149,7 +152,7 @@ cash with a reason (0009), rebalance days per strategy (0010), the daily HTML pa
 | A strategy's file is edited after accept | The daily run refuses before importing it and mails `ACCOUNT_NOT_ACCEPTED` naming the strategy |
 | A score is NaN for one stock | `BAD_SCORE`: no strategy orders that day; risk sells go out; the email names the check and the stock |
 | A rebalance day leaves only cash | `EMPTY_DECISION` unless the strategy gives `cash_reason` |
-| A day's data is late | The gate retries; a session on incomplete data fails `DATA_NOT_READY` |
+| A day's data is late | The daily run's gate runs no session until the day's data is complete: it retries, and its final attempt fails the day. No caller passes the data status to a session today, so `DATA_NOT_READY` (which fails only when one does) does not fire |
 | Five paper strategies | One data load for the day; each session about a second on Beast; the run time is in the email and on the page |
 
 ## 11. Risks and technical debt
