@@ -28,6 +28,10 @@ def build_parser() -> argparse.ArgumentParser:
     fp.add_argument("name")
     new = sub.add_parser("new", help="write a starting strategy folder that passes check")
     new.add_argument("name")
+    h = sub.add_parser("health", help="this layer's health for python -m health (strategy_sdk.health)")
+    h.add_argument("--json", action="store_true", help="the health contract's JSON report")
+    h.add_argument("--ci", action="store_true", help="CI mode: no STRATEGY_HOME, the template only")
+    h.add_argument("--dry-run", action="store_true", help="also run the template for one session on a fixed sample")
     return p
 
 
@@ -36,6 +40,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         args = build_parser().parse_args(argv)
     except SystemExit as e:  # --help is 0; a usage error printed its usage and is 1 (the repo's 2 means busy)
         return OK if e.code in (None, 0) else FAILED
+    if args.command == "health":
+        import json
+        import os
+
+        from strategy_sdk import health
+
+        doc = health.report(os.environ if env is None else env, args.ci, args.dry_run)
+        print(json.dumps(doc) if args.json else "\n".join(health.lines(doc)))
+        return health.exit_code(doc)
     try:
         home = api.home(env)
         return {"list": cmd_list, "check": cmd_check, "fingerprint": cmd_fingerprint, "new": cmd_new}[args.command](args, home)
