@@ -1,4 +1,4 @@
-"""The portfolio's public API: what the live app, the shadow run and the risk manager use (a strategy reads its holdings,
+"""The portfolio's public API: what the Engine (the daily run: its live, shadow and paper portfolios) and the risk manager use (a strategy reads its holdings,
 cash and NAV through the Strategy SDK's context, not this API). A portfolio is a named event log in a
 store; its book is rebuilt from the newest snapshot plus the events after it, and its view is the read-only PortfolioView.
 
@@ -24,10 +24,12 @@ from portfolio.core.money import Rounding
 from portfolio.core.ports import EventStore, RunRecord
 from portfolio.core.view import PortfolioView, view_of
 from portfolio.errors import Busy, Gate, Refused  # noqa: F401 - public: what the API raises (exit 2, 3, 1)
+from portfolio.services.simulate import Pending, open_with_cash, opening, seed, simulate, start_day_of  # noqa: F401 - public: simulated portfolios
 from portfolio.store import replay
 
-__all__ = ["Book", "Busy", "Event", "Gate", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord", "charges",
-           "check_cash_flows", "check_inputs", "exists", "open_portfolio", "run_sync"]
+__all__ = ["Book", "Busy", "Event", "Gate", "Pending", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord", "charges",
+           "check_cash_flows", "check_inputs", "exists", "open_portfolio", "open_with_cash", "opening", "run_sync", "seed", "simulate",
+           "start_day_of"]
 
 
 class Portfolio:

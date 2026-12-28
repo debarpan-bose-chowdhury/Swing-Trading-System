@@ -74,7 +74,8 @@ from app.shared import market, record
 from app.shared.clock import IST, iso
 from app.shared.files import read_json_or_none, write_json
 from app.shared.market import Calendar, MarketData, trading_days_between
-from portfolio.api import Book, Event, RunRecord, check_cash_flows
+from portfolio import api as portfolio_api
+from portfolio.api import Book, RunRecord, check_cash_flows
 from portfolio.core.charges import Charges
 from portfolio.core.valuation import flow_between, nav_row
 from risk import api as risk_api
@@ -465,11 +466,9 @@ def open_paper(plan: Plan, asof: str) -> float | None:
     the amount it was opened with (the portfolio keeps it, whatever startCapitalInr says now)."""
     with record.open_record(plan.portfolio, readonly=False) as rec:
         if shadow.start_day_of(rec) is not None:
-            return next((float(e.payload["amount"]) for e in rec.events() if e.key == "OPEN"), float(plan.ref.start_capital_inr))
-        events = [Event(plan.portfolio, "strategy", asof, "CashFlow", "OPEN",
-                        {"type": "OPENING", "amount": round(float(plan.ref.start_capital_inr), 2)}, "MANUAL")]
-        rec.record(events, RunRecord(f"{plan.portfolio}-start-{asof}-{uuid.uuid4().hex[:6]}", plan.portfolio, asof, asof, "ok",
-                                     {"day": asof, "start": True}))
+            opened = portfolio_api.opening(rec)
+            return opened if opened is not None else float(plan.ref.start_capital_inr)
+        portfolio_api.open_with_cash(rec, asof, plan.ref.start_capital_inr)
     return None
 
 

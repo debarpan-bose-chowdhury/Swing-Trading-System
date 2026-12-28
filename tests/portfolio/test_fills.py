@@ -4,8 +4,8 @@ import copy
 import math
 import unittest
 
-from app.shared.fills import fill_action
 from portfolio.core import charges as charge_model
+from portfolio.core.fills import fill_action
 
 C = {"brokerage": {"flatInr": 20, "pct": 0.001, "minInr": 5}, "sttPct": 0.001, "nseTxnPct": 3.0699e-05, "ipftPct": 1e-09,
      "sebiPct": 1e-06, "stampBuyPct": 0.00015, "gstPct": 0.18, "dpSellInr": 20, "dpGstPct": 0.18,

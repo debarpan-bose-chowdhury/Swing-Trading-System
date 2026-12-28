@@ -1,6 +1,6 @@
-"""Filling one signal action at a session's open: the execution rule the shadow portfolio and the backtest broker share (the
-open plus slippage, a sell capped at what is held, a buy shrunk until it and its charges fit in cash). Pure; book-keeping is the
-portfolio's."""
+"""Filling one order at a session's open: the execution rule every simulated portfolio shares (the shadow and paper portfolios,
+services.simulate, and the backtest broker): the open plus slippage, a sell capped at what is held, a buy shrunk until it and its
+charges fit in cash. Pure (the standard library and the cost model)."""
 
 import math
 
