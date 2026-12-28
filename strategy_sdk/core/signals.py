@@ -24,21 +24,16 @@ class StopPath:
 
     def on(self, day: str) -> float | None:
         """The stop on `day`; None when the path has no bar then."""
-        try:
-            return float(self.stop[self.dates.index(day)])
-        except ValueError:
-            return None
+        i = np.flatnonzero(np.asarray(self.dates, dtype=object) == day)
+        return float(self.stop[i[0]]) if len(i) else None
 
     def first_breach(self, after: str | None, through: str) -> tuple[str, float] | None:
         """(day, stop) of the first bar after `after` (exclusive; None: only `through` itself) up to `through` whose close is at or
-        below its stop. The path's first bar never breaches."""
-        for i in range(1, len(self.dates)):
-            d = self.dates[i]
-            if d > through:
-                break
-            if (d > after if after else d == through) and self.stop[i] >= self.close[i]:
-                return d, float(self.stop[i])
-        return None
+        below its stop. The path's first bar never breaches. Vectorised: a strategy asks this of every held stock every session."""
+        d = np.asarray(self.dates[1:], dtype=object)
+        stop, close = self.stop[1:], self.close[1:]
+        hit = np.flatnonzero((stop >= close) & (d <= through) & ((d > after) if after else (d == through)))
+        return (str(d[hit[0]]), float(stop[hit[0]])) if len(hit) else None
 
 
 def true_range(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:

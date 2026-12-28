@@ -10,7 +10,7 @@ from backtest.engine import clock, loop
 from backtest.engine.broker import Broker
 from backtest.engine.execution import Models
 from backtest.engine.feed import Feed
-from backtest.engine.strategy import Decision, Order
+from backtest.engine.orders import Decision, Order
 from portfolio.sim import SimLedger
 from tests.app.live_helpers import limits
 from tests.backtest.helpers import CAPITAL, LOOSE_MIN, Engine, account

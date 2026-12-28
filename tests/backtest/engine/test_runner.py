@@ -23,7 +23,7 @@ from backtest import data as bt_data
 from backtest import run as runner
 from backtest.engine import loop, report
 from backtest.engine.evaluation import Holdout
-from backtest.engine.strategy import Decision
+from backtest.engine.orders import Decision
 from marketdata.core.models import Action
 from tests.backtest.helpers import ACCOUNT_DOC, BUCKETS, World, repo_config
 

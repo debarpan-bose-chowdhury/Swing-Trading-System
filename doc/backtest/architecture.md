@@ -103,7 +103,7 @@ forked); with one worker the cases run one after another in the run's own proces
 | Open/closed | A new strategy is a new folder in `STRATEGY_HOME`, with no engine change; a new slippage model implements the `Slippage` protocol. The loop does not change. |
 | Liskov substitution | Anything that meets the `Strategy`, `View` or `Slippage` protocol can stand in (tests use small fakes). |
 | Interface segregation | The strategy sees only the `View` (as-of data, its book, cash, open orders), not the feed, broker or ledger. |
-| Dependency inversion | `strategy_sdk` imports nothing from `backtest`, `risk` or `portfolio` (tests guard it); the engine's `Strategy` protocol is in `backtest/engine/strategy.py`; the loop receives the strategy, broker, ledger, feed and models as arguments (strategy injection). |
+| Dependency inversion | `strategy_sdk` imports nothing from `backtest`, `risk` or `portfolio` (tests guard it); the engine runs SDK strategies only, through `SdkStrategy` (its order types in `backtest/engine/orders.py`); the loop receives the strategy, broker, ledger, feed and models as arguments (strategy injection). |
 
 ## 5. Building block view
 
@@ -170,7 +170,7 @@ flowchart TB
 | `backtest/data.py`, `pit.py` | Read the market data store (prices, index, point-in-time membership, dividends, TRI; cut before the holdout for a locked run) into `PitData`. |
 | `backtest/dividends.py`, `surv_proxy.py`, `checks.py` | Dividends loader, the surveillance proxy (off by default), calendar check and anomaly scan. |
 | `backtest/xcheck.py`, `diagnose.py`, `bench.py`, `workers.py` | An independent accounting check and momentum baseline, the trade-by-trade loss report (`--losses`), the offline speed benchmark, one-thread process workers. |
-| `backtest/engine/strategy.py`, `sdk_strategy.py` | The engine's `Strategy` protocol (`Order`, `Decision`, `View`); `SdkStrategy`, which loads the strategy from `STRATEGY_HOME` and runs it through the Strategy SDK, and `PitMarket`, its as-of data. |
+| `backtest/engine/orders.py`, `sdk_strategy.py` | The engine's order types (`Order`, `Decision`); `SdkStrategy`, which loads the strategy from `STRATEGY_HOME` and runs it through the Strategy SDK, and `PitMarket`, its as-of data. |
 
 ## 6. Runtime view
 

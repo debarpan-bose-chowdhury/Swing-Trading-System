@@ -33,13 +33,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cache, partial
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from backtest.engine import risk_facts
 from backtest.engine.broker import Broker, Pending
 from backtest.engine.feed import AsOf, Feed
-from backtest.engine.strategy import Order, Strategy
+from backtest.engine.orders import Order
 from marketdata.core.calendar import Calendar
 from portfolio.core.view import OpenOrder, PortfolioView
 from portfolio.sim import FILL_COLS, SimLedger
@@ -50,6 +51,9 @@ from risk.core.drawdown import CapState, Stepper, volatility_cap
 from risk.core.figures import risk_figures
 from risk.core.manager import Caps, LimitsView, Review
 from risk.core.ports import ChargeModel, Facts, ProposedOrder, Surveillance
+
+if TYPE_CHECKING:  # the engine runs SDK strategies only; a test may hand run() any object with on_session
+    from backtest.engine.sdk_strategy import SdkStrategy
 
 NAV_COLS = ["date", "positions_value", "cash", "nav", "flow", "twr_index", "bench_close", "active_regime", "rung"]  # the daily run's NAV rows' columns
 
@@ -71,7 +75,7 @@ class Result:
 
 
 class View:
-    """The strategy's read-only view of one session (backtest.engine.strategy.View): the feed's as-of data, the ledger's book and the
+    """The strategy's read-only view of one session : the feed's as-of data, the ledger's book and the
     session's cash, the broker's open orders, portfolio(), the portfolio core's view of the session (built only when called), and
     limits(), the risk manager's room before any order (built only when called).
     Data reads are the as-of view's slices; nothing is copied here."""
@@ -220,7 +224,7 @@ def _queue(review: Review, new: list[Order], carried: list[Pending], bucket: dic
     return [kept[i] for i in sorted(kept)], submit
 
 
-def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
+def run(feed: Feed, strategy: "SdkStrategy", broker: Broker, ledger: SimLedger, sessions: list[str], dividends, surveillance, cal: Calendar, *,
         account: Account, charges: ChargeModel, delist_grace: int = 5, haircut: float = 0.0, restart_after: int | None = None,
         progress=None, keep_signals: bool = False) -> Result:
     """Simulate `sessions` (ascending ISO dates, from clock.sessions) and return what happened.

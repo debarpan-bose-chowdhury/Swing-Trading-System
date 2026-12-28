@@ -13,6 +13,10 @@ Amended by risk ADR 0001 (22 Dec 2026): the stop engine moved with the strategy'
 Amended (27 Dec 2026, docs audit): `app/strategy/` is gone. The ATR stop path rebuilt from the track start is now the sample
 strategy's own code, `examples/momentum_rotation/stops.py` (tests under `tests/examples/`), not engine or app code.
 
+Amended (28 Dec 2026, migration): the sample's copy is gone. It draws the stop with the Strategy SDK's
+`strategy_sdk/core/signals.py` (`trailing_stop`, `atr`, `stop_width`) on adjusted prices (`book.adjusted`); the SDK's
+`StopPath.on` and `first_breach` are numpy too. A randomised check of 3,000 paths and the golden runs gave identical stops.
+
 ## Context
 
 Profiling the old engine on synthetic data found 86% of run time inside `decide()`, mostly `monitor.holdings` rebuilding each

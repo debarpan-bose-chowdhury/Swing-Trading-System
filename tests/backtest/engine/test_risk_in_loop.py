@@ -20,7 +20,7 @@ from backtest import data as bt_data
 from backtest import run as runner
 from backtest.engine import loop, risk_facts
 from backtest.engine.execution import Models, VolumeCap
-from backtest.engine.strategy import Decision, Order
+from backtest.engine.orders import Decision, Order
 from risk.core.drawdown import replay_drawdown, volatility_cap
 from risk.core.manager import Caps
 from tests.backtest.helpers import ACCOUNT_DOC, BUCKETS, CAPITAL, REPO, Engine, account, bt_config

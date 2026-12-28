@@ -10,14 +10,18 @@ stops for the risk review, and the run goes on: the strategy decides again the n
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from backtest.engine.strategy import Decision, Order, View
+from backtest.engine.orders import Decision, Order
 from portfolio.core import charges as portfolio_charges
 from portfolio.core.valuation import nav_row
 from strategy_sdk.api import SessionRunner
 from strategy_sdk.core.errors import LookaheadRefused, StrategyCheckFailed
+
+if TYPE_CHECKING:  # the loop imports nothing of this module; the name is for the annotations only
+    from backtest.engine.loop import View
 
 FIELDS = {"close": "Close", "open": "Open", "high": "High", "low": "Low", "volume": "Volume", "adj_close": "AdjClose"}
 INDEX_NAME = "NIFTY 50"  # the one index a run loads (backtest.data.INDEX_NAME: the benchmark), the only one ctx.index gives
@@ -34,7 +38,7 @@ class PitMarket:
     the PitData holds the whole run, so every read here refuses an end after the session (LookaheadRefused), whatever its caller
     asks: the SDK's own context cuts too, and the two together keep a strategy from seeing a later row."""
 
-    def __init__(self, view: View, data) -> None:  # noqa: ANN001 - backtest.pit.PitData
+    def __init__(self, view: "View", data) -> None:  # noqa: ANN001 - backtest.pit.PitData
         self.view, self.data = view, data
         self._adj, self._value = view.panels()
 
@@ -125,7 +129,7 @@ class Held:
 
 
 class SdkStrategy:
-    """The engine's Strategy (backtest.engine.strategy.Strategy) over an SDK runner."""
+    """The engine's strategy: an SDK runner, called once per session with the loop's View (backtest.engine.loop.View)."""
 
     def __init__(self, runner: SessionRunner, cost_cfg: Mapping) -> None:
         self.runner = runner
@@ -135,7 +139,7 @@ class SdkStrategy:
         self.stops: dict[str, float] = {}
         self.checks_failed = 0
 
-    def context(self, view: View):  # noqa: ANN201 - strategy_sdk.core.context.SessionContext
+    def context(self, view: "View"):  # noqa: ANN201 - strategy_sdk.core.context.SessionContext
         """The SDK context of the session, with the NAV row the engine records (positions at each holding's last close on or
         before the day, else its cost, plus the session's cash: the live stage's rule)."""
         market = PitMarket(view, view.data)
@@ -154,7 +158,7 @@ class SdkStrategy:
             ctx.warn("NAV_JUMP")
         return ctx, row
 
-    def on_session(self, view: View) -> Decision:
+    def on_session(self, view: "View") -> Decision:
         ctx, row = self.context(view)
         held = {h.ticker for h in ctx.holdings}
         try:
@@ -180,7 +184,7 @@ class SdkStrategy:
         regime = facts.get("regime")
         return {"active_regime": regime.get("active") if isinstance(regime, dict) else None, "rung": None}
 
-    def _signal(self, view: View, plan, facts: Mapping, checks, warnings: list, orders: list, failed: str,  # noqa: ANN001 - plan is a RunPlan or None
+    def _signal(self, view: "View", plan, facts: Mapping, checks, warnings: list, orders: list, failed: str,  # noqa: ANN001 - plan is a RunPlan or None
                 nav: float) -> dict:
         execute_on = plan.execute_on if plan is not None and plan.execute_on else \
             view.cal.execution_date(date.fromisoformat(view.asof)).isoformat()

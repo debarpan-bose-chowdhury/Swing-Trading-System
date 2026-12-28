@@ -68,7 +68,7 @@ NAME_CAP_PCT = {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}  # Deba's ac
 
 @dataclass(frozen=True)
 class Limits:
-    """A stand-in for the risk manager's LimitsView (backtest.engine.strategy.LimitsLike), in rupees."""
+    """A stand-in for the risk manager's LimitsView (the fields a strategy reads), in rupees."""
 
     base_inr: float
     invested_cap_pct: float = 1.0

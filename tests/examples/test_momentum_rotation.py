@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from marketdata.core.calendar import Calendar
-from strategy_sdk import SettingsInvalid, StrategyCheckFailed
+from strategy_sdk import SettingsInvalid, StrategyCheckFailed, signals
 from strategy_sdk.loader import load, load_class
 from tests.strategy_home import SAMPLE, home_with_sample
 
@@ -24,7 +24,7 @@ def sample(tmp_path_factory):
     cls = load_class("momentum_rotation", home)
     pkg = cls.__module__.rsplit(".", 1)[0]
     return SimpleNamespace(home=home, cls=cls, book=sys.modules[f"{pkg}.book"], select=sys.modules[f"{pkg}.select"],
-                           regime=sys.modules[f"{pkg}.regime"], stops=sys.modules[f"{pkg}.stops"])
+                           regime=sys.modules[f"{pkg}.regime"])
 
 
 def bars(days, close=100.0, step=0.5):
@@ -186,11 +186,18 @@ def test_a_short_window_or_bear_history_leaves_nothing_to_rank(sample):
 
 
 def test_the_stop_on_a_day_without_a_bar(sample):
-    st = sample.stops
     days = [d.isoformat() for d in pd.bdate_range(end=DAY, periods=40).date]
-    path = st.stop_path(bars(days), days[5], 3.0, 0.1, 0.2, 20)
-    assert st.stop_at(path, "2024-06-15") is None and st.stop_at(path, DAY) == path.stop[-1]
-    assert st.first_breach(path, None, DAY) is None
+    path = signals.trailing_stop(*sample.book.adjusted(bars(days)), days[5], 3.0, 20, 0.1, 0.2)
+    assert path.on("2024-06-15") is None and path.on(DAY) == path.stop[-1]
+    assert path.first_breach(None, DAY) is None
+
+
+def test_the_stop_is_drawn_on_adjusted_prices(sample):
+    """A dividend adjustment (adj_close below close) scales the high and low by the same factor before the ATR is taken."""
+    days = [d.isoformat() for d in pd.bdate_range(end=DAY, periods=5).date]
+    b = bars(days).assign(adj_close=lambda f: f.close * 0.5)
+    high, low, close = sample.book.adjusted(b)
+    assert list(high) == list(b.high * 0.5) and list(low) == list(b.low * 0.5) and list(close) == list(b.close * 0.5)
 
 
 def test_with_nothing_eligible_the_day_still_rebalances_and_says_why(sample):

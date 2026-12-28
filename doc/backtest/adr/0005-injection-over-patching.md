@@ -16,6 +16,10 @@ Amended (27 Dec 2026, docs audit): `app/strategy/` and its registry are gone. Th
 `FillFeed`/`FillLedger` (`backtest/engine/broker.py`); there is no `StoreLike`. With one worker every `--compare` case runs in the
 parent process, one after another, sharing one market data store object.
 
+Amended (28 Dec 2026, migration): `backtest/engine/strategy.py` is gone. Only SDK strategies run, so the `Strategy`, `View` and
+`LimitsLike` protocols went with it; `Order` and `Decision` are in `backtest/engine/orders.py`, and the loop's `View` class is the
+session view `SdkStrategy` reads.
+
 ## Context
 
 The old engine ran the live `app.risk.run.decide()` by swapping `load_state` and `read_nav` process-wide with
