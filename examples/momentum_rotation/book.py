@@ -12,7 +12,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from . import stops
+from strategy_sdk import signals
 
 PRIORITY = {"STOP": 1, "REGIME_CAP": 3, "DROP_NOT_SELECTED": 4, "DROP_NO_ALLOCATION": 4, "DROP_UNKNOWN_REGIME": 4,
             "DROP_DEFERRED_RELEASED": 4, "REBALANCE_TRIM": 5}
@@ -110,20 +110,26 @@ def holdings(ctx, p, st: dict, members: dict) -> tuple[list[dict], dict]:
             ctx.warn(f"NO_ROW:{t}")
         else:
             lo, hi = p.clamp[bucket]
-            path = stops.stop_path(bars, start, p.atr_multiplier, lo, hi, p.atr_period)
+            path = signals.trailing_stop(*adjusted(bars), start, p.atr_multiplier, p.atr_period, lo, hi)
             x["stop"], x["hwm"] = float(path.stop[-1]), float(path.hwm[-1])
             if not math.isfinite(path.atr[-1]):
                 ctx.warn(f"ATR_UNAVAILABLE:{t}")
-            b = stops.first_breach(path, scan_after, day)
-            if b:
-                x["breach"] = {**b, "lateBreach": b["breachDate"] < day}
+            if b := path.first_breach(scan_after, day):
+                x["breach"] = {"breachDate": b[0], "stopPrice": b[1], "lateBreach": b[0] < day}
             elif t in cooldown and cooldown[t]["trigger_date"] >= start:  # a STOP repeats until the stock is no longer held
                 on = cooldown[t]["trigger_date"]
-                at = stops.stop_at(path, on)
+                at = path.on(on)
                 x["breach"] = {"breachDate": on, "stopPrice": at if at is not None else x["stop"], "lateBreach": False}
         held.append(x)
         rows[t] = {"bucket": bucket, "track_start": start, "track_source": "ENTRY_DATE" if known else "FIRST_RUN", "last_seen": day}
     return held, rows
+
+
+
+def adjusted(bars: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """One stock's adjusted high, low and close (each bar scaled by adj_close / close): the prices its ATR stop is drawn on."""
+    f = bars["adj_close"] / bars["close"]
+    return bars["high"] * f, bars["low"] * f, bars["adj_close"].astype(float)
 
 
 def add(cands: dict, ticker: str, reason: str, qty: int, detail: dict | None = None) -> None:
@@ -263,8 +269,9 @@ def size_targets(ctx, p, picks: dict[str, list[dict]], shares: dict[str, float],
             if bars.empty or bars.index[-1] != ctx.day:
                 ctx.warn(f"NO_ROW:{t}")
                 continue
-            atr, adj_close = stops.last_atr(bars, p.atr_period)
-            s = stops.width_pct(atr, adj_close, p.atr_multiplier, lo, hi)
+            high, low, adj_close = adjusted(bars)
+            s = signals.stop_width(float(signals.atr(high, low, adj_close, p.atr_period).iloc[-1]), float(adj_close.iloc[-1]),
+                                   p.atr_multiplier, lo, hi)
             n = p.risk_per_position * nav / s
             names.append({"ticker": t, "bucket": b, "rank": pick["rank"], "close": float(bars["close"].iloc[-1]),
                           "adj": float(bars["adj_close"].iloc[-1]), "s": float(s), "n": min(n, cap_b),

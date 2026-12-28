@@ -153,9 +153,7 @@ class Bench:
         self.conf = self.home / "e2e-conf"
         self.conf.mkdir(parents=True, exist_ok=True)
         self.settings: dict = {"seedFile": str(self.conf / "seed_positions.csv"), "cashFlowsFile": str(self.conf / "cash_flows.csv"),
-                               "mailFile": str(self.conf / "mail.json")}
-        (self.conf / "mail.json").write_text(json.dumps({"mail": {"smtpHost": "<set at deployment>", "smtpPort": 587,
-                                                                   "sender": "<set at deployment>", "recipients": []}}), encoding="utf-8")
+                               "mail": {"smtpHost": "<set at deployment>", "smtpPort": 587, "sender": "<set at deployment>", "recipients": []}}
         self.write_settings()
 
     @property

@@ -10,7 +10,7 @@ import pytest
 from app import cli
 from tests.cli_run import REPO, main_modules, run, tree
 
-COMMANDS = main_modules("app", skip=("app.server",))  # app.server is the HTTPS /health service (python -m app serve): it takes no command line
+COMMANDS = main_modules("app")
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def world(tmp_path, monkeypatch):
 
 
 def test_every_stage_is_covered():
-    assert {"app.services.run", "app.services.surveillance", "app.report.evaluate"} <= set(COMMANDS)
+    assert {"app.services.run", "app.services.surveillance", "app.services.evaluate"} <= set(COMMANDS)
 
 
 @pytest.mark.parametrize("module", COMMANDS)
@@ -42,7 +42,7 @@ def test_an_unknown_flag_exits_1_and_writes_nothing(module, world):
 
 
 @pytest.mark.parametrize(("module", "flag"), [("app.services.run", "--chek"), ("app.services.surveillance", "--chek"),
-                                                ("app.report.evaluate", "--check=yes")])
+                                                ("app.services.evaluate", "--check=yes")])
 def test_a_mistyped_check_runs_nothing(module, flag, world, monkeypatch):
     """A mistyped --check used to run the live stage (network, lock, writes); now it is a usage error before any socket exists."""
     made = []

@@ -1,0 +1,42 @@
+{
+  "_comment": "The health dry run's fixed sample (evaluator.health): 1000 shares bought at Rs 1000 and sold at Rs 1500 nineteen months later, and a five-session NAV curve. expect, worked by hand: gain 497000 net + 2500 STT added back = 499500, less the 125000 exemption, x 12.5% = 46812.50, + 4% cess = 48685.00; CAGR (103/100) ** (252/4) - 1 = 5.437914.",
+  "sttPct": 0.001,
+  "fills": [
+    {
+      "trade_date": "2024-01-10",
+      "ticker": "AAA",
+      "side": "BUY",
+      "qty": 1000,
+      "price": 1000.0,
+      "charges": 1200.0
+    },
+    {
+      "trade_date": "2025-08-01",
+      "ticker": "AAA",
+      "side": "SELL",
+      "qty": 1000,
+      "price": 1500.0,
+      "charges": 1800.0
+    }
+  ],
+  "nav": {
+    "dates": [
+      "2025-01-01",
+      "2025-01-02",
+      "2025-01-03",
+      "2025-01-06",
+      "2025-01-07"
+    ],
+    "values": [
+      100.0,
+      101.0,
+      100.5,
+      102.0,
+      103.0
+    ]
+  },
+  "expect": {
+    "taxInr": 48685.0,
+    "cagr": 5.437914
+  }
+}

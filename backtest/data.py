@@ -10,9 +10,9 @@ the store learnt late (first seen after its ex-date) with its ex-date before the
 the in-sample factors; a backfill that adds an older action changes in-sample data (a correction). Uncut (an opened run, the tools),
 prices are adjusted with the actions the store knows on its newest day.
 
-The index is the store's NIFTY 50 (Ticker ^NSEI). The universe: universe.mode "today" is today's live cap buckets (the app's filter
-block in app/config/config.json, from the newest market-cap snapshot); "pit" is the store's point-in-time liquidity membership with
-the band sizes of that filter block and backtest.json's rankWindow, rankMinObs, excludePattern and scopeTop. The membership is
+The index is the store's NIFTY 50 (Ticker ^NSEI). The universe: universe.mode "today" is today's live cap buckets (market data's liveBuckets
+rules, from the newest market-cap snapshot); "pit" is the store's point-in-time liquidity membership with
+the band sizes of those rules and backtest.json's rankWindow, rankMinObs, excludePattern and scopeTop. The membership is
 ranked on the whole store, as the old point-in-time universe builder ranked the whole bhavcopy: with scopeTop the scope is chosen from every month end
 the store holds, those after `before` included (a look-ahead inherited from that builder, kept for parity; an open question for Deba).
 Until the scope is causal, a new month end can still move in-sample membership rows, and with them the HPO in-sample hash (rare).
@@ -38,10 +38,9 @@ import pandas as pd
 
 from backtest import config
 from backtest import errors as cli
-from backtest import files as fileio
 from backtest.dividends import Dividends
 from backtest.pit import INDEX_KEY, PitData
-from marketdata.api import MarketData
+from marketdata.api import MarketData, live_bucket_rules
 
 INDEX_NAME = "NIFTY 50"  # the store's name of the benchmark index and of its TRI
 BENCHMARK_MAX_GAP = 5  # trading sessions a TRI may miss at either end of a run's span (backtest.run) and the clock's longest index gap
@@ -75,21 +74,15 @@ def index_frame(md: MarketData, before: str | None = None) -> pd.DataFrame:
     return df if before is None else df[df.Date < before].reset_index(drop=True)
 
 
-def band_sizes(app_config: str | Path) -> dict[str, int]:
-    """bucket -> how many names it holds, highest tier first (the live filter's capBuckets topN in app/config/config.json)."""
-    return {b["name"]: int(b["topN"]) for b in live_rules(app_config)["capBuckets"]}
-
-
-def live_rules(app_config: str | Path) -> dict:
-    """The app's live bucket rules: the filter block of app/config/config.json (read_json: a key named twice is refused, errors name
-    the file)."""
-    return fileio.read_json(Path(app_config) / "config.json")["filter"]
+def band_sizes() -> dict[str, int]:
+    """bucket -> how many names it holds, highest tier first (market data's live cap buckets' topN, marketdata.api.live_bucket_rules)."""
+    return {b["name"]: int(b["topN"]) for b in live_bucket_rules()["capBuckets"]}
 
 
 def pit_rules(cfg: dict) -> dict:
-    """The point-in-time membership rules (marketdata's PIT_RULES) from backtest.json's universe block and the app's band sizes."""
+    """The point-in-time membership rules (marketdata's PIT_RULES) from backtest.json's universe block and market data's band sizes."""
     u = cfg["universe"]
-    return {"sizes": band_sizes(cfg["paths"]["appConfig"]), "rankWindow": int(u["rankWindow"]), "rankMinObs": int(u["rankMinObs"]),
+    return {"sizes": band_sizes(), "rankWindow": int(u["rankWindow"]), "rankMinObs": int(u["rankMinObs"]),
             "excludePattern": u["excludePattern"], "scopeTop": u["scopeTop"]}
 
 
@@ -135,7 +128,7 @@ def load_pit(md: MarketData, cfg: dict, before: str | None) -> PitData:
         buckets: dict[str, list[str]] = {b: [] for b in membership.names}
     else:
         membership = None
-        live = md.universe("live", live_rules(cfg["paths"]["appConfig"]))
+        live = md.universe("live")
         buckets = {b: list(live.get(b, [])) for b in names}
         wanted = [s for b in buckets.values() for s in b]
     series, unknown = _series(md, wanted, None if before is None else day_before(before))

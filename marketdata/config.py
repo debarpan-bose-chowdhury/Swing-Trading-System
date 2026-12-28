@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import SourceLimits
+from marketdata.core.universe import check_live_rules
 from marketdata.credentials import CREDENTIALS, unset
 from marketdata.files import read_json
 from marketdata.services.ratelimit import Breaker, TokenBucket
@@ -77,6 +78,7 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
     _check_orders(cfg, extra or PACKAGED)
     _check_aliases(cfg.get("underlyingAliases"))
     _check_index_aliases(cfg.get("indexAliases"))
+    check_live_rules(cfg.get("liveBuckets"), f"{extra or PACKAGED}: liveBuckets")
     for key, value in (("symbolMap", cfg.get("symbolMap")), ("nseFiles.symbolChangeCopy", cfg["nseFiles"].get("symbolChangeCopy"))):
         if value is not None and not _names(value):
             raise ValueError(f"{extra or PACKAGED}: {key}: must be null or a file path, got {value!r}")

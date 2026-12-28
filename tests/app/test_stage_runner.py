@@ -27,7 +27,7 @@ from tests.pids import dead_pid
 from tests.strategy_home import accept_sample, home_with_sample
 
 REPO = Path(__file__).resolve().parents[2]
-SHIPPED = ["config.json", "costs.json", "engine.json", "live.json", "indices.json", "cash_flows.csv", "seed_positions.csv"]
+SHIPPED = ["engine.json"]
 
 
 def main(module: str, *argv: str, now: datetime | None = None) -> tuple[int, str, str]:
@@ -80,10 +80,8 @@ class ShippedConfig(unittest.TestCase):
         previous = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
-        overlay = self.root / "portfolio_overlay.json"  # the portfolio reads this copy's files, never the repo's own
-        conf = self.root / "app/config"
-        overlay.write_text(json.dumps({"seedFile": str(conf / "seed_positions.csv"), "cashFlowsFile": str(conf / "cash_flows.csv"),
-                                       "costsFile": str(conf / "costs.json"), "mailFile": str(conf / "live.json")}), encoding="utf-8")
+        overlay = self.root / "portfolio_overlay.json"  # the portfolio's seed and cash flows in its home (the packaged default)
+        overlay.write_text("{}", encoding="utf-8")
         strategies = home_with_sample(self.root)
         accept_sample(self.root / "riskhome", strategies)  # the daily run loads the account's strategies from STRATEGY_HOME
         env = patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf"),
@@ -104,29 +102,27 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
 
     def test_run_check_refuses_placeholders(self):
         self.assertEqual(main("app.services.run", "--check")[0], 0)
-        self.edit("live.json", lambda c: c.update(placeholders=True))
+        self.edit("engine.json", lambda c: c.update(placeholders=True))
         code, _, err = main("app.services.run", "--check")
         self.assertEqual(code, 1)
-        self.assertIn("live.json still has placeholders: true", err)
+        self.assertIn("engine.json still has placeholders: true", err)
 
     def test_live_run_check_reads_cash_flows(self):
         """--check reads the portfolio's cash-flow file as its sync will (a header-only file is fine until the first sync)."""
-        flows = self.root / "app/config/cash_flows.csv"
-        overlay = self.root / "portfolio.json"
-        overlay.write_text(json.dumps({"cashFlowsFile": str(flows)}), encoding="utf-8")
-        with patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay)}):
-            self.assertEqual(main("app.services.run", "--check")[0], 0)
-            flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
-            self.assertEqual(main("app.services.run", "--check")[0], 0)
-            flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
-            code, _, err = main("app.services.run", "--check")
-            self.assertEqual(code, 1)
-            self.assertIn("OPENNING", err)
-            self.assertEqual(main("app.report.evaluate", "--check")[0], 0)  # the other risk stages do not read it
+        flows = self.root / "pf" / "cash_flows.csv"  # in PORTFOLIO_HOME, where the packaged config puts it
+        flows.parent.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(main("app.services.run", "--check")[0], 0)
+        flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
+        self.assertEqual(main("app.services.run", "--check")[0], 0)
+        flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
+        code, _, err = main("app.services.run", "--check")
+        self.assertEqual(code, 1)
+        self.assertIn("OPENNING", err)
+        self.assertEqual(main("app.services.evaluate", "--check")[0], 0)  # the other risk stages do not read it
 
     def test_check_writes_nothing(self):
         before = tree(self.root)
-        for module in ("app.services.run", "app.report.evaluate", "app.services.surveillance"):
+        for module in ("app.services.run", "app.services.evaluate", "app.services.surveillance"):
             main(module, "--check")
         self.assertEqual(tree(self.root), before)
 
@@ -135,12 +131,12 @@ class LoggingStartsBeforeTheConfig(ShippedConfig):
     """SE-10: a config that does not load was a traceback before logging started, so the log folder showed nothing."""
 
     def test_an_invalid_config_is_logged_in_the_log_folder(self):
-        (self.root / "app/config/live.json").write_text('{"placeholders": ', encoding="utf-8")
+        (self.root / "app/config/engine.json").write_text('{"placeholders": ', encoding="utf-8")
         code, out, _ = main("app.services.run", now=datetime(2026, 10, 2, 21, 30, tzinfo=IST))
         self.assertEqual(code, 1)
         log = (self.root / "engine/logs/live_run_2026-10-02.log").read_text(encoding="utf-8")
         self.assertIn("config invalid: ", log)
-        self.assertIn("live.json: invalid JSON", log)
+        self.assertIn("engine.json: invalid JSON", log)
         self.assertNotIn("Traceback", out + log)
 
     def test_a_failure_is_one_console_line_and_a_traceback_in_the_log(self):

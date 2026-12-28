@@ -108,7 +108,7 @@ def test_load_pit_pit_mode_ranks_the_store_with_the_app_band_sizes(tree):
     cfg["universe"].update(rankWindow=5, rankMinObs=3)
     data = bt_data.load_pit(tree.market.open(), cfg, None)
     assert data.membership is not None
-    assert list(data.buckets) == list(bt_data.band_sizes("app/config"))
+    assert list(data.buckets) == list(bt_data.band_sizes())
     first = data.members(DAYS[-1])
     assert {"AAA", "BBB"} <= set().union(*first.values())
 
@@ -157,11 +157,5 @@ def test_tri_is_none_without_one_and_cut_before_the_day(tree):
     assert cut.Date.tolist() == DAYS[:10]
 
 
-def test_live_rules_reads_the_app_config_strictly_naming_the_file(tmp_path):
-    """CONVENTIONS §5 (merge-report, app/backtest side): live_rules read app/config/config.json with json.loads, so a key named
-    twice kept its last value silently and a broken file named no file."""
-    (tmp_path / "config.json").write_text('{"filter": {"capBuckets": [], "capBuckets": [{"name": "LargeCap", "topN": 4}]}}', encoding="utf-8")
-    with pytest.raises(ValueError, match=r"config\.json: capBuckets: named twice in one object"):
-        bt_data.live_rules(tmp_path)
-    (tmp_path / "config.json").write_text('{"filter": {"capBuckets": [{"name": "LargeCap", "topN": 4}]}}', encoding="utf-8")
-    assert bt_data.band_sizes(tmp_path) == {"LargeCap": 4}
+def test_band_sizes_are_market_datas_live_buckets_top_n():
+    assert bt_data.band_sizes() == {"LargeCap": 50, "MidCap": 50, "SmallCap": 50}

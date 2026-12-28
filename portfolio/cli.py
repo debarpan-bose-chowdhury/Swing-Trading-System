@@ -1,7 +1,7 @@
 """python -m portfolio: the record's commands. Exit codes are the repo's (portfolio.errors, a copy of app.cli; CLAUDE.md): 0 done (a partial sync too: its
 lines say what is missing), 1 failed or refused (a broken record included), 2 busy (another writer holds the lock), 3 gate.
 sync --scheduled (the task's own) exits 0 for busy, gate and a time before syncAfter: the task's next trigger runs it again, and
-only a real failure (1) asks Task Scheduler for a restart. A sync that ran mails its lines to the mail block of mailFile (as the
+only a real failure (1) asks Task Scheduler for a restart. A sync that ran mails its lines to the config's mail block (as the
 app's digests), and a failure only when it is not the same as the one before.
 
     sync [--force] [--scheduled]   the daily sync with Angel One (read-only broker client) and the market data store
@@ -51,6 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("export", help="rewrite the Excel copies from the record")
     sub.add_parser("check", help="config and inputs only: no network, no writes")
     sub.add_parser("probe", help="log in to Angel One and list each read endpoint's field names and types (never values); writes nothing")
+    h = sub.add_parser("health", help="this layer's health for python -m health (portfolio.health): no network, no writes")
+    h.add_argument("--json", action="store_true", help="the health contract's JSON report")
+    h.add_argument("--ci", action="store_true", help="CI mode: no home or record, the config only")
+    h.add_argument("--dry-run", action="store_true", help="also book the fixed sample's fills on an in-memory ledger")
     return p
 
 
@@ -60,6 +64,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     except SystemExit as e:  # --help is 0; a usage error printed its usage and is 1
         return OK if e.code in (None, 0) else FAILED
     command = "check" if args.check else args.command
+    if command == "health":
+        from portfolio import health
+
+        doc = health.report(os.environ if env is None else env, args.ci, args.dry_run, now)
+        print(json.dumps(doc) if args.json else "\n".join(health.lines(doc)))
+        return health.exit_code(doc)
     if command is None:
         build_parser().print_usage(sys.stderr)
         return FAILED
@@ -184,7 +194,7 @@ MAIL_STATE = "last_mail.json"  # in the home: a digest of the last mail that was
 
 
 def _mail(cfg: dict, env, report, now: datetime) -> None:
-    """The sync's lines to the mail block of cfg's mailFile, best effort (a failure here is logged, never the sync's result). A
+    """The sync's lines to cfg's mail block, best effort (a failure here is logged, never the sync's result). A
     mail with the same status and lines as the last one sent is not sent again: the task retries every 30 minutes, and a partial
     or failed day would otherwise mail each time (market data's digest does the same)."""
     import hashlib
@@ -198,13 +208,13 @@ def _mail(cfg: dict, env, report, now: datetime) -> None:
         if state.is_file() and (read_json(located(state)) or {}).get("digest") == digest:
             log.info("the same status and lines as the last mail; not mailed again")
             return
-        mail = (read_json(located(cfg["mailFile"])) or {}).get("mail")
+        mail = cfg["mail"]
         sent = send_mail(mail, f"[Portfolio] sync {report.status().upper()} {now.date().isoformat()}",
                          "\n".join([f"Run date: {now.date().isoformat()}", *lines]), os.environ if env is None else env)
         if sent:  # an unsent mail (not set, or SMTP down) leaves the state, so the next run tries again
             state.parent.mkdir(parents=True, exist_ok=True)
             write_text_atomic(state, json.dumps({"digest": digest, "status": report.status(), "day": now.date().isoformat()}))
-    except (OSError, ValueError) as e:  # a mailFile that does not read, or a state file that can't be written
+    except (OSError, ValueError) as e:  # a state file that does not read or can't be written
         log.warning("the sync's mail was not sent: %r", e)
 
 

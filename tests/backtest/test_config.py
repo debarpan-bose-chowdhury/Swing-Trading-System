@@ -39,8 +39,8 @@ class ConfigTests(unittest.TestCase):
             (lambda c: c["strategy"].update(name="Momentum Rotation"), "strategy.name: lower case letters, digits and _"),
             (lambda c: c["strategy"].update(settings="Weekly!"), "strategy.settings: a settings file's name"),
             (lambda c: c["capital"].update(inr=0), "capital: inr greater than 0"),
-            (lambda c: c["fill"].update(carryOverDays=-1), "fill: carryOverDays null"),
-            (lambda c: c["tax"]["schedule"][0].update(stcgPct=-0.1), "tax.schedule: rates, exemption and cess must be numbers"),
+            (lambda c: c["fill"].update(carryOverDays=-1), "fill: carryOverDays an integer of 0 or more"),
+            (lambda c: c["fill"].update(carryOverDays=None), "fill: carryOverDays an integer"),  # no null meaning since 28 Dec 2026
             (lambda c: c["drawdownRestart"].update(afterSessions=0), "drawdownRestart: enabled true/false and afterSessions"),
             (lambda c: c.update(account=""), "account: the path of an account.json"),
             (lambda c: c["surv"]["circuit"].update(movePct="high"), "surv: thresholds are null or numbers"),
@@ -82,8 +82,14 @@ class ConfigTests(unittest.TestCase):
         self.bad(lambda c: c["universe"].update(excludePattern=None))
         self.bad(lambda c: c["prep"].update(bigMovePct=2))
 
-    def test_tax_schedule_must_ascend(self):
-        self.bad(lambda c: c["tax"]["schedule"].reverse())
+    def test_the_backtest_keeps_its_own_carry_over_and_no_evaluator_settings(self):
+        """fill.carryOverDays is its own value (7, Deba 28 Dec 2026), not engine.json's; the tax schedule and the pass rule are the
+        Evaluator's (evaluator/config.json), so backtest.json has no tax block and evaluation holds only the holdout's lock."""
+        c = cfg()
+        self.assertEqual(config.carry_over_days(c), 7)
+        self.assertNotIn("tax", c)
+        self.assertEqual(set(c["evaluation"]), {"holdoutDays", "holdoutFile"})
+        self.bad(lambda c: c["evaluation"].update(holdoutDays=0))
 
     def test_window(self):
         self.bad(lambda c: c["window"].update(start="2008-13-01"))

@@ -47,6 +47,14 @@ class Calendar:
         start = date.fromisoformat(after) + timedelta(days=1)
         return [d.isoformat() for d in self.days(start, date.fromisoformat(through))]
 
+    def add_sessions(self, day: date, n: int) -> date:
+        """The n-th trading day after day (n = 1: the next one); day itself when n is 0."""
+        for _ in range(n):
+            day += timedelta(days=1)
+            while not self.is_trading_day(day):
+                day += timedelta(days=1)
+        return day
+
     def last_final_session(self, now: datetime, final_after: str = "20:00") -> date:
         """Most recent trading day whose session is final (today only from final_after IST). now must be timezone aware."""
         if now.tzinfo is None or now.utcoffset() is None:

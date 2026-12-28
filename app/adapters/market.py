@@ -1,5 +1,5 @@
 """The app's way into the market data store (marketdata's read API): one MarketData a process, a ticker's or an index's rows in today's
-COLS, the live cap buckets, the calendar, and whether the store holds a session yet and no update is writing it. Prices are the
+COLS, the live cap buckets (their rules are market data's), the calendar, and whether the store holds a session yet and no update is writing it. Prices are the
 store's: Close split-adjusted, AdjClose split- and dividend-adjusted, both as known on the asked day.
 
 Two errors reach the stages: Busy (marketdata's: the update held the store past lock.readerWaitSeconds), which a stage treats as a
@@ -8,11 +8,11 @@ gate (busy_as), and NoStore (no store yet), which no retry fixes."""
 import functools
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import datetime
 
 import pandas as pd
 
-from marketdata.api import COMPAT_COLS, MarketData, load_config, session_span
+from marketdata.api import COMPAT_COLS, MarketData, live_bucket_names, load_config, session_span
 from marketdata.api import Busy as Busy
 from marketdata.api import Calendar as Calendar
 from marketdata.api import rebalance_dates as rebalance_dates
@@ -70,10 +70,21 @@ def index_history(md: MarketData, key: str, since: str | None = None, asof: str 
                          "AdjClose": df.close, "Volume": df.volume.astype("int64")})[COLS]  # fmt: skip
 
 
-def bucket_symbols(md: MarketData, rules: dict, asof: str) -> dict[str, list[str]]:
-    """bucket -> symbols of the live cap buckets on asof (rules: app/config/config.json's filter block), from the newest market-cap
-    snapshot on or before it."""
-    return md.as_of(asof).universe("live", rules)
+def tri(md: MarketData, name: str, asof: str) -> pd.Series:
+    """A total return index's values by ISO date, through asof (the store's name, e.g. NIFTY 50); empty when the store holds none."""
+    df = md.tri(name, None, asof)
+    return pd.Series(df.value.to_numpy(float), index=df.date.astype(str).to_numpy(), dtype=float)
+
+
+def bucket_symbols(md: MarketData, asof: str) -> dict[str, list[str]]:
+    """bucket -> symbols of the live cap buckets on asof (market data's liveBuckets rules), from the newest market-cap snapshot on or
+    before it."""
+    return md.as_of(asof).universe("live")
+
+
+def bucket_names() -> list[str]:
+    """The live cap buckets' names, highest first (market data's liveBuckets)."""
+    return live_bucket_names()
 
 
 def _running(st) -> list[str]:
@@ -110,22 +121,3 @@ def missing(md: MarketData, day: str, now: datetime) -> list[str]:
     if not st.stale and (last is None or last < day):
         lines.append(f"market data holds stock bars through {last or 'no session'}, not {day} yet")
     return lines
-
-
-# --- trading-day arithmetic ---------------------------------------------------------------------------------------
-def next_trading_day(cal: Calendar, day: date) -> date:
-    day += timedelta(days=1)
-    while not cal.is_trading_day(day):
-        day += timedelta(days=1)
-    return day
-
-
-def add_trading_days(cal: Calendar, day: date, n: int) -> date:
-    for _ in range(n):
-        day = next_trading_day(cal, day)
-    return day
-
-
-def trading_days_between(cal: Calendar, a: str, b: str) -> int:
-    """Trading days in (a, b]."""
-    return len(cal.days(date.fromisoformat(a) + timedelta(days=1), date.fromisoformat(b))) if a < b else 0

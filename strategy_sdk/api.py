@@ -40,7 +40,7 @@ from strategy_sdk.store import Saved, StateStore
 
 __all__ = ["Check", "Decision", "Found", "HomeRefused", "Loaded", "LookaheadRefused", "Order", "RunPlan", "Saved", "SessionRunner",
            "SettingsInvalid", "StateInvalid", "StateStore", "StrategyCheckFailed", "StrategyInvalid", "StrategyState",
-           "backtest_runner", "daily_runner", "discover", "fingerprint", "history_sessions", "home", "load", "load_document",
+           "backtest_runner", "daily_runner", "discover", "dry_run_world", "fingerprint", "history_sessions", "home", "load", "load_document",
            "read_settings", "run_session", "settings_space"]
 
 
@@ -79,3 +79,13 @@ def daily_runner(strategy: Strategy, portfolio: str, mode: Mode, saved: Saved) -
     if mode == "backtest":
         raise ValueError("daily_runner is for the live, paper and shadow runs: a backtest uses backtest_runner")
     return SessionRunner(strategy, portfolio, mode, saved.state)
+
+
+def dry_run_world(name: str) -> tuple[str, object, object, str]:
+    """A fixed world for another layer's dry run of one session (the Engine's health check): (the day, a weekday calendar, a market
+    of three rising stocks, the text of the template strategy `new` writes, named name). Nothing in it is real data."""
+    from strategy_sdk.health import SAMPLE_DAY, SampleMarket, WeekdayCalendar
+    from strategy_sdk.template import TEMPLATE
+
+    class_name = "".join(part.title() for part in name.split("_"))
+    return SAMPLE_DAY, WeekdayCalendar(), SampleMarket(), TEMPLATE.format(name=name, class_name=class_name)

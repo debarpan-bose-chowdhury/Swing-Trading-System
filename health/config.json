@@ -1,0 +1,14 @@
+{
+  "layers": [
+    {"name": "marketdata", "module": "marketdata", "project": "marketdata", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600},
+    {"name": "news", "module": "news", "project": "news", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600},
+    {"name": "portfolio", "module": "portfolio", "project": "portfolio", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600},
+    {"name": "risk", "module": "risk", "project": "risk", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600},
+    {"name": "strategy_sdk", "module": "strategy_sdk", "project": "strategy_sdk", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600},
+    {"name": "evaluator", "module": "evaluator", "project": "evaluator", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600},
+    {"name": "engine", "module": "app", "project": "app", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600},
+    {"name": "backtest", "module": "backtest", "project": "backtest", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600},
+    {"name": "hpo", "module": "hpo", "project": "hpo", "timeoutSeconds": 60, "dryRunTimeoutSeconds": 600}
+  ],
+  "disk": {"degradedBelowGb": 20, "failedBelowGb": 5}
+}

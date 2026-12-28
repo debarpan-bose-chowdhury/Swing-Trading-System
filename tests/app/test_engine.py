@@ -103,14 +103,14 @@ def test_status_without_engine_home_is_a_failure_naming_it(monkeypatch):
 
 
 def test_no_command_or_an_unknown_one_is_a_usage_error_and_help_exits_0():
-    for argv in ((), ("bogus",), ("--bogus",), ("health",)):
+    for argv in ((), ("bogus",), ("--bogus",), ("serve",)):
         code, _, err = run(*argv)
         assert (code, "usage: python -m app" in err) == (cli.FAILED, True), argv
     code, out, _ = run("--help")
-    assert code == cli.OK and "run, surveillance, evaluate, check, status, schedule or serve" in " ".join(out.split())
+    assert code == cli.OK and "run, surveillance, evaluate, check, status, schedule or health" in " ".join(out.split())
 
 
-@pytest.mark.parametrize("command", ["run", "surveillance", "evaluate", "check", "status", "schedule", "serve"])
+@pytest.mark.parametrize("command", ["run", "surveillance", "evaluate", "check", "status", "schedule", "health"])
 def test_every_command_has_help_and_refuses_an_unknown_flag(command):
     code, out, _ = run(command, "--help")
     assert code == cli.OK and out.startswith(f"usage: python -m app {command}")
@@ -122,7 +122,7 @@ def test_a_stage_command_runs_that_stage_with_its_arguments():
     seen = []
     with patch.object(engine.runpy, "run_module", side_effect=lambda module, **kw: seen.append((module, sys.argv[:]))):
         assert engine.main(["evaluate", "--force"]) == cli.OK
-    assert seen == [("app.report.evaluate", ["python -m app evaluate", "--force"])]
+    assert seen == [("app.services.evaluate", ["python -m app evaluate", "--force"])]
     with patch.object(engine.runpy, "run_module", side_effect=SystemExit(3)):
         assert engine.main(["run"]) == 3
     with patch.object(engine.runpy, "run_module", side_effect=SystemExit("text")):
@@ -138,7 +138,7 @@ def test_check_runs_every_stages_check_and_exits_with_the_worst():
 
     with patch.object(engine.runpy, "run_module", side_effect=stage):
         assert engine.main(["check"]) == cli.FAILED
-    assert calls == [("app.services.run", ["--check"]), ("app.services.surveillance", ["--check"]), ("app.report.evaluate", ["--check"])]
+    assert calls == [("app.services.run", ["--check"]), ("app.services.surveillance", ["--check"]), ("app.services.evaluate", ["--check"])]
 
 
 def test_check_on_the_shipped_config(tmp_path, monkeypatch):
@@ -155,7 +155,7 @@ def test_check_on_the_shipped_config(tmp_path, monkeypatch):
     assert list(engine_home.iterdir()) == []  # --check writes nothing, not even a log
 
 
-def test_schedule_and_serve_reach_their_module():
+def test_schedule_reaches_its_module():
     with patch.object(schedule, "install", return_value=0) as install, patch.object(schedule, "show", return_value=1) as show, \
             patch.object(schedule, "remove", return_value=0) as remove:  # fmt: skip
         assert (run("schedule", "--install")[0], run("schedule", "--show")[0], run("schedule", "--remove")[0]) == (0, 1, 0)
@@ -163,19 +163,6 @@ def test_schedule_and_serve_reach_their_module():
     show.assert_called_once_with(engine.REPO)
     remove.assert_called_once_with()
     assert run("schedule")[0] == cli.FAILED  # one of the three is required
-    with patch("app.server.main") as serve:
-        assert run("serve")[0] == cli.OK
-    serve.assert_called_once_with()
-
-
-def test_serve_needs_only_the_standard_library():
-    """The health server's image (Dockerfile) installs no package: python -m app serve must import none."""
-    code = "import sys, app.__main__ as m, app.server; print(sorted(n.split('.')[0] for n in sys.modules if n.split('.')[0] in ('pandas', 'numpy', 'duckdb')))"
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=REPO, check=True).stdout
-    assert out.strip() == "[]"
-
-
-# the scheduled tasks
 
 
 def parsed(xml: str) -> ET.Element:

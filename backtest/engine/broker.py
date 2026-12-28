@@ -29,7 +29,7 @@ from datetime import date
 from typing import Protocol
 
 from backtest.engine.execution import Models, execute
-from backtest.engine.strategy import Order
+from backtest.engine.orders import Order
 
 
 class FillFeed(Protocol):

@@ -42,7 +42,8 @@ from backtest import config, workers
 from backtest import data as bt_data
 from backtest import errors as backtest_errors
 from backtest import run as backtest_run
-from backtest.engine.evaluation import HoldoutError
+from backtest.engine.holdout import HoldoutError
+from evaluator import api as evaluator
 from hpo.core.objectives import GOALS
 from hpo.core.ports import TrialResult
 from hpo.core.runner import in_sample_end, study_spaces
@@ -96,13 +97,13 @@ def _unnoted(value):
 def config_fingerprint(full: dict, inputs: dict | None = None) -> str:
     """sha256 of the canonical JSON of what a study runs on: the backtest config `full` (backtest.json, then the study's overlays)
     without "paths" and without notes, the strategy's resolved settings and cost model (backtest.config.setup), the fingerprint of
-    the strategy's folder (its code and settings files), what a run reads of live.json (config.live_settings: the carry-over days
-    and the evaluator), the SHA-256 of the account.json it names (an edit of the account file refuses a resume though its path stays
-    the same), and the inputs when given (in_sample_inputs). An edited overlay, settings file, strategy file or account file changes
-    it; where the data lives doesn't."""
+    the strategy's folder (its code and settings files), the Evaluator's settings (evaluator.api.settings: the conventions, the
+    tax schedule, the pass rule and the overfitting limits), the SHA-256 of the account.json it names (an edit of the account
+    file refuses a resume though its path stays the same), and the inputs when given (in_sample_inputs). An edited overlay,
+    settings file, strategy file, account file or Evaluator setting changes it; where the data lives doesn't."""
     run = config.setup(full)
     cfg = {"backtest": {k: v for k, v in full.items() if k != "paths"}, "settings": run.params, "costs": run.costs,
-           "strategyFingerprint": run.loaded.fingerprint, "live": config.live_settings(), "account": config.load_account(full)[1]}
+           "strategyFingerprint": run.loaded.fingerprint, "evaluator": evaluator.settings(), "account": config.load_account(full)[1]}
     if inputs is not None:
         cfg["inputs"] = inputs
     return _sha(_unnoted(cfg))

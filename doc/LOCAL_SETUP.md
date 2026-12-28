@@ -64,7 +64,7 @@ python -m strategy_sdk list || echo FAILED: strategies
 python -m app check || echo FAILED: engine
 ```
 
-`--check` validates config and imports, and the stage's own inputs where it has them (`portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `python -m app run --check`: `cash_flows.csv` and live.json's placeholders; `python -m app check` runs the three stages' checks) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
+`--check` validates config and imports, and the stage's own inputs where it has them (`portfolio check`: the portfolio's settings, home, `seed_positions.csv`, `cash_flows.csv` and cost model, naming any `ANGEL_*` secret still unset; `python -m app run --check`: `cash_flows.csv` and engine.json's placeholders; `python -m app check` runs the three stages' checks) and that the market data config loads: no network, no writes. Each stage should exit 0; one that does not names what to fix (exit codes: CLAUDE.md). The backtest tests are in section 10; the HPO tests in CLAUDE.md, "HPO".
 
 ## 5. Secrets (optional)
 
@@ -102,17 +102,17 @@ daily run). To start with the sample, copy `examples\momentum_rotation` into it 
 
 ## 6. Configure (`app/config/`)
 
-1. `engine.json`: the Engine's own settings (gate, shadow, signal retention, the run lock, the files it reads); `live.json`: the evaluator, tax rates and mail, which the other layers read too. The committed file has `"placeholders": false` and example mail values (`"<set at deployment>"`): the live run starts and the mail is skipped until you set them. The live run refuses to run only while `"placeholders"` is `true`. `costs.json` holds the cost model.
+1. `engine.json`: the Engine's own settings (gate, shadow, signal retention, the run lock, the mail). The figures' conventions, the tax schedule and the pass rule are the Evaluator's, in `evaluator/config.json` (`doc/evaluator/guide.md`). The committed `engine.json` has `"placeholders": false` and example mail values (`"<set at deployment>"`): the live run starts and the mail is skipped until you set them. The live run refuses to run only while `"placeholders"` is `true`. The cost model is the portfolio's, `portfolio/config/costs.json`.
 2. In `RISK_HOME`: write `account.json` (the live strategy and its settings file, the paper strategies, your limits: minimum order, name caps, heat cap, drawdown rule), then `uv run --project risk python -m risk accept` (`doc/risk/guide.md` sections 4 to 7).
 3. `cash_flows.csv`: header-only; add an `OPENING` row before the first portfolio sync. Header: `date,type,amount_inr,note`.
 4. `seed_positions.csv`: add existing holdings if any, with `part` `own` on the ones that are not the strategy's (`doc/portfolio/guide.md` section 4).
-5. `mail.*` in `live.json` (the portfolio sync mails there too), and in a market data overlay file named by `MARKETDATA_CONFIG` (`doc/marketdata/guide.md` section 11): optional.
+5. `mail.*` in `engine.json`, in the portfolio overlay file named by `PORTFOLIO_CONFIG` (its own `mail` block), and in a market data overlay file named by `MARKETDATA_CONFIG` (`doc/marketdata/guide.md` section 11): optional.
 
 **Upgrading a deployed config folder** (one made before the Strategy SDK, such as `C:\ProgramData\ticker-pipeline\config`, which the
 live container mounts over `app/config`): `analyst.json` is gone. Copy the new `costs.json` in (its rates are the ones
 `analyst.json`'s `costs` block held); in `live.json` add `placeholders`, `lock`, the `mail` block (move your real values from
 `analyst.json`'s `mail`) and the paths `logs`, `metadataConfig` and `costs`, drop `gate.targetsWaitUntil` and `paths.analystConfig`;
-in the portfolio config, `costsFile` is `app/config/costs.json` and `mailFile` is `app/config/live.json`. Until then the live run
+in the portfolio config, `costsFile` is `portfolio/config/costs.json`, the seed and cash-flow files are in `PORTFOLIO_HOME` and the mail is its own `mail` block (since 28 Dec 2026). Until then the live run
 refuses to start, naming the missing key or file, and the portfolio sync stops at the missing cost file.
 
 **Upgrading to the standalone Engine:** copy `app/config/engine.json` into the config folder; in `live.json` keep only
@@ -120,6 +120,13 @@ refuses to start, naming the missing key or file, and the portfolio sync stops a
 `surveillance` went with the NSE probe, `paths.risk` and `paths.logs` are now `ENGINE_HOME`); set `ENGINE_HOME` and move the old
 `app/data/risk` folder's contents into it and `app/data/logs` into `ENGINE_HOME\logs` (`doc/app/guide.md` section 2). Until then
 the Engine refuses to start, naming the key left behind or the unset `ENGINE_HOME`.
+
+**Upgrading past 28 Dec 2026 (live.json folded into engine.json, the Evaluator layer):** `live.json` is gone. Copy the new
+`app/config/engine.json` into the config folder and put your real `mail` values in its `mail` block (and `placeholders` as you had
+it); the `evaluator` block and the tax rates are now the Evaluator's, in `evaluator/config.json` (values unchanged; override them
+for your machine with an `EVALUATOR_CONFIG` file, `doc/evaluator/guide.md` section 3), and the index the gate needs is
+`gate.index`. Delete the old `live.json`: the Engine reads only `engine.json` and refuses an unknown key in it. Run
+`uv sync --frozen --project evaluator` for the Evaluator's own tests and health command.
 
 ## 7. Run the pipeline
 
@@ -165,7 +172,7 @@ Outputs to inspect: `marketdata status`, `<MARKETDATA_HOME>/logs/marketdata_upda
 ```bash
 mkdir -p certs && openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
   -subj /CN=localhost -keyout certs/key.pem -out certs/cert.pem
-TLS_CERTFILE=certs/cert.pem TLS_KEYFILE=certs/key.pem PORT=8080 python -m app serve
+TLS_CERTFILE=certs/cert.pem TLS_KEYFILE=certs/key.pem PORT=8080 python -m health serve
 curl -k https://localhost:8080/health      # {"status":"ok"}
 ```
 
@@ -213,7 +220,7 @@ Full guide: `doc/backtest/guide.md`.
 | Exit code 2 | a running process holds the lock (the message names its process id, and its age past `staleAfterHours`); wait, or stop that process if it is stuck. The store's `writer.lock` in `MARKETDATA_HOME` follows the same rules |
 | "no market data store at ..." | run `marketdata backfill` |
 | "the store at ... is at schema ..." | a pull brought a migration: run `marketdata update` once |
-| The live run refuses to start: placeholders | `"placeholders"` was set to `true` in `live.json` (the committed file has `false`): replace the example mail values, then set it to `false` |
+| The live run refuses to start: placeholders | `"placeholders"` was set to `true` in `engine.json` (the committed file has `false`): replace the example mail values, then set it to `false` |
 | `NO_SURVEILLANCE_DATA` | the store has no lists for the day yet: check `marketdata status` |
 | `ACCOUNT_NOT_ACCEPTED` (live run) | `account.json`, a settings file or a strategy's code changed since it was accepted: `uv run --project risk python -m risk accept` (`doc/risk/guide.md` section 8) |
 | NSE/Yahoo errors | outbound access or rate limits; the module fails over to the next source and the next run catches up |

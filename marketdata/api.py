@@ -255,11 +255,12 @@ class MarketData:
         return df[ACTION_COLS].sort_values(["symbol", "ex_date", "kind"], kind="stable").reset_index(drop=True)
 
     @_reads
-    def universe(self, kind: str, rules: dict) -> dict[str, list[str]]:
-        """bucket -> symbols on the view's day. live: market-cap buckets (rules: the app's filter block) from the newest cap snapshot on
-        or before the day; pit: the point-in-time liquidity membership (rules: PIT_RULES, see membership), symbols sorted."""
+    def universe(self, kind: str, rules: dict | None = None) -> dict[str, list[str]]:
+        """bucket -> symbols on the view's day. live: market-cap buckets (rules: default the config's liveBuckets) from the newest cap
+        snapshot on or before the day; pit: the point-in-time liquidity membership (rules: PIT_RULES, see membership), symbols sorted."""
         c = self._c
         if kind == "live":
+            rules = self._shared.cfg["liveBuckets"] if rules is None else rules
             if c.date is None:
                 return {b["name"]: [] for b in rules["capBuckets"]}
             caps = self._shared.store.caps(c.date)
@@ -300,6 +301,18 @@ class MarketData:
         last = dict(zip(idx.symbol, idx.last_bar, strict=True))
         index_last = {n: (v if isinstance(v := last.get(n), str) else None) for n in self._shared.cfg.get("indices", [])}
         return build_status(self._shared.store, self._shared.cfg, self._c.calendar, now, self.cut, index_last)
+
+
+def live_bucket_rules(cfg: dict | None = None) -> dict:
+    """The live cap buckets' rules (config liveBuckets: minInceptionDays and capBuckets of {name, minMarketCap, topN}, highest first),
+    checked when the config loads; a copy, so a caller can't change the config. cfg: a loaded config (default: load_config())."""
+    rules = (load_config() if cfg is None else cfg)["liveBuckets"]
+    return {"minInceptionDays": rules["minInceptionDays"], "capBuckets": [dict(b) for b in rules["capBuckets"]]}
+
+
+def live_bucket_names(cfg: dict | None = None) -> list[str]:
+    """The live cap buckets' names, highest first."""
+    return [b["name"] for b in live_bucket_rules(cfg)["capBuckets"]]
 
 
 def surveillance_lists(rows: pd.DataFrame, day: str) -> dict:

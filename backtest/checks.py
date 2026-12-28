@@ -5,7 +5,7 @@ repo root:
   python -m backtest.checks --scan    offline: calendar check and anomaly scan over the store's data -> backtest/data/
 
 The prices, dividends and the Nifty 50 TRI the backtest reads come from the market data store (backtest.data; python -m marketdata
-backfill and update fetch them, python -m marketdata import-tri FILE stores the TRI). Reads the store and app/config only; every output
+backfill and update fetch them, python -m marketdata import-tri FILE stores the TRI). Reads the store only; every output
 goes to backtest/data/. Exit codes: 0 ok, 1 failed, 3 input missing (run the upstream stage).
 """
 
@@ -124,7 +124,7 @@ def check() -> int:
         except MissingInput as e:
             print(f"checks: check ok (no market data store yet: {e}; run python -m marketdata backfill before --scan)")
             return cli.OK
-        live = md.universe("live", bt_data.live_rules(cfg["paths"]["appConfig"]))
+        live = md.universe("live")
         print(f"checks: check ok (universe {({b: len(live.get(b, [])) for b in names})})")
         return cli.OK
     except Exception as e:

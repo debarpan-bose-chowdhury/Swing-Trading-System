@@ -80,8 +80,15 @@ class _Context:
                   "count and the study yields no candidate", file=out or sys.stderr)
 
     def ports(self) -> dict:
-        return {"tunable": self.setup.tunable, "guard": self.setup.guard, "make_evaluator": self.setup.factory, "start": self.setup.start,
-                "folder": self.folder, "ledger": self.ledger(), "fingerprint": self.setup.fingerprint}
+        return {"tunable": self.setup.tunable, "guard": self.setup.guard, "make_evaluator": self.setup.factory, "overfitting": overfitting(),
+                "start": self.setup.start, "folder": self.folder, "ledger": self.ledger(), "fingerprint": self.setup.fingerprint}
+
+
+def overfitting():  # noqa: ANN201 - hpo.core.ports.OverfittingChecks
+    """The Evaluator's four overfitting checks (hpo.adapters.evaluator), loaded when a study runs: the CLI imports no adapter."""
+    from hpo.adapters.evaluator import overfitting as checks
+
+    return checks()
 
 
 def _again(args: argparse.Namespace, command: str) -> str:

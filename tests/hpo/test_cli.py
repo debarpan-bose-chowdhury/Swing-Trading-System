@@ -18,12 +18,12 @@ from unittest.mock import patch
 import pytest
 
 from backtest import data as bt_data
+from evaluator.api import CHECK_LABELS, GateResult
 from hpo import engines
 from hpo import run as cli
 from hpo.adapters.swing import ENGINE as SWING
 from hpo.adapters.swing import SwingTunable, check_overlays
 from hpo.core import runner
-from hpo.core.gate import CHECK_LABELS, GateResult
 from hpo.core.runner import study_spaces
 from hpo.core.store import TrialStore
 from hpo.core.study import load_study
@@ -261,9 +261,11 @@ class TestCliOnTheSyntheticWorld(CliWorld):
 
 # --- the fakes ---------------------------------------------------------------------------------------------------------
 def _checks(passed: bool) -> GateResult:
-    checks = {name: {"value": 1.0, "limit": 0.5, "rule": "at least", "passed": True, "reason": None} for name in CHECK_LABELS}
+    checks = {name: {"value": 1.0, "limit": 0.5, "rule": "at least", "label": label, "passed": True, "reason": None}
+              for name, label in CHECK_LABELS.items()}
     if not passed:
-        checks["plateau"] = {"value": 0.1, "limit": 0.8, "rule": "at least", "passed": False, "reason": "plateau share 0.1 is below 0.8"}
+        checks["plateau"] = {"value": 0.1, "limit": 0.8, "rule": "at least", "label": "plateau share", "passed": False,
+                             "reason": "plateau share 0.1 is below 0.8"}
     return GateResult(checks, passed)
 
 
@@ -315,7 +317,7 @@ def test_an_unknown_engine_is_refused_naming_the_known_ones(fake):
 
 
 def test_a_second_engine_runs_a_study_end_to_end(fake, monkeypatch):
-    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setattr(cli, "overfitting", _Gate)  # the Evaluator's checks, as the CLI asks for them
     monkeypatch.setitem(engines.ENGINES, "swing", "tests.hpo.nowhere:ENGINE")  # the CLI path must not touch the swing engine
     code, out, err = fake.call("run")
     assert (code, err) == (0, ""), err
@@ -330,7 +332,7 @@ def test_a_second_engine_runs_a_study_end_to_end(fake, monkeypatch):
 
 
 def test_an_engine_without_a_holdout_prints_no_command(fake, monkeypatch):
-    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setattr(cli, "overfitting", _Gate)  # the Evaluator's checks, as the CLI asks for them
     monkeypatch.setattr(fake.engine, "holdout_command", lambda spec, candidate, openings: None)
     code, out, err = fake.call("run")
     assert (code, err) == (0, "")
@@ -400,7 +402,7 @@ def test_holdout_command():
 
 @pytest.mark.parametrize("opened", [0, 1])
 def test_a_pass_writes_the_candidate_and_prints_the_holdout_command(fake, monkeypatch, opened):
-    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setattr(cli, "overfitting", _Gate)  # the Evaluator's checks, as the CLI asks for them
     fake.engine.guard = FakeGuard(opened=opened)
     code, out, err = fake.call("run")
     assert (code, err) == (0, "")
@@ -423,7 +425,7 @@ def runner_best(folder: Path) -> dict:
 
 
 def test_a_side_ledger_yields_no_candidate(fake, monkeypatch, tmp_path):
-    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setattr(cli, "overfitting", _Gate)  # the Evaluator's checks, as the CLI asks for them
     side = tmp_path / "side-tries.json"
     fake.folder.mkdir(parents=True)
     (fake.folder / "candidate.json").write_text("{}")  # a stale one
@@ -442,7 +444,7 @@ def test_a_side_ledger_yields_no_candidate(fake, monkeypatch, tmp_path):
 
 
 def test_gate_not_met_exits_3_and_removes_an_old_candidate(fake, monkeypatch):
-    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setattr(cli, "overfitting", _Gate)  # the Evaluator's checks, as the CLI asks for them
     assert fake.call("run")[0] == 0
     assert (fake.folder / "candidate.json").exists()
     monkeypatch.setattr(_Gate, "passed", False)
@@ -567,7 +569,7 @@ def test_resume_takes_more_tries_and_other_workers(fake, monkeypatch):
 
 
 def test_the_candidate_is_written_before_the_report(fake, monkeypatch):
-    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setattr(cli, "overfitting", _Gate)  # the Evaluator's checks, as the CLI asks for them
 
     def fail(*_):
         raise OSError("disk full")
@@ -585,7 +587,7 @@ def test_report_drops_the_candidate_once_the_gate_fails(fake, monkeypatch):
         def judge(self, **kw):
             return _checks(kw["n"] < 100)
 
-    monkeypatch.setattr(runner, "Gate", Deflated)
+    monkeypatch.setattr(cli, "overfitting", Deflated)  # the Evaluator's checks, as the CLI asks for them
     assert fake.call("run")[0] == 0
     assert (fake.folder / "candidate.json").exists()
     TryLedger(fake.ledger).add("fake", [f"other{i}" for i in range(100)])
@@ -598,7 +600,7 @@ def test_report_drops_the_candidate_once_the_gate_fails(fake, monkeypatch):
 
 
 def test_report_and_candidate_are_written_under_the_study_lock(fake, monkeypatch):
-    monkeypatch.setattr(runner, "Gate", _Gate)
+    monkeypatch.setattr(cli, "overfitting", _Gate)  # the Evaluator's checks, as the CLI asks for them
     held = []
 
     def watched(real):

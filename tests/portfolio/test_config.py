@@ -1,6 +1,7 @@
 """The portfolio's config: packaged defaults, an overlay with unknown keys refused, and the home."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -65,11 +66,25 @@ def test_a_named_file_outside_the_repo_the_home_and_the_overlay_folder_is_refuse
     assert config.load_config(over, env={"PORTFOLIO_HOME": str(tmp_path / "home")})["seedFile"].endswith("seed.csv")
 
 
+def test_the_seed_and_cash_flow_files_are_in_the_home_by_default(tmp_path):
+    """Your money data stays out of the repository: the packaged config leaves both files null, which means the home's."""
+    home = tmp_path / "home"
+    cfg = config.load_config(env={"PORTFOLIO_HOME": str(home)})
+    assert (cfg["seedFile"], cfg["cashFlowsFile"]) == (os.path.realpath(home / "seed_positions.csv"), os.path.realpath(home / "cash_flows.csv"))
+    assert cfg["costsFile"] == os.path.realpath(config.REPO / "portfolio/config/costs.json")
+    assert cfg["mail"]["recipients"] == []
+
+
 
 @pytest.mark.parametrize(
     ("body", "message"),
     [
         ({"costsFile": ""}, "config costsFile must be a file path"),
+        ({"costsFile": None}, "config costsFile must be a file path"),
+        ({"seedFile": ""}, r"config seedFile must be a file path or null \(its file in the home\)"),
+        ({"mail": {"smtpPort": 0}}, "config mail must hold smtpHost, smtpPort, sender, recipients"),
+        ({"mail": {"recipients": "me@example.com"}}, "config mail must hold"),
+        ({"mailFile": "app/config/live.json"}, "unknown config key 'mailFile'"),
         ({"syncAfter": "25:00"}, "config syncAfter must be HH:MM IST, got '25:00'"),
         ({"home": 7}, "config home must be null or a folder, got 7"),
         ({"broker": {"minCallGapSeconds": True}}, r"broker.minCallGapSeconds must be like 1.0"),

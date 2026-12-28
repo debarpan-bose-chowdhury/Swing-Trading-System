@@ -1,0 +1,14 @@
+{
+  "_comment": "The Evaluator's settings, their one place (Deba, 28 Dec 2026). evaluator: the figures' conventions (benchmark = the market data store's index name, whose total return index the live weekly stats and the backtest compare against; riskFreeRatePct an annual fraction; minObs the sessions below which a window is flagged LOW_SAMPLE; bearRegime the regime name the bear figures read). tax: the dated capital-gains schedule by sale date (each row in force from its date; the last row is today's rates) and confirmed (false marks every backtest report a DRAFT). pass: the backtest verdict's rolling windows (years, step) and the share of them a strategy must win. overfitting: the four limits HPO's best try must meet before the holdout opens. An estimate, not tax advice. Overlay: EVALUATOR_CONFIG, a JSON file whose keys replace these, block by block.",
+  "evaluator": { "benchmark": "NIFTY 50", "riskFreeRatePct": 0.055, "tradingDaysPerYear": 252, "minObs": 60, "bearRegime": "BEAR" },
+  "tax": {
+    "schedule": [
+      { "from": "2008-04-01", "stcgPct": 0.15, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.03 },
+      { "from": "2018-04-01", "stcgPct": 0.15, "ltcgPct": 0.1, "ltcgExemptionInr": 100000, "cessPct": 0.04 },
+      { "from": "2024-07-23", "stcgPct": 0.20, "ltcgPct": 0.125, "ltcgExemptionInr": 125000, "cessPct": 0.04 }
+    ],
+    "confirmed": true
+  },
+  "pass": { "windowYears": 3, "stepYears": 1, "windowPassShare": 0.6 },
+  "overfitting": { "pboMax": 0.2, "deflatedSharpeMin": 0.95, "retentionMin": 0.6, "plateauMin": 0.8 }
+}

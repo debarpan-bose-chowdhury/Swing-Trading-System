@@ -1,5 +1,5 @@
 """Angel One's charges as the portfolio's charge model. NSE delivery comes from the rates in the costs block of the file the
-config's costsFile names (app/config/costs.json: the one cost model, which the daily run and the backtest use too); every other segment
+config's costsFile names (portfolio/config/costs.json: the one cost model, which the daily run and the backtest use too); every other segment
 (BSE delivery, intraday, futures and options, currency, commodities) from the portfolio config's segmentCosts, Angel One's
 published rates, which add only what differs and take brokerage, SEBI, GST and DP from the costs block.
 The NSE delivery formula and the slippage of a simulated fill have their one home here (the portfolio imports nothing from

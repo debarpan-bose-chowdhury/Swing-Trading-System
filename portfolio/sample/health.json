@@ -1,0 +1,8 @@
+{
+  "startCashInr": 100000.0,
+  "fills": [
+    {"trade_date": "2026-01-05", "ticker": "AAA", "bucket": "LargeCap", "side": "BUY", "qty": 10, "price": 100.0, "charges": 1.5, "cash_delta": -1001.5},
+    {"trade_date": "2026-01-06", "ticker": "AAA", "bucket": "LargeCap", "side": "SELL", "qty": 10, "price": 110.0, "charges": 1.5, "cash_delta": 1098.5}
+  ],
+  "expect": {"cashInr": 100097.0, "held": {"AAA": 0}, "sellOpened": "2026-01-05"}
+}

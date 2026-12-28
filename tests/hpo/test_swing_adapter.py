@@ -223,7 +223,8 @@ def copy_code(to: Path, crlf: bool = False) -> Path:
 
 def test_code_hash_covers_what_scores_a_try_and_not_the_report():
     files = code_files(swing.REPO)
-    assert {"hpo/adapters/swing.py", "backtest/run.py", "backtest/tax.py", "backtest/dividends.py", "backtest/data.py", "marketdata/api.py",
+    assert {"hpo/adapters/swing.py", "backtest/run.py", "evaluator/core/tax.py", "evaluator/core/overfitting.py", "backtest/dividends.py",
+            "backtest/data.py", "marketdata/api.py",
             "backtest/engine/sdk_strategy.py", "strategy_sdk/runner.py", "strategy_sdk/core/pipeline.py"} <= set(files)
     assert not [name for name in files if name.startswith("examples/")]  # the strategy is outside: its folder fingerprint
     assert "hpo/core/report.py" not in files and "hpo/run.py" not in files
@@ -240,7 +241,7 @@ def test_code_hash_is_the_same_in_another_checkout_and_with_crlf(tmp_path):
 
 def test_code_hash_sees_a_comment_edit(tmp_path):
     root = copy_code(tmp_path)
-    with (root / "backtest/tax.py").open("a", encoding="utf-8") as f:
+    with (root / "evaluator/core/tax.py").open("a", encoding="utf-8") as f:
         f.write("# a comment\n")
     assert code_hash(root) != code_hash(swing.REPO)
 
@@ -479,7 +480,7 @@ class TestSwingAdapter(SwingWorld):
         root = copy_code(Path(other.name))
         with patch.object(swing, "REPO", root):
             self.assertEqual(call("report")[0], 0)  # the same code elsewhere
-            with (root / "backtest/tax.py").open("a", encoding="utf-8") as f:
+            with (root / "evaluator/core/tax.py").open("a", encoding="utf-8") as f:
                 f.write("# a comment\n")
             code, err = call("resume")
         self.assertEqual(code, 1)

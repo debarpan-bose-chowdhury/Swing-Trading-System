@@ -11,11 +11,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from marketdata.config import load_config
 from marketdata.core.calendar import rebalance_dates
 from marketdata.core.universe import (
     USABLE_GAP_DAYS,
     Membership,
     _recent_rows,
+    check_live_rules,
     live_buckets,
     pit_membership,
     scope_symbols,
@@ -434,3 +436,40 @@ class PitParityTests(unittest.TestCase):
                             columns=med["columns"])
         pd.testing.assert_frame_equal(trailing_median(p, days[::13], 50, 30), want)
         self.assertEqual(scope_symbols(p, 1, 40, 20, None), old["ported scope"])
+
+
+class LiveRulesConfigTests(unittest.TestCase):
+    """The live cap buckets' rules are market data's (config liveBuckets, moved from app/config/config.json's filter block): checked
+    strictly when the config loads, so a bad bucket is refused before any run reads the universe (N06)."""
+
+    def test_the_packaged_rules_are_the_three_buckets_highest_first(self):
+        from marketdata.api import live_bucket_names, live_bucket_rules
+
+        cfg = load_config(env={})
+        self.assertEqual(live_bucket_names(cfg), ["LargeCap", "MidCap", "SmallCap"])
+        rules = live_bucket_rules(cfg)
+        rules["capBuckets"][0]["topN"] = 1  # a copy: the config is left as it was
+        self.assertEqual(live_bucket_rules(cfg)["capBuckets"][0]["topN"], 50)
+
+    def test_a_bad_bucket_is_refused_naming_the_file_and_key(self):
+        rules = load_config(env={})["liveBuckets"]
+        first, *rest = rules["capBuckets"]
+        for change, message in (({"capBuckets": [{**first, "topN": 0}, *rest]}, r"liveBuckets.capBuckets\[0\].topN=0"),
+                                ({"capBuckets": [{**first, "topN": -5}, *rest]}, r"capBuckets\[0\].topN=-5"),
+                                ({"capBuckets": [first, {**rest[0], "minMarketCap": "5e11"}, rest[1]]}, r"capBuckets\[1\].minMarketCap='5e11'"),
+                                ({"capBuckets": [first, first, *rest]}, r"capBuckets\[1\].name='LargeCap'"),
+                                ({"capBuckets": []}, "capBuckets must be a list with at least one bucket"),
+                                ({"minInceptionDays": -1}, "liveBuckets.minInceptionDays=-1")):
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                check_live_rules(rules | change, "config.json: liveBuckets")
+        with self.assertRaisesRegex(ValueError, "liveBuckets: missing"):
+            check_live_rules(None, "config.json: liveBuckets")
+
+    def test_an_overlay_with_a_bad_bucket_is_refused_naming_its_file(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = Path(tmp) / "mine.json"
+            overlay.write_text(json.dumps({"liveBuckets": {"capBuckets": [{"name": "LargeCap", "minMarketCap": 1, "topN": 0}]}}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"mine.json: liveBuckets.capBuckets\[0\].topN=0"):
+                load_config(overlay, env={})

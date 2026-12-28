@@ -19,7 +19,7 @@ installs its own task.
 - `app/pyproject.toml` and `app/uv.lock`: `uv sync --project app` makes `app/.venv`, pinned to the portfolio's and risk's versions.
 - `python -m app schedule --install|--show|--remove` makes the three tasks at the hand-made ones' times (`app/adapters/schedule.py`),
   running `app\.venv\Scripts\python.exe -m app <stage>`.
-- `python -m app` is the Engine's command line; the HTTPS `/health` is `python -m app serve`.
+- `python -m app` is the Engine's command line; the HTTPS `/health` is `python -m app serve` (moved to the health layer as `python -m health serve`, doc/health/adr/0001).
 
 ## Consequences
 

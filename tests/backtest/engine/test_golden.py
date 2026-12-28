@@ -9,7 +9,7 @@ window for every size group where the old static cases used one per group, and t
 with moves-results: and lists each case's change.
 Regenerate them only in such a commit: per case its NAV rows and fills (as frames with their dtypes), reasons, warnings, dividends,
 write-offs, restarts, the inputs the case picked and, per session, a SHA-256 of the signal's canonical JSON. Its oldEngine block
-keeps the old engine's static run and the old report's figures on it (test_analyzer.py), which no new run can reproduce."""
+keeps the old engine's static run and the old report's figures on it (test_evaluator_parity.py), which no new run can reproduce."""
 
 import copy
 import json
@@ -295,7 +295,7 @@ class DelistGrace(Engine):
 class Wiring(Engine):
     def test_a_strategy_without_a_signal_executes_on_the_next_session(self):
         """A minimal strategy (no signal, no restarts attribute): its orders fill at the next session's open."""
-        from backtest.engine.strategy import Decision, Order
+        from backtest.engine.orders import Decision, Order
 
         class BuyOnce:
             name, version = "buy_once", "1"
@@ -330,7 +330,7 @@ class Wiring(Engine):
             name, version = "idle", "1"
 
             def on_session(self, view):
-                from backtest.engine.strategy import Decision
+                from backtest.engine.orders import Decision
                 return Decision([], {"date": view.asof, "cash": view.cash}, [])
 
         feed, cal = Feed(self.data), self.md.calendar()

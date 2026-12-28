@@ -44,7 +44,6 @@ first).
 import argparse
 import importlib.metadata
 import multiprocessing
-import os
 import platform
 import subprocess
 import sys
@@ -55,19 +54,20 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.report import evaluator
-from backtest import checks, config, diagnose, pit, surv_proxy, tax, workers, xcheck
+from backtest import checks, config, diagnose, pit, surv_proxy, workers, xcheck
 from backtest import data as bt_data
 from backtest import errors as cli
 from backtest import files as fileio
 from backtest.dividends import Dividends
-from backtest.engine import analyzer, clock, evaluation, loop, report, risk_facts
+from backtest.engine import clock, loop, report, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
+from backtest.engine.holdout import HoldoutError, holdout_of
 from backtest.engine.report import PRICE_BENCH_LABEL, TODAY_LABEL
 from backtest.engine.sdk_strategy import PitMarket, SdkStrategy
 from backtest.errors import Refused
+from evaluator import api as evaluator
 from marketdata.core.calendar import Calendar
 from portfolio.sim import SimLedger
 from strategy_sdk import api as sdk
@@ -130,16 +130,6 @@ def execution_models(cfg: dict, run: config.RunSetup) -> Models:
     # Circuit locks (ADR 9): no per-name band history is stored, so every name uses its bucket's default band.
     circuit = CircuitLock(dict(bands), lambda ticker: None) if bands else None
     return Models(run.costs, slippage, cap, circuit)
-
-
-def holdout_of(cfg: dict) -> evaluation.Holdout:
-    """The holdout at evaluation.holdoutFile, a path inside the working directory (the repository); one outside it is refused."""
-    ev = cfg["evaluation"]
-    here = os.path.realpath(os.getcwd())
-    full = os.path.realpath(os.path.join(here, ev["holdoutFile"]))
-    if not full.startswith(here + os.sep):
-        raise ValueError(f"evaluation.holdoutFile: {ev['holdoutFile']!r} is outside the repository")
-    return evaluation.Holdout(Path(os.path.relpath(full, here)), ev["holdoutDays"])
 
 
 def index_frame(md) -> pd.DataFrame:
@@ -363,6 +353,7 @@ class Outcome:
     has_dividends: bool
     bench_gaps: list[str] = field(default_factory=list)  # trading days the index had no row for (its previous close was carried)
     account_sha256: str = ""  # the SHA-256 of the account file the run was reviewed against
+    evaluator: dict = field(default_factory=evaluator.settings)  # the Evaluator's settings the figures and verdict are worked out on
 
 
 def simulate(plan: Plan, keep: list | None = None, data: pit.PitData | None = None, md=None) -> dict:
@@ -461,7 +452,7 @@ def _labels(o: Outcome) -> list[str]:
               (f"Owner restarts a drawdown cap locked at 0%: {len(r.restarts)} restart(s), each after {ra}+ sessions "
                "(not the live rule: live waits for a manual restartFrom)") if ra
               else "Live drawdown rule: a cap locked at 0% is never restarted (no manual restartFrom in a backtest)",
-              "Tax schedule confirmed" if cfg["tax"]["confirmed"] else "Tax schedule is a DRAFT until backtest.json tax.confirmed is true",
+              "Tax schedule confirmed" if o.evaluator["tax"]["confirmed"] else "Tax schedule is a DRAFT until evaluator/config.json tax.confirmed is true",
               "Surveillance: PROVISIONAL price-behaviour proxy" if cfg["surv"]["proxy"] else "Surveillance NOT modelled (entries allowed, nothing flagged)",
               f"Engine {ENGINE_VERSION}: NSE calendar sessions"
               + f"; cash rounded to paise {'per fill' if lg['paise'] else 'once a session'}; delisting grace "
@@ -488,7 +479,7 @@ def _labels(o: Outcome) -> list[str]:
     return labels
 
 
-def _holdout_block(o: Outcome, post: pd.Series, schedule: list[dict], days: int) -> dict:
+def _holdout_block(o: Outcome, post: pd.Series) -> dict:
     """Strategy post-tax CAGR on the holdout span against a taxed buy-and-hold of the benchmark bought with the strategy's post-tax
     value at the holdout start. excess None (fewer than two holdout values) counts as a failed holdout in the verdict."""
     p = o.plan
@@ -496,26 +487,21 @@ def _holdout_block(o: Outcome, post: pd.Series, schedule: list[dict], days: int)
     block = {"start": p.holdout_start, "opening": p.opening, "reason": p.reason, "span": [w.index[0], w.index[-1]] if len(w) else None,
              "cagr": None, "benchCagr": None, "excess": None}
     if len(w) >= 2:
-        b = tax.buy_and_hold_after_tax(o.bench, w.index[0], w.index[-1], schedule, capital=float(w.iloc[0]))
-        cs, cb = analyzer.cagr(w, days), analyzer.cagr(b, days)
-        block.update(cagr=evaluator.num(cs) if cs is not None else None, benchCagr=evaluator.num(cb) if cb is not None else None,
-                     excess=evaluator.num(cs - cb) if cs is not None and cb is not None else None)
+        block.update(evaluator.versus_taxed_benchmark(w, o.bench, o.evaluator))
     return block
 
 
 def build_result(o: Outcome) -> dict:
-    """The run's report (backtest.engine.report.build, schemaVersion 2): the runner computes the tax, the post-tax curve, the rolling
-    windows, the holdout block and the verdict; the report formats them with the manifest, labels, metrics, curves, fills and trades."""
-    cfg, r, plan = o.plan.cfg, o.result, o.plan
+    """The run's report (backtest.engine.report.build, schemaVersion 2): the Evaluator (evaluator.api) works out the tax (STT added
+    back, at the run's own STT rate), the post-tax curve, the rolling windows, the holdout's figures and the verdict; the report formats
+    them with the manifest, labels, metrics, curves, fills and trades."""
+    cfg, r, plan, ecfg = o.plan.cfg, o.result, o.plan, o.evaluator
     nav, fills = r.nav, r.fills
-    live = config.live_settings()  # the evaluator's risk-free rate and days per year: live.json's
-    rf, days, capital, schedule = live["evaluator"]["riskFreeRatePct"], evaluator.days_of(live), cfg["capital"]["inr"], cfg["tax"]["schedule"]
-    taxes = tax.assess(tax.lots(fills), schedule)
-    post = tax.post_tax_curve(nav, taxes)
+    taxes = evaluator.tax_by_year(fills, stt_pct=o.run.costs["sttPct"], cfg=ecfg)
+    post = evaluator.post_tax_curve(nav, taxes)
     start, end = str(nav.date.iloc[0]), str(nav.date.iloc[-1])
-    ev = cfg["evaluation"]
-    win = evaluation.windows(post[post.index < plan.holdout_start], o.bench, schedule, ev["windowYears"], ev["stepYears"], days=days)
-    hold = _holdout_block(o, post, schedule, days) if plan.opened else "not opened"
+    win = evaluator.windows(post[post.index < plan.holdout_start], o.bench, ecfg)
+    hold = _holdout_block(o, post) if plan.opened else "not opened"
     excess = None if not plan.opened else (hold["excess"] if hold["excess"] is not None else 0.0)
     manifest = {"gitCommit": git_commit(), "configHash": config.config_hash(cfg, o.run, o.account_sha256),
                 "dataHash": o.data_hash, "account": {"path": cfg["account"], "sha256": o.account_sha256},
@@ -524,10 +510,10 @@ def build_result(o: Outcome) -> dict:
                 "python": platform.python_version(), "packages": {p: _version(p) for p in PACKAGES}, "start": start, "end": end,
                 "wallSeconds": None}
     strategy = {"settingsFile": o.run.settings_file, "fingerprint": o.run.loaded.fingerprint, "params": o.run.params}
-    return report.build(r, config={"backtest": cfg, "strategy": strategy, "costs": o.run.costs}, manifest=manifest, labels=_labels(o),
-                        taxes=taxes, post_tax=post, bench=o.bench, bench_kind=o.bench_kind, windows_df=win,
-                        verdict=evaluation.verdict(win, excess, ev["windowPassShare"]), holdout=hold, holdout_start=plan.holdout_start,
-                        rf=rf, days=days, capital=capital, extra_warnings={f"INDEX_ROW_ON_CLOSED_DAY:{d}": 1 for d in o.calendar_closed})
+    return report.build(r, config={"backtest": cfg, "strategy": strategy, "costs": o.run.costs, "evaluator": ecfg}, manifest=manifest,
+                        labels=_labels(o), taxes=taxes, post_tax=post, bench=o.bench, bench_kind=o.bench_kind, windows_df=win,
+                        verdict=evaluator.verdict(win, excess, ecfg), holdout=hold, holdout_start=plan.holdout_start,
+                        capital=cfg["capital"]["inr"], extra_warnings={f"INDEX_ROW_ON_CLOSED_DAY:{d}": 1 for d in o.calendar_closed})
 
 
 def write(cfg: dict, result: dict, suffix: str = "") -> Path:
@@ -704,8 +690,8 @@ def check(overlays=(), sets=(), strategy: str | None = None, account: str | None
         run_setup = config.setup(cfg)
         md = bt_data.open_market()
         plan = validate(cfg, start, end, md=md)  # --start and --end as the run would check them
-        if not cfg["tax"]["confirmed"]:
-            notes.append("tax schedule is a draft: set tax.confirmed once you have verified it")
+        if not evaluator.settings()["tax"]["confirmed"]:
+            notes.append("tax schedule is a draft: set tax.confirmed in evaluator/config.json once you have verified it")
         hs, pinned = holdout_of(cfg).peek_start(plan.data_end)
         notes.append(f"holdout from {hs} ({'pinned in' if pinned else 'not pinned yet; the first run pins it in'} "
                      f"{cfg['evaluation']['holdoutFile']}); runs without --open-holdout end on {bt_data.day_before(hs)}")
@@ -779,7 +765,7 @@ def main(argv: list[str] | None = None) -> int:
     except bt_data.MissingInput as e:
         print(f"run: {e}", file=sys.stderr)
         return cli.GATE
-    except (Refused, evaluation.HoldoutError) as e:
+    except (Refused, HoldoutError) as e:
         print(f"run: {e}", file=sys.stderr)
         return cli.FAILED
     except Exception as e:
