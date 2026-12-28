@@ -52,5 +52,5 @@ def broker_secrets(env: Mapping[str, str] | None = None) -> dict[str, str]:
     missing = [n for n in BROKER_SECRETS if unset(found.get(n))]
     if missing:
         raise ValueError(f"missing or placeholder secrets: {', '.join(missing)} (set them in the environment or the credentials file "
-                         "PORTFOLIO_CREDENTIALS or MARKETDATA_CREDENTIALS names)")
+                         "MARKETDATA_CREDENTIALS names, else marketdata/credentials.env)")
     return {n: found[n].strip() for n in BROKER_SECRETS}
