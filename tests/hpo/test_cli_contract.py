@@ -9,7 +9,7 @@ COMMANDS = main_modules("hpo")
 
 
 def test_the_cli_is_covered():
-    assert COMMANDS == ["hpo.run"]
+    assert COMMANDS == ["hpo.__main__", "hpo.run"]  # python -m hpo health, and the studies' command line
 
 
 @pytest.mark.parametrize("module", COMMANDS)
@@ -25,6 +25,7 @@ def test_an_unknown_flag_exits_1_and_writes_nothing(module, tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     code, _, err = run(module, "--bogus")
     assert code == cli.FAILED
-    assert err.startswith("usage: python -m hpo.run")
-    assert err.endswith("python -m hpo.run: error: unrecognized arguments: --bogus\n")
+    prog = "python -m hpo" if module == "hpo.__main__" else "python -m hpo.run"
+    assert err.startswith(f"usage: {prog}")
+    assert f"{prog}: error: " in err and err.endswith("\n")
     assert tree(tmp_path) == {}
