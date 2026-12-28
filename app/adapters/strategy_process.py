@@ -1,4 +1,4 @@
-"""The strategy's side of a session (app.live.session): a process of its own that loads one strategy, runs its session and gives the
+"""The strategy's side of a session (app.adapters.session): a process of its own that loads one strategy, runs its session and gives the
 decision back as data. The strategy's code runs here and nowhere else in the daily run, so nothing it changes in memory reaches the
 review, the signal files or the record, and ending this process (os._exit, a crash, a hang) is that strategy's failed day.
 
@@ -20,12 +20,13 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import BinaryIO
 
-from app.live import processes
+from app.adapters import processes
 from strategy_sdk import api as sdk
-from strategy_sdk.core.errors import SettingsInvalid, StrategyCheckFailed, StrategyInvalid
+from strategy_sdk.api import SettingsInvalid, StrategyCheckFailed, StrategyInvalid
 
 READS = ("panel", "bars", "index_closes", "universe", "symbols", "first_day")  # strategy_sdk.core.context.MarketPort, whole
 LENGTH = struct.Struct("<Q")
+MAX_MESSAGE = 16 * 1024**2  # bytes: what this process sends is a read or a decision, a few kB; a longer one is no message of ours
 
 
 @dataclass(frozen=True)
@@ -45,12 +46,15 @@ def send(stream: BinaryIO, body: bytes) -> None:
     stream.flush()
 
 
-def receive(stream: BinaryIO) -> bytes | None:
-    """The next message, None when the other side is gone (a message cut short too)."""
+def receive(stream: BinaryIO, limit: int | None = None) -> bytes | None:
+    """The next message, None when the other side is gone (a message cut short too). limit: the most bytes a message may hold (the
+    run reads this process's messages with MAX_MESSAGE); ValueError for a longer one, which is never read into memory."""
     head = stream.read(LENGTH.size)
     if len(head) < LENGTH.size:
         return None
     size = LENGTH.unpack(head)[0]
+    if limit is not None and size > limit:
+        raise ValueError(f"a message of {size} bytes, over the {limit}-byte limit")
     body = stream.read(size)
     return body if len(body) == size else None
 
@@ -142,6 +146,11 @@ def session(pipe: Pipe, strategy: sdk.Strategy, task: dict) -> None:
 
 def main() -> None:
     processes.die_with_parent()
+    try:
+        processes.no_writes()  # before the strategy's code is loaded: it never runs with the right to write the run's files
+    except OSError as e:
+        sys.stderr.write(f"strategy process: {e}\n")
+        os._exit(1)  # the run sees a load that ended with its process: that portfolio's failed day
     source, sink = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb")
     nothing = os.open(os.devnull, os.O_RDONLY)
     os.dup2(nothing, 0)

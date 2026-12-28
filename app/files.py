@@ -10,24 +10,28 @@ from typing import Any
 import pandas as pd
 
 from app import fileio
+from app.core.home import VARIABLE
 
 
 def safe_path(path: str | Path) -> Path:
-    """Resolve path and require it to stay inside the working directory (/app in the container)."""
+    """Resolve path and require it to stay inside the working directory (the repository, /app in the container) or ENGINE_HOME (the
+    Engine's own folder, app.core.home; only an absolute value counts: load_config refuses any other)."""
     base = os.path.realpath(os.getcwd())
     full = os.path.realpath(os.path.join(base, path))
-    if os.path.commonpath([full, base]) != base:
-        raise ValueError(f"path escapes the working directory: {path}")
+    home = os.environ.get(VARIABLE, "")
+    roots = [base, *([os.path.realpath(home)] if os.path.isabs(home) else [])]
+    if not any(os.path.commonpath([full, root]) == root for root in roots):
+        raise ValueError(f"path escapes the working directory and {VARIABLE}: {path}")
     return Path(full)
 
 
 def write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
-    """Write df as CSV, without the index, atomically (app.fileio), to a path inside the working directory."""
+    """Write df as CSV, without the index, atomically (app.fileio), to a path safe_path allows."""
     fileio.write_text_atomic(safe_path(path), df.to_csv(index=False, **kw))
 
 
 def write_json(path: Path, obj) -> None:
-    """Write obj as indented JSON, atomically (app.fileio), to a path inside the working directory."""
+    """Write obj as indented JSON, atomically (app.fileio), to a path safe_path allows."""
     fileio.write_text_atomic(safe_path(path), json.dumps(obj, indent=2))
 
 

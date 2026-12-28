@@ -12,12 +12,10 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
-from marketdata import config
-from marketdata.api import COMPAT_COLS, MarketData
-from marketdata.core.calendar import Calendar as Calendar
-from marketdata.core.calendar import rebalance_dates as rebalance_dates
-from marketdata.errors import Busy as Busy
-from marketdata.errors import session_span
+from marketdata.api import COMPAT_COLS, MarketData, load_config, session_span
+from marketdata.api import Busy as Busy
+from marketdata.api import Calendar as Calendar
+from marketdata.api import rebalance_dates as rebalance_dates
 
 COLS = list(COMPAT_COLS)  # today's price row columns: Ticker, Date, Open, High, Low, Close, AdjClose, Volume
 INDEX_NAMES = {"^NSEI": "NIFTY 50", "^NSEBANK": "NIFTY BANK", "^BSESN": "SENSEX"}  # an app config's index key -> the store's name
@@ -32,7 +30,7 @@ class NoStore(Exception):
 def open_market() -> MarketData:
     """The process's MarketData (MARKETDATA_HOME, else marketdata's config), read-only. It holds no connection between calls. No store
     there raises NoStore."""
-    cfg = config.load_config()
+    cfg = load_config()
     try:
         return MarketData.open(cfg=cfg)
     except FileNotFoundError as e:  # with the config loaded, only the store file can be missing
@@ -50,7 +48,7 @@ def busy_as(gate: type[Exception]) -> Iterator[None]:
 
 def check_config() -> dict:
     """marketdata's config, loaded (a stage's --check: no store is opened)."""
-    return config.load_config()
+    return load_config()
 
 
 def calendar(md: MarketData) -> Calendar:

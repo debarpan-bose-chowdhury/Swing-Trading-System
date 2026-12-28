@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from app.fileio import write_text_atomic
-from app.shared.files import safe_path
+from app.files import safe_path
 
 TRAIL_COLUMNS = (  # (field in the trail, column heading); verdict is added from the review
     ("ticker", "Stock"), ("group", "Group"), ("universe", "Universe"), ("held_qty", "Held"), ("price", "Price"), ("score", "Score"),

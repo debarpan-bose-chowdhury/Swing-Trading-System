@@ -1,15 +1,15 @@
 """Runs the daily run in a process of its own, so a run whose process ends before the run did is never reported as done.
 
 A process that ends early can't say so: a crash of the interpreter or a library, or someone ending it. (A strategy's os._exit(0) did
-it too, before each strategy had a process of its own, app.live.session.) Task Scheduler then saw exit 0, with no signal file,
-digest or message. So `python -m app.live.run` starts a second Python (the work) and only waits for it. The work ends with FINISHED
+it too, before each strategy had a process of its own, app.adapters.session.) Task Scheduler then saw exit 0, with no signal file,
+digest or message. So `python -m app.services.run` starts a second Python (the work) and only waits for it. The work ends with FINISHED
 + its exit code, which it does only after the stage runner is through; the parent takes FINISHED off again. The code alone proves
 nothing (os._exit(100) read as done), so the work also writes it into a file only the parent named, at that same point, and the two
 must agree. Anything else means the work ended without finishing: the parent logs it, writes the failed status, sends the digest and
 exits 1 (`--check` only says so). What was written stays, the day has no finished_<asOf>.json, and the next run of the day does the
 rest.
 
-The work never outlives the parent, or it would hold the run lock while the next try finds it busy (app.live.processes).
+The work never outlives the parent, or it would hold the run lock while the next try finds it busy (app.adapters.processes).
 """
 
 import logging
@@ -22,21 +22,21 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from app import stage
+from app.adapters import processes
 from app.cli import FAILED, OK, TABLE
 from app.fileio import write_text_atomic
-from app.live import processes
-from app.live.common import COMPONENT, Report, load_config, risk_dir
+from app.services import stage
+from app.services.common import COMPONENT, Report, load_config, risk_dir
 
 FINISHED = 100  # the work's exit code is this plus a code of app.cli.TABLE; no code Python or Windows ends a process with is in 100-103
 DONE_FILE = "LIVE_RUN_DONE_FILE"  # the environment variable that names the file
-WORK = (sys.executable, "-c", "from app.live import run; run.work()")
+WORK = (sys.executable, "-c", "from app.services import run; run.work()")
 
 log = logging.getLogger(__name__)
 
 
 def supervise(argv: Sequence[str] | None = None, work: Sequence[str] = WORK) -> int:
-    """The exit code of `python -m app.live.run argv`, run by the command work (its arguments follow). A usage error or --help ends
+    """The exit code of `python -m app.services.run argv`, run by the command work (its arguments follow). A usage error or --help ends
     here, before a second process starts."""
     argv = list(sys.argv[1:] if argv is None else argv)
     args = stage.arguments(COMPONENT, "run", argv)

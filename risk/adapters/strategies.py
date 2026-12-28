@@ -2,7 +2,7 @@
 (the code check compares them before a run), and whether each entry loads as the daily run will load it. The fingerprint only
 hashes the folder in STRATEGY_HOME. The entry check runs strategy code: it loads each strategy with its settings in the accept
 process itself (the SDK imports the strategy's module and runs its __init__), with RISK_HOME set. The daily run, by contrast, runs
-strategy code only in a separate process without RISK_HOME (app/live/session.py, ADR 0014)."""
+strategy code only in a separate process without RISK_HOME (app/adapters/session.py, ADR 0014)."""
 
 from collections.abc import Iterable, Mapping
 

@@ -7,12 +7,11 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
-from app.live.common import CARRY_OVER_DAYS, risk_dir
-from app.shared import record
-from app.shared.clock import is_date
-from app.shared.files import read_json_or_none
+from app.adapters import record
+from app.core.clock import is_date
+from app.files import read_json_or_none
+from app.services.common import CARRY_OVER_DAYS, risk_dir
 from portfolio import api as portfolio_api
-from portfolio.adapters.marketdata import StoreActions
 from portfolio.api import Book, action_grace_days
 
 
@@ -64,4 +63,4 @@ def apply(cfg: dict, md, asof: str, run_id: str, warn: Callable[[str], None], na
     carry = carry_over_days(cfg)
     orders = pending(folder, asof, carry)
     with record.open_record(name, readonly=False) as rec:
-        return portfolio_api.simulate(rec, StoreActions(md, name), asof, run_id, orders, cfg["costs"], carry, action_grace_days(), warn)
+        return portfolio_api.simulate(rec, portfolio_api.store_actions(md, name), asof, run_id, orders, cfg["costs"], carry, action_grace_days(), warn)

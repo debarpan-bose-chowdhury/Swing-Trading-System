@@ -80,7 +80,7 @@ def repo_config() -> dict:
 
 class PitStore:
     """A store over a PitData as known on `asof` (the whole history up to it), as the shadow's Open read
-    (app.shared.market.history) reads one."""
+    (app.adapters.market.history) reads one."""
 
     def __init__(self, data: pit.PitData):
         self.data, self.asof = data, None
@@ -92,7 +92,7 @@ class PitStore:
         return pd.DataFrame(columns=COLS) if df is None else df.iloc[:self.data.cut(key, self.asof)]
 
     def as_of(self, asof: str) -> "PitStore":
-        """The store as known on asof, for app.shared.market.history (the shadow's Open read)."""
+        """The store as known on asof, for app.adapters.market.history (the shadow's Open read)."""
         self.asof = asof
         return self
 

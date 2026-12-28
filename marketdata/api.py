@@ -36,13 +36,14 @@ import numpy as np
 import pandas as pd
 
 from marketdata import config
+from marketdata.config import load_config  # noqa: F401 - public: marketdata's checked config (a caller's --check)
 from marketdata.core.adjust import Mode
-from marketdata.core.calendar import IST, Calendar
+from marketdata.core.calendar import IST, Calendar, rebalance_dates  # noqa: F401 - public: the calendar and its rebalance days
 from marketdata.core.models import CONTRACT_KINDS  # their bars and panels carry open_interest
 from marketdata.core.models import check_iso as _iso
 from marketdata.core.models import check_kind as _kind
 from marketdata.core.universe import Membership, live_buckets
-from marketdata.errors import Busy  # noqa: F401 - public: a read the update holds past lock.readerWaitSeconds raises it
+from marketdata.errors import Busy, session_span  # noqa: F401 - public: what a read raises when the update holds the store, a session list in words
 from marketdata.read.checks import earlier as _earlier
 from marketdata.read.checks import mode as _mode
 from marketdata.read.checks import pit_rules as _pit_rules

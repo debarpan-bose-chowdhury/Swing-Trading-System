@@ -185,11 +185,11 @@ for `momentum_rotation`.
 
 ## 9. The daily run
 
-`python -m app.live.run` (21:45 IST): the gate (market data, portfolio sync, accepted account, unchanged code), then for the live
+`python -m app.services.run` (21:45 IST): the gate (market data, portfolio sync, accepted account, unchanged code), then for the live
 strategy, its shadow and each paper entry: one session, the risk manager's review, the signal file, the portfolio record. Each
 strategy's schedule decides whether it runs and rebalances that day. The signal file carries the plan, the facts, every check, the
 trail, the step durations and the risk manager's verdicts. The run then writes one HTML page for the day,
-`app\data\risk\reports\report_<day>.html` (`app.report.daily`): for each portfolio the plan, the facts, the orders with each
+`app\data\risk\reports\report_<day>.html` (`app.adapters.page`): for each portfolio the plan, the facts, the orders with each
 verdict, the trail of every stock, the checks, the warnings and the step durations. The email gives the run time against the
 5-minute budget, the counts, any failed check and the page's name.
 

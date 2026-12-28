@@ -1,7 +1,7 @@
 """The live signal file, built from the strategy's part and the risk manager's review (the risk manager's own figures in it come from
 risk.api.risk_figures, which the backtest loop uses too):
 
-- reviewed: the live signal file, schema 3: the strategy's part (app.live.run.strategy_signal: the session's plan, checks, trail,
+- reviewed: the live signal file, schema 3: the strategy's part (app.services.run.strategy_signal: the session's plan, checks, trail,
   step durations and facts, its orders priced at the close, the holdings and the NAV) with the review's orders as its actions
   (approved and trimmed strategy orders and the risk manager's own sells, RISK_* reasons, in the review's order) plus `verdicts`,
   `riskSells`, `limits` and the accepted `account` (version and sha256).
@@ -10,11 +10,7 @@ risk.api.risk_figures, which the backtest loop uses too):
 import json
 from collections.abc import Mapping
 
-from risk.api import risk_figures
-from risk.core.account import Account
-from risk.core.checks import FALLBACK_BUCKET
-from risk.core.manager import Review
-from risk.core.ports import Facts
+from risk.api import FALLBACK_BUCKET, Account, Facts, Review, risk_figures
 
 SCHEMA_VERSION = 3
 

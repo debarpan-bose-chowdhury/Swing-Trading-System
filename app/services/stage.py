@@ -12,16 +12,26 @@ import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 from app import fileio
 from app.cli import FAILED, Busy, Gate, exit_code, parser
+from app.core.clock import IST
+from app.core.home import LOGS as HOME_LOGS
+from app.core.home import resolve_home
 from portfolio.api import Busy as RecordBusy  # the standalone portfolio's own Busy (ADR portfolio-0011)
 
-IST = timezone(timedelta(hours=5, minutes=30))  # India has no DST
 FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
-LOGS = Path("app/data/logs")  # where a stage logs until its config is read (live.json names this folder for every stage)
+
+
+def early_logs() -> Path | None:
+    """Where a stage logs until its config is read: ENGINE_HOME/logs, the folder the config names for every stage; None (the console
+    only) while ENGINE_HOME is unset or refused, which the config's load then reports."""
+    try:
+        return resolve_home() / HOME_LOGS
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -102,7 +112,7 @@ def check_stage(component: Component, stage: str, check_config: Callable[[dict, 
 def arguments(component: Component, stage: str, argv: list[str] | None = None,
               extra_args: Callable[[argparse.ArgumentParser], None] | None = None) -> argparse.Namespace:
     """argv parsed with the flags every stage of the package has and the stage's own (extra_args); a usage error exits 1, --help 0."""
-    p = parser(f"app.{component.name}.{stage}")
+    p = parser(f"python -m app {stage}")
     p.add_argument("--check", action="store_true", help="check the config and the stage's inputs only: no network, lock, log file or writes")
     if component.force:
         p.add_argument("--force", action="store_true", help="supersede the output this run would otherwise leave alone")
@@ -123,7 +133,7 @@ def run_stage(component: Component, stage: str, run: Callable, argv: list[str] |
 
     now = datetime.now(IST)
     reading = bool(read_only and read_only(args))
-    log = _logger(component, stage, now, None if reading else LOGS)
+    log = _logger(component, stage, now, None if reading else early_logs())
     try:
         cfg = component.load_config(stage)
     except Exception as e:
@@ -172,7 +182,7 @@ def report_failure(component: Component, stage: str, report: object) -> None:
 
 
 def _finish(component: Component, cfg: dict, report: object, log: logging.Logger) -> None:
-    from app.shared import mailer  # local import keeps smtplib out of the other modules
+    from app.adapters import mailer  # local import keeps smtplib out of the other modules
 
     now = datetime.now(IST)
     component.finish(cfg, report, now)
@@ -183,7 +193,7 @@ def _mail_invalid_config(component: Component, stage: str, now: datetime, log: l
     """A failed digest for a config that does not load, when the file still has a mail block."""
     if component.report is None:
         return
-    from app.shared import mailer
+    from app.adapters import mailer
 
     try:
         raw = fileio.read_json(component.config_file())

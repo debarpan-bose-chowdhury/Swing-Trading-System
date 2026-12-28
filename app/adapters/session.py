@@ -1,11 +1,12 @@
-"""One portfolio's strategy in a process of its own (app.live.strategy_process), seen from the daily run: started and loaded when the run
+"""One portfolio's strategy in a process of its own (app.adapters.strategy_process), seen from the daily run: started and loaded when the run
 reads the account, asked for one session, then ended with every process it started.
 
 The run's side holds the money's part (the account, the book, the review, the record) and never runs a line of the strategy. It answers
 the strategy's reads from the day's one market port, and takes the decision as JSON, checked here field by field (decision_of) before the
 review sees it: a strategy can only propose. A session that runs past its limit, ends its process or answers what is no decision is a
-failed check (SESSION_ERROR), so the risk manager's sells still go out. What a process of the same user can still do is write files:
-doc/risk/architecture.md section 11."""
+failed check (SESSION_ERROR), so the risk manager's sells still go out. The process sees only the environment Python and the system need
+(ALLOWED: no secret, no record's folder), commits at most processes.MEMORY_LIMIT and, on Windows, runs at the low integrity level, so it
+can read but not write the user's files (processes.no_writes; doc/app/architecture.md, the strategy's process)."""
 
 import contextlib
 import copyreg
@@ -28,17 +29,17 @@ from pathlib import Path
 from time import perf_counter
 from types import MappingProxyType
 
-from app.live import processes
-from app.live.strategy_process import READS, Held, read_only, receive, send
+from app.adapters import processes
+from app.adapters.strategy_process import MAX_MESSAGE, READS, Held, read_only, receive, send
 from strategy_sdk import api as sdk
-from strategy_sdk.core.errors import LookaheadRefused, StateInvalid, StrategyCheckFailed, StrategyInvalid
-from strategy_sdk.core.state import StrategyState
-from strategy_sdk.core.types import Check, Decision, Order, RunPlan
+from strategy_sdk.api import Check, Decision, LookaheadRefused, Order, RunPlan, StateInvalid, StrategyCheckFailed, StrategyInvalid, StrategyState
 
 ROOT = Path(__file__).resolve().parents[2]
-COMMAND = (sys.executable, "-c", "from app.live import strategy_process; strategy_process.main()")
-# not for a strategy: the secrets, and where the records are kept
-HIDDEN = ("ANGEL_", "SMTP_", "RISK_HOME", "PORTFOLIO_", "MARKETDATA_")
+COMMAND = (sys.executable, "-c", "from app.adapters import strategy_process; strategy_process.main()")
+# all a strategy's process sees of the run's environment: what Python and the system need to start (no secret, no home of a record)
+ALLOWED = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+                     "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+                     "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH", "VIRTUAL_ENV"})
 LOAD_LIMIT_S = 300  # to start Python and load the strategy: 2 s, but 20 s and more on a throttled machine; only a hang gets here
 TICK_S = 0.25  # the run waits in short steps, so it sees the operator's Ctrl-C at once (Windows included)
 
@@ -70,7 +71,7 @@ class StrategyProcess:
         self._again = (strategy, home, settings, where, fingerprint)
         self._version: str | None = None
         self._closed = False
-        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(HIDDEN)}
+        env = {k: v for k, v in os.environ.items() if k.upper() in ALLOWED}
         env["PYTHONPATH"] = os.pathsep.join(p for p in (str(ROOT), env.get("PYTHONPATH")) if p)
         # its own process group: the operator's Ctrl-C reaches the run, which ends this one
         own = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
@@ -149,7 +150,7 @@ class StrategyProcess:
             body: bytes | None = b""
             while body is not None and not self._closed:
                 try:
-                    body = receive(stream)
+                    body = receive(stream, MAX_MESSAGE)
                 except (OSError, ValueError, OverflowError, MemoryError):  # a length that is none: the strategy wrote to the pipe itself
                     body = None
                 while not self._closed:

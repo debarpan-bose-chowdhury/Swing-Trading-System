@@ -17,7 +17,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 # The docs that describe the repo as it is, whose claims about the shipped files must hold too.
 # ADRs and doc/backtest/history.md are records as written.
-DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/backtest/guide.md", "doc/backtest/architecture.md",
+DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "doc/app/guide.md", "doc/app/architecture.md",
+        "doc/backtest/guide.md", "doc/backtest/architecture.md",
         "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/portfolio/guide.md",
         "doc/portfolio/architecture.md", "doc/risk/guide.md", "doc/risk/architecture.md", "doc/strategy_sdk/guide.md",
         "doc/news/guide.md", "doc/news/architecture.md",
@@ -116,7 +117,7 @@ def test_doc_claims_catch_what_they_check():
     bad = ['`live.json` ships with `"placeholders": true`', "verified; 635 tests pass", "`nse_calendar.json` ships empty",
            "python -m unittest discover -s tests", "python -m app.nosuch", "uv run --project nosuch python -m backtest.run",
            "`uv run pytest -m slow`", "`uv run --project backtest pytest -c backtest/nosuch.toml tests/backtest`",
-           "`backtest.run.prepare`", "`app.stage.Component.nosuch`"]
+           "`backtest.run.prepare`", "`app.services.stage.Component.nosuch`"]
     assert [len(_claims("x", 1, line)) > 0 for line in bad] == [True] * len(bad)
     good = ["`backtest.run.validate`", "`app.fileio.read_json`", "`backtest.json`", "`app.cli`",
             '"ships with" values', "uv run --project hpo pytest -c hpo/pyproject.toml tests/hpo"]
@@ -312,8 +313,9 @@ def test_layers():
 def test_layers_catch_what_they_check():
     """Each layer rule fires on an import that breaks it, and a permitted import passes."""
     bad = [("app/x.py", "from backtest import run"), ("app/x.py", "import hpo.core"), ("backtest/x.py", "from hpo.core import files"),
-           ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.shared import market"), ("marketdata/x.py", "import backtest"),
-           ("portfolio/x.py", "from app.shared import market"), ("portfolio/x.py", "import backtest.run"), ("portfolio/x.py", "from app.analyst import costs"),
+           ("app/cli.py", "import pandas"), ("marketdata/x.py", "from app.adapters import market"), ("marketdata/x.py", "import backtest"),
+           ("portfolio/x.py", "from app.adapters import market"), ("portfolio/x.py", "import backtest.run"),
+           ("portfolio/x.py", "from app.analyst import costs"),
            ("portfolio/x.py", "from app import cli, fileio"), ("portfolio/x.py", "from app.cli import Busy"), ("marketdata/x.py", "from app import shared"),
            ("portfolio/x.py", "from marketdata.errors import Busy"), ("portfolio/x.py", "from marketdata.services import schedule"),
            ("app/x.py", "from portfolio.store import replay"), ("app/x.py", "from portfolio import config"),
@@ -321,11 +323,11 @@ def test_layers_catch_what_they_check():
            ("risk/x.py", "from hpo.core import files"), ("risk/x.py", "from portfolio.store.sqlite import SqliteStore"),
            ("risk/x.py", "from marketdata.storage import lock"), ("backtest/x.py", "from risk import api"),
            ("backtest/x.py", "import risk.adapters.portfolio"), ("backtest/x.py", "from app import cli"),
-           ("hpo/x.py", "from app import cli"), ("backtest/x.py", "from app.shared import market"), ("news/x.py", "from marketdata.api import MarketData"),
+           ("hpo/x.py", "from app import cli"), ("backtest/x.py", "from app.adapters import market"), ("news/x.py", "from marketdata.api import MarketData"),
            ("app/x.py", "import news.api"), ("marketdata/read/x.py", "from news.api import verify"),
            ("marketdata/services/x.py", "from news.core.judge import judge")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
-    good = [("app/x.py", "from app.shared import market"), ("backtest/x.py", "from app.report import evaluator"), ("hpo/x.py", "import backtest.run"),
+    good = [("app/x.py", "from app.adapters import market"), ("backtest/x.py", "from app.report import evaluator"), ("hpo/x.py", "import backtest.run"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
             ("portfolio/x.py", "from portfolio.errors import Busy"), ("portfolio/x.py", "from marketdata.api import Busy, MarketData"),
             ("marketdata/x.py", "from app.fileio import write_text_atomic"),

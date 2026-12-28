@@ -1,4 +1,4 @@
-"""The backtest's file writes and JSON reads: its own copy of the Engine's (app/fileio.py and app/shared/files.py), as every
+"""The backtest's file writes and JSON reads: its own copy of the Engine's (app/fileio.py and app/files.py), as every
 standalone layer keeps one (tests/hpo/test_fileio_contract.py runs the same cases against each). A write goes to a temp file in the
 same folder, is flushed and moved over the target, so a reader sees the old file or the new one; on Windows a reader holding the target
 makes the move fail for a moment, so it is retried, then refused as "<path> is open in another program". read_json names the file in

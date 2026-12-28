@@ -20,7 +20,7 @@ could have meant either module.
 
 The risk manager is new code (`risk/`), not a refactor of `app/risk/`: account schema, drawdown rule, checks, forced sells, store,
 adapters, command line. `app/risk/` was split and deleted: the strategy's rules to `app/strategy/live_rules/`, the live stage to
-`app/live/`, the reports to `app/report/` (maths unchanged), the NAV files to the portfolio record. The portfolio module stays as
+`app/services/`, the reports to `app/report/` (maths unchanged), the NAV files to the portfolio record. The portfolio module stays as
 built; the risk manager reads it through `portfolio.api` only.
 
 ## Consequences

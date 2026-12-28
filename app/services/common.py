@@ -1,11 +1,12 @@
-"""The live stage's plumbing: app/config/live.json (the placeholders flag, gate, shadow, evaluator, signals, surveillance fetch
-retries, today's tax rates, which are also the backtest's last tax schedule row, the run lock's staleness, the mail block, and the
-risk and log folders, the metadata config and the cost model's file) loaded and checked, and the stage runners of app.live and
-app.report.
+"""The Engine's plumbing: its config loaded and checked, and the stage runners of app.services and app.report. The config is two
+files and a folder: app/config/engine.json (the Engine's own keys: gate, shadow, signals, the run lock's staleness, the metadata
+config's and the cost model's file), app/config/live.json (the placeholders flag, the evaluator, today's tax rates, which are also
+the backtest's last tax schedule row, and the mail block, which the other layers' mail reads too) and ENGINE_HOME (app.core.home:
+the Engine's folder, given to the rest as paths.risk, and its logs, paths.logs).
 
 Every setting has one place: a strategy's settings are its accepted settings file (risk.api), the account's limits account.json,
 the cost model app/config/costs.json (read into the loaded config as costs), the cap buckets the metadata config (read into it as
-buckets), and the rest live.json. Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and
+buckets), and the rest engine.json and live.json. Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and
 the stages' timing constants."""
 
 import math
@@ -16,17 +17,19 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from app import fileio, stage
+from app import fileio
+from app.adapters import market
 from app.cli import Gate
-from app.shared import market
-from app.shared.clock import is_date, iso
-from app.shared.files import read_json_or_none, run_lock, safe_path, write_json
-from portfolio.core.charges import check_costs
+from app.core.clock import is_date, iso
+from app.core.home import LOGS, resolve_home
+from app.files import read_json_or_none, run_lock, safe_path, write_json
+from app.services import stage
+from portfolio.api import check_costs
 
 CONFIG_PATH = "app/config/live.json"
-PATHS = ("risk", "logs", "metadataConfig", "costs")
+ENGINE_CONFIG = "app/config/engine.json"
+PATHS = ("metadataConfig", "costs")  # engine.json paths; paths.risk and paths.logs come from ENGINE_HOME
 SESSION_FINAL = "20:00"  # a session is final after this IST time (the market data store's final cut-off)
-RETRY_MINUTES = 60
 # Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
 CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
 TRADING_DAYS_PER_YEAR = 252  # evaluator.tradingDaysPerYear
@@ -35,7 +38,8 @@ WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
 def risk_dir(cfg: dict) -> Path:
-    """The live stage's folder (live.json paths.risk): signals, the strategy's state, the shadow and paper portfolios, the status file."""
+    """The Engine's folder (ENGINE_HOME, as paths.risk): signals, the strategies' memory, the shadow and paper portfolios, the status
+    file."""
     return Path(cfg["paths"]["risk"])
 
 
@@ -81,20 +85,33 @@ def _num(v, lo: float = 0, hi: float | None = None) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= lo and (hi is None or v <= hi)
 
 
-# Every key live.json may hold, block by block (CONVENTIONS 5: an unknown key at any depth is refused, so a misspelt one is never
+# Every key each file may hold, block by block (CONVENTIONS 5: an unknown key at any depth is refused, so a misspelt one is never
 # read as its default). tax.rates is checked by its own rule.
-KNOWN = {"placeholders": None, "gate": {"maxMissingShare", "maxLedgerLagTradingDays", "retryUntil"}, "shadow": {"enabled", "carryOverDays"},
-         "evaluator": {"benchmark", "riskFreeRatePct", "tradingDaysPerYear", "minObs", "statsDay", "bearRegime"},
-         "signals": {"retentionWeeks"}, "surveillance": {"maxRetries", "backoffSeconds"}, "tax": {"rates"}, "lock": {"staleAfterHours"},
-         "mail": {"smtpHost", "smtpPort", "sender", "recipients"}, "paths": set(PATHS)}
+KNOWN_LIVE = {"placeholders": None, "evaluator": {"benchmark", "riskFreeRatePct", "tradingDaysPerYear", "minObs", "statsDay", "bearRegime"},
+              "tax": {"rates"}, "mail": {"smtpHost", "smtpPort", "sender", "recipients"}}
+KNOWN_ENGINE = {"gate": {"maxMissingShare", "maxLedgerLagTradingDays", "retryUntil"}, "shadow": {"enabled", "carryOverDays"},
+                "signals": {"retentionWeeks"}, "lock": {"staleAfterHours"}, "paths": set(PATHS)}
 
 
-def _unknown(cfg: Mapping) -> list[str]:
-    out = [k for k in cfg if k not in KNOWN and k not in ("costs", "buckets")]  # the two load_config adds
-    for block, keys in KNOWN.items():
+def _unknown(cfg: Mapping, known: Mapping) -> list[str]:
+    out = [k for k in cfg if k not in known]
+    for block, keys in known.items():
         if keys is not None and isinstance(cfg.get(block), Mapping):
             out += [f"{block}.{k}" for k in cfg[block] if k not in keys]
     return out
+
+
+def _file(path: str, known: Mapping) -> dict:
+    """One config file read inside the working directory: ValueError naming the file and its unknown keys, or a block it lacks."""
+    name = Path(path).name
+    cfg = fileio.read_json(safe_path(path))
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{name}: must be one JSON object")
+    if unknown := _unknown(cfg, known):
+        raise ValueError(f"{name}: unknown key {', '.join(unknown)} (a misspelt key is never read as its default)")
+    if missing := [k for k in known if k not in cfg]:
+        raise ValueError(f"{name}: missing {', '.join(missing)}")
+    return cfg
 
 
 def _clock(text: object) -> bool:
@@ -106,14 +123,17 @@ def _int(v, minimum: int) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= minimum
 
 
-def load_config(stage: str = "run") -> dict:
-    """live.json with its paths resolved inside the working directory, the cost model (costs) and the cap buckets, highest first
-    (buckets) added from the files it names, checked for the stage (validate)."""
-    cfg = fileio.read_json(safe_path(CONFIG_PATH))
-    missing = [k for k in PATHS if k not in cfg.get("paths", {})]
+def load_config(stage: str = "run", env: Mapping[str, str] | None = None) -> dict:
+    """engine.json and live.json in one dict, with ENGINE_HOME as paths.risk and its logs folder as paths.logs, engine.json's paths
+    resolved inside the working directory, the cost model (costs) and the cap buckets, highest first (buckets) added from the files it
+    names, checked for the stage (validate)."""
+    engine = _file(ENGINE_CONFIG, KNOWN_ENGINE)
+    cfg = _file(CONFIG_PATH, KNOWN_LIVE) | engine
+    missing = [k for k in PATHS if k not in cfg["paths"]]
     if missing:
-        raise ValueError(f"live.json paths: missing {', '.join(missing)}")
-    cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()}
+        raise ValueError(f"engine.json paths: missing {', '.join(missing)}")
+    home = resolve_home(env)
+    cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()} | {"risk": str(home), "logs": str(home / LOGS)}
     where = cfg["paths"]["metadataConfig"]
     metadata = fileio.read_json(where)
     cfg["buckets"] = cap_buckets(metadata.get("filter") if isinstance(metadata, dict) else None, f"{where}: filter")
@@ -149,7 +169,7 @@ def cap_buckets(rules: object, where: str) -> list[str]:
 
 
 def _check_mail(mail: object) -> None:
-    """The mail block: a placeholder ("<set at deployment>") is allowed and only skips the mail (app.shared.mailer)."""
+    """The mail block: a placeholder ("<set at deployment>") is allowed and only skips the mail (app.adapters.mailer)."""
     if not isinstance(mail, dict):
         raise ValueError("mail: missing (an object of smtpHost, smtpPort, sender and recipients)")
     for k in ("smtpHost", "sender"):
@@ -164,8 +184,10 @@ def _check_mail(mail: object) -> None:
 
 def validate(cfg: dict, stage: str) -> None:
     """Raises ValueError naming the first broken rule; cfg is load_config's."""
-    if unknown := _unknown(cfg):
-        raise ValueError(f"live.json: unknown key {', '.join(unknown)} (a misspelt key is never read as its default)")
+    known = {**KNOWN_LIVE, **KNOWN_ENGINE, "paths": {*PATHS, "risk", "logs"}, "costs": None, "buckets": None}  # the four load_config adds
+    if unknown := _unknown(cfg, known):
+        where = "engine.json" if unknown[0].split(".")[0] in KNOWN_ENGINE else "live.json"
+        raise ValueError(f"{where}: unknown key {', '.join(unknown)} (a misspelt key is never read as its default)")
     if stage == "run" and cfg["placeholders"]:
         raise ValueError("live.json still has placeholders: true (its mail block holds example values); replace the example values "
                          "and set it to false")
@@ -182,9 +204,6 @@ def validate(cfg: dict, stage: str) -> None:
                          f"{MAX_RISK_FREE_RATE}, like 0.055 for 5.5% (it is {ev['riskFreeRatePct']!r})")
     if not _int(cfg["signals"]["retentionWeeks"], 1):
         raise ValueError("signals.retentionWeeks must be an integer of 1 or more")
-    sv = cfg["surveillance"]
-    if not (_int(sv["maxRetries"], 0) and isinstance(sv["backoffSeconds"], list) and all(_num(v) for v in sv["backoffSeconds"])):
-        raise ValueError("surveillance: maxRetries an integer >= 0 and backoffSeconds a list of numbers >= 0 (the list fetch's retries)")
     rates = cfg["tax"]["rates"]
     if not (all(_num(v) for k, v in rates.items() if k not in ("from", "asOf")) and is_date(rates.get("from"))):
         raise ValueError("tax.rates: the rates numbers of 0 or more and from the ISO date they took effect (the backtest's last schedule row)")

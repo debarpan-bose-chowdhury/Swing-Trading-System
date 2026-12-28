@@ -65,7 +65,7 @@ portfolio/
   copy: `core/charges.py` is its one home, and the app and the backtest import it.
 - `app/`, `backtest/` and `hpo/` reach the portfolio through `portfolio.api`, its adapters, `portfolio.sim` and the pure
   core, never its store, services or config (`tests/app/test_conventions.py`, `test_layers`). In the live app,
-  `app.shared.record` is the one module that turns the record into the frames the live run and the evaluator read; the risk manager reads it through `portfolio.api` in its adapters.
+  `app.adapters.record` is the one module that turns the record into the frames the live run and the evaluator read; the risk manager reads it through `portfolio.api` in its adapters.
 - No new package: SQLite is in the standard library. Its own environment pins the root lock's versions.
 
 ## 4. The events
@@ -163,7 +163,7 @@ The live run's gate reads the newest sync run row: it waits until the sync for i
 | Caller | Portfolio | Reads | Writes |
 |---|---|---|---|
 | `python -m portfolio sync` (scheduled) | `live` | the book, open orders | fills, actions, flows, adjustments |
-| `app.live.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents, the day's Valued and the go-live (ADR 0013) |
+| `app.services.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents, the day's Valued and the go-live (ADR 0013) |
 | the Engine's shadow and paper days (`portfolio.services.simulate` through `portfolio.api`) | `shadow`, `paper-<label>` | its book | its start (a paper portfolio's from its `startCapitalInr`), simulated fills and the store's actions |
 | the risk manager (`risk.adapters.portfolio`) | `live`, `shadow`, `paper-<label>` | the strategy part's NAV, cash, quantities, own tickers and index as of the day | nothing |
 | `app.report.evaluate` | `live` | realised pieces, fills, the book | nothing |

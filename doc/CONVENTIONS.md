@@ -16,7 +16,7 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 ## 2. Command lines
 
-- **Entry point.** Run as `python -m <package>.<module>`; defines `main(argv: list[str] | None = None) -> int` and calls `sys.exit(main())`. The app stages are the exception: `app.live.surveillance` and `app.report.evaluate` call `app.stage.run_stage` at module level, `app.live.run` calls `sys.exit(guard.supervise())` (the run in a second process) and `app.live.probe` calls `sys.exit(run(sys.argv[1:]))`.
+- **Entry point.** Run as `python -m <package>.<module>`; defines `main(argv: list[str] | None = None) -> int` and calls `sys.exit(main())`. The Engine's stages are the exception: `python -m app <stage>` (`app/__main__.py`) runs `app.services.surveillance` and `app.report.evaluate`, which call `app.services.stage.run_stage` at module level, and `app.services.run`, which calls `sys.exit(guard.supervise())` (the run in a second process).
 - **Parsing.** `app.cli.parser(prog)`: argparse, unknown flags refused, usage error exits 1, `--help` exits 0, kebab-case flags.
 - **`--check`.** No network, no writes; calls the real run's side-effect-free `validate`.
 - **Order.** Side effects (writes, locks, holdout pins, mail) come only after every validation and refusal, for compare after every plan's. The parent pins; workers never do. Read-only modes write nothing and take no lock.
@@ -30,7 +30,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 - **Atomic write:** per-PID temp file, fsync, `os.replace`, retry on `PermissionError` (message: `<path> is open in another program`), temp file removed on failure.
 - **Lock (`exclusive_lock`):** a lock with a live PID is never taken over, whatever its age or the clock says, unless that process started more than 2 s after the lock was last written: it can't have written it, so the PID was reused (a power cut, then a restart). The start is Windows' process creation time (`GetProcessTimes`), a stamp the clock can't move afterwards, compared with the lock's mtime; where it can't be read (not Windows, access denied, the process gone) a live PID stays busy, and a lock this process holds is never taken over. One with a dead PID or a reused one, or holding no PID and written before the last boot, is stale and is taken over under a `<lock>.takeover` guard, only if unchanged, with a warning naming the old PID (routed to the stage's log). The guard holds the taker's PID and a guard left behind is judged the same way: a stale one is removed with a warning, a live one or one holding no PID written since the boot gives exit 2. Exit 2 from a lock older than `staleAfterHours` logs the holder's PID. *Known limits:* off Windows a reused PID is busy until the lock is removed by hand (Linux keeps a process start in ticks since the boot, and the boot time it is read against moves with every clock step, which would bring back two holders); and on Windows a clock stepped back more than 2 s between a holder's start and its lock write makes that lock read as a reused PID (marketdata's `refresh()` never dates its lock back).
 - **`read_json`:** names the file in its errors and refuses duplicate keys.
-- **`read_json_or_none`** (`app/shared/files.py`): only for state files that may be missing or unreadable, which give `None`; configs and every other input use `read_json`.
+- **`read_json_or_none`** (`app/files.py`): only for state files that may be missing or unreadable, which give `None`; configs and every other input use `read_json`.
 - **Storage swaps:** build aside, rename through `.old`, and recover leftovers on start.
 
 *Check:*
@@ -40,7 +40,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 
 ## 4. Logging and output
 
-- stdlib `logging`, one `getLogger(__name__)` per module; `app/stage.py` sets it up before the config loads.
+- stdlib `logging`, one `getLogger(__name__)` per module; `app/services/stage.py` sets it up before the config loads.
 - Log files `<package>_<stage>_<YYYY-MM-DD>.log`, IST date. The console gets one line per record (stdout; stderr for a read-only run); the traceback goes to the log.
 - `print` only for a CLI's own result.
 
@@ -88,16 +88,16 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 
 - **Required:** every module and package has a docstring: plain sentences, summary first.
 - **Not used:** Args or Returns sections.
-- **Public functions** in `app/cli.py`, `app/fileio.py`, `app/stage.py` and `marketdata/` have docstrings.
+- **Public functions** in `app/cli.py`, `app/fileio.py`, `app/services/stage.py` and `marketdata/` have docstrings.
 
 *Check:* ruff `D100` and `D104` (tests excluded); review for function docstrings.
 
 ## 9. Type hints
 
 - **Return types:** every public function has one.
-- **Argument types:** required in `app/cli.py`, `app/fileio.py`, `app/stage.py`, `marketdata/` and `hpo/core` (§16); elsewhere added when a file is rewritten, never in a sweep.
+- **Argument types:** required in `app/cli.py`, `app/fileio.py`, `app/services/stage.py`, `marketdata/` and `hpo/core` (§16); elsewhere added when a file is rewritten, never in a sweep.
 
-*Check:* ruff `ANN201` (tests excluded); ruff `ANN001` in `app/cli.py`, `app/fileio.py`, `app/stage.py` and `marketdata/` (every other file is in its `per-file-ignores`).
+*Check:* ruff `ANN201` (tests excluded); ruff `ANN001` in `app/cli.py`, `app/fileio.py`, `app/services/stage.py` and `marketdata/` (every other file is in its `per-file-ignores`).
 
 ## 10. Tests
 
@@ -184,4 +184,4 @@ A suppression without a reason fails `test_conventions::test_exceptions_have_rea
 | §7 standalone; §1 | `risk/errors.py` | Standalone like the portfolio: `risk/` imports nothing from `app/`, `backtest/` or `hpo/` (`test_conventions::test_layers`), so it keeps its own copy of what it uses: `OK`, `FAILED` (it takes no lock and waits on nothing, so no busy or gate), `Refused` and the parser; `test_conventions::test_the_risk_managers_copy_keeps_apps_exit_codes` keeps the codes equal to `app/cli.py`'s | Deba (risk design, Dec 22) |
 | §7 standalone; §1 | `news/errors.py` | Standalone like the risk manager (ADR news-0002): its own copy of `OK`, `FAILED`, `GATE` (it takes no lock) and the parser; `test_conventions::test_the_news_layers_copy_keeps_apps_exit_codes` keeps the codes equal to `app/cli.py`'s | Deba (Dec 25: "similar structure and Standards as that of hpo, backtest and other newly built layer") |
 | §7 one implementation | `news/adapters/web.py` (the NSE cookie warm-up) | Standalone (ADR news-0002): it may not import market data's client (`marketdata/providers/http.py`), so it keeps its own 401/403 home-page warm-up, the same rule; `tests/news/test_sources.py` checks it | Deba (ADR news-0002) |
-| §7 no third HTML renderer | `app/report/daily.py` | The daily run's page with each stock's trail (Strategy SDK design S12): `app/` may not import the backtest's or HPO's renderer, and the page is a plain table per portfolio with no chart | Deba (Dec 24: "Own renderer, rule exception") |
+| §7 no third HTML renderer | `app/adapters/page.py` | The daily run's page with each stock's trail (Strategy SDK design S12): `app/` may not import the backtest's or HPO's renderer, and the page is a plain table per portfolio with no chart | Deba (Dec 24: "Own renderer, rule exception") |

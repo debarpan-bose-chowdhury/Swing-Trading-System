@@ -2,7 +2,7 @@
 the time-weighted index), its own part's tickers, and the record's cost model as a ChargeModel.
 
 The NAV and the index are the strategy part's only: the own part is never in NAV (portfolio.core.view) and the record's Valued
-rows are the strategy part's NAV (app.shared.record.record_signal). The session's own index point is not in the record yet (the
+rows are the strategy part's NAV (app.adapters.record.record_signal). The session's own index point is not in the record yet (the
 live run writes it after the review), so it is computed here with the portfolio core's rule (nav_row, flow_between): the drawdown
 and volatility caps see today's close, as the old ladder did. The book is replayed once per Record (the first call that needs
 it), and the view is built from that book with the portfolio core's view rule (view_of), so one facts_for replays it once."""

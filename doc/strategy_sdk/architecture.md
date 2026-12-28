@@ -44,22 +44,22 @@ run strategies from account.json through the same interface).
               account.json (RISK_HOME)           STRATEGY_HOME
                       |                         strategies, _state
                       v                               |
-  marketdata ---> app.live.run (daily) ----> strategy_sdk.api <---- backtest (engine) <---- hpo
+  marketdata ---> app.services.run (daily) ----> strategy_sdk.api <---- backtest (engine) <---- hpo
   portfolio  --->   | LiveMarket port              |                    | PitMarket port
                     v                              v
                risk.api.review  <---------- Decision (orders, stops, trail, checks, durations)
                     |
                     v
-      signal files, portfolio record, risk.sqlite, app.report.daily page, email
+      signal files, portfolio record, risk.sqlite, app.adapters.page page, email
 ```
 
 | Neighbour | What passes |
 |---|---|
-| Market data (`marketdata.api`) | prices, the calendar, index closes, the size groups: through a port the caller builds (`app.live.market_port.LiveMarket`, `backtest.engine.sdk_strategy.PitMarket`) |
+| Market data (`marketdata.api`) | prices, the calendar, index closes, the size groups: through a port the caller builds (`app.adapters.market_port.LiveMarket`, `backtest.engine.sdk_strategy.PitMarket`) |
 | Portfolio (`portfolio.api`) | holdings, cash, NAV and the charge estimate: the caller hands them in; the SDK never computes NAV |
 | Risk manager (`risk.api`) | before the session the room (`ctx.limits`); after it the review of every order and its own sells; at accept the code fingerprint (`risk.adapters.strategies`) |
 | Backtest and HPO | `strategy_sdk.api.backtest_runner` session after session; the settings and ranges HPO searches (`strategy_sdk.api.settings_space`) |
-| Reports | the trail goes into the signal file; `app.report.daily` renders it; `app.live.run` sends the email |
+| Reports | the trail goes into the signal file; `app.adapters.page` renders it; `app.services.run` sends the email |
 
 ## 4. Solution strategy
 
@@ -107,7 +107,7 @@ run strategies from account.json through the same interface).
 6. Output checks; the decision with the facts, the trail and the durations. On any failure the memory is put back and
    `StrategyCheckFailed` carries the checks, the trail and the warnings so far.
 
-### The daily run (`app.live.run`)
+### The daily run (`app.services.run`)
 
 The code lock (each named strategy's fingerprint against the accepted one, before any import), the accepted settings documents
 (`strategy_sdk.loader.load_document`), the version pin, the gate; then for live, shadow and each paper entry: the memory from

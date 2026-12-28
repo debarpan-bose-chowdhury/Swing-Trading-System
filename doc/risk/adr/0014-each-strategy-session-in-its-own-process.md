@@ -14,8 +14,8 @@ objects copied before the session, the account read again after it.
 
 ## Decision
 
-The daily run (`app/live/session.py`) starts one process for each portfolio's strategy: live, shadow and each paper entry. That process
-(`app/live/strategy_process.py`) loads the accepted code, runs the one session and gives its decision back; the run's own process
+The daily run (`app/adapters/session.py`) starts one process for each portfolio's strategy: live, shadow and each paper entry. That process
+(`app/adapters/strategy_process.py`) loads the accepted code, runs the one session and gives its decision back; the run's own process
 never imports a strategy.
 
 - The run sends plain values and the calendar. The strategy's reads of prices are answered from the run's one `LiveMarket`, so there is
@@ -35,3 +35,9 @@ Backtests and HPO keep running a strategy in their own process: they place no or
 - **Not closed: files.** The process runs as the same Windows user, so code that looks for `RISK_HOME`, the portfolio record or a signal
   file on disk can still write there. Changes to the two records show in `verify`. Closing it needs another Windows user or a sandbox. So the
   code fingerprint accepted by Deba stays the guard: read a strategy's code before accepting it.
+
+## Amended 2026-12-28
+
+The Engine's ADR 0004 closed most of "Not closed: files": the environment is an allowlist, the job caps memory, the pipe is capped and,
+on Windows, the process runs at the low integrity level, so it can read the records and signal files but not write them. Reads and
+the network stay open, so the accepted fingerprint is still the guard.

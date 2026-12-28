@@ -27,7 +27,7 @@ def accept_sample(risk_home: Path, strategy_home: Path) -> None:
     import json
     from datetime import datetime
 
-    from app.shared.clock import IST
+    from app.core.clock import IST
     from risk.home import code_entries
     from risk.store.sqlite import RiskStore
     from strategy_sdk import api as sdk

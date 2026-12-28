@@ -7,7 +7,7 @@ Date: 2026-12-12
 Accepted (12 Dec 2026).
 
 Amended by risk ADRs 0001 and 0005 (22 Dec 2026): `decide()` now lives in `app/strategy/live_rules/rules.py` and the live call
-is `app.live.run`; the loop also receives the account and its charge model, and the risk manager's review is injected the
+is `app.services.run`; the loop also receives the account and its charge model, and the risk manager's review is injected the
 same way (no patching).
 
 Amended (27 Dec 2026, docs audit): `app/strategy/` and its registry are gone. The strategy is a Strategy SDK folder in

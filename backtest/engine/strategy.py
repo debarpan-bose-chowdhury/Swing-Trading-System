@@ -80,7 +80,7 @@ class View(Protocol):
         ...
 
     def book(self) -> pd.DataFrame:
-        """Open positions, with the columns of app.shared.record.BOOK_COLS (the strategy part of the portfolio record)."""
+        """Open positions, with the columns of app.adapters.record.BOOK_COLS (the strategy part of the portfolio record)."""
         ...
 
     def open_orders(self) -> list[Order]:

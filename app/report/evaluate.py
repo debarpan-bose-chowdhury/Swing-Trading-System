@@ -6,15 +6,15 @@ from datetime import datetime
 
 import pandas as pd
 
+from app.adapters import market, record
+from app.adapters.market import Calendar, MarketData
 from app.cli import Gate
-from app.live.common import SESSION_FINAL, WEEKDAYS, Report, risk_dir
-from app.live.common import report_stage as run_stage
-from app.live.run import DONE, final_attempt
+from app.core.clock import iso
+from app.files import read_json_or_none, write_csv, write_json
 from app.report import evaluator, tax
-from app.shared import market, record
-from app.shared.clock import iso
-from app.shared.files import read_json_or_none, write_csv, write_json
-from app.shared.market import Calendar, MarketData
+from app.services.common import SESSION_FINAL, WEEKDAYS, Report, risk_dir
+from app.services.common import report_stage as run_stage
+from app.services.run import DONE, final_attempt
 
 
 def run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md: MarketData | None = None) -> None:

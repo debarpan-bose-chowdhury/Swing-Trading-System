@@ -29,7 +29,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from strategy_sdk.core.errors import LookaheadRefused
+from strategy_sdk.api import LookaheadRefused
 
 FIELDS = ("open", "high", "low", "close", "volume", "adj_close")
 INDEX_NAME = "NIFTY 50"
@@ -40,7 +40,7 @@ _EMPTY = pd.DataFrame({f: pd.Series(dtype=float) for f in (*FIELDS, "value")}, i
 
 class LiveMarket:
     """The SDK's MarketPort over the market data store (a marketdata.api.MarketData) as of day; buckets: bucket -> symbols of the
-    day's live cap buckets (app.shared.market.bucket_symbols)."""
+    day's live cap buckets (app.adapters.market.bucket_symbols)."""
 
     def __init__(self, md, day: str, buckets: Mapping[str, Sequence[str]], cal) -> None:  # noqa: ANN001 - MarketData, its Calendar
         self.view, self.day, self.cal = md.as_of(day), day, cal
