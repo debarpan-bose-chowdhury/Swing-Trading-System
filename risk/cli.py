@@ -56,6 +56,10 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true", help="one JSON object instead of lines")
     sub.add_parser("verify", help="check the record's hash chains and that the files are the last accepted version")
     sub.add_parser("check", help="the home and the files only: no network, no writes")
+    h = sub.add_parser("health", help="this layer's health for python -m health (risk.health): no network, no writes")
+    h.add_argument("--json", action="store_true", help="the health contract's JSON report")
+    h.add_argument("--ci", action="store_true", help="CI mode: no RISK_HOME, the sample account only")
+    h.add_argument("--dry-run", action="store_true", help="also review the fixed sample's orders in memory")
     sl = sub.add_parser("show-limits", help="the accepted account's limits for one portfolio")
     sl.add_argument("--portfolio", default=LIVE, metavar="NAME", help="live (default) or a paper entry's label (strategy.settings, as status lists it)")
     return p
@@ -70,6 +74,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if command is None:
         build_parser().print_usage(sys.stderr)
         return FAILED
+    if command == "health":
+        from risk import health
+
+        doc = health.report(os.environ if env is None else env, args.ci, args.dry_run)
+        print(json.dumps(doc) if args.json else "\n".join(health.lines(doc)))
+        return health.exit_code(doc)
     try:
         args.env = os.environ if env is None else env  # accept reads STRATEGY_HOME through the Strategy SDK
         home = resolve_home(args.env, REPO)

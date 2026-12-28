@@ -9,7 +9,8 @@ from news import health
 from tests.cli_run import run
 
 
-@pytest.mark.parametrize(("argv", "mode", "dry"), [([], "beast", False), (["--ci"], "ci", False), (["--dry-run"], "beast", True), (["--ci", "--dry-run"], "ci", True)])
+@pytest.mark.parametrize(("argv", "mode", "dry"), [([], "beast", False), (["--ci"], "ci", False), (["--dry-run"], "beast", True),
+                                                   (["--ci", "--dry-run"], "ci", True)])
 def test_the_report_meets_the_contract(argv, mode, dry):
     code, out, _ = run("news.__main__", "health", "--json", *argv)
     report = parse(out, "news", mode, dry)
