@@ -315,7 +315,7 @@ class Review(LiveEnv):
         self.ok()
         (valued,) = self.nav_rows().itertuples()
         facts = risk_api.facts_for("live", FRIDAY, {}, account=risk_api.accepted().account,
-                                   charges_cfg=run.charges_cfg(self.cfg), md=self.md)
+                                   md=self.md)
         self.assertAlmostEqual(facts.nav, valued.nav, places=2)
         self.assertEqual(self.signals()["nav"]["navInr"], valued.nav)
         self.assertEqual(valued.active_regime, "BULL")  # the strategy's reported regime (its facts), in the record

@@ -291,7 +291,6 @@ class AccountOption(Engine):
         Path("app/config").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "app/config/live.json", "app/config/live.json")  # the hash holds what a run reads of live.json
         shutil.copy(REPO / "app/config/engine.json", "app/config/engine.json")  # and of engine.json
-        shutil.copy(REPO / "app/config/costs.json", "app/config/costs.json")  # and the cost model
         Path("acct").mkdir()
         halted = Path("acct/halted.json")
         halted.write_text(json.dumps({**copy.deepcopy(ACCOUNT_DOC), "tradingState": "halted"}), encoding="utf-8")

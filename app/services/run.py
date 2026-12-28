@@ -265,11 +265,6 @@ class Day:
     stops: dict[str, float]
 
 
-def charges_cfg(cfg: dict) -> dict:
-    """The cost model the review prices orders with: NSE delivery from the costs block of app/config/costs.json (live.json paths.costs)."""
-    return {"costsFile": cfg["paths"]["costs"], "segmentCosts": None}
-
-
 def same_nav(portfolio: str, facts: risk_api.Facts, row: dict) -> None:
     """The record's Valued row (worked out here) and the review's facts.nav are one figure: ValueError naming both otherwise, so
     the drawdown cap never runs on another NAV than the one recorded."""
@@ -312,7 +307,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
     flow = flow_between(record.flows(book), prev.date, asof) if prev is not None else 0.0
     row, jump = nav_row(asof, float(sum(h.value for h in held)), book.cash, flow, prev)
     before = {t: s for t, s in saved.stops.items() if t in names}
-    facts = risk_api.facts_for(plan.portfolio, asof, before, account=account, charges_cfg=charges_cfg(env.cfg), md=env.md)
+    facts = risk_api.facts_for(plan.portfolio, asof, before, account=account, md=env.md)
     same_nav(plan.portfolio, facts, row)
     caps = risk_api.caps(account, facts)
     env.log.info("%s: session of %s starts", plan.portfolio, plan.name)
@@ -329,7 +324,7 @@ def run_day(env: DayEnv, plan: Plan, book: Book, warnings: list[str]) -> Day:
     proposal = [risk_api.ProposedOrder(o.ticker, o.side, int(o.qty), o.reason, o.priority, o.stop) for o in orders]
     facts = risk_api.facts_for(plan.portfolio, asof, {t: s for t, s in stops.items() if t in names}, account=account,
                                candidates=sorted({o.ticker for o in orders if o.side == "BUY"}),
-                               charges_cfg=charges_cfg(env.cfg), md=env.md)
+                               md=env.md)
     same_nav(plan.portfolio, facts, row)
     review = risk_api.review(account, proposal, facts, risk_api.caps(account, facts))
     sig = strategy_signal(env, plan, held, book, row, facts, decision, failed, orders, stops)

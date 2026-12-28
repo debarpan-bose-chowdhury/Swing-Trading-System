@@ -76,9 +76,10 @@ class Record:
 
 
 class Charges:
-    """The record's cost model (portfolio.api.charges) as risk.core's ChargeModel: rupees for one NSE delivery order of a notional."""
+    """The record's cost model (portfolio.api.charges; cfg None: the portfolio's own config) as risk.core's ChargeModel: rupees for
+    one NSE delivery order of a notional."""
 
-    def __init__(self, cfg: Mapping) -> None:
+    def __init__(self, cfg: Mapping | None) -> None:
         self._model = charges(cfg)
 
     def buy(self, notional: float) -> float:

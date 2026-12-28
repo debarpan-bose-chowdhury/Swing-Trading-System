@@ -1,5 +1,5 @@
 """Backtest config: load backtest.json and check it. The strategy (a Strategy SDK strategy in STRATEGY_HOME) with its settings file,
-app/config/costs.json's cost model and live.json are read as the base and never written.
+the portfolio's cost model (portfolio.api.cost_model) and live.json are read as the base and never written.
 
 validate() works per section: `python -m backtest.run --check` validates every section, a run only the sections it uses
 (RUN_SECTIONS). An overlay or --set key that backtest.json (or, under costs, the cost model) does not have is refused as
@@ -27,6 +27,7 @@ from datetime import date
 from pathlib import Path
 
 from backtest.files import read_json, read_json_inside, safe_path
+from portfolio.api import cost_model
 from portfolio.core.charges import check_costs
 from risk.core.account import Account, AccountError, parse_account
 from strategy_sdk import api as sdk
@@ -38,7 +39,6 @@ CONFIG_PATH = "backtest/config/backtest.json"
 LIVE_CONFIG = "app/config/live.json"  # the evaluator block and today's tax rates (read as files: the backtest imports nothing of the Engine)
 ENGINE_CONFIG = "app/config/engine.json"  # the Engine's shadow.carryOverDays
 CARRY_OVER_DAYS = 7  # engine.json shadow.carryOverDays when it is left out
-COSTS_PATH = "app/config/costs.json"  # the one cost model (portfolio.core.charges reads its rates; the daily run uses it too)
 REPO_ROOT = os.path.realpath(Path(__file__).resolve().parents[1])
 
 # Keys an overlay or --set may add that backtest.json does not set: the strategy's label. A "_note" is accepted at any depth.
@@ -198,7 +198,7 @@ def _surv(cfg: dict) -> None:
 
 def _costs(cfg: dict) -> None:
     if not isinstance(cfg.get("costs", {}), dict):
-        raise ValueError("costs: an object of cost model keys to change (app/config/costs.json's costs)")
+        raise ValueError("costs: an object of cost model keys to change (the portfolio's cost model, portfolio/config/costs.json)")
 
 
 def _prep(cfg: dict) -> None:
@@ -319,8 +319,9 @@ def deep_merge(base: dict, over: dict) -> dict:
 
 
 def base_costs() -> dict:
-    """The cost model as stored: app/config/costs.json's costs block (Angel One's delivery charges and slippage by group)."""
-    return read_json(safe_path(COSTS_PATH))["costs"]
+    """The cost model as stored: the portfolio's (portfolio.api.cost_model, portfolio/config/costs.json: Angel One's delivery charges
+    and slippage by group)."""
+    return cost_model()
 
 
 @dataclass(frozen=True)
@@ -360,9 +361,9 @@ def setup(cfg: dict, env: dict | None = None) -> RunSetup:
 
 
 def run_costs(cfg: dict) -> dict:
-    """The run's cost model: app/config/costs.json with the config's costs changes, checked (portfolio.core.charges.check_costs)."""
+    """The run's cost model: the portfolio's with the config's costs changes, checked (portfolio.core.charges.check_costs)."""
     costs = deep_merge(base_costs(), cfg.get("costs", {}))
-    check_costs(costs, "costs (app/config/costs.json with the run's changes)")
+    check_costs(costs, "costs (the portfolio's cost model with the run's changes)")
     return costs
 
 

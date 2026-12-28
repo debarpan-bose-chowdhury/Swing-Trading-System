@@ -1,13 +1,13 @@
 """The Engine's plumbing: its config loaded and checked, and the stage runners of app.services and app.report. The config is two
-files and a folder: app/config/engine.json (the Engine's own keys: gate, shadow, signals, the run lock's staleness, the cost
-model's file), app/config/live.json (the placeholders flag, the evaluator, today's tax rates, which are also
-the backtest's last tax schedule row, and the mail block, which the other layers' mail reads too) and ENGINE_HOME (app.core.home:
-the Engine's folder, given to the rest as paths.risk, and its logs, paths.logs).
+files and a folder: app/config/engine.json (the Engine's own keys: gate, shadow, signals, the run lock's staleness),
+app/config/live.json (the placeholders flag, the evaluator, today's tax rates, which are also the backtest's last tax schedule row,
+and the Engine's mail block) and ENGINE_HOME (app.core.home: the Engine's folder, given to the rest as paths.risk, and its logs,
+paths.logs).
 
 Every setting has one place: a strategy's settings are its accepted settings file (risk.api), the account's limits account.json,
-the cost model app/config/costs.json (read into the loaded config as costs), the cap buckets market data's config (their names read
-into it as buckets), and the rest engine.json and live.json. Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and
-the stages' timing constants."""
+the cost model the portfolio's (portfolio.api.cost_model, read into the loaded config as costs), the cap buckets market data's
+(their names read into it as buckets), and the rest engine.json and live.json. Also here: what one stage run did (Report) and the
+status file it writes (risk_status.json), and the stages' timing constants."""
 
 import math
 import re
@@ -24,11 +24,10 @@ from app.core.clock import is_date, iso
 from app.core.home import LOGS, resolve_home
 from app.files import read_json_or_none, run_lock, safe_path, write_json
 from app.services import stage
-from portfolio.api import check_costs
+from portfolio.api import check_costs, cost_model
 
 CONFIG_PATH = "app/config/live.json"
 ENGINE_CONFIG = "app/config/engine.json"
-PATHS = ("costs",)  # engine.json paths; paths.risk and paths.logs come from ENGINE_HOME
 SESSION_FINAL = "20:00"  # a session is final after this IST time (the market data store's final cut-off)
 # Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
 CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
@@ -90,7 +89,7 @@ def _num(v, lo: float = 0, hi: float | None = None) -> bool:
 KNOWN_LIVE = {"placeholders": None, "evaluator": {"benchmark", "riskFreeRatePct", "tradingDaysPerYear", "minObs", "statsDay", "bearRegime"},
               "tax": {"rates"}, "mail": {"smtpHost", "smtpPort", "sender", "recipients"}}
 KNOWN_ENGINE = {"gate": {"maxMissingShare", "maxLedgerLagTradingDays", "retryUntil"}, "shadow": {"enabled", "carryOverDays"},
-                "signals": {"retentionWeeks"}, "lock": {"staleAfterHours"}, "paths": set(PATHS)}
+                "signals": {"retentionWeeks"}, "lock": {"staleAfterHours"}}
 
 
 def _unknown(cfg: Mapping, known: Mapping) -> list[str]:
@@ -124,19 +123,16 @@ def _int(v, minimum: int) -> bool:
 
 
 def load_config(stage: str = "run", env: Mapping[str, str] | None = None) -> dict:
-    """engine.json and live.json in one dict, with ENGINE_HOME as paths.risk and its logs folder as paths.logs, engine.json's paths
-    resolved inside the working directory, the cost model (costs) from the file it names and the live cap buckets' names, highest first
-    (buckets, market data's), checked for the stage (validate)."""
+    """engine.json and live.json in one dict, with ENGINE_HOME as paths.risk and its logs folder as paths.logs, the portfolio's cost
+    model (costs, portfolio.api.cost_model) and the live cap buckets' names, highest first (buckets, market data's), checked for the
+    stage (validate)."""
     engine = _file(ENGINE_CONFIG, KNOWN_ENGINE)
     cfg = _file(CONFIG_PATH, KNOWN_LIVE) | engine
-    missing = [k for k in PATHS if k not in cfg["paths"]]
-    if missing:
-        raise ValueError(f"engine.json paths: missing {', '.join(missing)}")
     home = resolve_home(env)
-    cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()} | {"risk": str(home), "logs": str(home / LOGS)}
+    cfg["paths"] = {"risk": str(home), "logs": str(home / LOGS)}
     cfg["buckets"] = market.bucket_names()  # market data's liveBuckets, checked when its config loads
-    cfg["costs"] = fileio.read_json(cfg["paths"]["costs"]).get("costs")
-    check_costs(cfg["costs"], f"{cfg['paths']['costs']}: costs", cfg["buckets"])
+    cfg["costs"] = cost_model()  # the portfolio's, checked when it reads it; here also against the size groups
+    check_costs(cfg["costs"], "the portfolio's cost model (portfolio/config/costs.json): costs", cfg["buckets"])
     validate(cfg, stage)
     return cfg
 
@@ -157,7 +153,7 @@ def _check_mail(mail: object) -> None:
 
 def validate(cfg: dict, stage: str) -> None:
     """Raises ValueError naming the first broken rule; cfg is load_config's."""
-    known = {**KNOWN_LIVE, **KNOWN_ENGINE, "paths": {*PATHS, "risk", "logs"}, "costs": None, "buckets": None}  # the four load_config adds
+    known = {**KNOWN_LIVE, **KNOWN_ENGINE, "paths": {"risk", "logs"}, "costs": None, "buckets": None}  # the four load_config adds
     if unknown := _unknown(cfg, known):
         where = "engine.json" if unknown[0].split(".")[0] in KNOWN_ENGINE else "live.json"
         raise ValueError(f"{where}: unknown key {', '.join(unknown)} (a misspelt key is never read as its default)")

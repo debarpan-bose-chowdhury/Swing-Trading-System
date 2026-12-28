@@ -312,12 +312,10 @@ def test_a_partial_day_is_mailed_once_and_an_unsent_mail_is_tried_again(tmp_path
     assert len(unsent) == 1 and len(sent) == 1 and "PARTIAL" in sent[0][0]
 
 
-def test_a_mail_file_that_does_not_read_never_fails_the_sync(tmp_path, env, capsys, monkeypatch):
-    config = Path(env["PORTFOLIO_CONFIG"])
-    over = json.loads(config.read_text(encoding="utf-8"))
-    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
-    over["mailFile"] = str(tmp_path / "bad.json")
-    config.write_text(json.dumps(over), encoding="utf-8")
+def test_a_mail_state_that_does_not_read_never_fails_the_sync(tmp_path, env, capsys, monkeypatch):
+    home = Path(env["PORTFOLIO_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / cli.MAIL_STATE).write_text("{not json", encoding="utf-8")
     fake_adapters(monkeypatch)
     assert cli.main(["sync", "--scheduled"], env=env, now=EVENING) == 0
 

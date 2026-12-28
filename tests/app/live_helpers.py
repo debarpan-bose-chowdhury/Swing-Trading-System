@@ -37,7 +37,7 @@ from tests.app.store_helpers import make_store
 LOG = logging.getLogger("test.risk")
 ENGINE_HOME = str(Path(tempfile.gettempdir()).resolve() / "engine-home-of-the-tests")  # resolved only: each test points paths at its tree
 CFG = live_common.load_config("run", {"ENGINE_HOME": ENGINE_HOME})  # read before the tests change the working directory; each test points its paths at its tree
-COSTS = Path("app/config/costs.json").read_text(encoding="utf-8")
+COSTS = Path("portfolio/config/costs.json").read_text(encoding="utf-8")
 ACCOUNT = {  # Deba's numbers (account.json schema v1), the test strategy tester live (tests/app/daily_helpers.py), no paper strategy unless a test adds one
     "version": 1,
     "live": {"strategy": "tester", "pin": "1.0.x", "values": "values/tester_daily.json", "since": None},
@@ -108,7 +108,7 @@ class Env(unittest.TestCase):
         self.addCleanup(os.chdir, previous)
         self.cfg = copy.deepcopy(CFG)
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
-            "risk": "data/risk", "costs": "config/costs.json", "logs": "data/risk/logs"}.items()}
+            "risk": "data/risk", "logs": "data/risk/logs"}.items()}
         (self.root / "config").mkdir()
         self.home = self.root / "data" / "portfolio"
         (self.root / "config/portfolio.json").write_text(json.dumps({"cashFlowsFile": str(self.root / "config/cash_flows.csv"),

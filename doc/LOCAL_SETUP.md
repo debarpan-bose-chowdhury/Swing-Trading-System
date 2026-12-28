@@ -112,7 +112,7 @@ daily run). To start with the sample, copy `examples\momentum_rotation` into it 
 live container mounts over `app/config`): `analyst.json` is gone. Copy the new `costs.json` in (its rates are the ones
 `analyst.json`'s `costs` block held); in `live.json` add `placeholders`, `lock`, the `mail` block (move your real values from
 `analyst.json`'s `mail`) and the paths `logs`, `metadataConfig` and `costs`, drop `gate.targetsWaitUntil` and `paths.analystConfig`;
-in the portfolio config, `costsFile` is `app/config/costs.json` and `mailFile` is `app/config/live.json`. Until then the live run
+in the portfolio config, `costsFile` is `portfolio/config/costs.json`, the seed and cash-flow files are in `PORTFOLIO_HOME` and the mail is its own `mail` block (since 28 Dec 2026). Until then the live run
 refuses to start, naming the missing key or file, and the portfolio sync stops at the missing cost file.
 
 **Upgrading to the standalone Engine:** copy `app/config/engine.json` into the config folder; in `live.json` keep only

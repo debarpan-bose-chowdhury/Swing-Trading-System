@@ -40,7 +40,7 @@ from strategy_sdk.loader import load as load_strategy
 from tests.strategy_home import home_with_sample
 
 REPO = Path(__file__).resolve().parents[2]
-COSTS = json.loads((REPO / "app/config/costs.json").read_text(encoding="utf-8"))["costs"]  # the one cost model, read before the cwd changes
+COSTS = json.loads((REPO / "portfolio/config/costs.json").read_text(encoding="utf-8"))["costs"]  # the one cost model, read before the cwd changes
 LIVE = json.loads((REPO / "app/config/live.json").read_text(encoding="utf-8"))
 ENGINE = json.loads((REPO / "app/config/engine.json").read_text(encoding="utf-8"))
 LIVE_SETTINGS = {"shadow": {"carryOverDays": ENGINE["shadow"]["carryOverDays"]}, "evaluator": LIVE["evaluator"]}  # backtest.config.live_settings()

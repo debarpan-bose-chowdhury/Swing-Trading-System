@@ -157,7 +157,7 @@ Shipped overlays:
 | `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_drawdown`, `no_stops`, `no_drawdown_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`; `no_drawdown`, `no_heat_cap`, `no_stops` and `no_drawdown_no_stops` name an account copy in `backtest/config/accounts/`; the two without stops also lift the heat cap, which reads the stop distance). |
 
 An overlay may change the strategy (`strategy.name`, `strategy.settings`, `strategy.params`, `strategy.label`), the cost model
-(`costs`, merged over `app/config/costs.json`'s `costs`) and any backtest key.
+(`costs`, merged over the portfolio's cost model (`portfolio/config/costs.json`)) and any backtest key.
 
 `--set` edits the strategy's settings (`params.<name>=value`, checked against the strategy's declared settings) or the cost model
 (`costs.<path>=value`); an account limit (minimum order, name caps, heat cap, drawdown) is changed with an account copy and
@@ -355,7 +355,7 @@ is in the run's manifest; the holdout lock counts per label, so a version bump d
 
 `backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. An overlay key that
 `backtest.json` does not have, at any depth, is refused as `<file>: <key>: unknown key`; a `strategy.params` key (or a `--set
-params.` path) the strategy does not declare is refused naming it, and so is a `costs` key `app/config/costs.json` does not have.
+params.` path) the strategy does not declare is refused naming it, and so is a `costs` key the portfolio's cost model does not have.
 An overlay may add `strategy.label`, new `stress` periods and a `_note` at any depth.
 
 | Block | Key | Default | Meaning |
@@ -370,7 +370,7 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | `ledger` | `paise` | `true` | Round cash to paise after every fill; `false`: once a session (the old engine's rounding). |
 | | `delistGraceSessions` | `5` | Sessions a held name may go without a row before it is written off; 0 writes off on the first session after the last row (the old engine's rule). |
 | | `writeOffShare` | `0.0` | Share of the last close lost when a held name's series ends (0 to 1). |
-| `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the cost model (`app/config/costs.json`); `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
+| `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the cost model (`portfolio/config/costs.json`); `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
 | | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
 | | `volumeCapPct` | `null` | `null` (off) or `{bucket: percent of the session's volume}`, e.g. `{"SmallCap": 1}`. |
 | | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. |
@@ -384,7 +384,7 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | `drawdownRestart` | `enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a drawdown cap locked at 0% after that many sessions (the account's `restartFrom` set to that day; not the live rule; labelled). See 5.1. |
 | `stress` | named spans | 2008 crisis, 2013 taper and 2015-16, 2020 COVID, 2022 hikes and 2024 election | Spans reported in the stress table. |
 | `surv` | `proxy`, `circuit`, `thin` | `false`, thresholds `null` | The surveillance proxy (section 2.5). |
-| `costs` | cost model keys | `{}` | In-memory edits of `app/config/costs.json`'s `costs` (nothing is written), e.g. `backtest/config/ablate/half_slippage.json`. |
+| `costs` | cost model keys | `{}` | In-memory edits of the portfolio's cost model (`portfolio/config/costs.json`) (nothing is written), e.g. `backtest/config/ablate/half_slippage.json`. |
 | `universe` | `mode` | `"pit"` | `"pit"` (point-in-time) or `"today"` (today's names). |
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope (section 2.1). |
 | | `excludePattern` | `-RE\d*$` | A regular expression: names that match are left out of the universe. |

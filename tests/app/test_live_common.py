@@ -24,17 +24,16 @@ from app.services import surveillance
 from app.services.common import Report
 from marketdata.errors import Busy
 from portfolio.core.lots import anniversary
-from tests.app.live_helpers import Env
+from tests.app.live_helpers import COSTS, Env
 from tests.pids import dead_pid
 
 LIVE = json.loads(Path("app/config/live.json").read_text(encoding="utf-8"))  # read before the tests change the working directory
 ENGINE = json.loads(Path("app/config/engine.json").read_text(encoding="utf-8"))
-TEST_PATHS = {"costs": "config/costs.json"}
 
 
 def write_config(engine: dict | None = None, live: dict | None = None) -> None:
-    """config/engine.json and config/live.json in the test's tree (the shipped ones, engine.json's paths in the tree)."""
-    Path("config/engine.json").write_text(json.dumps(ENGINE | {"paths": TEST_PATHS} if engine is None else engine))
+    """config/engine.json and config/live.json in the test's tree (the shipped ones unless given)."""
+    Path("config/engine.json").write_text(json.dumps(ENGINE if engine is None else engine))
     Path("config/live.json").write_text(json.dumps(LIVE if live is None else live))
 
 
@@ -47,8 +46,8 @@ def tree_config() -> contextlib.ExitStack:
 
 
 class ShippedConfigTests(unittest.TestCase):
-    """Run in the repository root: the config that ships in the image (engine.json, live.json, the cost model in costs.json, the cap
-    buckets), with ENGINE_HOME a folder outside the repository."""
+    """Run in the repository root: the config that ships in the image (engine.json, live.json; the portfolio's cost model and market
+    data's cap buckets), with ENGINE_HOME a folder outside the repository."""
 
     def setUp(self):
         home = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -60,7 +59,7 @@ class ShippedConfigTests(unittest.TestCase):
     def test_shipped_config_loads_for_run_evaluate_and_surveillance(self):
         cfg = live_common.load_config("run")
         self.assertEqual(cfg["buckets"], ["LargeCap", "MidCap", "SmallCap"])
-        self.assertIn("brokerage", cfg["costs"])  # the one cost model (app/config/costs.json), read-only
+        self.assertIn("brokerage", cfg["costs"])  # the one cost model (the portfolio's), read-only
         live_common.load_config("evaluate")
         live_common.load_config("surveillance")
 
@@ -93,8 +92,12 @@ class ShippedConfigTests(unittest.TestCase):
             self.assertEqual(stage_module.check_stage(live_common.COMPONENT, "run"), 1)
         self.assertIn("check FAILED", err.getvalue())
 
-    def test_the_shipped_cash_flow_template_is_header_only(self):
-        self.assertEqual(Path("app/config/cash_flows.csv").read_text().strip(), "date,type,amount_inr,note")
+    def test_no_money_data_ships_in_the_repository(self):
+        """The seed and cash-flow files are the owner's money data: they live in PORTFOLIO_HOME (the portfolio config leaves them null),
+        never in the public repository."""
+        packaged = json.loads(Path("portfolio/config.json").read_text())
+        self.assertEqual((packaged["seedFile"], packaged["cashFlowsFile"]), (None, None))
+        self.assertEqual(list(Path(".").glob("app/config/*.csv")), [])
 
     def test_the_shipped_live_json_has_no_placeholders_and_no_account_limits(self):
         """Name caps, cash buffer, minimum orders, heat, the drawdown rule, liquidity and the surveillance rules are account.json's
@@ -108,8 +111,7 @@ class ShippedConfigTests(unittest.TestCase):
         surveillance retries are gone with the probe; ENGINE_HOME replaces paths.risk and paths.logs."""
         live, engine = json.loads(Path("app/config/live.json").read_text()), json.loads(Path("app/config/engine.json").read_text())
         self.assertEqual(set(live), {"placeholders", "evaluator", "tax", "mail"})
-        self.assertEqual(set(engine), {"gate", "shadow", "signals", "lock", "paths"})
-        self.assertEqual(engine["paths"], {"costs": "app/config/costs.json"})
+        self.assertEqual(set(engine), {"gate", "shadow", "signals", "lock"})  # the cost model is the portfolio's, the cap buckets market data's
 
 
 class ValidationTests(Env):
@@ -168,16 +170,17 @@ class ValidationTests(Env):
         cfg["mail"] = {"smtpHost": "smtp.example.com", "smtpPort": 465, "sender": "a@example.com", "recipients": ["b@example.com", "<set later>"]}
         live_common.validate(cfg, "run")
 
-    def test_an_engine_json_without_a_path_it_needs_is_refused_naming_it(self):
-        write_config(ENGINE | {"paths": {}})
-        with tree_config(), self.assertRaisesRegex(ValueError, "engine.json paths: missing costs"):
+    def test_an_engine_json_that_still_names_a_file_path_is_refused(self):
+        """The cost model is the portfolio's and the cap buckets market data's: engine.json names no file now."""
+        write_config(ENGINE | {"paths": {"costs": "app/config/costs.json"}})
+        with tree_config(), self.assertRaisesRegex(ValueError, "engine.json: unknown key paths"):
             live_common.load_config("run")
 
     def test_each_file_refuses_a_key_of_the_other_or_a_block_it_lacks(self):
         """A key left in live.json after the move is refused, never read twice; a block missing in either file is named."""
         for engine, live, message in ((None, LIVE | {"gate": ENGINE["gate"]}, "live.json: unknown key gate"),
-                                      (ENGINE | {"mail": LIVE["mail"], "paths": TEST_PATHS}, None, "engine.json: unknown key mail"),
-                                      ({k: v for k, v in ENGINE.items() if k != "lock"} | {"paths": TEST_PATHS}, None, "engine.json: missing lock"),
+                                      (ENGINE | {"mail": LIVE["mail"]}, None, "engine.json: unknown key mail"),
+                                      ({k: v for k, v in ENGINE.items() if k != "lock"}, None, "engine.json: missing lock"),
                                       (None, {k: v for k, v in LIVE.items() if k != "tax"}, "live.json: missing tax"),
                                       (None, [LIVE], "live.json: must be one JSON object")):
             write_config(engine, live)
@@ -195,10 +198,13 @@ class ValidationTests(Env):
 
 
     def load_with_costs(self, change=lambda c: None) -> None:  # noqa: ANN001 - a function that changes the costs block in place
-        """load_config with costs.json changed by change (the size groups are market data's live buckets)."""
-        costs = json.loads(Path("config/costs.json").read_text())
+        """load_config with the portfolio's cost model changed by change (through the portfolio config's costsFile; the size groups are
+        market data's live buckets)."""
+        costs = json.loads(COSTS)  # the shipped model each time: one change a call
         change(costs["costs"])
         Path("config/costs.json").write_text(json.dumps(costs))
+        overlay = Path(os.environ["PORTFOLIO_CONFIG"])
+        overlay.write_text(json.dumps(json.loads(overlay.read_text()) | {"costsFile": str(Path("config/costs.json").resolve())}))
         write_config()
         with tree_config():
             live_common.load_config("run")

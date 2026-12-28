@@ -27,7 +27,7 @@ from tests.pids import dead_pid
 from tests.strategy_home import accept_sample, home_with_sample
 
 REPO = Path(__file__).resolve().parents[2]
-SHIPPED = ["costs.json", "engine.json", "live.json", "cash_flows.csv", "seed_positions.csv"]
+SHIPPED = ["engine.json", "live.json"]
 
 
 def main(module: str, *argv: str, now: datetime | None = None) -> tuple[int, str, str]:
@@ -80,10 +80,8 @@ class ShippedConfig(unittest.TestCase):
         previous = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
-        overlay = self.root / "portfolio_overlay.json"  # the portfolio reads this copy's files, never the repo's own
-        conf = self.root / "app/config"
-        overlay.write_text(json.dumps({"seedFile": str(conf / "seed_positions.csv"), "cashFlowsFile": str(conf / "cash_flows.csv"),
-                                       "costsFile": str(conf / "costs.json"), "mailFile": str(conf / "live.json")}), encoding="utf-8")
+        overlay = self.root / "portfolio_overlay.json"  # the portfolio's seed and cash flows in its home (the packaged default)
+        overlay.write_text("{}", encoding="utf-8")
         strategies = home_with_sample(self.root)
         accept_sample(self.root / "riskhome", strategies)  # the daily run loads the account's strategies from STRATEGY_HOME
         env = patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay), "PORTFOLIO_HOME": str(self.root / "pf"),
@@ -111,18 +109,16 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
 
     def test_live_run_check_reads_cash_flows(self):
         """--check reads the portfolio's cash-flow file as its sync will (a header-only file is fine until the first sync)."""
-        flows = self.root / "app/config/cash_flows.csv"
-        overlay = self.root / "portfolio.json"
-        overlay.write_text(json.dumps({"cashFlowsFile": str(flows)}), encoding="utf-8")
-        with patch.dict(os.environ, {"PORTFOLIO_CONFIG": str(overlay)}):
-            self.assertEqual(main("app.services.run", "--check")[0], 0)
-            flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
-            self.assertEqual(main("app.services.run", "--check")[0], 0)
-            flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
-            code, _, err = main("app.services.run", "--check")
-            self.assertEqual(code, 1)
-            self.assertIn("OPENNING", err)
-            self.assertEqual(main("app.report.evaluate", "--check")[0], 0)  # the other risk stages do not read it
+        flows = self.root / "pf" / "cash_flows.csv"  # in PORTFOLIO_HOME, where the packaged config puts it
+        flows.parent.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(main("app.services.run", "--check")[0], 0)
+        flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,start\n", encoding="utf-8")
+        self.assertEqual(main("app.services.run", "--check")[0], 0)
+        flows.write_text("date,type,amount_inr,note\n2026-01-01,OPENNING,100000,start\n", encoding="utf-8")  # the D12-3 row
+        code, _, err = main("app.services.run", "--check")
+        self.assertEqual(code, 1)
+        self.assertIn("OPENNING", err)
+        self.assertEqual(main("app.report.evaluate", "--check")[0], 0)  # the other risk stages do not read it
 
     def test_check_writes_nothing(self):
         before = tree(self.root)

@@ -37,7 +37,7 @@ def _tax(st: float, lt: float, rates: dict) -> dict:
 
 def estimate(journal: pd.DataFrame, rates: dict, navs: pd.DataFrame, open_positions: list[dict], asof: str, *, stt_pct: float) -> dict[str, dict]:
     """{fy: report} for every financial year with trusted journal rows, plus the current year (near-12-month list). stt_pct: the delivery
-    STT rate of each side (costs.json). The law allows STT as no cost of a capital gain (section 48), so the taxed gain is the net P&L
+    STT rate of each side (the portfolio's cost model). The law allows STT as no cost of a capital gain (section 48), so the taxed gain is the net P&L
     with it added back; the P&L figures stay net of it."""
     rows = journal[journal.source.isin(TRUSTED)]
     known = rows[np.array([is_date(e) and is_date(x) for e, x in zip(rows.entry_date, rows.exit_date, strict=True)], dtype=bool)].copy()

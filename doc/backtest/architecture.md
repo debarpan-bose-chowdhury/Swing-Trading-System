@@ -63,7 +63,7 @@ flowchart LR
   deba([Deba]) -- "run, compare, open holdout" --> bt[Backtest]
   bt -- "JSON + HTML report, verdict" --> deba
   bt -- "reads" --> store[(market data store: prices, index, universe, dividends, TRI, calendar)]
-  bt -- "reads" --> appcfg[(app/config/costs.json, the account file)]
+  bt -- "reads" --> appcfg[(the portfolio's cost model, the account file)]
   bt -- "loads" --> sdk[(STRATEGY_HOME: the strategy and its settings)]
   bt -- "reads / pins / records" --> hold[(backtest/holdout.json, committed)]
   bt -- "writes" --> btdata[(backtest/data: runs, data report, anomalies)]
@@ -73,7 +73,7 @@ flowchart LR
 |---|---|
 | Market data module (`marketdata/`) | Prices, the `^NSEI` index, the point-in-time universe, dividends, the Nifty 50 TRI and the calendar, read through its read API in `backtest/data.py`. |
 | The Engine's report (`app/report`) | The evaluator's metrics (until the Evaluator task); the fill is the portfolio's (`portfolio.core.fills.fill_action`). |
-| Portfolio (`portfolio/`) | The cost model (`portfolio.core.charges`, rates in `app/config/costs.json`) and the simulated ledger (`portfolio/sim.py`). |
+| Portfolio (`portfolio/`) | The cost model (`portfolio.core.charges`, rates in `portfolio/config/costs.json`) and the simulated ledger (`portfolio/sim.py`). |
 | Risk manager (`risk/`) | `risk.core` only: the account schema (`--account FILE`, `account` in the config), `manager.review` and `manager.limits` on every session, the drawdown `Stepper`; the facts come from `backtest/engine/risk_facts.py` (`doc/risk/architecture.md`). |
 | Strategy SDK (`strategy_sdk/`) | `strategy_sdk.api.backtest_runner` runs a loaded strategy one session at a time; the engine's `backtest/engine/sdk_strategy.py` gives it the session's data (`PitMarket`) and its holdings. |
 
@@ -248,7 +248,7 @@ strategy makes goes through the `View`, cut at the session; `pit.py`'s as-of vie
 
 ### Money and tax
 
-Charges are Angel One's current rates for all years (`portfolio.core.charges`, rates in `app/config/costs.json`), labelled. Cash is rounded to paise per fill (ADR
+Charges are Angel One's current rates for all years (`portfolio.core.charges`, rates in `portfolio/config/costs.json`), labelled. Cash is rounded to paise per fill (ADR
 11). Tax is FIFO by sale date from `tax.schedule`, subtracted from the curve at each financial year's last simulated day;
 surcharge, loss carry-forward, 2018 grandfathering and dividend income tax are not modelled (labelled). Decisions use the pre-tax
 NAV, as live. The gain is taken after STT, which the law does not allow as a cost, so the backtest's tax is slightly low; the live

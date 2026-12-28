@@ -1,4 +1,4 @@
-"""The one cost model (portfolio.core.charges with app/config/costs.json): Angel One's worked example, the brokerage floor, slippage
+"""The one cost model (portfolio.core.charges with portfolio/config/costs.json): Angel One's worked example, the brokerage floor, slippage
 per side and group, and the check every loader runs before a rate is used (the daily run, the backtest and the portfolio)."""
 
 import copy
@@ -12,7 +12,7 @@ import pytest
 from portfolio.core import charges
 
 REPO = Path(__file__).resolve().parents[2]
-COSTS = json.loads((REPO / "app/config/costs.json").read_text(encoding="utf-8"))["costs"]
+COSTS = json.loads((REPO / "portfolio/config/costs.json").read_text(encoding="utf-8"))["costs"]
 
 
 def test_a_cost_typed_in_percent_or_out_of_reach_is_refused_naming_it():

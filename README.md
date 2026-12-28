@@ -143,9 +143,9 @@ What the rules do:
 
 Configuration: the strategies in `STRATEGY_HOME` and the account's limits in `RISK_HOME` (above); the Engine's own settings (gate, shadow,
 signal retention, the run lock, the files it reads) in `app/config/engine.json`; the evaluator, tax rates and mail in `app/config/live.json`. Cash comes from the portfolio record, whose sync reads
-`app/config/cash_flows.csv` (`date,type,amount_inr,note`; one `OPENING` row with the strategy's cash, then deposits and
-withdrawals; dividends come from the market data store; you edit it, nothing writes it). `costs.json` (the cost model,
-read-only) and `config.json` (the cap bucket rules) are shared. Reads the market data store and the strategies read-only,
+`cash_flows.csv` in `PORTFOLIO_HOME` (`date,type,amount_inr,note`; one `OPENING` row with the strategy's cash, then deposits and
+withdrawals; dividends come from the market data store; you edit it, nothing writes it). The cost model is the portfolio's
+(`portfolio/config/costs.json`) and the cap bucket rules market data's (`marketdata/config.json` `liveBuckets`). Reads the market data store and the strategies read-only,
 records its orders and NAV rows in the portfolio record and its reviews in `RISK_HOME\risk.sqlite`, and writes only
 `ENGINE_HOME` (`signals/`, `state/`, `nav/`, `shadow/`, `paper/`, `reports/`, `backup/`, `logs/`, `risk_status.json`, `.lock`) and each
 portfolio's strategy memory in `STRATEGY_HOME\_state`.

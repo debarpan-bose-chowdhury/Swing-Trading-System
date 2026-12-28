@@ -31,7 +31,7 @@ from portfolio.services.simulate import Pending, open_with_cash, opening, seed, 
 from portfolio.store import replay
 
 __all__ = ["Book", "Busy", "Charges", "Event", "Gate", "Pending", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord",
-           "anniversary", "charges", "check_cash_flows", "check_costs", "check_inputs", "exists", "flow_between",
+           "anniversary", "charges", "check_cash_flows", "cost_model", "check_costs", "check_inputs", "exists", "flow_between",
            "holding_is_long", "nav_row", "open_portfolio", "open_with_cash", "opening", "run_sync", "seed", "simulate",
            "start_day_of", "store_actions"]
 
@@ -137,10 +137,11 @@ class Portfolio:
         return max(good) if good else None
 
 
-def charges(cfg: Mapping | None = None):  # noqa: ANN201 - core.charges.Charges, imported lazily (the API loads no cost model until asked)
-    """The cost model the sync charges fills with: NSE delivery from the configured costsFile, every other segment from the
-    config's segmentCosts; ValueError when the costsFile has no costs block."""
-    from portfolio.core.charges import Charges, check_costs
+def cost_model(cfg: Mapping | None = None) -> dict:
+    """The NSE delivery cost model (the configured costsFile's costs block, portfolio/config/costs.json: brokerage, taxes and the
+    slippage a simulated fill adds), checked (core.charges.check_costs); ValueError naming the file when it has no costs block. The one
+    cost model the sync, the Engine's review and simulated fills and the backtest use."""
+    from portfolio.core.charges import check_costs
     from portfolio.files import located, read_json
 
     cfg = cfg if cfg is not None else config.load_config()
@@ -148,7 +149,16 @@ def charges(cfg: Mapping | None = None):  # noqa: ANN201 - core.charges.Charges,
     if not isinstance(costs, dict) or not isinstance(costs.get("costs"), dict):
         raise ValueError(f"{cfg['costsFile']}: no costs block")
     check_costs(costs["costs"], f"{cfg['costsFile']}: costs")
-    return Charges(costs["costs"], cfg["segmentCosts"])
+    return costs["costs"]
+
+
+def charges(cfg: Mapping | None = None):  # noqa: ANN201 - core.charges.Charges, imported lazily (the API loads no cost model until asked)
+    """The cost model the sync charges fills with: NSE delivery from the configured costsFile (cost_model), every other segment from
+    the config's segmentCosts."""
+    from portfolio.core.charges import Charges
+
+    cfg = cfg if cfg is not None else config.load_config()
+    return Charges(cost_model(cfg), cfg["segmentCosts"])
 
 
 def check_inputs(today: str, env: Mapping[str, str] | None = None) -> list[str]:
