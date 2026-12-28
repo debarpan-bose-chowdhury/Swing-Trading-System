@@ -129,9 +129,10 @@ class StoreActions:
         return {r.symbol: float(r.close) for r in bars.itertuples(index=False)}
 
     def open_on(self, ticker: str, day: str) -> float | None:
-        """The raw open of ticker on day, None when it has no bar that day (a simulated fill is then skipped with a warning)."""
-        bars = self.md.bars([ticker], start=day, end=day, adjust="raw")
-        return float(bars.open.iloc[0]) if len(bars) else None
+        """The open of ticker on day as known on day (no later adjustment applies to it), None when it has no bar that day (a
+        simulated fill is then skipped with a warning)."""
+        df = self.md.as_of(day).frame_compat(ticker, day)
+        return float(df.Open.iloc[-1]) if len(df) and df.Date.iloc[-1] == day else None
 
     def day_bar(self, ticker: str, day: str) -> tuple[float, float, float] | None:
         """(low, high, close) of ticker on day, raw, or None when it has no bar that day."""

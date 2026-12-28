@@ -24,13 +24,14 @@ from zoneinfo import ZoneInfo
 from risk.adapters import marketdata as market
 from risk.adapters.portfolio import Charges, Record
 from risk.core.account import Account
+from risk.core.figures import risk_figures
 from risk.core.manager import LimitsView, Review, Verdict, caps, limits, review
 from risk.core.ports import Facts, Holding, ProposedOrder, Surveillance
 from risk.home import Accepted, NotAccepted, require_accepted, require_code, resolve_home
 from risk.store.sqlite import REPO, RiskStore
 
 __all__ = ["Accepted", "Account", "Facts", "Holding", "LimitsView", "NotAccepted", "ProposedOrder", "Review", "Surveillance", "Verdict",
-           "accepted", "caps", "code_check", "facts_for", "limits", "record_review", "review", "review_json"]
+           "accepted", "caps", "code_check", "facts_for", "limits", "record_review", "review", "review_json", "risk_figures"]
 
 
 def accepted(home: Path | None = None) -> Accepted:

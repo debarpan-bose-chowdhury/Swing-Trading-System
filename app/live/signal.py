@@ -1,37 +1,22 @@
-"""The signal file's figures the risk manager owns, shared by the live stage and the backtest loop (one implementation):
+"""The live signal file, built from the strategy's part and the risk manager's review (the risk manager's own figures in it come from
+risk.api.risk_figures, which the backtest loop uses too):
 
-- risk_figures: the strategy's signal with its ladder, drawdown and exposure figures filled from the review;
 - reviewed: the live signal file, schema 3: the strategy's part (app.live.run.strategy_signal: the session's plan, checks, trail,
   step durations and facts, its orders priced at the close, the holdings and the NAV) with the review's orders as its actions
   (approved and trimmed strategy orders and the risk manager's own sells, RISK_* reasons, in the review's order) plus `verdicts`,
   `riskSells`, `limits` and the accepted `account` (version and sha256).
-
-Imports only risk.core types, so the backtest can use it."""
+"""
 
 import json
 from collections.abc import Mapping
 
+from risk.api import risk_figures
 from risk.core.account import Account
 from risk.core.checks import FALLBACK_BUCKET
 from risk.core.manager import Review
 from risk.core.ports import Facts
 
 SCHEMA_VERSION = 3
-
-
-def risk_figures(sig: dict, review: Review, account: Account) -> dict:
-    """The decision's signal with the figures the risk manager now owns: ladder (the drawdown cap: rung for steps, None for cushion;
-    maxInvestedPct the cap; reRiskEligible None; flatLocked a cap locked at 0%), nav.peakIndex and drawdownPct, and exposure's
-    ladderCap, finalCap (the lower of the strategy's regime cap and the invested cap) and heat (after the risk manager's sells,
-    before the strategy's orders, as a share of the sizing base)."""
-    lim, dd = review.limits, review.limits.drawdown
-    heat = account.heat_cap_pct * lim.base_inr - lim.heat_room_inr
-    exposure = sig.get("exposure") or {}
-    regime = exposure.get("regimeCap", 1.0)
-    return {**sig, "ladder": {"rung": dd.rung, "maxInvestedPct": dd.cap, "reRiskEligible": None, "flatLocked": dd.locked},
-            "nav": {**(sig.get("nav") or {}), "peakIndex": dd.peak, "drawdownPct": dd.drawdown_pct},
-            "exposure": {**exposure, "ladderCap": dd.cap, "finalCap": min(regime, lim.invested_cap_pct),
-                         "heatPct": round(heat / lim.base_inr, 4) if lim.base_inr > 0 else 0.0, "heatCapPct": account.heat_cap_pct}}
 
 
 def _review_plain(review: Review) -> dict:

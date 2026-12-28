@@ -54,7 +54,7 @@ HPO (run every try under an account file).
 
 | Neighbour | Interface |
 |---|---|
-| The live stage (`app/live/run.py`) | `risk.api.accepted`, `code_check`, `facts_for`, `caps`, `limits`, `review`, `record_review`; `app/live/signal.py` turns a review into the schema-3 signal file |
+| The live stage (`app/live/run.py`) | `risk.api.accepted`, `code_check`, `facts_for`, `caps`, `limits`, `review`, `record_review`, `risk_figures` (its own figures in the schema-3 signal file the Engine writes) |
 | The Strategy SDK (`risk/adapters/strategies.py`) | `strategy_sdk.api.fingerprint` of every strategy the account names, recorded at accept and checked before every run (Strategy SDK ADR 0003) |
 | The backtest (`backtest/engine/loop.py`, `risk_facts.py`, `backtest/config.py`) | `risk.core` only: `parse_account`, `manager.review`, `manager.limits`, `drawdown.Stepper`, `volatility_cap` |
 | The HPO engine | Through the backtest; a study's `account` file is part of every try's key |
@@ -84,6 +84,7 @@ risk/                      its own uv project (pyproject.toml, uv.lock; ADR 0009
     checks.py              State (the strategy part during a review), one class per check, CHECKS in order, run_chain
     forced.py              the risk manager's own sells: surveillance exits, then the invested-cap cut, riskiest first
     manager.py             caps, limits (LimitsView), review (Review with Verdicts)
+    figures.py             risk_figures: its ladder, drawdown and exposure figures in a signal file (daily run and backtest)
     ports.py               ProposedOrder, Holding, Surveillance (and its one rule, Surveillance.of), Facts, ChargeModel
   store/sqlite.py          RISK_HOME/risk.sqlite: accepted versions and reviews, append-only, hash chains, triggers; check_home
   adapters/portfolio.py    the strategy part on a day (NAV, cash, quantities, own tickers, index) and the record's charges
