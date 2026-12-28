@@ -28,6 +28,7 @@ jobs:
           uv lock --check
           uv lock --check --project app
           uv lock --check --project backtest
+          uv lock --check --project health
           uv lock --check --project hpo
           uv lock --check --project marketdata
           uv lock --check --project news
@@ -76,6 +77,9 @@ jobs:
           - suite: news
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project news
             pytest: uv run --frozen --no-sync --project news pytest -c news/pyproject.toml tests/news
+          - suite: health
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project health
+            pytest: uv run --frozen --no-sync --project health pytest -c health/pyproject.toml tests/health
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Python
@@ -94,6 +98,29 @@ jobs:
         with:
           name: coverage-${{ matrix.suite }}
           path: coverage-${{ matrix.suite }}.xml
+
+  # The health layer's verdict passes or fails the pipeline (doc/health/guide.md): every layer's own health command, in that layer's
+  # own environment, in CI mode (no homes, no store) with its dry run on the fixed sample. A failed or could-not-tell layer fails it.
+  health:
+    name: Health
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.32" # the uv that wrote the locks (doc/CONVENTIONS.md §12)
+      - name: Install every layer's environment
+        run: |
+          for project in health marketdata news portfolio risk strategy_sdk app backtest hpo; do
+            uv sync --frozen --no-build --no-install-project --no-install-local --no-dev --project "$project"
+          done
+      - name: Health (CI mode, dry runs)
+        run: uv run --frozen --no-sync --project health python -m health --ci --dry-run
 
   sonar:
     name: SonarQube
