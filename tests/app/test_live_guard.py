@@ -18,7 +18,8 @@ from app.services import guard
 from tests.app.test_stage_runner import REPO, ShippedConfig, tree
 from tests.pids import dead_pid
 
-EXITS = "import os\nif os.environ.get('HARD_EXIT'):\n    os._exit(0)\n"  # a strategy that ends the process, once it is accepted
+# a strategy that ends the process once the file named is there (a file: the strategy's process sees no variable of the test's)
+EXITS = "import os\nif os.path.exists({marker!r}):\n    os._exit(0)\n"
 
 
 def python(code: str) -> tuple[str, ...]:
@@ -96,23 +97,25 @@ class Guard(ShippedConfig):
         self.assertFalse((risk / "risk_status.json").exists())
 
     def command(self, *argv: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-m", "app.services.run", *argv], env=os.environ | env, capture_output=True, text=True, timeout=300, check=False)
+        return subprocess.run([sys.executable, "-m", "app", "run", *argv], env=os.environ | env, capture_output=True, text=True, timeout=300, check=False)
 
     @pytest.mark.slow
     def test_the_real_command_with_a_strategy_that_ends_the_process(self):
-        """`python -m app.services.run --check` as Task Scheduler's python runs it; the strategy's module ends the process when loaded."""
+        """`python -m app run --check` as Task Scheduler's python runs it; the strategy's module ends the process when loaded."""
         strategies = Path(os.environ["STRATEGY_HOME"])
         module = next(strategies.glob("*/strategy.py"))
         text = module.read_text(encoding="utf-8")
         cut = text.index("\nimport ") if "\nimport " in text else text.index("\nfrom ")
-        module.write_text(text[: cut + 1] + EXITS + text[cut + 1 :], encoding="utf-8")
+        marker = self.root / "hard_exit"
+        module.write_text(text[: cut + 1] + EXITS.format(marker=str(marker)) + text[cut + 1 :], encoding="utf-8")
         from tests.strategy_home import accept_sample
 
         accept_sample(self.root / "riskhome2", strategies)
         before = tree(self.root / "app")
         done = self.command("--check", RISK_HOME=str(self.root / "riskhome2"))
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "run: check ok"), done.stderr)
-        done = self.command("--check", RISK_HOME=str(self.root / "riskhome2"), HARD_EXIT="1")
+        marker.touch()
+        done = self.command("--check", RISK_HOME=str(self.root / "riskhome2"))
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("run: check FAILED: ", done.stderr)
         self.assertIn("loading ended with its process (exit code 0)", done.stderr)
