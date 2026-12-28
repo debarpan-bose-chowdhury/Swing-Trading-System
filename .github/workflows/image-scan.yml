@@ -1,7 +1,7 @@
 name: Image Scan
 
-# Weekly vulnerability scan of every published image (the batch image is never deployed here,
-# so this is the only place it is re-checked after its build).
+# Weekly vulnerability scan of every published image (the batch images, market, live and portfolio, are never deployed here,
+# so this is the only place they are re-checked after their build).
 on:
   schedule:
     - cron: '17 3 * * 1'  # Mondays 03:17 UTC

@@ -78,7 +78,8 @@ set -a; source .env; set +a   # the app reads os.environ only; there is no doten
 ```
 
 The market data module reads the same names from the environment, or from the git-ignored `marketdata/credentials.env`
-(copy `marketdata/credentials.env.example`; another path via `MARKETDATA_CREDENTIALS`). It never reads `.env`.
+(copy `marketdata/credentials.env.example`; another path via `MARKETDATA_CREDENTIALS`). It never reads `.env`. The portfolio sync
+and its probe fill any `ANGEL_*` left unset in the environment from that same file, so the broker secrets live in one place.
 A value that is blank or still looks like `<set at deployment>` counts as unset. Unset SMTP means emails are skipped with a warning; runs do not fail.
 
 Set `MARKETDATA_HOME` to a folder outside OneDrive and outside the repo (default `~/.marketdata` on Linux, `C:\MarketData` on
@@ -98,7 +99,7 @@ daily run). To start with the sample, copy `examples\momentum_rotation` into it 
 
 ## 6. Configure (`app/config/`)
 
-1. `live.json`: the live stage's own settings (gate, shadow, evaluator, tax rates, mail). The live run refuses to run while `"placeholders"` is `true` (its mail block holds example values). `costs.json` holds the cost model.
+1. `live.json`: the live stage's own settings (gate, shadow, evaluator, tax rates, mail). The committed file has `"placeholders": false` and example mail values (`"<set at deployment>"`): the live run starts and the mail is skipped until you set them. The live run refuses to run only while `"placeholders"` is `true`. `costs.json` holds the cost model.
 2. In `RISK_HOME`: write `account.json` (the live strategy and its settings file, the paper strategies, your limits: minimum order, name caps, heat cap, drawdown rule), then `uv run --project risk python -m risk accept` (`doc/risk/guide.md` sections 4 to 7).
 3. `cash_flows.csv`: header-only; add an `OPENING` row before the first portfolio sync. Header: `date,type,amount_inr,note`.
 4. `seed_positions.csv`: add existing holdings if any, with `part` `own` on the ones that are not the strategy's (`doc/portfolio/guide.md` section 4).
@@ -141,7 +142,7 @@ one for each portfolio's strategy until its session is over (`app/live/session.p
 A strategy that crashes, hangs or ends its process is that strategy's failed check (`SESSION_ERROR`). When the run's own process dies, the
 command exits 1 and mails a FAILED digest naming the signal files written before it ended. Ending the first process ends the others.
 
-Flags: `--check` (validate only), `--force` (supersede existing output), `--as-of YYYY-MM-DD` where a stage offers it (`--help` lists each stage's flags).
+Flags: `--check` (validate only), `--force` (supersede existing output); `--help` lists each stage's flags.
 Exit codes, and what to do for each: CLAUDE.md, [Exit codes](../CLAUDE.md#exit-codes).
 
 Outputs to inspect: `marketdata status`, `<MARKETDATA_HOME>/logs/marketdata_update_<date>.log`,
@@ -200,7 +201,7 @@ Full guide: `doc/backtest/guide.md`.
 | Exit code 2 | a running process holds the lock (the message names its process id, and its age past `staleAfterHours`); wait, or stop that process if it is stuck. The store's `writer.lock` in `MARKETDATA_HOME` follows the same rules |
 | "no market data store at ..." | run `marketdata backfill` |
 | "the store at ... is at schema ..." | a pull brought a migration: run `marketdata update` once |
-| The live run refuses to start: placeholders | `"placeholders": true` in `live.json`: replace the example mail values |
+| The live run refuses to start: placeholders | `"placeholders"` was set to `true` in `live.json` (the committed file has `false`): replace the example mail values, then set it to `false` |
 | `NO_SURVEILLANCE_DATA` | the store has no lists for the day yet: check `marketdata status`; `app.live.probe --check-nse` shows what NSE serves |
 | `ACCOUNT_NOT_ACCEPTED` (live run) | `account.json`, a settings file or a strategy's code changed since it was accepted: `uv run --project risk python -m risk accept` (`doc/risk/guide.md` section 8) |
 | NSE/Yahoo errors | outbound access or rate limits; the module fails over to the next source and the next run catches up |
