@@ -27,4 +27,4 @@ deleted; a conventions test refuses code outside `portfolio/` that names their f
 
 - One set of rules: a fix lands once, and the backtest's golden numbers prove the live rules are the backtest's.
 - Strategies get a read-only `PortfolioView` with holdings, lots, cash, NAV and open orders.
-- The live app reaches the record through `portfolio.api` and the one module `app.shared.record`.
+- The live app reaches the record through `portfolio.api` and the one module `app.adapters.record`.

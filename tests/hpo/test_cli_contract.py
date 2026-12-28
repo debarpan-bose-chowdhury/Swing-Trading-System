@@ -2,7 +2,7 @@
 
 import pytest
 
-from app import cli
+from hpo import errors as cli
 from tests.cli_run import main_modules, run, tree
 
 COMMANDS = main_modules("hpo")

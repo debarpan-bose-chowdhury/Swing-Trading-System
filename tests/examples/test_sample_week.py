@@ -1,5 +1,5 @@
 """A week of the sample (examples/momentum_rotation, the repo's default account: live on regime_weekly, on paper with
-vol_adjusted_monthly, and the shadow) through the real daily run (app.live.run) on the test store: the go-live day starts its
+vol_adjusted_monthly, and the shadow) through the real daily run (app.services.run) on the test store: the go-live day starts its
 memory and only watches stops, the Friday rebalance buys with a stop on every buy, the fills come in through the record, the
 Monday holds them under those stops, a crash through a stop sells the stock the next session, and the memory and the paper
 entry carry on day by day. And a rebalance day whose index history is too short fails its check: no orders, the reason in the
@@ -10,7 +10,7 @@ from unittest import mock
 
 import numpy as np
 
-from app.shared.files import read_json_or_none
+from app.files import read_json_or_none
 from tests.app.daily_helpers import DailyEnv
 from tests.strategy_home import accept_sample, home_with_sample
 

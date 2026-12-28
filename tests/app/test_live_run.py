@@ -1,4 +1,4 @@
-"""The daily run under the risk manager on the Strategy SDK (app.live.run, design 6.7): the accepted account decides what runs
+"""The daily run under the risk manager on the Strategy SDK (app.services.run, design 6.7): the accepted account decides what runs
 (unaccepted or changed files stop the run, so do a pin its strategy's version does not match and strategy code changed since the
 accept), the review's orders are the signal's actions (its own sells with RISK_* reasons even where the strategy bought), a
 session whose check fails places no strategy orders while the risk sells still go out, the record gets one Intent per reviewed
@@ -14,10 +14,10 @@ import time
 from unittest.mock import patch
 
 from app import fileio
-from app.live import run
-from app.live.session import StrategyProcess
-from app.shared import record
-from app.shared.files import read_json_or_none
+from app.adapters import record
+from app.adapters.session import StrategyProcess
+from app.files import read_json_or_none
+from app.services import run
 from risk import api as risk_api
 from risk.errors import Refused
 from risk.store.sqlite import RiskStore
@@ -219,7 +219,7 @@ class RunTime(LiveEnv):
 
 
 class DailyReport(LiveEnv):
-    """Each run writes one HTML page (app.report.daily) from the day's signal files: the trail of every stock with the risk
+    """Each run writes one HTML page (app.adapters.page) from the day's signal files: the trail of every stock with the risk
     manager's verdict, the checks and the step durations (design S12; Deba, Dec 24: "Own renderer, rule exception")."""
 
     def test_a_run_writes_the_days_report_with_the_trail_and_verdicts(self):
@@ -516,13 +516,13 @@ class StrategyApart(LiveEnv):
             import risk.core.manager
             risk.core.manager.review = None
             threading.Thread(target=time.sleep, args=(600,)).start()
-            homes = [k for k in os.environ if k.startswith(("RISK_", "PORTFOLIO_", "MARKETDATA_", "ANGEL_", "SMTP_"))]
+            homes = [k for k in os.environ if k.startswith(("RISK_", "PORTFOLIO_", "MARKETDATA_", "ANGEL_", "SMTP_", "ENGINE_", "GITHUB_", "AWS_"))]
             print("a print is no message")
-            ctx.warn(f"SEES:{found}{homes}{'app.live.run' in sys.modules}")
+            ctx.warn(f"SEES:{found}{homes}{'app.services.run' in sys.modules}")
         """)
         self.account(paper=paper)
-        with patch.dict(os.environ, {"SMTP_PASSWORD": "x", "ANGEL_PIN": "x"}):
-            self.ok(force=True)
+        with patch.dict(os.environ, {"SMTP_PASSWORD": "x", "ANGEL_PIN": "x", "GITHUB_TOKEN": "x", "AWS_SECRET_ACCESS_KEY": "x", "ENGINE_HOME": "x"}):
+            self.ok(force=True)  # an allowlist: a secret the run never heard of is not passed on either
         self.assertIn("SEES:[][]False", self.signals()["warnings"])
         self.assertEqual([{k: sig[k] for k in keys} for sig in (self.signals(), self.shadow_signals(), self.paper_signals("other.other"))], want)
 

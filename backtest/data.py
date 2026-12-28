@@ -36,9 +36,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app import cli, fileio
-from app.shared.market import index_history
 from backtest import config
+from backtest import errors as cli
+from backtest import files as fileio
 from backtest.dividends import Dividends
 from backtest.pit import INDEX_KEY, PitData
 from marketdata.api import MarketData
@@ -68,7 +68,10 @@ def day_before(d: str) -> str:
 
 def index_frame(md: MarketData, before: str | None = None) -> pd.DataFrame:
     """The benchmark index (NIFTY 50) in COLS with Ticker ^NSEI, ascending, rows dated before `before` (None: all)."""
-    df = index_history(md, "^" + INDEX_KEY).dropna(subset=["Close"]).reset_index(drop=True)
+    raw = md.index(INDEX_NAME, None)
+    df = pd.DataFrame({"Ticker": "^" + INDEX_KEY, "Date": raw.date, "Open": raw.open, "High": raw.high, "Low": raw.low, "Close": raw.close,
+                       "AdjClose": raw.close, "Volume": raw.volume.astype("int64")})  # fmt: skip
+    df = df.dropna(subset=["Close"]).reset_index(drop=True)
     return df if before is None else df[df.Date < before].reset_index(drop=True)
 
 

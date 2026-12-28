@@ -152,3 +152,16 @@ def test_a_failed_check_sends_no_orders_and_keeps_stops_only_for_holdings():
     assert got.warnings == ["NO_PRICE:XYZ", "CHECK_FAILED:EMPTY_UNIVERSE"]
     assert (got.signal["status"], got.signal["failed"]) == ("failed", "EMPTY_UNIVERSE: no stock to rank")
     assert got.nav_row["active_regime"] == "BULL"
+
+
+def test_the_backtest_port_meets_the_sdk_market_port_contract():
+    """One contract, two ports (strategy_sdk.contract): the shapes a strategy reads are the daily run's (tests/app/test_live_market_port.py)."""
+    from strategy_sdk.contract import check_market_port
+
+    days = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
+    series = pd.DataFrame({"Date": days, "Open": [1.0, 2, 3, 4], "High": [1.0, 2, 3, 4], "Low": [1.0, 2, 3, 4], "Close": [1.0, 2, 3, 4],
+                           "AdjClose": [1.0, 2, 3, 4], "Volume": [10.0, 10, 10, 10]})
+    adj = pd.DataFrame({"A": [1.0, 2.0, 3.0], "B": [5.0, None, 6.0]}, index=pd.DatetimeIndex(days[:3]))
+    closes = pd.Series([100.0, 101.0, 102.0], index=pd.DatetimeIndex(days[:3]))
+    view = SimpleNamespace(asof="2024-01-03", members=lambda: {"LargeCap": {"A"}}, panels=lambda: (adj, adj), index_closes=lambda: closes)
+    check_market_port(PitMarket(view, SimpleNamespace(series={"A": series})), "2024-01-03", ["A", "B"], INDEX_NAME, UNIVERSE_KIND)

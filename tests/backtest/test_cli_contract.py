@@ -6,7 +6,7 @@ import shutil
 
 import pytest
 
-from app import cli
+from backtest import errors as cli
 from tests.cli_run import REPO, main_modules, run, tree
 
 COMMANDS = main_modules("backtest")

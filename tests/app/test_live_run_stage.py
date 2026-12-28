@@ -1,4 +1,4 @@
-"""The daily run end to end (app.live.run on the Strategy SDK, with tests.app.daily_helpers' tester): gate conditions, idempotence,
+"""The daily run end to end (app.services.run on the Strategy SDK, with tests.app.daily_helpers' tester): gate conditions, idempotence,
 --force, the status file, the files written, the strategy's memory, housekeeping and the digest."""
 
 import argparse
@@ -11,11 +11,11 @@ from unittest.mock import patch
 
 import pandas as pd
 
+from app.adapters import record
 from app.cli import Gate
-from app.live import run
-from app.live.common import Report, write_status
-from app.shared import record
-from app.shared.clock import IST
+from app.core.clock import IST
+from app.services import run
+from app.services.common import Report, write_status
 from marketdata.errors import Busy
 from portfolio.api import Event, RunRecord, open_portfolio
 from risk.store.sqlite import RiskStore
@@ -491,7 +491,7 @@ class HousekeepingTests(RunEnv):
 
     def test_a_housekeeping_failure_is_reported_but_does_not_fail_the_run(self):
         from unittest.mock import patch
-        with patch("app.live.run.shutil.copytree", side_effect=OSError("disk full")):
+        with patch("app.services.run.shutil.copytree", side_effect=OSError("disk full")):
             report = self.run_risk()
         self.assertEqual(report.status(), "ok")
         self.assertTrue(any("Backup/purge failed" in line for line in report.lines))

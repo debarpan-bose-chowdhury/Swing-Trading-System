@@ -4,8 +4,8 @@ import re
 
 import pytest
 
-from app import cli
 from backtest import bench
+from backtest import errors as cli
 from tests.cli_run import REPO
 
 

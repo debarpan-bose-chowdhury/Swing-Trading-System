@@ -11,7 +11,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from app.shared.market import COLS, INDEX_NAMES
+from app.adapters.market import COLS, INDEX_NAMES
 from marketdata.api import MarketData
 from marketdata.config import load_config
 from marketdata.core.models import BAR_COLS, Action, Instrument

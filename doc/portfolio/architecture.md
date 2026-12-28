@@ -24,6 +24,8 @@ portfolio/
     valuation.py positions value, NAV row, external flow, time-weighted index, NAV jump
     charges.py   Charges: Angel One's charges per (ticker, day, side, exchange) group; the one home of the charge formula,
                  which the app and the backtest import
+    fills.py     fill_action: one order filled at a session's open (slippage, a sell capped at what is held, a buy shrunk to
+                 the cash); the rule every simulated portfolio and the backtest broker share
     view.py      PortfolioView, the read-only snapshot of one day (`Portfolio.view`, the backtest's `SimLedger.view`)
     routing.py   which part a broker fill belongs to
     reconcile.py the book against the broker's quantities -> adjustment events
@@ -42,6 +44,8 @@ portfolio/
     schedule.py  the "Portfolio Sync" Windows task (its own copy of market data's layout)
     mailer.py    the sync's digest by mail
     probe.py     `portfolio probe`: each read endpoint's field names and types, never values
+    simulate.py  a simulated portfolio's day (the Engine's shadow and paper portfolios): the store's actions, then the
+                 orders the Engine says are due, filled at the raw open; seed and open_with_cash start one
   api.py         the public entry point (open_portfolio, run_sync, check_inputs, exists)
   sim.py         SimLedger: the backtest's ledger over the same core
   cli.py         python -m portfolio sync [--force] [--scheduled] | schedule | status | verify | export | check | probe
@@ -61,7 +65,7 @@ portfolio/
   copy: `core/charges.py` is its one home, and the app and the backtest import it.
 - `app/`, `backtest/` and `hpo/` reach the portfolio through `portfolio.api`, its adapters, `portfolio.sim` and the pure
   core, never its store, services or config (`tests/app/test_conventions.py`, `test_layers`). In the live app,
-  `app.shared.record` is the one module that turns the record into the frames the live run and the evaluator read; the risk manager reads it through `portfolio.api` in its adapters.
+  `app.adapters.record` is the one module that turns the record into the frames the live run and the evaluator read; the risk manager reads it through `portfolio.api` in its adapters.
 - No new package: SQLite is in the standard library. Its own environment pins the root lock's versions.
 
 ## 4. The events
@@ -159,8 +163,8 @@ The live run's gate reads the newest sync run row: it waits until the sync for i
 | Caller | Portfolio | Reads | Writes |
 |---|---|---|---|
 | `python -m portfolio sync` (scheduled) | `live` | the book, open orders | fills, actions, flows, adjustments |
-| `app.live.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents, the day's Valued and the go-live (ADR 0013) |
-| `app.live.shadow` | `shadow`, `paper-<label>` | its book | its start (a paper portfolio's from its `startCapitalInr`), simulated fills and the store's actions |
+| `app.services.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents, the day's Valued and the go-live (ADR 0013) |
+| the Engine's shadow and paper days (`portfolio.services.simulate` through `portfolio.api`) | `shadow`, `paper-<label>` | its book | its start (a paper portfolio's from its `startCapitalInr`), simulated fills and the store's actions |
 | the risk manager (`risk.adapters.portfolio`) | `live`, `shadow`, `paper-<label>` | the strategy part's NAV, cash, quantities, own tickers and index as of the day | nothing |
 | `app.report.evaluate` | `live` | realised pieces, fills, the book | nothing |
 | the backtest (`portfolio.sim.SimLedger`) | a book per run, with no store | its book | its fills, dividends, write-offs |

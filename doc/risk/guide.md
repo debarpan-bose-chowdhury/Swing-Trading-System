@@ -238,7 +238,7 @@ entry. It exits 1 and the digest mail (subject `[Risk] run FAILED <date>`) carri
 names the changed files or strategy and what to do.
 
 Fix: look at the change (`python -m risk accept` shows it), then type `yes`, or put the file back as it was. Then run the day by
-hand, `.venv\Scripts\python.exe -m app.live.run`, or let the next scheduled retry do it.
+hand, `.venv\Scripts\python.exe -m app.services.run`, or let the next scheduled retry do it.
 
 
 
@@ -248,8 +248,8 @@ hand, `.venv\Scripts\python.exe -m app.live.run`, or let the next scheduled retr
 |---|---|---|
 | 16:30, retried to 23:30 | The portfolio sync records the day's fills | `portfolio sync --scheduled` (its own task) |
 | 20:30, retried to 23:30 | The market data update stores the day's prices and surveillance lists | `marketdata update` (its own task) |
-| 20:15, retried to 22:15 | The surveillance counts, once the lists are stored | `python -m app.live.surveillance` |
-| 21:45 Mon-Thu, retried to 08:00 (Friday's to Monday 08:00) | The live run: each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written | `python -m app.live.run` |
+| 20:15, retried to 22:15 | The surveillance counts, once the lists are stored | `python -m app.services.surveillance` |
+| 21:45 Mon-Thu, retried to 08:00 (Friday's to Monday 08:00) | The live run: each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written | `python -m app.services.run` |
 | 22:30 Mon-Fri, retried to 08:00 | NAV checks, weekly statistics and the tax estimate | `python -m app.report.evaluate` |
 | Next morning | **You place the orders by hand** from `app\data\risk\signals\signals_<date>.json`, the `RISK_*` sells included | |
 

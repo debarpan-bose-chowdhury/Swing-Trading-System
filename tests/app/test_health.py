@@ -18,8 +18,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-import app.__main__ as app_main
-from app.__main__ import ApplicationHandler
+import app.server as app_main
+from app.server import ApplicationHandler
 
 
 class HealthEndpointTests(unittest.TestCase):
@@ -61,14 +61,14 @@ class HealthEndpointTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in ("TLS_CERTFILE", "TLS_KEYFILE")}
         for given in ({}, {"TLS_CERTFILE": "cert.pem"}, {"TLS_KEYFILE": "key.pem"}):
             with self.subTest(given):
-                done = subprocess.run([sys.executable, "-m", "app"], env=env | given, capture_output=True, text=True, timeout=60, check=False,
+                done = subprocess.run([sys.executable, "-m", "app", "serve"], env=env | given, capture_output=True, text=True, timeout=60, check=False,
                                       cwd=Path(app_main.__file__).resolve().parents[1])
                 self.assertEqual((done.returncode, done.stdout), (1, ""))
                 (line,) = done.stderr.splitlines()
-                self.assertRegex(line, "^python -m app is the optional HTTPS health server.*set TLS_CERTFILE and TLS_KEYFILE")
+                self.assertRegex(line, "^python -m app serve is the optional HTTPS health server.*set TLS_CERTFILE and TLS_KEYFILE")
 
-    @patch("app.__main__.ssl.create_default_context")
-    @patch("app.__main__.ThreadingHTTPServer")
+    @patch("app.server.ssl.create_default_context")
+    @patch("app.server.ThreadingHTTPServer")
     def test_main_uses_default_port_when_not_configured(self, mock_server, mock_create_context) -> None:
         server = Mock()
         original_socket = object()
@@ -92,8 +92,8 @@ class HealthEndpointTests(unittest.TestCase):
         self.assertIs(server.socket, wrapped_socket)
         server.serve_forever.assert_called_once_with()
 
-    @patch("app.__main__.ssl.create_default_context")
-    @patch("app.__main__.ThreadingHTTPServer")
+    @patch("app.server.ssl.create_default_context")
+    @patch("app.server.ThreadingHTTPServer")
     def test_main_uses_configured_port(self, mock_server, mock_create_context) -> None:
         server = Mock()
         original_socket = object()
@@ -117,8 +117,8 @@ class HealthEndpointTests(unittest.TestCase):
         self.assertIs(server.socket, wrapped_socket)
         server.serve_forever.assert_called_once_with()
 
-    @patch("http.server.ThreadingHTTPServer")
-    @patch("ssl.create_default_context")
+    @patch("app.server.ThreadingHTTPServer")
+    @patch("app.server.ssl.create_default_context")
     def test_module_run_executes_main_entrypoint(self, mock_create_context, mock_server) -> None:
         server = Mock()
         original_socket = object()
@@ -131,8 +131,10 @@ class HealthEndpointTests(unittest.TestCase):
         mock_create_context.return_value = context
 
         script_path = Path(__file__).resolve().parents[2] / "app" / "__main__.py"
-        with patch.dict(os.environ, {"PORT": "7000", "TLS_CERTFILE": "cert.pem", "TLS_KEYFILE": "key.pem"}, clear=True):
+        with patch.dict(os.environ, {"PORT": "7000", "TLS_CERTFILE": "cert.pem", "TLS_KEYFILE": "key.pem"}, clear=True), \
+                patch.object(sys, "argv", ["app", "serve"]), self.assertRaises(SystemExit) as done:  # fmt: skip
             runpy.run_path(str(script_path), run_name="__main__")
+        self.assertEqual(done.exception.code, 0)
 
         self.assertEqual(mock_server.call_args.args[0], ("0.0.0.0", 7000))
         self.assertEqual(mock_server.call_args.args[1].__name__, "ApplicationHandler")

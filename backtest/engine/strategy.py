@@ -7,7 +7,7 @@ from typing import Literal, Protocol
 
 import pandas as pd
 
-from app.shared.market import Calendar
+from marketdata.core.calendar import Calendar
 from portfolio.core.view import PortfolioView
 
 
@@ -80,7 +80,7 @@ class View(Protocol):
         ...
 
     def book(self) -> pd.DataFrame:
-        """Open positions, with the columns of app.shared.record.BOOK_COLS (the strategy part of the portfolio record)."""
+        """Open positions, with the columns of app.adapters.record.BOOK_COLS (the strategy part of the portfolio record)."""
         ...
 
     def open_orders(self) -> list[Order]:

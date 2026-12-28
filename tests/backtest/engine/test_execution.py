@@ -7,9 +7,9 @@ import unittest
 
 import pandas as pd
 
-from app.shared import fills
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap, execute
 from portfolio.core import charges as charge_model
+from portfolio.core import fills
 from tests.backtest.helpers import COSTS  # the one cost model (app/config/costs.json)
 
 BUCKETS = ["LargeCap", "MidCap", "SmallCap"]

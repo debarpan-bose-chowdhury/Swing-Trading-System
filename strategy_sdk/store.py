@@ -2,7 +2,7 @@
 the daily run keeps (live, shadow, and each paper entry). A backtest keeps its memory in its SessionRunner and saves nothing.
 
 The file holds the memory (ctx.state) and the stops after the last saved day, and the same two as they were before that day's
-session, so a rerun of that day (python -m app.live.run --force) starts from the memory the first run started from:
+session, so a rerun of that day (python -m app.services.run --force) starts from the memory the first run started from:
 
     {"schema": 1, "portfolio": "live", "strategy": "momentum_rotation", "label": "momentum_rotation.regime_weekly",
      "version": "1.0.0", "day": "2026-12-23", "before": {...}, "after": {...}, "stopsBefore": {"TCS": 3800.0},

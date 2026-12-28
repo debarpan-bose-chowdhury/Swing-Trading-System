@@ -24,7 +24,7 @@ any part of the system, or another project, can use.
 `marketdata/` is a top-level package with its own uv project (`marketdata/pyproject.toml`). It imports nothing from `app`,
 `backtest` or `hpo`. Its `core/` imports only the standard library, pandas, numpy and `marketdata.core`.
 `tests/marketdata/test_boundary.py` enforces both rules. Consumers depend on it, never the other way:
-`app/shared/market.py` for the live stages, `backtest/data.py` for the backtest and HPO.
+`app/adapters/market.py` for the live stages, `backtest/data.py` for the backtest and HPO.
 
 ## Consequences
 

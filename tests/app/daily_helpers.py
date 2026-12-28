@@ -1,4 +1,4 @@
-"""The daily run's test world (app.live.run on the Strategy SDK): the live helpers' store, record and RISK_HOME (tests.app.live_helpers.Env)
+"""The daily run's test world (app.services.run on the Strategy SDK): the live helpers' store, record and RISK_HOME (tests.app.live_helpers.Env)
 with a STRATEGY_HOME holding `tester`, a small SDK strategy whose behaviour its settings choose, and an account that runs it.
 
 tester: the day's cap-bucket universe, scored by the last close (ties by name), the top_n bought at equal weights with a stop
@@ -15,10 +15,10 @@ import textwrap
 from datetime import datetime
 from unittest import mock
 
-from app.live import run as live_run
-from app.live.common import Report
-from app.shared.clock import IST
-from app.shared.files import read_json_or_none
+from app.core.clock import IST
+from app.files import read_json_or_none
+from app.services import run as live_run
+from app.services.common import Report
 from risk.home import code_entries
 from risk.store.sqlite import RiskStore
 from strategy_sdk import api as sdk

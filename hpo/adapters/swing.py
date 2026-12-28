@@ -40,6 +40,7 @@ import pandas as pd
 
 from backtest import config, workers
 from backtest import data as bt_data
+from backtest import errors as backtest_errors
 from backtest import run as backtest_run
 from backtest.engine.evaluation import HoldoutError
 from hpo.core.objectives import GOALS
@@ -482,6 +483,7 @@ class SwingEngine:
     """The backtest engine of backtest/run.py running Strategy SDK strategies, as the CLI uses it."""
 
     errors = (backtest_run.Refused, HoldoutError, HomeRefused, StrategyInvalid)  # refusals named in one line, never a traceback
+    gates = (backtest_errors.Gate,)  # an upstream input missing (backtest.data.MissingInput): a gate not met, retried
 
     def build_setup(self, spec: StudySpec) -> Setup:
         """Refuses overlays that give invalid settings, a space the strategy doesn't allow, and a stored TRI that doesn't cover

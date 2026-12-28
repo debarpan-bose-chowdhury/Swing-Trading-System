@@ -2,7 +2,7 @@
 
 The stored series are split-adjusted and so are the amounts backtest.data.load_dividends reads from the market data store (its
 actions on the "splits" basis), so quantity x amount needs no further adjustment. The live shadow book credits the store's dividends
-too (app/live/shadow.py). Tax on dividends is not modelled (slab-rate income); the report says so. No dividends is not
+too (app/services/shadow.py). Tax on dividends is not modelled (slab-rate income); the report says so. No dividends is not
 silent: found False puts the "no dividends" label on the run's report.
 """
 
