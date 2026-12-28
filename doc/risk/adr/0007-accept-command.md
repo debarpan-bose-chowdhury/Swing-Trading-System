@@ -7,6 +7,11 @@ Date: 2026-12-22
 Accepted (Deba, 2026-12-22). Decided: Deba chose the accept command for account.json changes: an unaccepted change stops the run
 and mails him.
 
+Amended (27 Dec 2026, docs audit): there is no Analyst, Signals stage, targets file or `TARGETS_FROM_OLDER_ACCOUNT`. The signal
+file carries the accepted version and its sha256, and the live run checks after each session that the accepted version is still
+the one it started with (`accepted_again` in `app/live/run.py`). Accept also records each named strategy's code fingerprint and
+loads each entry before the question (Strategy SDK ADR 0003; architecture §6).
+
 ## Context
 
 account.json is a plain file on Beast. A half-saved edit, a typo, or a change made by something other than Deba would otherwise

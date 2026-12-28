@@ -6,6 +6,9 @@ Date: 2026-12-22
 
 Accepted (made during the build, Task 8a, 2026-12-22; open to Deba's correction). Follows from ADR 0001.
 
+Amended (27 Dec 2026, docs audit): no settings file has `exposure.regimeCap` now; momentum_rotation's regime caps are its settings
+`cap_bull`, `cap_trend`, `cap_weak`, `cap_bear` and `cap_unknown` (`examples/momentum_rotation/settings/regime_weekly.json`).
+
 ## Context
 
 The old ladder stepped back up only when the Analyst's active regime had been BULL or TREND at the last two weekly rows and the

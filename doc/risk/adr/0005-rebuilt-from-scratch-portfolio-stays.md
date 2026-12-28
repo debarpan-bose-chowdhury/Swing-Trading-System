@@ -7,6 +7,10 @@ Date: 2026-12-22
 Accepted (Deba, 2026-12-22). Decided: Deba ("yes I ment risk manager"), answering whether "Portfolio management to be rebuilt from
 scratch" meant the risk manager or the portfolio.
 
+Amended (27 Dec 2026, docs audit): `app/strategy/live_rules/` and `doc/strategy/live_rules.md` were removed; the strategy is now
+the sample `examples/momentum_rotation` on the Strategy SDK. The risk manager reads the portfolio through `portfolio.api` and the
+core's `nav_row`, `flow_between` and `view_of` (`risk/adapters/portfolio.py`, ADR 0009), not through `portfolio.api` alone.
+
 ## Context
 
 The portfolio module (PR 37) had just become the one record of fills, lots, cash and NAV. The request to rebuild "from scratch"

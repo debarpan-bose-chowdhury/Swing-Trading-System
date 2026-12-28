@@ -6,6 +6,11 @@ Date: 2026-12-22
 
 Accepted (Deba, 2026-12-22). Decided: Deba ("Duplicate config should be removed").
 
+Amended (27 Dec 2026, docs audit): `STRATEGY_KEYS`, the class's `values.json`, `app.strategy.configs.check_shape`, `app/strategy/`
+and `app/config/analyst.json` are gone. A strategy's settings are its declared `params`, in its settings files (the live run: the
+accepted copy in `RISK_HOME/values/`; backtest and HPO: the strategy's `settings/` folder in `STRATEGY_HOME`), and a key it does not
+declare is refused by the Strategy SDK (`strategy_sdk/core/params.py`). `tests/test_one_place.py` lists today's sources.
+
 ## Context
 
 The same figures lived in several files: limits in `risk.json`, `analyst.json`'s `limits` block, backtest overlays and HPO
