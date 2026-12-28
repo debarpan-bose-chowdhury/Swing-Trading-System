@@ -132,7 +132,7 @@ A rebalance day that ends with no orders and nothing held fails unless `Targets.
 ## 5. Universes
 
 - **From the market data layer:** `universes.from_store(ctx, "cap_buckets")`. In the daily run these are the market-cap size groups
-  of `app/config/config.json` on the day; in a backtest, the size groups `backtest/config/backtest.json` loads (point in time, by
+  of market data's live cap buckets (`marketdata/config.json` `liveBuckets`) on the day; in a backtest, the size groups `backtest/config/backtest.json` loads (point in time, by
   traded value, or today's).
 - **From a file:** `universes.from_file(ctx, path)` reads a CSV in the strategy's folder: a `symbol` column, an optional `group`
   (default `All`), and optional `from` and `to` days (inclusive) for when a stock was a member; a symbol may have several rows.

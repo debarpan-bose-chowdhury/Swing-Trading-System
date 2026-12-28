@@ -29,7 +29,7 @@ from tests.pids import dead_pid
 
 LIVE = json.loads(Path("app/config/live.json").read_text(encoding="utf-8"))  # read before the tests change the working directory
 ENGINE = json.loads(Path("app/config/engine.json").read_text(encoding="utf-8"))
-TEST_PATHS = {"metadataConfig": "config/config.json", "costs": "config/costs.json"}
+TEST_PATHS = {"costs": "config/costs.json"}
 
 
 def write_config(engine: dict | None = None, live: dict | None = None) -> None:
@@ -44,7 +44,6 @@ def tree_config() -> contextlib.ExitStack:
     stack.enter_context(patch.object(live_common, "CONFIG_PATH", "config/live.json"))
     stack.enter_context(patch.object(live_common, "ENGINE_CONFIG", "config/engine.json"))
     return stack
-BUCKET_RULES = json.loads(Path("app/config/config.json").read_text(encoding="utf-8"))["filter"]
 
 
 class ShippedConfigTests(unittest.TestCase):
@@ -110,7 +109,7 @@ class ShippedConfigTests(unittest.TestCase):
         live, engine = json.loads(Path("app/config/live.json").read_text()), json.loads(Path("app/config/engine.json").read_text())
         self.assertEqual(set(live), {"placeholders", "evaluator", "tax", "mail"})
         self.assertEqual(set(engine), {"gate", "shadow", "signals", "lock", "paths"})
-        self.assertEqual(engine["paths"], {"metadataConfig": "app/config/config.json", "costs": "app/config/costs.json"})
+        self.assertEqual(engine["paths"], {"costs": "app/config/costs.json"})
 
 
 class ValidationTests(Env):
@@ -170,7 +169,7 @@ class ValidationTests(Env):
         live_common.validate(cfg, "run")
 
     def test_an_engine_json_without_a_path_it_needs_is_refused_naming_it(self):
-        write_config(ENGINE | {"paths": {"metadataConfig": "config/config.json"}})
+        write_config(ENGINE | {"paths": {}})
         with tree_config(), self.assertRaisesRegex(ValueError, "engine.json paths: missing costs"):
             live_common.load_config("run")
 
@@ -195,28 +194,14 @@ class ValidationTests(Env):
                 live_common.load_config("run")
 
 
-    def load_with_costs(self, change=lambda c: None, filter_=None) -> None:  # noqa: ANN001 - a function that changes the costs block in place
-        """load_config with costs.json changed by change (and a metadata config naming the three size groups)."""
+    def load_with_costs(self, change=lambda c: None) -> None:  # noqa: ANN001 - a function that changes the costs block in place
+        """load_config with costs.json changed by change (the size groups are market data's live buckets)."""
         costs = json.loads(Path("config/costs.json").read_text())
         change(costs["costs"])
         Path("config/costs.json").write_text(json.dumps(costs))
-        Path("config/config.json").write_text(json.dumps({"filter": filter_ or BUCKET_RULES}))
         write_config()
         with tree_config():
             live_common.load_config("run")
-
-    def test_a_bad_cap_bucket_is_refused_naming_the_file_and_key(self):
-        """N06: each of these passed --check; the run then failed on the universe, or traded a bucket with no names in it."""
-        first, *rest = BUCKET_RULES["capBuckets"]
-        self.load_with_costs()
-        for filter_, message in (({"capBuckets": [{**first, "topN": 0}, *rest]}, r"config.json: filter.capBuckets\[0\].topN=0"),
-                                 ({"capBuckets": [{**first, "topN": -5}, *rest]}, r"capBuckets\[0\].topN=-5"),
-                                 ({"capBuckets": [first, {**rest[0], "minMarketCap": "5e11"}, rest[1]]}, r"capBuckets\[1\].minMarketCap='5e11'"),
-                                 ({"capBuckets": [first, first, *rest]}, r"capBuckets\[1\].name='LargeCap'"),
-                                 ({"capBuckets": []}, "capBuckets must be a list with at least one bucket"),
-                                 ({"minInceptionDays": -1}, "filter.minInceptionDays=-1")):
-            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
-                self.load_with_costs(filter_=BUCKET_RULES | filter_)
 
     def test_a_cost_model_with_a_bad_rate_is_refused_naming_the_file_and_key(self):
         for change, message in ((lambda c: c.update(sttPct=-0.001), r"costs.json: costs: sttPct=-0.001"),
@@ -362,14 +347,6 @@ class RunStageTests(Env):
 
 
 class DateHelperTests(Env):
-    def test_trading_day_arithmetic(self):
-        cal = market.calendar(self.md)
-        self.assertEqual(market.next_trading_day(cal, date(2026, 10, 1)), date(2026, 10, 5))  # 2 Oct holiday, then the weekend
-        self.assertEqual(market.add_trading_days(cal, date(2026, 9, 24), 10), date(2026, 10, 9))
-        self.assertEqual(market.trading_days_between(cal, "2026-09-21", "2026-09-25"), 4)
-        self.assertEqual(market.trading_days_between(cal, "2026-09-25", "2026-09-25"), 0)
-        self.assertEqual(market.trading_days_between(cal, "2026-09-26", "2026-09-25"), 0)
-
     def test_anniversary(self):
         self.assertEqual(anniversary(date(2025, 10, 10)), date(2026, 10, 10))
         self.assertEqual(anniversary(date(2024, 2, 29)), date(2025, 2, 28))

@@ -31,7 +31,7 @@ robocopy app\data\logs %ENGINE_HOME%\logs /E /MOVE
 ## 3. Settings
 
 - `app/config/engine.json`: `gate` (`maxMissingShare`, `maxLedgerLagTradingDays`, `retryUntil`), `shadow` (`enabled`,
-  `carryOverDays`), `signals.retentionWeeks`, `lock.staleAfterHours`, `paths` (`metadataConfig`, `costs`).
+  `carryOverDays`), `signals.retentionWeeks`, `lock.staleAfterHours`, `paths` (`costs`). The cap buckets are market data's (`marketdata/config.json` `liveBuckets`).
 - `app/config/live.json`: `placeholders`, `evaluator`, `tax.rates`, `mail` (the portfolio's and market data's mail read it too).
 - The strategies in `STRATEGY_HOME`, the account in `RISK_HOME` (`doc/risk/guide.md`).
 

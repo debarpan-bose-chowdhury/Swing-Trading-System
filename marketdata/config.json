@@ -46,6 +46,15 @@
   },
   "indices": ["NIFTY 50", "NIFTY BANK", "SENSEX"],
   "tri": ["NIFTY 50"],
+  "liveBuckets": {
+    "_comment": "The live cap buckets: every listed stock at least minInceptionDays old, by its newest market cap, into the highest bucket whose minMarketCap (rupees) it reaches, the biggest topN kept. The Engine, the risk manager's per-bucket limits and the backtest's band sizes all read these (marketdata.api.live_bucket_rules). Moved here from app/config/config.json's filter block, values unchanged.",
+    "minInceptionDays": 365,
+    "capBuckets": [
+      { "name": "LargeCap", "minMarketCap": 2000000000000, "topN": 50 },
+      { "name": "MidCap", "minMarketCap": 500000000000, "topN": 50 },
+      { "name": "SmallCap", "minMarketCap": 100000000000, "topN": 50 }
+    ]
+  },
   "indexAliases": null,
   "underlyingAliases": null,
   "symbolMap": null,

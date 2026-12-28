@@ -17,7 +17,8 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Layers (a change to a strategy stays in its folder in STRATEGY_HOME)
 - Strategy: a Strategy SDK class (`strategy_sdk/`) with ten required sections; ranking, timing and exits are the strategy's own. The sample, `examples/momentum_rotation` (settings `regime_weekly` and `vol_adjusted_monthly`), is the worked example, not part of the SDK.
-- Calendar: `marketdata/core/calendar.py` (trading days, weekly rebalance date, monthly schedule, execution day), read through `app/adapters/market.py` by the live stage, and by the backtest.
+- Calendar: `marketdata/core/calendar.py` (trading days, `add_sessions`, `sessions_between`, weekly rebalance date, monthly schedule, execution day), read through `app/adapters/market.py` by the live stage, and by the backtest.
+- Cap buckets: Large, Mid and Small cap rules in `marketdata/config.json` `liveBuckets`; the Engine, the risk manager and the backtest ask `marketdata.api` for them (`live_bucket_rules`, `universe("live")`).
 - Market data: only `marketdata/` fetches it; the app reads it through `app/adapters/market.py`, the backtest and HPO through `backtest/data.py`; a strategy only through its context (`app/adapters/market_port.py`, `backtest/engine/sdk_strategy.py`).
 - Costs: one cost model, `portfolio/core/charges.py`, with its rates in `app/config/costs.json`.
 - Settings: each in one place (`tests/test_one_place.py`). A strategy's in its settings file (`{"strategy": NAME, "params": {...}}`, checked against its declared `params`; the live run reads the copy accepted in `RISK_HOME`, a backtest or HPO try the file in the strategy's `settings/` folder); the account's limits in `account.json`; the Engine's (gate, shadow, signals, lock, the files it reads) in `app/config/engine.json`; the evaluator, today's tax rates and the mail in `app/config/live.json`.

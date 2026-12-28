@@ -360,7 +360,7 @@ class DrawdownComparison(Engine):
             f = df.Date.map(common).to_numpy() if t != "^NSEI" else 1.0
             out.append(df.assign(**{c: (df[c] * f).round(2) for c in ("Open", "High", "Low", "Close", "AdjClose")}))
         self.md = self.market.write(out).open()
-        self.data = bt_data.load_pit(self.md, bt_config("config"), None)
+        self.data = bt_data.load_pit(self.md, bt_config(), None)
         self.start = self.days[300]
         self.closes = {t: dict(zip(df.Date, df.Close, strict=True)) for df in out for t in [df.Ticker.iloc[0]]}
 

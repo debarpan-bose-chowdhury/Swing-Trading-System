@@ -1,7 +1,7 @@
 """Every setting has one place (risk plan Task 10; Deba: "Duplicate config should be removed").
 
-The sources: each app/config/*.json (the cost model in costs.json), backtest/config/backtest.json and the account.json schema
-(risk.core.account). A setting's key path (dotted, a list is one setting) may appear in one source only: a path in two sources,
+The sources: each app/config/*.json (the cost model in costs.json), backtest/config/backtest.json, market data's live cap buckets
+(marketdata/config.json liveBuckets) and the account.json schema (risk.core.account). A setting's key path (dotted, a list is one setting) may appear in one source only: a path in two sources,
 or one inside the other (stops and stops.atrPeriod), fails. A strategy's settings are its own params, in its settings files in
 STRATEGY_HOME (strategy_sdk), never in these files. app/config/risk.json, which held strategy settings and plumbing copied into
 live.json, is gone, and no code names it."""
@@ -45,6 +45,8 @@ def sources() -> dict[str, set[str]]:
     found = {path.relative_to(REPO).as_posix(): leaves(json.loads(path.read_text(encoding="utf-8")))
              for path in sorted((REPO / "app/config").glob("*.json"))}
     found["backtest/config/backtest.json"] = leaves(json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8")))
+    market = json.loads((REPO / "marketdata/config.json").read_text(encoding="utf-8"))
+    found["marketdata/config.json liveBuckets"] = leaves({"liveBuckets": market["liveBuckets"]})  # the live cap buckets, moved from app/config
     found["account.json (risk.core.account)"] = account_paths()
     return found
 
@@ -55,7 +57,7 @@ def overlap(a: str, b: str) -> bool:
 
 def test_the_sources_are_read() -> None:
     found = sources()
-    assert {"app/config/costs.json", "app/config/live.json", "app/config/config.json"} <= set(found)
+    assert {"app/config/costs.json", "app/config/live.json", "marketdata/config.json liveBuckets"} <= set(found)
     assert all(found.values()), "a source without one setting is not being read"
 
 

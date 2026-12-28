@@ -27,7 +27,7 @@ from tests.pids import dead_pid
 from tests.strategy_home import accept_sample, home_with_sample
 
 REPO = Path(__file__).resolve().parents[2]
-SHIPPED = ["config.json", "costs.json", "engine.json", "live.json", "cash_flows.csv", "seed_positions.csv"]
+SHIPPED = ["costs.json", "engine.json", "live.json", "cash_flows.csv", "seed_positions.csv"]
 
 
 def main(module: str, *argv: str, now: datetime | None = None) -> tuple[int, str, str]:

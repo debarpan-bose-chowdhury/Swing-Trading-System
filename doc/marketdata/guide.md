@@ -286,6 +286,14 @@ The mail block, for example:
 { "mail": { "smtpHost": "smtp.example.com", "smtpPort": 587, "sender": "you@example.com", "recipients": ["you@example.com"] } }
 ```
 
+### The live cap buckets
+
+`liveBuckets` holds the Large, Mid and Small cap rules (`minInceptionDays`, and `capBuckets` of `name`, `minMarketCap` in rupees and
+`topN`, highest first). The Engine's universe, the risk manager's per-bucket limits and the backtest's band sizes all read them
+through `marketdata.api` (`live_bucket_rules`, `MarketData.universe("live")`), so one change moves all three. They moved here from
+the Engine's `app/config/config.json` filter block on 28 Dec 2026, values unchanged; a bad bucket (topN 0, a repeated name, an
+empty list) fails the config load, naming the file and the key.
+
 ### Change the source order
 
 After `verify`, put the order you choose in the overlay and mark it chosen:

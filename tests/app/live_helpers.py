@@ -37,7 +37,6 @@ from tests.app.store_helpers import make_store
 LOG = logging.getLogger("test.risk")
 ENGINE_HOME = str(Path(tempfile.gettempdir()).resolve() / "engine-home-of-the-tests")  # resolved only: each test points paths at its tree
 CFG = live_common.load_config("run", {"ENGINE_HOME": ENGINE_HOME})  # read before the tests change the working directory; each test points its paths at its tree
-META = Path("app/config/config.json").read_text(encoding="utf-8")
 COSTS = Path("app/config/costs.json").read_text(encoding="utf-8")
 ACCOUNT = {  # Deba's numbers (account.json schema v1), the test strategy tester live (tests/app/daily_helpers.py), no paper strategy unless a test adds one
     "version": 1,
@@ -61,7 +60,7 @@ ACCOUNT = {  # Deba's numbers (account.json schema v1), the test strategy tester
 FRIDAY, THURSDAY = "2026-09-25", "2026-09-24"
 NOW = datetime(2026, 9, 25, 21, 45, tzinfo=IST)
 BOOK_COLS = ["ticker", "qty", "avg_price", "entry_date", "entry_source", "last_reconciled"]
-CAPS = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap in each of config.json's buckets
+CAPS = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap in each of market data's live buckets
 FILLER = "ZZFILLER"  # a stock priced on the index's days when a test prices none: a store without stock bars is never fresh
 NAME_CAP_PCT = {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}  # Deba's account.json nameCapPct
 
@@ -109,7 +108,7 @@ class Env(unittest.TestCase):
         self.addCleanup(os.chdir, previous)
         self.cfg = copy.deepcopy(CFG)
         self.cfg["paths"] = {k: str(self.root / v) for k, v in {
-            "risk": "data/risk", "metadataConfig": "config/config.json", "costs": "config/costs.json", "logs": "data/risk/logs"}.items()}
+            "risk": "data/risk", "costs": "config/costs.json", "logs": "data/risk/logs"}.items()}
         (self.root / "config").mkdir()
         self.home = self.root / "data" / "portfolio"
         (self.root / "config/portfolio.json").write_text(json.dumps({"cashFlowsFile": str(self.root / "config/cash_flows.csv"),
@@ -121,7 +120,6 @@ class Env(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self._flow_rows, self._book_rows, self._fill_rows, self._sync = [], [], [], ("ok", FRIDAY, ())
-        (self.root / "config/config.json").write_text(META, encoding="utf-8")
         (self.root / "config/costs.json").write_text(COSTS, encoding="utf-8")
         self.risk = self.root / "data" / "risk"
         self.prices: dict[str, pd.DataFrame] = {}  # ticker (^NSEI for the benchmark) -> its bars in COLS

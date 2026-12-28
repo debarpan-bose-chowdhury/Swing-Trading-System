@@ -1,14 +1,13 @@
 """The risk manager's one entry point, for the live run and the backtest:
 
     accepted = api.accepted()                                   # RISK_HOME's account.json as last accepted, else NotAccepted
-    facts = api.facts_for("live", asof, stops, account=accepted.account, candidates=buy_list,
-                          bucket_rules=filter_block, charges_cfg=portfolio_cfg)
+    facts = api.facts_for("live", asof, stops, account=accepted.account, candidates=buy_list, charges_cfg=portfolio_cfg)
     result = api.review(accepted.account, proposal, facts)     # every order approved, trimmed or refused, plus risk sells
     api.record_review("live", asof, run_id, result)             # appended to RISK_HOME/risk.sqlite (or home=...)
 
 caps, review and limits are risk.core.manager's; facts_for reads the portfolio record and the market data store through the adapters.
-The caller passes what risk does not own: the cap bucket rules (the metadata config's filter block) and the portfolio config that
-names the cost rates, so risk never reads app config."""
+The buckets are market data's live cap buckets (its liveBuckets rules). The caller passes what risk does not own: the portfolio config
+that names the cost rates, so risk never reads app config."""
 
 import json
 import logging
@@ -51,12 +50,12 @@ def code_check(accepted: Accepted, fingerprints: Mapping[str, str]) -> None:
 
 
 def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | None], *, account: Account, candidates: Iterable[str] = (),
-              bucket_rules: Mapping, charges_cfg: Mapping, home_record: Path | None = None, md=None) -> Facts:  # noqa: ANN001 - a marketdata.api.MarketData
+              charges_cfg: Mapping, home_record: Path | None = None, md=None) -> Facts:  # noqa: ANN001 - a marketdata.api.MarketData
     """One portfolio's facts on the session asof (the record as of the end of asof: a rerun of an earlier day sees nothing
     recorded for later days, as the live run's own book). The strategy part only: NAV and cash without the
     own part, whose tickers go in own; holdings at the session's raw close (None when the store has no row: then not in closes)
     with the stop holdings_stops gives (None when absent); closes, ADV (median close x volume over account.liquidity_adv_days rows)
-    and buckets (bucket_rules) for every held ticker and every candidate (what the strategy may buy); the surveillance lists and the
+    and buckets (market data's live cap buckets) for every held ticker and every candidate (what the strategy may buy); the surveillance lists and the
     weekly rebalance dates; charges from charges_cfg (the portfolio config naming costsFile and segmentCosts). md: an open
     MarketData (default: opened read-only here and closed after); home_record: the record's home (default: the configured one)."""
     with Record(portfolio, home_record, upto=asof) as record, (nullcontext(md) if md is not None else market.open_market()) as store:
@@ -65,7 +64,7 @@ def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | No
         view = store.as_of(asof)
         with store.reading():
             px = market.prices(view, tickers, asof, account.liquidity_adv_days)
-            bucket = market.buckets(view, bucket_rules, tickers)
+            bucket = market.buckets(view, tickers)
             surveillance = market.surveillance(view, asof)
         part = record.strategy_part(asof, px.closes, px.last)
         rebalance = market.rebalance_days(view, part.twr[0][0], asof)

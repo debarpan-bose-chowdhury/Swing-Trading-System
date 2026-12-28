@@ -51,7 +51,7 @@ resuming them is refused (`doc/marketdata/adr/0006-frozen-in-sample-prices.md`).
 ### 2.1 The point-in-time universe
 
 `universe.mode` is `"pit"` by default: the store ranks each date's names by liquidity with the band sizes of
-`app/config/config.json`'s filter block and `universe.rankWindow`, `rankMinObs`, `scopeTop` and `excludePattern` in
+market data's live cap buckets (`marketdata/config.json` `liveBuckets`) and `universe.rankWindow`, `rankMinObs`, `scopeTop` and `excludePattern` in
 `backtest.json`. No build step is needed. With `scopeTop` the scope is chosen from every month end the store holds, later ones
 included: a look-ahead kept from the old builder for parity, and an open question for Deba. `"today"` uses today's live
 buckets for the whole history.
@@ -390,7 +390,7 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | | `excludePattern` | `-RE\d*$` | A regular expression: names that match are left out of the universe. |
 | `compute` | `workers` | `8` | Processes for `--compare` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Anomaly-scan thresholds (`backtest.checks --scan`). |
-| `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go (`data`) and the app's config is read from (`appConfig`); `appData` is not read. Market data comes from the store in `MARKETDATA_HOME`. |
+| `paths` | `data` | `backtest/data` | Where outputs go. Market data, the live cap buckets included, comes from the store in `MARKETDATA_HOME` and market data's config. |
 
 ## 10. Troubleshooting
 

@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 
 from app.adapters import record
-from app.adapters.market import add_trading_days
 from app.core.clock import iso
 from app.files import read_json_or_none, read_table
 from app.report.tax import TRUSTED, fy
@@ -221,7 +220,7 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
         sig = read_json_or_none(f) or {}
         if date.fromisoformat(sig["asOf"]) <= near:
             continue
-        end = iso(add_trading_days(cal, date.fromisoformat(sig["executionDate"]), 3))
+        end = iso(cal.add_sessions(date.fromisoformat(sig["executionDate"]), 3))
         for a in sig["actions"]:
             sent += 1
             matched += bool(

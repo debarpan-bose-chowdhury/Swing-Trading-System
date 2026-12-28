@@ -63,10 +63,10 @@ def prices(view: MarketData, tickers: Iterable[str], asof: str, adv_days: int) -
     return Prices(_floats(today.symbol, today.close), _floats(before.symbol, before.close), _floats(adv.index, adv))
 
 
-def buckets(view: MarketData, rules: Mapping, tickers: Iterable[str]) -> Mapping[str, str]:
-    """ticker -> its live cap bucket on the view's day (rules: the metadata config's filter block); a ticker in none is left out."""
+def buckets(view: MarketData, tickers: Iterable[str]) -> Mapping[str, str]:
+    """ticker -> its live cap bucket on the view's day (market data's liveBuckets rules); a ticker in none is left out."""
     wanted = set(tickers)
-    return MappingProxyType({t: name for name, symbols in view.universe("live", dict(rules)).items() for t in symbols if t in wanted})
+    return MappingProxyType({t: name for name, symbols in view.universe("live").items() for t in symbols if t in wanted})
 
 
 def surveillance(view: MarketData, asof: str) -> Surveillance:

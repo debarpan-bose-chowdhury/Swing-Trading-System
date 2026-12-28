@@ -34,5 +34,5 @@
     "groups": ["LargeCap", "MidCap", "SmallCap"]
   },
   "compute": { "workers": 8 },
-  "paths": { "data": "backtest/data", "appConfig": "app/config", "appData": "app/data" }
+  "paths": { "data": "backtest/data" }
 }

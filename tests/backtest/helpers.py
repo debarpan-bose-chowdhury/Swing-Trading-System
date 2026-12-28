@@ -45,7 +45,6 @@ LIVE = json.loads((REPO / "app/config/live.json").read_text(encoding="utf-8"))
 ENGINE = json.loads((REPO / "app/config/engine.json").read_text(encoding="utf-8"))
 LIVE_SETTINGS = {"shadow": {"carryOverDays": ENGINE["shadow"]["carryOverDays"]}, "evaluator": LIVE["evaluator"]}  # backtest.config.live_settings()
 CARRY_OVER_DAYS = LIVE_SETTINGS["shadow"]["carryOverDays"]
-META = (REPO / "app/config/config.json").read_text(encoding="utf-8")
 LOG = logging.getLogger("test.world")
 INDEX_NAMES = {"^NSEI": "NIFTY 50", "^NSEBANK": "NIFTY BANK", "^BSESN": "SENSEX"}  # a config index key -> the store's name
 NOW = datetime(2026, 9, 25, 21, 30, tzinfo=IST)
@@ -54,7 +53,7 @@ BUCKETS = {"LargeCap": ["L1", "L2", "L3", "L4"], "MidCap": ["M1", "M2", "M3", "M
 CAPITAL = 700000.0
 END = object()  # Engine.new: run to self.end (None runs to the data's last session)
 LISTED = "2000-01-01"  # every stock Market writes is listed then (older than the live filter's minInceptionDays)
-CAP_FLOOR = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap inside each live bucket of app/config/config.json
+CAP_FLOOR = {"LargeCap": 3e12, "MidCap": 1e12, "SmallCap": 2e11}  # a market cap inside each of market data's live buckets
 ACCOUNT_FILE = REPO / "backtest/config/accounts/default.json"  # the backtest's default account (Deba's numbers)
 ACCOUNT_DOC = json.loads(ACCOUNT_FILE.read_text(encoding="utf-8"))
 
@@ -238,16 +237,16 @@ def use_market(case: unittest.TestCase, home: Path) -> Market:
     return Market(home)
 
 
-def bt_config(app_config: str = "app/config", mode: str = "today") -> dict:
+def bt_config(mode: str = "today") -> dict:
     """The parts of a backtest config backtest.data.load_pit reads."""
     return {"universe": {"mode": mode, "rankWindow": 120, "rankMinObs": 60, "excludePattern": None, "scopeTop": None,
                          "groups": ["LargeCap", "MidCap", "SmallCap"]},
-            "paths": {"appConfig": app_config}, "costs": {},
+            "paths": {}, "costs": {},
             "strategy": {"name": "momentum_rotation", "settings": "regime_weekly", "params": {}}}
 
 
 class TreeCase(unittest.TestCase):
-    """Temp cwd with app/config (the cap bucket rules), backtest/data and an empty market data store (MARKETDATA_HOME)."""
+    """Temp cwd with backtest/data and an empty market data store (MARKETDATA_HOME)."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -256,8 +255,6 @@ class TreeCase(unittest.TestCase):
         previous = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
-        Path("app/config").mkdir(parents=True)
-        Path("app/config/config.json").write_text(META, encoding="utf-8")  # the live bucket rules
         self.market = use_market(self, self.root / "marketdata")
 
     def bucket(self, name: str, symbols: list[str], day="2000-01-03") -> None:
@@ -326,8 +323,7 @@ class World(unittest.TestCase):
         self.market = use_market(self, self.root / "marketdata").write(list(self.frames.values()), caps=bucket_caps(BUCKETS, days[0]))
         self.md = self.market.open()
         Path("config").mkdir()
-        Path("config/config.json").write_text(META, encoding="utf-8")
-        self.data = bt_data.load_pit(self.md, bt_config("config"), None)
+        self.data = bt_data.load_pit(self.md, bt_config(), None)
 
 
 class Engine(World):

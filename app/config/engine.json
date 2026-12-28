@@ -4,7 +4,6 @@
   "signals": { "retentionWeeks": 104 },
   "lock": { "staleAfterHours": 6 },
   "paths": {
-    "metadataConfig": "app/config/config.json",
     "costs": "app/config/costs.json"
   }
 }

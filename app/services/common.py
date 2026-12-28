@@ -1,12 +1,12 @@
 """The Engine's plumbing: its config loaded and checked, and the stage runners of app.services and app.report. The config is two
-files and a folder: app/config/engine.json (the Engine's own keys: gate, shadow, signals, the run lock's staleness, the metadata
-config's and the cost model's file), app/config/live.json (the placeholders flag, the evaluator, today's tax rates, which are also
+files and a folder: app/config/engine.json (the Engine's own keys: gate, shadow, signals, the run lock's staleness, the cost
+model's file), app/config/live.json (the placeholders flag, the evaluator, today's tax rates, which are also
 the backtest's last tax schedule row, and the mail block, which the other layers' mail reads too) and ENGINE_HOME (app.core.home:
 the Engine's folder, given to the rest as paths.risk, and its logs, paths.logs).
 
 Every setting has one place: a strategy's settings are its accepted settings file (risk.api), the account's limits account.json,
-the cost model app/config/costs.json (read into the loaded config as costs), the cap buckets the metadata config (read into it as
-buckets), and the rest engine.json and live.json. Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and
+the cost model app/config/costs.json (read into the loaded config as costs), the cap buckets market data's config (their names read
+into it as buckets), and the rest engine.json and live.json. Also here: what one stage run did (Report) and the status file it writes (risk_status.json), and
 the stages' timing constants."""
 
 import math
@@ -28,7 +28,7 @@ from portfolio.api import check_costs
 
 CONFIG_PATH = "app/config/live.json"
 ENGINE_CONFIG = "app/config/engine.json"
-PATHS = ("metadataConfig", "costs")  # engine.json paths; paths.risk and paths.logs come from ENGINE_HOME
+PATHS = ("costs",)  # engine.json paths; paths.risk and paths.logs come from ENGINE_HOME
 SESSION_FINAL = "20:00"  # a session is final after this IST time (the market data store's final cut-off)
 # Defaults of the exposed numbers (Parameter Exposure S1): a missing config key falls back to the value that used to be hardcoded.
 CARRY_OVER_DAYS = 7  # shadow.carryOverDays: a signal whose Open was missing is retried for this long
@@ -125,8 +125,8 @@ def _int(v, minimum: int) -> bool:
 
 def load_config(stage: str = "run", env: Mapping[str, str] | None = None) -> dict:
     """engine.json and live.json in one dict, with ENGINE_HOME as paths.risk and its logs folder as paths.logs, engine.json's paths
-    resolved inside the working directory, the cost model (costs) and the cap buckets, highest first (buckets) added from the files it
-    names, checked for the stage (validate)."""
+    resolved inside the working directory, the cost model (costs) from the file it names and the live cap buckets' names, highest first
+    (buckets, market data's), checked for the stage (validate)."""
     engine = _file(ENGINE_CONFIG, KNOWN_ENGINE)
     cfg = _file(CONFIG_PATH, KNOWN_LIVE) | engine
     missing = [k for k in PATHS if k not in cfg["paths"]]
@@ -134,38 +134,11 @@ def load_config(stage: str = "run", env: Mapping[str, str] | None = None) -> dic
         raise ValueError(f"engine.json paths: missing {', '.join(missing)}")
     home = resolve_home(env)
     cfg["paths"] = {k: str(safe_path(v)) for k, v in cfg["paths"].items()} | {"risk": str(home), "logs": str(home / LOGS)}
-    where = cfg["paths"]["metadataConfig"]
-    metadata = fileio.read_json(where)
-    cfg["buckets"] = cap_buckets(metadata.get("filter") if isinstance(metadata, dict) else None, f"{where}: filter")
+    cfg["buckets"] = market.bucket_names()  # market data's liveBuckets, checked when its config loads
     cfg["costs"] = fileio.read_json(cfg["paths"]["costs"]).get("costs")
     check_costs(cfg["costs"], f"{cfg['paths']['costs']}: costs", cfg["buckets"])
     validate(cfg, stage)
     return cfg
-
-
-def cap_buckets(rules: object, where: str) -> list[str]:
-    """The names of the cap buckets, highest first, of the metadata config's filter; ValueError naming `where` and the first faulty key.
-    The store refuses some of these only once the run reads the universe, and a bucket of no names not at all."""
-    if not isinstance(rules, dict):
-        raise ValueError(f"{where}: missing (an object of minInceptionDays and capBuckets)")
-    if not _num(rules.get("minInceptionDays")):
-        raise ValueError(f"{where}.minInceptionDays={rules.get('minInceptionDays')!r}: must be a number of days of 0 or more")
-    buckets = rules.get("capBuckets")
-    if not isinstance(buckets, list) or not buckets:
-        raise ValueError(f"{where}.capBuckets must be a list with at least one bucket")
-    names: list[str] = []
-    for i, b in enumerate(buckets):
-        at = f"{where}.capBuckets[{i}]"
-        if not isinstance(b, dict):
-            raise ValueError(f"{at} must be an object of name, minMarketCap and topN")
-        if not isinstance(b.get("name"), str) or not b["name"] or b["name"] in names:
-            raise ValueError(f"{at}.name={b.get('name')!r}: must be text, and each bucket's its own")
-        if not _num(b.get("minMarketCap")):
-            raise ValueError(f"{at}.minMarketCap={b.get('minMarketCap')!r}: must be a number of rupees of 0 or more")
-        if not _int(b.get("topN"), 1):
-            raise ValueError(f"{at}.topN={b.get('topN')!r}: must be an integer of 1 or more (leave the bucket out to hold none of it)")
-        names.append(b["name"])
-    return names
 
 
 def _check_mail(mail: object) -> None:
