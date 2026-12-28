@@ -41,10 +41,7 @@ from tests.strategy_home import home_with_sample
 
 REPO = Path(__file__).resolve().parents[2]
 COSTS = json.loads((REPO / "portfolio/config/costs.json").read_text(encoding="utf-8"))["costs"]  # the one cost model, read before the cwd changes
-LIVE = json.loads((REPO / "app/config/live.json").read_text(encoding="utf-8"))
-ENGINE = json.loads((REPO / "app/config/engine.json").read_text(encoding="utf-8"))
-LIVE_SETTINGS = {"shadow": {"carryOverDays": ENGINE["shadow"]["carryOverDays"]}, "evaluator": LIVE["evaluator"]}  # backtest.config.live_settings()
-CARRY_OVER_DAYS = LIVE_SETTINGS["shadow"]["carryOverDays"]
+CARRY_OVER_DAYS = json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8"))["fill"]["carryOverDays"]  # the backtest's own (7)
 LOG = logging.getLogger("test.world")
 INDEX_NAMES = {"^NSEI": "NIFTY 50", "^NSEBANK": "NIFTY BANK", "^BSESN": "SENSEX"}  # a config index key -> the store's name
 NOW = datetime(2026, 9, 25, 21, 30, tzinfo=IST)
@@ -71,7 +68,6 @@ def repo_config() -> dict:
     with today's names: the synthetic trees have no point-in-time layer, and the shipped default is the point-in-time universe."""
     from backtest import config
     cfg = json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8"))
-    cfg["tax"]["schedule"].append(config.current_tax_row(REPO / "app/config/live.json"))  # as config.load() does
     cfg["universe"]["mode"] = "today"
     cfg["account"] = str(REPO / cfg["account"])  # the tests run in a temp working directory
     config.validate(cfg)

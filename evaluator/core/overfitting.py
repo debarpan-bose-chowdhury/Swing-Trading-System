@@ -132,8 +132,8 @@ def plateau(best_value: float, neighbour_values: list[float], tolerance: float) 
 
 @dataclass(frozen=True)
 class GateResult:
-    """Each check's value, limit, rule ("at most" or "at least" the limit), whether it passed and, when it didn't, why;
-    passed when all four did."""
+    """Each check's value, limit, rule ("at most" or "at least" the limit), label (its name for people), whether it passed and,
+    when it didn't, why; passed when all four did."""
 
     checks: dict[str, dict] = field(default_factory=dict)
     passed: bool = False
@@ -145,10 +145,10 @@ class GateResult:
 def _check(value: float | None, limit: float, at_most: bool, name: str, reason: str | None = None) -> dict:
     rule = "at most" if at_most else "at least"
     if value is None:
-        return {"value": None, "limit": limit, "rule": rule, "passed": False, "reason": reason}
+        return {"value": None, "limit": limit, "rule": rule, "label": CHECK_LABELS[name], "passed": False, "reason": reason}
     passed = value <= limit if at_most else value >= limit
     side = "above" if at_most else "below"
-    return {"value": value, "limit": limit, "rule": rule, "passed": passed,
+    return {"value": value, "limit": limit, "rule": rule, "label": CHECK_LABELS[name], "passed": passed,
             "reason": None if passed else f"{CHECK_LABELS[name]} {value:.3g} is {side} {limit}"}
 
 
@@ -162,10 +162,12 @@ def _computed(name: str, compute, limit: float, at_most: bool = False) -> dict:
 
 @dataclass(frozen=True)
 class Gate:
-    pbo_max: float = 0.2
-    dsr_min: float = 0.95
-    retention_min: float = 0.6
-    plateau_min: float = 0.8
+    """The four limits, from evaluator/config.json overfitting (their one place; moved from HPO's code on 28 Dec 2026)."""
+
+    pbo_max: float
+    dsr_min: float
+    retention_min: float
+    plateau_min: float
 
     def judge(
         self,

@@ -106,7 +106,7 @@ def bucket_symbols(md: MarketData, cfg: dict, asof: str) -> dict[str, list[str]]
 
 def index_close(md: MarketData, cfg: dict, asof: str) -> float | None:
     """Raw Close of the benchmark index on asof, None when the series has no row for it."""
-    df = market.index_history(md, cfg["evaluator"]["benchmark"], asof, asof)
+    df = market.index_history(md, cfg["gate"]["index"], asof, asof)
     return float(df.Close.iloc[-1]) if len(df) and df.Date.iloc[-1] == asof else None
 
 
@@ -117,7 +117,7 @@ def check_gate(cfg: dict, md: MarketData, cal: Calendar, asof: str, now: datetim
     if problems := market.missing(md, asof, now):
         raise Gate("; ".join(problems))  # the freshness guard: never a silent run on a store that is behind
     if index_close(md, cfg, asof) is None:
-        raise Gate(f"the {cfg['evaluator']['benchmark']} series has no row for {asof}")
+        raise Gate(f"the {cfg['gate']['index']} series has no row for {asof}")
     status, good = record.sync_status(live) if live is not None else (None, None)
     if status not in ("ok", "partial") or not good or len(cal.sessions_between(good, asof)) > cfg["gate"]["maxLedgerLagTradingDays"]:
         raise Gate(f"the portfolio sync has not succeeded for {asof} (last good sync {good})")

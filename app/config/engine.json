@@ -1,6 +1,13 @@
 {
-  "gate": { "maxMissingShare": 0.10, "maxLedgerLagTradingDays": 0, "retryUntil": "08:00" },
+  "placeholders": false,
+  "gate": { "index": "^NSEI", "maxMissingShare": 0.10, "maxLedgerLagTradingDays": 0, "retryUntil": "08:00" },
   "shadow": { "enabled": true, "carryOverDays": 7 },
   "signals": { "retentionWeeks": 104 },
-  "lock": { "staleAfterHours": 6 }
+  "lock": { "staleAfterHours": 6 },
+  "mail": {
+    "smtpHost": "<set at deployment>",
+    "smtpPort": 587,
+    "sender": "<set at deployment>",
+    "recipients": ["<set at deployment>"]
+  }
 }

@@ -122,7 +122,7 @@ def test_a_stage_command_runs_that_stage_with_its_arguments():
     seen = []
     with patch.object(engine.runpy, "run_module", side_effect=lambda module, **kw: seen.append((module, sys.argv[:]))):
         assert engine.main(["evaluate", "--force"]) == cli.OK
-    assert seen == [("app.report.evaluate", ["python -m app evaluate", "--force"])]
+    assert seen == [("app.services.evaluate", ["python -m app evaluate", "--force"])]
     with patch.object(engine.runpy, "run_module", side_effect=SystemExit(3)):
         assert engine.main(["run"]) == 3
     with patch.object(engine.runpy, "run_module", side_effect=SystemExit("text")):
@@ -138,7 +138,7 @@ def test_check_runs_every_stages_check_and_exits_with_the_worst():
 
     with patch.object(engine.runpy, "run_module", side_effect=stage):
         assert engine.main(["check"]) == cli.FAILED
-    assert calls == [("app.services.run", ["--check"]), ("app.services.surveillance", ["--check"]), ("app.report.evaluate", ["--check"])]
+    assert calls == [("app.services.run", ["--check"]), ("app.services.surveillance", ["--check"]), ("app.services.evaluate", ["--check"])]
 
 
 def test_check_on_the_shipped_config(tmp_path, monkeypatch):

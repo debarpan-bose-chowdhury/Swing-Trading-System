@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from evaluator import api as evaluator
 from hpo.core.ports import TrialResult
 from hpo.engines import Setup, shell_arg
 
@@ -21,6 +22,7 @@ START = "2018-01-01"
 LOOKBACK = 21
 _DAYS = 252
 _HURDLE = 0.05
+OVERFITTING = evaluator.overfitting(evaluator.settings({}))  # the Evaluator's four checks with the shipped limits
 
 
 def _seed(params: dict) -> int:

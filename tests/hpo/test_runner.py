@@ -20,7 +20,7 @@ from hpo.core.space import space_from_plain
 from hpo.core.store import Busy, TrialStore
 from hpo.core.study import StudyError, StudySpec
 from hpo.core.tries import TryLedger
-from tests.hpo.fakes import LOCKED, START, FakeEvaluator, FakeGuard, FakeTunable, fake_factory
+from tests.hpo.fakes import LOCKED, OVERFITTING, START, FakeEvaluator, FakeGuard, FakeTunable, fake_factory
 
 CHECKS = {"pbo", "deflatedSharpe", "retention", "plateau"}
 SPEC = StudySpec(
@@ -60,6 +60,7 @@ def _run(tmp_path, spec=SPEC, factory=None, stop=None, start=START, name="study"
         tunable=FakeTunable(),
         guard=guard or FakeGuard(),
         make_evaluator=factory or fake_factory(),
+        overfitting=OVERFITTING,
         start=start,
         folder=tmp_path / name,
         ledger=TryLedger(tmp_path / f"{name}-tries.json"),
@@ -479,6 +480,7 @@ def test_gate_study_regates_without_searching(tmp_path):
         tunable=FakeTunable(),
         guard=FakeGuard(),
         make_evaluator=lambda: Hooked(refuse),
+        overfitting=OVERFITTING,
         start=START,
         folder=tmp_path / "study",
         ledger=TryLedger(tmp_path / "study-tries.json"),
@@ -495,7 +497,7 @@ def test_gate_study_on_a_used_up_study_says_so(tmp_path, threads, workers):
         spec,
         tunable=FakeTunable(),
         guard=FakeGuard(),
-        make_evaluator=FakeEvaluator,
+        make_evaluator=FakeEvaluator, overfitting=OVERFITTING,
         start=START,
         folder=tmp_path / "study",
         ledger=TryLedger(tmp_path / "study-tries.json"),
@@ -541,7 +543,7 @@ def test_resume_refuses_a_moved_span(tmp_path):
     with pytest.raises(StudyError, match="in-sample start moved from 2018-01-01 to 2018-02-01"):
         _run(tmp_path, spec=replace(SPEC, tries=6), start="2018-02-01")
     with pytest.raises(StudyError, match="the in-sample end moved"):
-        gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard("2025-07-01"), make_evaluator=fake_factory(),
+        gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard("2025-07-01"), make_evaluator=fake_factory(), overfitting=OVERFITTING,
                    start=START, folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"))
     assert _state(tmp_path / "study") == before
 
@@ -586,7 +588,7 @@ def test_resume_refuses_other_configs(tmp_path):
     with pytest.raises(StudyError, match=f"fingerprint {'a' * 12} to {'b' * 12}"):
         _run(tmp_path, spec=replace(SPEC, tries=6), fingerprint="b" * 64)
     with pytest.raises(StudyError, match=f"fingerprint {'a' * 12} to none"):
-        gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
+        gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), overfitting=OVERFITTING, start=START,
                    folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"))
 
 
@@ -595,7 +597,7 @@ def test_resume_refuses_another_ledger(tmp_path):
     before = _state(tmp_path / "study")
     for scorer in (run_study, gate_study):
         with pytest.raises(StudyError, match="the lifetime ledger changed from .*study-tries.json to .*other-tries.json"):
-            scorer(replace(SPEC, tries=6), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
+            scorer(replace(SPEC, tries=6), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), overfitting=OVERFITTING, start=START,
                    folder=tmp_path / "study", ledger=TryLedger(tmp_path / "other-tries.json"))
     assert _state(tmp_path / "study") == before
     assert not (tmp_path / "other-tries.json").exists()
@@ -619,7 +621,8 @@ def test_not_fresh_refuses_an_empty_store_and_writes_nothing(tmp_path):
     with pytest.raises(runner.StudyNotStarted, match="holds no tries"):
         _run(tmp_path, fresh=False)
     with pytest.raises(runner.StudyNotStarted, match="holds no tries"):
-        gate_study(SPEC, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START, folder=tmp_path / "study",
+        gate_study(SPEC, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), overfitting=OVERFITTING,
+                   start=START, folder=tmp_path / "study",
                    ledger=TryLedger(tmp_path / "study-tries.json"), fresh=False)
     assert not (tmp_path / "study").exists()
     (tmp_path / "study").mkdir()
@@ -635,7 +638,8 @@ def test_a_busy_store_is_busy_before_it_is_judged(tmp_path):
         with pytest.raises(Busy):
             _run(tmp_path, spec=replace(SPEC, tries=6, goal="postTax.cagr"), fresh=fresh)
     with pytest.raises(Busy):
-        gate_study(SPEC, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START, folder=tmp_path / "study",
+        gate_study(SPEC, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), overfitting=OVERFITTING,
+                   start=START, folder=tmp_path / "study",
                    ledger=TryLedger(tmp_path / "study-tries.json"), warn_unfinished=lambda count: pytest.fail("warned before the lock"))
 
 
@@ -647,7 +651,7 @@ def test_gate_warns_about_unfinished_tries_under_the_lock(tmp_path):
     def warn(count):
         seen.append((count, (tmp_path / "study/.lock").exists()))
 
-    gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
+    gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), overfitting=OVERFITTING, start=START,
                folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"), warn_unfinished=warn)
     assert seen == [(1, True)]
 
@@ -657,7 +661,7 @@ def test_finish_is_called_with_the_outcome_under_the_lock(tmp_path):
     outcome = _run(tmp_path, spec=replace(SPEC, tries=3), finish=lambda o: seen.append((o, (tmp_path / "study/.lock").exists())))
     assert seen == [(outcome, True)]
     seen.clear()
-    again = gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START,
+    again = gate_study(replace(SPEC, tries=3), tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), overfitting=OVERFITTING, start=START,
                        folder=tmp_path / "study", ledger=TryLedger(tmp_path / "study-tries.json"),
                        finish=lambda o: seen.append((o, (tmp_path / "study/.lock").exists())))
     assert seen == [(again, True)]

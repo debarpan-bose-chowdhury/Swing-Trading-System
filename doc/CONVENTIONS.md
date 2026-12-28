@@ -16,7 +16,7 @@ Task Scheduler can't act on a code: stages retry through their repeat triggers. 
 
 ## 2. Command lines
 
-- **Entry point.** Run as `python -m <package>.<module>`; defines `main(argv: list[str] | None = None) -> int` and calls `sys.exit(main())`. The Engine's stages are the exception: `python -m app <stage>` (`app/__main__.py`) runs `app.services.surveillance` and `app.report.evaluate`, which call `app.services.stage.run_stage` at module level, and `app.services.run`, which calls `sys.exit(guard.supervise())` (the run in a second process).
+- **Entry point.** Run as `python -m <package>.<module>`; defines `main(argv: list[str] | None = None) -> int` and calls `sys.exit(main())`. The Engine's stages are the exception: `python -m app <stage>` (`app/__main__.py`) runs `app.services.surveillance` and `app.services.evaluate`, which call `app.services.stage.run_stage` at module level, and `app.services.run`, which calls `sys.exit(guard.supervise())` (the run in a second process).
 - **Parsing.** `app.cli.parser(prog)`: argparse, unknown flags refused, usage error exits 1, `--help` exits 0, kebab-case flags.
 - **`--check`.** No network, no writes; calls the real run's side-effect-free `validate`.
 - **Order.** Side effects (writes, locks, holdout pins, mail) come only after every validation and refusal, for compare after every plan's. The parent pins; workers never do. Read-only modes write nothing and take no lock.
@@ -52,7 +52,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 - **Error format.** Errors read `<file>: <key.path or row N>: <problem>`, on one line.
 - **Price files.** A file lacking the expected columns or with bad dates is refused by name; a row with an empty or non-numeric field, or a price ≤ 0, is dropped and counted in a warning naming the ticker.
 - **Key names.** New keys are camelCase with a unit suffix (`…Inr`, `…Days`).
-- **Live values.** The values in `app/config/*` are the owner's; a code PR never changes them.
+- **Live values.** The values in `app/config/*`, `evaluator/config.json`, `portfolio/config/costs.json` and `marketdata/config.json` `liveBuckets` are the owner's; a code PR never changes them (moving one, value unchanged, is not a change).
 
 *Check:* per config, an unknown-key test expecting file and key in the message; the D-9 rows as tests; review for values.
 
@@ -66,7 +66,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 
 ## 7. Layout and layers
 
-- **Packages.** One top-level package per component (`app`, `backtest`, `health`, `hpo`, `marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`; the sample strategy in `examples/`); tests in `tests/<component>/`, docs in `doc/<component>/`, live config in `app/config/`, other config in `<component>/config/`.
+- **Packages.** One top-level package per component (`app`, `backtest`, `evaluator`, `health`, `hpo`, `marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`; the sample strategy in `examples/`); tests in `tests/<component>/`, docs in `doc/<component>/`, the Engine's config in `app/config/`, other config in `<component>/config/` or `<component>/config.json`.
 - **Import direction.** One way: `hpo` → `backtest` → `app`.
   - `app` imports none of the others, unless the Dockerfiles copy that package.
   - `app/cli.py` imports only the stdlib; `app/fileio.py` only the stdlib and `app.cli` (for `Busy`).

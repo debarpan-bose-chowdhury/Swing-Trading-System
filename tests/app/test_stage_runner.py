@@ -27,7 +27,7 @@ from tests.pids import dead_pid
 from tests.strategy_home import accept_sample, home_with_sample
 
 REPO = Path(__file__).resolve().parents[2]
-SHIPPED = ["engine.json", "live.json"]
+SHIPPED = ["engine.json"]
 
 
 def main(module: str, *argv: str, now: datetime | None = None) -> tuple[int, str, str]:
@@ -102,10 +102,10 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
 
     def test_run_check_refuses_placeholders(self):
         self.assertEqual(main("app.services.run", "--check")[0], 0)
-        self.edit("live.json", lambda c: c.update(placeholders=True))
+        self.edit("engine.json", lambda c: c.update(placeholders=True))
         code, _, err = main("app.services.run", "--check")
         self.assertEqual(code, 1)
-        self.assertIn("live.json still has placeholders: true", err)
+        self.assertIn("engine.json still has placeholders: true", err)
 
     def test_live_run_check_reads_cash_flows(self):
         """--check reads the portfolio's cash-flow file as its sync will (a header-only file is fine until the first sync)."""
@@ -118,11 +118,11 @@ class CheckRunsTheStagesOwnCheck(ShippedConfig):
         code, _, err = main("app.services.run", "--check")
         self.assertEqual(code, 1)
         self.assertIn("OPENNING", err)
-        self.assertEqual(main("app.report.evaluate", "--check")[0], 0)  # the other risk stages do not read it
+        self.assertEqual(main("app.services.evaluate", "--check")[0], 0)  # the other risk stages do not read it
 
     def test_check_writes_nothing(self):
         before = tree(self.root)
-        for module in ("app.services.run", "app.report.evaluate", "app.services.surveillance"):
+        for module in ("app.services.run", "app.services.evaluate", "app.services.surveillance"):
             main(module, "--check")
         self.assertEqual(tree(self.root), before)
 
@@ -131,12 +131,12 @@ class LoggingStartsBeforeTheConfig(ShippedConfig):
     """SE-10: a config that does not load was a traceback before logging started, so the log folder showed nothing."""
 
     def test_an_invalid_config_is_logged_in_the_log_folder(self):
-        (self.root / "app/config/live.json").write_text('{"placeholders": ', encoding="utf-8")
+        (self.root / "app/config/engine.json").write_text('{"placeholders": ', encoding="utf-8")
         code, out, _ = main("app.services.run", now=datetime(2026, 10, 2, 21, 30, tzinfo=IST))
         self.assertEqual(code, 1)
         log = (self.root / "engine/logs/live_run_2026-10-02.log").read_text(encoding="utf-8")
         self.assertIn("config invalid: ", log)
-        self.assertIn("live.json: invalid JSON", log)
+        self.assertIn("engine.json: invalid JSON", log)
         self.assertNotIn("Traceback", out + log)
 
     def test_a_failure_is_one_console_line_and_a_traceback_in_the_log(self):

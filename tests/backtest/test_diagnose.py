@@ -5,12 +5,12 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from app.report import evaluator
-from backtest import diagnose, tax, xcheck
+from backtest import diagnose, xcheck
 from backtest import run as runner
-from backtest.engine import analyzer
+from evaluator import api as evaluator
+from portfolio.api import fifo_pieces
 from tests.backtest.engine.test_runner import Runner
-from tests.backtest.helpers import CAPITAL, LIVE_SETTINGS, Engine
+from tests.backtest.helpers import CAPITAL, Engine
 
 
 class Diagnose(Engine):
@@ -59,9 +59,8 @@ class Momentum(Engine):
         self.assertEqual(len(nav), len([d for d in self.days if self.start <= d <= self.end]))
         self.assertTrue((nav > 0).all())
         self.assertAlmostEqual(nav.iloc[0], CAPITAL, delta=CAPITAL * 0.02)
-        with patch.object(xcheck.config, "live_settings", return_value=LIVE_SETTINGS):  # live.json's evaluator (the cwd is a temp tree)
-            got = xcheck.stats(nav)
-        m = analyzer.metrics(nav, None, LIVE_SETTINGS["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(LIVE_SETTINGS))
+        got = xcheck.stats(nav)  # the Evaluator reads its own packaged settings, whatever the working directory
+        m = evaluator.metrics(nav, None)
         self.assertEqual(got, {k: m[k] for k in ("cagr", "vol", "sharpe", "maxDrawdown")})  # the report's own metrics
         self.assertIsInstance(nav.index, pd.DatetimeIndex)
 
@@ -74,7 +73,7 @@ class OnTheEngine(Runner):
         runner.simulate(runner.validate(self.cfg, self.days[400], None), kept)
         r, data, run = kept[0]
         df = diagnose.trades(r, data, run.costs)
-        pieces = tax.lots(r.fills)
+        pieces = fifo_pieces(r.fills)
         closed = df[df.exitReason != "OPEN"].reset_index(drop=True)
         self.assertGreater(len(pieces), 5)
         mine = closed[["ticker", "buyDate", "sellDate", "qty", "buyPrice", "sellPrice", "net"]]

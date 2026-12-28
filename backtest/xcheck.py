@@ -7,7 +7,7 @@ stops or drawdown rule).
    regime-dependent parameters. It answers "is there anything to earn in this universe with this data?" and gives a yardstick for
    each layer the real system adds. Positions are held in adjusted shares (AdjClose, from the market data store), so
    dividends are reinvested.
-   Its figures are backtest.engine.analyzer.metrics, the run report's own conventions (only the portfolio is independent).
+   Its figures are the Evaluator's (evaluator.api.metrics), the run report's own conventions (only the portfolio is independent).
 
 CLI, from the repo root: python -m backtest.xcheck [--start D] [--end D] [--universe pit]
 Like a locked run of backtest.run it reads nothing on or after the holdout start (evaluation.holdoutFile) and refuses a later
@@ -23,11 +23,12 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app.report import evaluator
-from backtest import config, run
+from backtest import config
 from backtest import data as bt_data
 from backtest import errors as cli
-from backtest.engine import analyzer
+from backtest.engine.holdout import holdout_of
+from backtest.errors import Refused
+from evaluator import api as evaluator
 from marketdata.core.calendar import rebalance_dates
 
 # The yardstick's own regime and group shares, fixed here so it stays independent of the strategy under test
@@ -59,7 +60,7 @@ def first_known(history: pd.DataFrame, index: pd.DataFrame) -> str:
     """The yardstick's first day: its first weekly row with a known regime. Refused when the index never gives one."""
     known = history[history.active_regime != "Unknown"]
     if known.empty:
-        raise run.Refused(f"the index ({len(index)} rows to {index.Date.iloc[-1]}) never gives a known regime: nothing can be picked")
+        raise Refused(f"the index ({len(index)} rows to {index.Date.iloc[-1]}) never gives a known regime: nothing can be picked")
     return str(known.date.iloc[0])
 
 
@@ -179,10 +180,9 @@ def momentum(data, history: pd.DataFrame, comp: dict, c: dict, start: str, end: 
 
 
 def stats(nav: pd.Series) -> dict:
-    """The headline figures of a NAV series, from analyzer.metrics (the run report's conventions, live.json's evaluator; no
-    benchmark, no trades)."""
-    live = config.live_settings()
-    m = analyzer.metrics(nav, None, live["evaluator"]["riskFreeRatePct"], None, days=evaluator.days_of(live))
+    """The headline figures of a NAV series, from evaluator.api.metrics (the run report's conventions and settings; no benchmark,
+    no trades)."""
+    m = evaluator.metrics(nav, None)
     return {k: m[k] for k in ("cagr", "vol", "sharpe", "maxDrawdown")}
 
 
@@ -205,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     except bt_data.MissingInput as e:  # exit codes as backtest.run's
         print(f"xcheck: {e}", file=sys.stderr)
         return cli.GATE
-    except run.Refused as e:
+    except Refused as e:
         print(f"xcheck: {e}", file=sys.stderr)
         return cli.FAILED
 
@@ -218,9 +218,9 @@ def check_days(start: str | None, end: str | None) -> None:
         except ValueError:
             ok = False
         if not ok:
-            raise run.Refused(f"{flag} {day} is not a day (YYYY-MM-DD)")
+            raise Refused(f"{flag} {day} is not a day (YYYY-MM-DD)")
     if start is not None and end is not None and start > end:
-        raise run.Refused(f"--start {start} is after --end {end}")
+        raise Refused(f"--start {start} is after --end {end}")
 
 
 def _check(a: argparse.Namespace) -> int:
@@ -229,12 +229,12 @@ def _check(a: argparse.Namespace) -> int:
     if a.universe:
         cfg["universe"]["mode"] = a.universe
     md = bt_data.open_market()
-    index = run.index_frame(md)
+    index = bt_data.index_frame(md)
     if index.empty:
         raise bt_data.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
     # The holdout stays locked here: the start is only peeked (never pinned or recorded) and the data is cut before it, as a locked
     # run of backtest.run is. Holdout results come only from run.py's recorded --open-holdout.
-    hstart, _ = run.holdout_of(cfg).peek_start(index.Date.iloc[-1])
+    hstart, _ = holdout_of(cfg).peek_start(index.Date.iloc[-1])
     for flag, day in (("--start", a.start), ("--end", a.end)):
         if day is not None and day >= hstart:
             print(f"xcheck: {flag} {day} is on or after the holdout start {hstart}: the holdout is locked (only backtest.run "
@@ -246,7 +246,7 @@ def _check(a: argparse.Namespace) -> int:
     start = a.start or first_known(history, data.index)
     end = a.end or data.index.Date.iloc[-1]
     if len(close.loc[start:end]) < 2:
-        raise run.Refused(f"fewer than 2 sessions from {start} to {end}: nothing to measure")
+        raise Refused(f"fewer than 2 sessions from {start} to {end}: nothing to measure")
     c, cap = config.run_costs(cfg), cfg["capital"]["inr"]
     rows = {"Nifty 50 (price)": stats(close.loc[start:end])}
     for s in SPECS:

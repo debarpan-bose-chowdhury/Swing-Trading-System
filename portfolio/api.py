@@ -28,10 +28,11 @@ from portfolio.core.valuation import flow_between, nav_row  # noqa: F401 - publi
 from portfolio.core.view import PortfolioView, view_of
 from portfolio.errors import Busy, Gate, Refused  # noqa: F401 - public: what the API raises (exit 2, 3, 1)
 from portfolio.services.simulate import Pending, open_with_cash, opening, seed, simulate, start_day_of  # noqa: F401 - public: simulated portfolios
+from portfolio.sim import fifo_pieces  # noqa: F401 - public: realised FIFO pieces of a fill list (the Evaluator's tax and trades)
 from portfolio.store import replay
 
 __all__ = ["Book", "Busy", "Charges", "Event", "Gate", "Pending", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord",
-           "anniversary", "charges", "check_cash_flows", "cost_model", "check_costs", "check_inputs", "exists", "flow_between",
+           "anniversary", "charges", "check_cash_flows", "check_costs", "check_inputs", "cost_model", "exists", "fifo_pieces", "flow_between",
            "holding_is_long", "nav_row", "open_portfolio", "open_with_cash", "opening", "run_sync", "seed", "simulate",
            "start_day_of", "store_actions"]
 

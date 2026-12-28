@@ -1,4 +1,4 @@
-"""Config validation (the TDD table: live.json and the strategy's risk settings), --check on every live stage, run_stage exit codes,
+"""Config validation (the TDD table: engine.json and the strategy's risk settings), --check on every live stage, run_stage exit codes,
 lock, status and calendar helpers."""
 
 import contextlib
@@ -16,37 +16,33 @@ from unittest.mock import patch
 from app.adapters import market
 from app.cli import Gate
 from app.core.clock import IST
-from app.report import evaluate
 from app.services import common as live_common
+from app.services import evaluate, surveillance
 from app.services import run as live_run
 from app.services import stage as stage_module
-from app.services import surveillance
 from app.services.common import Report
 from marketdata.errors import Busy
 from portfolio.core.lots import anniversary
 from tests.app.live_helpers import COSTS, Env
 from tests.pids import dead_pid
 
-LIVE = json.loads(Path("app/config/live.json").read_text(encoding="utf-8"))  # read before the tests change the working directory
-ENGINE = json.loads(Path("app/config/engine.json").read_text(encoding="utf-8"))
+ENGINE = json.loads(Path("app/config/engine.json").read_text(encoding="utf-8"))  # read before the tests change the working directory
 
 
-def write_config(engine: dict | None = None, live: dict | None = None) -> None:
-    """config/engine.json and config/live.json in the test's tree (the shipped ones unless given)."""
+def write_config(engine: dict | None = None) -> None:
+    """config/engine.json in the test's tree (the shipped one unless given)."""
     Path("config/engine.json").write_text(json.dumps(ENGINE if engine is None else engine))
-    Path("config/live.json").write_text(json.dumps(LIVE if live is None else live))
 
 
 def tree_config() -> contextlib.ExitStack:
-    """load_config reads the test tree's config/engine.json and config/live.json."""
+    """load_config reads the test tree's config/engine.json."""
     stack = contextlib.ExitStack()
-    stack.enter_context(patch.object(live_common, "CONFIG_PATH", "config/live.json"))
     stack.enter_context(patch.object(live_common, "ENGINE_CONFIG", "config/engine.json"))
     return stack
 
 
 class ShippedConfigTests(unittest.TestCase):
-    """Run in the repository root: the config that ships in the image (engine.json, live.json; the portfolio's cost model and market
+    """Run in the repository root: the config that ships in the image (engine.json; the portfolio's cost model and market
     data's cap buckets), with ENGINE_HOME a folder outside the repository."""
 
     def setUp(self):
@@ -84,7 +80,7 @@ class ShippedConfigTests(unittest.TestCase):
         self.assertEqual((cm.exception.code, ran), (0, []))
 
     def test_check_fails_on_a_missing_config(self):
-        with patch.object(live_common, "CONFIG_PATH", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
+        with patch.object(live_common, "ENGINE_CONFIG", "app/config/missing.json"), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(stage_module.check_stage(live_common.COMPONENT, "run"), 1)
 
     def test_check_fails_on_a_market_data_config_that_does_not_load(self):
@@ -99,23 +95,25 @@ class ShippedConfigTests(unittest.TestCase):
         self.assertEqual((packaged["seedFile"], packaged["cashFlowsFile"]), (None, None))
         self.assertEqual(list(Path(".").glob("app/config/*.csv")), [])
 
-    def test_the_shipped_live_json_has_no_placeholders_and_no_account_limits(self):
+    def test_the_shipped_engine_json_has_no_placeholders_and_no_account_limits(self):
         """Name caps, cash buffer, minimum orders, heat, the drawdown rule, liquidity and the surveillance rules are account.json's
         (risk.core.account), a strategy's settings its settings file: each setting lives in one place (tests/test_one_place.py)."""
-        live = json.loads(Path("app/config/live.json").read_text())
-        self.assertFalse(live["placeholders"])
-        self.assertFalse({"heat", "ladder", "liquidity", "drawdown", "sizing", "stops", "exposure"} & set(live))
+        engine = json.loads(Path("app/config/engine.json").read_text())
+        self.assertFalse(engine["placeholders"])
+        self.assertFalse({"heat", "ladder", "liquidity", "drawdown", "sizing", "stops", "exposure"} & set(engine))
 
-    def test_the_engines_keys_are_in_engine_json_only(self):
-        """The one-time move (values unchanged): live.json keeps what other layers read too (evaluator, tax, mail); the probe's
-        surveillance retries are gone with the probe; ENGINE_HOME replaces paths.risk and paths.logs."""
-        live, engine = json.loads(Path("app/config/live.json").read_text()), json.loads(Path("app/config/engine.json").read_text())
-        self.assertEqual(set(live), {"placeholders", "evaluator", "tax", "mail"})
-        self.assertEqual(set(engine), {"gate", "shadow", "signals", "lock"})  # the cost model is the portfolio's, the cap buckets market data's
+    def test_live_json_folded_into_engine_json(self):
+        """28 Dec 2026, values unchanged: live.json's placeholders and mail moved into engine.json and the file is gone; its evaluator
+        block and tax rates are the Evaluator's (evaluator/config.json); the index the gate needs is gate.index. ENGINE_HOME replaces
+        paths.risk and paths.logs."""
+        engine = json.loads(Path("app/config/engine.json").read_text())
+        self.assertFalse(Path("app/config/live.json").exists())
+        self.assertEqual(set(engine), {"placeholders", "gate", "shadow", "signals", "lock", "mail"})
+        self.assertEqual(engine["gate"]["index"], "^NSEI")  # the cost model is the portfolio's, the cap buckets market data's
 
 
 class ValidationTests(Env):
-    """live.json's settings (app.services.common.validate) on the cfg the tests run with."""
+    """engine.json's settings (app.services.common.validate) on the cfg the tests run with."""
 
     def bad(self, mutate, message, stage="run"):
         cfg = copy.deepcopy(self.cfg)
@@ -127,37 +125,35 @@ class ValidationTests(Env):
         live_common.validate(copy.deepcopy(self.cfg), "run")
 
     def test_placeholders_block_run_only(self):
-        self.bad(lambda c: c.update(placeholders=True), "live.json still has placeholders", "run")
+        self.bad(lambda c: c.update(placeholders=True), "engine.json still has placeholders", "run")
         cfg = copy.deepcopy(self.cfg)
         cfg["placeholders"] = True
         live_common.validate(cfg, "evaluate")
 
     def test_exposed_numbers_are_range_checked_and_default_to_the_old_values(self):
         c = self.cfg
-        self.assertEqual((c["shadow"]["carryOverDays"], c["evaluator"]["tradingDaysPerYear"]), (7, 252))
+        self.assertEqual(c["shadow"]["carryOverDays"], 7)
         self.bad(lambda c: c["shadow"].update(carryOverDays=-1), "carryOverDays")
-        self.bad(lambda c: c["evaluator"].update(tradingDaysPerYear=0), "tradingDaysPerYear")
 
     def test_the_config_has_no_surveillance_block(self):
         """The lists come from the market data store, so the stage downloads nothing and the config names no source or retry."""
         self.assertNotIn("surveillance", self.cfg)
         for stage in ("run", "evaluate", "surveillance"):
             live_common.validate(copy.deepcopy(self.cfg), stage)
-        self.bad(lambda c: c.update(surveillance={"maxRetries": 3}), "live.json: unknown key surveillance")
+        self.bad(lambda c: c.update(surveillance={"maxRetries": 3}), "engine.json: unknown key surveillance")
 
-    def test_tax(self):
-        self.bad(lambda c: c["tax"]["rates"].update(stcgPct=-0.1), "tax")
-        self.bad(lambda c: c["tax"]["rates"].update(stcgPct=20), "tax.rates: stcgPct must be a fraction below 1")
+    def test_the_evaluators_settings_are_not_the_engines(self):
+        """The figures' conventions and the tax rates are the Evaluator's (evaluator/config.json): engine.json refuses them."""
+        self.bad(lambda c: c.update(evaluator={"riskFreeRatePct": 0.055}), "engine.json: unknown key evaluator")
+        self.bad(lambda c: c.update(tax={"rates": {}}), "engine.json: unknown key tax")
 
     def test_gate(self):
         self.bad(lambda c: c["gate"].update(maxMissingShare=1.5), "gate")
         self.bad(lambda c: c["gate"].update(retryUntil="8am"), "gate")
         self.bad(lambda c: c["gate"].update(maxLedgerLagTradingDays=-1), "gate")
 
-    def test_evaluator(self):
-        self.bad(lambda c: c["evaluator"].update(benchmark="^NOPE"), "benchmark")  # not an index the market data store holds
-        self.bad(lambda c: c["evaluator"].update(riskFreeRatePct=-1), "riskFreeRatePct")
-        self.bad(lambda c: c["evaluator"].update(riskFreeRatePct=5.5), r"like 0.055 for 5.5% \(it is 5.5\)")  # N06: read as 550%
+    def test_the_gate_index(self):
+        self.bad(lambda c: c["gate"].update(index="^NOPE"), "gate.index must be one of")  # not an index the market data store holds
 
     def test_mail(self):
         """N06: recipients as plain text (each letter an address) and a port no server has passed --check; the digest was then lost."""
@@ -176,14 +172,11 @@ class ValidationTests(Env):
         with tree_config(), self.assertRaisesRegex(ValueError, "engine.json: unknown key paths"):
             live_common.load_config("run")
 
-    def test_each_file_refuses_a_key_of_the_other_or_a_block_it_lacks(self):
-        """A key left in live.json after the move is refused, never read twice; a block missing in either file is named."""
-        for engine, live, message in ((None, LIVE | {"gate": ENGINE["gate"]}, "live.json: unknown key gate"),
-                                      (ENGINE | {"mail": LIVE["mail"]}, None, "engine.json: unknown key mail"),
-                                      ({k: v for k, v in ENGINE.items() if k != "lock"}, None, "engine.json: missing lock"),
-                                      (None, {k: v for k, v in LIVE.items() if k != "tax"}, "live.json: missing tax"),
-                                      (None, [LIVE], "live.json: must be one JSON object")):
-            write_config(engine, live)
+    def test_a_block_left_out_or_a_file_that_is_not_an_object_is_named(self):
+        for engine, message in (({k: v for k, v in ENGINE.items() if k != "lock"}, "engine.json: missing lock"),
+                                ({k: v for k, v in ENGINE.items() if k != "mail"}, "engine.json: missing mail"),
+                                ([ENGINE], "engine.json: must be one JSON object")):
+            write_config(engine)
             with self.subTest(message), tree_config(), self.assertRaisesRegex(ValueError, message):
                 live_common.load_config("run")
 
@@ -221,7 +214,7 @@ class ValidationTests(Env):
         self.bad(lambda c: c["gate"].update(retryUntil="25:99"), "retryUntil a time of day like '08:00'")
         self.bad(lambda c: c["gate"].update(retryUntil="08:60"), "retryUntil a time of day")
         self.bad(lambda c: c["gate"].update(maxMissingShares=0.1), r"engine.json: unknown key gate.maxMissingShares")
-        self.bad(lambda c: c.update(gates={}), r"live.json: unknown key gates")
+        self.bad(lambda c: c.update(gates={}), r"engine.json: unknown key gates")
         self.bad(lambda c: c["lock"].update(staleAfterHours=float("inf")), "lock.staleAfterHours must be a finite number")
         self.bad(lambda c: c["gate"].update(maxMissingShare=float("nan")), "maxMissingShare in")
 
@@ -325,8 +318,8 @@ class RunStageTests(Env):
         self.assertEqual((self.mails, (self.risk / "risk_status.json").exists()), ([], False))
 
     def test_invalid_config_exits_1_with_a_digest(self):
-        bad = json.loads(Path("config/live.json").read_text(encoding="utf-8")) | {"placeholders": True}
-        Path("config/live.json").write_text(json.dumps(bad))
+        bad = json.loads(Path("config/engine.json").read_text(encoding="utf-8")) | {"placeholders": True}
+        Path("config/engine.json").write_text(json.dumps(bad))
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.stage(lambda *a: None), 1)
         self.assertIn("placeholders", self.mails[0][1])

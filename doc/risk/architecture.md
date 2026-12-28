@@ -318,5 +318,5 @@ environment and checks its lock (`.github/workflows/build.yml`).
 The risk manager replaced `app/risk/` (Oct 2026 to Dec 2026), whose design was `doc/Risk_Manager_TDD.md`, deleted in this change
 (read it with `git show 936b483:doc/Risk_Manager_TDD.md`). That package mixed three things: the live_rules strategy's rules (then
 `app/strategy/live_rules/`, now the sample strategy `examples/momentum_rotation` on the Strategy SDK), the account's limits (now
-`risk/core`, from `app/config/risk.json`, now gone) and the live stage's plumbing and reports (now `app/services/` and `app/report/`,
-settings in `app/config/live.json`). The old stepped ladder survives as `drawdown.kind: "steps"` for comparison runs (ADR 0008).
+`risk/core`, from `app/config/risk.json`, now gone) and the live stage's plumbing and reports (now `app/services/` and the Evaluator,
+settings in `app/config/engine.json`). The old stepped ladder survives as `drawdown.kind: "steps"` for comparison runs (ADR 0008).

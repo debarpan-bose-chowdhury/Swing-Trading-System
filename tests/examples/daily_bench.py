@@ -116,7 +116,7 @@ class Sandbox:
                     "PORTFOLIO_CONFIG": str(root / "portfolio.json"), "ENGINE_HOME": str(root / "risk")}
 
     def config(self) -> dict:
-        """The Engine's config (engine.json and live.json, read where the bench starts) with every path in the sandbox: the config
+        """The Engine's config (engine.json, read where the bench starts) with every path in the sandbox: the config
         files it reads copied there, the folders it writes made there (ENGINE_HOME is the sandbox's risk folder)."""
         cfg = load_config("run", self.env)
         paths = {}

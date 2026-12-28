@@ -22,7 +22,8 @@ DOCS = ["CLAUDE.md", "README.md", "doc/LOCAL_SETUP.md", "doc/CONVENTIONS.md", "d
         "doc/hpo/guide.md", "doc/hpo/architecture.md", "doc/marketdata/guide.md", "doc/marketdata/architecture.md", "doc/portfolio/guide.md",
         "doc/portfolio/architecture.md", "doc/risk/guide.md", "doc/risk/architecture.md", "doc/strategy_sdk/guide.md",
         "doc/news/guide.md", "doc/news/architecture.md", "doc/health/guide.md", "doc/health/architecture.md",
-        "doc/strategy_sdk/architecture.md", "doc/strategy_sdk/tutorial.md", "doc/strategy_sdk/examples.md"]
+        "doc/strategy_sdk/architecture.md", "doc/strategy_sdk/tutorial.md", "doc/strategy_sdk/examples.md",
+        "doc/evaluator/guide.md", "doc/evaluator/architecture.md"]
 # Files allowed to write directly (CONVENTIONS §3), each with its reason.
 RAW_WRITERS = {
     "app/fileio.py": "the one writer: temp file, fsync, os.replace, and the lock file",
@@ -93,7 +94,7 @@ def _claims(doc: str, n: int, line: str) -> list[str]:
             found.append(f"{where}: a pytest command that names no test path")
         found += [f"{where}: {a}: no such path" for i, a in enumerate(args)  # tests/<component> is a placeholder
                   if (a.startswith("tests/") or (i and args[i - 1] == "-c")) and "<" not in a and not (REPO / a.split("::")[0]).exists()]
-    for m in re.finditer(r"`((?:app|backtest|hpo|portfolio|risk|strategy_sdk)(?:\.[A-Za-z_]\w*)+)", line):
+    for m in re.finditer(r"`((?:app|backtest|evaluator|hpo|portfolio|risk|strategy_sdk)(?:\.[A-Za-z_]\w*)+)", line):
         name = m.group(1)
         if name.rsplit(".", 1)[1] not in FILE_SUFFIXES and not _resolves(name):
             found.append(f"{where}: `{name}` is not a module or a name defined in one")
@@ -104,7 +105,7 @@ def test_doc_claims():
     """The docs say nothing false about the shipped files (no "ships with" values, no test counts, the placeholders flag only
     as a refusal, the calendar not empty) and every command and code name they give exists (D-15, SE-3). The calendar is the
     market data store's now, not a shipped file."""
-    assert isinstance(json.loads((REPO / "app/config/live.json").read_text(encoding="utf-8"))["placeholders"], bool)  # its one place
+    assert isinstance(json.loads((REPO / "app/config/engine.json").read_text(encoding="utf-8"))["placeholders"], bool)  # its one place
     problems = []
     for doc in DOCS:
         for n, line in enumerate((REPO / doc).read_text(encoding="utf-8").splitlines(), 1):
@@ -294,8 +295,13 @@ def _layer_breaks(path: str, source: str) -> list[str]:
                or (n.split(".")[0] == "marketdata" and n != "marketdata" and not _within(n, ("marketdata.api",)))}
     else:
         bad = set()
-    if top in ("backtest", "hpo"):  # the Engine is above them: nothing from app/ but app.report, until the Evaluator task
-        bad |= {n for n in names if n.split(".")[0] == "app" and n != "app" and not _within(n, ("app.report",))}
+    if top in ("backtest", "hpo"):  # the Engine is above them: nothing from app/ (the figures they shared are the Evaluator's)
+        bad |= {n for n in names if n.split(".")[0] == "app"}
+    if top == "evaluator":  # standalone: its own code and portfolio.api (the lot facts) only (tests/evaluator/test_boundary.py)
+        bad = {n for n in names if n.split(".")[0] in {"app", "backtest", "hpo", "marketdata", "news", "risk", "strategy_sdk"}
+               or (n.split(".")[0] == "portfolio" and not _within(n, ("portfolio.api",)))}
+    else:  # the others ask the Evaluator through its API only
+        bad |= {n for n in names if n.split(".")[0] == "evaluator" and n != "evaluator" and not _within(n, ("evaluator.api",))}
     if top in ("app", "backtest", "hpo", "risk"):  # the Strategy SDK through its package, its API and its pure core only
         bad |= {n for n in names if n.split(".")[0] == "strategy_sdk" and n != "strategy_sdk"
                 and not _within(n, ("strategy_sdk.api", "strategy_sdk.core"))}
@@ -315,14 +321,15 @@ def _layer_breaks(path: str, source: str) -> list[str]:
 
 
 def test_layers():
-    """Imports go one way: the Engine (app/) calls the layers, never the other way (backtest and hpo use app.report only, until the
-    Evaluator task); hpo -> backtest; backtest reaches the risk manager through risk.core only; app/cli.py is stdlib
+    """Imports go one way: the Engine (app/) calls the layers, never the other way (backtest and hpo import nothing of app/);
+    every layer asks the Evaluator through evaluator.api, and the Evaluator asks the portfolio through portfolio.api only;
+    hpo -> backtest; backtest reaches the risk manager through risk.core only; app/cli.py is stdlib
     only; marketdata/ uses at most app.cli and app.fileio;
     portfolio/ nothing from app, backtest or hpo and marketdata only through marketdata.api (its own rules are in
     tests/portfolio/test_boundary.py); the
     others reach the portfolio through portfolio.api, its adapters, its simulator and its pure core, never its store, services or
     config."""
-    assert [b for path, source in _sources("app", "backtest", "health", "hpo", "marketdata", "news", "portfolio", "risk", "strategy_sdk")
+    assert [b for path, source in _sources("app", "backtest", "evaluator", "health", "hpo", "marketdata", "news", "portfolio", "risk", "strategy_sdk")
             for b in _layer_breaks(path, source)] == []
 
 
@@ -342,9 +349,12 @@ def test_layers_catch_what_they_check():
            ("hpo/x.py", "from app import cli"), ("backtest/x.py", "from app.adapters import market"), ("news/x.py", "from marketdata.api import MarketData"),
            ("app/x.py", "import news.api"), ("marketdata/read/x.py", "from news.api import verify"),
            ("marketdata/services/x.py", "from news.core.judge import judge"), ("health/x.py", "import app"),
-           ("health/x.py", "from risk.api import status"), ("app/x.py", "from health.core.model import parse"), ("news/x.py", "import health")]
+           ("health/x.py", "from risk.api import status"), ("app/x.py", "from health.core.model import parse"), ("news/x.py", "import health"),
+           ("backtest/x.py", "from app.report import evaluator"), ("hpo/x.py", "from evaluator.core import overfitting"),
+           ("evaluator/x.py", "from backtest import run"), ("evaluator/x.py", "from portfolio.core import lots"), ("app/x.py", "import evaluator.config")]
     assert [len(_layer_breaks(path, line)) > 0 for path, line in bad] == [True] * len(bad)
-    good = [("app/x.py", "from app.adapters import market"), ("backtest/x.py", "from app.report import evaluator"), ("hpo/x.py", "import backtest.run"),
+    good = [("app/x.py", "from app.adapters import market"), ("backtest/x.py", "from evaluator import api"), ("hpo/x.py", "import backtest.run"),
+            ("evaluator/x.py", "from portfolio.api import fifo_pieces"), ("hpo/x.py", "from evaluator.api import GateResult"),
             ("app/cli.py", "import argparse"), ("marketdata/x.py", "from app import cli, fileio"), ("app/x.py", "from . import common"),
             ("portfolio/x.py", "from portfolio.errors import Busy"), ("portfolio/x.py", "from marketdata.api import Busy, MarketData"),
             ("marketdata/x.py", "from app.fileio import write_text_atomic"),
@@ -411,7 +421,7 @@ def test_exceptions_have_reasons_catch_what_they_check():
 def test_suites_use_netguard():
     """Every test suite's conftest.py imports the autouse block_network fixture (CONVENTIONS §10), so no test reaches the network."""
     suites = sorted(p for p in (REPO / "tests").iterdir() if p.is_dir() and any(p.rglob("test_*.py")))
-    assert [s.name for s in suites] == ["app", "backtest", "examples", "health", "hpo", "marketdata", "news", "portfolio", "risk", "strategy_sdk"]
+    assert [s.name for s in suites] == ["app", "backtest", "evaluator", "examples", "health", "hpo", "marketdata", "news", "portfolio", "risk", "strategy_sdk"]
     for suite in suites:
         conftest = suite / "conftest.py"
         assert conftest.is_file(), suite

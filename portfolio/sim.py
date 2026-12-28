@@ -11,18 +11,46 @@ The day's order is: credit_dividends, delist, then the fills (apply ... close_se
 """
 
 from bisect import bisect_left, bisect_right
+from collections import defaultdict, deque
 from collections.abc import Mapping
 
 import pandas as pd
 
 from portfolio.core.book import Book, Position
 from portfolio.core.events import Event
+from portfolio.core.lots import Lot, reduce_fifo
 from portfolio.core.money import Rounding
 from portfolio.core.view import PortfolioView, view_of
 
 PORTFOLIO = "backtest"
 BOOK_COLS = ["ticker", "qty", "avg_price", "entry_date", "entry_source"]  # the open book strategies read (no last_reconciled)
 FILL_COLS = ["trade_date", "ticker", "bucket", "side", "qty", "price", "charges", "book_entry_date"]  # a settled fill's keys, in order
+PIECE_COLS = ["ticker", "buy_date", "sell_date", "qty", "pnl", "long", "buy_price", "sell_price", "buy_cps", "sell_cps", "buy_row", "sell_row"]
+
+
+def fifo_pieces(fills: pd.DataFrame) -> pd.DataFrame:
+    """One row per (buy lot, sell) piece of a fill list, the lots reduced oldest first as the record does (core.lots.reduce_fifo, the
+    demat rule): ticker, buy_date, sell_date, qty, pnl (price difference less both sides' charges, x qty), long (the lot's holding
+    period), buy_price, sell_price (the fill prices), buy_cps, sell_cps (each fill's charges per share) and buy_row, sell_row (the
+    positions of the buy and the sell in fills). fills: trade_date, ticker, side, qty, price, charges (FILL_COLS order), oldest
+    first. A sale beyond the lots (none in a backtest) realises what they hold. Moved from backtest/tax.py (lots) on 28 Dec 2026."""
+    if fills.empty:
+        return pd.DataFrame(columns=PIECE_COLS)
+    queues: dict[str, deque[Lot]] = defaultdict(deque)
+    out = []
+    for row, f in enumerate(fills.itertuples()):
+        if f.side == "BUY":
+            queues[f.ticker].append(Lot(str(row), int(f.qty), f.price, f.charges / f.qty, f.trade_date, "FILL"))
+            continue
+        q = queues[f.ticker]
+        take = min(int(f.qty), sum(lot.qty for lot in q))
+        if take <= 0:
+            continue
+        for pc in reduce_fifo(q, take, f.ticker, str(row), f.price, f.charges / f.qty, f.trade_date):
+            out.append({"ticker": pc.ticker, "buy_date": pc.buy_day, "sell_date": pc.sell_day, "qty": pc.qty, "pnl": pc.pnl, "long": pc.long,
+                        "buy_price": pc.buy_price, "sell_price": pc.sell_price, "buy_cps": pc.buy_cps, "sell_cps": pc.sell_cps,
+                        "buy_row": int(pc.lot_id), "sell_row": row})
+    return pd.DataFrame(out, columns=PIECE_COLS)
 
 
 class SimLedger:

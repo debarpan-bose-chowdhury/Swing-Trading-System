@@ -38,9 +38,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from hpo.core.gate import CHECK_LABELS, Gate, GateResult
 from hpo.core.objectives import GOALS, Goal, score
-from hpo.core.ports import Evaluator, EvaluatorFactory, HoldoutGuard, TrialResult, Tunable
+from hpo.core.ports import Evaluator, EvaluatorFactory, HoldoutGuard, Judged, OverfittingChecks, TrialResult, Tunable
 from hpo.core.sampler import make_sampler
 from hpo.core.space import SearchSpace, SpaceError, space_from_plain
 from hpo.core.store import TrialStore
@@ -55,7 +54,7 @@ class Outcome:
     sentence for a person, and whether the sampler ran out of new settings before the study's tries were done."""
 
     best: dict | None
-    gate: GateResult | None
+    gate: Judged | None
     tries_this_run: int
     lifetime: int
     exit_code: int
@@ -275,6 +274,7 @@ class _Study:
     evaluations: _Evaluations
     locked: str
     stop: threading.Event | None
+    overfitting: OverfittingChecks
 
     def stopped(self) -> bool:
         return self.stop is not None and self.stop.is_set()
@@ -395,7 +395,7 @@ class _Study:
             message = f"Stopped during the plateau runs after {tries} tries; resume the study to finish the gate."
             return Outcome(best, None, tries, self._lifetime(), 1, message, used_up)
         lifetime = self._lifetime()
-        result = Gate().judge(
+        result = self.overfitting.judge(
             matrix=self.store.returns_matrix([r["number"] for r in qualified]),
             best_returns=self.store.returns(best["number"]),
             n=lifetime,
@@ -408,7 +408,7 @@ class _Study:
         if result.passed:
             message = f"{short}{found} passed all four checks ({lifetime} lifetime tries)."
         else:
-            failed = ", ".join(CHECK_LABELS[name] for name in result.failed())
+            failed = ", ".join(result.checks[name]["label"] for name in result.failed())
             message = f"{short}{found} failed the gate on {failed} ({lifetime} lifetime tries)."
         return Outcome(best, result, tries, lifetime, 0 if result.passed else 3, message[0].upper() + message[1:], used_up)
 
@@ -421,6 +421,7 @@ def _run(
     tunable: Tunable,
     guard: HoldoutGuard,
     make_evaluator: EvaluatorFactory,
+    overfitting: OverfittingChecks,
     start: str,
     folder: Path,
     ledger: TryLedger,
@@ -445,7 +446,7 @@ def _run(
         if unfinished and warn_unfinished is not None:
             warn_unfinished(unfinished)
         try:
-            study = _Study(spec, limits, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop)
+            study = _Study(spec, limits, space, GOALS[spec.goal], store, ledger, evaluations, locked, stop, overfitting)
             ending = study.search() if search else study.settled()
             if ending == "stopped":
                 tries = sum(1 for r in store.records() if not r["plateau"] and r["status"] != "asked")
@@ -466,6 +467,7 @@ def run_study(
     tunable: Tunable,
     guard: HoldoutGuard,
     make_evaluator: EvaluatorFactory,
+    overfitting: OverfittingChecks,
     start: str,
     folder: Path,
     ledger: TryLedger,
@@ -479,8 +481,8 @@ def run_study(
     is recorded with the conditions and must match on resume; finish, when given, is called with the outcome while the
     study's lock is still held (to write what depends on it). Raises StudyError for a space the strategy's limits refuse, a
     start on or after the holdout or changed conditions, and Busy (before any of the store's checks) when another run holds
-    the study."""
-    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, True, fresh, fingerprint, finish=finish)
+    the study. overfitting: the four checks that gate the best try (the Evaluator's)."""
+    return _run(spec, tunable, guard, make_evaluator, overfitting, start, folder, ledger, stop, True, fresh, fingerprint, finish=finish)
 
 
 def gate_study(
@@ -489,6 +491,7 @@ def gate_study(
     tunable: Tunable,
     guard: HoldoutGuard,
     make_evaluator: EvaluatorFactory,
+    overfitting: OverfittingChecks,
     start: str,
     folder: Path,
     ledger: TryLedger,
@@ -501,4 +504,4 @@ def gate_study(
     """Gate the study in folder again without searching: only plateau runs it doesn't hold yet are run. fresh, fingerprint
     and finish as for run_study; warn_unfinished is called under the lock with the number of search tries asked but never
     finished, when there are any."""
-    return _run(spec, tunable, guard, make_evaluator, start, folder, ledger, stop, False, fresh, fingerprint, warn_unfinished, finish)
+    return _run(spec, tunable, guard, make_evaluator, overfitting, start, folder, ledger, stop, False, fresh, fingerprint, warn_unfinished, finish)

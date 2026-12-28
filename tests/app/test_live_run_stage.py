@@ -185,7 +185,7 @@ class GateTests(RunEnv):
         self.index(days=self.days[:-1])
         self.assertIn(f"missing 1 final session(s): {FRIDAY}", self.gate())  # the NIFTY 50 benchmark is part of the freshness guard
         self.index()
-        self.cfg["evaluator"]["benchmark"] = "^NSEBANK"  # another benchmark: its own row check stands behind the guard
+        self.cfg["gate"]["index"] = "^NSEBANK"  # another benchmark: its own row check stands behind the guard
         self.prices["^NSEBANK"] = bars("^NSEBANK", self.days[:-1], rng=0.0, base=40000.0)
         self.changed()
         self.assertIn("^NSEBANK series has no row", self.gate())

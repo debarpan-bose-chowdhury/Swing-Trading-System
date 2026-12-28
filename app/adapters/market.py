@@ -70,6 +70,12 @@ def index_history(md: MarketData, key: str, since: str | None = None, asof: str 
                          "AdjClose": df.close, "Volume": df.volume.astype("int64")})[COLS]  # fmt: skip
 
 
+def tri(md: MarketData, name: str, asof: str) -> pd.Series:
+    """A total return index's values by ISO date, through asof (the store's name, e.g. NIFTY 50); empty when the store holds none."""
+    df = md.tri(name, None, asof)
+    return pd.Series(df.value.to_numpy(float), index=df.date.astype(str).to_numpy(), dtype=float)
+
+
 def bucket_symbols(md: MarketData, asof: str) -> dict[str, list[str]]:
     """bucket -> symbols of the live cap buckets on asof (market data's liveBuckets rules), from the newest market-cap snapshot on or
     before it."""

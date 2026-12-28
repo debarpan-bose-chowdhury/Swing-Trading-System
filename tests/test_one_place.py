@@ -1,7 +1,8 @@
 """Every setting has one place (risk plan Task 10; Deba: "Duplicate config should be removed").
 
 The sources: each app/config/*.json, the portfolio's cost model (portfolio/config/costs.json), backtest/config/backtest.json,
-market data's live cap buckets (marketdata/config.json liveBuckets) and the account.json schema (risk.core.account). A setting's key
+market data's live cap buckets (marketdata/config.json liveBuckets), the Evaluator's settings (evaluator/config.json: the figures'
+conventions, the tax schedule, the pass rule and the overfitting limits) and the account.json schema (risk.core.account). A setting's key
 path (dotted, a list is one setting) may appear in one source only: a path in two sources, or one inside the other (stops and
 stops.atrPeriod), fails. A strategy's settings are its own params, in its settings files in STRATEGY_HOME (strategy_sdk), never in
 these files. app/config/risk.json, which held strategy settings and plumbing copied into live.json, is gone, and no code names it."""
@@ -22,14 +23,14 @@ ALLOWED: dict[str, str] = {}
 
 
 def leaves(node, prefix: str = "") -> set[str]:
-    """The dotted key paths of every leaf of a JSON object (a list or a value is a leaf; "_note" text is not a setting, and an empty
+    """The dotted key paths of every leaf of a JSON object (a list or a value is a leaf; "_note" and "_comment" text are not settings, and an empty
     object sets nothing: backtest.json's costs {} and strategy.params {} are where an overlay may change the cost model or a
     setting, not a second copy of them)."""
     if not isinstance(node, dict):
         return {prefix} if prefix else set()
     out: set[str] = set()
     for key, value in node.items():
-        if key != "_note":
+        if key not in ("_note", "_comment"):
             out |= leaves(value, f"{prefix}.{key}" if prefix else key)
     return out
 
@@ -48,6 +49,7 @@ def sources() -> dict[str, set[str]]:
     found["backtest/config/backtest.json"] = leaves(json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8")))
     market = json.loads((REPO / "marketdata/config.json").read_text(encoding="utf-8"))
     found["marketdata/config.json liveBuckets"] = leaves({"liveBuckets": market["liveBuckets"]})  # the live cap buckets, moved from app/config
+    found["evaluator/config.json"] = leaves(json.loads((REPO / "evaluator/config.json").read_text(encoding="utf-8")))
     found["account.json (risk.core.account)"] = account_paths()
     return found
 
@@ -58,7 +60,8 @@ def overlap(a: str, b: str) -> bool:
 
 def test_the_sources_are_read() -> None:
     found = sources()
-    assert {"portfolio/config/costs.json", "app/config/live.json", "marketdata/config.json liveBuckets"} <= set(found)
+    assert {"portfolio/config/costs.json", "app/config/engine.json", "marketdata/config.json liveBuckets", "evaluator/config.json"} <= set(found)
+    assert not (REPO / "app/config/live.json").exists()  # folded into engine.json, its evaluator and tax into evaluator/config.json
     assert all(found.values()), "a source without one setting is not being read"
 
 

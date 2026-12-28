@@ -29,6 +29,7 @@ uv sync --frozen --project news
 uv sync --frozen --project portfolio
 uv sync --frozen --project risk
 uv sync --frozen --project strategy_sdk
+uv sync --frozen --project evaluator
 uv sync --frozen --project app
 uv sync --frozen --project backtest
 uv sync --frozen --project hpo
@@ -49,7 +50,7 @@ uv run --project health python -m health check
 - No flag: every layer's ready, fresh and intact checks, and the machine's disk. Each layer's command has 60 seconds.
 - `--dry-run`: also each layer's works check, one small job on a fixed sample that writes only to a temporary folder (600 seconds a
   layer). It reads no real store, record or home and never opens the backtest's holdout.
-- `--only LAYER`: one layer (`marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`, `engine`, `backtest`, `hpo`).
+- `--only LAYER`: one layer (`marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`, `evaluator`, `engine`, `backtest`, `hpo`).
 - `--json`: the whole report as JSON. `--ci`: what CI runs, with no homes and no disk check.
 - `check`: the health layer's own config (`health/config.json`) reads; nothing is asked.
 - `serve`: the HTTPS `/health` (`TLS_CERTFILE`, `TLS_KEYFILE`, `PORT`), which answers `{"status": "ok"}` when the service is up; it

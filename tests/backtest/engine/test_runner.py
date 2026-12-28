@@ -5,6 +5,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from backtest import config
 from backtest import data as bt_data
 from backtest import run as runner
 from backtest.engine import loop, report
-from backtest.engine.evaluation import Holdout
+from backtest.engine.holdout import Holdout
 from backtest.engine.orders import Decision
 from marketdata.core.models import Action
 from tests.backtest.helpers import ACCOUNT_DOC, BUCKETS, World, repo_config
@@ -54,7 +55,6 @@ class Runner(World):
         self.cfg = repo_config()  # today's names: the synthetic tree has no point-in-time layer
         self.cfg["account"] = self.account_file("acct/low_minimum.json", minOrder={"newInr": 3000, "adjustInr": 1500, "newPctOfNav": 0.03,
                                                                                     "adjustPctOfNav": 0.015})
-        self.cfg["tax"]["confirmed"] = True
         self.cfg["evaluation"]["holdoutFile"] = "hold/holdout.json"  # relative to the temp working directory
         self.hfile = Path("hold/holdout.json").resolve()
         self.hstart = self.days[560]
@@ -386,7 +386,7 @@ class Cli(Runner):
             self.assertIn(key, r)
         self.assertEqual(r["schemaVersion"], 2)
         self.assertEqual(r["config"]["backtest"]["strategy"]["name"], "momentum_rotation")
-        self.assertEqual(set(r["config"]), {"backtest", "strategy", "costs"})
+        self.assertEqual(set(r["config"]), {"backtest", "strategy", "costs", "evaluator"})  # the Evaluator's settings the figures used
         self.assertEqual(r["config"]["strategy"]["params"]["schedule"], "weekly")  # every setting the run used
         self.assertEqual(len(r["curves"]["dates"]), r["window"]["sessions"])
         self.assertTrue(r["trades"])
@@ -440,8 +440,10 @@ class Benchmark(Runner):
 
     def test_the_stored_tri_is_the_benchmark(self):
         self.tri()  # same shape as the price index, scaled
-        self.cfg["evaluation"].update(windowYears=1, stepYears=1)
-        r = self.simulate(start=self.days[230])
+        one = Path("evaluator_overlay.json")
+        one.write_text(json.dumps({"pass": {"windowYears": 1, "stepYears": 1, "windowPassShare": 0.6}}), encoding="utf-8")
+        with patch.dict(os.environ, {"EVALUATOR_CONFIG": str(one.resolve())}):  # the Evaluator's pass rule: 1-year windows
+            r = self.simulate(start=self.days[230])
         self.assertEqual(r["benchmark"], "tri")
         self.assertNotIn(runner.PRICE_BENCH_LABEL, r["labels"])
         self.assertTrue(r["windows"])  # a 1-year window fits in the in-sample span
@@ -849,7 +851,7 @@ class ConfigBlocks(unittest.TestCase):
         self.bad(lambda c: c["execution"]["slippage"].update(model="sqrt", k={"LargeCap": 0, "MidCap": 5, "SmallCap": 5}), "slippage.k")
         self.bad(lambda c: c["execution"].update(circuitBandPct={"LargeCap": 0}), "circuitBandPct")
         self.bad(lambda c: c["execution"].update(circuitBandPct={"Mega": 20}), "unknown", buckets)
-        self.bad(lambda c: c["evaluation"].update(windowPassShare=0), "evaluation")
+        self.bad(lambda c: c["evaluation"].update(holdoutDays=0), "evaluation")
         self.bad(lambda c: c["ledger"].update(delistGraceSessions=-1), "ledger")
         for v in (-0.01, 1.01, True, "0.5"):
             self.bad(lambda c, v=v: c["ledger"].update(writeOffShare=v), "writeOffShare")

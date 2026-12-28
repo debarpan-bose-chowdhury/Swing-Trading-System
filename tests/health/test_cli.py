@@ -7,7 +7,7 @@ from tests.health.fakes import Disk, Probe, answer, check, report
 
 
 def everyone(mode: str = "beast", status: str = "ok", dry_run: bool = False) -> Probe:
-    names = ["marketdata", "news", "portfolio", "risk", "strategy_sdk", "engine", "backtest", "hpo"]
+    names = ["marketdata", "news", "portfolio", "risk", "strategy_sdk", "evaluator", "engine", "backtest", "hpo"]
     extra = [check("sample run", "works")] if dry_run else []
     return Probe({n: answer(report(n, mode, [check(status=status), *extra])) for n in names})
 
@@ -16,7 +16,7 @@ def test_all_ok_on_beast_exits_0_with_a_summary(tmp_path, capsys):
     probe = everyone()
     assert cli.main([], probe=probe, disk=Disk({str(tmp_path): ("C:", 100)}), repo=tmp_path) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "health (beast): ok, exit 0: 8 layers (8 ok)" and out[-1].split() == ["machine", "ok"]
+    assert out[0] == "health (beast): ok, exit 0: 9 layers (9 ok)" and out[-1].split() == ["machine", "ok"]
     assert {a[1:] for a in probe.asked} == {("beast", False)}
 
 

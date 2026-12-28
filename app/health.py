@@ -23,7 +23,7 @@ from app import api
 IST = timezone(timedelta(hours=5, minutes=30))
 LOOK_BACK_DAYS = 30
 STAGE_CHECK_S = 50  # python -m app check: a few seconds; the health layer gives this command 60
-MODULES = ("app.services.run", "app.services.surveillance", "app.report.evaluate")
+MODULES = ("app.services.run", "app.services.surveillance", "app.services.evaluate")
 REPO = Path(__file__).resolve().parents[1]
 STAGES = ("surveillance", "run", "evaluate")
 CODES = {"ok": 0, "degraded": 0, "unknown": 3, "failed": 1}
@@ -88,7 +88,7 @@ def _config() -> dict:
             importlib.import_module(module)
     except Exception as e:  # noqa: BLE001 - whatever stops a stage's config or import is the check's verdict
         return _check("config", "ready", "failed", f"{type(e).__name__}: {e}")
-    return _check("config", "ready", "ok", f"engine.json and live.json are valid for {', '.join(STAGES)}; every stage imports")
+    return _check("config", "ready", "ok", f"engine.json is valid for {', '.join(STAGES)}; every stage imports")
 
 
 def _tasks(windows: bool | None) -> list[dict]:

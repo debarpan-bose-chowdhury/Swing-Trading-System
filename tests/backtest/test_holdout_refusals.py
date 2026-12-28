@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from backtest.engine.evaluation import Holdout
+from backtest.engine.holdout import Holdout
 from tests.backtest.engine.test_runner import Runner
 
 UNPINNED = json.dumps({"start": None, "strategies": {}})

@@ -279,7 +279,7 @@ The report's first line (the HTML title and heading, and `headline` in the JSON)
 - failed: `Verdict: FAIL — holdout: failed, windows: passed (<won> of <n> beat the taxed Nifty 50 TRI; need 60%)`
 
 An opened run adds `· holdout opening <n>, reason: <reason>`. A strategy passes only if, after charges and tax, it beats the
-taxed benchmark on the holdout and in at least `evaluation.windowPassShare` of the rolling windows. Each window's benchmark is a
+taxed benchmark on the holdout and in at least `pass.windowPassShare` (`evaluator/config.json`) of the rolling windows. Each window's benchmark is a
 buy-and-hold of the TRI, bought with the strategy's post-tax value at the window's start and taxed when sold at its end.
 
 The two sides are not taxed alike. The benchmark is taxed as if sold at each window or holdout end, but the strategy's post-tax
@@ -304,7 +304,7 @@ and as a label. A close pass deserves a second look (architecture section 11).
 | Manifest and config | Git commit (ending in `-dirty` when the work tree had uncommitted changes), config and data hashes, strategy and version, engine version, Python and package versions, span, wall time; the full config the run used. |
 
 Metric definitions travel with the numbers (`metrics.definitions` in the JSON). The main Sharpe and Sortino are daily returns
-times the square root of 252, with the risk-free rate from `app/config/live.json` (`evaluator.riskFreeRatePct`). `sharpeTV` and
+times the square root of 252, with the risk-free rate from `evaluator/config.json` (its `evaluator` block's `riskFreeRatePct`). `sharpeTV` and
 `sortinoTV` are TradingView-style extras: monthly returns, a 2% annual risk-free rate, not annualised (from TradingView's docs,
 not checked against its trades). Profit factor is gross wins / gross losses of the closed round trips (TradingView's
 definition, from its docs, not checked against its trades). Turnover is two-sided per year; `chargesShare` is charges over the
@@ -362,7 +362,7 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 |---|---|---|---|
 | `window` | `start`, `end` | `null` | First and last day; `null`: the strategy's first ready day, and the day before the holdout start. |
 | `capital` | `inr` | `300000` | Starting cash. |
-| `fill` | `carryOverDays` | `null` | Calendar days an unfilled order is retried; `null` uses the live `shadow.carryOverDays` (7). |
+| `fill` | `carryOverDays` | `7` | Calendar days an unfilled order is retried (the backtest's own value, as the live shadow's). |
 | `strategy` | `name` | `"momentum_rotation"` | A strategy folder in `STRATEGY_HOME` (Strategy SDK). |
 | | `settings` | `"regime_weekly"` | Its settings file: a name in the strategy's `settings/` folder, or a path ending in `.json`. |
 | | `params` | `{}` | Settings changed over the file's, in memory (checked against the strategy's declared settings). |
@@ -374,12 +374,8 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
 | | `volumeCapPct` | `null` | `null` (off) or `{bucket: percent of the session's volume}`, e.g. `{"SmallCap": 1}`. |
 | | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. |
-| `evaluation` | `windowPassShare` | `0.6` | Share of rolling windows the strategy must win. |
-| | `windowYears`, `stepYears` | `3`, `1` | Rolling window length and step. |
-| | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
+| `evaluation` | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
 | | `holdoutFile` | `"backtest/holdout.json"` | Where the holdout start and openings are kept. |
-| `tax` | `schedule` | 2 dated rows (2008-04-01, 2018-04-01), then `app/config/live.json`'s `tax.rates` (from 2024-07-23) appended as the last row on load | STCG, LTCG, LTCG exemption and cess by sale date; today's rates are edited in `live.json`. |
-| | `confirmed` | `true` | Reports call the schedule a draft while false. |
 | `account` | path | `backtest/config/accounts/default.json` | The account.json every order is reviewed against (`--account FILE` wins); its SHA-256 is in the config hash. Its values paths are not read. |
 | `drawdownRestart` | `enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a drawdown cap locked at 0% after that many sessions (the account's `restartFrom` set to that day; not the live rule; labelled). See 5.1. |
 | `stress` | named spans | 2008 crisis, 2013 taper and 2015-16, 2020 COVID, 2022 hikes and 2024 election | Spans reported in the stress table. |
@@ -391,6 +387,10 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | `compute` | `workers` | `8` | Processes for `--compare` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Anomaly-scan thresholds (`backtest.checks --scan`). |
 | `paths` | `data` | `backtest/data` | Where outputs go. Market data, the live cap buckets included, comes from the store in `MARKETDATA_HOME` and market data's config. |
+
+The rolling windows (`windowYears` 3, `stepYears` 1), the share of them to win (`windowPassShare` 0.6), the risk-free rate and the
+dated tax schedule (with `confirmed`) are the Evaluator's, in `evaluator/config.json` (`doc/evaluator/guide.md`); an overlay here
+can't change them.
 
 ## 10. Troubleshooting
 

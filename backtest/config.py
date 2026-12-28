@@ -1,5 +1,6 @@
 """Backtest config: load backtest.json and check it. The strategy (a Strategy SDK strategy in STRATEGY_HOME) with its settings file,
-the portfolio's cost model (portfolio.api.cost_model) and live.json are read as the base and never written.
+the portfolio's cost model (portfolio.api.cost_model) and the Evaluator's settings (evaluator.api.settings: the figures' conventions,
+the tax schedule and the pass rule) are read as the base and never written. Nothing of the Engine is read.
 
 validate() works per section: `python -m backtest.run --check` validates every section, a run only the sections it uses
 (RUN_SECTIONS). An overlay or --set key that backtest.json (or, under costs, the cost model) does not have is refused as
@@ -7,8 +8,7 @@ validate() works per section: `python -m backtest.run --check` validates every s
 
 Also here: apply_overlay (--overlay files, deep-merged in order), apply_set (--set edits of the strategy's settings and the costs),
 deep_merge, setup (the run's strategy loaded with its settings, the cost model and the size groups: RunSetup),
-live_settings (what a run reads of app/config/live.json: the carry-over days and the evaluator), current_tax_row (live.json's
-tax.rates, which load() appends to tax.schedule as its last row: today's rates have one place, the live tax report's), load_account (the account.json
+load_account (the account.json
 every order of the run is reviewed against, `account`: a path inside the working directory or the repository; its values paths
 are not read by a backtest), config_hash (the hash in a run's manifest and file name, the account file's SHA-256 included),
 strategy_label, and the small readers carry_over_days, restart_after and bucket_names.
@@ -27,6 +27,7 @@ from datetime import date
 from pathlib import Path
 
 from backtest.files import read_json, read_json_inside, safe_path
+from evaluator import api as evaluator
 from portfolio.api import cost_model
 from portfolio.core.charges import check_costs
 from risk.core.account import Account, AccountError, parse_account
@@ -36,16 +37,13 @@ SETTINGS_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")  # a strategy or settings
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]+")  # strategy.label: also a part of the run file name
 
 CONFIG_PATH = "backtest/config/backtest.json"
-LIVE_CONFIG = "app/config/live.json"  # the evaluator block and today's tax rates (read as files: the backtest imports nothing of the Engine)
-ENGINE_CONFIG = "app/config/engine.json"  # the Engine's shadow.carryOverDays
-CARRY_OVER_DAYS = 7  # engine.json shadow.carryOverDays when it is left out
 REPO_ROOT = os.path.realpath(Path(__file__).resolve().parents[1])
 
 # Keys an overlay or --set may add that backtest.json does not set: the strategy's label. A "_note" is accepted at any depth.
 OPTIONAL = {("strategy", "label")}
 OPEN = {("stress",), ("strategy", "params")}  # blocks of named entries: an overlay may add a name (a setting: the strategy checks it)
 # Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
-SECTIONS = ("window", "capital", "fill", "tax", "drawdownRestart", "stress", "surv", "costs", "prep", "universe", "compute",
+SECTIONS = ("window", "capital", "fill", "drawdownRestart", "stress", "surv", "costs", "prep", "universe", "compute",
             "strategy", "ledger", "execution", "evaluation", "account")
 RUN_SECTIONS = tuple(s for s in SECTIONS if s != "prep")
 
@@ -137,10 +135,9 @@ def _ledger(cfg: dict) -> None:
 
 
 def _evaluation(cfg: dict) -> None:
-    ev = _block(cfg, "evaluation")
-    if not (_num(ev.get("windowPassShare"), 0, 1) and ev["windowPassShare"] > 0 and _int(ev.get("windowYears"), 1)
-            and _int(ev.get("stepYears"), 1) and _int(ev.get("holdoutDays"), 1) and isinstance(ev.get("holdoutFile"), str) and ev["holdoutFile"]):
-        raise ValueError("evaluation: windowPassShare in (0, 1], windowYears, stepYears and holdoutDays integers of 1 or more, holdoutFile a path")
+    ev = _block(cfg, "evaluation")  # the holdout's lock only: the windows and the pass rule are the Evaluator's (evaluator/config.json pass)
+    if not (_int(ev.get("holdoutDays"), 1) and isinstance(ev.get("holdoutFile"), str) and ev["holdoutFile"]):
+        raise ValueError("evaluation: holdoutDays an integer of 1 or more, holdoutFile a path")
 
 
 def _window(cfg: dict) -> None:
@@ -156,17 +153,8 @@ def _capital(cfg: dict) -> None:
 
 def _fill(cfg: dict) -> None:
     carry = cfg["fill"]["carryOverDays"]
-    if not (carry is None or _int(carry, 0)):
-        raise ValueError("fill: carryOverDays null (use engine.json shadow.carryOverDays) or an integer of 0 or more")
-
-
-def _tax(cfg: dict) -> None:
-    sched = cfg["tax"]["schedule"]
-    froms = [r["from"] for r in sched]
-    if not sched or froms != sorted(set(froms)) or not all(_is_date(d) for d in froms):
-        raise ValueError("tax.schedule: rows with ascending, unique ISO 'from' dates")
-    if not all(_num(r[k]) for r in sched for k in ("stcgPct", "ltcgPct", "ltcgExemptionInr", "cessPct")):
-        raise ValueError("tax.schedule: rates, exemption and cess must be numbers of 0 or more")
+    if not _int(carry, 0):
+        raise ValueError("fill: carryOverDays an integer of 0 or more (the calendar days an unfilled signal is retried)")
 
 
 def _drawdown_restart(cfg: dict) -> None:
@@ -234,7 +222,7 @@ def _compute(cfg: dict) -> None:
         raise ValueError(f"compute: workers an integer from 1 to {MAX_WORKERS}")
 
 
-_CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "drawdownRestart": _drawdown_restart, "stress": _stress,
+_CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "drawdownRestart": _drawdown_restart, "stress": _stress,
            "surv": _surv, "costs": _costs, "prep": _prep, "universe": _universe, "compute": _compute,
            "strategy": _strategy, "ledger": _ledger, "evaluation": _evaluation, "account": _account}
 
@@ -262,19 +250,10 @@ def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> 
 
 
 def load(path: str = CONFIG_PATH, sections=SECTIONS) -> dict:
-    """backtest.json with today's tax rates appended to tax.schedule (current_tax_row), validated in `sections` (default all; () to
-    validate later, once overlays are merged)."""
+    """backtest.json, validated in `sections` (default all; () to validate later, once overlays are merged)."""
     cfg = contain_paths(read_json(safe_path(path)))
-    cfg["tax"]["schedule"] = [*cfg["tax"]["schedule"], current_tax_row()]
     validate(cfg, sections)
     return cfg
-
-
-def current_tax_row(live_path: str | Path | None = None) -> dict:
-    """The tax schedule's last row: live.json's tax.rates (the rates in force since its `from` date, which the live tax report
-    uses), as a schedule row. live_path: live.json's path, default the working directory's app/config/live.json."""
-    rates = read_json(Path(live_path) if live_path is not None else safe_path(LIVE_CONFIG))["tax"]["rates"]
-    return {k: rates[k] for k in ("from", "stcgPct", "ltcgPct", "ltcgExemptionInr", "cessPct")}
 
 
 def contain_paths(cfg: dict) -> dict:
@@ -290,17 +269,9 @@ def bucket_names(cfg: dict) -> list[str]:
     return list(cfg["universe"]["groups"])
 
 
-def live_settings() -> dict:
-    """What a run reads of the Engine's settings files, their one place: engine.json's shadow.carryOverDays (the days an unfilled
-    signal is retried) and live.json's evaluator block (the risk-free rate, the days per year). Read as stored, not validated."""
-    engine, live = read_json(safe_path(ENGINE_CONFIG)), read_json(safe_path(LIVE_CONFIG))
-    return {"shadow": {"carryOverDays": engine.get("shadow", {}).get("carryOverDays", CARRY_OVER_DAYS)}, "evaluator": live["evaluator"]}
-
-
 def carry_over_days(cfg: dict) -> int:
-    """Calendar days an unfilled signal is retried: fill.carryOverDays, or the live shadow.carryOverDays when that is null."""
-    own = cfg["fill"]["carryOverDays"]
-    return live_settings()["shadow"]["carryOverDays"] if own is None else own
+    """Calendar days an unfilled signal is retried: fill.carryOverDays (its own value since 28 Dec 2026, 7 as the Engine's shadow)."""
+    return cfg["fill"]["carryOverDays"]
 
 
 def restart_after(cfg: dict) -> int | None:
@@ -395,13 +366,13 @@ def load_account(cfg: dict) -> tuple[Account, str]:
 
 def config_hash(cfg: dict, run: RunSetup, account_sha256: str) -> str:
     """The first 16 hex digits of a SHA-256 over the whole backtest config, the strategy's settings as the run used them, its code's
-    fingerprint, the cost model, what it read of live.json (live_settings) and the account file's SHA-256 (so an edit of the account
+    fingerprint, the cost model, the Evaluator's settings (evaluator.api.settings) and the account file's SHA-256 (so an edit of the account
     file or of the strategy's code is another run, though the paths stay the same).
 
     Everything in the backtest config is hashed, including keys that do not change a result: its `paths` block,
     `evaluation.holdoutFile` and any overlay's `_note` text, so two runs that differ only there get different hashes."""
     blob = json.dumps({"backtest": cfg, "strategy": {"params": run.params, "fingerprint": run.loaded.fingerprint, "version": run.version},
-                       "costs": run.costs, "live": live_settings(), "account": account_sha256},
+                       "costs": run.costs, "evaluator": evaluator.settings(), "account": account_sha256},
                       sort_keys=True,
                       default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]

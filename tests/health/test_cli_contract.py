@@ -28,4 +28,4 @@ def test_check_reads_the_config_only(monkeypatch):
     monkeypatch.setattr(socket, "socket", lambda *a, **k: pytest.fail("network used"))
     for argv in (["check"], ["--check"]):
         code, out, _ = run("health.__main__", *argv)
-        assert code == errors.OK and out.startswith("check ok: 8 layers (marketdata, news, portfolio, risk, strategy_sdk, engine, backtest, hpo)")
+        assert code == errors.OK and out.startswith("check ok: 9 layers (marketdata, news, portfolio, risk, strategy_sdk, evaluator, engine, backtest, hpo)")

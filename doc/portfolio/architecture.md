@@ -84,7 +84,7 @@ BROKER_AVG, ESTIMATED, UNKNOWN, STORE_ACTION, MANUAL, SIMULATED, CONVERTED: an i
 | `Move` | Lots move between parts, oldest first, with their dates and cost; an external flow of shares at the day's close |
 | `WriteOff` | A delisted holding sold at its last close less a haircut, no charges |
 | `Correct` | An ESTIMATED sale's price or day replaced; its pieces recomputed |
-| `Intent` | An open order a strategy wants; routes the next fills; expires after its execution date by the live stage's carry-over (`app/config/live.json` `shadow.carryOverDays`) |
+| `Intent` | An open order a strategy wants; routes the next fills; expires after its execution date by the live stage's carry-over (`app/config/engine.json` `shadow.carryOverDays`) |
 | `Reverse` | Earlier events stop counting (a forced rerun of a day reverses that day's Intents, Valued and simulated fills) |
 | `Valued` | The day's NAV row: closes, positions value, NAV, flow, TWR index |
 | `GoLive` | A change of the live strategy and its version from that day (ADR 0013); the book keeps the newest as `live_strategy` |
@@ -166,7 +166,7 @@ The live run's gate reads the newest sync run row: it waits until the sync for i
 | `app.services.run` | `live` | the strategy part as of its day, cash, flows, own holdings | Intents, the day's Valued and the go-live (ADR 0013) |
 | the Engine's shadow and paper days (`portfolio.services.simulate` through `portfolio.api`) | `shadow`, `paper-<label>` | its book | its start (a paper portfolio's from its `startCapitalInr`), simulated fills and the store's actions |
 | the risk manager (`risk.adapters.portfolio`) | `live`, `shadow`, `paper-<label>` | the strategy part's NAV, cash, quantities, own tickers and index as of the day | nothing |
-| `app.report.evaluate` | `live` | realised pieces, fills, the book | nothing |
+| `app.services.evaluate` | `live` | realised pieces, fills, the book | nothing |
 | the backtest (`portfolio.sim.SimLedger`) | a book per run, with no store | its book | its fills, dividends, write-offs |
 
 ## 8. WAF and SOLID

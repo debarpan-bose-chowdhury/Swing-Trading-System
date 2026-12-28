@@ -30,9 +30,12 @@ robocopy app\data\logs %ENGINE_HOME%\logs /E /MOVE
 
 ## 3. Settings
 
-- `app/config/engine.json`: `gate` (`maxMissingShare`, `maxLedgerLagTradingDays`, `retryUntil`), `shadow` (`enabled`,
-  `carryOverDays`), `signals.retentionWeeks`, `lock.staleAfterHours`, `paths` (`costs`). The cap buckets are market data's (`marketdata/config.json` `liveBuckets`).
-- `app/config/live.json`: `placeholders`, `evaluator`, `tax.rates`, `mail` (the portfolio's and market data's mail read it too).
+- `app/config/engine.json`: `placeholders`, `gate` (`index`, the index whose row the gate needs and the NAV row records;
+  `maxMissingShare`, `maxLedgerLagTradingDays`, `retryUntil`), `shadow` (`enabled`, `carryOverDays`), `signals.retentionWeeks`,
+  `lock.staleAfterHours`, `mail`. The cap buckets are market data's (`marketdata/config.json` `liveBuckets`), the cost model the
+  portfolio's (`portfolio/config/costs.json`).
+- The weekly statistics and the tax estimate are the Evaluator's (`evaluator/config.json`, `doc/evaluator/guide.md`): the evaluate
+  stage runs them on the week's last trading session and compares against the Nifty 50 total return index the store holds.
 - The strategies in `STRATEGY_HOME`, the account in `RISK_HOME` (`doc/risk/guide.md`).
 
 ## 4. Commands

@@ -47,9 +47,9 @@ def test_the_ci_report_meets_the_contract(argv, dry):
 def test_the_people_lines_and_a_failed_config():
     code, out, _ = run("app.__main__", "health", "--ci")
     assert code == 0 and out.startswith("engine health: ok ready config:")
-    with patch("app.services.common.load_config", side_effect=ValueError("live.json: broken")):
+    with patch("app.services.common.load_config", side_effect=ValueError("engine.json: broken")):
         doc = health.report({}, True, False)
-    assert by_name(doc)["config"]["detail"] == "ValueError: live.json: broken" and health.exit_code(doc) == 1
+    assert by_name(doc)["config"]["detail"] == "ValueError: engine.json: broken" and health.exit_code(doc) == 1
 
 
 def test_the_beast_report_meets_the_contract(tmp_path, monkeypatch):
