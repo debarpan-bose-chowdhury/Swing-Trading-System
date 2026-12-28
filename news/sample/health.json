@@ -1,0 +1,8 @@
+{
+  "claim": {"symbol": "ZEEL", "name": "Zee Entertainment", "day": "2024-01-23", "k": 1.43},
+  "items": [
+    {"day": "2024-01-23", "text": "Zee Entertainment shares plunge 30% as merger is off", "publisher": "Mint"},
+    {"day": "2024-01-23", "text": "Zee Entertainment crashes after Sony calls off the deal", "publisher": "ET"}
+  ],
+  "expect": {"kind": "crash", "confirmed": true}
+}
