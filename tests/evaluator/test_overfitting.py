@@ -12,7 +12,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hpo.core.gate import Gate, deflated_sharpe, pbo, plateau, retention
+from evaluator import api
+from evaluator.core.overfitting import deflated_sharpe, pbo, plateau, retention
 
 CHECKS = {"pbo", "deflatedSharpe", "retention", "plateau"}
 
@@ -139,15 +140,15 @@ def _judge(**changes):
         "neighbour_values": [1.0, 0.995],
         "tolerance": 0.01,
     }
-    return Gate().judge(**(inputs | changes))
+    return api.overfitting(api.settings({})).judge(**(inputs | changes))
 
 
 def test_gate_names_every_check():
     result = _judge()
     assert set(result.checks) == CHECKS
     for check in result.checks.values():
-        assert set(check) == {"value", "limit", "rule", "passed", "reason"}
-    assert result.checks["plateau"] == {"value": 1.0, "limit": 0.8, "rule": "at least", "passed": True, "reason": None}
+        assert set(check) == {"value", "limit", "rule", "label", "passed", "reason"}
+    assert result.checks["plateau"] == {"value": 1.0, "limit": 0.8, "rule": "at least", "label": "plateau share", "passed": True, "reason": None}
     assert {name: check["rule"] for name, check in result.checks.items()} == {
         "pbo": "at most", "deflatedSharpe": "at least", "retention": "at least", "plateau": "at least"}
     assert result.checks["pbo"]["limit"] == 0.2 and result.checks["deflatedSharpe"]["limit"] == 0.95
@@ -179,7 +180,7 @@ def test_gate_passes_when_all_four_pass():
 
 def test_the_checks_refuse_inputs_they_cant_judge():
     """Each check names what it needs rather than give a number from too little data."""
-    from hpo.core.gate import sharpe
+    from evaluator.core.overfitting import sharpe
 
     one = pd.Series([0.01])
     with pytest.raises(ValueError, match=r"a Sharpe ratio needs at least 2 days of returns \(got 1\)"):

@@ -25,8 +25,8 @@ from pathlib import Path
 import numpy as np
 
 from hpo.core.files import write_text_atomic
-from hpo.core.gate import CHECK_LABELS, GateResult
 from hpo.core.objectives import GOALS, Goal
+from hpo.core.ports import Judged
 from hpo.core.runner import Outcome
 from hpo.core.study import MAX_TRIES, StudySpec
 
@@ -126,7 +126,7 @@ def _verdict(outcome: Outcome) -> dict:
     if gate is not None and gate.passed:
         status, text = "passed", "all four checks passed"
     elif gate is not None:
-        status, text = "gate not met", f"gate not met: {_joined([CHECK_LABELS.get(name, name) for name in gate.failed()])} failed"
+        status, text = "gate not met", f"gate not met: {_joined([gate.checks[name].get('label', name) for name in gate.failed()])} failed"
     elif outcome.exit_code == 1:
         status, text = "stopped", outcome.message
     else:
@@ -168,13 +168,14 @@ def _scatter(spec: StudySpec, goal: Goal, search: list[dict]) -> dict[str, list[
     return {name: [[r["params"][name], _shown(goal, r)] for r in feasible if name in r["params"]] for name in spec.params}
 
 
-def _gate(gate: GateResult | None) -> dict | None:
+def _gate(gate: Judged | None) -> dict | None:
     if gate is None:
         return None
     checks = {}
-    for name, check in gate.checks.items():
+    for order, (name, check) in enumerate(gate.checks.items()):
         checks[name] = {
-            "label": CHECK_LABELS.get(name, name),
+            "order": order,  # the gate's own order (PBO, deflated Sharpe, retention, plateau share), kept through a reload
+            "label": check.get("label", name),
             "value": check["value"],
             "limit": check["limit"],
             "rule": check["rule"],
@@ -443,9 +444,8 @@ def _checks(rep: dict) -> str:
     note = f'<p class="note">The deflated Sharpe is judged against {_esc(tries)} for {_esc(rep["summary"]["strategy"])}.</p>'
     if gate is None:
         return f'<h2>Overfitting checks</h2><p class="note">Not run: {_esc(rep["summary"]["verdict"]["text"])}</p>' + note
-    names = [name for name in CHECK_LABELS if name in gate["checks"]] + sorted(name for name in gate["checks"] if name not in CHECK_LABELS)
     rows = []
-    for name in names:
+    for name in sorted(gate["checks"], key=lambda n: gate["checks"][n].get("order", 0)):
         check = gate["checks"][name]
         result = '<span class="pos">pass</span>' if check["passed"] else '<span class="neg">fail</span>'
         rows.append([_esc(check["label"]), _esc(_num(check["value"])), _esc(f"{check['rule']} {_num(check['limit'])}"), result, _esc(check["reason"] or "")])

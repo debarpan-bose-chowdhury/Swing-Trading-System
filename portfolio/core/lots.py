@@ -46,7 +46,7 @@ class Piece:
 
 
 def piece_pnl(qty: int, buy_price: float, buy_cps: float, sell_price: float, sell_cps: float) -> float:
-    """Realised P&L after both sides' charges (backtest/tax.py's expression, kept bit for bit)."""
+    """Realised P&L after both sides' charges (the expression the backtest's tax used before 28 Dec 2026, kept bit for bit)."""
     return (sell_price - buy_price) * qty - (buy_cps + sell_cps) * qty
 
 

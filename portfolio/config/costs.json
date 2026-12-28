@@ -1,5 +1,5 @@
 {
-  "_comment": "The NSE delivery cost model (Angel One's rates) and the slippage a simulated fill adds: one place for the daily run's sizing and simulated fills, the backtest and the portfolio's NSE delivery charges (portfolio config costsFile).",
+  "_comment": "The NSE delivery cost model (Angel One's rates) and the slippage a simulated fill adds: one place for the daily run's sizing and simulated fills, the backtest and the portfolio's NSE delivery charges (portfolio config costsFile; the Engine and the backtest ask portfolio.api.cost_model). Moved here from app/config/costs.json on 28 Dec 2026, values unchanged.",
   "costs": {
     "asOf": "2026-09-30",
     "brokerage": {

@@ -20,7 +20,7 @@ from backtest import data as bt_data
 from backtest import run as runner
 from backtest.engine import loop, risk_facts
 from backtest.engine.execution import Models, VolumeCap
-from backtest.engine.strategy import Decision, Order
+from backtest.engine.orders import Decision, Order
 from risk.core.drawdown import replay_drawdown, volatility_cap
 from risk.core.manager import Caps
 from tests.backtest.helpers import ACCOUNT_DOC, BUCKETS, CAPITAL, REPO, Engine, account, bt_config
@@ -288,10 +288,7 @@ class AccountOption(Engine):
 
     def test_account_option_and_hash(self):
         shutil.copytree(REPO / "backtest/config", "backtest/config")  # backtest.json at its path from the repo root
-        Path("app/config").mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / "app/config/live.json", "app/config/live.json")  # the hash holds what a run reads of live.json
-        shutil.copy(REPO / "app/config/engine.json", "app/config/engine.json")  # and of engine.json
-        shutil.copy(REPO / "app/config/costs.json", "app/config/costs.json")  # and the cost model
+        # the hash holds the Evaluator's settings, read from their own package wherever the working directory is; nothing of app/
         Path("acct").mkdir()
         halted = Path("acct/halted.json")
         halted.write_text(json.dumps({**copy.deepcopy(ACCOUNT_DOC), "tradingState": "halted"}), encoding="utf-8")
@@ -360,7 +357,7 @@ class DrawdownComparison(Engine):
             f = df.Date.map(common).to_numpy() if t != "^NSEI" else 1.0
             out.append(df.assign(**{c: (df[c] * f).round(2) for c in ("Open", "High", "Low", "Close", "AdjClose")}))
         self.md = self.market.write(out).open()
-        self.data = bt_data.load_pit(self.md, bt_config("config"), None)
+        self.data = bt_data.load_pit(self.md, bt_config(), None)
         self.start = self.days[300]
         self.closes = {t: dict(zip(df.Date, df.Close, strict=True)) for df in out for t in [df.Ticker.iloc[0]]}
 

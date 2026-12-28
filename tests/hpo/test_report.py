@@ -9,14 +9,14 @@ from dataclasses import replace
 
 import numpy as np
 
+from evaluator.api import CHECK_LABELS, GateResult
 from hpo.core import report
-from hpo.core.gate import GateResult
 from hpo.core.ports import HoldoutGuard
 from hpo.core.runner import Outcome, run_study
 from hpo.core.store import TrialStore
 from hpo.core.study import StudySpec
 from hpo.core.tries import TryLedger
-from tests.hpo.fakes import START, FakeGuard, FakeTunable, fake_factory
+from tests.hpo.fakes import OVERFITTING, START, FakeGuard, FakeTunable, fake_factory
 
 SPEC = StudySpec(
     name="fake_study",
@@ -74,7 +74,8 @@ def _checks(failing=()):
     for name, limit in limits.items():
         bad = name in failing
         rule = "at most" if name == "pbo" else "at least"
-        checks[name] = {"value": values[name], "limit": limit, "rule": rule, "passed": not bad, "reason": f"{name} is off" if bad else None}
+        checks[name] = {"value": values[name], "limit": limit, "rule": rule, "label": CHECK_LABELS[name], "passed": not bad,
+                        "reason": f"{name} is off" if bad else None}
     return GateResult(checks, not failing)
 
 
@@ -256,7 +257,8 @@ def test_used_up_comes_from_the_runner(tmp_path):
     params = {"a": {"low": 4, "high": 6}, "b": {"low": 0.4, "high": 0.5}}
     spec = replace(SPEC, strategy="fake", overlays=(), params=params, caps={}, sampler="grid", tries=10, workers=1)
     ledger = TryLedger(tmp_path / "tries.json")
-    outcome = run_study(spec, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START, folder=tmp_path / "s", ledger=ledger)
+    outcome = run_study(spec, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), overfitting=OVERFITTING,
+                        start=START, folder=tmp_path / "s", ledger=ledger)
     rep = report.build(spec, TrialStore(tmp_path / "s").records(), outcome, FakeTunable().defaults("fake", []), ledger.count("fake"), "cmd")
     assert outcome.used_up is True
     assert rep["summary"]["verdict"]["usedUp"] is True
@@ -359,7 +361,8 @@ def test_empty_records(tmp_path):
 def test_report_of_a_real_study(tmp_path):
     spec = replace(SPEC, strategy="fake", overlays=(), params={"a": {}, "b": {}}, caps={}, workers=1)
     ledger = TryLedger(tmp_path / "tries.json")
-    outcome = run_study(spec, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), start=START, folder=tmp_path / "s", ledger=ledger)
+    outcome = run_study(spec, tunable=FakeTunable(), guard=FakeGuard(), make_evaluator=fake_factory(), overfitting=OVERFITTING,
+                        start=START, folder=tmp_path / "s", ledger=ledger)
     records = TrialStore(tmp_path / "s").records()
     rep = report.build(spec, records, outcome, FakeTunable().defaults("fake", []), ledger.count("fake"), "cmd")
     assert len(rep["progress"]) == 6 and rep["warnings"]["plateauRuns"] == sum(r["plateau"] for r in records)

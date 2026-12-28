@@ -20,12 +20,12 @@ from backtest import pit
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
-from backtest.engine.strategy import Order
+from backtest.engine.orders import Order
 from backtest.pit import PitData
 from portfolio.core import charges as charge_model
 from portfolio.sim import SimLedger
 from tests.backtest.helpers import (
-    COSTS,  # the one cost model (app/config/costs.json)
+    COSTS,  # the one cost model (portfolio/config/costs.json)
     PitStore,
     bars,
     weekdays,

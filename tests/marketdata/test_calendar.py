@@ -93,6 +93,15 @@ class SpecialSessionTests(unittest.TestCase):
         self.assertEqual(c.sessions_between("2026-12-10", "2026-12-10"), [])
         self.assertEqual(c.sessions_between("2026-12-11", "2026-12-10"), [])
 
+    def test_add_sessions_skips_holidays_and_weekends(self):
+        """Moved from the Engine's trading-day helpers: next_trading_day is add_sessions(day, 1), trading_days_between is
+        len(sessions_between)."""
+        c = cal(holidays=["2026-10-02"])
+        self.assertEqual(c.add_sessions(date(2026, 10, 1), 1), date(2026, 10, 5))  # 2 Oct holiday, then the weekend
+        self.assertEqual(c.add_sessions(date(2026, 9, 24), 10), date(2026, 10, 9))
+        self.assertEqual(c.add_sessions(date(2026, 9, 24), 0), date(2026, 9, 24))
+        self.assertEqual(len(c.sessions_between("2026-09-21", "2026-09-25")), 4)
+
     def test_sessions_between_refuses_an_empty_store(self):
         with self.assertRaisesRegex(ValueError, "run backfill first"):
             Calendar({}).sessions_between(None, "2026-12-10")

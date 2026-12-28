@@ -1,6 +1,6 @@
 """The Engine's import boundary (the other layers' rule): app/core is pure (standard library and app.core only); app/adapters never
 import app/services (services use adapters, not the other way); every other layer is reached through its api only (marketdata.api,
-portfolio.api, risk.api, strategy_sdk.api), never its core, store, adapters or errors; no layer above the Engine (backtest, hpo) and no
+portfolio.api, risk.api, strategy_sdk.api, evaluator.api), never its core, store, adapters or errors; no layer above the Engine (backtest, hpo) and no
 news; no third-party package but pandas and numpy."""
 
 import sys
@@ -10,7 +10,7 @@ from tests.portfolio.test_boundary import imported_modules, within
 
 PKG = Path(__file__).resolve().parents[2] / "app"
 SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache", "data", "config"}
-LAYERS = ("marketdata", "portfolio", "risk", "strategy_sdk")
+LAYERS = ("marketdata", "portfolio", "risk", "strategy_sdk", "evaluator")
 THIRD_PARTY = ("pandas", "numpy")
 
 

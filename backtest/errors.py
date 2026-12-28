@@ -1,6 +1,6 @@
 """The backtest's exit codes (CLAUDE.md's table), the three exceptions that end a run with one of them, the argument parser and the
 mapping from an exception to its exit code: its own copy of the Engine's app/cli.py, as every standalone layer keeps one (the backtest
-imports nothing from the Engine but app/report until the Evaluator task; tests/app/test_conventions.py checks the copy keeps the
+imports nothing from the Engine; tests/app/test_conventions.py checks the copy keeps the
 codes). Imports only the standard library."""
 
 import argparse

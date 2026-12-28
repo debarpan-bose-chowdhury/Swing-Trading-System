@@ -1,5 +1,5 @@
 """The per-stock trail (design S12, 6.13): for every stock a session touched, why it was in or out of the universe, its score, rank,
-kept or new, target, order and stop. The SDK fills it; the caller adds the risk manager's verdict and app/report renders it.
+kept or new, target, order and stop. The SDK fills it; the caller adds the risk manager's verdict and the Engine's daily report renders it.
 
 An entry is plain JSON (text, numbers, booleans), so the signal file can hold it as it is."""
 

@@ -63,7 +63,7 @@ flowchart LR
   deba([Deba]) -- "run, compare, open holdout" --> bt[Backtest]
   bt -- "JSON + HTML report, verdict" --> deba
   bt -- "reads" --> store[(market data store: prices, index, universe, dividends, TRI, calendar)]
-  bt -- "reads" --> appcfg[(app/config/costs.json, the account file)]
+  bt -- "reads" --> appcfg[(the portfolio's cost model, the account file)]
   bt -- "loads" --> sdk[(STRATEGY_HOME: the strategy and its settings)]
   bt -- "reads / pins / records" --> hold[(backtest/holdout.json, committed)]
   bt -- "writes" --> btdata[(backtest/data: runs, data report, anomalies)]
@@ -72,8 +72,8 @@ flowchart LR
 | Neighbour | Interface |
 |---|---|
 | Market data module (`marketdata/`) | Prices, the `^NSEI` index, the point-in-time universe, dividends, the Nifty 50 TRI and the calendar, read through its read API in `backtest/data.py`. |
-| The Engine's report (`app/report`) | The evaluator's metrics (until the Evaluator task); the fill is the portfolio's (`portfolio.core.fills.fill_action`). |
-| Portfolio (`portfolio/`) | The cost model (`portfolio.core.charges`, rates in `app/config/costs.json`) and the simulated ledger (`portfolio/sim.py`). |
+| The Evaluator (`evaluator/`) | Every figure, the tax by year, the post-tax curve, the rolling windows and the verdict (`evaluator.api`). The fill is the portfolio's (`portfolio.core.fills.fill_action`), and so are the FIFO lots the tax and the round trips are cut from (`portfolio.sim.fifo_pieces`). |
+| Portfolio (`portfolio/`) | The cost model (`portfolio.core.charges`, rates in `portfolio/config/costs.json`) and the simulated ledger (`portfolio/sim.py`). |
 | Risk manager (`risk/`) | `risk.core` only: the account schema (`--account FILE`, `account` in the config), `manager.review` and `manager.limits` on every session, the drawdown `Stepper`; the facts come from `backtest/engine/risk_facts.py` (`doc/risk/architecture.md`). |
 | Strategy SDK (`strategy_sdk/`) | `strategy_sdk.api.backtest_runner` runs a loaded strategy one session at a time; the engine's `backtest/engine/sdk_strategy.py` gives it the session's data (`PitMarket`) and its holdings. |
 
@@ -99,11 +99,11 @@ forked); with one worker the cases run one after another in the run's own proces
 
 | Principle | Where |
 |---|---|
-| Single responsibility | One job per module: `clock` picks sessions, `feed` serves as-of data, `broker` queues and fills orders, `execution` holds the fill models, `ledger` keeps cash and positions, `loop` wires a session, `analyzer` computes metrics, `evaluation` cuts windows and keeps the holdout, `report` formats, `run.py` decides and orchestrates. Each has one reason to change. |
+| Single responsibility | One job per module: `clock` picks sessions, `feed` serves as-of data, `broker` queues and fills orders, `execution` holds the fill models, `ledger` keeps cash and positions, `loop` wires a session, `holdout` keeps the holdout's lock, `report` formats (the Evaluator works the figures out), `run.py` decides and orchestrates. Each has one reason to change. |
 | Open/closed | A new strategy is a new folder in `STRATEGY_HOME`, with no engine change; a new slippage model implements the `Slippage` protocol. The loop does not change. |
 | Liskov substitution | Anything that meets the `Strategy`, `View` or `Slippage` protocol can stand in (tests use small fakes). |
 | Interface segregation | The strategy sees only the `View` (as-of data, its book, cash, open orders), not the feed, broker or ledger. |
-| Dependency inversion | `strategy_sdk` imports nothing from `backtest`, `risk` or `portfolio` (tests guard it); the engine's `Strategy` protocol is in `backtest/engine/strategy.py`; the loop receives the strategy, broker, ledger, feed and models as arguments (strategy injection). |
+| Dependency inversion | `strategy_sdk` imports nothing from `backtest`, `risk` or `portfolio` (tests guard it); the engine runs SDK strategies only, through `SdkStrategy` (its order types in `backtest/engine/orders.py`); the loop receives the strategy, broker, ledger, feed and models as arguments (strategy injection). |
 
 ## 5. Building block view
 
@@ -123,8 +123,8 @@ flowchart TB
     broker --> loop
     ledger --> loop
     execution --> broker
-    analyzer --> report
-    evaluation
+    holdout
+    report
   end
   subgraph strategy["strategy_sdk/"]
     loader --- api --- core[core: blocks, checks, trail]
@@ -156,9 +156,8 @@ flowchart TB
 | `execution.py` | Fill models. | `execute()` wraps `portfolio.core.fills.fill_action`; `SqrtSlippage`, `VolumeCap`, `CircuitLock`, `Models`; every model off is the live fill exactly. |
 | `portfolio/sim.py` (`SimLedger`, outside this folder) | Cash, positions, fills, dividends, write-offs, through the portfolio core's book (`doc/portfolio/`). | Paise rounding per fill or once a session (ADR 11); positions settle at `close_session()`, buys first; `delist()` with a grace and a write-off share (ADR 15); no I/O. |
 | `loop.py` | The day loop. | Wires feed, ledger and broker to a strategy; builds the strategy's `View`; returns a `Result` (NAV, fills, reasons, warnings, dividends, write-offs, restarts). |
-| `analyzer.py` | Metrics. | Return and risk metrics from `app.report.evaluator.perf`, drawdown spells, TradingView-style extras, trade figures from FIFO round trips, benchmark comparison, per-year returns, stress windows. |
-| `evaluation.py` | Windows, holdout, verdict. | `windows()`, `Holdout` (the holdout file), `verdict()`. |
-| `report.py` | JSON and HTML. | Formats only; computes nothing new except the analyzer's metrics of the curves it is given (ADR 14). |
+| `holdout.py` | The holdout's lock. | `Holdout` (the holdout file: the start pinned once, every opening recorded), `holdout_of` (the file at `evaluation.holdoutFile`). The windows and the verdict are the Evaluator's. |
+| `report.py` | JSON and HTML. | Formats only; computes nothing new except the Evaluator's metrics of the curves it is given (ADR 14). |
 
 ### Level 2: around the engine
 
@@ -166,11 +165,10 @@ flowchart TB
 |---|---|
 | `backtest/run.py` | CLI, config loading (`backtest.json`, then `--overlay` files in order, then `--set`), the holdout lock, TRI coverage check, data cut, wiring, result building, writing, `--compare`, `--check`. |
 | `backtest/config.py` | Validation per section; a run validates only what it uses; an unknown overlay key or `--set` path is refused, naming the file and the key. |
-| `backtest/tax.py` | FIFO lots, tax by sale date from the dated schedule, post-tax curve, taxed buy-and-hold of the benchmark. |
 | `backtest/data.py`, `pit.py` | Read the market data store (prices, index, point-in-time membership, dividends, TRI; cut before the holdout for a locked run) into `PitData`. |
 | `backtest/dividends.py`, `surv_proxy.py`, `checks.py` | Dividends loader, the surveillance proxy (off by default), calendar check and anomaly scan. |
 | `backtest/xcheck.py`, `diagnose.py`, `bench.py`, `workers.py` | An independent accounting check and momentum baseline, the trade-by-trade loss report (`--losses`), the offline speed benchmark, one-thread process workers. |
-| `backtest/engine/strategy.py`, `sdk_strategy.py` | The engine's `Strategy` protocol (`Order`, `Decision`, `View`); `SdkStrategy`, which loads the strategy from `STRATEGY_HOME` and runs it through the Strategy SDK, and `PitMarket`, its as-of data. |
+| `backtest/engine/orders.py`, `sdk_strategy.py` | The engine's order types (`Order`, `Decision`); `SdkStrategy`, which loads the strategy from `STRATEGY_HOME` and runs it through the Strategy SDK, and `PitMarket`, its as-of data. |
 
 ## 6. Runtime view
 
@@ -248,11 +246,11 @@ strategy makes goes through the `View`, cut at the session; `pit.py`'s as-of vie
 
 ### Money and tax
 
-Charges are Angel One's current rates for all years (`portfolio.core.charges`, rates in `app/config/costs.json`), labelled. Cash is rounded to paise per fill (ADR
-11). Tax is FIFO by sale date from `tax.schedule`, subtracted from the curve at each financial year's last simulated day;
+Charges are Angel One's current rates for all years (`portfolio.core.charges`, rates in `portfolio/config/costs.json`), labelled. Cash is rounded to paise per fill (ADR
+11). Tax is the Evaluator's (`evaluator/config.json` `tax.schedule`): FIFO by sale date, subtracted from the curve at each financial year's last simulated day;
 surcharge, loss carry-forward, 2018 grandfathering and dividend income tax are not modelled (labelled). Decisions use the pre-tax
-NAV, as live. The gain is taken after STT, which the law does not allow as a cost, so the backtest's tax is slightly low; the live
-estimate adds STT back.
+NAV, as live. STT is added back to the taxed gain (section 48), at the run's own STT rate, as the live estimate does (since 28 Dec
+2026; before, the backtest's tax was slightly low).
 
 ### Labels and warnings
 
@@ -265,9 +263,8 @@ dividends) and a warnings table grouped by kind with what each kind means.
 `backtest/config/backtest.json` is the base; overlay files deep-merge over it in order; `--set` edits the strategy's settings
 (`params.<name>`) or the cost model (`costs.<path>`) in memory; `--account FILE` (or an overlay's `account`) names
 the account.json every order is reviewed against. The manifest's config hash covers the merged backtest config, the strategy's
-settings and cost model as used, the strategy's code fingerprint and version, what the run read of `app/config/live.json`
-(`shadow.carryOverDays` and the `evaluator` block, so an edit there changes every run's hash and file name) and the account file's
-SHA-256.
+settings and cost model as used, the strategy's code fingerprint and version, the Evaluator's settings (`evaluator/config.json`, so an
+edit there changes every run's hash and file name) and the account file's SHA-256. Nothing of `app/` is read.
 
 ### Well-Architected pillars (cross-cutting)
 
@@ -361,6 +358,6 @@ SHA-256.
 | Taxed buy-and-hold | The benchmark bought at a window's start with the strategy's post-tax value and taxed on exit at its end. |
 | Rolling window | A 3-year span of the post-tax curve, stepped 1 year. |
 | Holdout | The last 730 days of data, locked until opened with `--open-holdout`; its start is pinned in `backtest/holdout.json`. |
-| Verdict | Pass only if the strategy beats the taxed benchmark on the holdout and in at least `evaluation.windowPassShare` of the windows. |
+| Verdict | Pass only if the strategy beats the taxed benchmark on the holdout and in at least the Evaluator's `pass.windowPassShare` of the windows. |
 | Manifest | The run's provenance block in the JSON report. |
 | Flat-lock, owner restart | The drawdown cap's 0% lock stops all buying until the owner restarts it (account.json `drawdown.restartFrom`); `drawdownRestart` simulates that owner. |

@@ -13,7 +13,7 @@ GOOD = {"layers": [{"name": "news", "module": "news", "project": "news", "timeou
 
 def test_the_shipped_config_names_every_layer_with_the_agreed_limits():
     cfg = config.load()
-    assert [s.name for s in cfg.layers] == ["marketdata", "news", "portfolio", "risk", "strategy_sdk", "engine", "backtest", "hpo"]
+    assert [s.name for s in cfg.layers] == ["marketdata", "news", "portfolio", "risk", "strategy_sdk", "evaluator", "engine", "backtest", "hpo"]
     assert {(s.timeout_s, s.dry_run_timeout_s) for s in cfg.layers} == {(60.0, 600.0)}
     assert (cfg.disk.degraded_gb, cfg.disk.failed_gb) == (20.0, 5.0)
     assert next(s for s in cfg.layers if s.name == "engine").module == "app"

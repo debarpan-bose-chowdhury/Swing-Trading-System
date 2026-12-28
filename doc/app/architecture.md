@@ -11,8 +11,8 @@ question by question.
 The Engine runs the trading day and nothing else. Once a weekday evening it reads the accepted account (risk manager), checks the day
 is ready (market data store, portfolio sync), and for the live strategy, its shadow and each paper strategy: runs the strategy's session
 through the Strategy SDK in a walled process of its own, has the risk manager review the orders, writes the signal file and the record's
-orders and NAV row, and the day's HTML page. It also reports the day's surveillance lists and, through `app/report`, evaluates the
-record until the Evaluator layer exists.
+orders and NAV row, and the day's HTML page. It also reports the day's surveillance lists and evaluates the
+record: its evaluate stage hands the record to the Evaluator (`evaluator.api`) and writes what it answers.
 
 It decides nothing a layer below it owns: a strategy decides whether it trades today and what (its own schedule, Deba's rule: "the
 frequency of run of a strategy is decided by the strategy itself"); the risk manager approves, trims or refuses; the portfolio record
@@ -31,9 +31,9 @@ simulates the shadow and paper fills (`portfolio.services.simulate`, asked throu
 ## 2. Constraints
 
 - `app/core/` imports only the standard library; `app/adapters/` never imports `app/services/`; every other layer only through its
-  `api.py` (`marketdata.api`, `portfolio.api`, `risk.api`, `strategy_sdk.api`); nothing from `backtest`, `hpo` or `news`; no
-  third-party package but pandas and numpy (`tests/app/test_boundary.py`). Backtest and HPO import nothing of the Engine but
-  `app.report` (until the Evaluator layer: `tests/app/test_conventions.py`).
+  `api.py` (`marketdata.api`, `portfolio.api`, `risk.api`, `strategy_sdk.api`, `evaluator.api`); nothing from `backtest`, `hpo` or
+  `news`; no third-party package but pandas and numpy (`tests/app/test_boundary.py`). Backtest and HPO import nothing of the Engine
+  (`tests/app/test_conventions.py`).
 - `ENGINE_HOME` outside the repository (public) and outside OneDrive, no default (ADR 0002).
 - Its own environment, `app/.venv` (`uv sync --project app`), with the same pinned versions as the portfolio and risk environments.
 - Exit codes are the repository's (`app/cli.py`: 0 done, 1 failed, 2 busy, 3 gate not met).
@@ -73,7 +73,8 @@ simulates the shadow and paper fills (`portfolio.services.simulate`, asked throu
 | `api.py` | What another layer may ask: `home()`, `status()` (read-only) |
 | `cli.py`, `fileio.py`, `files.py` | Exit codes and exceptions; the atomic writer, `read_json`, the run lock; safe paths (the working directory or `ENGINE_HOME`) |
 | `core/clock.py`, `core/home.py`, `core/window.py` | IST and ISO dates; `ENGINE_HOME` checked; the retry window and its last try |
-| `services/stage.py`, `services/common.py` | The stage runner (parse, `--check`, log, lock, run, status, digest); the config (`engine.json`, `live.json`, `ENGINE_HOME`) loaded and checked |
+| `services/stage.py`, `services/common.py` | The stage runner (parse, `--check`, log, lock, run, status, digest); the config (`engine.json`, `ENGINE_HOME`) loaded and checked |
+| `services/evaluate.py` | The evaluate stage: NAV rows checked, position rows written, and on the week's last session the Evaluator's stats and tax estimate written |
 | `services/run.py`, `services/guard.py` | The day: gate, plans, sessions, review, signal files, record, page, backups; the run in a second process so a strategy that ends a process cannot end the run silently |
 | `services/shadow.py`, `services/signal.py`, `services/surveillance.py` | The shadow and paper portfolios' due orders (filled by `portfolio.services.simulate` through `portfolio.api`); the schema-3 signal; the surveillance gate |
 | `adapters/market.py`, `adapters/market_port.py` | The store through `marketdata.api`; `LiveMarket`, the strategies' `MarketPort` |
@@ -103,9 +104,8 @@ with `ENGINE_HOME=/data/engine`; `Dockerfile` runs the health layer's `python -m
 
 ## 8. Cross-cutting concepts
 
-- **Config.** `app/config/engine.json` holds the Engine's keys (gate, shadow, signals, lock, paths of the cap-bucket and cost files);
-  `app/config/live.json` what other layers read too (placeholders, evaluator, tax rates, mail). Each file refuses an unknown key and a
-  missing block by name (CONVENTIONS 5).
+- **Config.** `app/config/engine.json` holds the Engine's keys (placeholders, gate, shadow, signals, lock, mail; live.json folded in
+  on 28 Dec 2026). It refuses an unknown key and a missing block by name (CONVENTIONS 5).
 - **Paths.** Every write goes through `app.files.safe_path`: inside the working directory or `ENGINE_HOME`.
 - **The strategy's walls** (ADR 0004). Environment: only what Python and the system need (`session.ALLOWED`). Memory: the job's
   `MEMORY_LIMIT` (Windows). Pipe: a message over `MAX_MESSAGE` is never read. Files: on Windows the process lowers itself to the low
@@ -123,7 +123,7 @@ the strategy's process is walled · [0005](adr/0005-other-layers-through-their-a
 | Scenario | Expected |
 |---|---|
 | `ENGINE_HOME` unset, relative, in OneDrive or in the repository | Every stage refuses to start naming the variable (exit 1) |
-| A key left in `live.json` after the move | Refused by name; never read twice |
+| An `evaluator` or `tax` block left in `engine.json` | Refused by name: they are the Evaluator's |
 | A strategy reads `os.environ` | Sees no secret and no `*_HOME` (allowlist) |
 | A strategy writes to `RISK_HOME` or a signal file (Windows) | Access denied: the low integrity level |
 | A strategy allocates without bound (Windows) | The job refuses past `MEMORY_LIMIT`; that portfolio's failed check |
@@ -136,5 +136,5 @@ the strategy's process is walled · [0005](adr/0005-other-layers-through-their-a
   container's own memory limit applies.
 - A strategy can still read the user's files (the store, the record) and open the network. The accepted code fingerprint stays the
   guard (risk ADR 0014): read a strategy's code before accepting it.
-- `app/report` is the evaluation's until the Evaluator layer; it still imports the run's `DONE` and `final_attempt`.
-- `evaluator.benchmark` is read from `live.json` while the strategies' market port names the index it serves (L7 of the review).
+- The evaluate stage (`app/services/evaluate.py`) still imports the run's `DONE` and `final_attempt`.
+- `gate.index` names the price index the gate needs while the strategies' market port names the index it serves (L7 of the review).

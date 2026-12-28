@@ -8,7 +8,6 @@ The store has no corporate actions, so the backtest's prices (adjusted as known 
 run day) are the same numbers; with actions after the run day they differ by a scale that the sample's ratios do not see."""
 
 import json
-from pathlib import Path
 
 import pandas as pd
 
@@ -27,8 +26,7 @@ HISTORY = 300  # sessions of history compared (the sample reads at most this man
 class SamePorts(World):
     def ports(self, i: int) -> tuple[str, LiveMarket, PitMarket]:
         day = self.days[i]
-        rules = json.loads(Path("config/config.json").read_text(encoding="utf-8"))["filter"]
-        buckets = market.bucket_symbols(self.md, rules, day)
+        buckets = market.bucket_symbols(self.md, day)
         live = LiveMarket(self.md, day, {b: sorted(ts) for b, ts in buckets.items()}, market.calendar(self.md))
         return day, live, PitMarket(Feed(self.data).at(day), self.data)
 

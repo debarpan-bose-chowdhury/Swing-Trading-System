@@ -1,15 +1,15 @@
 """Metrics of a finished run: returns and risk, trades, the benchmark comparison, calendar years and stress windows.
 
 Conventions (one place, so the report, the verdict and xcheck agree):
-- Return figures reuse app.report.evaluator.perf, the maths of the old backtest report and of the live weekly stats, on the daily
+- Return figures reuse stats.perf, the maths of the old backtest report and of the live weekly stats, on the daily
   returns of the NAV (index = ISO dates). Hence: cagr = (1 + total) ** (days / number of daily returns) - 1; rf is an annual
-  rate as a fraction (live.json evaluator.riskFreeRatePct, e.g. 0.055 for 5.5%), taken as rf / days per day; Sharpe =
+  rate as a fraction (evaluator/config.json evaluator.riskFreeRatePct, e.g. 0.055 for 5.5%), taken as rf / days per day; Sharpe =
   mean(daily return - rf / days) / std(daily return, ddof=1) x sqrt(days); Sortino divides by the downside deviation of the
   daily excess return (sqrt of the mean of min(0, excess) ** 2 over all days) instead; days = trading days per year
-  (live.json evaluator.tradingDaysPerYear, 252). Every float is rounded to 6 decimals (evaluator.num), as the old report.
-- maxDrawdown comes from evaluator.perf: the largest fall from a running peak that starts at the starting NAV (NAV 100, 95, 97 gives
+  (evaluator/config.json evaluator.tradingDaysPerYear, 252). Every float is rounded to 6 decimals (stats.num), as the old report.
+- maxDrawdown comes from stats.perf: the largest fall from a running peak that starts at the starting NAV (NAV 100, 95, 97 gives
   -5%).
-- maxDrawdownDays (here) and timeUnderWaterDays (evaluator.drawdown_days, the rule of the live drawdownDurationDays) are
+- maxDrawdownDays (here) and timeUnderWaterDays (stats.drawdown_days, the rule of the live drawdownDurationDays) are
   computed on the full NAV curve (starting NAV included), in calendar days, with one peak/recovery rule: a spell starts on the
   last date the curve stood at its running peak and ends on the first later date it is back at or above that peak (or the last
   date, when never recovered). maxDrawdownDays is the spell that holds the deepest trough; timeUnderWaterDays is the longest
@@ -17,8 +17,9 @@ Conventions (one place, so the report, the verdict and xcheck agree):
 - sharpeTV / sortinoTV follow TradingView's documentation: monthly returns from month-end NAV, a 2% annual risk-free rate
   (0.02 / 12 a month), not annualised. They are from TradingView's documentation; whether TradingView annualises, and its
   exact standard deviation, are not confirmed.
-- Trade figures come from closed round trips: the FIFO pieces of backtest.tax.lots (net P&L after the buy and sell charges
-  allocated to each piece). A key that cannot be computed from the inputs is None; nothing raises on an empty or short series.
+- Trade figures come from closed round trips: the FIFO pieces the portfolio cuts (portfolio.api.fifo_pieces, passed in as
+  `pieces`; net P&L after the buy and sell charges allocated to each piece). A key that cannot be computed from the inputs is None; nothing raises on
+  an empty or short series.
 """
 
 import math
@@ -27,9 +28,8 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app.report import evaluator
-from app.report.evaluator import num
-from backtest import tax
+from evaluator.core import stats
+from evaluator.core.stats import num
 
 TV_RF_ANNUAL = 0.02  # TradingView's documented default risk-free rate
 VS_BENCH_KEYS = ("excessCagr", "beta", "alpha", "trackingError", "informationRatio", "upCapture", "downCapture")  # metrics vs the benchmark
@@ -55,7 +55,7 @@ def _frame_parts(nav) -> tuple[pd.Series, pd.Series | None]:
 
 
 def cagr(curve: pd.Series, days: int) -> float | None:
-    """evaluator.perf's CAGR, unrounded: (last / first) ** (days / number of daily returns) - 1."""
+    """stats.perf's CAGR, unrounded: (last / first) ** (days / number of daily returns) - 1."""
     if len(curve) < 2 or curve.iloc[0] <= 0 or curve.iloc[-1] <= 0:
         return None
     return float((curve.iloc[-1] / curve.iloc[0]) ** (days / (len(curve) - 1)) - 1)
@@ -98,11 +98,12 @@ def tv_ratios(nav: pd.Series) -> dict:
     return {"sharpeTV": num(ex.mean() / sd) if sd else None, "sortinoTV": num(ex.mean() / down) if down else None}
 
 
-def _trade_stats(fills: pd.DataFrame | None, curve: pd.Series, days: int, capital: float | None) -> dict:
+def _trade_stats(fills: pd.DataFrame | None, pieces: pd.DataFrame | None, curve: pd.Series, days: int, capital: float | None) -> dict:
     keys = ("profitFactor", "winRate", "avgWin", "avgLoss", "expectancy", "turnover", "chargesShare", "trades")
     if fills is None:
         return dict.fromkeys(keys)
-    pieces = tax.lots(fills)
+    if pieces is None:
+        raise ValueError("metrics: trades need their FIFO pieces (portfolio.api.fifo_pieces); evaluator.api.metrics cuts them")
     pnl = pieces.pnl.astype(float)
     wins, losses = pnl[pnl > 0], pnl[pnl < 0]
     years = (len(curve) - 1) / days if len(curve) > 1 else 0.0
@@ -127,7 +128,7 @@ def _bench_stats(curve: pd.Series, bench: pd.Series | None, rf: float, days: int
     j = pd.concat([curve, date_series(bench)], axis=1, keys=["s", "b"], join="inner").dropna()
     r, b = j.s.pct_change().dropna(), j.b.pct_change().dropna()
     cs, cb = cagr(j.s, days), cagr(j.b, days)
-    v = evaluator.versus(r, b, rf, days)
+    v = stats.versus(r, b, rf, days)
     active = r - b
     te = active.std(ddof=1) * math.sqrt(days) if len(active) > 1 else None
     return {
@@ -139,13 +140,13 @@ def _bench_stats(curve: pd.Series, bench: pd.Series | None, rf: float, days: int
     }
 
 
-def metrics(nav, bench: pd.Series | None, rf: float, trades: pd.DataFrame | None, *, days: int = evaluator.DAYS,
-            capital: float | None = None) -> dict:
+def metrics(nav, bench: pd.Series | None, rf: float, trades: pd.DataFrame | None, *, days: int = stats.DAYS,
+            capital: float | None = None, pieces: pd.DataFrame | None = None) -> dict:
     """Every run metric. See the module text for the conventions.
 
     nav: the NAV as a Series indexed by date (ISO text or DatetimeIndex), or the loop's NAV frame (date, nav, and positions_value
     for `exposure`). bench: benchmark closes indexed by date, or None. rf: annual risk-free rate as a fraction (0.055), the unit
-    evaluator.perf takes. trades: the run's fills (columns ledger.FILL_COLS), or None. days: trading days per year.
+    stats.perf takes. trades: the run's fills (columns portfolio FILL_COLS), or None; pieces: their FIFO pieces. days: trading days per year.
     capital: the base of chargesShare (total charges / capital); default the first NAV.
 
     Keys: cagr, vol, sharpe, sortino, calmar, maxDrawdown (a negative fraction), maxDrawdownDays (calendar days from the peak
@@ -159,13 +160,13 @@ def metrics(nav, bench: pd.Series | None, rf: float, trades: pd.DataFrame | None
     on the two curves aligned on their common dates (returns between consecutive common dates).
     """
     curve, pos = _frame_parts(nav)
-    p = evaluator.perf(curve.pct_change().dropna(), rf, days=days)
+    p = stats.perf(curve.pct_change().dropna(), rf, days=days)
     return {
         "cagr": p.get("cagr"), "vol": p.get("volatility"), "sharpe": p.get("sharpe"), "sortino": p.get("sortino"), "calmar": p.get("calmar"),
         "maxDrawdown": p.get("maxDrawdown"), "maxDrawdownDays": _max_drawdown_days(curve),
-        "timeUnderWaterDays": evaluator.drawdown_days(curve),
+        "timeUnderWaterDays": stats.drawdown_days(curve),
         **tv_ratios(curve),
-        **_trade_stats(trades, curve, days, capital),
+        **_trade_stats(trades, pieces, curve, days, capital),
         "exposure": num(float((pos > 0).mean())) if pos is not None and len(pos) else None,
         **_bench_stats(curve, bench, rf, days),
     }
@@ -194,9 +195,9 @@ def stress(nav: pd.DataFrame, windows: dict) -> dict:
             if len(r) < 2:
                 rows.append({"span": [a, b], "days": len(r), "note": "outside the simulated range"})
                 continue
-            p = evaluator.perf(r, 0.0)
+            p = stats.perf(r, 0.0)
             rows.append(
-                {"span": [a, b], "days": len(r), "strategy": evaluator.compound(r), "maxDrawdown": p.get("maxDrawdown"), "benchmark": evaluator.compound(m)}
+                {"span": [a, b], "days": len(r), "strategy": stats.compound(r), "maxDrawdown": p.get("maxDrawdown"), "benchmark": stats.compound(m)}
             )
         out[name] = rows
     return out

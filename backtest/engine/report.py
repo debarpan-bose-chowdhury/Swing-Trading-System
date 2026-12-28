@@ -1,7 +1,7 @@
 """The run report: one dict (schemaVersion 2) built from what a finished run produced, written as JSON and as one HTML file.
 
 build() only formats: it reads the loop's Result, the tax assessment, the post-tax curve, the benchmark, the rolling windows, the
-verdict and the holdout block the runner already computed, plus the analyzer's metrics of those curves. It re-runs nothing.
+verdict and the holdout block the runner already computed, plus the Evaluator's metrics of those curves. It re-runs nothing.
 
 JSON (backtest/data/runs/<run>.json): plain JSON types only. Dates are ISO strings, NaN and infinity are null, tuples are lists,
 so json.loads(json.dumps(rep)) == rep.
@@ -22,9 +22,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from backtest import tax
-from backtest.engine import analyzer
 from backtest.files import write_text_atomic
+from evaluator import api as evaluator
+from portfolio.api import fifo_pieces
 
 SCHEMA_VERSION = 2
 MAX_POINTS = 1000
@@ -51,7 +51,7 @@ VERDICT_TAX_LABEL = ("The verdict's tax is not like for like: the benchmark is t
                      "short holds, more for long ones)")
 
 BENCH_NAMES = {"tri": "Nifty 50 TRI", "price": "Nifty 50 price index"}
-VS_BENCH = analyzer.VS_BENCH_KEYS
+VS_BENCH = evaluator.VS_BENCH_KEYS
 RETURN_KEYS = ("cagr", "vol", "sharpe", "sortino", "calmar", "maxDrawdown", "maxDrawdownDays", "timeUnderWaterDays", "sharpeTV", "sortinoTV")
 
 WARNING_MEANINGS = {
@@ -88,7 +88,7 @@ def definitions(rf: float, days: int) -> dict[str, str]:
     """What each metric that needs it means, in words (the report carries them next to the numbers)."""
     tv = "from TradingView docs: monthly returns, 2% annual risk-free"
     return {
-        "sharpe": f"daily returns x sqrt({days}), risk-free {rf:.2%} a year from the config (live.json evaluator.riskFreeRatePct)",
+        "sharpe": f"daily returns x sqrt({days}), risk-free {rf:.2%} a year from the config (evaluator/config.json evaluator.riskFreeRatePct)",
         "sortino": f"daily returns x sqrt({days}), downside deviation, risk-free {rf:.2%} a year from the config",
         "sharpeTV": f"{tv}; not annualised",
         "sortinoTV": f"{tv}; not annualised",
@@ -147,14 +147,14 @@ def warning_kinds(counts: dict) -> list[dict]:
 
 
 def round_trips(fills: pd.DataFrame, reasons: list[str]) -> list[dict]:
-    """Closed round trips: one per FIFO (buy lot, sell) piece of backtest.tax.lots, with both reasons (row-aligned with fills; a
+    """Closed round trips: one per FIFO (buy lot, sell) piece the portfolio cuts (portfolio.api.fifo_pieces), with both reasons (row-aligned with fills; a
     ValueError otherwise). pnlInr is after the buy and sell charges allocated to the piece; holdingDays are calendar days."""
     if fills.empty:
         return []
     why = _reasons(fills, reasons)
     bucket = fills.bucket.tolist()
     out = []
-    for p in tax.lots(fills).itertuples():
+    for p in fifo_pieces(fills).itertuples():
         out.append({"ticker": p.ticker, "bucket": bucket[p.sell_row], "entryDate": str(p.buy_date), "exitDate": str(p.sell_date),
                     "qty": p.qty, "entryPrice": p.buy_price, "exitPrice": p.sell_price, "pnlInr": round(float(p.pnl), 2),
                     "return": round(p.sell_price / p.buy_price - 1, 6) if p.buy_price else None,
@@ -175,21 +175,23 @@ def _split_metrics(m: dict) -> dict:
 
 # --- build -------------------------------------------------------------------------------------------------------------
 def build(result, *, config: dict, manifest: dict, labels: list[str], taxes: dict, post_tax: pd.Series, bench: pd.Series, bench_kind: str,
-          windows_df: pd.DataFrame, verdict: dict, holdout, holdout_start: str, rf: float, days: int, capital: float,
-          extra_warnings: dict | None = None) -> dict:
+          windows_df: pd.DataFrame, verdict: dict, holdout, holdout_start: str, capital: float, extra_warnings: dict | None = None) -> dict:
     """The whole report dict (see the module text). result: loop.Result. config: {"backtest": the merged run config, "strategy": ...,
-    "costs": ...} as the run used them. taxes: tax.assess. post_tax: tax.post_tax_curve. bench: benchmark closes by ISO date
-    ("tri" or "price"). windows_df / verdict / holdout: evaluation's output and the runner's holdout block ("not opened" when locked).
-    rf: annual risk-free fraction; days: trading days per year; capital: the starting capital. extra_warnings: more "KIND:item" counts."""
+    "costs": ..., "evaluator": the Evaluator's settings} as the run used them. taxes: evaluator.api.tax_by_year. post_tax:
+    evaluator.api.post_tax_curve. bench: benchmark closes by ISO date ("tri" or "price"). windows_df / verdict / holdout: the
+    Evaluator's windows and verdict and the runner's holdout block ("not opened" when locked). capital: the starting capital.
+    extra_warnings: more "KIND:item" counts."""
     nav, fills = result.nav, result.fills
     dates = [str(d) for d in nav.date]
     start, end = dates[0], dates[-1]
     bench = pd.Series(bench.to_numpy(float), index=[str(d) for d in bench.index])
     bench_span = bench[(bench.index >= start) & (bench.index <= end)]
     post_frame = nav.assign(nav=post_tax.to_numpy(float))
-    pre_m = analyzer.metrics(nav, bench_span, rf, fills, days=days, capital=capital)
-    post_m = analyzer.metrics(post_frame, bench_span, rf, fills, days=days, capital=capital)
-    bench_m = analyzer.metrics(bench_span, None, rf, None, days=days)
+    ecfg = config["evaluator"]
+    rf, days = ecfg["evaluator"]["riskFreeRatePct"], ecfg["evaluator"]["tradingDaysPerYear"]
+    pre_m = evaluator.metrics(nav, bench_span, fills, capital=capital, cfg=ecfg)
+    post_m = evaluator.metrics(post_frame, bench_span, fills, capital=capital, cfg=ecfg)
+    bench_m = evaluator.metrics(bench_span, None, cfg=ecfg)
     why = _reasons(fills, result.reasons)
     counts = dict(result.warnings) | dict(extra_warnings or {})
     charges = fills.charges.astype(float) if len(fills) else pd.Series(dtype=float)
@@ -210,8 +212,8 @@ def build(result, *, config: dict, manifest: dict, labels: list[str], taxes: dic
         "benchmarkName": BENCH_NAMES.get(bench_kind, bench_kind),
         "metrics": {"preTax": _split_metrics(pre_m), "postTax": _split_metrics(post_m),
                     "benchmark": {k: bench_m.get(k) for k in RETURN_KEYS}, "definitions": definitions(rf, days)},
-        "perYear": {"preTax": analyzer.per_year(nav), "postTax": analyzer.per_year(post_tax), "benchmark": analyzer.per_year(bench_span)},
-        "stress": analyzer.stress(nav, config["backtest"]["stress"]),
+        "perYear": {"preTax": evaluator.per_year(nav), "postTax": evaluator.per_year(post_tax), "benchmark": evaluator.per_year(bench_span)},
+        "stress": evaluator.stress(nav, config["backtest"]["stress"]),
         "windows": windows_df.to_dict("records"),
         "curves": {"dates": dates, "navPreTax": _curve(pd.Series(nav.nav.to_numpy(float), index=dates), dates, 2),
                    "navPostTax": _curve(pd.Series(post_tax.to_numpy(float), index=dates), dates, 2),
@@ -240,7 +242,7 @@ def verdict_line(rep: dict) -> str:
     """The report's first line: the verdict against the benchmark, with the holdout opening and its reason when it was opened."""
     v, ws = rep["verdict"], rep["windows"]
     won, n = sum(1 for w in ws if w["won"]), len(ws)
-    need = rep["config"]["backtest"]["evaluation"]["windowPassShare"]
+    need = rep["config"]["evaluator"]["pass"]["windowPassShare"]
     bench = rep.get("benchmarkName") or BENCH_NAMES.get(rep["benchmark"], rep["benchmark"])
     count = f"{won} of {n} beat the taxed {bench}; need {need:.0%}"
     if v["holdout"] == "not opened":
@@ -546,7 +548,7 @@ def _per_year(rep: dict) -> str:
 
 def _windows(rep: dict) -> str:
     ws, v = rep["windows"], rep["verdict"]
-    need = rep["config"]["backtest"]["evaluation"]["windowPassShare"]
+    need = rep["config"]["evaluator"]["pass"]["windowPassShare"]
     won = sum(1 for w in ws if w["won"])
     rows = [[e(w["start"]), e(w["end"]), e(pct(w["cagr"])), e(pct(w["maxDrawdown"])), e(pct(w["benchCagr"])),
              _signed(w["excess"], pct(w["excess"])) if w["excess"] is not None else "–", "yes" if w["won"] else "no"] for w in ws]

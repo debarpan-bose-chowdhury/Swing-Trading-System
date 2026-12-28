@@ -23,7 +23,7 @@ REPO = Path(__file__).resolve().parents[2]
 EARLIER = "2026-12-10"  # a day with older lists than LAST's
 RULES = {"minInceptionDays": 30, "capBuckets": [{"name": "LargeCap", "minMarketCap": 1.6e9, "topN": 5},
                                                 {"name": "MidCap", "minMarketCap": 1.0e9, "topN": 5}]}
-CHARGES_CFG = {"costsFile": str(REPO / "app" / "config" / "costs.json"),
+CHARGES_CFG = {"costsFile": str(REPO / "portfolio" / "config" / "costs.json"),
                "segmentCosts": json.loads((REPO / "portfolio" / "config.json").read_text(encoding="utf-8"))["segmentCosts"]}
 STOPS = {"S00": 90.0}
 LONG_HALT = "2026-08-16"  # S10 has no bars from here: suspended 120 days before LAST, far outside the ADV window read
@@ -51,7 +51,7 @@ def md_home(tmp_path_factory, fake):
 
 @pytest.fixture(scope="module")
 def md(md_home):
-    m = MarketData.open(md_home, config())
+    m = MarketData.open(md_home, config() | {"liveBuckets": RULES})
     yield m
     m.close()
 
@@ -90,7 +90,7 @@ def record(tmp_path, fake):
 
 
 def facts(record, md, **kw):
-    kw = {"account": account(), "candidates": ("S01", "S02", "NOPE"), "bucket_rules": RULES, "charges_cfg": CHARGES_CFG, **kw}
+    kw = {"account": account(), "candidates": ("S01", "S02", "NOPE"), "charges_cfg": CHARGES_CFG, **kw}
     return api.facts_for("live", LAST, STOPS, home_record=record, md=md, **kw)
 
 
@@ -186,7 +186,7 @@ def test_a_holding_suspended_for_months_is_valued_at_its_last_close(tmp_path, md
 
 def test_facts_for_opens_the_store_at_marketdata_home_by_default(record, md, md_home, monkeypatch):
     monkeypatch.setenv("MARKETDATA_HOME", str(md_home))
-    kw = {"account": account(), "candidates": ("S01",), "bucket_rules": RULES, "charges_cfg": CHARGES_CFG}
+    kw = {"account": account(), "candidates": ("S01",), "charges_cfg": CHARGES_CFG}
     own = api.facts_for("live", LAST, STOPS, home_record=record, **kw)
     given = api.facts_for("live", LAST, STOPS, home_record=record, md=md, **kw)
     assert (own.nav, own.holdings, dict(own.closes), dict(own.adv_value), dict(own.bucket), own.surveillance) == (
@@ -221,7 +221,7 @@ def test_an_asm_stage_that_is_not_a_number_reads_as_unreadable_and_does_not_stop
 
 
 def test_unknown_symbols_are_those_the_store_never_listed(md_home, monkeypatch):
-    monkeypatch.setattr(market, "open_market", lambda: MarketData.open(md_home, config()))
+    monkeypatch.setattr(market, "open_market", lambda: MarketData.open(md_home, config() | {"liveBuckets": RULES}))
     assert market.unknown_symbols(["S01", "S99", "NOPE"]) == ["NOPE", "S99"]
     monkeypatch.setattr(market, "open_market", lambda: (_ for _ in ()).throw(FileNotFoundError("no store")))
     with pytest.raises(market.Refused, match=r"the market data store does not open \(FileNotFoundError\): the symbols were not checked"):

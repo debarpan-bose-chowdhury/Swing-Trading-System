@@ -91,3 +91,22 @@ def test_split_never_hands_out_more_than_the_holding():
     lots = deque([Lot(f"b{i}", 1, 10.0, 0.0, "2024-01-02", "FILL") for i in range(3)])
     split(lots, 3.0 - 5e-10)  # each lot rounds up to 3, but the holding (9 - 1.5e-9) floors to 8
     assert [lot.qty for lot in lots] == [3, 3, 2]
+
+
+def test_fifo_pieces_of_a_fill_list_and_their_net_pnl():
+    """portfolio.api.fifo_pieces (moved from backtest/tax.py lots on 28 Dec 2026): one row per (buy lot, sale), oldest lot first."""
+    import pandas as pd
+
+    from portfolio.api import fifo_pieces
+
+    def fill(day, side, qty, price, charges):
+        return {"trade_date": day, "ticker": "A", "bucket": "LargeCap", "side": side, "qty": qty, "price": price, "charges": charges,
+                "book_entry_date": ""}
+
+    p = fifo_pieces(pd.DataFrame([fill("2024-01-02", "BUY", 10, 100.0, 10.0), fill("2024-06-03", "BUY", 10, 110.0, 10.0),
+                                  fill("2025-01-10", "SELL", 15, 120.0, 15.0)]))
+    assert list(p.qty) == [10, 5]
+    assert [round(x, 6) for x in p.pnl] == [180.0, 40.0]  # (20 - 1 - 1) * 10 and (10 - 1 - 1) * 5
+    assert list(p.long) == [True, False]
+    assert (list(p.buy_row), list(p.sell_row)) == ([0, 1], [2, 2])
+    assert fifo_pieces(pd.DataFrame(columns=["trade_date", "ticker", "side", "qty", "price", "charges"])).empty

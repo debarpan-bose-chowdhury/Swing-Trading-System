@@ -28,6 +28,7 @@ jobs:
           uv lock --check
           uv lock --check --project app
           uv lock --check --project backtest
+          uv lock --check --project evaluator
           uv lock --check --project health
           uv lock --check --project hpo
           uv lock --check --project marketdata
@@ -59,6 +60,9 @@ jobs:
           - suite: strategy_sdk
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project strategy_sdk
             pytest: uv run --frozen --no-sync --project strategy_sdk pytest -c strategy_sdk/pyproject.toml tests/strategy_sdk
+          - suite: evaluator
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project evaluator
+            pytest: uv run --frozen --no-sync --project evaluator pytest -c evaluator/pyproject.toml tests/evaluator
           - suite: backtest
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project backtest
             pytest: uv run --frozen --no-sync --project backtest pytest -c backtest/pyproject.toml tests/backtest
@@ -116,7 +120,7 @@ jobs:
           version: "0.11.32" # the uv that wrote the locks (doc/CONVENTIONS.md §12)
       - name: Install every layer's environment
         run: |
-          for project in health marketdata news portfolio risk strategy_sdk app backtest hpo; do
+          for project in health marketdata news portfolio risk strategy_sdk evaluator app backtest hpo; do
             uv sync --frozen --no-build --no-install-project --no-install-local --no-dev --project "$project"
           done
       - name: Health (CI mode, dry runs)

@@ -142,10 +142,10 @@ What the rules do:
   account.json runs on its own record portfolio from its own start capital and is never traded.
 
 Configuration: the strategies in `STRATEGY_HOME` and the account's limits in `RISK_HOME` (above); the Engine's own settings (gate, shadow,
-signal retention, the run lock, the files it reads) in `app/config/engine.json`; the evaluator, tax rates and mail in `app/config/live.json`. Cash comes from the portfolio record, whose sync reads
-`app/config/cash_flows.csv` (`date,type,amount_inr,note`; one `OPENING` row with the strategy's cash, then deposits and
-withdrawals; dividends come from the market data store; you edit it, nothing writes it). `costs.json` (the cost model,
-read-only) and `config.json` (the cap bucket rules) are shared. Reads the market data store and the strategies read-only,
+signal retention, the run lock, the mail) in `app/config/engine.json`; the figures' conventions, the tax schedule and the pass rule in `evaluator/config.json`. Cash comes from the portfolio record, whose sync reads
+`cash_flows.csv` in `PORTFOLIO_HOME` (`date,type,amount_inr,note`; one `OPENING` row with the strategy's cash, then deposits and
+withdrawals; dividends come from the market data store; you edit it, nothing writes it). The cost model is the portfolio's
+(`portfolio/config/costs.json`) and the cap bucket rules market data's (`marketdata/config.json` `liveBuckets`). Reads the market data store and the strategies read-only,
 records its orders and NAV rows in the portfolio record and its reviews in `RISK_HOME\risk.sqlite`, and writes only
 `ENGINE_HOME` (`signals/`, `state/`, `nav/`, `shadow/`, `paper/`, `reports/`, `backup/`, `logs/`, `risk_status.json`, `.lock`) and each
 portfolio's strategy memory in `STRATEGY_HOME\_state`.
@@ -164,8 +164,8 @@ docker run --rm `
   ghcr.io/debarpan-bose-chowdhury/swing-trading-live:latest python -m app run
 ```
 
-A config folder deployed before the Strategy SDK needs `costs.json` and the new `live.json` keys first (`doc/LOCAL_SETUP.md`,
-section 6, "Upgrading a deployed config folder").
+A config folder deployed before the Strategy SDK, or before live.json folded into engine.json (28 Dec 2026), needs the steps in
+`doc/LOCAL_SETUP.md` section 6, "Upgrading a deployed config folder", first.
 
 The Engine's Task Scheduler tasks (`python -m app schedule --install`, once; `--show`, `--remove`): Surveillance Mon-Fri 20:15 repeated every 60 minutes for 2 hours; Run Mon-Thu 21:45 repeated every 60
 minutes for 10.25 hours and Friday 21:45 for 58.25 hours; Evaluate Mon-Thu 22:30 repeated every 60 minutes for 9.5 hours and Friday 22:30
@@ -178,7 +178,7 @@ store, so an update that runs late only delays them.
 **Live go-live checklist:** fill `cash_flows.csv` with the OPENING row (and any later flows) before the first portfolio sync; set
 `ENGINE_HOME`, `RISK_HOME` and `STRATEGY_HOME`, put the strategies in `STRATEGY_HOME`, write `account.json` and run `python -m risk accept` (`doc/risk/guide.md` sections 3 to 7);
 compare the drawdown rules on history before choosing their numbers (`doc/backtest/guide.md` section 5.1); set
-`evaluator.riskFreeRatePct`, the tax rates (confirm with your CA) and the SMTP values; check with `python -m marketdata status`
+the risk-free rate and the tax schedule in `evaluator/config.json` (confirm the rates with your CA) and the SMTP values in `engine.json`; check with `python -m marketdata status`
 that the store holds the calendar and the surveillance lists; finish the portfolio sync go-live checklist; back up the host folder
 and `risk.sqlite` (the 30-day backups share its disk and do not include RISK_HOME). Until the store holds fresh lists every buy is
 refused as `NO_SURVEILLANCE_DATA`; exits keep working.
@@ -206,7 +206,7 @@ uv run --project backtest pytest -c backtest/pyproject.toml tests/backtest   # o
 Prices, dividends, the point-in-time universe and the Nifty 50 TRI all come from the market data store (`universe.mode` is `pit`
 by default). A locked run's in-sample prices are adjusted as of the day before the holdout, so results move once on purpose after
 the move to the store, and HPO studies made before it get new fingerprints once
-(`doc/marketdata/adr/0006-frozen-in-sample-prices.md`). Before relying on a result, confirm the tax table (`tax.confirmed`). Results are labelled in every report (surveillance not modelled, current-rate charges, universe bias).
+(`doc/marketdata/adr/0006-frozen-in-sample-prices.md`). Before relying on a result, confirm the tax table (`evaluator/config.json` `tax.confirmed`). Results are labelled in every report (surveillance not modelled, current-rate charges, universe bias).
 
 ### HPO (sibling `hpo/`)
 
@@ -249,9 +249,10 @@ retries (5, against production's 3).
 - `news/`: the news layer (its own `pyproject.toml`; `core/` pure rules, `adapters/` NSE and Google News, `api.py`, `cli.py`): says whether a price move was a split, bonus, demerger, crash or rally.
 - `portfolio/`: the portfolio record (`core/` pure model, `store/`, `adapters/` for Angel One, the market data store and the cost model, `services/` sync, inputs and exports, `api.py`, `sim.py`, `cli.py`, `config.json`).
 - `strategy_sdk/`: the Strategy SDK (its own `pyproject.toml`; `core/` blocks, checks and trail, `loader.py`, `api.py`, `cli.py`, `template.py`). `examples/momentum_rotation/`: the sample strategy (not part of the SDK).
-- `app/`: the Engine (its own `pyproject.toml`; `__main__.py` the command line, `api.py`, `core/` pure rules (clock, ENGINE_HOME, the retry window), `services/` the day (`run`, `surveillance`, `shadow`, `signal`, `guard`, `stage`, `common`), `adapters/` its way out (`market`, `market_port`, `record`, `session` and `strategy_process` run each strategy in its own walled process, `processes`, `page` the day's HTML page, `mailer`, `schedule` its Windows tasks), `health.py` its own health (`python -m app health`)). `app/report/`: the evaluation (`evaluate`, `evaluator`, `tax`) until the Evaluator layer.
+- `app/`: the Engine (its own `pyproject.toml`; `__main__.py` the command line, `api.py`, `core/` pure rules (clock, ENGINE_HOME, the retry window), `services/` the day (`run`, `surveillance`, `shadow`, `signal`, `guard`, `stage`, `common`), `adapters/` its way out (`market`, `market_port`, `record`, `session` and `strategy_process` run each strategy in its own walled process, `processes`, `page` the day's HTML page, `mailer`, `schedule` its Windows tasks), `health.py` its own health (`python -m app health`)). The evaluate stage is `services/evaluate`, which asks the Evaluator.
+- `evaluator/`: the Evaluator (its own `pyproject.toml`; `core/` the pure figures, tax rule, verdict and overfitting checks, `api.py`, `config.json`; `doc/evaluator/guide.md`).
 - `risk/`: the risk manager (its own `pyproject.toml`; `core/` pure review, `store/`, `adapters/`, `api.py`, `cli.py`).
-- `app/config/`: `config.json` (the cap bucket rules), `costs.json` (the cost model), `engine.json`, `live.json`, and the portfolio's `seed_positions.csv` and `cash_flows.csv`.
+- `app/config/`: `engine.json`, the Engine's one settings file. The cost model is `portfolio/config/costs.json`, the cap bucket rules `marketdata/config.json` `liveBuckets`, the seed and cash-flow files in `PORTFOLIO_HOME`.
 - The Engine's output lives in `ENGINE_HOME`, market data in `MARKETDATA_HOME`, both outside the repo.
 - `backtest/`: backtest engine (sibling project with its own `pyproject.toml`; config in `backtest/config/`, output in `backtest/data/`, git-ignored).
 - `hpo/`: hyperparameter optimisation on the backtest engine (sibling project; studies in `hpo/studies/`, the try ledger `hpo/tries.json`, output in `hpo/data/`, git-ignored).

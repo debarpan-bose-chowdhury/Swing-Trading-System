@@ -10,7 +10,7 @@ from pathlib import Path
 
 from app.cli import FAILED, OK, parser
 
-STAGES = {"run": "app.services.run", "surveillance": "app.services.surveillance", "evaluate": "app.report.evaluate"}
+STAGES = {"run": "app.services.run", "surveillance": "app.services.surveillance", "evaluate": "app.services.evaluate"}
 COMMANDS = (*STAGES, "check", "status", "schedule", "health")
 REPO = Path(__file__).resolve().parents[1]
 

@@ -2,7 +2,7 @@
 stop; plus the NAV split by regime and ladder rung. Reads a finished run (backtest.engine.loop.Result);
 changes nothing.
 
-trades(): one row per FIFO (buy lot, sell) piece, the pieces of backtest.tax.lots (so the loss report and the tax agree), with:
+trades(): one row per FIFO (buy lot, sell) piece, the pieces the portfolio cuts (portfolio.api.fifo_pieces, so the loss report and the tax agree), with:
   gross = (sell price - buy price) x qty, at the fill prices (slippage already inside them)
   slip  = the slippage part of those prices (what a fill at the plain Open would have saved, at the bucket's fixed bps)
   charges = brokerage, STT, stamp, exchange, SEBI, GST and DP, allocated per share
@@ -14,7 +14,7 @@ Positions still open on the last day are marked at that day's close with exit re
 import numpy as np
 import pandas as pd
 
-from backtest import tax
+from portfolio.api import fifo_pieces
 from portfolio.core import charges as charge_model
 
 HOLD_BANDS = [(0, 5, "<1w"), (5, 21, "1w-1m"), (21, 63, "1-3m"), (63, 252, "3-12m"), (252, 10**6, ">1y")]
@@ -37,7 +37,7 @@ def trades(result, data, c: dict) -> pd.DataFrame:
     slip = [0.0 if w == "VANISH" else _slip_part(c, b, s, p) for w, b, s, p in zip(why, bucket, side, f.price, strict=True)]
     regime_at = dict(zip(result.nav.date, result.nav.active_regime, strict=True))
     pos = {d: i for i, d in enumerate(data.index.Date)}
-    pieces = tax.lots(f)
+    pieces = fifo_pieces(f)
     end = result.nav.date.iloc[-1]
     left = f.qty.where(f.side == "BUY", 0).astype(int).to_numpy()  # what is still open of each buy
     np.subtract.at(left, pieces.buy_row.to_numpy(int), pieces.qty.to_numpy(int))

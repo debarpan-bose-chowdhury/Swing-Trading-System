@@ -9,6 +9,7 @@ company is one name (links.resolve). A name with no usable series that day is sk
 have taken are counted as holes. The old build's file reading, pricing and splicing are not ported: the store holds every series.
 """
 
+import math
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Sequence
 from datetime import date, timedelta
@@ -48,6 +49,35 @@ def _check_rules(rules: dict) -> tuple[float, list[dict]]:
     if len(set(names)) != len(names):
         raise ValueError(f"capBuckets names repeat: {names}")
     return min_days, buckets
+
+
+def check_live_rules(rules: object, where: str) -> list[str]:
+    """The live cap buckets' names in the file's order (highest first), after checking the rules strictly (config liveBuckets: minInceptionDays a number of
+    days of 0 or more, capBuckets a non-empty list of {name, minMarketCap, topN} with each name its own, minMarketCap rupees of 0 or more,
+    topN an integer of 1 or more); ValueError naming `where` and the first faulty key. Moved from the Engine's cap_buckets."""
+    def num(v: object) -> bool:
+        return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+
+    if not isinstance(rules, dict):
+        raise ValueError(f"{where}: missing (an object of minInceptionDays and capBuckets)")
+    if not num(rules.get("minInceptionDays")):
+        raise ValueError(f"{where}.minInceptionDays={rules.get('minInceptionDays')!r}: must be a number of days of 0 or more")
+    buckets = rules.get("capBuckets")
+    if not isinstance(buckets, list) or not buckets:
+        raise ValueError(f"{where}.capBuckets must be a list with at least one bucket")
+    names: list[str] = []
+    for i, b in enumerate(buckets):
+        at = f"{where}.capBuckets[{i}]"
+        if not isinstance(b, dict):
+            raise ValueError(f"{at} must be an object of name, minMarketCap and topN")
+        if not isinstance(b.get("name"), str) or not b["name"] or b["name"] in names:
+            raise ValueError(f"{at}.name={b.get('name')!r}: must be text, and each bucket's its own")
+        if not num(b.get("minMarketCap")):
+            raise ValueError(f"{at}.minMarketCap={b.get('minMarketCap')!r}: must be a number of rupees of 0 or more")
+        if not (isinstance(b.get("topN"), int) and not isinstance(b["topN"], bool) and b["topN"] >= 1):
+            raise ValueError(f"{at}.topN={b.get('topN')!r}: must be an integer of 1 or more (leave the bucket out to hold none of it)")
+        names.append(b["name"])
+    return names
 
 
 def live_buckets(caps: pd.DataFrame, instruments: pd.DataFrame, as_of: str, rules: dict) -> dict[str, list[str]]:

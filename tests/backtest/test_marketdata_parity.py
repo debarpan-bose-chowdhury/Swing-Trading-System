@@ -48,7 +48,7 @@ class SameInput(Engine):
         self.md_raw = Market(self.root / "raw").write(list(raw.values()), caps=bucket_caps(BUCKETS, self.days[0]), actions=actions).open()
         self.old = json.loads(FROZEN.read_text(encoding="utf-8"))
         self.old_divs = Dividends(pd.DataFrame(divs, columns=["Ticker", "ExDate", "Amount"]))
-        self.loaded = bt_data.load_pit(self.md_raw, bt_config("config"), None)
+        self.loaded = bt_data.load_pit(self.md_raw, bt_config(), None)
         self.loaded_divs = bt_data.load_dividends(self.md_raw, sorted(self.loaded.series), None)
 
     def test_marketdata_parity(self):
@@ -84,7 +84,7 @@ class HoldoutCut(Engine):
                                    Action("L1", self.days[700], "dividend", None, 1.0, "test")])  # fmt: skip
 
     def test_holdout_cut_unchanged(self):
-        cfgs = {mode: bt_config("config", mode) for mode in ("today", "pit")}
+        cfgs = {mode: bt_config(mode) for mode in ("today", "pit")}
         for cfg in cfgs.values():
             cfg["universe"].update(rankWindow=20, rankMinObs=10, scopeTop=6)
         full = {mode: bt_data.load_pit(self.md, cfg, None) for mode, cfg in cfgs.items()}

@@ -1,28 +1,21 @@
-"""Evaluator statistics: performance, risk, benchmark, bear, regime, per-symbol, trade and rule figures (reporting only)."""
+"""Statistics: performance, risk, benchmark, bear, regime, per-symbol, trade and rule figures (reporting only).
+
+Pure: every input is passed in (the Engine reads its record, signal files and positions and hands them over); nothing here reads or
+writes a file. The live weekly report (build) compares against the benchmark the Engine records as bench_close: the Nifty 50 total
+return index, as the backtest does (Deba, 28 Dec 2026).
+"""
 
 import math
+from collections.abc import Callable
 from datetime import date, timedelta
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from app.adapters import record
-from app.adapters.market import add_trading_days
-from app.core.clock import iso
-from app.files import read_json_or_none, read_table
-from app.report.tax import TRUSTED, fy
-from app.services.common import TRADING_DAYS_PER_YEAR
+from evaluator.core.tax import TRUSTED, fy
 
-TRADED_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # the fill kinds (app.adapters.record.fills_frame) that moved money; a seed predates the record
-
-DAYS = TRADING_DAYS_PER_YEAR  # also the length of the trailing252 window (a label, not a scaling)
-POSITION_COLS = ["date", "ticker", "qty", "close", "value", "day_pl", "day_return", "drawdown"]
-
-
-def days_of(cfg: dict) -> int:
-    """Trading days per year for annualising (evaluator.tradingDaysPerYear)."""
-    return cfg["evaluator"].get("tradingDaysPerYear", DAYS)
+TRADED_KINDS = ("FILL", "ESTIMATED", "UNKNOWN", "BROKER_AVG")  # the fill kinds of the record that moved money; a seed predates the record
+DAYS = 252  # trading days per year (evaluator.tradingDaysPerYear); also the length of the trailing252 window (a label, not a scaling)
 
 
 def num(x) -> float | None:
@@ -83,7 +76,7 @@ def perf(r: pd.Series, rf: float, flows: list | None = None, days: int = DAYS) -
 
 
 def versus(r: pd.Series, b: pd.Series, rf: float, days: int = DAYS) -> dict:
-    """Beta, annualised Jensen's alpha and up / down capture against the benchmark (price index: alpha is flattered)."""
+    """Beta, annualised Jensen's alpha and up / down capture against the benchmark."""
     j = pd.concat([r, b], axis=1, keys=["r", "b"]).dropna()
     if len(j) < 3 or j.b.var() == 0:
         return {}
@@ -108,22 +101,17 @@ def regime_stats(df: pd.DataFrame, rf: float, days: int = DAYS) -> dict:
     return {"byRegime": out, "dominant": dominant}
 
 
-def nav_histories() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(actual, shadow) NAV histories from the portfolio record (the shadow's is empty while the record holds none)."""
-    with record.open_record(record.LIVE) as live, record.open_record(record.SHADOW) as sh:
-        return record.nav_history(live.book()), record.nav_history(sh.book())
-
-
-def frames(cfg: dict) -> pd.DataFrame:
-    """Daily returns of actual, shadow and the benchmark with the active regime, indexed by date."""
-    a, s = nav_histories()
-    df = pd.DataFrame({"actual": a.set_index("date").twr_index.pct_change(), "bench": a.set_index("date").bench_close.pct_change(fill_method=None),
-                       "regime": a.set_index("date").active_regime})
-    df["shadow"] = s.set_index("date").twr_index.pct_change() if len(s) else np.nan
+def frames(actual: pd.DataFrame, shadow: pd.DataFrame) -> pd.DataFrame:
+    """Daily returns of actual, shadow and the benchmark with the active regime, indexed by date. actual, shadow: the record's NAV
+    histories (date, twr_index, bench_close, active_regime; the shadow's may be empty)."""
+    a = actual.set_index("date")
+    df = pd.DataFrame({"actual": a.twr_index.pct_change(), "bench": a.bench_close.pct_change(fill_method=None), "regime": a.active_regime})
+    df["shadow"] = shadow.set_index("date").twr_index.pct_change() if len(shadow) else np.nan
     return df.iloc[1:]
 
 
-def windows(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
+def periods(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """The report's windows: inception, the trailing 252 sessions, each financial year and each calendar year."""
     out = {"inception": df, "trailing252": df.tail(DAYS)}
     for name, key in (("fy", fy), ("cy", lambda d: d[:4])):
         for year, g in df.groupby(df.index.map(key)):
@@ -131,9 +119,9 @@ def windows(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
     return out
 
 
-def window_report(g: pd.DataFrame, navs: pd.DataFrame, cfg: dict) -> dict:
-    ev = cfg["evaluator"]
-    rf, days = ev["riskFreeRatePct"], ev.get("tradingDaysPerYear", DAYS)
+def window_report(g: pd.DataFrame, navs: pd.DataFrame, ev: dict) -> dict:
+    """One window's figures. ev: the evaluator block (riskFreeRatePct, tradingDaysPerYear, minObs, bearRegime)."""
+    rf, days = ev["riskFreeRatePct"], ev["tradingDaysPerYear"]
     flows = None
     rows = navs[navs.date.isin(g.index)]
     if len(rows) > 1 and (rows.flow.iloc[1:] != 0).any():  # XIRR from the NAV and the external flows of the window
@@ -162,11 +150,6 @@ def per_symbol(positions: pd.DataFrame) -> list[dict]:
     return [{**r, "plRank": i} for i, r in enumerate(rows, 1)]
 
 
-def signal_files(risk: Path) -> list[tuple[str, dict]]:
-    """The live signal files, oldest first: (day, its content)."""
-    return [(f.stem[8:], read_json_or_none(f) or {}) for f in sorted((risk / "signals").glob("signals_????-??-??.json"))]
-
-
 def stop_signals(files: list[tuple[str, dict]]) -> dict[str, list[dict]]:
     """ticker -> its STOP signals (oldest first), each with the stop it broke: the held ticker's stopPrice in the same file
     (positions; schema 3 and later) or, in an older file, the action's detail.stopPrice. A STOP with neither is left out."""
@@ -188,10 +171,11 @@ def bought_again(files: list[tuple[str, dict]], ticker: str, after: date, weeks:
                and any(a["ticker"] == ticker and a.get("side") == "BUY" for a in sig.get("actions", [])) for day, sig in files)
 
 
-def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataFrame, fills: pd.DataFrame) -> dict:
-    """Trades (journal), turnover and cost drag, and the rule figures: slippage beyond stop, whipsaw, time in market, adherence."""
-    risk = Path(cfg["paths"]["risk"])
-    files = signal_files(risk)
+def trade_stats(asof: str, navs: pd.DataFrame, journal: pd.DataFrame, fills: pd.DataFrame, files: list[tuple[str, dict]],
+                shadow_files: list[dict], add_sessions: Callable[[date, int], date]) -> dict:
+    """Trades (journal), turnover and cost drag, and the rule figures: slippage beyond stop, whipsaw, time in market, adherence.
+    files: the live signal files, oldest first, as (day, content); shadow_files: the shadow signal files' contents, oldest first;
+    add_sessions: the market calendar's (a day plus n sessions)."""
     j = journal[journal.source.isin(TRUSTED)].copy()
     pnl = j.net_pl.astype(float)
     wins, losses = pnl[pnl > 0], -pnl[pnl < 0]
@@ -217,11 +201,10 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
     reselected = sum(bought_again(files, t, date.fromisoformat(sigs[0]["asOf"])) for t, sigs in stops.items())
     near = date.fromisoformat(asof) - timedelta(days=7)
     sent = matched = 0
-    for f in sorted((risk / "shadow" / "signals").glob("signals_????-??-??.json")):
-        sig = read_json_or_none(f) or {}
+    for sig in shadow_files:
         if date.fromisoformat(sig["asOf"]) <= near:
             continue
-        end = iso(add_trading_days(cal, date.fromisoformat(sig["executionDate"]), 3))
+        end = add_sessions(date.fromisoformat(sig["executionDate"]), 3).isoformat()
         for a in sig["actions"]:
             sent += 1
             matched += bool(
@@ -235,39 +218,11 @@ def trade_stats(cfg: dict, cal, asof: str, navs: pd.DataFrame, journal: pd.DataF
     return {"trades": trades, "rules": rules}
 
 
-def build(cfg: dict, cal, asof: str, journal: pd.DataFrame, fills: pd.DataFrame, positions: pd.DataFrame) -> dict:
-    """The weekly stats report: every window for actual, shadow and the benchmark, plus per-symbol, trade and rule figures."""
-    navs = nav_histories()[0]
-    df = frames(cfg)
-    return {"asOf": asof, "benchmark": cfg["evaluator"]["benchmark"],
-            "benchmarkNote": f"{cfg['evaluator']['benchmark']} is a price index: alpha is flattered by the dividends it omits",
-            "riskFreeRatePct": cfg["evaluator"]["riskFreeRatePct"], "windows": {k: window_report(g, navs, cfg) for k, g in windows(df).items()},
-            "perSymbol": per_symbol(positions), **trade_stats(cfg, cal, asof, navs, journal, fills)}
-
-
-def positions_rows(asof: str, held: list[dict], store, history) -> list[dict]:
-    """positions_daily rows for the signal file's positions: value, day P/L, day return, drawdown from the high-water mark of raw closes."""
-    rows = []
-    for p in held:
-        df = history(store, p["ticker"], p["trackStart"], asof)
-        df = df[df.Date >= p["trackStart"]]
-        if df.empty or df.Date.iloc[-1] != asof:
-            continue
-        close, prev = float(df.Close.iloc[-1]), float(df.Close.iloc[-2]) if len(df) > 1 else float(p["avgCostInr"])
-        rows.append(
-            {
-                "date": asof,
-                "ticker": p["ticker"],
-                "qty": p["qty"],
-                "close": round(close, 2),
-                "value": round(p["qty"] * close, 2),
-                "day_pl": round(p["qty"] * (close - prev), 2),
-                "day_return": round(close / prev - 1, 6),
-                "drawdown": round(close / float(df.Close.max()) - 1, 6),
-            }
-        )
-    return rows
-
-
-def read_positions(path: Path) -> pd.DataFrame:
-    return read_table(path, POSITION_COLS)
+def build(ev: dict, asof: str, actual: pd.DataFrame, shadow: pd.DataFrame, journal: pd.DataFrame, fills: pd.DataFrame,
+          positions: pd.DataFrame, files: list[tuple[str, dict]], shadow_files: list[dict], add_sessions: Callable[[date, int], date]) -> dict:
+    """The weekly stats report: every window for actual, shadow and the benchmark, plus per-symbol, trade and rule figures.
+    ev: the evaluator block; actual, shadow: the record's NAV histories; the rest as trade_stats."""
+    df = frames(actual, shadow)
+    return {"asOf": asof, "benchmark": ev["benchmark"], "riskFreeRatePct": ev["riskFreeRatePct"],
+            "windows": {k: window_report(g, actual, ev) for k, g in periods(df).items()},
+            "perSymbol": per_symbol(positions), **trade_stats(asof, actual, journal, fills, files, shadow_files, add_sessions)}

@@ -51,7 +51,7 @@ resuming them is refused (`doc/marketdata/adr/0006-frozen-in-sample-prices.md`).
 ### 2.1 The point-in-time universe
 
 `universe.mode` is `"pit"` by default: the store ranks each date's names by liquidity with the band sizes of
-`app/config/config.json`'s filter block and `universe.rankWindow`, `rankMinObs`, `scopeTop` and `excludePattern` in
+market data's live cap buckets (`marketdata/config.json` `liveBuckets`) and `universe.rankWindow`, `rankMinObs`, `scopeTop` and `excludePattern` in
 `backtest.json`. No build step is needed. With `scopeTop` the scope is chosen from every month end the store holds, later ones
 included: a look-ahead kept from the old builder for parity, and an open question for Deba. `"today"` uses today's live
 buckets for the whole history.
@@ -157,7 +157,7 @@ Shipped overlays:
 | `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_drawdown`, `no_stops`, `no_drawdown_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`; `no_drawdown`, `no_heat_cap`, `no_stops` and `no_drawdown_no_stops` name an account copy in `backtest/config/accounts/`; the two without stops also lift the heat cap, which reads the stop distance). |
 
 An overlay may change the strategy (`strategy.name`, `strategy.settings`, `strategy.params`, `strategy.label`), the cost model
-(`costs`, merged over `app/config/costs.json`'s `costs`) and any backtest key.
+(`costs`, merged over the portfolio's cost model (`portfolio/config/costs.json`)) and any backtest key.
 
 `--set` edits the strategy's settings (`params.<name>=value`, checked against the strategy's declared settings) or the cost model
 (`costs.<path>=value`); an account limit (minimum order, name caps, heat cap, drawdown) is changed with an account copy and
@@ -279,7 +279,7 @@ The report's first line (the HTML title and heading, and `headline` in the JSON)
 - failed: `Verdict: FAIL — holdout: failed, windows: passed (<won> of <n> beat the taxed Nifty 50 TRI; need 60%)`
 
 An opened run adds `· holdout opening <n>, reason: <reason>`. A strategy passes only if, after charges and tax, it beats the
-taxed benchmark on the holdout and in at least `evaluation.windowPassShare` of the rolling windows. Each window's benchmark is a
+taxed benchmark on the holdout and in at least `pass.windowPassShare` (`evaluator/config.json`) of the rolling windows. Each window's benchmark is a
 buy-and-hold of the TRI, bought with the strategy's post-tax value at the window's start and taxed when sold at its end.
 
 The two sides are not taxed alike. The benchmark is taxed as if sold at each window or holdout end, but the strategy's post-tax
@@ -304,7 +304,7 @@ and as a label. A close pass deserves a second look (architecture section 11).
 | Manifest and config | Git commit (ending in `-dirty` when the work tree had uncommitted changes), config and data hashes, strategy and version, engine version, Python and package versions, span, wall time; the full config the run used. |
 
 Metric definitions travel with the numbers (`metrics.definitions` in the JSON). The main Sharpe and Sortino are daily returns
-times the square root of 252, with the risk-free rate from `app/config/live.json` (`evaluator.riskFreeRatePct`). `sharpeTV` and
+times the square root of 252, with the risk-free rate from `evaluator/config.json` (its `evaluator` block's `riskFreeRatePct`). `sharpeTV` and
 `sortinoTV` are TradingView-style extras: monthly returns, a 2% annual risk-free rate, not annualised (from TradingView's docs,
 not checked against its trades). Profit factor is gross wins / gross losses of the closed round trips (TradingView's
 definition, from its docs, not checked against its trades). Turnover is two-sided per year; `chargesShare` is charges over the
@@ -355,14 +355,14 @@ is in the run's manifest; the holdout lock counts per label, so a version bump d
 
 `backtest/config/backtest.json`. A run validates the sections it uses; `run --check` validates all of them. An overlay key that
 `backtest.json` does not have, at any depth, is refused as `<file>: <key>: unknown key`; a `strategy.params` key (or a `--set
-params.` path) the strategy does not declare is refused naming it, and so is a `costs` key `app/config/costs.json` does not have.
+params.` path) the strategy does not declare is refused naming it, and so is a `costs` key the portfolio's cost model does not have.
 An overlay may add `strategy.label`, new `stress` periods and a `_note` at any depth.
 
 | Block | Key | Default | Meaning |
 |---|---|---|---|
 | `window` | `start`, `end` | `null` | First and last day; `null`: the strategy's first ready day, and the day before the holdout start. |
 | `capital` | `inr` | `300000` | Starting cash. |
-| `fill` | `carryOverDays` | `null` | Calendar days an unfilled order is retried; `null` uses the live `shadow.carryOverDays` (7). |
+| `fill` | `carryOverDays` | `7` | Calendar days an unfilled order is retried (the backtest's own value, as the live shadow's). |
 | `strategy` | `name` | `"momentum_rotation"` | A strategy folder in `STRATEGY_HOME` (Strategy SDK). |
 | | `settings` | `"regime_weekly"` | Its settings file: a name in the strategy's `settings/` folder, or a path ending in `.json`. |
 | | `params` | `{}` | Settings changed over the file's, in memory (checked against the strategy's declared settings). |
@@ -370,27 +370,27 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | `ledger` | `paise` | `true` | Round cash to paise after every fill; `false`: once a session (the old engine's rounding). |
 | | `delistGraceSessions` | `5` | Sessions a held name may go without a row before it is written off; 0 writes off on the first session after the last row (the old engine's rule). |
 | | `writeOffShare` | `0.0` | Share of the last close lost when a held name's series ends (0 to 1). |
-| `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the cost model (`app/config/costs.json`); `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
+| `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the cost model (`portfolio/config/costs.json`); `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
 | | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
 | | `volumeCapPct` | `null` | `null` (off) or `{bucket: percent of the session's volume}`, e.g. `{"SmallCap": 1}`. |
 | | `circuitBandPct` | `null` | Circuit locks: `null` (off) or `{bucket: price band in percent}`, e.g. `{"LargeCap": 20, "MidCap": 20, "SmallCap": 10}` (each in (0, 100]). A session whose bar is flat (Open = High = Low = Close) and moved at least the band (less one 0.05 tick) from the previous close is locked: a buy does not fill at an upper lock nor a sell at a lower one, and the order waits like a volume-cap spill (`CIRCUIT_LOCK`). No per-name band history is stored, so every name uses its bucket's band; a bucket left out has no locks. The report's realism label names the bands. |
-| `evaluation` | `windowPassShare` | `0.6` | Share of rolling windows the strategy must win. |
-| | `windowYears`, `stepYears` | `3`, `1` | Rolling window length and step. |
-| | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
+| `evaluation` | `holdoutDays` | `730` | Holdout length in calendar days when its start is first pinned. |
 | | `holdoutFile` | `"backtest/holdout.json"` | Where the holdout start and openings are kept. |
-| `tax` | `schedule` | 2 dated rows (2008-04-01, 2018-04-01), then `app/config/live.json`'s `tax.rates` (from 2024-07-23) appended as the last row on load | STCG, LTCG, LTCG exemption and cess by sale date; today's rates are edited in `live.json`. |
-| | `confirmed` | `true` | Reports call the schedule a draft while false. |
 | `account` | path | `backtest/config/accounts/default.json` | The account.json every order is reviewed against (`--account FILE` wins); its SHA-256 is in the config hash. Its values paths are not read. |
 | `drawdownRestart` | `enabled`, `afterSessions` | `true`, `126` | The simulated owner restarts a drawdown cap locked at 0% after that many sessions (the account's `restartFrom` set to that day; not the live rule; labelled). See 5.1. |
 | `stress` | named spans | 2008 crisis, 2013 taper and 2015-16, 2020 COVID, 2022 hikes and 2024 election | Spans reported in the stress table. |
 | `surv` | `proxy`, `circuit`, `thin` | `false`, thresholds `null` | The surveillance proxy (section 2.5). |
-| `costs` | cost model keys | `{}` | In-memory edits of `app/config/costs.json`'s `costs` (nothing is written), e.g. `backtest/config/ablate/half_slippage.json`. |
+| `costs` | cost model keys | `{}` | In-memory edits of the portfolio's cost model (`portfolio/config/costs.json`) (nothing is written), e.g. `backtest/config/ablate/half_slippage.json`. |
 | `universe` | `mode` | `"pit"` | `"pit"` (point-in-time) or `"today"` (today's names). |
 | | `rankWindow`, `rankMinObs`, `scopeTop` | `120`, `60`, `250` | Point-in-time ranking: sessions of traded value, minimum observed, names in scope (section 2.1). |
 | | `excludePattern` | `-RE\d*$` | A regular expression: names that match are left out of the universe. |
 | `compute` | `workers` | `8` | Processes for `--compare` (1 to 8; the pool never has more processes than cases). |
 | `prep` | `bigMovePct`, `dividendStepMin`, `dividendTolerance` | see the file | Anomaly-scan thresholds (`backtest.checks --scan`). |
-| `paths` | `data`, `appConfig`, `appData` | `backtest/data`, `app/config`, `app/data` | Where outputs go (`data`) and the app's config is read from (`appConfig`); `appData` is not read. Market data comes from the store in `MARKETDATA_HOME`. |
+| `paths` | `data` | `backtest/data` | Where outputs go. Market data, the live cap buckets included, comes from the store in `MARKETDATA_HOME` and market data's config. |
+
+The rolling windows (`windowYears` 3, `stepYears` 1), the share of them to win (`windowPassShare` 0.6), the risk-free rate and the
+dated tax schedule (with `confirmed`) are the Evaluator's, in `evaluator/config.json` (`doc/evaluator/guide.md`); an overlay here
+can't change them.
 
 ## 10. Troubleshooting
 

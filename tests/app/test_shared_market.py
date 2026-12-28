@@ -19,7 +19,6 @@ from tests.app.store_helpers import make_store
 DAYS = [d.date().isoformat() for d in pd.bdate_range("2026-08-03", "2026-09-25")]
 FRIDAY, THURSDAY = "2026-09-25", "2026-09-24"
 NOW = datetime(2026, 9, 25, 21, 45, tzinfo=IST)
-RULES = {"minInceptionDays": 365, "capBuckets": [{"name": "LargeCap", "minMarketCap": 2e12, "topN": 2}, {"name": "SmallCap", "minMarketCap": 1e11, "topN": 2}]}
 
 
 def rows(ticker: str, days, close: float = 100.0) -> pd.DataFrame:
@@ -76,11 +75,12 @@ class BucketTests(Env):
         caps = pd.DataFrame({"symbol": ["AAA", "BBB", "CCC"], "date": "2026-09-21", "market_cap": [3e12, 2e11, 5e10]})
         later = pd.DataFrame({"symbol": ["AAA", "BBB"], "date": FRIDAY, "market_cap": [2e11, 3e12]})
         md = self.store(caps=pd.concat([caps, later]))
-        self.assertEqual(market.bucket_symbols(md, RULES, THURSDAY), {"LargeCap": ["AAA"], "SmallCap": ["BBB"]})
-        self.assertEqual(market.bucket_symbols(md, RULES, FRIDAY), {"LargeCap": ["BBB"], "SmallCap": ["AAA"]})
+        self.assertEqual(market.bucket_symbols(md, THURSDAY), {"LargeCap": ["AAA"], "MidCap": [], "SmallCap": ["BBB"]})
+        self.assertEqual(market.bucket_symbols(md, FRIDAY), {"LargeCap": ["BBB"], "MidCap": [], "SmallCap": ["AAA"]})
+        self.assertEqual(market.bucket_names(), ["LargeCap", "MidCap", "SmallCap"])
 
     def test_no_snapshot_gives_empty_buckets(self):
-        self.assertEqual(market.bucket_symbols(self.store(), RULES, FRIDAY), {"LargeCap": [], "SmallCap": []})
+        self.assertEqual(market.bucket_symbols(self.store(), FRIDAY), {"LargeCap": [], "MidCap": [], "SmallCap": []})
 
 
 class CalendarTests(Env):

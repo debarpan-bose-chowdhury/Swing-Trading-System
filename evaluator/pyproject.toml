@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swing-trading-evaluator"
+version = "0.1.0"
+description = "Evaluator for the Swing-Trading-System: every figure, the tax estimate and the verdict of a strategy's results (personal use)"
+requires-python = ">=3.12"
+# The core needs the standard library, numpy and pandas only (tests/evaluator/test_boundary.py). The adapter asks portfolio.api,
+# whose import needs nothing more for what the Evaluator calls (the FIFO pieces, the holding rule and the cost model).
+dependencies = ["pandas>=3.0", "numpy"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov"]
+
+[tool.uv]
+# Same versions as the root uv.lock and the other envs, so a figure is the same in every env that asks for it.
+constraint-dependencies = ["numpy==2.5.3", "pandas==3.0.6"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/evaluator"]
+pythonpath = [".."]
+addopts = "--strict-markers"
+markers = ["slow: oracles, end-to-end runs and any test over 2 s"]
+
+[tool.setuptools]
+packages = []

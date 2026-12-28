@@ -17,8 +17,10 @@ import numpy as np
 import pandas as pd
 
 from app.adapters.record import NAV_COLS
-from backtest import tax
-from backtest.engine import evaluation, loop, report
+from backtest.engine import loop, report
+from evaluator import api as evaluator
+from evaluator.core import verdict as evaluation
+from portfolio.api import holding_is_long
 from portfolio.sim import FILL_COLS
 from tests.backtest.helpers import repo_config, weekdays
 
@@ -52,20 +54,18 @@ def build(n: int = 800, kind: str = "tri", holdout="not opened", excess=None, be
     r, bench = synthetic(n)
     if bench_gap:
         bench = bench.drop(bench.index[5])
-    cfg = repo_config()
-    schedule = cfg["tax"]["schedule"]
-    taxes = tax.assess(tax.lots(r.fills), schedule)
-    post = tax.post_tax_curve(r.nav, taxes)
+    cfg, ecfg = repo_config(), evaluator.settings({})
+    taxes = evaluator.tax_by_year(r.fills, cfg=ecfg)
+    post = evaluator.post_tax_curve(r.nav, taxes)
     if kind == "price":
         bench = pd.Series(r.nav.bench_close.to_numpy(float), index=list(r.nav.date))
-    win = evaluation.windows(post, bench, schedule, 1, 1, days=252)
-    kw = dict(config={"backtest": cfg, "risk": {"surveillance": {"url": "https://example.invalid/list.csv"}}, "analyst": {}},
+    win = evaluation.windows(post, bench, ecfg["tax"]["schedule"], 1, 1, days=252, is_long=holding_is_long)
+    kw = dict(config={"backtest": cfg, "evaluator": ecfg, "risk": {"surveillance": {"url": "https://example.invalid/list.csv"}}, "analyst": {}},
               manifest={"strategy": "live_rules", "strategyVersion": "1", "engineVersion": "1", "start": r.nav.date.iloc[0],
                         "end": r.nav.date.iloc[-1], "wallSeconds": float("nan"), "probe": float("inf")},
               labels=["Holdout locked", report.TODAY_LABEL, report.SPLIT_LABEL, report.WINDOWS_LABEL, report.NO_DIVIDENDS_LABEL],
               taxes=taxes, post_tax=post, bench=bench, bench_kind=kind, windows_df=win,
-              verdict=evaluation.verdict(win, excess, cfg["evaluation"]["windowPassShare"]), holdout=holdout,
-              holdout_start="2023-01-02", rf=0.055, days=252, capital=1_000_000.0)
+              verdict=evaluator.verdict(win, excess, ecfg), holdout=holdout, holdout_start="2023-01-02", capital=1_000_000.0)
     return report.build(r, **(kw | over))
 
 
@@ -158,7 +158,7 @@ class Report(unittest.TestCase):
         self.assertEqual((rep["dividendsInr"], rep["restarts"], rep["delisted"]), (12.5, ["2021-03-05"], []))
         self.assertTrue(rep["windows"])
         self.assertEqual(set(rep["stress"]), set(rep["config"]["backtest"]["stress"]))
-        self.assertEqual(rep["config"]["backtest"]["evaluation"]["windowPassShare"], 0.6)
+        self.assertEqual(rep["config"]["evaluator"]["pass"]["windowPassShare"], 0.6)
         page = report.html_page(rep)
         for heading in ("Summary against the Nifty 50 TRI", "Equity and drawdown", "Returns per calendar year", "Rolling windows", "Holdout",
                         "Trades", "Charges and tax", "Warnings and labels", "Manifest and config"):

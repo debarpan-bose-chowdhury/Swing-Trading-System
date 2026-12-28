@@ -1,19 +1,17 @@
-"""Dividends file, FIFO tax overlay and surveillance proxy."""
+"""Dividends file and surveillance proxy (the FIFO tax tests moved to tests/evaluator/test_tax.py on 28 Dec 2026)."""
 
 import json
 import unittest
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
-from backtest import config, dividends, pit, surv_proxy, tax
+from backtest import config, dividends, pit, surv_proxy
 from backtest.engine import risk_facts
 from marketdata.core.calendar import Calendar
 from tests.backtest.helpers import bars, weekdays
 
 REPO = Path(__file__).resolve().parents[2]
-SCHEDULE = [*json.loads((REPO / "backtest/config/backtest.json").read_text())["tax"]["schedule"], config.current_tax_row(REPO / "app/config/live.json")]
 
 
 def fill(date, ticker, side, qty, price, charges, entry=""):
@@ -24,53 +22,6 @@ class DividendTests(unittest.TestCase):
     def test_no_table_means_no_dividends(self):
         d = dividends.Dividends(None, found=False)
         self.assertEqual((d.by_date, d.found), ({}, False))
-
-
-class TaxTests(unittest.TestCase):
-    def test_fifo_pieces_and_net_pnl(self):
-        f = pd.DataFrame([fill("2024-01-02", "A", "BUY", 10, 100.0, 10.0), fill("2024-06-03", "A", "BUY", 10, 110.0, 10.0),
-                          fill("2025-01-10", "A", "SELL", 15, 120.0, 15.0, entry="2024-06-03")])
-        p = tax.lots(f)
-        self.assertEqual(list(p.qty), [10, 5])
-        self.assertEqual([round(x, 6) for x in p.pnl], [180.0, 40.0])  # (20 - 1 - 1) * 10 and (10 - 1 - 1) * 5
-        self.assertEqual(list(p.long), [True, False])
-
-    def test_small_long_term_gain_is_inside_the_exemption(self):
-        f = pd.DataFrame([fill("2024-01-02", "A", "BUY", 10, 100.0, 0.0), fill("2025-01-10", "A", "SELL", 10, 120.0, 0.0)])
-        t = tax.assess(tax.lots(f), SCHEDULE)["2024-25"]
-        self.assertEqual((t["netLongTermGainInr"], t["taxInr"]), (200.0, 0.0))
-
-    def test_short_term_rate_by_sale_date_across_the_july_2024_change(self):
-        f = pd.DataFrame([fill("2024-05-01", "A", "BUY", 1, 100.0, 0.0), fill("2024-06-03", "A", "SELL", 1, 1100.0, 0.0),
-                          fill("2024-08-01", "B", "BUY", 1, 100.0, 0.0), fill("2024-09-02", "B", "SELL", 1, 1100.0, 0.0)])
-        t = tax.assess(tax.lots(f), SCHEDULE)["2024-25"]
-        self.assertAlmostEqual(t["stcgTaxInr"], 0.15 * 1000 + 0.20 * 1000)
-        self.assertAlmostEqual(t["taxInr"], 350 * 1.04)
-
-    def test_long_term_exempt_before_2018_and_taxed_after(self):
-        old = pd.DataFrame([fill("2016-01-04", "A", "BUY", 1, 100.0, 0.0), fill("2017-08-01", "A", "SELL", 1, 500000.0, 0.0)])
-        self.assertEqual(tax.assess(tax.lots(old), SCHEDULE)["2017-18"]["taxInr"], 0.0)
-        new = pd.DataFrame([fill("2019-01-01", "A", "BUY", 1, 100.0, 0.0), fill("2020-06-01", "A", "SELL", 1, 300100.0, 0.0)])
-        t = tax.assess(tax.lots(new), SCHEDULE)["2020-21"]
-        self.assertAlmostEqual(t["ltcgTaxInr"], 0.10 * (300000 - 100000))
-
-    def test_short_term_loss_offsets_long_term_gain_but_not_the_reverse(self):
-        f = pd.DataFrame([fill("2024-01-02", "L", "BUY", 1, 200000.0, 0.0), fill("2025-02-03", "L", "SELL", 1, 400000.0, 0.0),
-                          fill("2024-11-01", "S", "BUY", 1, 1000.0, 0.0), fill("2025-01-06", "S", "SELL", 1, 500.0, 0.0)])
-        t = tax.assess(tax.lots(f), SCHEDULE)["2024-25"]
-        self.assertAlmostEqual(t["netLongTermGainInr"], 199500.0)
-        self.assertAlmostEqual(t["ltcgTaxInr"], 0.125 * (199500 - 125000))
-        lossy = pd.DataFrame([fill("2024-01-02", "L", "BUY", 1, 200000.0, 0.0), fill("2025-02-03", "L", "SELL", 1, 100000.0, 0.0),
-                              fill("2024-11-01", "S", "BUY", 1, 1000.0, 0.0), fill("2025-01-06", "S", "SELL", 1, 1500.0, 0.0)])
-        self.assertAlmostEqual(tax.assess(tax.lots(lossy), SCHEDULE)["2024-25"]["stcgTaxInr"], 0.20 * 500)  # a long-term loss shelters nothing
-
-    def test_post_tax_curve_steps_down_on_the_last_day_of_the_financial_year(self):
-        days = ["2025-03-27", "2025-03-28", "2025-04-01", "2025-04-02"]
-        nav = pd.DataFrame({"date": days, "nav": [100.0] * 4})
-        post = tax.post_tax_curve(nav, {"2024-25": {"taxInr": 10.0}})
-        self.assertEqual(list(post), [100.0, 90.0, 90.0, 90.0])
-        partial = tax.post_tax_curve(nav, {"2025-26": {"taxInr": 5.0}})  # the year is still running: charged on the last simulated day
-        self.assertEqual(list(partial), [100.0, 100.0, 100.0, 95.0])
 
 
 class SurvProxyTests(unittest.TestCase):

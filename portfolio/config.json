@@ -1,10 +1,15 @@
 {
-  "_comment": "The portfolio's settings. An overlay file named by PORTFOLIO_CONFIG may change any key; an unknown key is refused. home null: PORTFOLIO_HOME, else C:/Portfolio on Windows and ~/.portfolio elsewhere (never inside the repository or OneDrive). Secrets are never here: ANGEL_* come from the environment or the credentials file MARKETDATA_CREDENTIALS names, else marketdata/credentials.env.",
+  "_comment": "The portfolio's settings. An overlay file named by PORTFOLIO_CONFIG may change any key; an unknown key is refused. home null: PORTFOLIO_HOME, else C:/Portfolio on Windows and ~/.portfolio elsewhere (never inside the repository or OneDrive). seedFile and cashFlowsFile null: seed_positions.csv and cash_flows.csv in the home (your own money data, kept out of the repository). mail: where the sync mails its lines (set it in your overlay; SMTP_USER and SMTP_PASSWORD come from the environment). Secrets are never here: ANGEL_* come from the environment or the credentials file MARKETDATA_CREDENTIALS names, else marketdata/credentials.env.",
   "home": null,
-  "seedFile": "app/config/seed_positions.csv",
-  "cashFlowsFile": "app/config/cash_flows.csv",
-  "costsFile": "app/config/costs.json",
-  "mailFile": "app/config/live.json",
+  "seedFile": null,
+  "cashFlowsFile": null,
+  "costsFile": "portfolio/config/costs.json",
+  "mail": {
+    "smtpHost": "<set at deployment>",
+    "smtpPort": 587,
+    "sender": "<set at deployment>",
+    "recipients": []
+  },
   "ignoreSymbols": [],
   "observedQtyFields": ["quantity"],
   "snapshotRetentionDays": 90,

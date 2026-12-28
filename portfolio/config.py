@@ -13,7 +13,9 @@ from portfolio.files import read_json
 PACKAGED = Path(__file__).with_name("config.json")
 REPO = Path(__file__).resolve().parents[1]
 FREE_KEYS = {"_comment"}
-FILES = ("seedFile", "cashFlowsFile", "costsFile", "mailFile")
+FILES = ("seedFile", "cashFlowsFile", "costsFile")
+IN_HOME = {"seedFile": "seed_positions.csv", "cashFlowsFile": "cash_flows.csv"}  # their file in the home when the config leaves them null
+MAIL_KEYS = ("smtpHost", "smtpPort", "sender", "recipients")
 
 
 def _overlay(base: dict, extra: dict, where: str) -> dict:
@@ -86,8 +88,12 @@ def _check(cfg: dict, packaged: dict) -> None:
     if not cfg["observedQtyFields"] or not all(isinstance(f, str) for f in cfg["observedQtyFields"]):
         raise ValueError("config observedQtyFields must name the holdings fields that count, e.g. [\"quantity\"]")
     for key in FILES:
-        if not isinstance(cfg[key], str) or not cfg[key]:
-            raise ValueError(f"config {key} must be a file path")
+        if not (isinstance(cfg[key], str) and cfg[key]) and not (key in IN_HOME and cfg[key] is None):
+            raise ValueError(f"config {key} must be a file path" + (" or null (its file in the home)" if key in IN_HOME else ""))
+    mail = cfg["mail"]
+    if not (isinstance(mail, dict) and set(mail) - FREE_KEYS == set(MAIL_KEYS) and isinstance(mail["recipients"], list)
+            and isinstance(mail["smtpPort"], int) and not isinstance(mail["smtpPort"], bool) and 0 < mail["smtpPort"] < 65536):
+        raise ValueError(f"config mail must hold {', '.join(MAIL_KEYS)} (recipients a list, smtpPort a port number), got {mail!r}")
     _check_segments(cfg["segmentCosts"])
     at = cfg["syncAfter"]
     if not (isinstance(at, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at)):
@@ -98,7 +104,8 @@ def _check(cfg: dict, packaged: dict) -> None:
 
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> dict:
     """The packaged config, overlaid by the file at path, else the one PORTFOLIO_CONFIG names; each error names the file. The
-    file paths come back absolute (relative ones against the repository) and confined (confined()), and home resolved (home())."""
+    file paths come back absolute (relative ones against the repository; a null seedFile or cashFlowsFile is its file in the home) and
+    confined (confined()), and home resolved (home())."""
     env = os.environ if env is None else env
     cfg = packaged = read_json(PACKAGED)
     extra = path if path is not None else env.get("PORTFOLIO_CONFIG")
@@ -112,6 +119,11 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
     cfg["home"] = str(home(cfg, env))
     roots = [REPO, Path(cfg["home"]), *([source.parent] if extra else [])]
     for key in FILES:
+        if cfg[key] is None:
+            cfg[key] = IN_HOME[key]
+            p = Path(cfg["home"]) / cfg[key]
+            cfg[key] = confined(p, roots, f"{source}: config {key}")
+            continue
         p = Path(cfg[key]).expanduser()
         cfg[key] = confined(p if p.is_absolute() else REPO / p, roots, f"{source}: config {key}")
     return cfg

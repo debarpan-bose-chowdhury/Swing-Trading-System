@@ -56,16 +56,16 @@ setx PORTFOLIO_HOME D:\Portfolio
 | Key | Default | Meaning |
 |---|---|---|
 | `home` | null | The record's folder (section 2) |
-| `seedFile` | `app/config/seed_positions.csv` | Holdings you had before the record started; read on the first sync only |
-| `cashFlowsFile` | `app/config/cash_flows.csv` | Opening cash, deposits and withdrawals |
-| `costsFile` | `app/config/costs.json` | The cost model (its `costs` block; the backtest and the live run read the same file) NSE delivery charges come from, and the brokerage, SEBI, GST and DP every segment uses |
+| `seedFile` | null: `seed_positions.csv` in the home | Holdings you had before the record started; read on the first sync only. Your own money data, so it lives outside the repository |
+| `cashFlowsFile` | null: `cash_flows.csv` in the home | Opening cash, deposits and withdrawals (outside the repository, like the seed) |
+| `costsFile` | `portfolio/config/costs.json` | The cost model (its `costs` block; the backtest and the Engine ask `portfolio.api.cost_model` for it) NSE delivery charges come from, and the brokerage, SEBI, GST and DP every segment uses |
 | `segmentCosts` | Angel One's rates of 22 Dec 2026 | What differs for BSE delivery, intraday, futures, options, currency and commodities: exchange charge by exchange, STT or CTT, stamp duty, IPFT, and brokerage `equity` (the costs block's percentage model) or `flat` (₹20 an order). Update `asOf` when you change them |
 | `ignoreSymbols` | [] | Tickers always routed to your own part |
 | `observedQtyFields` | ["quantity"] | Which holdings fields count as held shares |
 | `snapshotRetentionDays`, `backupRetentionDays` | 90, 30 | How long raw replies and backups are kept |
 | `actionGraceDays` | 10 | Calendar days a split or bonus may take to reach Angel One or the store before the sync acts (section 9) |
 | `syncAfter` | "15:45" | The scheduled sync does nothing before this time (IST): the day's tradebook is not final before the close |
-| `mailFile` | `app/config/live.json` | The file whose `mail` block the sync's digest goes to (the app's digest settings) |
+| `mail` | placeholders, no recipients | Where the sync's digest goes: `smtpHost`, `smtpPort`, `sender`, `recipients` (set them in your overlay; `SMTP_USER` and `SMTP_PASSWORD` come from the environment) |
 | `broker` | Angel One settings | Timeouts, retries, call gap and client IP fields; never secrets |
 
 A relative path is read from the repository folder. A file the settings name must be inside the repository, the record's
@@ -85,7 +85,7 @@ starts again with it.
    uv sync --frozen
    uv sync --frozen --project portfolio
    ```
-2. Fill `app/config/seed_positions.csv` with what you held before today (`ticker,qty,entry_date,entry_price`, from contract
+2. Fill `seed_positions.csv` in the home (`PORTFOLIO_HOME`) with what you held before today (`ticker,qty,entry_date,entry_price`, from contract
    notes) and add a `part` column with `own` on the rows that are yours and not the strategy's (default `strategy`). The ticker is the
    NSE symbol as it is today, in capitals (`TCS`, `M&M`, `BAJAJ-AUTO`; Angel One's `TCS-EQ` works too). The record can't take a seed
    back, so the first sync refuses the file, naming the row, and books nothing when the market data store does not know a strategy
@@ -93,7 +93,7 @@ starts again with it.
    and names a date with no trading session (`SEED_DATE`) and an own share the store does not know (`SEED_UNKNOWN`). A holding
    left out comes in as UNSEEDED in your own part at Angel One's average price; move it later if it is the strategy's
    (section 6).
-3. Put one `OPENING` row in `app/config/cash_flows.csv`: the strategy's cash on the first day.
+3. Put one `OPENING` row in `cash_flows.csv` in the home: the strategy's cash on the first day.
 4. If an old risk history exists, move the folders `app\data\risk\state` and `app\data\risk\shadow` out of the risk folder (the
    live run refuses to start while an old `ladder_state.json` from before the record is there). Old `nav_actual.csv` and `nav_shadow.csv` files are no
    longer read: the NAV history is the record's.
@@ -137,7 +137,7 @@ portfolio's own.
 
 The task runs `python -m portfolio sync --scheduled`, which exits 0 before `syncAfter` (15:45), on a non-trading day, on a day
 already synced, and when busy or not ready (the next trigger tries again), so Task Scheduler's result is 1 only for a real
-failure. After a sync that ran it mails its lines to the `mail` block of `mailFile`; a retry that ends with the same status and
+failure. After a sync that ran it mails its lines to the config's `mail` block; a retry that ends with the same status and
 lines (a failure or a partial day that has not changed) is not mailed again. You can also run it by hand:
 
 ```
@@ -155,8 +155,8 @@ name, so add a new row instead. A bad number, date or column is refused naming t
 
 | File | Columns | What it does |
 |---|---|---|
-| `app/config/cash_flows.csv` | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store. A row dated before `OPENING` is refused (the opening cash holds that money). A `WITHDRAWAL` above the strategy's cash, after the day's trades and the file's other rows, is left out with a line and read again next sync |
-| `app/config/seed_positions.csv` | ticker, qty, entry_date, entry_price, part | First sync only |
+| `cash_flows.csv` (in the home) | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store. A row dated before `OPENING` is refused (the opening cash holds that money). A `WITHDRAWAL` above the strategy's cash, after the day's trades and the file's other rows, is left out with a line and read again next sync |
+| `seed_positions.csv` (in the home) | ticker, qty, entry_date, entry_price, part | First sync only |
 | `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves. The date values the shares; one before they were bought is refused |
 | `<home>\inputs\corrections.csv` | trade_id, exit_price, exit_date | Fixes an ESTIMATED trade with the real price and date (trade_id as `journal.csv` shows it; for a short closed at expiry, the buy-back price) |
 | `<home>\inputs\notes.csv` | trade_id, notes, reason, tags | Your notes, shown in `journal.csv`; they change nothing in the record |

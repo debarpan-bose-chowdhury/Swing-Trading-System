@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from backtest import xcheck
-from backtest.engine.evaluation import Holdout
+from backtest.engine.holdout import Holdout
 from tests.backtest.engine.test_runner import Runner
 
 SMALL = [xcheck.Spec("small", top_n=2, lookback=60, skip=5, min_adv_cr=0.0)]
@@ -87,11 +87,11 @@ class XcheckHoldout(Runner):
         self.assertEqual(code, 3)
         self.assertIn("xcheck: ", err)
         self.assertIn("nowhere", err)  # no store there: the message names where it looked
-        with patch.object(xcheck.run, "index_frame", return_value=xcheck.run.pd.DataFrame(columns=["Date"])):
+        with patch.object(xcheck.bt_data, "index_frame", return_value=xcheck.pd.DataFrame(columns=["Date"])):
             code, out, err = self.xcheck()
         self.assertEqual(code, 3)
         self.assertIn("xcheck: no NIFTY 50 index in the market data store", err)
-        with patch.object(xcheck, "first_known", side_effect=xcheck.run.Refused("never gives a known regime")):
+        with patch.object(xcheck, "first_known", side_effect=xcheck.Refused("never gives a known regime")):
             code, out, err = self.xcheck()
         self.assertEqual((code, err), (1, "xcheck: never gives a known regime\n"))
 
