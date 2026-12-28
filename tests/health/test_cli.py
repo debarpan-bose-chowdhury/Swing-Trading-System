@@ -2,7 +2,7 @@
 
 import json
 
-from health import cli
+from health import cli, config
 from tests.health.fakes import Disk, Probe, answer, check, report
 
 
@@ -42,10 +42,12 @@ def test_only_asks_the_named_layers(tmp_path, capsys):
     assert "--only: unknown layer 'nope'" in capsys.readouterr().err
 
 
-def test_a_bad_config_exits_1(tmp_path, capsys):
+def test_a_bad_config_exits_1(tmp_path, capsys, monkeypatch):
     bad = tmp_path / "c.json"
     bad.write_text("{}")
-    assert cli.main(["--config", str(bad)], probe=everyone(), disk=Disk({}), repo=tmp_path) == 1
+    real = config.load
+    monkeypatch.setattr(config, "load", lambda: real(bad))
+    assert cli.main([], probe=everyone(), disk=Disk({}), repo=tmp_path) == 1
     assert capsys.readouterr().err.startswith(f"health: {bad}: missing disk, layers")
 
 

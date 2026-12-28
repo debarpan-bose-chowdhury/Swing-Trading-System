@@ -34,7 +34,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only", action="append", metavar="LAYER", help="ask only this layer (repeatable); the machine check still runs")
     p.add_argument("--interpreter", choices=(OWN, CURRENT), default=OWN,
                    help="own: each layer's own .venv (default); current: this python for every layer (a one-environment image)")
-    p.add_argument("--config", type=Path, default=config.DEFAULT, help="the config file (default health/config.json)")
     p.add_argument("--check", action="store_true", help="the same as check: read the config only")
     sub = p.add_subparsers(dest="command")
     sub.add_parser("check", help="read the config only: no layer asked, no writes")
@@ -53,7 +52,7 @@ def main(argv: Sequence[str] | None = None, *, probe=None, disk=None, repo: Path
         serve()
         return OK
     try:
-        cfg = config.load(args.config)
+        cfg = config.load()
         specs = _pick(cfg.layers, args.only)
     except Refused as e:
         print(f"health: {e}", file=sys.stderr)
