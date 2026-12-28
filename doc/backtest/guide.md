@@ -21,7 +21,7 @@ uv run --project backtest python -m backtest.run --check
 ```
 
 `backtest/pyproject.toml` depends on the root project (editable; it brings duckdb for the market data store) plus numpy, pandas and pyarrow. `run --check` validates
-`backtest/config/backtest.json`, the compat and compare overlays and everything a run checks before it starts (the app configs,
+`backtest/config/backtest.json`, the compare overlays and everything a run checks before it starts (the app configs,
 the strategy, the market data store and its index, and the sessions), says where the holdout starts and whether a Nifty 50 TRI
 is stored. It needs no network and writes nothing; like a run, it exits 3 when the market data store or its index is missing.
 
@@ -150,7 +150,6 @@ Shipped overlays:
 
 | File | What it changes |
 |---|---|
-| `backtest/config/compat.json` | The old engine's behaviour: `engine.compat: true`, `ledger.paise: false`, `ledger.delistGraceSessions: 0`. |
 | `backtest/config/compare/pit_0.json`, `pit_50.json`, `pit_100.json` | Point-in-time universe with a write-off share of 0, 0.5 and 1.0. |
 | `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. |
 | `backtest/config/vol_adjusted_monthly.json` | momentum_rotation on its `vol_adjusted_monthly` settings (monthly 12-1 momentum over volatility, 10 stocks a group, wide stops; the account's limits still apply). |
@@ -315,7 +314,7 @@ starting capital.
 
 Labels say which modelling choices produced the numbers, so two reports can be compared: the holdout state, the universe
 (point-in-time with its residual bias, or today's names "biased upward"), charges at current Angel One rates, tax simplifications
-and whether the tax table is confirmed, the owner's drawdown restart, surveillance, the engine mode (calendar or compat sessions,
+and whether the tax table is confirmed, the owner's drawdown restart, surveillance, the engine (NSE calendar sessions,
 paise rounding, delisting grace, write-off share), the realism models, the day the prices are split-adjusted as of (the store's
 newest day, or for a locked run the day before the holdout start), that windows are cut from one run, the benchmark (TRI or price
 index), that the verdict's tax is not like for like (the verdict line above), "No dividends in the market data store for these
@@ -368,9 +367,8 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 | | `settings` | `"regime_weekly"` | Its settings file: a name in the strategy's `settings/` folder, or a path ending in `.json`. |
 | | `params` | `{}` | Settings changed over the file's, in memory (checked against the strategy's declared settings). |
 | | `label` | `name.settings` | The holdout key, the manifest's `strategy`, the strategy named on the report's second line and part of the run file name. Letters, digits, `.`, `_` and `-`. `--strategy NAME` that changes the strategy drops it; to run a strategy under its own label, set both `name` and `label` in an overlay. |
-| `engine` | `compat` | `false` | `true`: simulate the index's own dates (the old engine); `false`: NSE calendar sessions, a day without an index row uses the previous close (`BENCH_GAP`; warm-up gaps are carried too), more than 5 in a row that reach the run stop it. |
-| `ledger` | `paise` | `true` | Round cash to paise after every fill; `false`: once a session (compat). |
-| | `delistGraceSessions` | `5` | Sessions a held name may go without a row before it is written off; 0 writes off on the first session after the last row (compat). |
+| `ledger` | `paise` | `true` | Round cash to paise after every fill; `false`: once a session (the old engine's rounding). |
+| | `delistGraceSessions` | `5` | Sessions a held name may go without a row before it is written off; 0 writes off on the first session after the last row (the old engine's rule). |
 | | `writeOffShare` | `0.0` | Share of the last close lost when a held name's series ends (0 to 1). |
 | `execution` | `slippage.model` | `"fixed"` | `"fixed"`: the per-bucket bps of the cost model (`app/config/costs.json`); `"sqrt"`: plus `k * sqrt(order value / ADV value)`. |
 | | `slippage.k` | `null` | `{bucket: bps}`, required for every bucket with `"sqrt"`. |
@@ -398,7 +396,7 @@ An overlay may add `strategy.label`, new `stress` periods and a `_note` at any d
 
 | Message or symptom | What to do |
 |---|---|
-| `no benchmark row for <first> to <last>: <n> consecutive trading days, more than BENCHMARK_MAX_GAP (5)` | The stored `^NSEI` index misses more than 5 NSE trading days in a row (shorter gaps are carried with `BENCH_GAP`). `backtest.checks --scan` lists every missing day (`calendar.noIndexRow`). Fill the index through the market data module (`python -m marketdata status` shows what is missing), start after the gap (`--start`), or, for that run only, use the old engine's dates (an overlay with `{"engine": {"compat": true}}`; the report labels it). |
+| `no benchmark row for <first> to <last>: <n> consecutive trading days, more than BENCHMARK_MAX_GAP (5)` | The stored `^NSEI` index misses more than 5 NSE trading days in a row (shorter gaps are carried with `BENCH_GAP`). `backtest.checks --scan` lists every missing day (`calendar.noIndexRow`). Fill the index through the market data module (`python -m marketdata status` shows what is missing), or start after the gap (`--start`). |
 | `the end <date> is on or after the holdout start <date>: the holdout is locked` | Pick an earlier `--end`, or open the holdout (section 6). |
 | `the holdout has already been opened <n> time(s) for strategy '<label>'` | Add `--reopen-holdout "<reason>"`, or run under a new `strategy.label`. |
 | `--open-holdout needs the Nifty 50 TRI: none is stored ...` | Store the TRI first (`python -m marketdata import-tri FILE`, section 2.4), then open the holdout. |

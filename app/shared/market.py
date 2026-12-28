@@ -78,11 +78,6 @@ def bucket_symbols(md: MarketData, rules: dict, asof: str) -> dict[str, list[str
     return md.as_of(asof).universe("live", rules)
 
 
-def caps_date(md: MarketData, asof: str) -> str | None:
-    """The day of the newest market-cap snapshot on or before asof (the day bucket_symbols reads), None when there is none."""
-    return md.as_of(asof).status().newest_stored.get("caps")
-
-
 def _running(st) -> list[str]:
     """One line when an update or backfill is still writing the store (marketdata's Status.running), else none."""
     r = st.running

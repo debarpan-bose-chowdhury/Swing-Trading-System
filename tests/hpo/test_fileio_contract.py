@@ -7,7 +7,7 @@ rule among them (a live process that started after its lock or take-over guard w
 probe, _started, is patched as _running is).
 App, marketdata and portfolio, not hpo.core: a lock or a take-over guard holding no process id and written before the machine last started
 is stale (a live process id is busy even so), and a live lock older than staleAfterHours is named with its age.
-App-only, and tested on app.fileio alone: lock_held, an old-format lock taken over is named by its text (marketdata logs only
+App-only, and tested on app.fileio alone: an old-format lock taken over is named by its text (marketdata logs only
 checked fields, tests/marketdata/test_lock.py), read_json names the file, and a write the destination still refuses reads
 "<path> is open in another program" (marketdata's read_json and refusal message are tested in tests/marketdata/test_files.py).
 The marketdata lock differs from app.fileio's on purpose in three small ways, each on the safe side and tested in
@@ -525,31 +525,6 @@ def test_app_an_old_format_lock_written_before_the_machine_started_is_taken_over
     with caplog.at_level("WARNING", logger="app.fileio"), fileio.exclusive_lock(path):
         pass
     assert [r.getMessage() for r in caplog.records] == [f"took over stale lock {path} of process {named}"]
-
-
-def test_app_lock_held_follows_the_lock(tmp_path, monkeypatch):
-    """lock_held is exclusive_lock's test: a live process id is held even when written before the boot or older than
-    staleAfterHours, unless its process started after the lock was written (a reused id)."""
-    path = tmp_path / ".lock"
-    assert not fileio.lock_held(path)
-    path.write_text(str(os.getppid()), encoding="utf-8")
-    written = time.time() - 7 * 3600
-    os.utime(path, (written, written))
-    monkeypatch.setattr(fileio, "_boot_time", lambda: time.time() - 3600)
-    monkeypatch.setattr(fileio, "_started", lambda pid: written - 60)
-    assert fileio.lock_held(path)
-    monkeypatch.setattr(fileio, "_started", lambda pid: None)
-    assert fileio.lock_held(path)
-    monkeypatch.setattr(fileio, "_started", lambda pid: written + 60)
-    assert not fileio.lock_held(path)
-    monkeypatch.setattr(fileio, "_started", lambda pid: written - 60)
-    path.unlink()
-    with fileio.exclusive_lock(path):
-        assert fileio.lock_held(path)
-    path.write_text(str(dead_pid()), encoding="utf-8")
-    assert not fileio.lock_held(path)
-    path.write_text("not a process id", encoding="utf-8")
-    assert fileio.lock_held(path)
 
 
 def test_app_read_json_names_the_file_in_every_error_and_read_json_inside_refuses_a_file_outside(tmp_path):

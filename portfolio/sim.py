@@ -3,7 +3,7 @@
 The core does the book-keeping; this adapter keeps what only the engine needs beside it: the settled fills in the engine's
 layout (with each sell's book_entry_date), why each fill happened, the session's pending fills, the delisting warnings and the
 pandas book frame strategies read. paise=True books with Rounding.PER_FILL, paise=False with PER_SESSION (the old engine's
-compat profile). A SELL above what is held (pending fills included) is refused, as the old ledger refused it. Every fill, dividend
+rounding). A SELL above what is held (pending fills included) is refused, as the old ledger refused it. Every fill, dividend
 and write-off is checked as a portfolio event, so a price, last close or quantity that is not above 0, or a day that is not an ISO
 date, raises ValueError (the old ledger would have booked it, e.g. turning cash into NaN).
 
@@ -126,7 +126,7 @@ class SimLedger:
         haircut).
 
         The write-off decision uses the series' end (feed.last_date, the last row of the whole series), as the old engine's vanish
-        does: a known look-ahead, kept so compat stays exact, and documented with the engine's known limits.
+        does: a known look-ahead, kept so grace=0 stays equal to it, and documented with the engine's known limits.
 
         With grace > 0, every held name that has no row on asof and is not written off this session stays in the book (valued at its
         last close) and is listed in self.warnings as DELIST_GRACE:<ticker>, whether its series ended or resumes later.

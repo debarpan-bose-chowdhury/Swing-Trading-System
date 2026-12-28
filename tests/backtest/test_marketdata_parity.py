@@ -3,7 +3,7 @@ with a split and a dividend in every stock is written through marketdata; the sa
 it: prices split-adjusted, AdjClose split- and dividend-adjusted) went through the old app/data stores and the old loader
 (tests/backtest/old_loader.py, deleted with the old ticker pipeline at cleanup), whose PitData was frozen in fixtures/frozen/old_loader_pit.json
 (buckets, data hash, and each frame's columns, dtypes, length, first and last row and content hash). backtest.data.load_pit gives the
-same. The compat engine reads nothing else, so its run on load_pit's data is the run it made on the old loader's (the dividends, built
+same. The engine reads nothing else, so its run on load_pit's data is the run it made on the old loader's (the dividends, built
 here by hand, are compared too). Also: a locked run's cut, made by load_pit, load_dividends and load_tri, holds nothing on or after
 the holdout start, and a split or dividend dated on or after it changes nothing in it, on fake data (the real holdout is never read)."""
 
