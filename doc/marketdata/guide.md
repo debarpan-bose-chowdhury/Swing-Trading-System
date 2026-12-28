@@ -308,10 +308,11 @@ the source. A source whose credentials are not set is left out with one run-log 
    the ports it can serve (`marketdata\core\ports.py`). Make its calls through `providers\http.py`'s `HttpClient`, which paces
    them, counts rate limits for the breaker and logs each call.
 2. **Register it**: add the name to `SOURCE_NAMES` in `marketdata\config.py`, and a `limits.<name>` block (calls a second,
-   minimum gap, rows and symbols a call, history start, hourly budget) to `marketdata\config.json`.
+   minimum gap, symbols a call, history start, hourly budget) to `marketdata\config.json`.
 3. **Build it** in `config.build_sources`, next to the others. Leave it out when its credentials are not set.
 4. **Test it offline**: write `tests\marketdata\test_<name>.py` that calls `tests\marketdata\contract.py`'s `check_<port>` for
-   each port it claims, on recorded answers under `tests\marketdata\fixtures\`. No test opens a socket.
+   each port it claims, on recorded answers under `tests\marketdata\fixtures\`. No test opens a socket. `SymbolChanges` and
+   `ContractMaster` have no `check_` function yet: test those ports' answers in the provider's own test.
 5. **Use it**: add its name to the data sets' orders (section above), run `md verify --sources <name>,...` to measure it, and
    `md status` to see the order.
 
@@ -320,7 +321,8 @@ Futures and options take the same steps plus two config blocks; see architecture
 ## 12. For code that reads the store
 
 - Open it with `MarketData.open()` (`marketdata\api.py`). The app goes through `app\shared\market.py`, the backtest through
-  `backtest\data.py`.
+  `backtest\data.py`, the portfolio through `portfolio\adapters\marketdata.py` and the risk manager through
+  `risk\adapters\marketdata.py`; `backtest\surv_proxy.py` opens it itself.
 - A `MarketData` holds no connection between calls, so it can stay open while the update writes.
 - **`with md.reading():` is for seconds, not hours.** It holds one read connection across a block of calls, and the update
   waits while it is held. Use it to batch a loop of small reads, never around a long computation.

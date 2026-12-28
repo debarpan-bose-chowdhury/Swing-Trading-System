@@ -22,7 +22,7 @@ list with symbol history, market caps, the trading calendar, NSE's surveillance 
 | `marketdata/core/` | Pure logic: models, ports, adjustment, validation, calendar, symbol links, universe ranking. | The standard library, pandas, numpy and `marketdata.core` only. |
 | `marketdata/providers/` | One module per source. Each implements only the ports it can serve. `http.py` is the shared HTTP client. | `marketdata` |
 | `marketdata/storage/` | `duckdb_store.py` and `migrations.py` (the only code that knows DuckDB), `schema.sql` and its migration files, the writer lock. | `marketdata` |
-| `marketdata/services/` | The update, the backfill, routing and failover, rate limits, the source test (`compare.py`), the schedule helper, the mailer. | `marketdata` |
+| `marketdata/services/` | The update, the backfill, routing and failover, rate limits, the source test (`compare.py`), the corporate-action recheck, the schedule helper, the mailer. | `marketdata`, and `news.api` (the sibling `news` package; ADR 0005) |
 | `marketdata/read/` | The read side behind the API: sessions, factor caches, views, status. It loads no provider. | `marketdata` |
 | `marketdata/api.py` | `MarketData`, the read API. | `marketdata` |
 | `marketdata/cli.py` | `python -m marketdata <command>`. | `marketdata` |
@@ -31,8 +31,12 @@ list with symbol history, market caps, the trading calendar, NSE's surveillance 
 `marketdata/` imports nothing from `app`, `backtest` or `hpo`. `tests/marketdata/test_boundary.py` fails if it does, or if a
 core module imports anything beyond its list.
 
-Consumers reach the module through two thin adapters: `app/shared/market.py` for the live stages and `backtest/data.py` for
-the backtest and HPO.
+Consumers reach the module through thin adapters: `app/shared/market.py` for the live stages, `backtest/data.py` for the
+backtest and HPO, `portfolio/adapters/marketdata.py` for the portfolio and `risk/adapters/marketdata.py` for the risk manager.
+`backtest/surv_proxy.py` opens `MarketData` itself.
+
+`marketdata/services/` imports the sibling `news` package (`news.api`) to check price-only splits and large moves (section 3).
+`news/` sits beside `marketdata/` at the repo root and in `Dockerfile.market`; `marketdata/pyproject.toml` does not list it.
 
 ## 3. Ports
 
@@ -73,6 +77,16 @@ point-in-time read sees half an event. A backup source answering while the prima
 is down only adds groups the store lacks, so it never rewrites the primary's. When one source gives two different actions of one
 kind for a stock-day, the store keeps the first and logs an `action_conflict` issue; `verify` reads a source the same way and
 notes it.
+
+A split only the price series shows (source `tape`) is a guess: a 33% crash looks like a 1.5 split. `vet()` (`services/actions.py`)
+keeps one only when a source lists it, the news (`news.api.verify`, [doc/news/architecture.md](../news/architecture.md)) confirms
+it, or it is 2.5 times or more (`SURE`) and nobody calls the move a crash (a rally, for a consolidation); a demerger the news
+confirms is stored as a demerger instead. The backfill asks the news only about shares that traded Rs 1 crore (`LIQUID_INR`) on
+the day. The update's `explain_moves()` also asks the news about each one-day close move beyond `1 / (1 - minMove)` (`TAPE_RULES`,
+`minMove` 0.30: a fall of more than 30%) of a share that traded Rs 1 crore, when no action explains it, and stores the demerger,
+or the split or bonus of a usual ratio, that the news confirms; each move asked about is a run note. `recheck-actions`
+(`services/recheck.py`) applies these rules to a store filled before them, and `add-action` stores an action no source gave
+(source `owner`, which no source replaces); guide.md, section 8a.
 
 ## 4. Routing and failover
 
@@ -170,7 +184,8 @@ store behind the newest migration refuses with "run python -m marketdata update 
 
 ### One writer, many readers
 
-- **Writer lock.** The update, the backfill, `verify`, `import-tri` and `clear-refusal` take `<home>/writer.lock`, which holds
+- **Writer lock.** The update, the backfill, `verify`, `import-tri`, `clear-refusal`, `recheck-actions` and `add-action` take
+  `<home>/writer.lock`, which holds
   the writer's process id from the moment it exists: the id is written and fsynced to a temporary file beside it, which is then
   linked (renamed on Windows) to the lock's name, and that fails when the lock exists. A run killed while taking it leaves at
   most that temporary file, which the next run to take the lock removes, never an empty lock (QA, 23 Dec 2026). It follows the
@@ -244,7 +259,8 @@ fetches every session since.
 calendar → symbol changes (NSE's symbol-change file once a week, run mark `symbolChanges`, and the manual map) → stock bars,
 one day at a time (each day's instrument list, listings, delistings and renames with its bars; for the newest session, NSE's
 listing file and the stocks only the day's file names, as the listing file has no ETFs) →
-sample check → instruments (today's list) → market caps → index bars → corporate actions → surveillance lists → TRI →
+sample check → instruments (today's list) → market caps → index bars → corporate actions (checked with the news, section 3) →
+surveillance lists → TRI →
 futures and options → health summary (and mail, when set).
 
 Each step commits on its own. A failed step is an `issues` row; the run goes on with the next step, and the next run tries the
@@ -282,6 +298,10 @@ first fill on Beast downloads only what is missing. Until a backfill has covered
 Every backfill fetches the symbol-change file first, before any day is stored, so a day that still shows an old symbol already
 knows its rename. When the download fails it reads the cached copy, else `nseFiles.symbolChangeCopy` (default
 `backtest/data/bhav/samples/symbolchange.csv`, where the old backtest's `--probe-symbolchange` saved it), with a note.
+After the calendar, step `specialSessions` adds the sessions of the range in `SPECIAL_SESSIONS` (`core/calendar.py`), the
+hand-kept list of weekend and holiday sessions NSE's holiday list lacks (Budget days, Muhurat); only a backfill adds them, as it
+then fetches their prices. After the index bars, step `inferredHolidays` stores as holidays the weekdays before 2011, which no
+source lists, that no day file and no index file had a bar for while the next session had.
 
 ## 9. Adding derivatives
 
@@ -374,6 +394,6 @@ SOLID:
   delistings and a step that stores them.
 - **The containers read the store over a Docker Desktop bind mount.** On Beast the live container reads
   `MARKETDATA_HOME` through a bind mount (`-v C:\MarketData:/data/marketdata`) while the native Windows writer writes the same
-  file. Whether DuckDB's file lock crosses that share (Windows host, Linux VM) is untested; the README calls the mount a step
-  still to try. Until it is tried, treat a container read during a write as a known race: the running mark and the
+  file. Whether DuckDB's file lock crosses that share (Windows host, Linux VM) is untested; the README's live `docker run`
+  gives the mount with no note on this. Until it is tried, treat a container read during a write as a known race: the running mark and the
   generation counter still apply, but a reader may not be stopped by the writer's lock.

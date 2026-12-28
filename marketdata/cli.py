@@ -17,13 +17,14 @@
 Exit codes: 0 ok, 1 failed (or a usage error), 2 busy (another writer holds the store), 3 behind or missing (the newest final session
 is not stored, the history needs a backfill, or there is no store yet). update --scheduled turns 2 and 3 into 0 (services.schedule).
 
-update, backfill, verify, import-tri and clear-refusal append to <home>/logs/marketdata_<command>_<IST date>.log (marketdata.runlog),
-since Task Scheduler keeps no output of a scheduled run: the start, the progress the run logs, its summary, the real exit code (and the
-0 Task Scheduler was told instead), the traceback of anything that failed and a config or credentials file that failed to load. The
-console gets one line per record and per error. check, status, schedule and a refused command write no log and create no home; for
-them (and for a run whose log can't be opened) the traceback of an unexpected error follows its one line on stderr, so it is never
-lost. clear-refusal and import-tri are maintenance writes: they never count as the last run, and on a home with no store they create
-none and log nothing (exit 3: backfill first).
+update, backfill, verify, import-tri, clear-refusal, recheck-actions and add-action append to
+<home>/logs/marketdata_<command>_<IST date>.log (marketdata.runlog), since Task Scheduler keeps no output of a scheduled run: the
+start, the progress the run logs, its summary, the real exit code (and the 0 Task Scheduler was told instead), the traceback of
+anything that failed and a config or credentials file that failed to load. The console gets one line per record and per error.
+check, status, schedule and a refused command write no log and create no home; for them (and for a run whose log can't be opened)
+the traceback of an unexpected error follows its one line on stderr, so it is never lost. clear-refusal, import-tri, recheck-actions
+and add-action are maintenance writes: they never count as the last run, and on a home with no store they create none and log
+nothing (exit 3: backfill first).
 
 The environment is config.load_env(): the process environment, with the SmartAPI and SMTP secrets it leaves unset read from the
 git-ignored marketdata/credentials.env (or the file MARKETDATA_CREDENTIALS names). Secret values are never printed or logged: status

@@ -7,6 +7,13 @@ Date: 2026-12-14
 Accepted (Deba, 14 Dec 2026). Decided: Deba ("a standalone module like `hpo/` and the backtest engine, usable anywhere market
 data is needed"; on 15 Dec, during the team review, that it stays fully standalone).
 
+Amended (27 Dec 2026, docs audit): the portfolio (`portfolio/adapters/marketdata.py`) and the risk manager
+(`risk/adapters/marketdata.py`) are consumers too, and `backtest/surv_proxy.py` opens `MarketData` itself. Since 25 Dec 2026
+`marketdata/services/` (`run.py`, `actions.py`, `recheck.py`) imports the sibling `news` package through `news.api` to check
+price-only splits and large moves (ADR 0007, news ADR 0002). `news/` is installed beside `marketdata/` (the repo root,
+`Dockerfile.market`); `marketdata/pyproject.toml` does not declare it, so marketdata alone, outside this repo, no longer runs
+the update, the backfill or `recheck-actions`.
+
 ## Context
 
 The data code was spread over `app/` and `backtest/`, with the same NSE client and parsers twice. Deba wants one module that
