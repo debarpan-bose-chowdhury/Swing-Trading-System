@@ -15,7 +15,6 @@ import pandas as pd
 from strategy_sdk import api
 from strategy_sdk.core.context import SessionContext
 from strategy_sdk.files import write_text_atomic
-from strategy_sdk.template import TEMPLATE
 
 CODES = {"ok": 0, "degraded": 0, "unknown": 3, "failed": 1}
 ORDER = ("ok", "degraded", "unknown", "failed")
@@ -64,7 +63,7 @@ def _template_loads() -> dict:
 
 def _write_template(home: Path):  # noqa: ANN202 - strategy_sdk.loader.Loaded
     (home / "health_sample").mkdir()
-    write_text_atomic(home / "health_sample" / "strategy.py", TEMPLATE.format(name="health_sample", class_name="HealthSample"))
+    write_text_atomic(home / "health_sample" / "strategy.py", api.dry_run_world("health_sample")[3])
     return api.load("health_sample", home, {"lookback_days": 63, "top_n": 2})
 
 
