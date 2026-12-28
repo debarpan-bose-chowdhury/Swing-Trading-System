@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pandas as pd
 
-from app.live import shadow
-from app.shared import record
+from app.adapters import record
+from app.services import shadow
 from marketdata.core.models import Action
 from portfolio.core import charges as charge_model
 from tests.app.daily_helpers import DailyEnv, settings

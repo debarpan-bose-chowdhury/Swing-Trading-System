@@ -4,7 +4,7 @@ import unittest
 
 import pandas as pd
 
-from app.shared import record
+from app.adapters import record
 from portfolio.core import charges as charge_model
 from portfolio.core.valuation import nav_row
 from tests.app.live_helpers import Env

@@ -21,4 +21,4 @@ record portfolio `shadow`, its own index and drawdown cap). Paper strategies are
 ## Consequences
 
 - The shadow can get risk sells of its own (its drawdown differs from the live book's when Deba skips a signal).
-- If Deba prefers a shadow with no limits, it is a one-place change in `app/live/run.py` and this record changes.
+- If Deba prefers a shadow with no limits, it is a one-place change in `app/services/run.py` and this record changes.

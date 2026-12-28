@@ -8,7 +8,7 @@ Accepted (Deba, 22 Dec 2026, from the PR 37 review: "Implement 1 to 5", point 5,
 differs from the first wording he confirmed as "Live run records it").
 
 Amended (27 Dec 2026, docs audit): a paper portfolio is named `paper-<label>`, the label being `<strategy>.<settings file>`
-(such as `paper-momentum_rotation.vol_adjusted_monthly`, `app/live/run.py`). The live run now calls `go_live` for the live
+(such as `paper-momentum_rotation.vol_adjusted_monthly`, `app/services/run.py`). The live run now calls `go_live` for the live
 portfolio and for each paper portfolio, so a go-live is recorded.
 
 ## Context

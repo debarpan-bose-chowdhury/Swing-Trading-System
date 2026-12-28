@@ -27,14 +27,14 @@ def test_each_suite_runs_in_its_project_with_coverage_into_one_data_set(tmp_path
     cmd = regression.command(regression.SUITES[1], rc)
     assert cmd[:6] == ["uv", "run", "--frozen", "--no-sync", "--project", "portfolio"]
     assert cmd[7:9] == ["-c", "portfolio/pyproject.toml"] and "--cov" in cmd and f"--cov-config={rc}" in cmd and "--cov-append" in cmd
-    assert "--project" not in regression.command(regression.SUITES[0], rc)
+    assert regression.command(regression.SUITES[0], rc)[4:9] == ["--project", "app", "pytest", "-c", "app/pyproject.toml"]  # the Engine's own env
 
 
 def test_files_count_for_their_package_and_the_sample_copy_for_examples(tmp_path):
     sample = tmp_path / "sample"
     copy = sample / "strategies" / "momentum_rotation" / "strategy.py"
     report = {"files": {
-        "app/live/run.py": {"summary": {"covered_lines": 90, "num_statements": 100, "covered_branches": 8, "num_branches": 10}},
+        "app/services/run.py": {"summary": {"covered_lines": 90, "num_statements": 100, "covered_branches": 8, "num_branches": 10}},
         str(REPO / "app" / "cli.py"): {"summary": {"covered_lines": 10, "num_statements": 10}},
         "examples/momentum_rotation/book.py": {"summary": {"covered_lines": 19, "num_statements": 20}},
         str(copy): {"summary": {"covered_lines": 1, "num_statements": 1}},

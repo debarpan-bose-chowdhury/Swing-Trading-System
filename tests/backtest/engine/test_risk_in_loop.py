@@ -290,6 +290,7 @@ class AccountOption(Engine):
         shutil.copytree(REPO / "backtest/config", "backtest/config")  # backtest.json at its path from the repo root
         Path("app/config").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "app/config/live.json", "app/config/live.json")  # the hash holds what a run reads of live.json
+        shutil.copy(REPO / "app/config/engine.json", "app/config/engine.json")  # and of engine.json
         shutil.copy(REPO / "app/config/costs.json", "app/config/costs.json")  # and the cost model
         Path("acct").mkdir()
         halted = Path("acct/halted.json")

@@ -39,7 +39,7 @@ history, market caps, the trading calendar, NSE's surveillance lists and the Nif
 in `MARKETDATA_HOME`, a folder outside OneDrive and outside the repo (default `C:\MarketData` on Windows). Each data set has
 an ordered list of sources (NSE's day files and site, Angel One SmartAPI read only, Yahoo, niftyindices.com) with failover.
 The strategies, the live stage, the risk manager, the backtest and HPO read it through one read API (`marketdata.api.MarketData`, via
-`app/shared/market.py` and `backtest/data.py`); none of them fetches market data itself. It imports nothing from `app/`.
+`app/adapters/market.py` and `backtest/data.py`); none of them fetches market data itself. It imports nothing from `app/`.
 
 Guide: `doc/marketdata/guide.md`; design: `doc/marketdata/architecture.md` and `doc/marketdata/adr/`. Run every command from
 the repo root as `uv run --project marketdata python -m marketdata <command>`:
@@ -99,12 +99,12 @@ at log-on). The
 tradebook only holds the current day, so a day the PC is off all evening is recovered by the holdings check as an ESTIMATED
 sale you correct in `<home>\inputs\corrections.csv`.
 
-### Live stage and risk manager (daily and weekly signals)
+### The Engine and the risk manager (daily and weekly signals)
 
-The live stage (`app/live/`) runs, once a trading day, the one live strategy that `account.json` names (with its settings file),
+The Engine (`app/`, its own environment: guide `doc/app/guide.md`, design `doc/app/architecture.md` and `doc/app/adr/`) runs, once a trading day, the one live strategy that `account.json` names (with its settings file),
 and each paper strategy, through the Strategy SDK on the portfolio record; each strategy decides on its own schedule. It writes
-`app/data/risk/signals/signals_{asOf}.json` (what to buy or sell, how many shares and why, with each stock's trail) and the day's
-page `app/data/risk/reports/report_{asOf}.html`. Every order goes through the risk
+`<ENGINE_HOME>\signals\signals_{asOf}.json` (what to buy or sell, how many shares and why, with each stock's trail) and the day's
+page `<ENGINE_HOME>\reports\report_{asOf}.html` (`ENGINE_HOME`: a folder outside the repository and OneDrive, `setx ENGINE_HOME C:\Engine`). Every order goes through the risk
 manager (`risk/`, its own uv project: guide `doc/risk/guide.md`, design `doc/risk/architecture.md` and `doc/risk/adr/`), which
 checks it against the limits in your `account.json` and approves, trims or refuses it, and adds sells of its own (a stock on an
 exit list, too much invested after a drawdown) even when the strategy wanted to buy or hold. **Signals only**: nothing places
@@ -119,12 +119,11 @@ is in force (guide section 7).
 
 | Stage | Command | When | What it does |
 |---|---|---|---|
-| Surveillance | `python -m app.live.surveillance` | Mon-Fri 20:15 IST, hourly retry until 22:15 | Reports the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds the day's lists (the 20:30 market data update fetches them). A gate (exit 3) until then: the 20:15 try runs before the 20:30 update and waits, and the 21:15 or 22:15 retry reports. Lists the update stores after 22:15 are not reported that day (Run reads the lists from the store itself, but its gate does not wait for them: a Run that goes ahead before they are stored uses the newest older lists, and the risk manager blocks new buys once they are older than `surveillance.maxListAgeDays`) |
-| Run | `python -m app.live.run` | Mon-Thu 21:45 IST, hourly retry until 08:00 next day; Fri 21:45 until Mon 08:00 | The accepted account first (else exit 1, `ACCOUNT_NOT_ACCEPTED`); gate (the store holds asOf's final session and no update is writing it, `^NSEI` row, the portfolio sync succeeded for asOf, at most 10% rows missing); for the live portfolio, the shadow and each paper strategy: the strategy decides (SDK session, checks, trail), the risk manager reviews, the signal file (schema 3) and the record's orders and NAV row; the day's HTML page; backups |
-| Evaluate | `python -m app.report.evaluate` | Mon-Thu 22:30 IST, hourly retry until 08:00 next day; Fri 22:30 until Mon 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
-| Probe | `python -m app.live.probe --check-nse` | Manual, when the stored lists look wrong | Diagnostic only: fetches NSE's list pages and prints file locations and column names (never cookies), to show what NSE serves today |
+| Surveillance | `python -m app surveillance` | Mon-Fri 20:15 IST, hourly retry until 22:15 | Reports the day's ASM, GSM, trade-for-trade and price-band counts once the market data store holds the day's lists (the 20:30 market data update fetches them). A gate (exit 3) until then: the 20:15 try runs before the 20:30 update and waits, and the 21:15 or 22:15 retry reports. Lists the update stores after 22:15 are not reported that day (Run reads the lists from the store itself, but its gate does not wait for them: a Run that goes ahead before they are stored uses the newest older lists, and the risk manager blocks new buys once they are older than `surveillance.maxListAgeDays`) |
+| Run | `python -m app run` | Mon-Thu 21:45 IST, hourly retry until 08:00 next day; Fri 21:45 until Mon 08:00 | The accepted account first (else exit 1, `ACCOUNT_NOT_ACCEPTED`); gate (the store holds asOf's final session and no update is writing it, `^NSEI` row, the portfolio sync succeeded for asOf, at most 10% rows missing); for the live portfolio, the shadow and each paper strategy: the strategy decides (SDK session, checks, trail), the risk manager reviews, the signal file (schema 3) and the record's orders and NAV row; the day's HTML page; backups |
+| Evaluate | `python -m app evaluate` | Mon-Thu 22:30 IST, hourly retry until 08:00 next day; Fri 22:30 until Mon 08:00 | Verifies the NAV rows, appends `nav/positions_daily.csv`; on Fridays writes `reports/stats_{date}.json` and `reports/tax_{FY}.json`; digest. Never changes signals or state |
 
-Surveillance, Run and Evaluate accept `--check` (config and imports, no network, no writes; Run also reads the portfolio's `cash_flows.csv`); Probe always needs `--check-nse` (`--check` alone is a usage error, exit 1). Exit codes and their operator actions: CLAUDE.md,
+Surveillance, Run and Evaluate accept `--check` (config and imports, no network, no writes; Run also reads the portfolio's `cash_flows.csv`); `python -m app check` runs all three, `python -m app status` shows how the last runs ended. Exit codes and their operator actions: CLAUDE.md,
 [Exit codes](CLAUDE.md#exit-codes). A gate not met sends no email until the final attempt, which becomes a failed run "no signals for {asOf}".
 A signal file is written once; a rerun for the same asOf is a no-op unless `--force`, which renames the old file
 `signals_{asOf}.superseded_{time}.json`. Nothing is ever liquidated because of a technical fault.
@@ -142,33 +141,33 @@ What the rules do:
   slippage and charges), under the same limits, so the Friday report can show the tracking gap; each paper strategy named in
   account.json runs on its own record portfolio from its own start capital and is never traded.
 
-Configuration: the strategies in `STRATEGY_HOME` and the account's limits in `RISK_HOME` (above); the live stage's own settings (gate, shadow,
-evaluator, signal retention, tax rates, folders, mail) in `app/config/live.json`. Cash comes from the portfolio record, whose sync reads
+Configuration: the strategies in `STRATEGY_HOME` and the account's limits in `RISK_HOME` (above); the Engine's own settings (gate, shadow,
+signal retention, the run lock, the files it reads) in `app/config/engine.json`; the evaluator, tax rates and mail in `app/config/live.json`. Cash comes from the portfolio record, whose sync reads
 `app/config/cash_flows.csv` (`date,type,amount_inr,note`; one `OPENING` row with the strategy's cash, then deposits and
 withdrawals; dividends come from the market data store; you edit it, nothing writes it). `costs.json` (the cost model,
 read-only) and `config.json` (the cap bucket rules) are shared. Reads the market data store and the strategies read-only,
 records its orders and NAV rows in the portfolio record and its reviews in `RISK_HOME\risk.sqlite`, and writes only
-`app/data/risk/` (`signals/`, `state/`, `nav/`, `shadow/`, `paper/`, `reports/`, `backup/`, `risk_status.json`, `.lock`) and each
+`ENGINE_HOME` (`signals/`, `state/`, `nav/`, `shadow/`, `paper/`, `reports/`, `backup/`, `logs/`, `risk_status.json`, `.lock`) and each
 portfolio's strategy memory in `STRATEGY_HOME\_state`.
 Read `risk_status.json` first if you consume the signals; a `.lock` file means a run is in progress; a file whose `executionDate` has
 passed is history, not an instruction. Only the SMTP variables are needed:
 
 ```powershell
 docker run --rm `
-  -v C:\ProgramData\ticker-pipeline\data:/app/app/data `
+  -v C:\Engine:/data/engine -e ENGINE_HOME=/data/engine `
   -v C:\ProgramData\ticker-pipeline\config:/app/app/config `
   -v C:\MarketData:/data/marketdata -e MARKETDATA_HOME=/data/marketdata `
   -v C:\Portfolio:/data/portfolio -e PORTFOLIO_HOME=/data/portfolio `
   -v C:\Risk:/data/risk -e RISK_HOME=/data/risk `
   -v C:\Strategies:/data/strategies `
   --env-file C:\ProgramData\ticker-pipeline\secrets\analyst.env `
-  ghcr.io/debarpan-bose-chowdhury/swing-trading-live:latest python -m app.live.run
+  ghcr.io/debarpan-bose-chowdhury/swing-trading-live:latest python -m app run
 ```
 
 A config folder deployed before the Strategy SDK needs `costs.json` and the new `live.json` keys first (`doc/LOCAL_SETUP.md`,
 section 6, "Upgrading a deployed config folder").
 
-Task Scheduler triggers: Surveillance Mon-Fri 20:15 repeated every 60 minutes for 2 hours; Run Mon-Thu 21:45 repeated every 60
+The Engine's Task Scheduler tasks (`python -m app schedule --install`, once; `--show`, `--remove`): Surveillance Mon-Fri 20:15 repeated every 60 minutes for 2 hours; Run Mon-Thu 21:45 repeated every 60
 minutes for 10.25 hours and Friday 21:45 for 58.25 hours; Evaluate Mon-Thu 22:30 repeated every 60 minutes for 9.5 hours and Friday 22:30
 for 57.5 hours (until Monday 08:00, like Run, so a Friday that is not ready reaches its last attempt); none starts
 a new instance while one runs. Daily order: portfolio sync 16:30 (then every 30 minutes until 23:30, once more at 23:58, at start-up and at log-on), market data update 20:30 (then every 30 minutes until 23:30, at start-up
@@ -177,7 +176,7 @@ reports), Run 21:45, Evaluate 22:30; you place the orders at the next open. Ever
 store, so an update that runs late only delays them.
 
 **Live go-live checklist:** fill `cash_flows.csv` with the OPENING row (and any later flows) before the first portfolio sync; set
-`RISK_HOME` and `STRATEGY_HOME`, put the strategies in `STRATEGY_HOME`, write `account.json` and run `python -m risk accept` (`doc/risk/guide.md` sections 3 to 7);
+`ENGINE_HOME`, `RISK_HOME` and `STRATEGY_HOME`, put the strategies in `STRATEGY_HOME`, write `account.json` and run `python -m risk accept` (`doc/risk/guide.md` sections 3 to 7);
 compare the drawdown rules on history before choosing their numbers (`doc/backtest/guide.md` section 5.1); set
 `evaluator.riskFreeRatePct`, the tax rates (confirm with your CA) and the SMTP values; check with `python -m marketdata status`
 that the store holds the calendar and the surveillance lists; finish the portfolio sync go-live checklist; back up the host folder
@@ -218,8 +217,8 @@ Tunes a strategy's settings on the backtest engine, keeping every try in `hpo/tr
 
 `Dockerfile` builds the HTTPS service image; `Dockerfile.market` builds the market data image (default command
 `python -m marketdata update`, store in `MARKETDATA_HOME=/data/marketdata`, a volume at deployment); `Dockerfile.live` builds the live image (default command
-`python -m app.live.run`, no broker secrets; strategies mounted at `STRATEGY_HOME=/data/strategies`); `Dockerfile.portfolio`
-builds the portfolio image (`python -m portfolio`). The service image starts the HTTPS service. Mount a directory containing `cert.pem` and
+`python -m app run`, no broker secrets; strategies mounted at `STRATEGY_HOME=/data/strategies`); `Dockerfile.portfolio`
+builds the portfolio image (`python -m portfolio`). The service image starts the HTTPS service (`python -m app serve`). Mount a directory containing `cert.pem` and
 `key.pem`, and pass their paths into the container:
 
 ```bash
@@ -248,17 +247,16 @@ retries (5, against production's 3).
 - `app/__main__.py`: HTTPS server and `/health` endpoint.
 - `marketdata/`: market data module (its own `pyproject.toml`; `core/`, `providers/`, `storage/`, `services/`, `read/`, `api.py`, `cli.py`, `config.json`).
 - `news/`: the news layer (its own `pyproject.toml`; `core/` pure rules, `adapters/` NSE and Google News, `api.py`, `cli.py`): says whether a price move was a split, bonus, demerger, crash or rally.
-- `app/shared/`: code the live stage and the reports share (`market` reads the store, `record` reads and writes the portfolio record, `fills` the fill rule the shadow and the backtest broker share, `clock`, `files`, `http`, `mailer`).
 - `portfolio/`: the portfolio record (`core/` pure model, `store/`, `adapters/` for Angel One, the market data store and the cost model, `services/` sync, inputs and exports, `api.py`, `sim.py`, `cli.py`, `config.json`).
 - `strategy_sdk/`: the Strategy SDK (its own `pyproject.toml`; `core/` blocks, checks and trail, `loader.py`, `api.py`, `cli.py`, `template.py`). `examples/momentum_rotation/`: the sample strategy (not part of the SDK).
-- `app/live/`: the live stage (`run`, `surveillance`, `probe`; `shadow`, `signal`, `market_port`, shared `common`; `guard` runs the run in a second process, `session` and `strategy_process` run each strategy in its own process, `processes` ends a child with its parent). `app/report/`: reporting (`evaluate`, `evaluator`, `tax`, `daily`: the day's HTML page).
+- `app/`: the Engine (its own `pyproject.toml`; `__main__.py` the command line, `api.py`, `core/` pure rules (clock, ENGINE_HOME, the retry window), `services/` the day (`run`, `surveillance`, `shadow`, `signal`, `guard`, `stage`, `common`), `adapters/` its way out (`market`, `market_port`, `record`, `session` and `strategy_process` run each strategy in its own walled process, `processes`, `page` the day's HTML page, `mailer`, `schedule` its Windows tasks), `server.py` the optional HTTPS `/health`). `app/report/`: the evaluation (`evaluate`, `evaluator`, `tax`) until the Evaluator layer.
 - `risk/`: the risk manager (its own `pyproject.toml`; `core/` pure review, `store/`, `adapters/`, `api.py`, `cli.py`).
-- `app/config/`: `config.json` (the cap bucket rules), `costs.json` (the cost model), `live.json`, and the portfolio's `seed_positions.csv` and `cash_flows.csv`.
-- `app/data/`: live stage output (`risk/`, `logs/`); git-ignored. Market data lives in `MARKETDATA_HOME`, outside the repo.
+- `app/config/`: `config.json` (the cap bucket rules), `costs.json` (the cost model), `engine.json`, `live.json`, and the portfolio's `seed_positions.csv` and `cash_flows.csv`.
+- The Engine's output lives in `ENGINE_HOME`, market data in `MARKETDATA_HOME`, both outside the repo.
 - `backtest/`: backtest engine (sibling project with its own `pyproject.toml`; config in `backtest/config/`, output in `backtest/data/`, git-ignored).
 - `hpo/`: hyperparameter optimisation on the backtest engine (sibling project; studies in `hpo/studies/`, the try ledger `hpo/tries.json`, output in `hpo/data/`, git-ignored).
-- `doc/`: one folder per component (`doc/marketdata/`, `doc/news/`, `doc/portfolio/`, `doc/risk/`, `doc/strategy_sdk/`, `doc/backtest/`, `doc/hpo/`), the setup guide and `doc/CONVENTIONS.md`.
-- `tests/app/`: unit tests for the HTTP service, `app/shared`, the live stage and the reports (NSE and the broker are always faked).
+- `doc/`: one folder per component (`doc/app/`, `doc/marketdata/`, `doc/news/`, `doc/portfolio/`, `doc/risk/`, `doc/strategy_sdk/`, `doc/backtest/`, `doc/hpo/`), the setup guide and `doc/CONVENTIONS.md`.
+- `tests/app/`: unit tests for the Engine, its HTTP service and the reports (NSE and the broker are always faked).
 - `tests/marketdata/`: offline tests for `marketdata/` (every source is faked). `tests/portfolio/`: offline tests for `portfolio/` (the broker is faked). `tests/risk/`: offline tests for `risk/`. `tests/news/`: offline tests for `news/`. How to run each suite: `CLAUDE.md`.
 - `tests/strategy_sdk/`, `tests/examples/`: offline tests for the SDK and the sample strategy.
 - `tests/backtest/`, `tests/hpo/`: offline tests for the sibling `backtest/` and `hpo/` packages (each run with its own project, see CLAUDE.md).
@@ -279,7 +277,7 @@ The images are built in one `build-docker` job (an `images` list passed to the s
 |---|---|---|---|
 | `swing-trading-system` | `Dockerfile` | `service` | build, staging deploy, DAST, production deploy |
 | `swing-trading-market` | `Dockerfile.market` | `batch` | build, smoke-run, weekly scan (never deployed; the scheduled update runs natively, not this image). Never point it at a home another machine writes, such as `C:\MarketData`: the writer lock can't see a process on another machine and would take over its lock |
-| `swing-trading-live` | `Dockerfile.live` | `batch` | same as the market image (smoke-run `python -m app.live.run --help`) |
+| `swing-trading-live` | `Dockerfile.live` | `batch` | same as the market image (smoke-run `python -m app run --help`) |
 | `swing-trading-portfolio` | `Dockerfile.portfolio` | `batch` | build, smoke-run `python -m portfolio --help`, weekly scan; not passed to the staging deploy, DAST or production deploy jobs, which list the market and live images (never deployed) |
 
 - **Smoke-run:** after the push, CI runs each batch image's smoke command: `python -m marketdata --help` for the market

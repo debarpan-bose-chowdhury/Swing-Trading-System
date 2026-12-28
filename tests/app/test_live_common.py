@@ -6,32 +6,57 @@ import copy
 import io
 import json
 import os
+import tempfile
 import time
 import unittest
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from app import stage as stage_module
+from app.adapters import market
 from app.cli import Gate
-from app.live import common as live_common
-from app.live import run as live_run
-from app.live import surveillance
-from app.live.common import Report
+from app.core.clock import IST
 from app.report import evaluate
-from app.shared import market
-from app.shared.clock import IST
+from app.services import common as live_common
+from app.services import run as live_run
+from app.services import stage as stage_module
+from app.services import surveillance
+from app.services.common import Report
 from marketdata.errors import Busy
 from portfolio.core.lots import anniversary
 from tests.app.live_helpers import Env
 from tests.pids import dead_pid
 
 LIVE = json.loads(Path("app/config/live.json").read_text(encoding="utf-8"))  # read before the tests change the working directory
+ENGINE = json.loads(Path("app/config/engine.json").read_text(encoding="utf-8"))
+TEST_PATHS = {"metadataConfig": "config/config.json", "costs": "config/costs.json"}
+
+
+def write_config(engine: dict | None = None, live: dict | None = None) -> None:
+    """config/engine.json and config/live.json in the test's tree (the shipped ones, engine.json's paths in the tree)."""
+    Path("config/engine.json").write_text(json.dumps(ENGINE | {"paths": TEST_PATHS} if engine is None else engine))
+    Path("config/live.json").write_text(json.dumps(LIVE if live is None else live))
+
+
+def tree_config() -> contextlib.ExitStack:
+    """load_config reads the test tree's config/engine.json and config/live.json."""
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch.object(live_common, "CONFIG_PATH", "config/live.json"))
+    stack.enter_context(patch.object(live_common, "ENGINE_CONFIG", "config/engine.json"))
+    return stack
 BUCKET_RULES = json.loads(Path("app/config/config.json").read_text(encoding="utf-8"))["filter"]
 
 
 class ShippedConfigTests(unittest.TestCase):
-    """Run in the repository root: the config that ships in the image (live.json, the cost model in costs.json, the cap buckets)."""
+    """Run in the repository root: the config that ships in the image (engine.json, live.json, the cost model in costs.json, the cap
+    buckets), with ENGINE_HOME a folder outside the repository."""
+
+    def setUp(self):
+        home = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, {"ENGINE_HOME": home.name})
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_shipped_config_loads_for_run_evaluate_and_surveillance(self):
         cfg = live_common.load_config("run")
@@ -53,7 +78,7 @@ class ShippedConfigTests(unittest.TestCase):
         with (
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
-            patch("app.stage._logger", side_effect=AssertionError("no log")),
+            patch("app.services.stage._logger", side_effect=AssertionError("no log")),
             patch.object(live_common, "run_lock", side_effect=AssertionError("no lock")),
             self.assertRaises(SystemExit) as cm,
         ):
@@ -78,11 +103,18 @@ class ShippedConfigTests(unittest.TestCase):
         live = json.loads(Path("app/config/live.json").read_text())
         self.assertFalse(live["placeholders"])
         self.assertFalse({"heat", "ladder", "liquidity", "drawdown", "sizing", "stops", "exposure"} & set(live))
-        self.assertEqual(set(live["surveillance"]), {"maxRetries", "backoffSeconds"})  # the list fetch's retries only
+
+    def test_the_engines_keys_are_in_engine_json_only(self):
+        """The one-time move (values unchanged): live.json keeps what other layers read too (evaluator, tax, mail); the probe's
+        surveillance retries are gone with the probe; ENGINE_HOME replaces paths.risk and paths.logs."""
+        live, engine = json.loads(Path("app/config/live.json").read_text()), json.loads(Path("app/config/engine.json").read_text())
+        self.assertEqual(set(live), {"placeholders", "evaluator", "tax", "mail"})
+        self.assertEqual(set(engine), {"gate", "shadow", "signals", "lock", "paths"})
+        self.assertEqual(engine["paths"], {"metadataConfig": "app/config/config.json", "costs": "app/config/costs.json"})
 
 
 class ValidationTests(Env):
-    """live.json's settings (app.live.common.validate) on the cfg the tests run with."""
+    """live.json's settings (app.services.common.validate) on the cfg the tests run with."""
 
     def bad(self, mutate, message, stage="run"):
         cfg = copy.deepcopy(self.cfg)
@@ -105,15 +137,12 @@ class ValidationTests(Env):
         self.bad(lambda c: c["shadow"].update(carryOverDays=-1), "carryOverDays")
         self.bad(lambda c: c["evaluator"].update(tradingDaysPerYear=0), "tradingDaysPerYear")
 
-    def test_the_config_has_no_surveillance_sources(self):
-        """The lists come from the market data store, so the stage downloads nothing and the config names no source."""
-        self.assertNotIn("sources", self.cfg["surveillance"])
+    def test_the_config_has_no_surveillance_block(self):
+        """The lists come from the market data store, so the stage downloads nothing and the config names no source or retry."""
+        self.assertNotIn("surveillance", self.cfg)
         for stage in ("run", "evaluate", "surveillance"):
             live_common.validate(copy.deepcopy(self.cfg), stage)
-
-    def test_surveillance_fetch_retries(self):
-        self.bad(lambda c: c["surveillance"].update(maxRetries=-1), "maxRetries")
-        self.bad(lambda c: c["surveillance"].update(backoffSeconds=[2, -1]), "backoffSeconds")
+        self.bad(lambda c: c.update(surveillance={"maxRetries": 3}), "live.json: unknown key surveillance")
 
     def test_tax(self):
         self.bad(lambda c: c["tax"]["rates"].update(stcgPct=-0.1), "tax")
@@ -140,10 +169,30 @@ class ValidationTests(Env):
         cfg["mail"] = {"smtpHost": "smtp.example.com", "smtpPort": 465, "sender": "a@example.com", "recipients": ["b@example.com", "<set later>"]}
         live_common.validate(cfg, "run")
 
-    def test_a_live_json_without_a_path_it_needs_is_refused_naming_it(self):
-        Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {k: v for k, v in LIVE["paths"].items() if k != "costs"}}))
-        with patch.object(live_common, "CONFIG_PATH", "config/live.json"), self.assertRaisesRegex(ValueError, "live.json paths: missing costs"):
+    def test_an_engine_json_without_a_path_it_needs_is_refused_naming_it(self):
+        write_config(ENGINE | {"paths": {"metadataConfig": "config/config.json"}})
+        with tree_config(), self.assertRaisesRegex(ValueError, "engine.json paths: missing costs"):
             live_common.load_config("run")
+
+    def test_each_file_refuses_a_key_of_the_other_or_a_block_it_lacks(self):
+        """A key left in live.json after the move is refused, never read twice; a block missing in either file is named."""
+        for engine, live, message in ((None, LIVE | {"gate": ENGINE["gate"]}, "live.json: unknown key gate"),
+                                      (ENGINE | {"mail": LIVE["mail"], "paths": TEST_PATHS}, None, "engine.json: unknown key mail"),
+                                      ({k: v for k, v in ENGINE.items() if k != "lock"} | {"paths": TEST_PATHS}, None, "engine.json: missing lock"),
+                                      (None, {k: v for k, v in LIVE.items() if k != "tax"}, "live.json: missing tax"),
+                                      (None, [LIVE], "live.json: must be one JSON object")):
+            write_config(engine, live)
+            with self.subTest(message), tree_config(), self.assertRaisesRegex(ValueError, message):
+                live_common.load_config("run")
+
+    def test_engine_home_is_where_the_engine_writes_and_logs(self):
+        write_config()
+        with tree_config():
+            cfg = live_common.load_config("run")
+        self.assertEqual((cfg["paths"]["risk"], cfg["paths"]["logs"]), (self.cfg["paths"]["risk"], str(Path(self.cfg["paths"]["risk"]) / "logs")))
+        for env, message in (({}, "ENGINE_HOME is not set"), ({"ENGINE_HOME": "relative/home"}, "ENGINE_HOME must be an absolute path")):
+            with self.subTest(message), tree_config(), patch.dict(os.environ, env, clear=True), self.assertRaisesRegex(ValueError, message):
+                live_common.load_config("run")
 
 
     def load_with_costs(self, change=lambda c: None, filter_=None) -> None:  # noqa: ANN001 - a function that changes the costs block in place
@@ -152,9 +201,8 @@ class ValidationTests(Env):
         change(costs["costs"])
         Path("config/costs.json").write_text(json.dumps(costs))
         Path("config/config.json").write_text(json.dumps({"filter": filter_ or BUCKET_RULES}))
-        Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {**LIVE["paths"], "costs": "config/costs.json",
-                                                                         "metadataConfig": "config/config.json"}}))
-        with patch.object(live_common, "CONFIG_PATH", "config/live.json"):
+        write_config()
+        with tree_config():
             live_common.load_config("run")
 
     def test_a_bad_cap_bucket_is_refused_naming_the_file_and_key(self):
@@ -181,7 +229,7 @@ class ValidationTests(Env):
     def test_a_bad_time_an_unknown_key_or_an_infinite_number_is_refused(self):
         self.bad(lambda c: c["gate"].update(retryUntil="25:99"), "retryUntil a time of day like '08:00'")
         self.bad(lambda c: c["gate"].update(retryUntil="08:60"), "retryUntil a time of day")
-        self.bad(lambda c: c["gate"].update(maxMissingShares=0.1), r"live.json: unknown key gate.maxMissingShares")
+        self.bad(lambda c: c["gate"].update(maxMissingShares=0.1), r"engine.json: unknown key gate.maxMissingShares")
         self.bad(lambda c: c.update(gates={}), r"live.json: unknown key gates")
         self.bad(lambda c: c["lock"].update(staleAfterHours=float("inf")), "lock.staleAfterHours must be a finite number")
         self.bad(lambda c: c["gate"].update(maxMissingShare=float("nan")), "maxMissingShare in")
@@ -192,12 +240,10 @@ class RunStageTests(Env):
 
     def setUp(self):
         super().setUp()
-        Path("config/live.json").write_text(json.dumps(LIVE | {"paths": {"risk": "data/risk", "logs": "data/logs", "metadataConfig": "config/config.json",
-                                                                         "costs": "config/costs.json"}}))
+        write_config()
         self.mails = []
-        for patcher in (patch.object(live_common, "CONFIG_PATH", "config/live.json"), patch("app.shared.mailer.send", side_effect=self.mail)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.enterContext(tree_config())
+        self.enterContext(patch("app.adapters.mailer.send", side_effect=self.mail))
 
     def mail(self, cfg, subject, body, log):
         self.mails.append((subject, body))

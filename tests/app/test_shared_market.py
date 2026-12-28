@@ -1,4 +1,4 @@
-"""app.shared.market on a temp market data store (make_store): today's COLS for a ticker and an index, the live cap buckets, the
+"""app.adapters.market on a temp market data store (make_store): today's COLS for a ticker and an index, the live cap buckets, the
 calendar, and whether the store holds a session yet."""
 
 import os
@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from app.shared import market
-from app.shared.clock import IST
+from app.adapters import market
+from app.core.clock import IST
 from marketdata.core.models import Action
 from marketdata.errors import Busy
 from tests.app.store_helpers import make_store

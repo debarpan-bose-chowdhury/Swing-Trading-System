@@ -36,13 +36,14 @@ import numpy as np
 import pandas as pd
 
 from marketdata import config
+from marketdata.config import load_config  # noqa: F401 - public: marketdata's checked config (a caller's --check)
 from marketdata.core.adjust import Mode
-from marketdata.core.calendar import IST, Calendar
+from marketdata.core.calendar import IST, Calendar, rebalance_dates  # noqa: F401 - public: the calendar and its rebalance days
 from marketdata.core.models import CONTRACT_KINDS  # their bars and panels carry open_interest
 from marketdata.core.models import check_iso as _iso
 from marketdata.core.models import check_kind as _kind
 from marketdata.core.universe import Membership, live_buckets
-from marketdata.errors import Busy  # noqa: F401 - public: a read the update holds past lock.readerWaitSeconds raises it
+from marketdata.errors import Busy, session_span  # noqa: F401 - public: what a read raises when the update holds the store, a session list in words
 from marketdata.read.checks import earlier as _earlier
 from marketdata.read.checks import mode as _mode
 from marketdata.read.checks import pit_rules as _pit_rules
@@ -299,3 +300,13 @@ class MarketData:
         last = dict(zip(idx.symbol, idx.last_bar, strict=True))
         index_last = {n: (v if isinstance(v := last.get(n), str) else None) for n in self._shared.cfg.get("indices", [])}
         return build_status(self._shared.store, self._shared.cfg, self._c.calendar, now, self.cut, index_last)
+
+
+def surveillance_lists(rows: pd.DataFrame, day: str) -> dict:
+    """One day's stored surveillance rows (list, symbol, stage) as the risk rules read them: asm {LT: symbol -> stage, ST: {}} (the
+    store keeps no ASM term, so every ASM name sits under LT), gsm symbol -> stage, t2t symbols, bandPct symbol -> band %. The daily
+    run's lists and the backtest's snapshots, one implementation."""
+    on = {name: rows[rows.list == name] for name in ("ASM", "GSM", "T2T", "BAND")}
+    return {"asOf": day, "asm": {"LT": dict(zip(on["ASM"].symbol, on["ASM"].stage.astype(int), strict=True)), "ST": {}},
+            "gsm": dict(zip(on["GSM"].symbol, on["GSM"].stage.astype(int), strict=True)), "t2t": sorted(on["T2T"].symbol),
+            "bandPct": dict(zip(on["BAND"].symbol, on["BAND"].stage.astype(float), strict=True))}  # fmt: skip

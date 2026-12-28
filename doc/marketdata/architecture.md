@@ -31,7 +31,7 @@ list with symbol history, market caps, the trading calendar, NSE's surveillance 
 `marketdata/` imports nothing from `app`, `backtest` or `hpo`. `tests/marketdata/test_boundary.py` fails if it does, or if a
 core module imports anything beyond its list.
 
-Consumers reach the module through thin adapters: `app/shared/market.py` for the live stages, `backtest/data.py` for the
+Consumers reach the module through thin adapters: `app/adapters/market.py` for the live stages, `backtest/data.py` for the
 backtest and HPO, `portfolio/adapters/marketdata.py` for the portfolio and `risk/adapters/marketdata.py` for the risk manager.
 `backtest/surv_proxy.py` opens `MarketData` itself.
 

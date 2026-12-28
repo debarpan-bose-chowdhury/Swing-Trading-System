@@ -22,11 +22,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app import cli
-from app.fileio import read_json, write_text_atomic
-from app.live.surveillance import lists
 from backtest import config, pit
-from marketdata.api import MarketData
+from backtest import errors as cli
+from backtest.files import read_json, write_text_atomic
+from marketdata.api import MarketData, surveillance_lists
 
 
 def no_surveillance(asof: str) -> dict:
@@ -81,14 +80,14 @@ def surveillance_for(data: pit.PitData, cfg: dict) -> Callable[[str], dict]:
 
 
 def stored_lists(md: MarketData) -> dict[str, dict]:
-    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (app.live.surveillance.lists), each
+    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (marketdata.api.surveillance_lists), each
     stock named as it was on that day. Walked back from the newest day, one stored day a view: a stored day holds all four lists, so
     a list whose newest rows are older was empty that day."""
     out, view = {}, md
     with md.reading():
         while not (rows := view.surveillance()).empty:
             day = str(rows.date.max())
-            out[day] = lists(rows[rows.date == day], day)
+            out[day] = surveillance_lists(rows[rows.date == day], day)
             view = md.as_of((pd.Timestamp(day) - pd.Timedelta(days=1)).date().isoformat())
     return dict(sorted(out.items()))
 

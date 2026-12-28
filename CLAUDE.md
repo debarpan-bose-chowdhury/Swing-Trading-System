@@ -1,15 +1,15 @@
 # Swing-Trading-System
 
 Batch-job pipeline for NSE data, signals and risk checks. Python 3.12 or later, managed with `uv`. No server (except an optional
-stdlib HTTPS `/health`). Market data is one DuckDB file in `MARKETDATA_HOME` (outside the repo); the daily run's output is flat
-files under `app/data/` (git-ignored). The portfolio record (fills, lots, cash, NAV) is one SQLite file in `PORTFOLIO_HOME`
+stdlib HTTPS `/health`). Market data is one DuckDB file in `MARKETDATA_HOME` (outside the repo); the Engine's output (signals, the
+strategies' memory, reports, logs) is flat files in `ENGINE_HOME` (outside the repo). The portfolio record (fills, lots, cash, NAV) is one SQLite file in `PORTFOLIO_HOME`
 (outside the repo). The risk manager's limits (`account.json`), the strategies' settings files and its record (`risk.sqlite`) are
 in `RISK_HOME` (outside the repo). Strategies are written on the Strategy SDK and live in `STRATEGY_HOME` (outside the repo).
 Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Rules
 - Run everything from the repo root (config/data paths are relative) with the venv active or via `uv run`.
-- Stages are run as `python -m app.<package>.<stage>`. Use `--check` first (no network, no writes).
+- The Engine's stages run as `python -m app run|surveillance|evaluate`. Use `--check` first (no network, no writes).
 - Never read, print or commit `.env`. Never place orders: the broker client is read-only.
 - Do not use `--force` without the user asking.
 - Lint: `uv run ruff check` (config in `pyproject.toml`) must pass.
@@ -17,16 +17,23 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Layers (a change to a strategy stays in its folder in STRATEGY_HOME)
 - Strategy: a Strategy SDK class (`strategy_sdk/`) with ten required sections; ranking, timing and exits are the strategy's own. The sample, `examples/momentum_rotation` (settings `regime_weekly` and `vol_adjusted_monthly`), is the worked example, not part of the SDK.
-- Calendar: `marketdata/core/calendar.py` (trading days, weekly rebalance date, monthly schedule, execution day), read through `app/shared/market.py` by the live stage, and by the backtest.
-- Market data: only `marketdata/` fetches it; the app reads it through `app/shared/market.py`, the backtest and HPO through `backtest/data.py`; a strategy only through its context (`app/live/market_port.py`, `backtest/engine/sdk_strategy.py`).
+- Calendar: `marketdata/core/calendar.py` (trading days, weekly rebalance date, monthly schedule, execution day), read through `app/adapters/market.py` by the live stage, and by the backtest.
+- Market data: only `marketdata/` fetches it; the app reads it through `app/adapters/market.py`, the backtest and HPO through `backtest/data.py`; a strategy only through its context (`app/adapters/market_port.py`, `backtest/engine/sdk_strategy.py`).
 - Costs: one cost model, `portfolio/core/charges.py`, with its rates in `app/config/costs.json`.
-- Settings: each in one place (`tests/test_one_place.py`). A strategy's in its settings file (`{"strategy": NAME, "params": {...}}`, checked against its declared `params`; the live run reads the copy accepted in `RISK_HOME`, a backtest or HPO try the file in the strategy's `settings/` folder); the account's limits in `account.json`; the live stage's, its folders, lock and mail in `app/config/live.json`.
+- Settings: each in one place (`tests/test_one_place.py`). A strategy's in its settings file (`{"strategy": NAME, "params": {...}}`, checked against its declared `params`; the live run reads the copy accepted in `RISK_HOME`, a backtest or HPO try the file in the strategy's `settings/` folder); the account's limits in `account.json`; the Engine's (gate, shadow, signals, lock, the files it reads) in `app/config/engine.json`; the evaluator, today's tax rates and the mail in `app/config/live.json`.
 
 ## Commands
 - Tests: `uv run pytest tests/app` (offline; network is faked; add `-m "not slow"` for a quick loop). Every `uv run` command here is the same in cmd and bash; run it from the repo root.
 - Whole-system regression (every suite CI runs, one coverage figure per package, each held to 95%; run before a PR): `uv run --frozen --no-sync python -m tests.regression [--out FOLDER]`. Exit 1 names a failed suite or a package below the floor; the missing lines are listed in the file it prints.
-- Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, once more at 23:58, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `app.live.surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports) -> `app.live.run` 21:45 (each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written) -> `app.report.evaluate` 22:30 -> Deba places the orders by hand at the next open, the risk manager's `RISK_*` sells included
-- Optional: probes `app.live.probe --check-nse` (diagnostic only: the lists come from the store) and `portfolio probe` (the broker's field names, never values)
+- Daily order: `portfolio sync --scheduled` 16:30 (its own task; every 30 minutes until 23:30, once more at 23:58, at start-up and at log-on) -> `marketdata update` 20:30 (catch-up every 30 minutes until 23:30, at start-up and at log-on) -> `python -m app surveillance` (needs the update's lists; scheduled 20:15 with hourly retries until 22:15, so the 20:15 try waits and the 21:15 or 22:15 try reports) -> `python -m app run` 21:45 (each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written) -> `python -m app evaluate` 22:30 (the three are the Engine's own tasks: `python -m app schedule --install`) -> Deba places the orders by hand at the next open, the risk manager's `RISK_*` sells included
+- Optional: `portfolio probe` (the broker's field names, never values)
+
+## Engine (`app/`, runs the day for the account's live and paper strategies under the risk manager)
+- Docs: `doc/app/guide.md`, `doc/app/architecture.md`, `doc/app/adr/`. Its own environment (`uv sync --project app`); its three scheduled tasks run `app\.venv`'s python.
+- Commands: `python -m app run [--check] [--force] | surveillance | evaluate | check | status [--json] | schedule --install|--show|--remove | serve` (`serve`: the optional HTTPS `/health`). Tests: `uv run pytest tests/app`, or `uv run --project app pytest -c app/pyproject.toml tests/app`.
+- `ENGINE_HOME` (no default; outside OneDrive and outside the repo) holds `signals/`, the shadow's and paper portfolios' folders, `reports/`, `backup/`, `risk_status.json`, the run lock and `logs/`.
+- The Engine runs the day only: each strategy decides on its own schedule (the SDK), the risk manager reviews, the portfolio record simulates the shadow and paper fills. `app/core/` imports only the standard library; the Engine asks the other layers only through their `api.py` (`tests/app/test_boundary.py`).
+- A strategy's code runs only in its own process: an allowlisted environment (no secret, no `*_HOME`), a memory cap, a capped pipe and, on Windows, the low integrity level (it can read but not write the user's files).
 
 ## Market data (sibling `marketdata/`, owns every price, action, list and calendar)
 - Docs: `doc/marketdata/guide.md`, `doc/marketdata/architecture.md`, `doc/marketdata/adr/`. Install: `uv sync --project marketdata`.
@@ -46,7 +53,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 ## Portfolio (sibling `portfolio/`, the one record of fills, lots, cash, corporate actions, P&L, NAV and open orders)
 - Docs: `doc/portfolio/guide.md`, `doc/portfolio/architecture.md`, `doc/portfolio/adr/`. Its own environment (`uv sync --project portfolio`, ADR 0011); the app's still imports it.
 - Commands (its own environment; the root one works too, and the scheduled task runs `portfolio\.venv`'s python): `uv run --project portfolio python -m portfolio sync [--force] [--scheduled] | schedule --install|--show|--remove [--at HH:MM] | status [--json] | verify | export | check | probe`. `sync` needs `ANGEL_*` and mails its lines to `app/config/live.json`'s mail block; `--scheduled` reports busy, not ready and before `syncAfter` as 0. Tests: `uv run --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio`. End-to-end on Beast (real account, read-only; a test home of its own): `.venv\Scripts\python.exe -m tests.portfolio_e2e`, then `--continue` on the next trading days (guide §8).
-- `portfolio/` imports nothing from `app/` and only `marketdata.api` from market data; `portfolio/core/` only the standard library (`tests/portfolio/test_boundary.py`); `app/`, `backtest/` and `hpo/` use `portfolio.api`, its adapters, `portfolio.sim` and the core only (`test_layers`); the live app meets it in `app.shared.record`.
+- `portfolio/` imports nothing from `app/` and only `marketdata.api` from market data; `portfolio/core/` only the standard library (`tests/portfolio/test_boundary.py`); `app/`, `backtest/` and `hpo/` use `portfolio.api`, its adapters, `portfolio.sim` and the core only (`test_layers`); the Engine uses `portfolio.api` only (`tests/app/test_boundary.py`) and meets it in `app.adapters.record`.
 - Every instrument is recorded (ADR 0012): delivery shares by NSE symbol (BSE fills merge), `INTRADAY:<symbol>` and `<exchange>:<tradingsymbol>` contracts in the own part only, which may go short; NSE delivery charges come from the costsFile, every other segment from `segmentCosts` (Angel One's published rates).
 - Go-live dates (ADR 0013): `Portfolio.go_live(strategy, version, day, run)` records a change of the live strategy (the live run calls it from the accepted account.json); `status` shows it.
 - The record is append-only: never edit `portfolio.sqlite` by hand (`verify` catches it and every write is refused until it verifies). `PORTFOLIO_HOME` must be outside OneDrive and outside the repo.
@@ -55,7 +62,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 ## Risk manager (sibling `risk/`, reviews every order of every strategy against the accepted `account.json`)
 - Docs: `doc/risk/guide.md`, `doc/risk/architecture.md`, `doc/risk/adr/`. Its own environment (`uv sync --project risk`, ADR 0009); the app's still imports it.
 - Commands: `uv run --project risk python -m risk accept | status [--json] | verify | check | show-limits [--portfolio NAME]`. Tests: `uv run --project risk pytest -c risk/pyproject.toml tests/risk`.
-- `RISK_HOME` (no default; outside OneDrive and outside the repo) holds `account.json`, `values/<settings>.json` and `risk.sqlite`. Never write `account.json` or a values file from code, and never accept for Deba: `accept` asks him to type yes. `accept` also records the code fingerprint of every strategy the account names. A changed file or strategy folder is used only after `accept`; until then `app.live.run` stops (exit 1; the live digest says `ACCOUNT_NOT_ACCEPTED`).
+- `RISK_HOME` (no default; outside OneDrive and outside the repo) holds `account.json`, `values/<settings>.json` and `risk.sqlite`. Never write `account.json` or a values file from code, and never accept for Deba: `accept` asks him to type yes. `accept` also records the code fingerprint of every strategy the account names. A changed file or strategy folder is used only after `accept`; until then `python -m app run` stops (exit 1; the live digest says `ACCOUNT_NOT_ACCEPTED`).
 - No strategy rule in `risk/` (ADR 0001); no account limit in a strategy or its values file (`tests/test_one_place.py`). `risk/core/` imports only the standard library; `risk/` imports nothing from `app/`, `backtest/` or `hpo/`, and `portfolio.api` / `marketdata.api` only in `risk/adapters/`; no strategy imports `risk` (`tests/risk/test_boundary.py`).
 - The record is append-only: never edit `risk.sqlite` by hand (`verify` catches it and every write and live run is refused until it verifies).
 
@@ -83,7 +90,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 - Never edit `hpo/tries.json` by hand: it is the lifetime try ledger, it only grows, and it is committed. Writes go only to `hpo/data/` (git-ignored) and `hpo/tries.json`.
 
 ## Exit codes
-Every command (the app stages and probes, risk, backtest, hpo) exits with one of these; the constants and this table's wording are in `app/cli.py` (`app.cli.TABLE`).
+Every command (the Engine's, the probes, risk, backtest, hpo) exits with one of these; the constants and this table's wording are in `app/cli.py` (`app.cli.TABLE`).
 
 | Code | Meaning | Operator action |
 |---|---|---|
@@ -94,15 +101,15 @@ Every command (the app stages and probes, risk, backtest, hpo) exits with one of
 
 `marketdata` exits with the same codes: 2 also when the market data writer lock is held; 3 also when the store is behind (run `marketdata update` first), when the history needs a backfill, or when there is no store yet (run the backfill the message names); `marketdata update --scheduled` reports 2 and 3 as 0.
 
-Task Scheduler can't act on a code: stages retry through their repeat triggers. Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors. Start in: the repo folder (the configs' paths and the log folder are relative to it; Task Scheduler's default is `C:\Windows\System32`).
+Task Scheduler can't act on a code: stages retry through their repeat triggers. Scheduled tasks call `.venv\Scripts\python.exe -m <module>`, never `uv run`, which exits 1 or 2 on its own errors. Start in: the repo folder (the configs' paths are relative to it; Task Scheduler's default is `C:\Windows\System32`). The Engine's, the portfolio's and market data's tasks are installed by their own `schedule --install`.
 
 ## Outputs
 `<MARKETDATA_HOME>/marketdata.duckdb` (state: `marketdata status`), `<MARKETDATA_HOME>/logs/marketdata_update_<date>.log`,
-`app/data/risk/signals/signals_<asOf>.json` (schema 3: the reviewed orders, verdicts, risk sells, limits, the accepted account version, and the session's plan, checks, per-stock trail, facts and step durations; the shadow's and each paper entry's in their own folders), `app/data/risk/reports/report_<asOf>.html` (the day's page), `<RISK_HOME>/risk.sqlite`, `<STRATEGY_HOME>/_state/<portfolio>.json`.
+`<ENGINE_HOME>/signals/signals_<asOf>.json` (schema 3: the reviewed orders, verdicts, risk sells, limits, the accepted account version, and the session's plan, checks, per-stock trail, facts and step durations; the shadow's and each paper entry's in their own folders), `<ENGINE_HOME>/reports/report_<asOf>.html` (the day's page), `<RISK_HOME>/risk.sqlite`, `<STRATEGY_HOME>/_state/<portfolio>.json`.
 
 ## Gotchas
 - The committed `live.json` has `"placeholders": false` and example mail values (`"<set at deployment>"`), so the live run starts and the mail is skipped until the owner sets them; check it before a first live run. Only while it has `"placeholders": true` does the live run refuse to start.
-- Until the store holds the day's surveillance lists, `app.live.surveillance` waits (exit 3) and buys are blocked as `NO_SURVEILLANCE_DATA`. Every ASM name sits under LT (the store keeps no ASM term).
+- Until the store holds the day's surveillance lists, `python -m app surveillance` waits (exit 3) and buys are blocked as `NO_SURVEILLANCE_DATA`. Every ASM name sits under LT (the store keeps no ASM term).
 - A source list whose order has not been chosen from `marketdata verify` is a placeholder (`"chosen": false`); `marketdata status` says so. Prices, indices and corporate actions are chosen (`"chosen": true`); the other lists are still placeholders.
 - After a pull with a schema migration, run `marketdata update` once: every reader refuses the store until then.
 - `cash_flows.csv` needs an `OPENING` row. Unset SMTP just skips email.

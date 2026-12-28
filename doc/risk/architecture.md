@@ -48,13 +48,13 @@ HPO (run every try under an account file).
                                                                  ├──▶ risk.core.manager.review ◀── proposal ── strategy (Strategy SDK)
    backtest loop (risk_facts, SimLedger) ────────────▶ Facts ───┘            │
                                                                              ▼
-                              app.live.run: signal file schema 3, Intents in the record, the review in risk.sqlite
+                              app.services.run: signal file schema 3, Intents in the record, the review in risk.sqlite
                               backtest loop: the broker's queue
 ```
 
 | Neighbour | Interface |
 |---|---|
-| The live stage (`app/live/run.py`) | `risk.api.accepted`, `code_check`, `facts_for`, `caps`, `limits`, `review`, `record_review`; `app/live/signal.py` turns a review into the schema-3 signal file |
+| The live stage (`app/services/run.py`) | `risk.api.accepted`, `code_check`, `facts_for`, `caps`, `limits`, `review`, `record_review`, `risk_figures` (its own figures in the schema-3 signal file the Engine writes) |
 | The Strategy SDK (`risk/adapters/strategies.py`) | `strategy_sdk.api.fingerprint` of every strategy the account names, recorded at accept and checked before every run (Strategy SDK ADR 0003) |
 | The backtest (`backtest/engine/loop.py`, `risk_facts.py`, `backtest/config.py`) | `risk.core` only: `parse_account`, `manager.review`, `manager.limits`, `drawdown.Stepper`, `volatility_cap` |
 | The HPO engine | Through the backtest; a study's `account` file is part of every try's key |
@@ -84,6 +84,7 @@ risk/                      its own uv project (pyproject.toml, uv.lock; ADR 0009
     checks.py              State (the strategy part during a review), one class per check, CHECKS in order, run_chain
     forced.py              the risk manager's own sells: surveillance exits, then the invested-cap cut, riskiest first
     manager.py             caps, limits (LimitsView), review (Review with Verdicts)
+    figures.py             risk_figures: its ladder, drawdown and exposure figures in a signal file (daily run and backtest)
     ports.py               ProposedOrder, Holding, Surveillance (and its one rule, Surveillance.of), Facts, ChargeModel
   store/sqlite.py          RISK_HOME/risk.sqlite: accepted versions and reviews, append-only, hash chains, triggers; check_home
   adapters/portfolio.py    the strategy part on a day (NAV, cash, quantities, own tickers, index) and the record's charges
@@ -196,7 +197,7 @@ or before the day, which resets the peak. Empty and one-day series give 100%.
 5. `RiskStore.accept` re-parses, checks the values files are exactly those named and the fingerprints are those of the named
    strategies, and appends the version with its hash and head; then a backup to `RISK_HOME/backups/risk_<day>.sqlite`.
 
-### Live review (`app.live.run`, once a trading day)
+### Live review (`app.services.run`, once a trading day)
 
 1. `risk.api.accepted()` before anything else: `require_accepted` checks the files against the last accepted version and that the
    record verifies, and returns the `Accepted` parsed from the stored texts. Not accepted: the mail line `ACCOUNT_NOT_ACCEPTED`,
@@ -300,7 +301,7 @@ environment and checks its lock (`.github/workflows/build.yml`).
   always), so a damaged file restores from the same disk; a disk loss needs Deba's own copy of RISK_HOME.
 - **show-limits** prints the accepted limits only; the day's rupee figures need the record and the store, and are in the signal
   file's `limits`.
-- **The live run refuses an old `ladder_state.json`** (`app/live/run.py` `stale_state`): a one-time migration check. It guards the
+- **The live run refuses an old `ladder_state.json`** (`app/services/run.py` `stale_state`): a one-time migration check. It guards the
   old `app/risk` `state/` files (the ladder state and its CSVs) from before the portfolio record, which would otherwise sit next to
   a record whose NAV index starts again at 1.0. Delete the check, and this line, after the first live run on Beast.
 - **`Accepted.values` inner objects are plain dicts**: a caller could change its own copy; the live run hands each strategy's
@@ -317,5 +318,5 @@ environment and checks its lock (`.github/workflows/build.yml`).
 The risk manager replaced `app/risk/` (Oct 2026 to Dec 2026), whose design was `doc/Risk_Manager_TDD.md`, deleted in this change
 (read it with `git show 936b483:doc/Risk_Manager_TDD.md`). That package mixed three things: the live_rules strategy's rules (then
 `app/strategy/live_rules/`, now the sample strategy `examples/momentum_rotation` on the Strategy SDK), the account's limits (now
-`risk/core`, from `app/config/risk.json`, now gone) and the live stage's plumbing and reports (now `app/live/` and `app/report/`,
+`risk/core`, from `app/config/risk.json`, now gone) and the live stage's plumbing and reports (now `app/services/` and `app/report/`,
 settings in `app/config/live.json`). The old stepped ladder survives as `drawdown.kind: "steps"` for comparison runs (ADR 0008).

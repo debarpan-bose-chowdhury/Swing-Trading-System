@@ -1,66 +1,90 @@
-"""The optional HTTPS health server (`python -m app`): answers GET /health and nothing else. The daily run is app.live.run."""
+"""The Engine's command line: `python -m app <command>`. The stages run the day (run, surveillance, evaluate: each takes --check
+and --force, app.services.stage); check runs every stage's --check; status shows how the last runs ended; schedule installs, shows
+or removes the Engine's Windows tasks (app.adapters.schedule); serve is the optional HTTPS health server (app.server). Each command
+imports only what it runs, so serve needs nothing but the standard library."""
 
 import json
-import os
-import ssl
+import runpy
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from pathlib import Path
 
-SECURITY_HEADERS = {
-    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-    "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
-    "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "no-store",
-}
+from app.cli import FAILED, OK, parser
+
+STAGES = {"run": "app.services.run", "surveillance": "app.services.surveillance", "evaluate": "app.report.evaluate"}
+COMMANDS = (*STAGES, "check", "status", "schedule", "serve")
+REPO = Path(__file__).resolve().parents[1]
 
 
-class ApplicationHandler(BaseHTTPRequestHandler):
-    timeout = 10  # seconds a connection may sit idle, the TLS handshake included (it runs here, not in accept())
-
-    def version_string(self) -> str:
-        return "app"  # do not leak server/Python versions
-
-    def end_headers(self) -> None:
-        for name, value in SECURITY_HEADERS.items():  # applies to every response, incl. errors
-            self.send_header(name, value)
-        super().end_headers()
-
-    def do_GET(self) -> None:
-        if urlparse(self.path).path == "/health":
-            body = json.dumps({"status": "ok"}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        self.send_error(404)
+def _stage(module: str, name: str, argv: list[str]) -> int:
+    saved = sys.argv
+    sys.argv = [f"python -m app {name}", *argv]
+    try:
+        runpy.run_module(module, run_name="__main__", alter_sys=False)
+        return OK
+    except SystemExit as done:
+        return OK if done.code is None else done.code if isinstance(done.code, int) else FAILED
+    finally:
+        sys.argv = saved
 
 
-def main() -> None:
-    port = int(os.environ.get("PORT", "8080"))
-    certfile = os.environ.get("TLS_CERTFILE")
-    keyfile = os.environ.get("TLS_KEYFILE")
+def _status(argv: list[str]) -> int:
+    from app import api
 
-    if not certfile or not keyfile:
-        sys.exit("python -m app is the optional HTTPS health server (GET /health): set TLS_CERTFILE and TLS_KEYFILE to its certificate and "
-                 "key files (the daily run is python -m app.live.run)")
+    p = parser("python -m app status", description="How the Engine's last runs ended (ENGINE_HOME/risk_status.json).")
+    p.add_argument("--json", action="store_true", help="print the status file as JSON")
+    args = p.parse_args(argv)
+    try:
+        data = api.status()
+    except ValueError as exc:
+        print(f"status: {exc}", file=sys.stderr)
+        return FAILED
+    if args.json:
+        print(json.dumps(data, indent=2))
+    elif not data:
+        print("no run has finished yet")
+    for stage, block in ({} if args.json else data).items():
+        rest = ", ".join(f"{k} {v}" for k, v in block.items() if k not in ("status", "runDate") and not isinstance(v, (dict, list)))
+        print(f"{stage}: {block.get('status')} on {block.get('runDate')}" + (f" ({rest})" if rest else ""))
+    return OK
 
-    tls_server(("0.0.0.0", port), certfile, keyfile).serve_forever()
+
+def _schedule(argv: list[str]) -> int:
+    from app.adapters import schedule
+
+    p = parser("python -m app schedule", description="The Engine's Windows Task Scheduler tasks (Run, Surveillance, Evaluate).")
+    what = p.add_mutually_exclusive_group(required=True)
+    for flag, words in (("--install", "create or replace the three tasks"), ("--show", "show them"), ("--remove", "delete them")):
+        what.add_argument(flag, action="store_true", help=words)
+    args = p.parse_args(argv)
+    if args.install:
+        return schedule.install(REPO)
+    return schedule.show(REPO) if args.show else schedule.remove()
 
 
-def tls_server(address: tuple[str, int], certfile: str, keyfile: str) -> ThreadingHTTPServer:
-    """The HTTPS server. The handshake is left to each connection's thread (do_handshake_on_connect=False), so a client that
-    connects and sends nothing holds only its own thread, for at most ApplicationHandler.timeout, and not accept()."""
-    server = ThreadingHTTPServer(address, ApplicationHandler)
-    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(certfile=certfile, keyfile=keyfile)
-    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
-    return server
+def _serve(argv: list[str]) -> int:
+    parser("python -m app serve", description="The optional HTTPS health server: GET /health (TLS_CERTFILE, TLS_KEYFILE, PORT).").parse_args(argv)
+    from app import server
+
+    server.main()
+    return OK
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    p = parser("python -m app", description="The Engine: runs the day for the account's live and paper strategies under the risk manager.")
+    p.add_argument("command", choices=COMMANDS, help="run, surveillance, evaluate, check, status, schedule or serve")
+    p.add_argument("args", nargs="...", help="the command's own arguments (python -m app <command> --help)")
+    if not argv or argv[0].startswith("-"):
+        p.parse_args(argv)  # --help exits 0; anything else is a usage error (exit 1)
+    args = p.parse_args(argv[:1])
+    rest = argv[1:]
+    if args.command in STAGES:
+        return _stage(STAGES[args.command], args.command, rest)
+    if args.command == "check":
+        parser("python -m app check", description="Every stage's --check: config and imports, no network, lock, log file or writes.").parse_args(rest)
+        return max(_stage(module, name, ["--check"]) for name, module in STAGES.items())
+    return {"status": _status, "schedule": _schedule, "serve": _serve}[args.command](rest)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

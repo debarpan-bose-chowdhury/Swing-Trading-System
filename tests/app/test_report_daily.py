@@ -1,8 +1,8 @@
-"""app.report.daily: the daily run's HTML page from its signal files (design S12, 6.13)."""
+"""app.adapters.page: the daily run's HTML page from its signal files (design S12, 6.13)."""
 
 import json
 
-from app.report import daily
+from app.adapters import page as daily
 
 SIG = {
     "asOf": "2026-09-25", "portfolio": "live", "status": "ok", "executionDate": "2026-09-28", "executionAt": "open",

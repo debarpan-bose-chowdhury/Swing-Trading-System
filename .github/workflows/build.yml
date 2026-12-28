@@ -26,6 +26,7 @@ jobs:
       - name: Lock files match their pyproject.toml
         run: |
           uv lock --check
+          uv lock --check --project app
           uv lock --check --project backtest
           uv lock --check --project hpo
           uv lock --check --project marketdata
@@ -46,8 +47,8 @@ jobs:
       matrix:
         include:
           - suite: app
-            sync: uv sync --frozen --no-build --no-install-project --no-install-local
-            pytest: uv run --frozen --no-sync pytest tests/app tests/test_one_place.py
+            sync: uv sync --frozen --no-build --no-install-project --no-install-local --project app
+            pytest: uv run --frozen --no-sync --project app pytest -c app/pyproject.toml tests/app tests/test_one_place.py
           - suite: portfolio
             sync: uv sync --frozen --no-build --no-install-project --no-install-local --project portfolio
             pytest: uv run --frozen --no-sync --project portfolio pytest -c portfolio/pyproject.toml tests/portfolio

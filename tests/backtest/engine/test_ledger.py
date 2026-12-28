@@ -9,10 +9,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.shared import fills
 from backtest import dividends
 from backtest.engine.feed import Feed
 from backtest.pit import PitData
+from portfolio.core import fills
 from portfolio.sim import SimLedger
 from tests.backtest.helpers import (
     COSTS,  # the one cost model (app/config/costs.json)

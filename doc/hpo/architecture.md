@@ -341,7 +341,7 @@ already tried, since a repeat would only waste a try.
 ### Error handling (WAF: operational excellence)
 
 A refusal is one line on stderr and exit 1. A busy study or ledger is exit 2. A gate not met, a missing upstream input (an
-engine error that is an `app.cli.Gate`), or no setting qualified, is exit 3. A try's own error is logged with the try and doesn't stop the study.
+engine error the engine names as one of its `gates`), or no setting qualified, is exit 3. A try's own error is logged with the try and doesn't stop the study.
 
 ### Cost control (WAF: cost optimisation)
 

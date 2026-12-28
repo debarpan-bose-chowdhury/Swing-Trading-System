@@ -18,7 +18,7 @@ line checked the store before taking the lock, so a second run of a busy study w
 - The study lock is taken before anything about the store is judged. A second run of a busy study exits 2 with one line,
   `busy: another run holds hpo/data/<study>/.lock`, and writes nothing.
 - Exit codes: 0 ok; 1 failed, refused or stopped; 2 busy (the study's lock or the ledger's); 3 gate not met (also a missing
-  upstream input: an engine error that is an `app.cli.Gate`, such as no market data store), or no setting qualified.
+  upstream input: an engine error the engine names as one of its `gates`, such as no market data store), or no setting qualified.
 - A refusal is one line on stderr, with no traceback.
 - A study file, overlay, data folder or ledger path holding `"` or `%` is refused. Printed paths holding a space or a
   character special to `cmd` are quoted.

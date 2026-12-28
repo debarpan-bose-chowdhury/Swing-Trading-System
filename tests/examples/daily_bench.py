@@ -2,7 +2,7 @@
 
     uv run python -m tests.examples.daily_bench [--day YYYY-MM-DD] [--out FOLDER]
 
-It runs the real daily run (app.live.run.run, the same code the evening task runs) twice, end to end, in a sandbox of its own:
+It runs the real daily run (app.services.run.run, the same code the evening task runs) twice, end to end, in a sandbox of its own:
 a temporary RISK_HOME with the repo's default account accepted (momentum_rotation live on regime_weekly, on paper with
 vol_adjusted_monthly, and the shadow), a temporary STRATEGY_HOME with a copy of the sample, a temporary portfolio record, and the
 risk folder, logs and backups in the sandbox too. The store is only read.
@@ -36,13 +36,13 @@ from datetime import time as clock
 from pathlib import Path
 from unittest import mock
 
+from app.adapters import market, record
+from app.adapters.market_port import LiveMarket
 from app.cli import Gate
-from app.live import run as live_run
-from app.live import shadow
-from app.live.common import SESSION_FINAL, Report, load_config
-from app.live.market_port import LiveMarket
-from app.shared import market, record
-from app.shared.clock import IST, iso
+from app.core.clock import IST, iso
+from app.services import run as live_run
+from app.services import shadow
+from app.services.common import SESSION_FINAL, Report, load_config
 from portfolio.api import Event, RunRecord
 from risk import api as risk_api
 from strategy_sdk import api as sdk
@@ -113,12 +113,12 @@ class Sandbox:
                                              encoding="utf-8")
         (root / "cash_flows.csv").write_text(f"date,type,amount_inr,note\n2000-01-01,OPENING,{START_CASH:.0f},bench\n", encoding="utf-8")
         self.env = {"RISK_HOME": str(self.risk_home), "STRATEGY_HOME": str(self.strategy_home), "PORTFOLIO_HOME": str(root / "portfolio"),
-                    "PORTFOLIO_CONFIG": str(root / "portfolio.json")}
+                    "PORTFOLIO_CONFIG": str(root / "portfolio.json"), "ENGINE_HOME": str(root / "risk")}
 
     def config(self) -> dict:
-        """live.json's config (read where the bench starts) with every path in the sandbox: the config files it reads copied
-        there, the folders it writes made there (the run writes only inside its working folder, which is the sandbox)."""
-        cfg = load_config("run")
+        """The Engine's config (engine.json and live.json, read where the bench starts) with every path in the sandbox: the config
+        files it reads copied there, the folders it writes made there (ENGINE_HOME is the sandbox's risk folder)."""
+        cfg = load_config("run", self.env)
         paths = {}
         for key, value in cfg["paths"].items():
             src = Path(value)
@@ -149,7 +149,7 @@ class Sandbox:
 
 
 class Stopwatch:
-    """Times the run's steps (functions of app.live.run, the risk manager's facts and the simulated fills) while it runs, and
+    """Times the run's steps (functions of app.services.run, the risk manager's facts and the simulated fills) while it runs, and
     what each portfolio's day decided."""
 
     def __init__(self) -> None:
@@ -166,7 +166,7 @@ class Stopwatch:
 
         return timed
 
-    def wrap_day(self, fn):  # noqa: ANN001, ANN201 - app.live.run.run_day
+    def wrap_day(self, fn):  # noqa: ANN001, ANN201 - app.services.run.run_day
         def timed(env, plan, *args, **kwargs):  # noqa: ANN001, ANN202 - run_day's arguments
             began = time.perf_counter()
             day = fn(env, plan, *args, **kwargs)
