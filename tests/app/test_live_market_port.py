@@ -126,3 +126,11 @@ def test_a_read_past_the_run_day_is_refused(md):
 
 def test_the_first_day_is_the_stores_first_benchmark_close(md):
     assert port(md).first_day() == DAYS[0]
+
+
+def test_meets_the_sdk_market_port_contract(md):
+    """One contract, two ports (strategy_sdk.contract): the shapes a strategy reads are a backtest's (tests/backtest/engine/test_sdk_strategy.py)."""
+    from app.live.market_port import UNIVERSE_KIND
+    from strategy_sdk.contract import check_market_port
+
+    check_market_port(port(md), DAY, ["AAA", "BBB", "ZZZ"], INDEX_NAME, UNIVERSE_KIND)

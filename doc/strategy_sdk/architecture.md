@@ -78,6 +78,7 @@ run strategies from account.json through the same interface).
 | `strategy_sdk.core.params` | `Param` and `Settings`: typed settings with ranges, defaults, steps (HPO's grid) |
 | `strategy_sdk.core.types` | `RunPlan`, `Universe`, `Ranked`, `RankRow`, `Exit`, `ExitPlan`, `Target`, `Targets`, `NoTradeBand`, `Order`, `Check`, `Decision` |
 | `strategy_sdk.core.context` | `SessionContext` and the ports (`MarketPort`, `CalendarLike`, `HoldingLike`) |
+| `strategy_sdk.contract` | `check_market_port`: the MarketPort rules every port must meet (ISO ascending rows, none after the day, float panels, bar columns, a read past the day refused, `first_day` the index's first close); the daily run's and the backtest's port suites both run it |
 | `strategy_sdk.core.pipeline` | one session: the sections in order, the checks, targets to orders |
 | `strategy_sdk.core.checks` | the check codes and `Checks` |
 | `strategy_sdk.core.trace` | the per-stock trail |
