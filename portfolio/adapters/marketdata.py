@@ -1,7 +1,7 @@
 """The market data store as the portfolio's source of corporate actions and prices (the only module here that imports
 marketdata). Raw prices and raw share ratios, because the live record holds the shares the broker holds.
 
-- `actions`: each split, bonus and dividend with its ex-date in (after, upto] for the tickers named, as events with source
+- `actions`: each split, bonus, demerger and dividend with its ex-date in (after, upto] for the tickers named, as events with source
   STORE_ACTION and the key `ACT-<ticker>-<ex_date>-<kind>`, so a sync that sees one twice adds it once. A split or bonus
   carries the ex-date's close (else the last one before it), at which a fraction of a share is paid in cash.
 - `closes`, `day_bar`: the day's close, and its (low, high, close), for valuation and for pricing a missed buy.

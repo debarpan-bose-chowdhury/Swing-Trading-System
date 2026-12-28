@@ -1,4 +1,5 @@
-"""Rebuilding a book from a store, and checking stored snapshots against a replay of the log. Shared by both stores.
+"""Rebuilding a book from a store, and checking stored snapshots against a replay of the log, for the one store
+(store.sqlite.SqliteStore).
 
 A snapshot is the book's state after the portfolio's events up to its seq. Loading starts from the newest snapshot and applies
 the events after it; verify replays the whole log from an empty book and compares the state at every snapshot's seq.

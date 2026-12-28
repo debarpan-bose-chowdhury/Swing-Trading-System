@@ -110,7 +110,8 @@ starts again with it.
    portfolio\.venv\Scripts\python.exe -m portfolio status
    portfolio\.venv\Scripts\python.exe -m portfolio verify
    ```
-   `status` should show both parts with the quantities Angel One shows, and `verify` should say the record verifies.
+   `status` should show both parts with as many holdings as Angel One shows (`status --json` lists each ticker's quantity, to
+   compare with Angel One's), and `verify` should say the record verifies.
 7. Schedule the daily sync (section 5) and, if the old Ledger task is still in Task Scheduler, delete it.
 
 ## 5. The daily sync
@@ -233,7 +234,7 @@ start.
 | `DEMERGER` | The stock went ex-demerger: part of its cost moved out, and the share count stayed. The new company's shares join your own part when Angel One credits them | For tax, use the cost split in the company's letter |
 | `UNPRICED` | A missing buy with no usable price; nothing booked | Look at the ticker |
 | `SELL_WITHOUT_SIGNAL` | A sale with no open sell order and more than your own part holds; the rest is booked from the strategy part | Move it back with `moves.csv` if it was yours |
-| `EXPIRED` | A contract reached its expiry; closed at Angel One's last price (0 if none) as an ESTIMATED trade | Add the settlement price in `corrections.csv` |
+| `EXPIRED` | A contract reached its expiry; closed at Angel One's last price as an ESTIMATED trade (with no price, an option at 0 and a future at its average cost) | Add the settlement price in `corrections.csv` |
 | `CONTRACT_GAP` | Angel One's net position in a contract differs from the record; booked as an ESTIMATED trade at the last price | Add the real price in `corrections.csv` |
 | `CONTRACT_UNPRICED` | A contract gap with no known price; nothing booked | Look at the contract |
 | `INTRADAY_SHORT_OPEN` | Shares sold intraday and not bought back by the day's end | Check with Angel One |
@@ -242,6 +243,7 @@ start.
 | `SPECIAL SESSION today` | The calendar has a special session today (such as Muhurat in the evening); the run stays partial so each scheduled run syncs again until 23:58 | Nothing |
 | `TRADING SESSION open` | A sync run before the 15:30 close (by hand); the run is partial, so the evening's scheduled sync still reads the rest of the day | Nothing |
 | `HOLDINGS NOT READ` | Angel One's holdings or positions reply has a value the sync can't read; the day's fills are recorded, reconciliation waits; the run is partial | Nothing if it clears on the next run; tell Claude if it repeats |
+| `INPUT NOT READ (<file>)` | After the first sync, `cash_flows.csv`, `moves.csv` or `corrections.csv` did not read (such as a changed row or a move with no close yet), or a withdrawal is more than the cash; that file's rows, or that withdrawal, are not booked, the day's fills are, and the run is partial | Fix the row the line names; the next run reads it |
 | `CASH_GAP` | Angel One's available cash differs from the record's by more than ₹1; the line gives the gap and its change since the last day checked. Nothing is booked and the run's status does not change. The record's cash is the strategy's, Angel One's is the whole account's, so some gap is normal: your own part's trades, sale money not yet settled, a dividend not yet paid or paid net of TDS, margin in use | Look when the change has no such reason: a deposit, withdrawal or charge missing from `cash_flows.csv` is added there (`DEPOSIT`, `WITHDRAWAL` or `OTHER`) |
 | `CASH NOT CHECKED` | Angel One's funds or the day's tradebook did not come, or the funds reply did not read; the rest of the sync is not affected | Nothing; tell Claude if it repeats |
 | `CHECK_UNITS` | A currency or commodity fill, recorded with its quantity as units | Check the contract note once; tell Claude if it counts lots |
@@ -254,7 +256,8 @@ A failed fetch makes the run partial, never half written: the next run catches u
 ## 10. When something is wrong
 
 - **Exit 2 (busy):** another sync, live run or export holds `writer.lock`. Wait for it; the scheduled retry runs again.
-- **Exit 3 (gate):** the market data store is missing or its update holds it. Run `python -m marketdata update`, or wait.
+- **Exit 3 (gate):** the market data store is missing or its update holds it. With no store yet, run `python -m marketdata
+  backfill` (the message says so); otherwise wait for the update, and the next try reads.
 - **`verify` fails:** a row was changed by hand or the file is damaged. Every command refuses to write until it verifies.
   With nothing running, move `portfolio.sqlite-wal` and `portfolio.sqlite-shm` away when they are there (SQLite would write the old file's
   last changes into the new one), copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
@@ -266,8 +269,10 @@ A failed fetch makes the run partial, never half written: the next run catches u
 
 ## 11. For code that reads it
 
-A strategy can read a read-only `PortfolioView` (holdings, lots, cash, NAV, open orders, your own part) through
-`backtest.engine.strategy.View`. Other code uses `portfolio.api` only:
+A strategy does not read the record: the Strategy SDK hands it a session context with the strategy part's holdings (ticker,
+quantity, average cost, opening day, close, value), cash and NAV, which the daily run and the backtest build from the book. The
+read-only `PortfolioView` (holdings, lots, cash, NAV, open orders, your own part) is what `Portfolio.view` and the backtest's
+`SimLedger.view` return. Other code uses `portfolio.api` only:
 
 ```python
 from portfolio.api import open_portfolio

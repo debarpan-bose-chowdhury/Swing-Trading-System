@@ -1,4 +1,5 @@
-"""What a strategy reads of its portfolio: a frozen, read-only snapshot of one day.
+"""A portfolio's frozen, read-only snapshot of one day (Portfolio.view, SimLedger.view). A Strategy SDK strategy does not
+read it: its session context carries the strategy part's holdings, cash and NAV.
 
 Holdings of the strategy part (quantity, the running average cost and holding start every rule used before, the lots with their
 own dates, value and unrealised P&L at the day's close), cash, NAV and the time-weighted index, realised P&L and fees, exposure by

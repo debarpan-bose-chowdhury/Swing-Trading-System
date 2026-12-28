@@ -6,6 +6,10 @@ Date: 2026-12-21
 
 Accepted (Deba, 21 Dec 2026). Decided: Deba ("Whole record").
 
+Amended (27 Dec 2026, docs audit): the drawdown ladder is now the risk manager's (`risk/core/drawdown.py`), not the
+strategy's. A strategy no longer gets a `PortfolioView`: the Strategy SDK hands it a session context with the strategy part's
+holdings, cash and NAV (`strategy_sdk/core/context.py`), built from the book by the daily run and the backtest.
+
 ## Context
 
 The account's record was kept three times with the same rules written three ways: the analyst's ledger (`fills.csv`,

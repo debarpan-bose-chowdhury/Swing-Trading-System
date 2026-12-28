@@ -1,4 +1,5 @@
-"""The portfolio's public API: what the live app, the shadow run and any strategy use. A portfolio is a named event log in a
+"""The portfolio's public API: what the live app, the shadow run and the risk manager use (a strategy reads its holdings,
+cash and NAV through the Strategy SDK's context, not this API). A portfolio is a named event log in a
 store; its book is rebuilt from the newest snapshot plus the events after it, and its view is the read-only PortfolioView.
 
     with open_portfolio("live") as p:          # read-only by default

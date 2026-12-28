@@ -6,6 +6,9 @@ Date: 2026-12-22
 
 Accepted (Deba, 22 Dec 2026, from the PR 37 review: "Implement 1 to 5", point 2, and "Build it this way").
 
+Amended (27 Dec 2026, docs audit): the costsFile is now `app/config/costs.json`, the one cost model; `app/config/analyst.json`
+is gone.
+
 ## Context
 
 The sync recorded NSE delivery fills only. A share bought on BSE, an intraday trade, a futures or options contract, a
