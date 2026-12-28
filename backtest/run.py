@@ -1,7 +1,8 @@
 """Backtest CLI on the event-driven engine (backtest/engine). Run from the repo root: python -m backtest.run --check
 
-  python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--account FILE] [--start D] [--end D]
-                         [--open-holdout] [--reopen-holdout REASON] [--losses] [--compare [OVERLAY ...]] [--workers N]
+  python -m backtest.run [--check] [--overlay FILE ...] [--set KEY=V ...] [--strategy NAME] [--settings NAME|FILE]
+                         [--account FILE] [--start D] [--end D] [--open-holdout] [--reopen-holdout REASON] [--losses]
+                         [--compare [OVERLAY ...]] [--workers N]
 
 Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too), 2 busy, 3 gate not met (run the upstream stage
 first).
@@ -64,7 +65,7 @@ from backtest.engine import analyzer, clock, evaluation, loop, report, risk_fact
 from backtest.engine.broker import Broker
 from backtest.engine.execution import CircuitLock, Models, SqrtSlippage, VolumeCap
 from backtest.engine.feed import Feed
-from backtest.engine.report import PRICE_BENCH_LABEL, SPLIT_LABEL, TODAY_LABEL
+from backtest.engine.report import PRICE_BENCH_LABEL, TODAY_LABEL
 from backtest.engine.sdk_strategy import PitMarket, SdkStrategy
 from marketdata.core.calendar import Calendar
 from portfolio.sim import SimLedger
@@ -470,7 +471,7 @@ def _labels(o: Outcome) -> list[str]:
               f"Realism: slippage {sl['model']}" + (f" (k {sl['k']} bps)" if sl["model"] == "sqrt" else " (per-bucket bps)")
               + f"; volume cap {ex['volumeCapPct'] or 'off'}" + (" % of the session's volume" if ex["volumeCapPct"] else "")
               + (f"; circuit locks on (band {ex['circuitBandPct']} % per bucket)" if ex.get("circuitBandPct") else "; circuit locks off"),
-              SPLIT_LABEL,
+              report.split_label(None if o.plan.opened else bt_data.day_before(o.plan.holdout_start)),
               report.WINDOWS_LABEL,
               PRICE_BENCH_LABEL if o.bench_kind == "price" else report.TRI_BENCH_LABEL,
               report.VS_BENCH_LABEL,

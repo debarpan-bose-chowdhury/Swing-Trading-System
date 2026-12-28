@@ -75,6 +75,15 @@ WARNING_MEANINGS = {
 OTHER_WARNING = "raised by the strategy or the engine; see the strategy's documentation"
 
 
+def split_label(as_of: str | None) -> str:
+    """The price-adjustment label: SPLIT_LABEL for a run with the holdout open (as_of None), else the day a locked run's prices were
+    adjusted as of (backtest.data.load_pit adjusts them as of the day before the holdout start)."""
+    if as_of is None:
+        return SPLIT_LABEL
+    return (f"Prices are split-adjusted as of {as_of}, the day before the holdout start (the engine trades the adjusted series, not the "
+            "raw prices): quantities are in split-adjusted units")
+
+
 def definitions(rf: float, days: int) -> dict[str, str]:
     """What each metric that needs it means, in words (the report carries them next to the numbers)."""
     tv = "from TradingView docs: monthly returns, 2% annual risk-free"

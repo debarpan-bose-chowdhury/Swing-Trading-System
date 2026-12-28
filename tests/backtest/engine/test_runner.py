@@ -159,6 +159,20 @@ class HoldoutLock(Runner):
         self.assertGreater(len(clean["fills"]), 5)
         self.assertNotEqual(self.simulate(opened, end=self.days[620], open_holdout=True)["manifest"]["dataHash"], clean_open["manifest"]["dataHash"])
 
+    def test_the_price_label_names_the_day_the_prices_were_adjusted_as_of(self):
+        """Regression: every report said "Prices are split-adjusted as of the store's newest day", though a locked run's prices are
+        adjusted as of the day before the holdout start. A locked run's label names that day; an opened run's says the newest day."""
+        opened = self.cfg | {"evaluation": {**self.cfg["evaluation"], "holdoutFile": "hold/open.json"}}
+        self.pin(Path("hold/open.json"), self.hstart)
+        self.tri()
+        day = bt_data.day_before(self.hstart)
+        locked = [x for x in self.simulate()["labels"] if x.startswith("Prices are split-adjusted")]
+        self.assertEqual(locked, [report.split_label(day)])
+        self.assertIn(f"as of {day}, the day before the holdout start", locked[0])
+        self.assertNotIn("newest day", locked[0])
+        opened_labels = self.simulate(opened, end=self.days[620], open_holdout=True)["labels"]
+        self.assertIn(report.SPLIT_LABEL, opened_labels)
+
     def test_simulate_with_preloaded_data(self):
         """Preloaded data replaces the load and goes through the same holdout cut; the caller's data is left as it was. A locked run
         takes only data loaded with its holdout start (adjusted as of the day before it): data that holds later rows is refused."""
