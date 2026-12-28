@@ -7,7 +7,7 @@
 Exit codes as in the app: 0 ok, 1 failed or refused (a bad command line too), 2 busy, 3 gate not met (run the upstream stage
 first).
 
-- --check validates every config section, the compare overlays and everything a run checks before it starts
+- --check validates every config section, the compat and compare overlays and everything a run checks before it starts
   (validate: the strategy and its settings, the market data store and its index, the sessions), and says where the holdout starts
   (read-only: it never pins the start). No network, no writes; exit 3 when an upstream input is missing, as the run would.
 - Every refusal comes before anything is written: validate() checks a run (for --compare every case) and only then pin() pins
@@ -74,6 +74,7 @@ from strategy_sdk.core.errors import StrategyCheckFailed
 
 ENGINE_VERSION = "1"
 PACKAGES = ("numpy", "pandas", "pyarrow")
+COMPAT_OVERLAY = "backtest/config/compat.json"
 HOLDOUT_KEYS = ("holdoutFile", "holdoutDays")  # where the holdout is: backtest.json's alone, never an overlay's
 DEFAULT_COMPARE = tuple(f"backtest/config/compare/{n}.json" for n in ("pit_0", "pit_50", "pit_100", "today"))
 
@@ -325,7 +326,7 @@ def _sessions(plan: Plan, feed: Feed, cal: Calendar, strategy: SdkStrategy) -> l
     if index.empty:
         raise Refused(f"no index rows before the holdout start {plan.holdout_start}")
     start = run_start(plan.cfg, plan.start, index, strategy, cal)
-    sessions = clock.sessions(cal, feed, start, plan.end)
+    sessions = clock.sessions(cal, feed, start, plan.end, compat=plan.cfg["engine"]["compat"])
     if not sessions:
         raise Refused(f"no sessions between {start} and {plan.end or 'the end of the data'} (the index runs "
                       f"{index.Date.iloc[0]} to {index.Date.iloc[-1]})")
@@ -462,8 +463,8 @@ def _labels(o: Outcome) -> list[str]:
               else "Live drawdown rule: a cap locked at 0% is never restarted (no manual restartFrom in a backtest)",
               "Tax schedule confirmed" if cfg["tax"]["confirmed"] else "Tax schedule is a DRAFT until backtest.json tax.confirmed is true",
               "Surveillance: PROVISIONAL price-behaviour proxy" if cfg["surv"]["proxy"] else "Surveillance NOT modelled (entries allowed, nothing flagged)",
-              f"Engine {ENGINE_VERSION}: NSE calendar sessions"
-              + f"; cash rounded to paise {'per fill' if lg['paise'] else 'once a session'}; delisting grace "
+              f"Engine {ENGINE_VERSION}: " + ("compat sessions (the index's own dates)" if cfg["engine"]["compat"] else "NSE calendar sessions")
+              + f"; cash rounded to paise {'per fill' if lg['paise'] else 'once a session (compat)'}; delisting grace "
               f"{lg['delistGraceSessions']} session(s); write-off of a name that stopped trading {lg['writeOffShare']:.0%}",
               f"Strategy {o.run.loaded.name} {o.strategy_version} with {Path(o.run.settings_file).name}"
               + (f" and {len(cfg['strategy'].get('params', {}))} changed setting(s)" if cfg["strategy"].get("params") else ""),
@@ -482,7 +483,7 @@ def _labels(o: Outcome) -> list[str]:
                       f"{', '.join(o.bench_gaps[:10])}" + (" ..." if len(o.bench_gaps) > 10 else ""))
     if o.calendar_closed:
         labels.append(f"calendar: {len(o.calendar_closed)} index row(s) in the range on days the NSE calendar calls closed, "
-                      + "not simulated"
+                      + ("simulated (compat follows the index's dates)" if cfg["engine"]["compat"] else "not simulated")
                       + f": {', '.join(o.calendar_closed[:10])}" + (" ..." if len(o.calendar_closed) > 10 else ""))
     return labels
 
@@ -695,7 +696,7 @@ def check(overlays=(), sets=(), strategy: str | None = None, account: str | None
     try:
         cfg = load_config(overlays, sets, strategy, account, settings)
         config.validate(cfg)
-        for ov in DEFAULT_COMPARE:
+        for ov in (COMPAT_OVERLAY, *DEFAULT_COMPARE):
             try:
                 config.validate(config.apply_overlay(cfg, ov))
             except ValueError as e:
@@ -737,7 +738,7 @@ def main(argv: list[str] | None = None) -> int:
     p = cli.parser("backtest.run", description="Backtest on the event-driven engine.")
     p.add_argument("--check", action="store_true", help="validate the config, overlays and the strategy only (no network, no writes)")
     p.add_argument("--overlay", action="append", default=[], metavar="FILE",
-                   help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/vol_adjusted_monthly.json")
+                   help="deep-merge a partial backtest.json over the config (repeatable, merged in order), e.g. backtest/config/compat.json")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                    help="in-memory edit after the overlays: a setting (params.risk_per_position=0.015) or the cost model (costs.<path>=v); repeatable")
     p.add_argument("--strategy", metavar="NAME", help="the strategy to run (default strategy.name in backtest.json); when it changes "

@@ -7,10 +7,10 @@ from backtest.engine.feed import Feed
 from marketdata.core.calendar import Calendar
 
 
-def sessions(cal: Calendar, feed: Feed, start: str, end: str | None) -> list[str]:
+def sessions(cal: Calendar, feed: Feed, start: str, end: str | None, compat: bool) -> list[str]:
     """The run's sessions (ISO text, ascending) from start to end inclusive; end None means the last benchmark date.
 
-    The NSE calendar's trading days, with the range cut to the benchmark's span (calendar days before its first
+    Default: the NSE calendar's trading days, with the range cut to the benchmark's span (calendar days before its first
     or after its last row are not sessions). A trading day inside that span with no benchmark row is still a session: its
     benchmark close is the previous available close carried forward (feed.carry_bench puts that row in the run's index, so every
     reader of the index sees it, and the loop raises a BENCH_GAP:<date> warning on it); the old engine skipped such a day
@@ -22,12 +22,15 @@ def sessions(cal: Calendar, feed: Feed, start: str, end: str | None) -> list[str
     - a longer run that ends before the range starts is left as stored (not carried, no error), so a run that starts after it
       sees the same index whatever its start; a run that starts before it stops on it.
     Runs after the range's end are not touched.
+    compat=True: the benchmark's own dates within the range, as the old engine picked them; nothing is carried.
     start and end must be ISO dates (YYYY-MM-DD): they are compared as text, so anything else raises ValueError.
     """
     for d in (start, end):
         if d is not None and _iso(d) != d:
             raise ValueError(f"not an ISO date (YYYY-MM-DD): {d!r}")
     bench = feed.sessions_with_bench().tolist()
+    if compat:
+        return [d for d in bench if d >= start and (end is None or d <= end)]
     if not bench:
         return []
     lo = max(start, bench[0])

@@ -11,10 +11,6 @@ runner forces no selection window; the selection path belonged to the old strate
 its own stored runs (re-baselined twice), not to the old `replay.simulate`; compat keeps only the old engine's sessions, rounding
 and grace. No report carries a selection-path label.
 
-Amended (28 Dec 2026, dead-code cleanup): `engine.compat` and `backtest/config/compat.json` are removed; a run always uses NSE
-calendar sessions. `ledger.paise` and `ledger.delistGraceSessions` stay as switches (the tests run with `paise: false` and
-grace 0). The golden runs are unchanged: on the synthetic world the calendar sessions are the index's dates.
-
 ## Context
 
 The rewrite must not change a trusted result without an explained reason. Two kinds of change are in play:

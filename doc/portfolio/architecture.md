@@ -20,7 +20,7 @@ portfolio/
     events.py    the 14 event kinds, their payload checks, the canonical text the store hashes
     lots.py      Lot, FIFO reduction, split and bonus on lots, the 12-month long-term rule
     book.py      Book: the state of one portfolio; fold(events) moves it; snapshot()/restore()
-    money.py     Rounding: PER_FILL (live, shadow) or PER_SESSION (the backtest's `ledger.paise` false)
+    money.py     Rounding: PER_FILL (live, shadow) or PER_SESSION (the backtest's compat mode)
     valuation.py positions value, NAV row, external flow, time-weighted index, NAV jump
     charges.py   Charges: Angel One's charges per (ticker, day, side, exchange) group; the one home of the charge formula,
                  which the app and the backtest import

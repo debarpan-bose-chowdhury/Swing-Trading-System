@@ -82,11 +82,11 @@ class Delisting(unittest.TestCase):
         pd.testing.assert_frame_equal(ledger.book(), before)
         self.assertEqual(ledger.cash, cash)
         self.assertEqual(ledger.reasons, ["R", "R", "R"])
-        # grace 0 writes STALE off on its first missing bar; test_grace_zero_matches_old_vanish pins it to the old engine
+        # grace 0 (compat) writes STALE off on its first missing bar; test_grace_zero_matches_old_vanish pins it to the old engine
         self.assertEqual([v["ticker"] for v in twin(feed, orders).delist(DAYS[10], feed, 0, 0.0, DAYS)], ["STALE"])
 
     def test_the_in_grace_warning_reads_only_the_session_and_grace_zero_warns_nothing(self):
-        """The warning is decided from asof's row alone: a mid-series gap warns on the gap whatever comes after it; with grace 0
+        """The warning is decided from asof's row alone: a mid-series gap warns on the gap whatever comes after it; with grace 0 (compat)
         nothing warns, and only the series' end writes off."""
         feed = make_feed({"GAP": DAYS[:10] + DAYS[11:], "OK": DAYS})
         ledger = twin(feed, [("GAP", "LargeCap", 10), ("OK", "LargeCap", 10)])

@@ -46,7 +46,7 @@ OPTIONAL = {("strategy", "label")}
 OPEN = {("stress",), ("strategy", "params")}  # blocks of named entries: an overlay may add a name (a setting: the strategy checks it)
 # Every section validate() knows. A run validates RUN_SECTIONS (what it uses); --check validates all of them.
 SECTIONS = ("window", "capital", "fill", "tax", "drawdownRestart", "stress", "surv", "costs", "prep", "universe", "compute",
-            "strategy", "ledger", "execution", "evaluation", "account")
+            "strategy", "engine", "ledger", "execution", "evaluation", "account")
 RUN_SECTIONS = tuple(s for s in SECTIONS if s != "prep")
 
 
@@ -128,6 +128,11 @@ def strategy_label(cfg: dict) -> str:
     if not SETTINGS_NAME_RE.fullmatch(settings) or not SETTINGS_NAME_RE.fullmatch(s["name"]):
         raise ValueError(f"strategy: the label {s['name']}.{settings} would not be a safe file name; set strategy.label")
     return f"{s['name']}.{settings}"
+
+
+def _engine(cfg: dict) -> None:
+    if not isinstance(_block(cfg, "engine").get("compat"), bool):
+        raise ValueError("engine: compat true/false")
 
 
 def _ledger(cfg: dict) -> None:
@@ -236,7 +241,7 @@ def _compute(cfg: dict) -> None:
 
 _CHECKS = {"window": _window, "capital": _capital, "fill": _fill, "tax": _tax, "drawdownRestart": _drawdown_restart, "stress": _stress,
            "surv": _surv, "costs": _costs, "prep": _prep, "universe": _universe, "compute": _compute,
-           "strategy": _strategy, "ledger": _ledger, "evaluation": _evaluation, "account": _account}
+           "strategy": _strategy, "engine": _engine, "ledger": _ledger, "evaluation": _evaluation, "account": _account}
 
 
 def validate(cfg: dict, sections=SECTIONS, buckets: list[str] | None = None) -> None:

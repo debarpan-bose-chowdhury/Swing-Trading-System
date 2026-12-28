@@ -1,5 +1,6 @@
-"""The engine's session clock: the NSE calendar's trading days, carrying the previous index close over a day with no benchmark row,
-warm-up included (more than BENCHMARK_MAX_GAP such days in a row that reach the run stop it)."""
+"""The engine's session clock: by default the NSE calendar's trading days, carrying the previous index close over a day with no
+benchmark row, warm-up included (more than BENCHMARK_MAX_GAP such days in a row that reach the run stop it); with compat=True the
+benchmark's own dates, as the old engine picked them."""
 
 import unittest
 
@@ -37,8 +38,8 @@ class ClockTest(unittest.TestCase):
 
     def test_default_lists_the_calendar_trading_days(self):
         feed = make_feed(calendar_days())
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], None), calendar_days())
-        self.assertEqual(sessions(self.cal, feed, "2026-03-05", "2026-03-11"),
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), calendar_days())
+        self.assertEqual(sessions(self.cal, feed, "2026-03-05", "2026-03-11", compat=False),
                          ["2026-03-05", "2026-03-06", SPECIAL, "2026-03-09", "2026-03-11"])
 
     def test_isolated_missing_bench_rows_are_carried_forward(self):
@@ -49,7 +50,7 @@ class ClockTest(unittest.TestCase):
         closes = [10000.0 + i for i in range(len(bench))]
         feed = make_feed(bench, closes)
         prev = {m: closes[max(i for i, d in enumerate(bench) if d < m)] for m in missing}
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], None), calendar_days())
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), calendar_days())
         self.assertEqual(feed.carried, set(missing))
         for m in missing:
             self.assertEqual(feed.bench_close(m), prev[m])
@@ -61,12 +62,12 @@ class ClockTest(unittest.TestCase):
             self.assertEqual((row.Open, row.High, row.Low, row.Close, row.Volume), (prev[m], prev[m], prev[m], prev[m], 0))
         self.assertEqual(list(feed.data.index.Date), calendar_days())  # still ascending, one row a day
         self.assertEqual(list(feed.sessions_with_bench()), calendar_days())
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], None), calendar_days())  # a second call carries nothing more
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), calendar_days())  # a second call carries nothing more
         part = make_feed(bench, closes)
-        self.assertEqual(sessions(self.cal, part, "2026-03-11", "2026-03-13"), ["2026-03-11", "2026-03-12", "2026-03-13"])
+        self.assertEqual(sessions(self.cal, part, "2026-03-11", "2026-03-13", compat=False), ["2026-03-11", "2026-03-12", "2026-03-13"])
         self.assertEqual(part.carried, set(missing))  # the warm-up gap (03-05) too; nothing after the range's end
         early = make_feed(bench, closes)
-        self.assertEqual(sessions(self.cal, early, DAYS[0], "2026-03-09")[-1], "2026-03-09")
+        self.assertEqual(sessions(self.cal, early, DAYS[0], "2026-03-09", compat=False)[-1], "2026-03-09")
         self.assertEqual(early.carried, {"2026-03-05"})  # the gap after the range's end (03-12) is not touched
 
     def test_a_sessions_index_view_does_not_depend_on_the_start(self):
@@ -79,7 +80,7 @@ class ClockTest(unittest.TestCase):
         views = {}
         for start in (cal[2], cal[6]):
             feed = make_feed(bench, closes)
-            run = sessions(self.cal, feed, start, None)
+            run = sessions(self.cal, feed, start, None, compat=False)
             self.assertEqual(feed.carried, {gap})
             self.assertEqual(gap in run, start < gap)  # a BENCH_GAP session only when the gap is in the range
             views[start] = (feed.at(day).index_closes(), feed.at(day).bench_close(), feed.data.index[feed.data.index.Date <= day])
@@ -98,7 +99,7 @@ class ClockTest(unittest.TestCase):
         first, second = cal[1:1 + n], cal[2 + n:2 + 2 * n]
         self.assertLess(2 + 2 * n, len(cal))  # a row after the second run too
         feed = make_feed([d for d in cal if d not in first + second])
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], None), cal)
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), cal)
         self.assertEqual(feed.carried, set(first + second))
 
     def test_more_than_benchmark_max_gap_missing_rows_in_a_row_stop_the_run(self):
@@ -107,17 +108,17 @@ class ClockTest(unittest.TestCase):
         feed = make_feed([d for d in cal if d not in run])
         msg = f"^no benchmark row for {run[0]} to {run[-1]}: {len(run)} consecutive trading days, more than BENCHMARK_MAX_GAP"
         with self.assertRaisesRegex(ValueError, msg):
-            sessions(self.cal, feed, DAYS[0], None)
+            sessions(self.cal, feed, DAYS[0], None, compat=False)
         with self.assertRaisesRegex(ValueError, msg):  # a range that starts inside the gap counts it whole
-            sessions(self.cal, feed, run[-1], None)
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], cal[2]), cal[:3])  # a range that stops before the gap runs
+            sessions(self.cal, feed, run[-1], None, compat=False)
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], cal[2], compat=False), cal[:3])  # a range that stops before the gap runs
         self.assertEqual(feed.carried, set())
-        self.assertEqual(sessions(self.cal, feed, cal[4 + BENCHMARK_MAX_GAP], None),  # a range after the long gap runs
+        self.assertEqual(sessions(self.cal, feed, cal[4 + BENCHMARK_MAX_GAP], None, compat=False),  # a range after the long gap runs
                          cal[4 + BENCHMARK_MAX_GAP:])
         self.assertEqual(feed.carried, set())  # the long gap before it is left as stored, whatever the later start
         ok = cal[3:3 + BENCHMARK_MAX_GAP]
         feed = make_feed([d for d in cal if d not in ok])
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], None), cal)  # exactly BENCHMARK_MAX_GAP in a row is carried
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), cal)  # exactly BENCHMARK_MAX_GAP in a row is carried
         self.assertEqual(feed.carried, set(ok))
 
     def test_of_two_long_gaps_the_earliest_is_named(self):
@@ -127,7 +128,7 @@ class ClockTest(unittest.TestCase):
         self.assertLess(2 + 2 * n, len(cal))  # a row after the second run too
         feed = make_feed([d for d in cal if d not in first + second])
         with self.assertRaisesRegex(ValueError, f"^no benchmark row for {first[0]} to {first[-1]}: "):
-            sessions(self.cal, feed, DAYS[0], None)
+            sessions(self.cal, feed, DAYS[0], None, compat=False)
 
     def test_a_bench_row_without_a_close_is_a_missing_row(self):
         """A stored row whose Close is NaN counts as no row: the day is carried with the previous close, as a missing row is."""
@@ -135,7 +136,7 @@ class ClockTest(unittest.TestCase):
         closes = [10000.0 + i for i in range(len(cal))]
         closes[4] = float("nan")
         feed = make_feed(cal, closes)
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], None), cal)
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), cal)
         self.assertEqual(feed.carried, {cal[4]})
         self.assertEqual(feed.bench_close(cal[4]), closes[3])
         self.assertEqual(list(feed.data.index.Date), cal)  # the NaN row is replaced, not doubled
@@ -144,21 +145,37 @@ class ClockTest(unittest.TestCase):
         feed = make_feed(calendar_days())
         for start, end in (("2026-3-2", None), ("20260302", None), (DAYS[0], "2026/03/20")):
             with self.assertRaisesRegex(ValueError, "not an ISO date"):
-                sessions(self.cal, feed, start, end)
+                sessions(self.cal, feed, start, end, compat=False)
+            with self.assertRaisesRegex(ValueError, "not an ISO date"):
+                sessions(self.cal, feed, start, end, compat=True)
 
     def test_range_is_clamped_to_the_bench_span(self):
         """Calendar days before the first or after the last bench date are not errors: the range is cut to the bench data."""
         bench = [d for d in calendar_days() if "2026-03-04" <= d <= "2026-03-16"]
         feed = make_feed(bench)
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], None), bench)
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], DAYS[-1]), bench)
-        self.assertEqual(sessions(self.cal, feed, "2026-01-01", "2026-12-31"), bench)
-        self.assertEqual(sessions(self.cal, feed, "2026-03-17", None), [])
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], "2026-03-03"), [])
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), bench)
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], DAYS[-1], compat=False), bench)
+        self.assertEqual(sessions(self.cal, feed, "2026-01-01", "2026-12-31", compat=False), bench)
+        self.assertEqual(sessions(self.cal, feed, "2026-03-17", None, compat=False), [])
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], "2026-03-03", compat=False), [])
 
     def test_bench_row_on_a_non_trading_day_is_not_a_session(self):
         feed = make_feed(sorted(calendar_days() + [HOLIDAY, "2026-03-08"]))  # a holiday and a plain Sunday
-        self.assertEqual(sessions(self.cal, feed, DAYS[0], None), calendar_days())
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=False), calendar_days())
+
+    def test_compat_uses_bench_dates(self):
+        """compat=True is the old engine's choice: the benchmark's dates d with start <= d <= end, the end None meaning all;
+        a calendar day with no bench row is skipped and a bench row on a holiday is a session."""
+        bench = [d for d in calendar_days() if d != "2026-03-12"] + [HOLIDAY]
+        feed = make_feed(sorted(bench))
+        index = feed.data.index.copy()
+        self.assertEqual(sessions(self.cal, feed, DAYS[0], None, compat=True), sorted(bench))
+        self.assertEqual(feed.carried, set())  # compat carries nothing: the index is left as stored
+        pd.testing.assert_frame_equal(feed.data.index, index)
+        self.assertIsNone(feed.bench_close("2026-03-12"))
+        self.assertEqual(sessions(self.cal, feed, "2026-03-09", "2026-03-13", compat=True),
+                         ["2026-03-09", HOLIDAY, "2026-03-11", "2026-03-13"])
+        self.assertEqual(sessions(self.cal, feed, "2026-03-21", None, compat=True), [])
 
 
 if __name__ == "__main__":

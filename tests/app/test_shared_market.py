@@ -78,6 +78,7 @@ class BucketTests(Env):
         md = self.store(caps=pd.concat([caps, later]))
         self.assertEqual(market.bucket_symbols(md, RULES, THURSDAY), {"LargeCap": ["AAA"], "SmallCap": ["BBB"]})
         self.assertEqual(market.bucket_symbols(md, RULES, FRIDAY), {"LargeCap": ["BBB"], "SmallCap": ["AAA"]})
+        self.assertEqual((market.caps_date(md, THURSDAY), market.caps_date(md, FRIDAY), market.caps_date(md, "2026-09-18")), ("2026-09-21", FRIDAY, None))
 
     def test_no_snapshot_gives_empty_buckets(self):
         self.assertEqual(market.bucket_symbols(self.store(), RULES, FRIDAY), {"LargeCap": [], "SmallCap": []})

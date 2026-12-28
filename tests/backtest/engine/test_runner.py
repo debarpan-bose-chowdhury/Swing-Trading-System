@@ -49,7 +49,7 @@ class Runner(World):
         self.addCleanup(lambda: self.assertEqual(SHIPPED_HOLDOUT.read_bytes(), shipped, "a test wrote the real backtest/holdout.json"))
         super().setUp()  # changes into the temp working directory
         shutil.copytree(REPO / "app/config", "app/config", dirs_exist_ok=True)
-        shutil.copytree(REPO / "backtest/config", "backtest/config")  # the compare overlays, at their paths from the repo root
+        shutil.copytree(REPO / "backtest/config", "backtest/config")  # the compat and compare overlays, at their paths from the repo root
         self.calendar([])
         self.cfg = repo_config()  # today's names: the synthetic tree has no point-in-time layer
         self.cfg["account"] = self.account_file("acct/low_minimum.json", minOrder={"newInr": 3000, "adjustInr": 1500, "newPctOfNav": 0.03,
@@ -422,12 +422,15 @@ class Cli(Runner):
         with self.assertRaisesRegex(ValueError, "writeOffShare"):
             runner.validate(self.cfg, self.days[400], None)
 
-    def test_compare_overlays_validate(self):
-        """The default comparison overlays load and validate, and a run's labels name the engine's sessions."""
+    def test_compat_overlay_validates_and_runs(self):
+        """compat.json (the old engine's ledger quirks) and the default comparison overlays load and validate; a compat run says so.
+        The per-bucket selection window it once forced on today's names belonged to the old strategy code, not to the engine."""
+        compat = config.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
+        config.validate(compat)
         for ov in runner.DEFAULT_COMPARE:
             config.validate(config.apply_overlay(self.cfg, str(REPO / ov)))
-        r = self.simulate()
-        self.assertIn("NSE calendar sessions", " ".join(r["labels"]))
+        r = self.simulate(compat)
+        self.assertIn("compat sessions", " ".join(r["labels"]))
         self.assertNotIn("per-bucket window", " ".join(r["labels"]))
 
 
@@ -621,6 +624,11 @@ class IndexGaps(Runner):
             self.assertEqual(bench[i], bench[i - 1])  # the previous close, carried
             self.assertIsNotNone(r["curves"]["navPreTax"][i])
         self.assertNotIn("BENCH_GAP", before["warnings"]["counts"])
+        compat = config.apply_overlay(self.cfg, str(REPO / runner.COMPAT_OVERLAY))
+        c = self.simulate(compat)  # compat follows the index's own dates: the two days are not sessions and nothing is carried
+        self.assertEqual(c["window"]["sessions"], before["window"]["sessions"] - 2)
+        self.assertFalse(any(k.startswith("BENCH_GAP") for k in c["warnings"]["counts"]))
+        self.assertTrue(set(gaps).isdisjoint(c["curves"]["dates"]))
 
     def test_warm_up_gaps_are_carried_without_bench_gap_and_a_long_one_before_the_start_does_not_stop_the_run(self):
         """A short gap before the run's start is carried (the regime's index view does not depend on --start) but is not a session,

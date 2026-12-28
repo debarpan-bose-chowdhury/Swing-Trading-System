@@ -4,6 +4,7 @@
   "fill": { "carryOverDays": null },
   "strategy": { "name": "momentum_rotation", "settings": "regime_weekly", "params": {} },
   "account": "backtest/config/accounts/default.json",
+  "engine": { "compat": false },
   "ledger": { "paise": true, "delistGraceSessions": 5, "writeOffShare": 0.0 },
   "execution": { "slippage": { "model": "fixed", "k": null }, "volumeCapPct": null, "circuitBandPct": null },
   "evaluation": { "windowPassShare": 0.6, "windowYears": 3, "stepYears": 1, "holdoutDays": 730, "holdoutFile": "backtest/holdout.json" },

@@ -6,7 +6,7 @@ Each session, in this order:
 2. delist: the ledger writes off names whose series ended more than `delist_grace` sessions ago; with grace > 0 every other held
    name without a row on the session stays, with a DELIST_GRACE:<ticker> warning;
 3. fill: the broker fills the queued orders at the session's open, then the ledger closes the session (positions settle; the
-   returned cash is the figure the strategy sees, unrounded when the ledger rounds once a session);
+   returned cash is the figure the strategy sees, unrounded in compat as the old engine passed it);
 4. owner restart: with restart_after, a drawdown cap locked at 0% for that many sessions is restarted that day (the account's
    drawdown.restartFrom set to the session, as the owner would after `python -m risk accept`);
 5. strategy: on_session with the session's View; View.limits() is the risk manager's room before any order (risk.core.manager.limits
@@ -226,7 +226,7 @@ def run(feed: Feed, strategy: Strategy, broker: Broker, ledger: SimLedger, sessi
 
     dividends: backtest.dividends.Dividends or None. surveillance: callable(asof) -> the surveillance dict the strategy sees (and the
     review reads). account: the parsed account.json every order is reviewed against; charges: the cost model the review prices
-    orders with (risk_facts.Charges). delist_grace / haircut: SimLedger.delist's grace (in sessions) and write-off
+    orders with (risk_facts.Charges). delist_grace / haircut: SimLedger.delist's grace (in sessions; compat 0) and write-off
     haircut. restart_after: sessions a drawdown cap locked at 0% waits before the simulated owner restarts it (None: never, the live
     behaviour). progress: optional callable(done, total, asof), called about once per percent of the sessions and on the last one.
     """

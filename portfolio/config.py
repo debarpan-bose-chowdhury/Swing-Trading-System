@@ -14,6 +14,7 @@ PACKAGED = Path(__file__).with_name("config.json")
 REPO = Path(__file__).resolve().parents[1]
 FREE_KEYS = {"_comment"}
 FILES = ("seedFile", "cashFlowsFile", "costsFile", "mailFile")
+NULLABLE = {"home"}
 
 
 def _overlay(base: dict, extra: dict, where: str) -> dict:

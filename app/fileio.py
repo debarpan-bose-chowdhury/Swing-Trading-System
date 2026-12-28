@@ -182,6 +182,23 @@ def exclusive_lock(path: Path, wait: float = 0.0, stale_after_hours: float | Non
                     path.unlink()
 
 
+def lock_held(path: Path) -> bool:
+    """Is the lock at path held by a live process (the test exclusive_lock uses: a live process that started after the lock was
+    written does not hold it, and a lock holding no readable process id counts as held)? For a gate that waits on another
+    stage's lock."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    holder = _pid(text)
+    if holder is None:
+        return not _before_boot(path)
+    return path.resolve() in _HELD if holder == os.getpid() else (_running(holder) and not _reused(holder, path))
+
+
 def _acquire(path: Path, key: Path, stale_after_hours: float | None) -> None:
     for _ in range(3):
         try:
