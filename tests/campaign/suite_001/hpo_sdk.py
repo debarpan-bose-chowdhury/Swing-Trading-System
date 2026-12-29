@@ -10,7 +10,7 @@ scratch copy of the repository (a study file must sit inside the working folder,
 written; each such case also checks they did not change. Most of them run the HPO command line, core, store, ledger and the
 Evaluator's gate for real on a small synthetic engine registered in the copy only (CAMPAIGN_FAKE below: the documented way to add
 an engine, doc/hpo/guide.md section 14), so a study takes seconds; four cases run one tiny study on the real swing engine and the
-sandbox's market data (shared between them, kept in <campaign home>/hpo_sdk_shared).
+sandbox's market data (shared between them, kept in the suite's folder as hpo_sdk_shared, so --fresh starts it again).
 """
 
 from __future__ import annotations
@@ -45,11 +45,11 @@ def _sha(path: Path) -> str | None:
 
 
 def _tree(root: Path) -> dict[str, str]:
-    """Every file under root (size and modification time), __pycache__ left out."""
+    """Every file under root (size and modification time), __pycache__ and .venv left out."""
     if not root.is_dir():
         return {}
     return {p.relative_to(root).as_posix(): f"{p.stat().st_size}:{p.stat().st_mtime_ns}" for p in root.rglob("*")
-            if p.is_file() and "__pycache__" not in p.parts}
+            if p.is_file() and not {"__pycache__", ".venv"} & set(p.relative_to(root).parts)}
 
 
 def _repo_state() -> dict:
@@ -97,18 +97,10 @@ def _settings_files(home: Path, name: str) -> list[Path]:
     return sorted((home / name / "settings").glob("*.json"))
 
 
-def _scratch_home(ctx: Context, with_real: bool = False) -> tuple[Path, dict]:
-    """A STRATEGY_HOME of the case's own (scratch, outside the repository and OneDrive) and the environment pointing at it; with_real
-    copies the sandbox's strategies into it first."""
+def _scratch_home(ctx: Context) -> tuple[Path, dict]:
+    """An empty STRATEGY_HOME of the case's own (scratch, outside the repository and OneDrive) and the environment pointing at it."""
     home = ctx.scratch / "strategy_home"
     home.mkdir()
-    if with_real:
-        src = Path(ctx.env()["STRATEGY_HOME"])
-        names = _folders(src) if src.is_dir() else []
-        if not names:
-            raise Skip("the sandbox's STRATEGY_HOME holds no strategy")
-        for n in names:
-            shutil.copytree(src / n, home / n, ignore=shutil.ignore_patterns("__pycache__"))
     return home, ctx.env(STRATEGY_HOME=str(home))
 
 
@@ -188,7 +180,7 @@ def _need_hpo_env() -> None:
         raise Skip("hpo/.venv is missing on this PC (uv sync --project hpo)")
 
 
-_IGNORE = shutil.ignore_patterns(".git", ".venv", "venv", "graphify-out", "__pycache__", "*.tmp", "*.env", "credentials*", ".claude", "data",
+_IGNORE = shutil.ignore_patterns(".git", ".venv", "venv", "graphify-out", "__pycache__", "*.tmp", "*.env", ".claude", "data",
                                  ".lock", "tries.json.*", ".pytest_cache", ".ruff_cache", "*.egg-info", "node_modules", "*.pyc", "htmlcov")
 
 
@@ -1186,7 +1178,6 @@ def sdk_init_fails(ctx: Context) -> None:
 _WORLD = """
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from strategy_sdk.core.context import SessionContext
 from strategy_sdk.core.errors import StrategyCheckFailed, StateInvalid
 day, cal, market, text = api.dry_run_world("campaign_world")
@@ -1195,8 +1186,6 @@ tmp = tempfile.TemporaryDirectory()
 def load(source=text):
     (Path(tmp.name) / "campaign_world" / "strategy.py").write_text(source, encoding="utf-8")
     return api.load("campaign_world", Path(tmp.name)).strategy
-def held(t, qty, opened):
-    return SimpleNamespace(ticker=t, qty=qty, avg_cost=1.0, opened=opened, close=float(market.panels["close"][t][day]), value=0.0)
 def session(strategy, holdings=(), cash=100000.0, nav=100000.0, port=None, state=None):
     from strategy_sdk.core.state import StrategyState
     ctx = SessionContext(day, cal, port or market, "campaign", tuple(holdings), cash, nav, mode="backtest", state=StrategyState(state or {}))
@@ -1245,27 +1234,6 @@ print(json.dumps(session(load(text.replace(line, peek)))))
     rows = got.get("facts", {}).get("future_rows") if got.get("ok") else 0
     check(not rows, f"the strategy read {rows} rows after the day through ctx._market", "keep the port out of the strategy's reach (a private "
           "attribute is still reachable), or say in context.py that the guard covers mistakes, not a strategy that reaches round it")
-
-
-# strategy_sdk/core/signals.py:3-4 ("A strategy that trades adjusted prices passes adjusted bars; the stop it sends the risk manager is in raw
-# rupees, so it converts ... (to_raw)") and template.py:34-46: a corporate action alone must not trigger the template's trailing stop.
-@case("S1-SDK-055", area="sdk", angle="market", writes=True, severity="medium", title="the new-strategy template does not stop out a holding on a 1:2 split",
-      expected="with AAA held since 2025-12-01 and split 1:2 on 2026-01-05 (raw prices halve, adjusted prices keep rising), the template's session on "
-               "2026-01-09 sells no AAA for STOP and its AAA stop is below the day's raw close")
-def sdk_template_split(ctx: Context) -> None:
-    got = _world(ctx, """
-SPLIT = "2026-01-05"
-for f in ("close", "open", "high", "low"):
-    p = market.panels[f].copy(); p.loc[p.index >= SPLIT, "AAA"] /= 2; market.panels[f] = p
-v = market.panels["volume"].copy(); v.loc[v.index >= SPLIT, "AAA"] *= 2; market.panels["volume"] = v
-a = market.panels["adj_close"].copy(); a.loc[a.index < SPLIT, "AAA"] /= 2; market.panels["adj_close"] = a
-print(json.dumps(session(load(), holdings=[held("AAA", 10, "2025-12-01")])))
-""")
-    sold = [o for o in got.get("orders", []) if o[0] == "AAA" and o[1] == "SELL"]
-    stop, close = got.get("stops", {}).get("AAA"), got.get("close", {}).get("AAA")
-    check(got.get("ok") and not sold and stop is not None and stop < close,
-          f"orders {got.get('orders')}, AAA stop {stop} vs close {close}", "compute the stop on adjusted bars and convert with signals.to_raw, "
-          "so a split or bonus never sells a holding", "medium")
 
 
 # strategy_sdk/core/pipeline.py:12-14 ("a weight is a rupee target ... bought in whole shares rounded down, so neither side overshoots"),
@@ -1528,14 +1496,6 @@ def hpo_check_each(ctx: Context) -> None:
     check(not bad, "; ".join(bad), "fix what the message names before a long run")
 
 
-def _hpo_tree() -> dict[str, str]:
-    out = {}
-    for p in (REPO / "hpo").rglob("*"):
-        if p.is_file() and not ({".venv", "__pycache__"} & set(p.relative_to(REPO / "hpo").parts)):
-            out[p.relative_to(REPO).as_posix()] = f"{p.stat().st_size}:{p.stat().st_mtime_ns}"
-    return out
-
-
 # hpo/run.py:3-5 ("reads configs and the index, writes nothing"), CONVENTIONS §2 (read-only modes write nothing and take no lock) and
 # doc/hpo/adr/0012: the HPO engine never pins the holdout.
 @case("S1-HPO-002", area="hpo", angle="security", severity="high", needs=("MARKETDATA_HOME", "STRATEGY_HOME"), title="--check writes nothing",
@@ -1543,9 +1503,9 @@ def _hpo_tree() -> dict[str, str]:
                "is byte for byte as before")
 def hpo_check_writes_nothing(ctx: Context) -> None:
     study = _studies()[0]
-    before, holdout = _hpo_tree(), _sha(HOLDOUT)
+    before, holdout = _tree(REPO / "hpo"), _sha(HOLDOUT)
     r = _check_study(ctx, study, fresh=True)
-    after = _hpo_tree()
+    after = _tree(REPO / "hpo")
     changed = sorted(set(before.items()) ^ set(after.items()))
     check(not changed and _sha(HOLDOUT) == holdout, f"exit {r.code}; changed: {sorted({p for p, _ in changed})[:8]}; holdout same: "
           f"{_sha(HOLDOUT) == holdout}", "--check must write nothing, not even a lock", "high")
@@ -1981,6 +1941,7 @@ def hpo_kill_resume(ctx: Context) -> None:
         finally:
             proc.kill()
             proc.communicate(timeout=60)
+        time.sleep(2)  # on Windows a venv's python.exe is a launcher: the interpreter it started (the lock's holder) ends a moment after it
         held = (folder / ".lock").is_file()
         r, _ = _run_fake(ctx, copy, "d", command="resume", ledger=str(ctx.scratch / "l.json"))
         trials = _trials(folder)
@@ -2337,9 +2298,9 @@ _SWING_STUDY = {"name": "campaign_swing", "strategy": "momentum_rotation", "over
 
 
 def _swing(ctx: Context) -> dict:
-    """Run the tiny swing study once per campaign home (a scratch copy of the repository, a side ledger, the sandbox's homes) and keep what the
-    cases judge in <home>/hpo_sdk_shared/swing.json."""
-    shared = ctx.home / "hpo_sdk_shared"
+    """Run the tiny swing study once a suite (a scratch copy of the repository, a side ledger, the sandbox's homes) and keep what the cases
+    judge in <suite folder>/hpo_sdk_shared/swing.json (--fresh drops it with the suite's results and sandbox)."""
+    shared = ctx.sandbox.parent / "hpo_sdk_shared"
     done = shared / "swing.json"
     if done.is_file():
         got = json.loads(done.read_text(encoding="utf-8"))

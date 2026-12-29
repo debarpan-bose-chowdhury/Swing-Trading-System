@@ -220,7 +220,8 @@ class Context:
 
 # --- the sandbox ---------------------------------------------------------------------------------------------------------
 def make_sandbox(sandbox: Path, env_real: Mapping[str, str], log: Callable[[str], None]) -> None:
-    """Copy each real home into the sandbox once per suite (a marker says it is complete), leaving out logs and backups."""
+    """Copy each real home into the sandbox once per suite (a marker says it is complete), leaving out logs, backups and secret
+    files (credentials.env: a case that needs the broker reads the secrets as the runner does)."""
     done = sandbox / ".complete"
     if done.exists():
         return
@@ -230,7 +231,7 @@ def make_sandbox(sandbox: Path, env_real: Mapping[str, str], log: Callable[[str]
         src = env_real.get(var)
         if src and Path(src).is_dir():
             log(f"copying {var} into the sandbox")
-            shutil.copytree(src, dest, ignore=shutil.ignore_patterns("logs", "backup", "*.lock", "*.tmp", "*_before-switch.duckdb"))
+            shutil.copytree(src, dest, ignore=shutil.ignore_patterns("logs", "backup", "*.lock", "*.tmp", "*_before-switch.duckdb", "*.env"))
         else:
             dest.mkdir(parents=True, exist_ok=True)
     done.write_text(now_ist().isoformat(), encoding="utf-8")
@@ -262,7 +263,11 @@ class Scrubber:
     def __call__(self, text: object) -> str:
         text = str(text)
         for s in self.secrets:
-            text = text.replace(s, "<secret>")
+            if len(s) >= 8:
+                text = text.replace(s, "<secret>")
+            else:  # a short one (the MPIN, the client code) is also a year or a price: hidden only after a label
+                text = re.sub(rf"(?i)(mpin|pin|password|totp|client.?code)([^A-Za-z0-9]{{0,4}}){re.escape(s)}(?![A-Za-z0-9])",
+                              r"\1\2<secret>", text)
         text = re.sub(r"(?:₹|Rs\.?|INR)\s*-?[\d,]+(?:\.\d+)?", "<hidden>", text)
         return re.sub(r"(?<![\d-])\d{5,}(?:\.\d+)?(?![\d-])", "<hidden>", text)
 

@@ -20,11 +20,11 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
-from datetime import datetime
+from datetime import date
 from pathlib import Path
 
 from tests.campaign import bench
-from tests.campaign.bench import IST, Context, Skip, case, check
+from tests.campaign.bench import Context, Skip, case, check, now_ist
 
 AREA = "portfolio"
 PF = ("PORTFOLIO_HOME",)
@@ -130,10 +130,12 @@ def home_copy(ctx: Context, name: str = "pf") -> Path:
     return dst
 
 
-def env_at(ctx: Context, home: Path, **extra: str | None) -> dict[str, str]:
+def env_at(ctx: Context, home: Path, broker: bool = False, **extra: str | None) -> dict[str, str]:
     """The sandbox's environment with the portfolio home at home, the packaged settings (no overlay: no mail, input files in the
-    home) and no SMTP login, so nothing a sandbox case runs can mail Deba."""
-    return ctx.env(**{"PORTFOLIO_HOME": str(home), "PORTFOLIO_CONFIG": None, "SMTP_USER": None, "SMTP_PASSWORD": None, **extra})
+    home) and no SMTP login, so nothing a sandbox case runs can mail Deba. Without broker the Angel One secrets are out of reach too
+    (none in the environment, MARKETDATA_CREDENTIALS naming no file), so a lock or a check that fails can't log in to the account."""
+    hide = {} if broker else {**dict.fromkeys(bench.SECRET_VARS), "MARKETDATA_CREDENTIALS": str(ctx.scratch / "no-credentials.env")}
+    return ctx.env(**{"PORTFOLIO_HOME": str(home), "PORTFOLIO_CONFIG": None, "SMTP_USER": None, "SMTP_PASSWORD": None, **hide, **extra})
 
 
 def overlay(ctx: Context, settings: dict, name: str = "overlay.json") -> Path:
@@ -147,8 +149,18 @@ def tail(r: bench.Result, n: int = 400) -> str:
     return f"exit {r.code}: {(r.out + r.err).strip()[-n:]}"
 
 
-def secrets_of(ctx: Context) -> list[str]:
-    return [v for k in bench.SECRET_VARS if len(v := ctx.env_real.get(k, "")) >= 4]
+def secrets_of(ctx: Context, leave_out: tuple[str, ...] = ()) -> list[str]:
+    return [v for k in bench.SECRET_VARS if k not in leave_out and len(v := ctx.env_real.get(k, "")) >= 4]
+
+
+def leaked(secrets: list[str], text: str) -> int:
+    """How many of secrets text shows. A long secret counts anywhere; a short one (a 4-digit MPIN, a client code) only as a whole
+    token, not inside a longer word, number, date or time, so an order id or a timestamp that happens to hold its digits is no leak."""
+    def shown(s: str) -> bool:
+        if len(s) >= 8:
+            return s in text
+        return re.search(rf"(?<![0-9A-Za-z.:/-]){re.escape(s)}(?![0-9A-Za-z.:/-])", text) is not None
+    return sum(1 for s in secrets if shown(s))
 
 
 def own_python(ctx: Context) -> list[str]:
@@ -210,7 +222,7 @@ def events_of(home: Path) -> int:
 
 
 def today_ist() -> str:
-    return datetime.now(IST).date().isoformat()
+    return now_ist().date().isoformat()
 
 
 # =====================================================================================================================
@@ -657,9 +669,9 @@ def backups_kept(ctx: Context) -> None:
         with live() as p:
             out(day=good_day(p), keep=config.load_config()["backupRetentionDays"])
     """)
-    names = sorted(f.stem.removeprefix("portfolio_") for f in (home / "backups").glob("portfolio_*.sqlite"))
-    cutoff = datetime.fromisoformat(res["day"]).date().toordinal() - res["keep"] - 1
-    old = [n for n in names[:-1] if datetime.fromisoformat(n).date().toordinal() < cutoff]
+    names = sorted(n for f in (home / "backups").glob("portfolio_*.sqlite") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", n := f.stem.removeprefix("portfolio_")))
+    cutoff = date.fromisoformat(res["day"]).toordinal() - res["keep"] - 1
+    old = [n for n in names[:-1] if date.fromisoformat(n).toordinal() < cutoff]
     check(res["day"] in names and not old, f"backups for {names[-3:] if names else 'none'}; newest good sync {res['day']}; older than kept {old[:5]}")
 
 
@@ -710,20 +722,21 @@ def logs_hold_no_secret(ctx: Context) -> None:
         raise Skip("no log yet")
     secrets = secrets_of(ctx)
     bad = [f.name for f in logs if (t := f.read_text(encoding="utf-8", errors="replace"))
-           and (any(s in t for s in secrets) or "Bearer " in t or "jwtToken" in t)]
+           and (leaked(secrets, t) or "Bearer " in t or "jwtToken" in t)]
     check(not bad, f"logs holding a secret or a token: {bad[:10]}", "never log a secret; remove those lines")
 
 
-# services/sync.py:376-378 (raw replies kept in snapshots/), adapters/angelone.py:148 (the token is kept in memory only)
+# services/sync.py:376-378 (raw replies kept in snapshots/), adapters/angelone.py:148 (the token is kept in memory only). The client
+# code is left out: it is the account's login name, which Angel One's own replies may carry, not a credential
 @case("S1-PF-032", area=AREA, angle="security", severity="high", needs=PF, title="No secret or session token is in the raw replies kept",
-      expected="no ANGEL_*/SMTP_* value, no jwtToken, refreshToken or feedToken in <home>/snapshots/*.json")
+      expected="no ANGEL_API_KEY, MPIN, TOTP secret or SMTP_* value, no jwtToken, refreshToken or feedToken in <home>/snapshots/*.json")
 def snapshots_hold_no_secret(ctx: Context) -> None:
     files = sorted((ctx.real("PORTFOLIO_HOME") / "snapshots").glob("*.json"))
     if not files:
         raise Skip("no raw reply kept yet")
-    secrets = secrets_of(ctx)
+    secrets = secrets_of(ctx, leave_out=("ANGEL_CLIENT_CODE",))
     bad = [f.name for f in files if (t := f.read_text(encoding="utf-8", errors="replace"))
-           and (any(s in t for s in secrets) or any(w in t for w in ("jwtToken", "refreshToken", "feedToken")))]
+           and (leaked(secrets, t) or any(w in t for w in ("jwtToken", "refreshToken", "feedToken")))]
     check(not bad, f"raw replies holding a secret or a token: {bad[:10]}")
 
 
@@ -734,8 +747,8 @@ def probe_shows_no_value(ctx: Context) -> None:
     r = ctx.run("portfolio", "probe", timeout=300)
     shape = re.compile(r"^(\w+: \d+ row\(s\)|\w+: FAILED \S+|  \S+: [A-Za-z/]+|  MISSING expected fields: [\w, ]+|  no rows, .*|probe: .*)$")
     odd = [i for i, line in enumerate(r.out.splitlines(), 1) if line.strip() and not shape.match(line)]
-    leaked = [i for i, s in enumerate(secrets_of(ctx)) if s in r.out + r.err]
-    check(not odd and not leaked, f"exit {r.code}; lines of another shape: {odd[:10]}; secret values shown: {len(leaked)}",
+    shown = leaked(secrets_of(ctx), r.out + r.err)
+    check(not odd and not shown, f"exit {r.code}; lines of another shape: {odd[:10]}; secret values shown: {shown}",
           "probe must print names and types only")
 
 
@@ -753,8 +766,8 @@ def probe_fields(ctx: Context) -> None:
       expected="python -m portfolio check exits 0 with 'portfolio: check ok'; a note names unset secrets only by name")
 def check_on_beast(ctx: Context) -> None:
     r = ctx.run("portfolio", "check")
-    leaked = [s for s in secrets_of(ctx) if s in r.out + r.err]
-    check(r.code == 0 and "check ok" in r.out and not leaked, f"exit {r.code}; secret values shown {len(leaked)}; {r.err.strip()[-300:]}")
+    shown = leaked(secrets_of(ctx), r.out + r.err)
+    check(r.code == 0 and "check ok" in r.out and not shown, f"exit {r.code}; secret values shown {shown}; {r.err.strip()[-300:]}")
 
 
 # cli.py:257-269 and guide §8 (status: the record and whether it verifies, the last sync, the live strategy, cash and holdings)
@@ -773,8 +786,6 @@ def status_text(ctx: Context) -> None:
 @case("S1-PF-037", area=AREA, angle="support", needs=PFMD, title="portfolio health --json reports the record intact and fresh",
       expected="schema health/1, layer portfolio; checks inputs (ready), record verifies (intact), last sync (fresh); none failed or unknown; exit 0")
 def health_report(ctx: Context) -> None:
-    if "health" not in bench.READ_ONLY.get("portfolio", set()):
-        raise Skip("`portfolio health` is not on bench.READ_ONLY yet (it writes nothing: see the portfolio review)")
     r = ctx.run("portfolio", "health", "--json")
     doc = r.json()
     by = {c.get("name"): c.get("status") for c in doc.get("checks", [])} if isinstance(doc, dict) else {}
@@ -835,10 +846,12 @@ def record_actions_in_store(ctx: Context) -> None:
 
 
 # ADR 0004 and ADR 0009 (each sync books the store's actions of the held tickers since the first reconciled day, each on the lots bought
-# before its ex-date); services/sync.py:151-166
+# before its ex-date); services/sync.py:151-166. Only actions the store knew the day before the newest good sync count: the evening update
+# (20:30) can learn of an action after that day's sync (16:30), and the next sync books it (a dividend never makes a retry sync again)
 @case("S1-PF-040", area=AREA, angle="data", severity="high", needs=PFMD, title="Every store action on a held share since go-live is in the record",
-      expected="for each delivery share held now, every store split, bonus, demerger or dividend with an ex-date from the first reconciled sync to the "
-               "newest good sync, on a share with a lot bought before the ex-date, is in the record (key ACT-<ticker>-<ex>-<kind>)")
+      expected="for each delivery share held now, every store split, bonus, demerger or dividend the store knew the day before the newest good "
+               "sync, with an ex-date from the first reconciled sync to that sync, on a share with a lot bought before the ex-date, is in the "
+               "record (key ACT-<ticker>-<ex>-<kind>)")
 def store_actions_in_record(ctx: Context) -> None:
     res = ask(ctx, """
         md = market()
@@ -851,9 +864,10 @@ def store_actions_in_record(ctx: Context) -> None:
         for part, t, pos in parts(book):
             if instruments.is_delivery(t):
                 lots.setdefault(t, []).extend(l.acquired for l in pos.lots)
+        known = md.as_of((date.fromisoformat(last) - timedelta(days=1)).isoformat())  # what the store had learnt before that sync
         bad = []
         for t, days in sorted(lots.items()):
-            for r in md.actions([t], start=rec[0], end=last, basis="raw").itertuples(index=False):
+            for r in known.actions([t], start=rec[0], end=last, basis="raw").itertuples(index=False):
                 if rec[0] <= r.ex_date <= last and any(d < r.ex_date for d in days) and f"ACT-{t}-{r.ex_date}-{r.kind}" not in keys:
                     bad.append(f"{t}:{r.ex_date}:{r.kind}")
         out(bad=bad[:20])
@@ -924,17 +938,21 @@ def fills_charged_by_model(ctx: Context) -> None:
     check(not res["bad"], f"fills charged otherwise than the model: {res['bad']}", "say whether costs.json changed since, else fix the charging")
 
 
-# adapters/angelone.py:247-253 (a fill's key is its broker fill id, so a rerun finds the same fill once)
+# adapters/angelone.py:247-253 (a fill's key is its broker fill id, else a 16-hex hash of order, time, quantity and price, so a rerun finds
+# the same fill once). Two keys that are both broker fill ids are two trades (an order can fill twice in one second at one price); a
+# fill booked twice is one under its id and one under the hash (a reply that lacked the id once)
 @case("S1-PF-044", area=AREA, angle="data", severity="high", needs=PF, title="No broker fill is booked twice under two keys",
-      expected="no two FILL events (base keys) share ticker, side, day, order id, fill time, quantity and price")
+      expected="no FILL event keyed by the hash shares ticker, side, day, order id, fill time, quantity and price with another FILL event")
 def no_double_fills(ctx: Context) -> None:
     res = ask(ctx, """
+        import re
+        hashed = lambda k: re.fullmatch(r"FILL-\\d{4}-\\d{2}-\\d{2}-(?=[0-9]*[a-f])[0-9a-f]{16}", k) is not None
         with live() as p:
             evs = [e for e in p.events() if e.kind in ("Buy", "Sell") and e.source == "FILL" and not e.key.endswith("-OWN")]
         seen, bad = {}, []
         for e in evs:
             sig = (e.get("ticker"), e.kind, e.day, e.get("orderId"), e.get("fillTime"), e.get("qty"), e.get("price"))
-            if e.get("fillTime") and sig in seen and seen[sig] != e.key:
+            if e.get("fillTime") and sig in seen and seen[sig] != e.key and (hashed(e.key) or hashed(seen[sig])):
                 bad.append(f"{e.day}:{e.get('ticker')}")
             seen[sig] = e.key
         out(bad=bad[:20])
@@ -1026,7 +1044,11 @@ def no_reach_in(ctx: Context) -> None:
 @case("S1-PF-050", area=AREA, angle="architect", title="The NSE delivery rates are set in one file only",
       expected="no tracked JSON file but portfolio/config/costs.json (fixed samples and tests aside) sets sttPct, nseTxnPct or dpSellInr")
 def costs_in_one_place(ctx: Context) -> None:
-    files = subprocess.run(["git", "ls-files", "*.json"], cwd=ctx.repo, capture_output=True, text=True, check=True).stdout.split()
+    git = shutil.which("git")
+    done = subprocess.run([git, "ls-files", "*.json"], cwd=ctx.repo, capture_output=True, text=True, check=False) if git else None
+    if done is None or done.returncode != 0:
+        raise Skip("git is not on PATH in this cmd (GitHub Desktop keeps its own): the tracked files can't be listed")
+    files = done.stdout.split()
     bad = [f for f in files if f != "portfolio/config/costs.json" and "/sample/" not in f and not f.startswith("tests/")
            and any(f'"{k}"' in (ctx.repo / f).read_text(encoding="utf-8", errors="replace") for k in ("sttPct", "nseTxnPct", "dpSellInr"))]
     check(not bad, f"cost rates also set in {bad}")
@@ -1281,7 +1303,7 @@ def old_bonus_missed_sale(ctx: Context) -> None:
 @case("S1-PF-066", area=AREA, angle="support", writes=True, needs=PF, title="The scheduled sync before syncAfter does nothing and exits 0",
       expected="with syncAfter 23:59, sync --scheduled exits 0 saying the tradebook is not final before 23:59 IST; the record is unchanged")
 def scheduled_before_sync_after(ctx: Context) -> None:
-    if datetime.now(IST).strftime("%H:%M") >= "23:59":
+    if now_ist().strftime("%H:%M") >= "23:59":
         raise Skip("it is 23:59 IST")
     home = home_copy(ctx)
     before = events_of(home)
@@ -1531,15 +1553,22 @@ def overlay_missing(ctx: Context) -> None:
     check(r.code == 1 and "no-such-portfolio.json" in r.err and "Traceback" not in r.err, tail(r, 250))
 
 
+def _fresh_home(ctx: Context, seed: str, flows: str | None = None) -> Path:
+    """A new home in the scratch folder with seed as seed_positions.csv and an OPENING row of today (or flows) as cash_flows.csv."""
+    home = ctx.scratch / "fresh"
+    home.mkdir()
+    (home / "seed_positions.csv").write_text(seed, encoding="utf-8")
+    flows = f"date,type,amount_inr,note\n{today_ist()},OPENING,100000,campaign\n" if flows is None else flows
+    (home / "cash_flows.csv").write_text(flows, encoding="utf-8")
+    return home
+
+
 # CLAUDE.md Gotchas ("cash_flows.csv needs an OPENING row"), guide §4 steps 3 and 5 (put the OPENING row in, then check the inputs) and
 # services/sync.py:440-441 (the first sync fails without it): check must say so before the first sync
 @case("S1-PF-084", area=AREA, angle="support", writes=True, title="Before the first sync, check says the OPENING cash row is missing",
       expected="a new home with a seed file and a cash_flows.csv holding only its header: check exits 1 naming the OPENING row")
 def check_needs_opening(ctx: Context) -> None:
-    home = ctx.scratch / "fresh"
-    home.mkdir()
-    (home / "seed_positions.csv").write_text("ticker,qty,entry_date,entry_price\nTCS,1,2025-01-02,3500\n", encoding="utf-8")
-    (home / "cash_flows.csv").write_text("date,type,amount_inr,note\n", encoding="utf-8")
+    home = _fresh_home(ctx, "ticker,qty,entry_date,entry_price\nTCS,1,2025-01-02,3500\n", flows="date,type,amount_inr,note\n")
     r = ctx.run("portfolio", "check", env=env_at(ctx, home))
     check(r.code == 1 and "OPENING" in r.err, tail(r, 250), "check_inputs should read the cash flows as a first sync does when no record exists")
 
@@ -1559,14 +1588,6 @@ def opening_removed(ctx: Context) -> None:
     path.write_text("\n".join(kept) + "\n", encoding="utf-8")
     r = ctx.run("portfolio", "check", env=env_at(ctx, home))
     check(r.code == 1 and "OPENING" in r.err, tail(r, 250))
-
-
-def _fresh_home(ctx: Context, seed: str) -> Path:
-    home = ctx.scratch / "fresh"
-    home.mkdir()
-    (home / "seed_positions.csv").write_text(seed, encoding="utf-8")
-    (home / "cash_flows.csv").write_text(f"date,type,amount_inr,note\n{today_ist()},OPENING,100000,campaign\n", encoding="utf-8")
-    return home
 
 
 # services/inputs.py:86-95 (a date in the future is refused naming the file, row and column)
@@ -1602,10 +1623,15 @@ def _trading_symbol(ctx: Context) -> str:
     return res["symbol"]
 
 
+def _error_line(r: bench.Result) -> str:
+    """exit code and the command's own error line: a real first sync's stdout lines (the account's cash, its holdings) stay out."""
+    return f"exit {r.code}: " + next((x for x in r.err.splitlines() if x.startswith("error:")), "no error line")[:250]
+
+
 def _first_sync(ctx: Context, seed: str) -> tuple[bench.Result, dict, int]:
     """A first sync in a new home (the sandbox's store, the real broker read-only, no mail); its status --json and event count after."""
     home = _fresh_home(ctx, seed)
-    env = env_at(ctx, home)
+    env = env_at(ctx, home, broker=True)
     r = ctx.run("portfolio", "sync", env=env, timeout=600)
     status = ctx.run("portfolio", "status", "--json", env=env).json()
     return r, status if isinstance(status, dict) else {}, events_of(home) if (home / RECORD).exists() else 0
@@ -1620,7 +1646,7 @@ def first_sync_bad_ticker(ctx: Context) -> None:
     r, status, n = _first_sync(ctx, "ticker,qty,entry_date,entry_price\nNOSUCHSHARE1,10,2025-01-02,100\n")
     last = status.get("lastSync") or {}
     check(r.code == 1 and "row 2" in r.err and "NOSUCHSHARE1" in r.err and n == 0 and last.get("status") == "failed",
-          f"{tail(r, 250)}; events {n}; last sync {last.get('status')}")
+          f"{_error_line(r)}; events {n}; last sync {last.get('status')}")
 
 
 # services/inputs.py:207-209 (an entry_price more than twice or less than half every price since entry_date is refused)
@@ -1629,7 +1655,7 @@ def first_sync_bad_ticker(ctx: Context) -> None:
 def first_sync_bad_price(ctx: Context) -> None:
     symbol = _trading_symbol(ctx)
     r, _, n = _first_sync(ctx, f"ticker,qty,entry_date,entry_price\n{symbol},1,2025-01-02,99999999\n")
-    check(r.code == 1 and "entry_price" in r.err and "row 2" in r.err and n == 0, f"{tail(r, 250)}; events {n}")
+    check(r.code == 1 and "entry_price" in r.err and "row 2" in r.err and n == 0, f"{_error_line(r)}; events {n}")
 
 
 _RACE = """
@@ -1737,9 +1763,9 @@ def killed_mid_transaction(ctx: Context) -> None:
 def probe_network_down(ctx: Context) -> None:
     env = ctx.env(HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9", https_proxy=None, http_proxy=None, NO_PROXY=None, no_proxy=None)
     r = ctx.run("portfolio", "probe", env=env, timeout=180)
-    leaked = [s for s in secrets_of(ctx) if s in r.out + r.err]
-    check(r.code == 1 and "login failed" in r.err and "Traceback" not in r.err and not leaked and r.seconds < 120,
-          f"{tail(r, 250)}; {r.seconds} s; secret values shown {len(leaked)}")
+    shown = leaked(secrets_of(ctx), r.out + r.err)
+    check(r.code == 1 and "login failed" in r.err and "Traceback" not in r.err and not shown and r.seconds < 120,
+          f"{tail(r, 250)}; {r.seconds} s; secret values shown {shown}")
 
 
 # =====================================================================================================================

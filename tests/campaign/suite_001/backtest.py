@@ -18,9 +18,11 @@ cases 3-5 min; the look-ahead canary 4-8 min (it copies the store); the data sca
 
 from __future__ import annotations
 
+import ast
 import csv
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -68,7 +70,10 @@ def _copy_repo(dest: Path) -> Path:
     if done.exists():
         return dest
     shutil.rmtree(dest, ignore_errors=True)
-    names = subprocess.run(["git", "ls-files", "-z"], cwd=REPO, capture_output=True, check=True).stdout.decode("utf-8").split("\0")
+    try:
+        names = subprocess.run(["git", "ls-files", "-z"], cwd=REPO, capture_output=True, check=True).stdout.decode("utf-8").split("\0")
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise Skip(f"git is not usable here, so the repository can't be copied ({e})") from None
     for name in names:
         if not name or name.startswith(("doc/", "tests/", ".github/", ".claude/")) or name.endswith(".env"):
             continue
@@ -206,18 +211,21 @@ def _entries(rep: dict, rebalance: list[str]) -> tuple[list[list], list[str]]:
 
 
 def _secrets(ctx: Context) -> list[str]:
-    return [v for k in SECRET_VARS if len(v := ctx.env_real.get(k, "")) >= 4]
+    """The PC's secret values worth looking for in a report: a short run of digits (a 4- or 6-digit MPIN) is left out, as any report full
+    of prices and quantities holds it by chance."""
+    return [v for k in SECRET_VARS if len(v := ctx.env_real.get(k, "")) >= 4 and not (v.isdigit() and len(v) < 8)]
 
 
 def _imports(folder: Path) -> dict[str, list[str]]:
-    """file -> the modules it imports (from X import ..., import X), for every .py under folder."""
+    """file -> the modules it imports by absolute name (import X, from X import ...), for every .py under folder (parsed, so a
+    docstring that mentions an import is not one)."""
     out = {}
     for f in sorted(folder.rglob("*.py")):
         if ".venv" in f.parts:
             continue
-        text = f.read_text(encoding="utf-8")
-        mods = re.findall(r"^\s*from\s+([\w.]+)\s+import", text, re.M) + re.findall(r"^\s*import\s+([\w.]+)", text, re.M)
-        out[str(f.relative_to(REPO)).replace("\\", "/")] = mods
+        nodes = list(ast.walk(ast.parse(f.read_bytes(), filename=str(f))))
+        out[f.relative_to(REPO).as_posix()] = ([a.name for n in nodes if isinstance(n, ast.Import) for a in n.names]
+                                               + [n.module for n in nodes if isinstance(n, ast.ImportFrom) and n.module and not n.level])
     return out
 
 
@@ -561,8 +569,9 @@ a, b = key(m.table), key(mc.table)
 diff = sorted(a ^ b)
 print(json.dumps({"rows": len(a), "differ": len(diff), "first": diff[0][0] if diff else None}))
 """, env=ctx.env(sandbox=False))
-    check(r["differ"] == 0, f"{r['differ']} of {r['rows']} in-sample membership rows change when the store is cut at the holdout start "
-          f"(first on {r['first']})", "rank the scope on month ends up to the day only (data.py's open question for Deba)")
+    check(r["differ"] == 0, f"check (a look-ahead data.py:16-18 keeps for parity, open for Deba): {r['differ']} of {r['rows']} in-sample "
+          f"membership rows change when the store is cut at the holdout start (first on {r['first']})",
+          "rank the scope on month ends up to the day only (data.py's open question for Deba)")
 
 
 # CLAUDE.md Backtest section ('imports nothing of app/')
@@ -937,11 +946,11 @@ def run_a_other_folder(ctx: Context) -> None:
 # architecture section 3 (a run uses no network) and section 1 (reproducibility): a dead proxy and another time zone change nothing
 @case("S1-BT-063", area="backtest", angle="chaos", severity="medium", writes=True, needs=["MARKETDATA_HOME", "STRATEGY_HOME"],
       title="A dead proxy and another time zone change nothing",
-      expected="run A's command with HTTPS_PROXY/HTTP_PROXY at a closed port and TZ=America/New_York: exit 0, the same fills and curves")
+      expected="run A's command with HTTPS_PROXY/HTTP_PROXY at a closed port and TZ=EST5EDT (New York): exit 0, the same fills and curves")
 def run_a_hostile_env(ctx: Context) -> None:
     _, a = _run_a(ctx)
     f = _facts(ctx)
-    env = ctx.env(HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9", NO_PROXY=None, TZ="America/New_York")
+    env = ctx.env(HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9", NO_PROXY=None, TZ="EST5EDT")  # a TZ Windows' C runtime reads too
     res = _bt(ctx, "--start", f["start"], "--end", f["end"], cwd=_own_copy(ctx), env=env)
     check(res.code == 0, f"exit {res.code}: {_one_line(res)}", "a run needs no network")
     b = _load(_wrote(res)[0])
@@ -996,6 +1005,7 @@ def killed_run(ctx: Context) -> None:
     finally:
         p.kill()
         p.communicate(timeout=120)
+    time.sleep(2)  # on Windows a venv's python.exe is a launcher: the interpreter it started ends a moment after it
     if not seen:
         raise Skip("the run printed no progress line before it ended: nothing to kill mid-way")
     left = _runs_folder(copy)
@@ -1197,10 +1207,13 @@ def no_strategy_home(ctx: Context) -> None:
 
 
 # CLAUDE.md Engine ('A strategy's code runs only in its own process: an allowlisted environment (no secret, no *_HOME)'): the backtest
-# loads the same strategy code into its own process with the whole environment (review R-BT-004); a design question for Deba
+# loads the same strategy code into its own process with the whole environment (review R-BT-004); a design question for Deba, so the
+# case reports "check". The backtest itself needs MARKETDATA_HOME and STRATEGY_HOME, so the probe looks only for the other homes and the
+# secrets the PC's own shell holds (the runner adds credentials.env's names to its cases' environment; a backtest run by hand has none)
 @case("S1-BT-084", area="backtest", angle="security", severity="medium", writes=True, needs=["MARKETDATA_HOME", "STRATEGY_HOME"],
-      title="A strategy's code in a backtest sees no secret and no home",
-      expected="a probe strategy (the sample, renamed) that fails when its import sees a *_HOME, ANGEL_* or SMTP_* variable passes --check")
+      title="A strategy's code in a backtest sees no secret and no home it does not need",
+      expected="a probe strategy (the sample, renamed) that fails when its import sees PORTFOLIO_HOME, RISK_HOME, ENGINE_HOME or an ANGEL_* "
+               "or SMTP_* variable passes --check")
 def strategy_isolation(ctx: Context) -> None:
     src = Path(ctx.env()["STRATEGY_HOME"]) / "momentum_rotation"
     if not (src / "strategy.py").exists():
@@ -1209,15 +1222,18 @@ def strategy_isolation(ctx: Context) -> None:
     dst = home / "probe_env"
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
     code = (dst / "strategy.py").read_text(encoding="utf-8").replace('name = "momentum_rotation"', 'name = "probe_env"')
-    probe = ("\nimport os as _probe_os\n_seen = sorted(k for k in _probe_os.environ if k.endswith('_HOME') or k.startswith(('ANGEL_', 'SMTP_')))\n"
+    probe = ("\nimport os as _probe_os\n_seen = sorted(k for k in _probe_os.environ if k.upper() in ('PORTFOLIO_HOME', 'RISK_HOME', "
+             "'ENGINE_HOME') or k.upper().startswith(('ANGEL_', 'SMTP_')))\n"
              "if _seen:\n    raise RuntimeError('PROBE: the strategy code sees ' + ', '.join(_seen))\n")
     (dst / "strategy.py").write_text(code + probe, encoding="utf-8")
     for s in (dst / "settings").glob("*.json"):
         s.write_text(s.read_text(encoding="utf-8").replace('"momentum_rotation"', '"probe_env"'), encoding="utf-8")
+    added = {k: None for k in SECRET_VARS if k not in os.environ}  # only in credentials.env: the runner put them in
     res = _bt(ctx, "--check", "--strategy", "probe_env", "--settings", "regime_weekly", cwd=_own_copy(ctx),
-              env=ctx.env(STRATEGY_HOME=str(home)))
-    m = re.search(r"PROBE: the strategy code sees ([A-Z_, ]+)", res.text)
-    check(not m, f"in a backtest the strategy's code sees {m.group(1) if m else ''}",
+              env=ctx.env(STRATEGY_HOME=str(home), **added))
+    m = re.search(r"PROBE: the strategy code sees ([A-Za-z0-9_, ]+)", res.text)
+    check(not m, f"check (review R-BT-004, a design question: CLAUDE.md states the rule for the Engine only): in a backtest the "
+                 f"strategy's code sees {m.group(1) if m else ''}",
           "run the strategy as the live run does (its own process, an allowlisted environment), or record why a backtest may not")
     check(res.code == 0, f"the probe strategy's --check exited {res.code}: {_one_line(res)}", "the probe is the sample renamed")
 
@@ -1512,7 +1528,8 @@ def scan_split_steps(ctx: Context) -> None:
     bands = ((-0.52, -0.48), (-0.684, -0.65), (-0.81, -0.79), (0.95, 1.05))
     hits = [(r["Ticker"], r["Date"], round(float(r["Value"]), 3)) for r in rows
             if r["Kind"] == "BIG_MOVE" and any(lo <= float(r["Value"]) <= hi for lo, hi in bands)]
-    check(not hits, f"{len(hits)} move(s) at a split ratio, e.g. {hits[:8]}", "store the missing split or bonus (marketdata add-action)")
+    check(not hits, f"check each against the news (a real crash or relisting can move that much): {len(hits)} move(s) at a split ratio, "
+          f"e.g. {hits[:8]}", "store the missing split or bonus (marketdata add-action)")
 
 
 # backtest/checks.py:56-60 (DIV_UNLISTED: an AdjClose step with no dividend that day); the store adjusts AdjClose from its own actions
@@ -1604,7 +1621,8 @@ def lookahead_canary(ctx: Context) -> None:
     clean, paths = _shared_run(ctx, "run_to_t", "--start", f["start"], "--end", f["mid"])
     check(clean.code == 0 and paths, f"the clean run exited {clean.code}: {_one_line(clean)}", "guide section 3")
     store = ctx.scratch / "marketdata"
-    shutil.copytree(ctx.env()["MARKETDATA_HOME"], store, ignore=shutil.ignore_patterns("logs", "*.lock", "*.tmp"))
+    shutil.copytree(ctx.env()["MARKETDATA_HOME"], store,
+                    ignore=shutil.ignore_patterns("logs", "backup", "*.lock", "*.tmp", "*.env", "*_before-switch.duckdb"))
     n = _api(ctx, f"""
 import duckdb
 from marketdata.storage import migrations
@@ -1700,8 +1718,9 @@ def monthly_labels(ctx: Context) -> None:
 
 
 def _entry_facts(ctx: Context, entries: list[list]) -> list[list]:
-    """For each [ticker, decision day, fill day]: [ticker, day, in the PIT universe that day, a bar that day, median close x volume of its
-    last 20 rows in crore, last adjusted close / mean of the last 150], all on the data as the locked run read it."""
+    """For each [ticker, decision day, fill day]: [ticker, day, in the PIT universe that day, a bar that day, median traded value of its
+    last 20 rows in crore, last adjusted close / mean of the last 150], all on the data as the locked run read it (the traded value is
+    close x volume, the raw one for a stock with a demerger: backtest.data._traded, as PitData.traded_value gives the strategy)."""
     return _api(ctx, f"""
 import os, statistics
 os.chdir({str(_shared_copy(ctx))!r})
@@ -1710,12 +1729,13 @@ cfg = run.load_config()
 md = bt.open_market()
 at = bt.day_before({_facts(ctx)['hstart']!r})
 m = md.membership(bt.pit_rules(cfg))
-out, frames = [], {{}}
-for t, day, fill in {json.dumps(entries)}:
-    if t not in frames:
-        frames[t] = md.frame_compat(t, adjusted_as_of=at)
+entries = {json.dumps(entries)}
+frames = {{t: md.frame_compat(t, adjusted_as_of=at) for t in sorted({{e[0] for e in entries}})}}
+traded = bt._traded(md, frames, {_facts(ctx)['hstart']!r})
+out = []
+for t, day, fill in entries:
     rows = frames[t][frames[t].Date <= day]
-    value = (rows.Close * rows.Volume).tail(20)
+    value = (traded[t][:len(rows)] if t in traded else (rows.Close * rows.Volume).to_numpy(float))[-20:]
     adj = rows.AdjClose.tail(150)
     out.append([t, day, any(t in s for s in m.at(day).values()), bool(len(rows)) and rows.Date.iloc[-1] == day,
                 float(statistics.median(value)) / 1e7 if len(value) == 20 else None, float(adj.iloc[-1] / adj.mean()) if len(adj) == 150 else None])
@@ -1869,7 +1889,7 @@ def strategy_matches_sample(ctx: Context) -> None:
     src = REPO / "examples/momentum_rotation"
     differ = [str(p.relative_to(src)).replace("\\", "/") for p in sorted([*src.glob("*.py"), *src.glob("settings/*.json")])
               if not (o := home / p.relative_to(src)).exists() or o.read_bytes().replace(b"\r\n", b"\n") != p.read_bytes().replace(b"\r\n", b"\n")]
-    check(not differ, f"the PC's copy differs in {differ}", "the campaign reviewed examples/: copy it over, or review the PC's copy too")
+    check(not differ, f"check: the PC's copy differs in {differ}", "the campaign reviewed examples/: copy it over, or review the PC's copy too")
 
 
 # strategy.py:116-118 ('the group shares add up to <x>, not 1')
@@ -1922,34 +1942,45 @@ def settings_extra_key(ctx: Context) -> None:
     _refused(_real(ctx, "--check", "--settings", str(p)), "bogus_setting", "refuse an undeclared setting by name")
 
 
-def _entries_vs_nav(rep: dict) -> list[tuple[dict, float]]:
-    """(each ENTRY buy after the first session, the NAV of the session before its fill)."""
+def _entries_vs_base(ctx: Context, rep: dict) -> tuple[dict, list[tuple[dict, float]]]:
+    """(the account file the run was reviewed against, [each ENTRY buy after the first session, the risk manager's base the session
+    before its fill: min(NAV, capitalCapInr), risk/core/manager.py])."""
+    acct = _load(_shared_copy(ctx) / rep["manifest"]["account"]["path"])
+    cap = acct.get("capitalCapInr") or float("inf")
     dates = rep["curves"]["dates"]
     nav = dict(zip(dates, rep["curves"]["navPreTax"], strict=True))
     pos = {d: i for i, d in enumerate(dates)}
-    return [(fl, nav[dates[pos[fl["trade_date"]] - 1]]) for fl in rep["fills"]
-            if fl["side"] == "BUY" and fl["reason"] == ENTRY and pos.get(fl["trade_date"], 0) > 0 and nav[dates[pos[fl["trade_date"]] - 1]]]
+    return acct, [(fl, min(nav[dates[pos[fl["trade_date"]] - 1]], cap)) for fl in rep["fills"]
+                  if fl["side"] == "BUY" and fl["reason"] == ENTRY and pos.get(fl["trade_date"], 0) > 0 and nav[dates[pos[fl["trade_date"]] - 1]]]
 
 
-# backtest/config/accounts/default.json minOrder (a new position: the lower of 25,000 and 3% of NAV; risk ADR 0008), reviewed in the loop
+# backtest/config/accounts/default.json minOrder (a new position: the lower of newInr, 25,000, and newPctOfNav, 3%, of the base; risk ADR
+# 0008), reviewed in the loop; the limits are read from the account file the run names
 @case("S1-EX-023", area="examples", angle="market", severity="medium", writes=True, needs=["MARKETDATA_HOME", "STRATEGY_HOME"],
       title="No new position below the account's minimum order",
-      expected="each ENTRY buy's notional >= 0.8 x min(25,000, 3% of the NAV the session before) (0.8: the open may gap below the close)")
+      expected="each ENTRY buy's notional >= 0.8 x min(minOrder.newInr, minOrder.newPctOfNav x the base the session before) (0.8: the open "
+               "may gap below the close; base: min(NAV, capitalCapInr))")
 def entries_min_order(ctx: Context) -> None:
     _, rep = _run_b(ctx)
-    small = [(fl["ticker"], fl["trade_date"]) for fl, prev in _entries_vs_nav(rep) if fl["qty"] * fl["price"] < 0.8 * min(25000.0, 0.03 * prev)]
+    acct, entries = _entries_vs_base(ctx, rep)
+    least = acct["minOrder"]
+    small = [(fl["ticker"], fl["trade_date"]) for fl, base in entries
+             if fl["qty"] * fl["price"] < 0.8 * min(least["newInr"], least["newPctOfNav"] * base)]
     check(not small, f"{len(small)} new position(s) below the minimum order: {small[:5]}", "the risk manager refuses an order under minOrder")
 
 
-# backtest/config/accounts/default.json nameCapPct (LargeCap 10%, MidCap 8%, SmallCap 6% of NAV): a new position is trimmed to its cap
+# backtest/config/accounts/default.json nameCapPct (LargeCap 10%, MidCap 8%, SmallCap 6% of the base): a new position is trimmed to its
+# cap; the caps are read from the account file the run names
 @case("S1-EX-024", area="examples", angle="economist", severity="medium", writes=True, needs=["MARKETDATA_HOME", "STRATEGY_HOME"],
       title="No new position above its group's name cap",
-      expected="each ENTRY buy's notional <= 1.15 x nameCapPct[group] x the NAV the session before (1.15: the open may gap above the close)")
+      expected="each ENTRY buy's notional <= 1.15 x nameCapPct[group] x the base the session before (1.15: the open may gap above the "
+               "close; base: min(NAV, capitalCapInr))")
 def entries_name_cap(ctx: Context) -> None:
     _, rep = _run_b(ctx)
-    caps = {"LargeCap": 0.10, "MidCap": 0.08, "SmallCap": 0.06}
-    big = [(fl["ticker"], fl["trade_date"], fl["bucket"]) for fl, prev in _entries_vs_nav(rep)
-           if fl["bucket"] in caps and fl["qty"] * fl["price"] > 1.15 * caps[fl["bucket"]] * prev]
+    acct, entries = _entries_vs_base(ctx, rep)
+    caps = acct["nameCapPct"]
+    big = [(fl["ticker"], fl["trade_date"], fl["bucket"]) for fl, base in entries
+           if fl["bucket"] in caps and fl["qty"] * fl["price"] > 1.15 * caps[fl["bucket"]] * base]
     check(not big, f"{len(big)} new position(s) above the name cap: {big[:5]}", "the risk manager trims a buy to the name cap")
 
 

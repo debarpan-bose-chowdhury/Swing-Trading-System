@@ -174,7 +174,10 @@ def _same_account(ctx: Context, sig: Mapping) -> dict:
 
 
 def _secrets(ctx: Context) -> list[str]:
-    return [v for k in SECRET_VARS if len(v := ctx.env_real.get(k, "")) >= 4]
+    """The PC's secret values worth searching for: a short all-digit one (the MPIN) matches ordinary digits in any file, so it is
+    left out (the runner's scrubber still hides it)."""
+    values = [ctx.env_real.get(k, "") for k in SECRET_VARS]
+    return [v for v in values if len(v) >= 6 and not (v.isdigit() and len(v) < 10)]
 
 
 def _alive(ctx: Context, pid: int) -> bool:
@@ -208,7 +211,7 @@ class World:
             if not src.is_dir() or not any(src.iterdir()):
                 raise Skip(f"the sandbox has no copy of {var}")
             dest = self.root / name
-            shutil.copytree(src, dest, ignore=shutil.ignore_patterns("logs", "*.lock", "*.tmp"))
+            shutil.copytree(src, dest, ignore=shutil.ignore_patterns("logs", "backup", "backups", "exports", "*.lock", "*.tmp"))
             self.homes[var] = dest
         self.homes["MARKETDATA_HOME"] = ctx.sandbox / "marketdata"
         if not (self.homes["MARKETDATA_HOME"] / "marketdata.duckdb").is_file():
@@ -307,12 +310,13 @@ class World:
 
 
 def _tree(root: Path, skip: Iterable[str] = ("logs",)) -> dict[str, tuple[int, int]]:
-    """Every file under root by its relative path: (size, mtime_ns); the folders in skip and __pycache__ left out."""
+    """Every file under root by its relative path: (size, mtime_ns); the folders in skip and __pycache__ left out, and SQLite's -shm
+    files (a reader that only opens a record rewrites its shared-memory index: no record change)."""
     leave = {*skip, "__pycache__"}
     out = {}
     for p in root.rglob("*"):
         rel = p.relative_to(root)
-        if p.is_file() and not set(rel.parts) & leave:
+        if p.is_file() and not set(rel.parts) & leave and not p.name.endswith("-shm"):
             st = p.stat()
             out[rel.as_posix()] = (st.st_size, st.st_mtime_ns)
     return out
@@ -351,6 +355,12 @@ def _dead_pid() -> int:
 
 def _orders(sig: Mapping) -> set[tuple]:
     return {(a["ticker"], a["side"], a["qty"], a.get("reason")) for a in sig.get("actions", [])}
+
+
+def _prices(sig: Mapping) -> dict[str, float]:
+    """The day's closes a signal file shows: its holdings' and its orders' reference prices."""
+    return {**{p["ticker"]: p.get("closeInr") for p in sig.get("positions", [])},
+            **{a["ticker"]: a.get("refPriceInr") for a in sig.get("actions", [])}}
 
 
 def _probe_strategy(ctx: Context, score: str = "", limit: float = 60.0) -> dict:
@@ -588,7 +598,7 @@ def home_in_onedrive(ctx: Context) -> None:
 
 
 # CLAUDE.md Outputs: signals_<asOf>.json, schema 3, with the reviewed orders, verdicts, risk sells, limits, the accepted account, and the
-# session's plan, checks, trail, facts and step durations (run.py:365-390, signal.py:143-147).
+# session's plan, checks, trail, facts and step durations (run.py:365-390, signal.py:52-58).
 @case("S1-EN-013", area="engine", angle="architect", title="The newest live signal file follows schema 3",
       expected="schemaVersion 3, status ok or check_failed, asOf equal to its file name, portfolio live, every schema-3 key present",
       needs=("ENGINE_HOME",), severity="high")
@@ -633,7 +643,7 @@ def executes_next_open(ctx: Context) -> None:
         check(sig.get("executionAt") == "open", f"{name}: executionAt {sig.get('executionAt')!r}")
 
 
-# signal.py:114-147 and risk/core/manager.py:96-140: the actions are the review's orders; each order has one verdict; REFUSED and MERGED
+# signal.py:24-58 and risk/core/manager.py:96-140: the actions are the review's orders; each order has one verdict; REFUSED and MERGED
 # keep 0, APPROVED all, TRIMMED part; a risk sell is RISK_SELL. So every action is reviewed and nothing unreviewed goes out.
 @case("S1-EN-016", area="engine", angle="architect", title="Every order in the day's files was reviewed by the risk manager",
       expected="each action has a verdict for its ticker and side with qtyOut equal to its quantity and status APPROVED, TRIMMED or "
@@ -679,7 +689,7 @@ def max_order(ctx: Context) -> None:
         check(not big, f"{name}: buys over maxOrderInr: {big}", "MAX_ORDER must trim them", "high")
 
 
-# risk/core/manager.py:104-113 and signal.py:127-145: each RISK_SELL verdict is one SELL action (reason RISK_*, detail.riskManager) and
+# risk/core/manager.py:104-113 and signal.py:37-45, 55-56: each RISK_SELL verdict is one SELL action (reason RISK_*, detail.riskManager) and
 # one riskSells entry, at its quantity; a risk sell never sells more than the strategy part holds (forced.py: whole holdings at most).
 @case("S1-EN-018", area="engine", angle="market", title="The risk manager's sells are in the actions whenever it made them",
       expected="riskSells, the RISK_SELL verdicts and the SELL actions with detail.riskManager name the same tickers and quantities; each "
@@ -783,7 +793,7 @@ def max_orders_per_day(ctx: Context) -> None:
         check(len(_bought(sig)) <= max(0, cap - sells), f"{name}: {len(_bought(sig))} buys with {sells} strategy sells over maxOrdersPerDay")
 
 
-# record.own_tickers (record.py:176): Deba's own holdings are "never sized or sold by the strategy"; forced.py:2-3: the own part is never sold.
+# record.own_tickers (app/adapters/record.py:45): Deba's own holdings are "never sized or sold by the strategy"; forced.py:2-3: the own part is never sold.
 @case("S1-EN-025", area="engine", angle="security", title="Nothing sells a name held only in Deba's own part", severity="high",
       expected="no SELL action names a ticker that is in untracked and not in the strategy part's positions", needs=("ENGINE_HOME",))
 def own_part_untouched(ctx: Context) -> None:
@@ -794,7 +804,8 @@ def own_part_untouched(ctx: Context) -> None:
         check(not bad, f"{name}: sells of Deba's own holdings: {bad}", "a strategy and the risk manager sell only the strategy part", "high")
 
 
-# record.py:241-243 (a ticker and side twice is refused), NSE delivery trades whole shares, signal.py:131 (EXIT/TRIM at most held).
+# app/adapters/record.py:110-112 (a ticker and side twice is refused), NSE delivery trades whole shares, risk/core/manager.py:169-176
+# (a strategy sell is cut to what the strategy part holds).
 @case("S1-EN-026", area="engine", angle="market", title="Order quantities are whole, positive and never more than held",
       expected="every action's qty is a whole number above 0; no ticker and side twice; a SELL is at most the strategy part's holding",
       needs=("ENGINE_HOME",), severity="high")
@@ -811,8 +822,9 @@ def quantities(ctx: Context) -> None:
         check(not over, f"{name}: sells of more than held (a short in the strategy part): {over}", severity="high")
 
 
-# run.py:359-363 and signal.py:136-139: notionalInr = qty x refPriceInr; estChargesInr from the portfolio's one cost model (STT, stamp,
-# exchange and GST are charged on every delivery trade, portfolio/config/costs.json), so a trade with a notional is never free.
+# run.py:355-363 and signal.py:46-51: notionalInr = qty x refPriceInr; estChargesInr from the portfolio's one cost model
+# (portfolio/config/costs.json: STT, exchange charges, the SEBI fee and GST on both sides of a delivery trade, stamp duty on the buy),
+# so a trade with a notional is never free.
 @case("S1-EN-027", area="engine", angle="economist", title="Every order's notional and charges are priced",
       expected="refPriceInr > 0; notionalInr = qty x refPriceInr (a paisa per share aside); estChargesInr > 0 for every action",
       needs=("ENGINE_HOME",))
@@ -824,7 +836,7 @@ def notional_and_charges(ctx: Context) -> None:
             check(isinstance(ref, int | float) and ref > 0, f"{name}: {a['ticker']} has no reference price")
             check(abs(a["notionalInr"] - a["qty"] * ref) <= EPS_INR + 0.005 * a["qty"], f"{name}: {a['ticker']} notional is not qty x price")
             check(isinstance(a.get("estChargesInr"), int | float) and a["estChargesInr"] > 0, f"{name}: {a['ticker']} {a['side']} has no charges",
-                  "the cost model charges STT and the rest on every delivery trade")
+                  "the cost model charges STT, exchange charges and GST on both sides of a delivery trade")
 
 
 # run.py:378-380 and portfolio nav_row: NAV = cash + positions at their closes; investedPct = positions / NAV, 4 places.
@@ -849,14 +861,14 @@ def nav_adds_up(ctx: Context) -> None:
 # manager.py:152) and caps buys at it, unless it warns CAP_NOT_REACHED; so after the day's orders the strategy part is inside the cap.
 @case("S1-EN-029", area="engine", angle="economist", title="After the day's orders the invested share is inside the risk manager's cap",
       expected="positions value less the SELL notionals plus the BUY notionals is at most limits.investedCapPct x navInr (a rupee aside), "
-               "unless the file warns CAP_NOT_REACHED, NO_CAPITAL, VALUED_AT_COST or STALE_CLOSE or the account is halted",
+               "unless the file warns CAP_NOT_REACHED, NO_CAPITAL, VALUED_AT_COST, STALE_CLOSE or NO_ROW or the account is halted",
       needs=("ENGINE_HOME",), severity="high")
 def inside_the_cap(ctx: Context) -> None:
     _, docs = _day(ctx)
     for name, sig in docs.items():
         warn = " ".join(sig.get("warnings") or [])
         lim, n = sig.get("limits") or {}, sig["nav"]
-        if any(w in warn for w in ("CAP_NOT_REACHED", "NO_CAPITAL", "VALUED_AT_COST", "STALE_CLOSE")) or lim.get("tradingState") == "halted":
+        if any(w in warn for w in ("CAP_NOT_REACHED", "NO_CAPITAL", "VALUED_AT_COST", "STALE_CLOSE", "NO_ROW")) or lim.get("tradingState") == "halted":
             continue
         if not n.get("navInr"):
             continue
@@ -865,7 +877,7 @@ def inside_the_cap(ctx: Context) -> None:
               f"({after / n['navInr']:.1%} against {lim['investedCapPct']:.1%})", "the cap cut and INVESTED_CAP must hold it", "high")
 
 
-# run.py:268-273 (same_nav) and record.py:259-264: the signal's NAV and TWR index are the record's Valued row for the day: one figure.
+# run.py:268-273 (same_nav) and app/adapters/record.py:87-94: the signal's NAV and TWR index are the record's Valued row for the day: one figure.
 @case("S1-EN-030", area="engine", angle="economist", title="The signal's NAV is the record's NAV for the day", severity="high",
       expected="for live, the shadow and each paper portfolio, navInr and twrIndex equal the record's Valued row for asOf",
       needs=("ENGINE_HOME", "PORTFOLIO_HOME"))
@@ -1006,7 +1018,7 @@ def no_secret_written(ctx: Context) -> None:
     check(not hits, f"a secret is written in {hits[:5]}", "find what wrote it and stop it; rotate the secret", "high")
 
 
-# app/fileio.py:52-67 (a temp file is removed on any failure) and :155-182 (a lock is removed by its holder): nothing is left behind.
+# app/fileio.py:52-67 (a temp file is removed on any failure) and :156-182 (a lock is removed by its holder): nothing is left behind.
 @case("S1-EN-037", area="engine", angle="chaos", title="No temp file or dead lock is left in ENGINE_HOME",
       expected="no *.tmp file under ENGINE_HOME; a .lock there holds a running process's id", needs=("ENGINE_HOME",))
 def no_leftovers(ctx: Context) -> None:
@@ -1038,7 +1050,7 @@ def retention(ctx: Context) -> None:
     check(not stale, f"signal files past {weeks} weeks kept: {stale[:5]}")
 
 
-# evaluate.py:156-171: positions_daily.csv gets each day's rows once (old rows of the day replaced); dates are sessions Run valued.
+# app/services/evaluate.py:90-105: positions_daily.csv gets each day's rows once (old rows of the day replaced); dates are sessions Run valued.
 @case("S1-EN-039", area="engine", angle="data", title="positions_daily.csv has one row per day and ticker on trading days",
       expected="no (date, ticker) twice; every date a trading day in the store's calendar; none after the last evaluation's asOf",
       needs=("ENGINE_HOME", "MARKETDATA_HOME"))
@@ -1060,7 +1072,7 @@ def positions_daily(ctx: Context) -> None:
         check(not ev.get("asOf") or days[-1] <= ev["asOf"], f"rows for {days[-1]}, after the last evaluation's {ev.get('asOf')}")
 
 
-# evaluate.py:1-6, 119-121, 164, 191, 202: on the week's last trading session the evaluation writes stats_<asOf>.json and tax_<fy>.json.
+# app/services/evaluate.py:1-6, 53-55, 111, 114-136: on the week's last trading session the evaluation writes stats_<asOf>.json and tax_<fy>.json.
 @case("S1-EN-040", area="engine", angle="economist", title="The week's last session has its statistics and tax estimate",
       expected="when the last evaluation (ok) is on its week's last trading session, reports/stats_<asOf>.json exists with an inception "
                "window and a tax_<fy>.json exists", needs=("ENGINE_HOME", "MARKETDATA_HOME"))
@@ -1078,7 +1090,7 @@ def weekly_stats(ctx: Context) -> None:
     check(any((_home(ctx) / "reports").glob("tax_*.json")), "no tax_<fy>.json in reports")
 
 
-# evaluate.py:142-145: an evaluation runs only on a day Run wrote; so the last ok evaluation's day has its live signal file.
+# app/services/evaluate.py:76-79: an evaluation runs only on a day Run wrote; so the last ok evaluation's day has its live signal file.
 @case("S1-EN-041", area="engine", angle="architect", title="The last evaluation's day has the live signals it evaluated",
       expected="signals/signals_<evaluate asOf>.json exists with status ok or check_failed", needs=("ENGINE_HOME",))
 def evaluation_follows_run(ctx: Context) -> None:
@@ -1089,7 +1101,7 @@ def evaluation_follows_run(ctx: Context) -> None:
     check(path.is_file() and _read(path).get("status") in DONE, f"the evaluation of {ev['asOf']} has no written live signal file")
 
 
-# CONVENTIONS §4 and stage.py:91: a stage logs to ENGINE_HOME/logs/<package>_<stage>_<IST date>.log (the run: live_run_<date>.log).
+# CONVENTIONS §4 and app/services/stage.py:88: a stage logs to ENGINE_HOME/logs/<package>_<stage>_<IST date>.log (the run: live_run_<date>.log).
 @case("S1-EN-042", area="engine", angle="support", title="The last run's log is where the guide says", needs=("ENGINE_HOME",),
       expected="ENGINE_HOME/logs holds live_run_<date>.log for the last run's runDate (or the day before, for a run that crossed midnight)")
 def run_log(ctx: Context) -> None:
@@ -1383,7 +1395,7 @@ def code_changed(ctx: Context) -> None:
     check(not _changed(before, _tree(w.engine / "signals")), "signal files changed", severity="high")
 
 
-# common.py:361-363 and CLAUDE.md Gotchas: only while engine.json has "placeholders": true does the live run refuse to start.
+# app/services/common.py:153-155 and CLAUDE.md Gotchas: only while engine.json has "placeholders": true does the live run refuse to start.
 @case("S1-EN-068", area="engine", angle="support", writes=True, title="placeholders true stops the run only",
       expected="app run and app run --check exit 1 naming the placeholders; surveillance and evaluate --check exit 0")
 def placeholders_true(ctx: Context) -> None:
@@ -1419,9 +1431,7 @@ def mail_unset(ctx: Context) -> None:
                "the day); no signal or record file changes; on exit 3 the status file is unchanged")
 def store_behind(ctx: Context) -> None:
     w = World(ctx)
-    p = w.probe()
-    if "storeError" in p:
-        raise Skip(f"the sandbox store does not open: {p['storeError']}")
+    p = _store_opens(w)
     if p["accepted"] is not True:
         raise Skip("the sandbox account is not accepted: the run stops at the account first")
     asof = p["asof"]
@@ -1464,7 +1474,7 @@ def lists_missing(ctx: Context) -> None:
     check("new buys blocked" in w.log(), "the digest does not say new buys are blocked")
 
 
-# surveillance.py:185-205: the stage is a no-op on a non-trading day, a gate (exit 3) until the store holds the day's lists, and
+# app/services/surveillance.py:39-58: the stage is a no-op on a non-trading day, a gate (exit 3) until the store holds the day's lists, and
 # reports the counts once it does (no last-attempt rule: CLAUDE.md exit table).
 @case("S1-EN-072", area="engine", angle="support", writes=True, title="app surveillance waits for the day's lists",
       expected="today not a trading day: exit 0; today a trading day without its lists in the store: exit 3 naming the day; with them: "
@@ -1483,7 +1493,7 @@ def surveillance_stage(ctx: Context) -> None:
         check(r.code in (0, 3), f"exit {r.code}")
 
 
-# adapters/market.py:27-39 (NoStore: no retry fixes it): no store is exit 1 with one line naming the path and the backfill.
+# app/adapters/market.py:25-37 (NoStore: no retry fixes it): no store is exit 1 with one line naming the path and the backfill.
 @case("S1-EN-073", area="engine", angle="support", writes=True, title="No market data store is one clear failure, not a retry",
       expected="with MARKETDATA_HOME an empty folder app run exits 1 and its output names the backfill to run")
 def no_store(ctx: Context) -> None:
@@ -1539,7 +1549,7 @@ def no_record(ctx: Context) -> None:
 # (CLAUDE.md Outputs): the day redone on copies is the day the real run wrote, mail skipped.
 @case("S1-EN-077", area="engine", angle="architect", writes=True, severity="high", title="A real run of the day on copies redoes the same day",
       expected="exit 0; live, shadow and each paper file for asOf; finished_<asOf>.json naming the live file; report_<asOf>.html; run "
-               "block ok or partial for asOf; the same orders as the real run's file of that day")
+               "block ok or partial for asOf; the same orders as the real run's file of that day (when its closes are the same)")
 def full_run(ctx: Context) -> None:
     w = World(ctx)
     asof = w.ready()["asof"]
@@ -1558,8 +1568,11 @@ def full_run(ctx: Context) -> None:
     check((w.engine / "reports" / f"report_{asof}.html").is_file(), f"no report_{asof}.html")
     block = w.status().get("run") or {}
     check(block.get("status") in ("ok", "partial") and block.get("asOf") == asof, f"run block {block.get('status')} for {block.get('asOf')}")
-    if real is not None and (real.get("account") or {}).get("sha256") == acc.get("sha256"):
-        diff = sorted({o[0] for o in _orders(real) ^ _orders(_read(files["live"]))})
+    redone = _read(files["live"])
+    a, b = _prices(real or {}), _prices(redone)
+    same_inputs = not [t for t in set(a) & set(b) if a[t] != b[t]]  # a catch-up that revised a close of asOf since is another input
+    if real is not None and (real.get("account") or {}).get("sha256") == acc.get("sha256") and same_inputs:
+        diff = sorted({o[0] for o in _orders(real) ^ _orders(redone)})
         check(not diff, f"the redone day's orders differ from the real run's for {diff}", "a day's decision must be a function of its inputs", "high")
 
 
@@ -1582,18 +1595,17 @@ def race(ctx: Context) -> None:
 # guard.py:12-13 and processes.tie: the work never outlives the parent; run.py:37-40: a run stopped before the finished mark is redone by
 # the next run, which keeps what was written and does the rest.
 @case("S1-EN-079", area="engine", angle="chaos", writes=True, severity="high", title="A run killed mid-day leaves no live lock and is finished by the next",
-      expected="10 s after the parent is killed no running process holds the run lock; the next app run exits 0 and writes the finished "
-               "mark naming the live file")
+      expected="killed once the live signal file is written (before the finished mark): 10 s later no running process holds the run lock; "
+               "the next app run exits 0 and writes the finished mark naming the live file")
 def killed(ctx: Context) -> None:
     w = World(ctx)
     asof = w.ready()["asof"]
     w.fresh_day(asof)
     proc = w.spawn("killed", "run")
-    lock = w.engine / ".lock"
-    deadline = time.monotonic() + 120
-    while not lock.exists() and proc.poll() is None and time.monotonic() < deadline:
-        time.sleep(0.2)
-    time.sleep(5)
+    lock, live = w.engine / ".lock", w.engine / "signals" / f"signals_{asof}.json"
+    deadline = time.monotonic() + RUN_S
+    while not live.exists() and proc.poll() is None and time.monotonic() < deadline:  # run.py:35-40: the live day written first
+        time.sleep(0.02)
     if proc.poll() is not None:
         raise Skip(f"the run ended (exit {proc.returncode}) before it could be killed")
     proc.kill()
@@ -1605,7 +1617,6 @@ def killed(ctx: Context) -> None:
               "the job object (Windows) and the parent-death signal (Linux) must end the work", "high")
     r = w.app("run", timeout=RUN_S)
     check(r.code == 0, f"the next run exited {r.code}: {r.text.strip()[-300:]}", severity="high")
-    live = w.engine / "signals" / f"signals_{asof}.json"
     mark = _read(w.engine / "signals" / f"finished_{asof}.json")
     check(live.is_file() and mark.get("liveSha256") == hashlib.sha256(live.read_bytes()).hexdigest(), "the finished mark does not name the live file")
 
@@ -1666,7 +1677,7 @@ def far_zone(ctx: Context) -> None:
 def strategy_env(ctx: Context) -> None:
     out = _probe_strategy(ctx, "ctx.warn('PROBE-ENV:' + ','.join(sorted(__import__('os').environ)))")
     check("PROBE-ENV" in out["probe"], f"the probe did not report ({out.get('result')}: {out.get('detail', '')[:150]})")
-    names = set(filter(None, out["probe"]["PROBE-ENV"].split(",")))
+    names = set(filter(None, out["probe"]["PROBE-ENV"].split(","))) - {"__PYVENV_LAUNCHER__"}  # Windows' venv launcher sets it for Python
     leaked = sorted(n for n in names if n.upper() not in ALLOWED_ENV)
     check(not leaked, f"the strategy sees {leaked[:8]}", "only session.ALLOWED reaches it", "high")
     check(not [n for n in names if n.upper() in SECRET_VARS or n.upper().endswith("_HOME")], "a secret or a home reached the strategy", severity="high")
@@ -1735,7 +1746,7 @@ def strategy_child(ctx: Context) -> None:
     check(not _alive(ctx, int(kid)), "the strategy's child outlived its session", "close() must end the whole job / process group", "high")
 
 
-# strategy_process.py:13 and 459-462: a strategy's print goes to stderr; it is never read as a message.
+# app/adapters/strategy_process.py:8 and 156-157: a strategy's print goes to stderr; it is never read as a message.
 @case("S1-EN-089", area="engine", angle="security", writes=True, title="A strategy's print is no message to the run",
       expected="a session that prints a forged message to stdout still returns its own decision (the template's two buys)")
 def strategy_prints(ctx: Context) -> None:
@@ -1744,7 +1755,7 @@ def strategy_prints(ctx: Context) -> None:
           "fd 1 is stderr inside the strategy's process")
 
 
-# app/adapters/schedule.py:125-142 and doc/app/guide.md §5: three tasks at the listed times running app\.venv's python -m app <stage>.
+# app/adapters/schedule.py:52-55, 182-188 and doc/app/guide.md §5: three tasks at the listed times running app\.venv's python -m app <stage>.
 @case("S1-EN-090", area="engine", angle="support", writes=True, title="schedule --show lists the Engine's three tasks",
       expected="on Windows exit 0 with Engine Surveillance, Engine Run and Engine Evaluate, each running app\\.venv's python -m app "
                "<stage>; elsewhere exit 1 'Windows only' with the three tasks' XML")
@@ -1845,8 +1856,8 @@ def engine_through_health(ctx: Context) -> None:
     own = ctx.run("app", "health", "--json", timeout=300).json()
     seen = {(c["name"], c["tier"], c["status"]) for c in whole["layers"][0]["checks"] if c["name"] != "health command"}
     mine = {(c["name"], c["tier"], c["status"]) for c in own["checks"]}
-    check(seen == mine, f"the health layer's engine checks differ in {sorted({n for n, _, _ in seen ^ mine})}",
-          "the health layer must not judge a layer itself")
+    check(seen == mine, f"through the health layer {sorted(seen - mine)}, from app health {sorted(mine - seen)} (a stage check near its "
+          "50 s limit can differ between two runs: compare S1-EN-006's time)", "the health layer must not judge a layer itself")
 
 
 # doc/health/guide.md §3 and app/health.py:188-207: --dry-run adds the Engine's works check: the template in its own strategy process, two

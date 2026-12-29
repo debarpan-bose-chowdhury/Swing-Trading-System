@@ -24,7 +24,8 @@ import time
 from datetime import date
 from pathlib import Path
 
-from tests.campaign.bench import HOMES, SECRET_VARS, Context, Defect, Result, Skip, case, check, now_ist
+from tests.campaign.bench import HOMES, REPO, SECRET_VARS, Context, Defect, Result, Skip, case, check, now_ist
+from tests.campaign.suite_001.portfolio import leaked
 
 AREA = "risk"
 SUB_COMMANDS = ("accept", "status", "verify", "check", "show-limits", "health")
@@ -82,7 +83,7 @@ NOT_ACCEPTED = ("from risk import api\ntry:\n    api.accepted()\n    print(json.
 # --- helpers -------------------------------------------------------------------------------------------------------------------
 def _clean(ctx: Context, **extra: str | None) -> dict[str, str]:
     """The case's environment without the secrets (the risk manager needs none), with extra set (None removes)."""
-    return ctx.env(**dict.fromkeys(SECRET_VARS), **extra)
+    return ctx.env(**{**dict.fromkeys(SECRET_VARS), **extra})
 
 
 def _risk(ctx: Context, *args: str, env: dict[str, str] | None = None, stdin: str | None = None, timeout: float = 300) -> Result:
@@ -162,7 +163,7 @@ def _changed(doc: dict, key: str, a: object, b: object) -> dict:
 
 
 def _default_limits() -> dict:
-    return json.loads((Path(__file__).resolve().parents[3] / "backtest" / "config" / "accounts" / "default.json").read_text(encoding="utf-8"))
+    return json.loads((REPO / "backtest" / "config" / "accounts" / "default.json").read_text(encoding="utf-8"))
 
 
 def _accepted_with(ctx: Context, **changes: object) -> tuple[Path, dict[str, str]]:
@@ -201,6 +202,17 @@ def _tamper(path: Path, sql: str) -> None:
         con.executescript(sql)
     finally:
         con.close()
+
+
+def _live_facts(ctx: Context, code: str) -> dict:
+    """code's JSON, run in the risk manager's environment on the real homes: Skip when there is no portfolio record yet; a facts_for
+    that raises otherwise is what the daily run's own call would meet (a defect, not a skip)."""
+    got = ctx.api("risk", code, env=_clean(ctx))
+    if "raised" in got and "no portfolio record" in got["raised"]:
+        raise Skip(f"no live facts on this PC: {got['raised']}")
+    check("raised" not in got, f"risk.api.facts_for('live', the newest session) raised {got.get('raised')}",
+          "the live run asks the same: fix the adapter or say which data it can't read", "high")
+    return got
 
 
 def _imports(path: Path, names: bool = False) -> set[str]:
@@ -309,7 +321,7 @@ def no_secret_shown(ctx: Context) -> None:
     shown = []
     for args in (("status", "--json"), ("status",), ("check",), ("verify",), ("show-limits",)):
         r = _risk(ctx, *args, env=full)
-        shown += [" ".join(args) for s in secrets if s in r.text]
+        shown += [" ".join(args)] if leaked(secrets, r.text) else []
     check(not shown, f"a secret value appears in: {sorted(set(shown))}", "never print a secret (CLAUDE.md)")
 
 
@@ -392,7 +404,7 @@ try:
     try:
         f = api.facts_for("live", asof, {}, account=acc, md=md)
     except Exception as e:
-        print(json.dumps({"skip": f"{type(e).__name__}: {e}"[:300]}))
+        print(json.dumps({"raised": f"{type(e).__name__}: {e}"[:300]}))
         raise SystemExit(0)
     cal = md.calendar()
     p = []
@@ -420,9 +432,7 @@ try:
 finally:
     md.close()
 '''
-    got = ctx.api("risk", code, env=_clean(ctx))
-    if "skip" in got:
-        raise Skip(f"no live facts on this PC: {got['skip']}")
+    got = _live_facts(ctx, code)
     check(not got["problems"], "; ".join(got["problems"]), "a malformed fact is an adapter fault: fix the adapter or the data")
 
 
@@ -443,7 +453,7 @@ try:
     try:
         f = api.facts_for("live", md.date, {}, account=acc, md=md)
     except Exception as e:
-        print(json.dumps({"skip": f"{type(e).__name__}"}))
+        print(json.dumps({"raised": f"{type(e).__name__}: {e}"[:300]}))
         raise SystemExit(0)
     c = api.caps(acc, f).drawdown
     print(json.dumps({"kind": d.kind, "maxdd": d.max_drawdown_pct, "m": d.multiplier, "restart": d.restart_from,
@@ -451,9 +461,7 @@ try:
 finally:
     md.close()
 '''
-    got = ctx.api("risk", code, env=_clean(ctx))
-    if "skip" in got:
-        raise Skip(f"no live facts on this PC ({got['skip']})")
+    got = _live_facts(ctx, code)
     if got["kind"] != "cushion":
         raise Skip("the accepted drawdown rule is steps, not the cushion")
     peak, cap, locked, since = 0.0, 1.0, False, None
@@ -924,7 +932,7 @@ def guide_paths(ctx: Context) -> None:
 
 
 # guide §7 lists the commands; risk/cli.py:53-64 is what the parser offers
-@case("S1-RK-045", area=AREA, angle="support", severity="low", writes=True, title="Every risk command the parser offers is in the guide's table",
+@case("S1-RK-045", area=AREA, angle="support", severity="low", title="Every risk command the parser offers is in the guide's table",
       expected="risk --help lists accept, status, verify, check, show-limits and health; guide §7 describes each")
 def guide_commands(ctx: Context) -> None:
     r = _risk(ctx, "--help")
@@ -1067,7 +1075,9 @@ def accept_isolation(ctx: Context) -> None:
         f"with open({str(marker)!r}, 'w', encoding='utf-8') as _campaign_f:\n"
         "    _campaign_json.dump(sorted(k for k in _campaign_os.environ if k.startswith(('ANGEL_', 'SMTP_')) or k.endswith('_HOME')), _campaign_f)\n"),
         encoding="utf-8")
-    env = ctx.env(RISK_HOME=str(home), STRATEGY_HOME=str(strategies), ANGEL_API_KEY="campaign-placeholder-not-a-secret")
+    # the PC's secrets left out (_clean) and one placeholder put in: what the strategy sees is shown by name, and no real secret is in
+    # reach of the edited code
+    env = _clean(ctx, RISK_HOME=str(home), STRATEGY_HOME=str(strategies), ANGEL_API_KEY="campaign-placeholder-not-a-secret")
     r = _risk(ctx, "accept", env=env, stdin="no\n")
     if not marker.exists():
         check(r.code == 1, f"accept exit {r.code} and the strategy did not run: {_first(r.err)}")
@@ -1443,7 +1453,7 @@ def concurrent_accept(ctx: Context) -> None:
 
 
 # health/config.json: each layer's health command answers within timeoutSeconds 60 (dry run 600); risk/health.py report contract
-@case("S1-RK-088", area=AREA, angle="performance", writes=True, title="risk health answers in time, in the health contract",
+@case("S1-RK-088", area=AREA, angle="performance", title="risk health answers in time, in the health contract",
       expected="health --json under 60 s and --dry-run under 600 s; schema health/1, layer risk; the sample review check ok",
       needs=("RISK_HOME", "STRATEGY_HOME"))
 def health_timing(ctx: Context) -> None:

@@ -79,6 +79,10 @@ def ahead(day, n):
 def day_before(day):
     return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
 
+def day_count(day):
+    """How many stocks have a bar on day."""
+    return int(md.panel("close", None, day, day, adjust="raw").notna().sum().sum())
+
 def stock_counts(since=None):
     """date -> how many stocks have a bar that day."""
     counts = {}
@@ -138,12 +142,15 @@ def lists_fresh(ctx: Context) -> None:
 
 
 # reference.py:150-189 tri_step: the TRI through the newest final session; config.json "tri": ["NIFTY 50"].
-@data_case("S1-DATA-004", "The Nifty 50 TRI is as new as the stock bars", "newest_stored tri equals newest_stored bars "
-           "(reference.py:150-189)", angle="economist")
+# status counts a TRI behind as no reason the store is behind (read/status.py:72-76: only stock bars and the benchmark bar), and
+# niftyindices.com may publish after the evening's last catch-up, so one session behind is allowed; more means the step keeps failing.
+@data_case("S1-DATA-004", "The Nifty 50 TRI is as new as the stock bars", "newest_stored tri is the newest stored stock session or the "
+           "one before (services/reference.py:150-189: a TRI not published yet is fetched by the next run)", angle="economist")
 def tri_fresh(ctx: Context) -> None:
-    o = q(ctx, "s = md.status(); out = {k: s.newest_stored.get(k) for k in ('bars', 'tri')}")
-    check(o["tri"] == o["bars"], f"bars through {o['bars']}, TRI through {o['tri']}", "niftyindices.com may publish late: the next "
-          "update fetches it; if it stays behind, import-tri the file by hand")
+    o = q(ctx, "s = md.status(); b, t = s.newest_stored.get('bars'), s.newest_stored.get('tri')\n"
+               "out = {'bars': b, 'tri': t, 'behind': len(cal.sessions_between(t, b)) if t and b and t < b else (0 if t else None)}")
+    check(o["behind"] is not None and o["behind"] <= 1, f"bars through {o['bars']}, TRI through {o['tri']} ({o['behind']} session(s) behind)",
+          "niftyindices.com may publish late: the next update fetches it; if it stays behind, import-tri the file by hand")
 
 
 # config.json "indices"; api.py:296-303 index_last; services/history.py:11 BENCHMARK.
@@ -157,8 +164,9 @@ def indices_fresh(ctx: Context) -> None:
           "(history.py:11); check the update's log for the index step", severity="medium" if "NIFTY 50" in late else "low")
 
 
-@data_case("S1-DATA-006", "The last update or backfill ended ok", "status().last_run status is ok (read/status.py:119-128; check "
-           "exits 1 on a failed run, test_cli.py test_check_exit_codes)", angle="support")
+# A failed last run is S1-MD-001's (check exits 1); here a partial one too, which check counts ok (read/report.py:56-64): a step failed.
+@data_case("S1-DATA-006", "The last update or backfill ended ok", "status().last_run status is ok, not partial, behind or failed "
+           "(read/status.py:119-128; services/run.py:247)", angle="support", severity="low")
 def last_run(ctx: Context) -> None:
     o = q(ctx, "r = md.status().last_run; out = {'id': r.get('run_id'), 'status': r.get('status'), 'error': (r.get('error') or '')[:300]}")
     check(o["status"] == "ok", f"run {o['id']} ended {o['status']}: {o['error']}", "read that run's log in MARKETDATA_HOME/logs")
@@ -323,28 +331,37 @@ def bars_on_closed_days(ctx: Context) -> None:
           "a copy of another day's file: drop those bars")
 
 
+# Real sessions that are thin by nature, not a short file: the calendar's special sessions (Muhurat's one evening hour, the Saturday drills),
+# the Muhurat days stored before the holiday master's '*' (MUHURAT below) and 2009-05-18, halted for the day minutes after it opened
+# (two upper circuits). S1-DATA-037, -039 and -035 check that they are stored; the whole-market counts below leave them out.
+HALTED = ("2009-05-18",)
+
+
 @data_case("S1-DATA-018", "Every session from the first stock day holds a whole market", "every calendar session from the first stored "
-           "stock day to the newest holds at least quality.minStocksPerDay stocks (config.json; validate's whole-day rule)", severity="high")
+           "stock day to the newest, special and halted sessions aside, holds at least quality.minStocksPerDay stocks (config.json; "
+           "core/validate.py:164-176 check_day)", severity="high")
 def every_session_whole(ctx: Context) -> None:
-    o = q(ctx, """
+    o = q(ctx, f"""
         counts = stock_counts()
         least = cfg["quality"]["minStocksPerDay"]
-        days = cal.sessions_between(day_before(first_stock_day()), last)
+        thin = set(cal.special) | set({[*MUHURAT, *HALTED]!r})
+        days = [d for d in cal.sessions_between(day_before(first_stock_day()), last) if d not in thin]
         short = [(d, counts.get(d, 0)) for d in days if counts.get(d, 0) < least]
-        out = {"short": few(f"{d}: {n}" for d, n in short), "n": len(short), "sessions": len(days), "least": least}
+        out = {{"short": few(f"{{d}}: {{n}}" for d, n in short), "n": len(short), "sessions": len(days), "least": least}}
     """)
     check(o["n"] == 0, f"{o['n']} of {o['sessions']} sessions hold fewer than {o['least']} stocks: {o['short']}",
           "a holiday the calendar lacks (day_missing) or a short file: backfill those days")
 
 
-@data_case("S1-DATA-019", "No session is a partial copy of the market", "no session's stock count is below 85% of the median of the 21 "
-           "sessions around it (a cut-short day file can pass minStocksPerDay and still lose stocks)")
+@data_case("S1-DATA-019", "No session is a partial copy of the market", "no session's stock count (special and halted sessions aside) is "
+           "below 85% of the median of the 21 sessions around it (a cut-short day file can pass minStocksPerDay and still lose stocks)")
 def partial_days(ctx: Context) -> None:
-    o = q(ctx, """
+    o = q(ctx, f"""
         s = pd.Series(stock_counts()).sort_index()
+        s = s[~s.index.isin(set(cal.special) | set({[*MUHURAT, *HALTED]!r}))]
         med = s.rolling(21, center=True, min_periods=5).median()
         low = s[s < 0.85 * med]
-        out = {"days": few(f"{d}: {int(n)} vs {int(med[d])}" for d, n in low.items()), "n": len(low)}
+        out = {{"days": few(f"{{d}}: {{int(n)}} vs {{int(med[d])}}" for d, n in low.items()), "n": len(low)}}
     """)
     check(o["n"] == 0, f"{o['n']} session(s) hold far fewer stocks than the days around them: {o['days']}",
           "refetch those days from the day files")
@@ -459,19 +476,6 @@ def tri_depth(ctx: Context) -> None:
           f"{o['stocks']}", "python -m marketdata backfill (its TRI step) or import-tri")
 
 
-@data_case("S1-DATA-028", "The TRI has a value on every Nifty 50 session", "every NIFTY 50 bar date from the TRI's first has a TRI value, "
-           "and no TRI value is on a day without one (reference.py:150-189)", angle="economist")
-def tri_every_session(ctx: Context) -> None:
-    o = q(ctx, """
-        t = md.tri("NIFTY 50"); i = md.index("NIFTY 50")
-        f = t.date.min() if len(t) else "9999"
-        miss = sorted(set(i.date[i.date >= f]) - set(t.date)); extra = sorted(set(t.date) - set(i.date))
-        out = {"miss": few(miss), "n": len(miss), "extra": few(extra), "m": len(extra)}
-    """)
-    check(o["n"] == 0 and o["m"] == 0, f"{o['n']} Nifty sessions without a TRI value {o['miss']}; {o['m']} TRI values on no Nifty day "
-          f"{o['extra']}", "backfill the TRI of those days, or import-tri the file from niftyindices.com")
-
-
 @data_case("S1-DATA-029", "The TRI stands where a total return index can", "TRI / NIFTY 50 close is within 0.95..4.0 on every common day "
            "(services/tri_file.py:16 RATIO)", angle="economist", severity="high")
 def tri_level(ctx: Context) -> None:
@@ -569,8 +573,8 @@ def _crash(ctx: Context, day: str, low: float, high: float) -> None:
             out = {{"skip": "the store does not reach {day}"}}
         else:
             i = md.index("NIFTY 50", back("{day}", 1), "{day}").set_index("date").close
-            out = {{"trading": cal.is_trading_day("{day}"), "stocks": stock_counts(since="{day}").get("{day}", 0),
-                   "least": cfg["quality"]["minStocksPerDay"],
+            out = {{"trading": cal.is_trading_day("{day}"), "stocks": int(md.panel("close", None, "{day}", "{day}", adjust="raw").notna().sum().sum()),
+                   "least": 1 if "{day}" in {HALTED!r} else cfg["quality"]["minStocksPerDay"],
                    "move": round(float(i.iloc[-1] / i.iloc[0] - 1), 4) if len(i) == 2 and i.index[-1] == "{day}" else None}}
     """)
     check(o["trading"] and o["stocks"] >= o["least"] and o["move"] is not None and low <= o["move"] <= high,
@@ -580,12 +584,13 @@ def _crash(ctx: Context, day: str, low: float, high: float) -> None:
 
 for _n, (_day, _lo, _hi, _why) in enumerate(CRASHES, 34):
     data_case(f"S1-DATA-{_n:03d}", f"{_day} is stored as it happened", f"{_day} ({_why}) is a session with at least minStocksPerDay "
-              f"stocks and a NIFTY 50 move of {_lo:+.0%}..{_hi:+.0%} (core/validate.py:5-7 keeps jumps)", angle="market",
-              severity="high")(lambda ctx, d=_day, lo=_lo, hi=_hi: _crash(ctx, d, lo, hi))
+              f"stocks (any stocks on the halted {HALTED[0]}) and a NIFTY 50 move of {_lo:+.0%}..{_hi:+.0%} (core/validate.py:5-7 keeps "
+              "jumps)", angle="market", severity="high")(lambda ctx, d=_day, lo=_lo, hi=_hi: _crash(ctx, d, lo, hi))
 
 
-# Muhurat sessions (NSE circulars): the evening session on Diwali, a holiday or a weekend. nse_site.holidays marks a description
-# ending in * "special" (providers/nse_site.py:170-182; its 2020 fixture: 2020-11-14); calendar.py:9-14 adds weekend ones.
+# Muhurat sessions (NSE circulars, 2008-2025): the evening session on Diwali, a holiday or a weekend. nse_site.holidays marks a
+# description ending in * "special" (providers/nse_site.py:170-182; its 2020 fixture: 2020-11-14); core/calendar.py:9-14 adds the ones NSE's
+# holiday list lacks. 2026's (Diwali falls on Sunday 8 November) is left to S1-MD-016, which reads the store's own special days.
 MUHURAT = ("2008-10-28", "2009-10-17", "2010-11-05", "2011-10-26", "2012-11-13", "2013-11-03", "2014-10-23", "2015-11-11", "2016-10-30",
            "2017-10-19", "2018-11-07", "2019-10-27", "2020-11-14", "2021-11-04", "2022-10-24", "2023-11-12", "2024-11-01", "2025-10-21")
 
@@ -595,9 +600,9 @@ MUHURAT = ("2008-10-28", "2009-10-17", "2010-11-05", "2011-10-26", "2012-11-13",
 def muhurat(ctx: Context) -> None:
     o = q(ctx, f"""
         days = [d for d in {list(MUHURAT)!r} if reaches(d)]
-        c = stock_counts(since=days[0]) if days else {{}}
-        out = {{"days": days, "bad": [f"{{d}}: trading {{cal.is_trading_day(d)}}, special {{cal.is_special_day(d)}}, {{c.get(d, 0)}} stocks"
-                for d in days if not cal.is_trading_day(d) or c.get(d, 0) == 0]}}
+        c = {{d: day_count(d) for d in days}}
+        out = {{"days": days, "bad": [f"{{d}}: trading {{cal.is_trading_day(d)}}, special {{cal.is_special_day(d)}}, {{c[d]}} stocks"
+                for d in days if not cal.is_trading_day(d) or c[d] == 0]}}
     """)
     if not o["days"]:
         raise Skip("the store reaches no Muhurat session")
@@ -618,21 +623,18 @@ def muhurat_special(ctx: Context) -> None:
     check(not o["bad"], f"Muhurat days not special: {o['bad']}", "a day stored 'trading' or 'holiday' loses its special hours")
 
 
-# core/calendar.py:13-14 SPECIAL_SESSIONS (copied: the case checks the store against the code's own list).
-SPECIAL = ("2009-10-17", "2010-02-06", "2012-01-07", "2012-03-03", "2012-04-28", "2012-09-08", "2013-05-11", "2014-03-22", "2015-02-28",
-           "2020-02-01", "2024-01-20", "2024-03-02", "2024-05-18", "2025-02-01", "2025-10-21", "2026-02-01")
-
-
+# core/calendar.py:13-14 SPECIAL_SESSIONS, read from the code (a session added there is checked here with no edit).
 @data_case("S1-DATA-039", "Every weekend and Budget special session holds its bars", "each SPECIAL_SESSIONS day the store spans "
-           "(core/calendar.py:13-14) is a trading day with stock bars and a NIFTY 50 bar (reference.py:42-49: a backfill adds them and "
+           "(core/calendar.py:13-14) is a trading day with stock bars and a NIFTY 50 bar (services/reference.py:42-49: a backfill adds them and "
            "fetches their prices)", angle="market")
 def special_sessions(ctx: Context) -> None:
-    o = q(ctx, f"""
-        days = [d for d in {list(SPECIAL)!r} if reaches(d)]
-        c = stock_counts(since=days[0]) if days else {{}}
+    o = q(ctx, """
+        from marketdata.core.calendar import SPECIAL_SESSIONS
+        days = [d for d in SPECIAL_SESSIONS if reaches(d)]
+        c = {d: day_count(d) for d in days}
         idx = set(md.index("NIFTY 50").date)
-        out = {{"days": days, "bad": [f"{{d}}: trading {{cal.is_trading_day(d)}}, {{c.get(d, 0)}} stocks, index {{d in idx}}" for d in days
-                if not cal.is_trading_day(d) or c.get(d, 0) == 0 or d not in idx]}}
+        out = {"days": days, "bad": [f"{d}: trading {cal.is_trading_day(d)}, {c[d]} stocks, index {d in idx}" for d in days
+               if not cal.is_trading_day(d) or c[d] == 0 or d not in idx]}
     """)
     if not o["days"]:
         raise Skip("the store reaches no special session")
@@ -675,12 +677,13 @@ def holidays_per_year(ctx: Context) -> None:
 
 
 @data_case("S1-DATA-042", "The calendar knows the rest of this year", "the stored calendar holds at least one holiday after the newest "
-           "session in its year, unless it is December (NSE publishes the year's list ahead, api.py:113-115)", angle="support",
+           "session in its year, unless it is November or December (NSE publishes the year's list ahead, api.py:113-115; a late year may have "
+           "no weekday holiday left, as when 25 December is a weekend)", angle="support",
            severity="low")
 def calendar_ahead(ctx: Context) -> None:
     o = q(ctx, "out = {'last': last, 'ahead': sorted(d for d in cal.holidays if d > last and d[:4] == last[:4])}")
-    if o["last"][5:] >= "12-01":
-        raise Skip("December: the year may have no holiday left")
+    if o["last"][5:] >= "11-01":
+        raise Skip("November or December: the year may have no holiday left")
     check(o["ahead"], f"no holiday stored after {o['last']} this year", "the update's calendar step fetches the year once a day")
 
 
@@ -761,14 +764,20 @@ def actions_on_sessions(ctx: Context) -> None:
           "harmless for prices; a dividend there still shows in actions() for the backtest's cash", "low")
 
 
-# A split the stored actions miss shows in the split-adjusted closes as a one-day move by a usual factor (core/adjust.py:28 NICE_RATIOS)
-# with the volume moving the other way; marketdata ADR 0007 stores a price-only split only when a source or the news confirms it.
-NICE = (1.5, 5 / 3, 1.75, 2, 2.5, 3, 4, 5, 6, 8, 10, 20, 50, 100)
+# A split the stored actions miss shows in the split-adjusted closes as a one-day move by a usual factor (core/adjust.py:30 NICE_RATIOS) with
+# the volume in shares scaling by about the same factor the other way (within 40%, core/adjust.py:34 TAPE_RULES volumeTolerance). Factors
+# below 2 are left out: a one-day fall of a third is as often a crash as a 1:2 bonus (ZEEL 2024-01-23), and the store keeps a price-only
+# split it can't confirm only from 2.5 (services/actions.py:31-33 SURE). A move the update or backfill already judged (an issue
+# split_checked for the stock within 5 days, services/actions.py:309-314: the news was asked) is left out too: marketdata ADR 0007 decided.
+NICE = (2, 2.5, 3, 4, 5, 6, 8, 10, 20, 50, 100)
 _JUMPS = f'''
 NICE = np.array({list(NICE)!r})
 def jumps(since=None):
-    """(symbol, day, factor, volume factor) where the split-adjusted close moved by a usual split factor (within 3%) in one session and
-    the median volume of the 10 sessions from it over the 10 before moved the other way by at least half that factor."""
+    """(symbol, day, factor, volume factor) where the split-adjusted close moved by a usual split factor (within 3%) in one session, the
+    median volume of the 10 sessions from it over the 10 before moved the other way by about that factor, and no split check is logged."""
+    judged = {{}}
+    for s, d in md._shared.store.issues(kinds=["split_checked"])[["symbol", "date"]].itertuples(index=False):  # read-only: the issues table
+        judged.setdefault(s, []).append(date.fromisoformat(d))
     hits = []
     for y, p in panels(["close", "volume"], adjust="splits", since=since):
         c, v = p["close"], p["volume"]
@@ -776,21 +785,27 @@ def jumps(since=None):
             r = (c.shift(1) / c).to_numpy()
             vb = v.rolling(10, min_periods=5).median().to_numpy()
             va = v[::-1].rolling(10, min_periods=5).median()[::-1].to_numpy()
-            big = np.isfinite(r) & ((r >= 1.45) | (r <= 1 / 1.45))
+            big = np.isfinite(r) & ((r >= 1.94) | (r <= 1 / 1.94))
         for i, j in zip(*np.nonzero(big)):
             k = r[i, j] if r[i, j] >= 1 else 1 / r[i, j]
             near = NICE[np.argmin(np.abs(NICE / k - 1))]
-            if abs(near / k - 1) <= 0.03 and i >= 1 and np.isfinite(vb[i - 1, j]) and vb[i - 1, j] > 0:
-                vk = va[i, j] / vb[i - 1, j]
-                if (r[i, j] >= 1 and vk >= near / 2) or (r[i, j] < 1 and vk <= 2 / near):
-                    hits.append((c.columns[j], c.index[i], round(float(r[i, j]), 3), round(float(vk), 2)))
+            if abs(near / k - 1) > 0.03 or i < 1 or not np.isfinite(vb[i - 1, j]) or vb[i - 1, j] <= 0 or not np.isfinite(va[i, j]):
+                continue
+            vk = va[i, j] / vb[i - 1, j]
+            if abs((vk if r[i, j] >= 1 else 1 / max(vk, 1e-9)) / near - 1) > 0.4:
+                continue
+            sym, day = c.columns[j], c.index[i]
+            if any(abs((date.fromisoformat(day) - d).days) <= 5 for d in judged.get(sym, ())):
+                continue
+            hits.append((sym, day, round(float(r[i, j]), 3), round(float(vk), 2)))
     return hits
 '''
 
 
 @data_case("S1-DATA-047", "No split or bonus of the last year is missing from the actions", "no stock's split-adjusted close moved by a "
-           "usual split factor (core/adjust.py:28) in one of the last 250 sessions with its volume scaled the other way "
-           "(an unrecorded split reads as a crash to every stop; marketdata ADR 0007)", angle="market", severity="high")
+           "usual split factor of 2 or more (core/adjust.py:30) in one of the last 250 sessions with its volume scaled the other way by "
+           "about that factor, unless the store's split check judged it (an unrecorded split reads as a crash to every stop; marketdata "
+           "ADR 0007)", angle="market", severity="high")
 def missed_splits_recent(ctx: Context) -> None:
     o = q(ctx, extra=_JUMPS, body="""
         h = jumps(since=back(last, 250))
@@ -835,23 +850,6 @@ def actions_show(ctx: Context) -> None:
     """)
     check(o["n"] == 0, f"{o['n']} of {o['of']} stored split/bonus/demerger days still jump after adjusting: {o['bad']}",
           "a doubled action, a wrong ratio or a wrong date: recheck-actions finds doubled and crashed ones")
-
-
-@data_case("S1-DATA-050", "No event is stored twice under two dates", "no stock has two splits or bonuses with the same ratio within 10 "
-           "sessions (services/actions.py twins: one event dated twice adjusts twice)", severity="high")
-def twins(ctx: Context) -> None:
-    o = q(ctx, """
-        a = md.actions(None)
-        a = a[a.kind.isin(["split", "bonus"])].sort_values(["symbol", "ex_date"])
-        bad = []
-        for s, g in a.groupby("symbol"):
-            rows = list(g[["ex_date", "kind", "ratio"]].itertuples(index=False))
-            for x, y in zip(rows, rows[1:]):
-                if x.ex_date != y.ex_date and abs(x.ratio / y.ratio - 1) < 0.01 and back(y.ex_date, 10) <= x.ex_date:
-                    bad.append(f"{s} {x.ex_date} {x.kind} and {y.ex_date} {y.kind} x{y.ratio:g}")
-        out = {"bad": bad}
-    """)
-    check(not o["bad"], f"{len(o['bad'])} pair(s): {o['bad'][:10]}", "python -m marketdata recheck-actions drops the doubled one")
 
 
 @data_case("S1-DATA-051", "Dividends are numbers a share can pay", "every dividend amount is finite and > 0, and no stock has two "
@@ -1017,32 +1015,6 @@ def pit_alive(ctx: Context) -> None:
     check(not o["bad"], f"{len(o['bad'])} of {o['checked']} year-ends: {o['bad'][:6]}", "a bucket short of names or a dead name ranked")
 
 
-@data_case("S1-DATA-059", "No fund is in the point-in-time universe", "NIFTYBEES, GOLDBEES, LIQUIDBEES and BANKBEES are in no PIT "
-           "bucket on the newest session (test_market_events.py:200-212, D21: funds are not stocks)", angle="market")
-def pit_no_funds(ctx: Context) -> None:
-    o = q(ctx, f"""
-        u = md.universe("pit", {PIT!r})
-        out = {{"funds": sorted({{s for m in u.values() for s in m}} & set({list(FUNDS)!r}))}}
-    """, timeout=1500)
-    check(not o["funds"], f"funds ranked as stocks: {o['funds']}", "their ISIN must start INF (core/universe.py FUND_ISIN)")
-
-
-@data_case("S1-DATA-060", "The live cap buckets are full, apart and of live stocks", "universe('live') on the newest session fills each "
-           "bucket to its topN, no name is in two buckets, and each is active (config.json liveBuckets; api.py:258-269)", angle="market")
-def live_buckets(ctx: Context) -> None:
-    o = q(ctx, """
-        u = md.universe("live")
-        want = {b["name"]: b["topN"] for b in cfg["liveBuckets"]["capBuckets"]}
-        i = md.instruments("equity").set_index("symbol")
-        names = [s for m in u.values() for s in m]
-        out = {"sizes": {b: len(s) for b, s in u.items()}, "want": want, "twice": sorted({s for s in names if names.count(s) > 1}),
-               "inactive": few(s for s in names if s not in i.index or not bool(i.active[s]))}
-    """)
-    short = {b: n for b, n in o["sizes"].items() if n < o["want"].get(b, 0)}
-    check(not short and not o["twice"] and not o["inactive"], f"short {short}, in two buckets {o['twice']}, inactive {o['inactive']}",
-          "the newest cap snapshot is partial or stale")
-
-
 @data_case("S1-DATA-061", "India's largest companies are LargeCap", "RELIANCE, HDFCBANK, TCS, INFY, ICICIBANK and BHARTIARTL (each worth "
            "far more than the LargeCap floor, config.json liveBuckets) are in the live LargeCap bucket", angle="market")
 def giants_large(ctx: Context) -> None:
@@ -1072,12 +1044,14 @@ def surv_present(ctx: Context) -> None:
           "buys are blocked as NO_SURVEILLANCE_DATA until they are stored")
 
 
-@data_case("S1-DATA-064", "Surveillance stages are readable", "ASM stages are 1-4, GSM 1-6 (stage '0' is an unreadable one kept, "
-           "nse_site.py:425-430), T2T is BE or BZ, BAND one of 2, 5, 10, 20 percent (NSE's price bands)", angle="market")
+# GSM stage 0 is a real stage of NSE's framework as well as the code for an unreadable one (providers/nse_site.py:425-430), so a GSM '0'
+# passes; an ASM '0' (LT-ASM has stages I-IV, ST-ASM I-II) can only be unreadable. Price bands: 2, 5, 10, 20% ("No Band" rows are left out).
+@data_case("S1-DATA-064", "Surveillance stages are readable", "ASM stages are 1-4, GSM 0-6, T2T is BE or BZ, BAND one of 2, 5, 10, 20 "
+           "percent (NSE's price bands; providers/nse_site.py:425-434)", angle="market")
 def surv_stages(ctx: Context) -> None:
     o = q(ctx, """
         s = md.surveillance(); s = s[s.date == s.date.max()]
-        ok = {"ASM": {"1", "2", "3", "4"}, "GSM": {str(k) for k in range(1, 7)}, "T2T": {"BE", "BZ"}, "BAND": {"2", "5", "10", "20"}}
+        ok = {"ASM": {"1", "2", "3", "4"}, "GSM": {str(k) for k in range(7)}, "T2T": {"BE", "BZ"}, "BAND": {"2", "5", "10", "20"}}
         out = {"bad": {l: few(sorted(f"{a}:{b}" for a, b in zip(g.symbol, g.stage) if b not in ok.get(l, set())))
                        for l, g in s.groupby("list") if not set(g.stage) <= ok.get(l, set())}}
     """)
@@ -1097,12 +1071,13 @@ def surv_live(ctx: Context) -> None:
           "possible (GSM stage 6); many means a symbol mismatch")
 
 
-@data_case("S1-DATA-066", "Surveillance history covers the recent sessions", "for each of the last 20 sessions a view of that day has "
-           "lists dated that day; only the days status().gaps names may lack them (reference.py:121-147)", angle="support",
+# status().gaps reaches back RECENT_GAP_DAYS (30) calendar days from the newest final session (read/status.py:20, 103-107): the window here.
+@data_case("S1-DATA-066", "Surveillance history covers the recent sessions", "for each session of the last 30 calendar days a view of that "
+           "day has lists dated that day; only the days status().gaps names may lack them (services/reference.py:121-147)", angle="support",
            severity="low")
 def surv_history(ctx: Context) -> None:
     o = q(ctx, """
-        days = cal.sessions_between(back(last, 20), last)
+        days = cal.sessions_between((date.fromisoformat(md.status().newest_final) - timedelta(days=30)).isoformat(), last)
         miss = [d for d in days if d not in set(md.as_of(d).surveillance().date)]
         out = {"miss": miss, "gaps": md.status().gaps}
     """)
@@ -1134,9 +1109,10 @@ def band_moves(ctx: Context) -> None:
 
 
 # =============================================================================================================== cross-section and look-ahead
+# Most stocks carry a price band of 20% or less and the market halts for the day at a 20% index move (services/tri_file.py:12), so the median
+# stock can't move more than about 20% in a session: 2009-05-18's median rise came near it (the index +17.7%).
 @data_case("S1-DATA-068", "No day moves the whole market by an impossible amount", "the median split-adjusted daily return across stocks is "
-           "within -15%..+15% every session (NSE halts the market at a 20% index move; the worst day since 2007 is under 18%, "
-           "tri_file.py:12)", angle="market", severity="high")
+           "within -21%..+21% every session (bands of at most 20%, NSE's market-wide halt at 20%)", angle="market", severity="high")
 def market_day(ctx: Context) -> None:
     o = q(ctx, """
         bad, prev = [], None
@@ -1144,7 +1120,7 @@ def market_day(ctx: Context) -> None:
             c = p["close"] if prev is None else pd.concat([prev, p["close"]])
             m = (c / c.shift(1) - 1).median(axis=1, skipna=True)
             m = m.iloc[1:] if prev is not None else m
-            bad += [f"{d} {v:+.1%}" for d, v in m.items() if np.isfinite(v) and abs(v) > 0.15]
+            bad += [f"{d} {v:+.1%}" for d, v in m.items() if np.isfinite(v) and abs(v) > 0.21]
             prev = p["close"].iloc[[-1]]
         out = {"bad": bad}
     """, timeout=1200)
@@ -1170,12 +1146,13 @@ def mass_jumps(ctx: Context) -> None:
 @data_case("S1-DATA-070", "Actions of the last two years were known within days of their ex-date", "each split, bonus or demerger "
            "with an ex-date in the last 500 sessions is visible to a view of its month's last session, when that is 5 or more sessions "
            "after the ex-date (api.py:236-241: a view sees an action first seen on or before its day; one learnt later makes the "
-           "backtest's in-sample prices fall on the ex-date)", angle="economist")
+           "backtest's in-sample prices fall on the ex-date). The owner's add-action entries are left out: one is learnt the day it is "
+           "typed, by design (marketdata ADR 0006: \"an action the store learnt late ... is left out of the in-sample factors\")", angle="economist")
 def actions_known_in_time(ctx: Context) -> None:
     o = q(ctx, """
         start = back(last, 500)
         a = md.actions(None, start, last)
-        a = a[a.kind.isin(["split", "bonus", "demerger"])]
+        a = a[a.kind.isin(["split", "bonus", "demerger"]) & (a.source != "owner")]
         days = sorted({d for d in cal.sessions_between(start, last) if ahead(d, 1)[:7] != d[:7]})  # each month's last session
         late, checked = set(), set()
         for d in days:
@@ -1185,51 +1162,17 @@ def actions_known_in_time(ctx: Context) -> None:
             v = md.as_of(d).actions(None, start, d)
             seen = set(zip(v.symbol, v.ex_date, v.kind))
             days_seen = set(zip(v.ex_date, v.kind))  # a stock renamed since is named otherwise in the view: its day and kind still show
-            for s, ex, k in due[["symbol", "ex_date", "kind"]].itertuples(index=False):
+            for s, ex, k, src in due[["symbol", "ex_date", "kind", "source"]].itertuples(index=False):
                 checked.add((s, ex, k))
                 if (s, ex, k) not in seen and (ex, k) not in days_seen:
-                    late.add(f"{s} {ex} {k}")
+                    late.add(f"{s} {ex} {k} ({src})")
         out = {"late": few(sorted(late)), "n": len(late), "of": len(checked)}
     """, timeout=1200)
     check(o["n"] == 0, f"{o['n']} of {o['of']} actions were not known by their month's end: {o['late']}",
           "a backtest view in between saw an unadjusted jump; the update's corporate-actions step must run daily")
 
 
-@data_case("S1-DATA-071", "A view never sees a later bar", "as_of(a day 100 sessions back).bars and panel for 20 stocks spread over the "
-           "market hold no row after that day (api.py:1-4)", angle="architect", severity="high")
-def no_future_rows(ctx: Context) -> None:
-    o = q(ctx, """
-        d = back(last, 100)
-        v = md.as_of(d)
-        names = v.instruments("equity").symbol.tolist()
-        pick = names[:: max(len(names) // 20, 1)][:20]
-        b = v.bars(pick, adjust="total")
-        p = v.panel("close", pick)
-        out = {"day": d, "bars": b.date.max() if len(b) else "", "panel": p.index.max() if len(p) else "", "n": len(pick)}
-    """)
-    check(o["bars"] <= o["day"] and o["panel"] <= o["day"], f"view of {o['day']}: newest bar {o['bars']}, panel row {o['panel']} "
-          f"({o['n']} stocks)", "look-ahead in the read API's cut")
-
-
 # =============================================================================================================== the store's place and speed
-# CLAUDE.md Market data: MARKETDATA_HOME must be outside OneDrive and outside the repo (the store refuses a home inside the repo only).
-@data_case("S1-DATA-072", "The store's home is outside OneDrive and the repository", "MARKETDATA_HOME resolves outside the repository "
-           "and its path has no OneDrive folder (CLAUDE.md Market data)", angle="security", severity="high")
-def home_place(ctx: Context) -> None:
-    home = ctx.real("MARKETDATA_HOME").resolve()
-    inside = ctx.repo == home or ctx.repo in home.parents
-    check(not inside and "onedrive" not in str(home).lower(), f"MARKETDATA_HOME is {home}", "move the store and set MARKETDATA_HOME; "
-          "the code refuses only a home inside the repository, not one in OneDrive")
-
-
-@data_case("S1-DATA-073", "The store's folder holds no secrets file", "no credentials.env or other .env file lies in MARKETDATA_HOME "
-           "(secrets come from the environment or MARKETDATA_CREDENTIALS, CLAUDE.md Market data)", angle="security")
-def no_secret_in_home(ctx: Context) -> None:
-    home = ctx.real("MARKETDATA_HOME")
-    if not home.is_dir():
-        raise Skip(f"{home} is not a folder")
-    found = sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file() and p.name.lower().endswith(".env"))
-    check(not found, f"secret files in the store's folder: {found}", "keep credentials outside the data folder that backups copy")
 
 
 @data_case("S1-DATA-074", "The evening's whole-market reads are quick", "status(), universe('live') and one session's bars(None) each "

@@ -4,9 +4,11 @@ Every figure is asked of evaluator.api in the Evaluator's own environment (ctx.a
 - synthetic ones, built in the case, whose figures are worked out here by hand from the conventions the code and docs state
   (evaluator/core/metrics.py's module text, verdict.py, tax.py, guide §4) and the Indian capital-gains rules the schedule encodes;
 - series from the real market data store: the configured benchmark's total return index and its price index, cut 800 calendar
-  days before the newest TRI day, so nothing reaches the backtest's locked holdout (the last 730 days).
+  days before the newest TRI day and before backtest/holdout.json's start when it is pinned, so nothing reaches the backtest's locked
+  holdout (the last 730 days).
 The Evaluator writes no file and reads no home, so its cases are read cases; the real series are read through marketdata.api in
-market data's own environment. No case prints an amount: what a case reports is a rate, a share, a count or a date.
+market data's own environment (once per run of the suite, kept in memory). No case prints an amount of the account: what a case
+reports is a rate, a share, a count, a date or a synthetic amount (_g formats it so the runner's scrubber leaves it readable).
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import statistics
 from datetime import date, timedelta
 from pathlib import Path
 
-from tests.campaign.bench import SECRET_VARS, Context, Skip, case, check, now_ist
+from tests.campaign.bench import REPO, SECRET_VARS, Context, Skip, case, check
 
 AREA = "evaluator"
 HOLDOUT_MARGIN_DAYS = 800  # backtest: the last 730 days are locked; the real series stop this many days before the newest TRI day
@@ -82,13 +84,22 @@ def _close(a: object, b: float, tol: float = TOL) -> bool:
     return isinstance(a, int | float) and abs(a - b) <= tol
 
 
-def _weekdays(first: str, last: str) -> list[str]:
-    d, end, out = date.fromisoformat(first), date.fromisoformat(last), []
-    while d <= end:
-        if d.weekday() < 5:
-            out.append(d.isoformat())
-        d += timedelta(1)
-    return out
+def _g(x: object) -> object:
+    """x for a seen text: amounts with thousands commas, ratios to 4 significant digits, small ones in e-notation (the runner hides any
+    run of 5 digits)."""
+    if isinstance(x, dict):
+        return {k: _g(v) for k, v in x.items()}
+    if isinstance(x, list | tuple):
+        return [_g(v) for v in x]
+    if isinstance(x, float) and math.isfinite(x):
+        return f"{x:,.2f}" if abs(x) >= 1000 else f"{x:.3e}" if 0 < abs(x) < 0.1 else f"{x:.4g}"
+    return x
+
+
+def _vs(got: object, want: float) -> str:
+    """got against want, with their difference when got is a number (a 1e-6 miss is invisible at 4 digits)."""
+    diff = f", off by {got - want:.1e}" if isinstance(got, int | float) else ""
+    return f"{_g(got)} vs {_g(want)}{diff}"
 
 
 def _cagr(values: list[float], days: int = 252) -> float:
@@ -105,26 +116,37 @@ def _max_dd(values: list[float]) -> float:
     return worst
 
 
+_READ: dict[str, dict] = {}  # the store's series, read once per run of the suite (kept in memory: a read case writes no file)
+
+
+def _holdout_start() -> str | None:
+    """backtest/holdout.json's pinned start (read only; None while it is not pinned or the file does not read)."""
+    try:
+        start = json.loads((REPO / "backtest" / "holdout.json").read_text(encoding="utf-8")).get("start")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return start if isinstance(start, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", start) else None
+
+
 def _series(ctx: Context) -> dict:
-    """The benchmark's TRI and price index from the real store, cut HOLDOUT_MARGIN_DAYS before the newest TRI day (cached for the day)."""
-    cache = ctx.home / "cache" / f"s1_evaluator_series_{now_ist().date().isoformat()}.json"
-    if cache.is_file():
-        doc = json.loads(cache.read_text(encoding="utf-8"))
-    else:
+    """The benchmark's TRI and price index from the real store, cut HOLDOUT_MARGIN_DAYS before the newest TRI day and before the pinned
+    holdout start, whichever is earlier (the margin alone would reach a pinned start as the days pass)."""
+    if "doc" not in _READ:
         name = ctx.api("evaluator", "from evaluator import api\nprint(json.dumps(api.settings()['evaluator']['benchmark']))", env=_clean(ctx))
         code = f'''
 from marketdata.api import MarketData
 with MarketData.open() as md:
-    tri, px, newest = md.tri({name!r}), md.index({name!r}), md.date
-print(json.dumps({{"name": {name!r}, "newest": newest, "tri": [[str(d)[:10], float(v)] for d, v in zip(tri.date, tri.value)],
+    tri, px = md.tri({name!r}), md.index({name!r})
+print(json.dumps({{"name": {name!r}, "tri": [[str(d)[:10], float(v)] for d, v in zip(tri.date, tri.value)],
                   "px": [[str(d)[:10], float(c)] for d, c in zip(px.date, px.close)]}}))
 '''
-        doc = ctx.api("marketdata", code, env=_clean(ctx))
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(doc), encoding="utf-8")
+        _READ["doc"] = ctx.api("marketdata", code, env=_clean(ctx))
+    doc = dict(_READ["doc"])
     if not doc["tri"]:
         raise Skip(f"the store holds no {doc['name']} total return index (marketdata import-tri FILE)")
     cut = (date.fromisoformat(doc["tri"][-1][0]) - timedelta(days=HOLDOUT_MARGIN_DAYS)).isoformat()
+    if (start := _holdout_start()) is not None:
+        cut = min(cut, (date.fromisoformat(start) - timedelta(days=1)).isoformat())
     doc["tri"] = [p for p in doc["tri"] if p[0] <= cut and p[1] > 0]
     doc["px"] = [p for p in doc["px"] if p[0] <= cut and p[1] > 0]
     if len(doc["tri"]) < 2 or date.fromisoformat(doc["tri"][-1][0]) - date.fromisoformat(doc["tri"][0][0]) < timedelta(days=4 * 366):
@@ -194,7 +216,8 @@ def health_timing(ctx: Context) -> None:
 @case("S1-EV-004", area=AREA, angle="security", severity="high", title="No evaluator command shows a secret the PC holds",
       expected="check, health and health --dry-run print none of the PC's secret values")
 def no_secret(ctx: Context) -> None:
-    secrets = [v for k in SECRET_VARS if len(v := ctx.env_real.get(k, "")) >= 4]
+    values = [ctx.env_real.get(k, "") for k in SECRET_VARS]  # a short all-digit one (the MPIN) matches the settings' own figures: left out
+    secrets = [v for v in values if len(v) >= 6 and not (v.isdigit() and len(v) < 10)]
     if not secrets:
         raise Skip("no secret is set on this PC to look for")
     shown = [" ".join(a) for a in (("check",), ("health",), ("health", "--dry-run"))
@@ -258,7 +281,7 @@ st = year(fills(("2017-05-02", "A", "BUY", 1, 100.0, 0.0), ("2017-06-01", "A", "
 out([old["taxInr"], new["taxInr"], st["stcgTaxInr"], st["cessInr"]])
 ''')
     check(got[0] == 0.0, f"FY 2017-18 long-term tax {got[0]}")
-    check(_close(got[1], 20800.0, 0.01), f"FY 2020-21 long-term tax {got[1]}")
+    check(_close(got[1], 20800.0, 0.01), f"FY 2020-21 long-term tax {_g(got[1])}")
     check(_close(got[2], 150.0, 0.01) and _close(got[3], 4.5, 0.01), f"FY 2017-18 short-term {got[2]}, cess {got[3]}")
 
 
@@ -287,7 +310,7 @@ b = year(fills(("2024-01-02", "L", "BUY", 1, 200000.0, 0.0), ("2025-02-03", "L",
                ("2024-11-01", "S", "BUY", 1, 1000.0, 0.0), ("2025-01-06", "S", "SELL", 1, 1500.0, 0.0)), "2024-25")
 out([a["netLongTermGainInr"], a["ltcgTaxInr"], b["stcgTaxInr"], b["ltcgTaxInr"]])
 ''')
-    check(_close(got[0], 199500.0, 0.01) and _close(got[1], 0.125 * 74500, 0.01), f"net LT {got[0]}, LTCG {got[1]}")
+    check(_close(got[0], 199500.0, 0.01) and _close(got[1], 0.125 * 74500, 0.01), f"net LT {_g(got[0])}, LTCG {_g(got[1])}")
     check(_close(got[2], 100.0, 0.01) and got[3] == 0.0, f"STCG {got[2]} (a long-term loss sheltered it?), LTCG {got[3]}")
 
 
@@ -365,7 +388,7 @@ out([len(days), api.versus_taxed_benchmark(curve, bench, CFG)])
 ''')
     n, v = got
     want = (1_458_400 / 1e6) ** (252 / (n - 1)) - 1
-    check(_close(v["benchCagr"], want) and v["cagr"] == 0.0 and _close(v["excess"], -want), f"{v}, want benchCagr {want:.6f}")
+    check(_close(v["benchCagr"], want) and v["cagr"] == 0.0 and _close(v["excess"], -want), f"{_g(v)}, want benchCagr {_vs(v['benchCagr'], want)}")
 
 
 # verdict.py: windows anchored at the curve's first date + k years, kept while anchor + 3 years <= the last date ("a 10-year curve gives
@@ -420,7 +443,7 @@ rep = api.weekly_stats(days[-1], actual, pd.DataFrame(), journal, fl, pd.DataFra
                        lambda d, n: d + timedelta(days=n), tri, CFG)
 out(rep["windows"]["inception"]["benchmark"]["totalReturn"])
 ''')
-    check(_close(got, 0.1), f"benchmark totalReturn {got} (want 0.1): the move across the missing day is lost",
+    check(_close(got, 0.1), f"benchmark totalReturn {_g(got)} (want 0.1): the move across the missing day is lost",
           "take the benchmark's return between consecutive days it has (stats.frames: pct_change with fill_method=None drops two returns)")
 
 
@@ -467,7 +490,7 @@ def metrics_by_hand(ctx: Context) -> None:
     down = math.sqrt(sum(min(0.0, x) ** 2 for x in ex) / len(ex))
     want = {"cagr": _cagr(vals), "vol": sd * math.sqrt(252), "sharpe": statistics.fmean(ex) / sd * math.sqrt(252),
             "sortino": statistics.fmean(ex) / down * math.sqrt(252), "maxDrawdown": _max_dd(vals)}
-    bad = {k: (m[k], round(v, 6)) for k, v in want.items() if not _close(m[k], v, 2e-6)}
+    bad = {k: _vs(m[k], v) for k, v in want.items() if not _close(m[k], v, 2e-6)}
     check(not bad, f"api vs hand: {bad}")
 
 
@@ -531,7 +554,7 @@ c = pd.Series(vals, index=days)
 out(api.metrics(c, c.drop(days[3::7]), cfg=CFG))
 ''')
     want = {"excessCagr": 0.0, "beta": 1.0, "alpha": 0.0, "trackingError": 0.0, "upCapture": 1.0, "downCapture": 1.0}
-    bad = {k: got[k] for k, v in want.items() if not _close(got[k], v)}
+    bad = {k: _vs(got[k], v) for k, v in want.items() if not _close(got[k], v)}
     check(not bad, f"{bad}")
 
 
@@ -544,8 +567,8 @@ def per_year(ctx: Context) -> None:
     days, vals, years = got
     total = math.prod(1 + v for v in years.values()) - 1
     last23 = vals[max(i for i, d in enumerate(days) if d.startswith("2023"))]
-    check(_close(total, vals[-1] / vals[0] - 1, 1e-5), f"compounded {total:.6f}, whole {vals[-1] / vals[0] - 1:.6f}")
-    check(_close(years["2023"], last23 / vals[0] - 1), f"2023 {years['2023']}")
+    check(_close(total, vals[-1] / vals[0] - 1, 1e-5), f"compounded vs whole: {_vs(total, vals[-1] / vals[0] - 1)}")
+    check(_close(years["2023"], last23 / vals[0] - 1), f"2023: {_vs(years['2023'], last23 / vals[0] - 1)}")
 
 
 # the ratios are scale-free: a NAV seven times larger has the same returns
@@ -557,7 +580,7 @@ c = pd.Series(vals, index=days)
 a, b = api.metrics(c, None, cfg=CFG), api.metrics(c * 7, None, cfg=CFG)
 out({k: [a[k], b[k]] for k in ("cagr", "vol", "sharpe", "sortino", "calmar", "maxDrawdown")})
 ''')
-    bad = {k: v for k, v in got.items() if not _close(v[0], v[1])}
+    bad = {k: _vs(v[0], v[1]) for k, v in got.items() if not _close(v[0], v[1])}
     check(not bad, f"{bad}")
 
 
@@ -604,7 +627,7 @@ def real_metrics(ctx: Context) -> None:
     vals = [v for _, v in doc["tri"]]
     r = [b / a - 1 for a, b in zip(vals, vals[1:], strict=False)]
     want = {"cagr": _cagr(vals), "vol": statistics.stdev(r) * math.sqrt(252), "maxDrawdown": _max_dd(vals)}
-    bad = {k: (got[k], round(v, 6)) for k, v in want.items() if not _close(got[k], v, 2e-6)}
+    bad = {k: _vs(got[k], v) for k, v in want.items() if not _close(got[k], v, 2e-6)}
     check(not bad, f"api vs hand: {bad}")
 
 
@@ -615,7 +638,7 @@ def real_identity(ctx: Context) -> None:
     got = _with_series(ctx, _series(ctx), 'w = api.windows(TRI * 1e4, TRI, zero_tax())\nout([[float(x) for x in w.excess], [bool(x) for x in w.won]])')
     if not got[0]:
         raise Skip("no three-year window in the TRI before the holdout margin")
-    check(all(abs(x) <= TOL for x in got[0]) and not any(got[1]), f"{len(got[0])} windows, worst excess {max(map(abs, got[0] or [0])):.6f}")
+    check(all(abs(x) <= TOL for x in got[0]) and not any(got[1]), f"{len(got[0])} windows, worst excess {max(map(abs, got[0] or [0])):.1e}")
 
 
 # economist: with no tax, the price index (dividends left out) loses to its own TRI in every 3-year window (both on the same dates)
@@ -700,7 +723,7 @@ out([best.tolist(), [float(m[c].mean() / m[c].std(ddof=1)) for c in m], g.checks
     g, nd = 0.5772156649, NormalDist()
     sr0 = math.sqrt(statistics.variance(sharpes)) * ((1 - g) * nd.inv_cdf(1 - 1 / n) + g * nd.inv_cdf(1 - 1 / (n * math.e)))
     want = nd.cdf((sr - sr0) * math.sqrt(t - 1) / math.sqrt(1 - skew * sr + (kurt - 1) / 4 * sr ** 2))
-    check(_close(value, want, 1e-9), f"gate {value}, formula {want}")
+    check(_close(value, want, 1e-9), f"gate vs formula: {_vs(value, want)}")
 
 
 # overfitting.retention: "Mean test CAGR over mean train CAGR across folds from the first day: train 5 years of 252 sessions, skip
@@ -720,7 +743,7 @@ out(retention(r, 10))
         start += 252
     cg = lambda v: math.prod(1 + x for x in v) ** (252 / len(v)) - 1
     want = statistics.fmean(cg(r[c:d]) for _, _, c, d in folds) / statistics.fmean(cg(r[a:b]) for a, b, _, _ in folds)
-    check(_close(got, want, 1e-9), f"retention {got}, by hand {want}")
+    check(_close(got, want, 1e-9), f"retention vs by hand: {_vs(got, want)}")
 
 
 # overfitting.plateau: "The share of neighbours scoring at least best_value - tolerance (higher is better; None, NaN and -inf are

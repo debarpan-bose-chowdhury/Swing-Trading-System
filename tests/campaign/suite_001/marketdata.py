@@ -4,9 +4,11 @@ surveillance lists, the TRI, sources, the writer lock, the schedule, config, mig
 Read cases run the read-only commands (check, status) and marketdata.api on the real store. Every case that writes, breaks or races
 (writes=True) runs on a home of its own: a tiny store the case builds in its scratch folder (two stocks, ten sessions: the health dry
 run's sample) where the store's content doesn't matter, or a private copy of the sandbox's store where it does; the shared sandbox
-store is only ever read or refused. The store data's own quality (gaps, duplicates, impossible bars) is marketdata_data.py's.
+store is only ever copied from. The store data's own quality (gaps, duplicates, impossible bars) is marketdata_data.py's.
 
-Expectations cite the code or the doc they come from (file:line, as read at main 2de7883). Seen text carries no amount and no secret.
+Expectations cite the code or the doc they come from (file:line, as read at main 2de7883; checked again in the case review of 29 Dec
+2026). Seen text carries no amount and no secret. The store's data quality is marketdata_data.py's: a check both modules had is kept
+in one of them only (case review), so one fault is reported once.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from tests.campaign.bench import READ_ONLY, REPO, SECRET_VARS, Context, Defect, Result, Skip, case, check
+from tests.campaign.bench import REPO, SECRET_VARS, Context, Defect, Result, Skip, case, check
 
 DB = "marketdata.duckdb"
 LIQUID = ["RELIANCE", "HDFCBANK", "INFY", "TCS", "ICICIBANK", "SBIN", "ITC", "LT"]  # traded every session since 2007
@@ -117,6 +119,13 @@ def overlay(ctx: Context, env: dict[str, str], text: str) -> dict[str, str]:
     return {**env, "MARKETDATA_CONFIG": str(path)}
 
 
+# An overlay that keeps a case's update or backfill to NSE's own files and site (requests-based, so the proxy variables reach them): no
+# SmartAPI login, no Yahoo, no sample check. The lock and failure cases need a writer, not every source.
+NSE_ONLY = json.dumps({"sources": {"dailyBars": {"order": ["nse_files"]}, "indexBars": {"order": ["nse_files"]},
+                                   "corporateActions": {"order": ["nse_site", "nse_files"]}, "instruments": {"order": ["nse_site", "nse_files"]}},
+                       "sampleCheck": {"stocks": 0}})
+
+
 def offline(env: dict[str, str]) -> dict[str, str]:
     """env with every proxy variable at a dead port: no HTTP request gets out."""
     return {**env, "HTTPS_PROXY": DEAD_PROXY, "HTTP_PROXY": DEAD_PROXY, "https_proxy": DEAD_PROXY, "http_proxy": DEAD_PROXY, "NO_PROXY": "", "no_proxy": ""}
@@ -133,10 +142,34 @@ def live_process() -> Iterator[int]:
         p.wait()
 
 
+_ENDED: list[subprocess.Popen] = []  # ended processes kept open: on Windows an open handle stops the id being reused
+
+
 def dead_pid() -> int:
+    """The id of a process that has ended. Its Popen is kept for the run's life, so Windows can't give the id to a new process
+    before the lock code asks about it (it would then read as a live holder: a false busy)."""
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     p.wait()
+    _ENDED.append(p)
     return p.pid
+
+
+def git(*args: str) -> subprocess.CompletedProcess:
+    """git in the repository, read-only (no optional locks, so `status` never rewrites .git/index); Skip when git is not on PATH."""
+    if not shutil.which("git"):
+        raise Skip("git is not on this PC's PATH")
+    return subprocess.run(["git", "--no-optional-locks", *args], cwd=REPO, capture_output=True, text=True, check=False)
+
+
+def settings(ctx: Context, env: dict | None = None) -> dict:
+    """The loaded config's session and lock blocks, as the commands read them (MARKETDATA_CONFIG's overlay included)."""
+    return ctx.api("marketdata", "from marketdata.api import load_config\nc = load_config()\n"
+                   "print(json.dumps({'session': c['session'], 'lock': c['lock']}))", env=env)
+
+
+def newest_schema(ctx: Context) -> int:
+    """The newest schema migration this code knows (storage/migrations.py MIGRATIONS)."""
+    return int(ctx.api("marketdata", "from marketdata.storage.migrations import MIGRATIONS\nprint(json.dumps(max(MIGRATIONS)))"))
 
 
 def sql(ctx: Context, env: dict[str, str], query: str, params: list | None = None) -> list:
@@ -166,15 +199,6 @@ def status_json(ctx: Context, env: dict | None = None) -> dict:
     doc = md(ctx, "status", "--json", env=env).json()
     check(isinstance(doc, dict), f"status --json printed {type(doc).__name__}, not an object")
     return doc
-
-
-def special_sessions() -> list[str]:
-    """marketdata/core/calendar.py's SPECIAL_SESSIONS, read from the source (the tester imports no layer code)."""
-    tree = ast.parse((REPO / "marketdata" / "core" / "calendar.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "SPECIAL_SESSIONS" for t in node.targets):
-            return list(ast.literal_eval(node.value))
-    raise Defect("marketdata/core/calendar.py has no SPECIAL_SESSIONS", "keep the hand-kept list where calendar.py:9-14 says")
 
 
 def imports(path: Path) -> set[str]:
@@ -213,15 +237,12 @@ def logs(home: Path) -> set[str]:
     return {p.name for p in (home / "logs").glob("*.log")} if (home / "logs").is_dir() else set()
 
 
-def need_read_only(module: str, command: str) -> None:
-    if command not in READ_ONLY.get(module, set()):
-        raise Skip(f"`{module} {command}` is not on bench.READ_ONLY yet (the marketdata worker's report asks for it)")
-
 
 # ======================================================================================================================
 # support: check and status as a person reads them at 7 am
 # ======================================================================================================================
-# read/report.py:188-215 and guide.md §7: check exits 0 fresh, 3 behind, 1 last run failed or a wrong owner entry; each line names its cure.
+# read/report.py:43-70 (verdict) and guide.md §7: check exits 0 fresh (a partial run counts ok), 3 behind, 1 last run failed or a wrong owner
+# entry; each line names its cure.
 @case("S1-MD-001", area="marketdata", angle="support", severity="high", needs=("MARKETDATA_HOME",),
       title="check: the last run did not fail and no owner entry is wrong",
       expected="python -m marketdata check exits 0 or 3, never 1; every line when not ok names the command that fixes it")
@@ -231,10 +252,10 @@ def check_not_failed(ctx: Context) -> None:
     check(r.code in (0, 3), f"check exited {r.code}: {r.text.strip()[:600]}", "read the Failed / Wrong entry line and fix what it names")
     if r.code == 3:
         bad = [x for x in r.out.splitlines() if x.strip() and "python -m marketdata" not in x]
-        check(not bad, f"a behind line names no command: {bad[:3]}", "each verdict line names its cure (read/report.py:197-200)", "low")
+        check(not bad, f"a behind line names no command: {bad[:3]}", "each verdict line names its cure (read/report.py:50-66)", "low")
 
 
-# read/report.py:162 and 231-241: status --json's exit_code and state are check's verdict.
+# cli.py:254-269 and read/report.py:17, 86-96: status --json's exit_code and state are check's verdict.
 @case("S1-MD-002", area="marketdata", angle="architect", needs=("MARKETDATA_HOME",),
       title="check and status --json give one verdict",
       expected="check's exit code equals status --json's exit and its exit_code; state is ok/behind/failed for 0/3/1")
@@ -248,7 +269,7 @@ def one_verdict(ctx: Context) -> None:
     check(doc.get("state") == state, f"state {doc.get('state')!r} for exit {c.code}")
 
 
-# cli.py:272-275 and read/report.py:244-273: the status page's sections.
+# cli.py:272-275 and read/report.py:99-128: the status page's sections.
 @case("S1-MD-003", area="marketdata", angle="support", severity="low", needs=("MARKETDATA_HOME",),
       title="status names the store, the newest final session, what is stored, the last run, the sources and the credentials",
       expected="status prints 'Market data store:', 'Newest final session:', 'Stored through:', 'Last run:', 'Sources, in the order' and "
@@ -278,7 +299,7 @@ def no_log_from_reads(ctx: Context) -> None:
     check(not [n for n in after if n.startswith(("marketdata_check_", "marketdata_status_"))], "a check or status log exists")
 
 
-# read/report.py:231-241, read/status.py:23-46: status --json's fields; credentials by name only.
+# read/report.py:86-96, read/status.py:23-46: status --json's fields; credentials by name only.
 @case("S1-MD-005", area="marketdata", angle="architect", needs=("MARKETDATA_HOME",),
       title="status --json carries the documented fields",
       expected="keys home, state, exit_code, newest_stored, newest_final, behind, gaps, sources, chosen, last_run, stale, history, running, "
@@ -290,24 +311,27 @@ def status_fields(ctx: Context) -> None:
             "running", "wrong_entries", "credentials"}
     check(want <= set(doc), f"missing keys {sorted(want - set(doc))}")
     creds = doc.get("credentials", {})
-    check(set(creds) == {"smartapi", "unset"}, f"credentials holds {sorted(creds)}", "names only, never values (read/report.py:240)", "high")
+    check(set(creds) == {"smartapi", "unset"}, f"credentials holds {sorted(creds)}", "names only, never values (read/report.py:95)", "high")
     check(all(str(n).startswith("ANGEL_") for n in creds.get("unset", [])), f"unset names {creds.get('unset')}")
 
 
-# read/status.py:58-63 and core/calendar.py:58-68: the newest final session is the calendar's, as of now in IST, finalAfterIST 20:00.
+# read/status.py:58-63 and core/calendar.py:58-68: the newest final session is the calendar's, as of now in IST, after config
+# session.finalAfterIST (20:00 by default; the PC's overlay may move it).
 @case("S1-MD-006", area="marketdata", angle="market", severity="high", needs=("MARKETDATA_HOME",),
       title="the newest final session is the last trading day final by 20:00 IST",
-      expected="status' newest_final equals Calendar.last_final_session(now IST, 20:00), is a trading day, and is today only from 20:00 IST")
+      expected="status' newest_final equals Calendar.last_final_session(now IST, finalAfterIST), is a trading day, and is today only from "
+               "finalAfterIST")
 def newest_final(ctx: Context) -> None:
     real_store(ctx)
-    got = api(ctx, "now = datetime.now(IST)\ncal = md.calendar()\nst = md.status(now)\n"
-                   "print(json.dumps({'final': st.newest_final, 'cal': cal.last_final_session(now, '20:00').isoformat(), "
+    after = settings(ctx)["session"]["finalAfterIST"]
+    got = api(ctx, f"now = datetime.now(IST)\ncal = md.calendar()\nst = md.status(now)\n"
+                   f"print(json.dumps({{'final': st.newest_final, 'cal': cal.last_final_session(now, {after!r}).isoformat(), "
                    "'trading': cal.is_trading_day(st.newest_final), 'today': now.date().isoformat(), 'hhmm': now.strftime('%H:%M')}))")
     check(got["final"] == got["cal"], f"status says {got['final']}, the calendar {got['cal']}")
     check(got["trading"], f"{got['final']} is not a trading day in the store's calendar")
     check(got["final"] <= got["today"], f"newest final {got['final']} is after today {got['today']}")
-    if got["hhmm"] < "20:00":
-        check(got["final"] < got["today"], f"before 20:00 IST today ({got['today']}) is already called final")
+    if got["hhmm"] < after:
+        check(got["final"] < got["today"], f"before {after} IST today ({got['today']}) is already called final")
 
 
 # read/status.py:66-76: stale lists the calendar sessions after the newest stored stock (or benchmark) bars through the newest final one.
@@ -323,10 +347,11 @@ def stale_sessions(ctx: Context) -> None:
     check(got["stale"] == got["want"], f"stale {got['stale'][:5]} vs the calendar's missing sessions {got['want'][:5]}")
 
 
-# read/status.py:110-128 and storage/duckdb_store.py:59-61: the last run is an update or backfill; a running mark shows only while fresh.
+# read/status.py:110-128 and storage/duckdb_store.py:59: the last run is an update or backfill; a running mark shows only while its last write
+# is within lock.staleAfterHours.
 @case("S1-MD-008", area="marketdata", angle="support", needs=("MARKETDATA_HOME",),
       title="the last run and the running mark are well formed",
-      expected="last_run has a status in ok/failed/partial/behind and kind run; a shown running mark's last write is within staleAfterHours (6 h)")
+      expected="last_run has a status in ok/failed/partial/behind and kind run; a shown running mark's last write is within lock.staleAfterHours")
 def last_run(ctx: Context) -> None:
     real_store(ctx)
     doc = status_json(ctx)
@@ -336,11 +361,12 @@ def last_run(ctx: Context) -> None:
     check(run.get("kind", "run") == "run", f"the last run is of kind {run.get('kind')!r}: a maintenance write counts as the last run")
     running = doc.get("running") or {}
     if running:
+        hours = float(settings(ctx)["lock"]["staleAfterHours"])
         last = datetime.fromisoformat(str(running["last_write"])[:19]).replace(tzinfo=UTC)  # the store keeps UTC without an offset
-        check(datetime.now(UTC) - last <= timedelta(hours=6, minutes=5), f"a running mark last written {running['last_write']} UTC is still shown")
+        check(datetime.now(UTC) - last <= timedelta(hours=hours, minutes=5), f"a running mark last written {running['last_write']} UTC is still shown")
 
 
-# marketdata/config.json:14-16 and CLAUDE.md gotcha: prices, indices and corporate actions are chosen; the other orders are placeholders.
+# marketdata/config.json:14-17: prices, indices and corporate actions are chosen; the other orders are placeholders.
 @case("S1-MD-009", area="marketdata", angle="support", severity="low", needs=("MARKETDATA_HOME",),
       title="status marks which source orders are chosen",
       expected="dailyBars, indexBars and corporateActions chosen true; status' chosen is false while any order is a placeholder")
@@ -393,67 +419,12 @@ def span(ctx: Context) -> tuple[str, str]:
     return got[0][0], got[0][1]
 
 
-# core/calendar.py:9-14 (SPECIAL_SESSIONS) and services/reference.py:42-49: a backfill adds the weekend and holiday sessions of its range.
-@case("S1-MD-012", area="marketdata", angle="market", severity="high", needs=("MARKETDATA_HOME",),
-      title="every hand-kept special session in the stored span is a session of the calendar",
-      expected="each SPECIAL_SESSIONS day (Budget days, DR drills, Muhurat) between the first and newest RELIANCE bar is a trading day")
-def special_in_calendar(ctx: Context) -> None:
-    real_store(ctx)
-    first, last = span(ctx)
-    days = [d for d in special_sessions() if first <= d <= last]
-    if not days:
-        raise Skip("no special session inside the stored span")
-    got = api(ctx, f"cal = md.calendar()\nprint(json.dumps([d for d in {days!r} if not cal.is_trading_day(d)]))")
-    check(not got, f"special sessions the calendar calls closed: {got}", "python -m marketdata backfill --from 2009-10-17 (guide §8a)")
-
-
-# services/reference.py:43 (a backfill "then fetches their prices") and ADR 0007: special sessions carry bars.
-@case("S1-MD-013", area="marketdata", angle="market", severity="high", needs=("MARKETDATA_HOME",),
-      title="every special session in the stored span has stock bars",
-      expected="on each SPECIAL_SESSIONS day inside the stored span, at least half the liquid stocks (RELIANCE, HDFCBANK, INFY ...) have a bar")
-def special_have_bars(ctx: Context) -> None:
-    real_store(ctx)
-    first, last = span(ctx)
-    days = [d for d in special_sessions() if first <= d <= last]
-    if not days:
-        raise Skip("no special session inside the stored span")
-    got = api(ctx, f"out = {{}}\nfor d in {days!r}:\n    p = md.panel('close', {LIQUID!r}, d, d, adjust='raw')\n"
-                   "    out[d] = int(p.notna().sum().sum())\nprint(json.dumps(out))")
-    thin = {d: n for d, n in got.items() if n < len(LIQUID) // 2}
-    check(not thin, f"special sessions with few or no liquid bars (day: stocks with a bar): {thin}")
-
-
-# core/calendar.py:17-33: an unlisted weekend is closed; a weekend session must be in the calendar as special, or no reader counts it.
-@case("S1-MD-014", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
-      title="every weekend day with a RELIANCE bar is a session of the calendar",
-      expected="each Saturday or Sunday on which RELIANCE has a stored bar is a trading (special) day in the calendar")
-def weekend_bars(ctx: Context) -> None:
-    real_store(ctx)
-    got = api(ctx, "cal = md.calendar()\nb = md.bars(['RELIANCE'], adjust='raw')\n"
-                   "print(json.dumps([d for d in b.date if date.fromisoformat(d).weekday() >= 5 and not cal.is_trading_day(d)]))")
-    check(not got, f"weekend bars on days the calendar calls closed: {got[:10]}")
-
-
-# services/reference.py:14-39 (NSE's holiday master, lists from 2011) and providers/nse_site.py:170-182; NSE shuts on these days every year.
-@case("S1-MD-015", area="marketdata", angle="market", severity="high", needs=("MARKETDATA_HOME",),
-      title="Republic Day, Independence Day, Gandhi Jayanti and Christmas are holidays with no bars",
-      expected="every Jan 26, Aug 15, Oct 2 and Dec 25 on a weekday from 2011 to the newest stored session is closed in the calendar and has no liquid bar")
-def national_holidays(ctx: Context) -> None:
-    real_store(ctx)
-    first, last = span(ctx)
-    days = [f"{y}-{md_}" for y in range(max(2011, int(first[:4])), int(last[:4]) + 1) for md_ in ("01-26", "08-15", "10-02", "12-25")]
-    days = [d for d in days if first <= d <= last and date.fromisoformat(d).weekday() < 5]
-    got = api(ctx, f"cal = md.calendar()\nopen_ = [d for d in {days!r} if cal.is_trading_day(d)]\nbars = []\nfor d in {days!r}:\n"
-                   f"    p = md.panel('close', {LIQUID!r}, d, d, adjust='raw')\n    bars += [d] if int(p.notna().sum().sum()) else []\n"
-                   "print(json.dumps({'open': open_, 'bars': bars}))")
-    check(not got["open"], f"national holidays the calendar calls sessions: {got['open'][:8]}", "the holiday list of those years did not load")
-    check(not got["bars"], f"liquid bars stored on national holidays: {got['bars'][:8]}")
-
-
-# core/calendar.py:17-27 and providers/nse_site.py:170-182: a day the calendar marks special is a session, and it was traded.
+# core/calendar.py:24-33 and providers/nse_site.py:170-182: a day the calendar marks special (the holiday master's '*', SPECIAL_SESSIONS) is
+# a session, and it was traded. The hand-kept list and the Muhurat days by date are marketdata_data.py's (S1-DATA-037, -039).
 @case("S1-MD-016", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
       title="every special day of the calendar up to the newest session is open and traded",
-      expected="each calendar day of status special (Muhurat, a weekend session) up to the newest stored session is a trading day with liquid bars")
+      expected="each calendar day of status special (Muhurat, a weekend session) up to the newest stored session is a trading day on which at "
+               "least half the liquid stocks (RELIANCE, HDFCBANK, INFY ...) have a bar")
 def calendar_special(ctx: Context) -> None:
     real_store(ctx)
     got = api(ctx, "cal = md.calendar()\nlast = md.date\nout = {}\nfor d in sorted(cal.special):\n    if d > last:\n        continue\n"
@@ -463,36 +434,6 @@ def calendar_special(ctx: Context) -> None:
         raise Skip("the calendar holds no special session")
     bad = {d: v for d, v in got.items() if not v[0] or v[1] < len(LIQUID) // 2}
     check(not bad, f"special days closed or untraded (day: [open, liquid bars]): {dict(list(bad.items())[:8])}")
-
-
-# services/reference.py:14-39 (the holiday master, strict for the update) and :52 (NSE lists from 2011).
-@case("S1-MD-017", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
-      title="each year from 2011 to the newest session's year has NSE's weekday holidays stored",
-      expected="every calendar year from 2011 through the newest session's year holds at least five weekday holidays (NSE lists 12 to 19 a year)")
-def holiday_years(ctx: Context) -> None:
-    real_store(ctx)
-    first, _ = span(ctx)
-    got = api(ctx, f"cal = md.calendar()\nlast = int(md.date[:4])\nout = {{}}\nfor y in range(max(2011, {int(first[:4]) + 1}), last + 1):\n"
-                   "    out[y] = sum(1 for d in cal.holidays if d.startswith(f'{y}-') and date.fromisoformat(d).weekday() < 5)\n"
-                   "print(json.dumps(out))")
-    thin = {y: n for y, n in got.items() if n < 5}
-    check(not thin, f"years with few weekday holidays stored: {thin}", "python -m marketdata backfill --from <that year>-01-01 fetches the list")
-
-
-# services/reference.py:52-74: before 2011 the holidays are inferred from the files (step inferredHolidays).
-@case("S1-MD-018", area="marketdata", angle="market", severity="low", needs=("MARKETDATA_HOME",),
-      title="the years before 2011 have inferred holidays",
-      expected="each of 2008, 2009 and 2010 inside the stored span holds at least five weekday holidays (no source lists them; the backfill infers them)")
-def inferred_holidays(ctx: Context) -> None:
-    real_store(ctx)
-    first, _ = span(ctx)
-    years = [y for y in (2008, 2009, 2010) if first <= f"{y}-01-31"]
-    if not years:
-        raise Skip("the stored history starts after 2010")
-    got = api(ctx, f"cal = md.calendar()\nprint(json.dumps({{y: sum(1 for d in cal.holidays if d.startswith(f'{{y}}-') "
-                   f"and date.fromisoformat(d).weekday() < 5) for y in {years!r}}}))")
-    thin = {y: n for y, n in got.items() if n < 5}
-    check(not thin, f"pre-2011 years with few holidays: {thin}", "a backfill from 2007-09-17 runs step inferredHolidays")
 
 
 # core/calendar.py:70-74 and 87-92: the weekly rebalance date is the week's last Mon-Fri session; execution is the next Mon-Fri session.
@@ -558,7 +499,11 @@ def two_rebalance_rules(ctx: Context) -> None:
 # market: corporate actions on the real store
 # ======================================================================================================================
 def actions_on(ctx: Context, symbols: list[str], start: str, end: str) -> dict:
-    """symbol -> its stored actions from start to end ([ex_date, kind, ratio or amount, source]); symbols the store lacks are absent."""
+    """symbol -> its stored actions from start to end ([ex_date, kind, ratio or amount, source]); symbols the store lacks are absent. Skip
+    when the window is not inside the stored stock span (no action there is no defect)."""
+    first, last = span(ctx)
+    if start < first or end > last:
+        raise Skip(f"the stored stock bars ({first} .. {last}) do not cover {start} .. {end}")
     return api(ctx, f"known = set(md.instruments().symbol)\nout = {{}}\nfor s in {symbols!r}:\n    if s not in known:\n        continue\n"
                     f"    a = md.actions([s], {start!r}, {end!r})\n"
                     "    out[s] = [[r.ex_date, r.kind, float(r.amount if r.kind == 'dividend' else r.ratio), r.source] for r in a.itertuples()]\n"
@@ -574,7 +519,7 @@ def share_change(rows: list, day: str) -> float:
     return out
 
 
-# architecture.md §11 and providers/nse_site.py:55-59: a bonus of preference shares ("Bonus Ncrps 4:1") is no equity bonus.
+# architecture.md:66-68 and providers/nse_site.py:55-59: a bonus of preference shares ("Bonus Ncrps 4:1") is no equity bonus.
 @case("S1-MD-023", area="marketdata", angle="market", severity="high", needs=("MARKETDATA_HOME",),
       title="no equity bonus is stored for the preference-share bonuses of TVSMOTOR, TVSHLTD and SIYSIL",
       expected="no split or bonus on TVSMOTOR 2025-08-25, TVSHLTD 2026-09-08 or SIYSIL 2026-08-21 (each would cut earlier prices by 5, 47, 20)")
@@ -588,7 +533,7 @@ def preference_bonus(ctx: Context) -> None:
     check(not bad, f"wrong equity bonuses stored: {bad}", "delete marketdata.duckdb and backfill (guide §5, §10)")
 
 
-# doc/news/architecture.md §10 and news ADR 0001: ZEEL's 33% fall of 23 Jan 2024 was a crash, never a split.
+# doc/news/architecture.md:107 and news ADR 0001:12-13: ZEEL's 33% fall of 23 Jan 2024 was a crash, never a split.
 @case("S1-MD-024", area="marketdata", angle="market", severity="high", needs=("MARKETDATA_HOME",),
       title="ZEEL's crash of 2024-01-23 is not stored as a split",
       expected="no split or bonus of ZEEL from 2024-01-16 to 2024-01-30")
@@ -601,7 +546,7 @@ def zeel_crash(ctx: Context) -> None:
     check(not bad, f"ZEEL actions that hide the loss: {bad}", "python -m marketdata recheck-actions, then --apply")
 
 
-# news ADR 0001 context and marketdata ADR 0007: VEDL's demerger of 30 Apr 2026 is a demerger, not a 63% loss.
+# news ADR 0001:12-13 and marketdata ADR 0007: VEDL's demerger of 30 Apr 2026 is a demerger, not a 63% loss.
 @case("S1-MD-025", area="marketdata", angle="economist", severity="high", needs=("MARKETDATA_HOME",),
       title="VEDL's demerger of 2026-04-30 is stored and the adjusted prices show no crash",
       expected="a demerger of VEDL on 2026-04-30 with a ratio above 1, and the split-adjusted close moves less than 30% from the session before")
@@ -621,7 +566,7 @@ def vedl_demerger(ctx: Context) -> None:
         check(abs(got["move"]) < 0.30, f"the adjusted close moves {got['move']:+.0%} across the ex-date", "the demerger must scale earlier prices (ADR 0007)")
 
 
-# architecture.md §3: AHCL 24 Apr 2026 split 5 and bonus 2 adjust by their product, about 10.
+# architecture.md:68-69: AHCL 24 Apr 2026 split 5 and bonus 2 adjust by their product, about 10.
 @case("S1-MD-026", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
       title="AHCL's split and bonus of 2026-04-24 change the share count tenfold",
       expected="the product of AHCL's split and bonus ratios on 2026-04-24 is 10 (within 1%)")
@@ -634,7 +579,7 @@ def ahcl(ctx: Context) -> None:
     check(abs(k / 10 - 1) <= 0.01, f"AHCL's share change on 2026-04-24 is x{k:g}: {got['AHCL']}")
 
 
-# guide.md §8a: EASEMYTRIP 2022-11-21, a 1:2 split and a 3:1 bonus, x8 in all.
+# guide.md:238: EASEMYTRIP 2022-11-21, a 1:2 split and a 3:1 bonus, x8 in all.
 @case("S1-MD-027", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
       title="EASEMYTRIP's split and bonus of 2022-11-21 change the share count eightfold",
       expected="the product of EASEMYTRIP's split and bonus ratios on 2022-11-21 is 8 (within 1%)")
@@ -647,7 +592,7 @@ def easemytrip(ctx: Context) -> None:
     check(abs(k / 8 - 1) <= 0.01, f"EASEMYTRIP's share change on 2022-11-21 is x{k:g}: {got['EASEMYTRIP']}")
 
 
-# services/owner.py:89-91 (KESORAMIND 2025-03-10, a demerger of 20) and services/actions.py:216-219 (ADANIENT 2015-06-03).
+# services/owner.py:17-19 (KESORAMIND 2025-03-10, a demerger of 20) and services/actions.py:216-219 (ADANIENT 2015-06-03).
 @case("S1-MD-028", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
       title="the known demergers of KESORAMIND and ADANIENT are stored",
       expected="a demerger of KESORAMIND on 2025-03-10 with a ratio above 10, and one of ADANIENT on 2015-06-03")
@@ -663,7 +608,7 @@ def known_demergers(ctx: Context) -> None:
         check(any(r[0] == "2015-06-03" and r[1] == "demerger" for r in got["ADANIENT"]), f"ADANIENT round 2015-06-03: {got['ADANIENT']}")
 
 
-# ADR 0007 (SBI's and Asian Paints' splits were known only from prices until NSE's older wordings were read).
+# ADR 0007:19-20 (SBI's and Asian Paints' splits were known only from prices until NSE's older wordings were read).
 @case("S1-MD-029", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
       title="SBI's 2014 split and Asian Paints' 2013 split are stored as tenfold splits",
       expected="SBIN has a split of 10 in November 2014 and ASIANPAINT one of 10 in 2013")
@@ -695,36 +640,6 @@ def demerger_ratios(ctx: Context) -> None:
     check(not got["bad"], f"{len(got['bad'])} of {got['n']} demergers off their measure (symbol, day, stored/measured): {got['bad'][:8]}")
 
 
-# core/adjust.py:93-98: a dividend at or above the close before its ex-date makes every total-return read of the stock raise.
-@case("S1-MD-031", area="marketdata", angle="economist", severity="high", needs=("MARKETDATA_HOME",),
-      title="every stored dividend is below the raw close before its ex-date",
-      expected="no dividend amount >= the stock's raw close on the bar before its ex-date (frame_compat and bars adjust='total' would fail)")
-def dividends_below_close(ctx: Context) -> None:
-    real_store(ctx)
-    got = api(ctx, "a = md.actions(None)\na = a[a.kind == 'dividend']\nbad = []\nsyms = sorted(set(a.symbol))\n"
-                   "for i in range(0, len(syms), 200):\n    part = syms[i:i + 200]\n    p = md.panel('close', part, adjust='raw')\n"
-                   "    for r in a[a.symbol.isin(part)].itertuples():\n        if r.symbol not in p.columns:\n            continue\n"
-                   "        col = p[r.symbol].dropna()\n        before = col[col.index < r.ex_date]\n"
-                   "        if len(before) and r.amount >= float(before.iloc[-1]):\n            bad.append([r.symbol, r.ex_date])\n"
-                   "print(json.dumps({'n': len(a), 'bad': bad}))")
-    if not got["n"]:
-        raise Skip("no dividend stored")
-    check(not got["bad"], f"{len(got['bad'])} dividends at or above the close before (symbol, ex-date): {got['bad'][:8]}")
-
-
-# services/owner.py:89-92 (the widest real actions of 2007-2026) and core/models.py:193-220 (a bonus adds shares).
-@case("S1-MD-032", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
-      title="every stored split, bonus and demerger is of a size real ones have",
-      expected="splits between 1:1000 and 1000:1, bonuses above 1 and at most 100, demergers above 1 and at most 100")
-def action_sizes(ctx: Context) -> None:
-    real_store(ctx)
-    got = api(ctx, "a = md.actions(None)\nbad = []\nfor r in a.itertuples():\n    k = r.ratio\n"
-                   "    if r.kind == 'split' and not (1e-3 * (1 - 1e-9) <= k <= 1e3 * (1 + 1e-9)):\n        bad.append([r.symbol, r.ex_date, r.kind])\n"
-                   "    if r.kind in ('bonus', 'demerger') and not (1 < k <= 100 * (1 + 1e-9)):\n        bad.append([r.symbol, r.ex_date, r.kind])\n"
-                   "print(json.dumps(bad))")
-    check(not got, f"actions of an impossible size: {got[:8]}")
-
-
 # services/actions.py:188-213 and ADR 0007 ("Two equal splits, or two equal dividends, within 5 days are one event").
 @case("S1-MD-033", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
       title="no event is stored twice under two dates",
@@ -741,7 +656,7 @@ def twins(ctx: Context) -> None:
     check(not got, f"{len(got)} events stored twice (symbol, kind, day, day): {got[:8]}", "python -m marketdata recheck-actions --apply drops twins")
 
 
-# services/recheck.py:91: "a factor this near 1 is no split" (Yahoo's near-1 factors).
+# services/recheck.py:91-92: "a factor this near 1 is no split" (Yahoo's near-1 factors).
 @case("S1-MD-034", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
       title="no split of a factor between 0.95 and 1.05 is stored",
       expected="every stored split's ratio is below 0.95 or above 1.05")
@@ -778,43 +693,6 @@ def newest_lists(ctx: Context) -> dict:
     if not got["date"]:
         raise Skip("the store holds no surveillance list")
     return got
-
-
-# providers/nse_site.py:185-218 (all four lists or none) and storage/duckdb_store.py:680-690 (one snapshot a session).
-@case("S1-MD-036", area="marketdata", angle="market", severity="high", needs=("MARKETDATA_HOME",),
-      title="the newest surveillance snapshot is a whole one of a recent session",
-      expected="its date is a trading day within 5 sessions of the newest stored session, and it holds ASM and BAND rows")
-def lists_whole(ctx: Context) -> None:
-    real_store(ctx)
-    got = newest_lists(ctx)
-    lists = {r[0] for r in got["rows"]}
-    check({"ASM", "BAND"} <= lists, f"the {got['date']} snapshot holds only {sorted(lists)}")
-    near = api(ctx, f"cal = md.calendar()\nprint(json.dumps([cal.is_trading_day({got['date']!r}), len(cal.sessions_between({got['date']!r}, md.date))]))")
-    check(near[0], f"the snapshot is dated {got['date']}, not a session")
-    check(near[1] <= 5, f"the newest snapshot is {near[1]} sessions old", "lists NSE serves for the day only: the evening update must run")
-
-
-# providers/nse_site.py:425-434 (the band % as NSE gives it); NSE's price bands are 2, 5, 10 and 20%.
-@case("S1-MD-037", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
-      title="every price band is one NSE uses",
-      expected="each BAND row's stage is 2, 5, 10 or 20")
-def bands(ctx: Context) -> None:
-    real_store(ctx)
-    got = newest_lists(ctx)
-    odd = sorted({r[2] for r in got["rows"] if r[0] == "BAND"} - {"2", "5", "10", "20"})
-    check(not odd, f"band values outside 2/5/10/20: {odd[:10]}")
-
-
-# providers/nse_site.py:191 and 425-430: ASM and GSM rows carry a stage number; "0" is a stage that could not be read.
-@case("S1-MD-038", area="marketdata", angle="market", needs=("MARKETDATA_HOME",),
-      title="ASM and GSM stages were read",
-      expected="every ASM row has stage 1 to 4 and every GSM row stage 0 to 6; no ASM stage '0' (unreadable)")
-def stages(ctx: Context) -> None:
-    real_store(ctx)
-    got = newest_lists(ctx)
-    asm = [r for r in got["rows"] if r[0] == "ASM" and r[2] not in ("1", "2", "3", "4")]
-    gsm = [r for r in got["rows"] if r[0] == "GSM" and r[2] not in tuple("0123456")]
-    check(not asm and not gsm, f"stages out of range: ASM {asm[:5]}, GSM {gsm[:5]}", "NSE's ASM STAGE / GSM STAGE text changed: nse_site._stage")
 
 
 # providers/nse_site.py:44 and 186: T2T is the trade-for-trade list (series BE and BZ); the store keeps each stock's series.
@@ -863,16 +741,20 @@ def bucket_rules(ctx: Context) -> None:
     check(got == want, f"live_bucket_rules {got} vs config {want}")
 
 
-# core/universe.py:83-114: buckets of market cap, the top N of each, listed long enough, none twice.
+# core/universe.py:83-114 and api.py:258-269: buckets of market cap, the top N of each (fewer when fewer companies reach a bucket's floor:
+# that is the rule, not a fault), listed long enough, none twice; and, as a tester's ask, every one trading now (the Engine buys from them).
 @case("S1-MD-042", area="marketdata", angle="market", severity="high", needs=("MARKETDATA_HOME",),
       title="the live universe follows the cap bucket rules",
-      expected="universe('live') is not empty; each bucket holds at most its topN stocks, none in two, every one listed minInceptionDays before the day")
+      expected="universe('live') is not empty; its buckets are the rules' in order; each holds at most its topN stocks, none in two, every one "
+               "listed minInceptionDays before the day and active (a bar in the last quality.dormantAfterSessions sessions)")
 def live_universe(ctx: Context) -> None:
     real_store(ctx)
     got = api(ctx, "u = md.universe('live')\nrules = live_bucket_rules()\ni = md.instruments()\nlisted = dict(zip(i.symbol, i.listed))\n"
-                   "day = date.fromisoformat(md.date)\nyoung = [s for b in u.values() for s in b if not isinstance(listed.get(s), str) or "
+                   "active = dict(zip(i.symbol, i.active))\nday = date.fromisoformat(md.date)\nnames = [s for b in u.values() for s in b]\n"
+                   "young = [s for s in names if not isinstance(listed.get(s), str) or "
                    "(day - date.fromisoformat(listed[s])).days < rules['minInceptionDays']]\n"
-                   "print(json.dumps({'u': u, 'top': {b['name']: b['topN'] for b in rules['capBuckets']}, 'young': young}))")
+                   "print(json.dumps({'u': u, 'top': {b['name']: b['topN'] for b in rules['capBuckets']}, 'young': young, "
+                   "'idle': [s for s in names if not bool(active.get(s))]}))")
     names = [s for b in got["u"].values() for s in b]
     check(list(got["u"]) == list(got["top"]), f"buckets {list(got['u'])} vs rules {list(got['top'])}")
     check(names, "the live universe is empty", "the store holds no market cap snapshot: python -m marketdata update")
@@ -880,6 +762,8 @@ def live_universe(ctx: Context) -> None:
     over = {b: len(s) for b, s in got["u"].items() if len(s) > got["top"][b]}
     check(not over, f"buckets over topN: {over}")
     check(not got["young"], f"stocks listed less than minInceptionDays: {got['young'][:8]}")
+    check(not got["idle"], f"{len(got['idle'])} bucket stocks with no recent bar (suspended or renamed): {got['idle'][:8]}",
+          "leave a stock that does not trade out of the buckets, or say why the Engine may pick it", "medium")
 
 
 PIT = {"sizes": {"A": 100, "B": 100}, "rankWindow": 60, "rankMinObs": 40}
@@ -917,15 +801,18 @@ def survivorship(ctx: Context) -> None:
     check(got["gone"] > 0, f"all {got['n']} names of ten years ago still trade: the universe is built from today's survivors")
 
 
-# api.py:94-99 and architecture.md §7: an as_of view sees nothing dated or learnt after its day.
+# api.py:94-99 and architecture.md §7: an as_of view sees nothing dated or learnt after its day (bars and panel both: the backtest reads panels).
 @case("S1-MD-045", area="marketdata", angle="economist", severity="high", needs=("MARKETDATA_HOME",),
       title="an as_of view never sees after its day",
-      expected="as_of(d): bars end on or before d, actions have ex-date on or before d, status' newest stored bars <= d, surveillance <= d, date == d")
+      expected="as_of(d): bars and panel end on or before d, actions have ex-date on or before d, status' newest stored bars <= d, surveillance "
+               "<= d, date == d")
 def as_of_cut(ctx: Context) -> None:
     real_store(ctx)
     got = api(ctx, "day = date.fromisoformat(md.date)\nd = (day - timedelta(days=200)).isoformat()\nv = md.as_of(d)\n"
-                   f"b = v.bars({LIQUID!r})\na = v.actions(None)\ns = v.surveillance()\nst = v.status()\n"
-                   "print(json.dumps({'d': d, 'bars': b.date.max() if len(b) else None, 'acts': a.ex_date.max() if len(a) else None, "
+                   f"b = v.bars({LIQUID!r})\np = v.panel('close', {LIQUID!r}, adjust='total')\na = v.actions(None)\ns = v.surveillance()\n"
+                   "st = v.status()\n"
+                   "print(json.dumps({'d': d, 'bars': b.date.max() if len(b) else None, 'panel': p.index.max() if len(p) else None, "
+                   "'acts': a.ex_date.max() if len(a) else None, "
                    "'surv': s.date.max() if len(s) else None, 'stored': st.newest_stored.get('bars'), 'date': v.date}))")
     d = got.pop("d")
     late = {k: v for k, v in got.items() if v and v > d}
@@ -961,7 +848,7 @@ def split_adjustment(ctx: Context) -> None:
     check(got["frozen"], f"{got['s']}: adjusted_as_of the day before the split still adjusts for it (ADR 0006)")
 
 
-# core/adjust.py:3-6 and 93-99: a dividend scales earlier prices by 1 - dividend / the close before (AdjClose in frame_compat).
+# core/adjust.py:3-6 and 86-92: a dividend scales earlier prices by 1 - dividend / the close before (AdjClose in frame_compat).
 @case("S1-MD-047", area="marketdata", angle="economist", needs=("MARKETDATA_HOME",),
       title="AdjClose carries the dividend factor 1 - dividend / close before",
       expected="for the latest dividend with no later action of its stock: AdjClose / Close on the day before equals 1 - amount / raw close that day")
@@ -978,7 +865,7 @@ def dividend_factor(ctx: Context) -> None:
     check(abs(got["got"] - got["want"]) < 1e-9, f"{got['s']}: AdjClose/Close {got['got']:.6f}, the dividend factor {got['want']:.6f}")
 
 
-# read/checks.py:293-303, api.py:94-99, 184-185, 242-243 and 270-273, core/models.py:147-150: bad arguments raise ValueError.
+# read/checks.py:25-35, api.py:94-99, 184-185, 242-243 and 270-273, core/models.py:47-50: bad arguments raise ValueError.
 @case("S1-MD-048", area="marketdata", angle="architect", needs=("MARKETDATA_HOME",),
       title="the read API refuses bad arguments",
       expected="adjust 'bogus', as_of('2026-1-1'), panel field 'vwap', basis 'total', universe('other'), pit rules without sizes and kind 'bond' each "
@@ -1022,25 +909,8 @@ def closed_and_views(ctx: Context) -> None:
 
 
 # ======================================================================================================================
-# economist: the benchmark's total return index
+# economist: the benchmark's total return index (its level and day-to-day steps are marketdata_data.py's S1-DATA-029, -030)
 # ======================================================================================================================
-# services/tri_file.py:12-21: the TRI over its price index lies within 0.95..4 and from one value to the next gains only the dividends.
-@case("S1-MD-051", area="marketdata", angle="economist", severity="high", needs=("MARKETDATA_HOME",),
-      title="the stored Nifty 50 TRI moves with its price index plus dividends",
-      expected="TRI / NIFTY 50 close within 0.95..4 on every common day; the ratio's change between values at most 12 days apart within -0.02%..+0.5%")
-def tri_vs_price(ctx: Context) -> None:
-    real_store(ctx)
-    got = api(ctx, "t = md.tri('NIFTY 50')\np = md.index('NIFTY 50')\npx = dict(zip(p.date, p.close))\n"
-                   "rows = [(d, float(v / px[d])) for d, v in zip(t.date, t.value) if px.get(d, 0) > 0]\n"
-                   "out = [[d, round(r, 4)] for d, r in rows if not 0.95 <= r <= 4.0]\nsteps = []\nfor (d0, r0), (d1, r1) in zip(rows, rows[1:]):\n"
-                   "    if (date.fromisoformat(d1) - date.fromisoformat(d0)).days <= 12 and not 1 - 0.0002 <= r1 / r0 <= 1.005:\n"
-                   "        steps.append([d0, d1, round((r1 / r0 - 1) * 100, 3)])\nprint(json.dumps({'n': len(rows), 'out': out, 'steps': steps}))")
-    if not got["n"]:
-        raise Skip("no TRI value on a day with a NIFTY 50 bar")
-    check(not got["out"], f"TRI/price ratio out of range on {got['out'][:5]}")
-    check(not got["steps"], f"{len(got['steps'])} TRI steps not the price index's plus dividends (from, to, % change of the ratio): {got['steps'][:6]}")
-
-
 # guide.md:124 ("A backtest run refuses a TRI with a gap of more than 5 sessions inside its span") and services/reference.py:150-189.
 @case("S1-MD-052", area="marketdata", angle="economist", severity="high", needs=("MARKETDATA_HOME",),
       title="the TRI has no gap a backtest would refuse, and keeps up with the index",
@@ -1063,7 +933,7 @@ def tri_gaps(ctx: Context) -> None:
 # ======================================================================================================================
 # security
 # ======================================================================================================================
-# cli.py:29-31 ("Secret values are never printed or logged: status says only whether they are set") and read/report.py:240.
+# cli.py:29-31 ("Secret values are never printed or logged: status says only whether they are set") and read/report.py:95.
 @case("S1-MD-053", area="marketdata", angle="security", severity="high", needs=("MARKETDATA_HOME",),
       title="check, status and status --json never show a secret",
       expected="no SmartAPI or SMTP value of 6+ characters appears in check's or status' output")
@@ -1093,7 +963,7 @@ def no_secret_in_logs(ctx: Context) -> None:
     check(not hits, f"secrets in logs: {hits}", "find the line that wrote it; never log a request body or header")
 
 
-# services/run.py:219-233 (only the redacted URL and the outcome are stored) and providers/http.py:117-126 (secret query values redacted).
+# services/run.py:91-93 (CallLog: only the redacted URL and the outcome are stored) and providers/http.py:48-60 (secret query values redacted).
 @case("S1-MD-055", area="marketdata", angle="security", severity="high", needs=("MARKETDATA_HOME",),
       title="the store's calls, issues and runs hold no secret",
       expected="no secret value of 6+ characters in calls.what/error, issues.detail or runs.error; no unredacted key, token or password value in a URL")
@@ -1118,16 +988,27 @@ def home_place(ctx: Context) -> None:
     check(not home.is_relative_to(REPO.resolve()), f"{home} is inside the repository")
 
 
-# guide.md:52-54 ("if the repo is in OneDrive, keep the file elsewhere and set MARKETDATA_CREDENTIALS") and CLAUDE.md (git-ignored).
+# guide.md:52-55 ("if the repo is in OneDrive, keep the file elsewhere and set MARKETDATA_CREDENTIALS"; "a value still in <angle brackets>
+# counts as not set") and .gitignore:21-22. A file holding only placeholders (the template copied) holds no secret.
 @case("S1-MD-057", area="marketdata", angle="security", severity="high",
       title="the credentials file is git-ignored and not synced by OneDrive",
-      expected="marketdata/credentials.env is ignored by git; when the repository is inside OneDrive, no credentials.env sits in it")
+      expected="marketdata/credentials.env is ignored by git; the credentials file in use (MARKETDATA_CREDENTIALS, else marketdata/credentials.env) "
+               "and that one, if it has filled-in values, lies outside OneDrive (names only are reported)")
 def creds_file(ctx: Context) -> None:
-    ignored = subprocess.run(["git", "check-ignore", "-q", "marketdata/credentials.env"], cwd=REPO, check=False).returncode == 0
-    check(ignored, "marketdata/credentials.env is not git-ignored", "add it to .gitignore")
-    inside = REPO / "marketdata" / "credentials.env"
-    if "onedrive" in str(REPO).lower():
-        check(not inside.exists(), f"{inside} holds the secrets inside OneDrive", "move it out and set MARKETDATA_CREDENTIALS (guide §4)")
+    check(git("check-ignore", "-q", "marketdata/credentials.env").returncode == 0, "marketdata/credentials.env is not git-ignored",
+          "add it to .gitignore")
+    named = ctx.env_real.get("MARKETDATA_CREDENTIALS")
+    for path in {Path(named) if named else REPO / "marketdata" / "credentials.env", REPO / "marketdata" / "credentials.env"}:
+        if not path.is_file():
+            continue
+        filled = []
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, sep, value = line.partition("=")
+            value = value.strip().strip('"')
+            if sep and not key.strip().startswith("#") and value and not (value.startswith("<") and value.endswith(">")):
+                filled.append(key.strip())
+        check(not filled or "onedrive" not in str(path.resolve()).lower(), f"{path} fills {filled} inside OneDrive",
+              "move it out of OneDrive and set MARKETDATA_CREDENTIALS (guide §4)")
 
 
 # CLAUDE.md ("SmartAPI is read only: never call an order, GTT or portfolio endpoint") and providers/smartapi.py:4-5 ("Four endpoints exist").
@@ -1157,7 +1038,7 @@ def forged_lock(ctx: Context) -> None:
     check("FORGED-LINE" not in r.text + log_text(home), "the lock file's text reached the output or the log")
 
 
-# storage/duckdb_store.py:104-106 and 344-345, runlog.py:185-190: a home inside the repository is refused and nothing is created there.
+# storage/duckdb_store.py:104-106 and 344-345, runlog.py:86: a home inside the repository is refused and nothing is created there.
 @case("S1-MD-060", area="marketdata", angle="security", severity="high", writes=True,
       title="a home inside the repository is refused by every command",
       expected="check, status, update and backfill with MARKETDATA_HOME inside the repository exit 1 naming the repository; the folder is never created")
@@ -1341,7 +1222,7 @@ def garbage_store(ctx: Context) -> None:
     check(not (home / "writer.lock").exists(), "the writer lock was left behind")
 
 
-# read/report.py:192-193, cli.py:24-27 and guide.md §7: no store yet is 'Missing' with the backfill to run; maintenance creates none.
+# read/report.py:47-48, cli.py:24-27 and 245-251, guide.md §7: no store yet is 'Missing' with the backfill to run; maintenance creates none.
 @case("S1-MD-071", area="marketdata", angle="support", writes=True,
       title="a home with no store says to backfill, and maintenance commands create nothing there",
       expected="check exits 3 'Missing: ... run python -m marketdata backfill --from'; clear-refusal, import-tri, add-action and recheck-actions exit 3; "
@@ -1358,7 +1239,7 @@ def no_store(ctx: Context) -> None:
     check(not any(home.iterdir()), f"files created: {sorted(p.name for p in home.iterdir())}")
 
 
-# cli.py:24-25 ("check, status, schedule and a refused command write no log and create no home") and services/backfill.py:59-68.
+# cli.py:24-25 ("check, status, schedule and a refused command write no log and create no home") and services/backfill.py:59-67.
 @case("S1-MD-072", area="marketdata", angle="support", severity="low", writes=True,
       title="a backfill refused for its dates creates no home",
       expected="backfill --from after --to, and --from after today, exit 1 naming the dates before anything is opened; a missing home is not created")
@@ -1368,17 +1249,17 @@ def backfill_dates(ctx: Context) -> None:
         r = md(ctx, *args, env=env, timeout=120)
         check(r.code == 1 and ("after end" in r.err or "after today" in r.err), f"{' '.join(args)}: exit {r.code}: {r.err[:200]}")
     created = sorted(p.relative_to(home).as_posix() for p in home.rglob("*")) if home.exists() else []
-    check(not home.exists(), f"the refused backfill created {home} ({created[:4]})", "open the run log only after the arguments pass (review R-MD-015)")
+    check(not home.exists(), f"the refused backfill created {home} ({created[:4]})", "open the run log only after the arguments pass (review R-MD-011)")
 
 
 # guide.md §10 and storage/duckdb_store.py:361-367: every reader refuses a store a migration has not reached, naming the cure.
 @case("S1-MD-073", area="marketdata", angle="chaos", severity="high", writes=True,
       title="a store with a migration pending is refused by readers with the cure",
-      expected="with meta schema_version 3: check and status exit 1 and MarketData.open raises, each saying 'run python -m marketdata update once to "
-               "migrate it'")
+      expected="with meta schema_version one below the newest migration: check and status exit 1 and MarketData.open raises, each saying 'run "
+               "python -m marketdata update once to migrate it'")
 def migration_pending(ctx: Context) -> None:
     env, _ = tiny_home(ctx)
-    write_sql(ctx, env, "update meta set value = '3' where key = 'schema_version'")
+    write_sql(ctx, env, f"update meta set value = '{newest_schema(ctx) - 1}' where key = 'schema_version'")
     for args in (("check",), ("status", "--json")):
         r = md(ctx, *args, env=env)
         check(r.code == 1 and "update once to migrate it" in r.err, f"{args[0]}: exit {r.code}: {r.err[:300]}")
@@ -1387,17 +1268,22 @@ def migration_pending(ctx: Context) -> None:
     check("update once to migrate it" in got, f"MarketData.open: {got[:200]}")
 
 
-# storage/migrations.py:186-202 and guide.md §10 ("Run md update once after a pull that brings a schema migration"): the writer migrates first.
+# storage/migrations.py:43-60, storage/duckdb_store.py:355-358 and guide.md §10 ("Run md update once after a pull that brings a schema
+# migration"): every writer opens the store read-write, which migrates it before anything else (the update's open is the same call). The
+# case uses clear-refusal, a writer that calls no source, on a store of its own: the newest migration (4: the actions table rebuilt with
+# its rows) is safe to run again on a store that already has it.
 @case("S1-MD-074", area="marketdata", angle="chaos", writes=True,
-      title="the update migrates a store one migration behind before anything else",
-      expected="on a copy of the store set to schema 3, update (whatever its sources answer) leaves schema_version 4; check no longer asks to migrate")
+      title="a writer migrates a store one migration behind before anything else",
+      expected="on a store set one schema below the newest, clear-refusal smartapi exits 0 and leaves schema_version at the newest; check no "
+               "longer asks to migrate")
 def migration_applied(ctx: Context) -> None:
-    env = private_home(ctx)
-    write_sql(ctx, env, "update meta set value = '3' where key = 'schema_version'")
-    r = md(ctx, "update", env=env, timeout=3600)
-    check(r.code != 2, f"update busy: {r.text.strip()[:200]}")
+    env, _ = tiny_home(ctx)
+    newest = newest_schema(ctx)
+    write_sql(ctx, env, f"update meta set value = '{newest - 1}' where key = 'schema_version'")
+    r = md(ctx, "clear-refusal", "smartapi", env=env, timeout=300)
+    check(r.code == 0, f"clear-refusal on a store one migration behind: exit {r.code}: {r.text.strip()[:300]}")
     version = sql(ctx, env, "select value from meta where key = 'schema_version'")
-    check(version and version[0][0] == "4", f"schema_version after update: {version}")
+    check(version and version[0][0] == str(newest), f"schema_version after the write: {version}, the code's newest {newest}")
     c = md(ctx, "check", env=env)
     check("migrate" not in c.err, f"check still refuses: {c.err[:200]}")
 
@@ -1414,7 +1300,7 @@ def newer_schema(ctx: Context) -> None:
           "refuse version > the newest migration in Store._current and migrate (review R-MD-002)")
 
 
-# services/run.py:332-351 and 375 (a failed step is recorded and the run goes on; partial or failed exits 1), services/ratelimit.py:106-122.
+# services/run.py:33 and 247-251 (a failed step is recorded and the run goes on; partial or failed exits 1), services/ratelimit.py:106-122.
 @case("S1-MD-076", area="marketdata", angle="chaos", severity="high", writes=True,
       title="update with the network down fails cleanly and keeps the store",
       expected="with every proxy at a dead port and only HTTP sources in the orders, update on a store copy exits 1 within 15 minutes, names its failed "
@@ -1422,9 +1308,7 @@ def newer_schema(ctx: Context) -> None:
 def network_down(ctx: Context) -> None:
     env = private_home(ctx)
     write_sql(ctx, env, "delete from meta where key = 'mark.calendar'")  # the calendar step must ask its source
-    env = overlay(ctx, offline(env), json.dumps({"sources": {"dailyBars": {"order": ["nse_files"]}, "indexBars": {"order": ["nse_files"]},
-                                                             "corporateActions": {"order": ["nse_site", "nse_files"]},
-                                                             "instruments": {"order": ["nse_site", "nse_files"]}}, "sampleCheck": {"stocks": 0}}))
+    env = overlay(ctx, offline(env), NSE_ONLY)
     before = sql(ctx, env, "select count(*), max(date) from bars")
     r = md(ctx, "update", env=env, timeout=1800)
     check(r.code == 1, f"exit {r.code}: {r.out.strip()[-300:]}")
@@ -1436,13 +1320,13 @@ def network_down(ctx: Context) -> None:
     check(runs and runs[0][0] in ("failed", "partial") and not runs[0][1], f"the run's row reads {runs}")
 
 
-# services/run.py:129-137 and storage/duckdb_store.py:541-560: a killed run leaves its mark; the next run closes it 'ended without finishing'.
+# services/run.py:133 and storage/duckdb_store.py:540-560 (start_run): a killed run leaves its mark; the next run closes it 'ended without finishing'.
 @case("S1-MD-077", area="marketdata", angle="chaos", severity="high", writes=True,
       title="update while a backfill holds the lock is busy; a killed backfill is recovered by the next update",
       expected="update exits 2 while a backfill runs; after the backfill is killed the next update exits 0, 1 or 3, takes the lock over and marks "
                "the killed run failed ('ended without finishing')")
 def kill_backfill(ctx: Context) -> None:
-    env = private_home(ctx)
+    env = overlay(ctx, private_home(ctx), NSE_ONLY)
     home = Path(env["MARKETDATA_HOME"])
     last = sql(ctx, env, "select cast(max(b.date) as varchar) from bars b join instruments i using (instrument_id) where i.kind = 'equity'")[0][0]
     if not last:
@@ -1470,7 +1354,7 @@ def kill_backfill(ctx: Context) -> None:
         check(row and row[0][0] == "failed" and not row[0][1] and "ended without finishing" in (row[0][2] or ""), f"the killed run reads {row}")
 
 
-# runlog.py:107-109: a run log that can't be opened is warned about once on the console and the run goes on without it (a full or broken disk).
+# runlog.py:70-76: a run log that can't be opened is warned about once on the console and the run goes on without it (a full or broken disk).
 @case("S1-MD-078", area="marketdata", angle="chaos", writes=True,
       title="a run log that can't be opened doesn't stop the command",
       expected="with <home>/logs a file (no folder can be made there), clear-refusal smartapi exits 0 and warns once that the run log can't be opened")
@@ -1498,7 +1382,7 @@ def other_tz(ctx: Context) -> None:
 # ======================================================================================================================
 # support: config and the command line
 # ======================================================================================================================
-# files.py:81-92 and config.py:65-77: a missing overlay file is named.
+# files.py:81-96 and config.py:65-80: a missing overlay file is named.
 @case("S1-MD-080", area="marketdata", angle="support", writes=True,
       title="a MARKETDATA_CONFIG that names no file is refused by name",
       expected="check exits 1 with one line naming the missing file")
@@ -1619,13 +1503,14 @@ def stock_and_days(ctx: Context, env: dict) -> list[str]:
     return got
 
 
-# services/owner.py:122-179 and guide.md §8a: an entry that can't be right is refused with one line and exit 1, and nothing is written.
+# services/owner.py:50-107 and guide.md §8a: an entry that can't be right is refused with one line and exit 1, and nothing is written. On a
+# private copy of the store, so an entry wrongly accepted can't reach the shared sandbox other cases read.
 @case("S1-MD-088", area="marketdata", angle="market", severity="high", writes=True,
       title="add-action refuses entries that can't be right and writes nothing",
       expected="a day after the last session, a Sunday, a bonus of 0.5, a split of 1, a split of 5000, a split of nan, a split of 10 the prices don't show, "
                "and an unknown stock each exit 1 with one stderr line; the store's actions are unchanged")
 def add_action_refusals(ctx: Context) -> None:
-    env = sandbox_store(ctx)
+    env = private_home(ctx)
     sym, last, earlier, sunday = stock_and_days(ctx, env)
     after = (date.fromisoformat(last) + timedelta(days=1)).isoformat()
     before = sql(ctx, env, "select count(*) from actions")
@@ -1640,12 +1525,12 @@ def add_action_refusals(ctx: Context) -> None:
     check(sql(ctx, env, "select count(*) from actions") == before, "the store's actions changed")
 
 
-# guide.md:228-229 ("special sessions, such as Sunday 2026-02-01, are sessions") and services/owner.py:140-141.
+# guide.md:228-229 ("special sessions, such as Sunday 2026-02-01, are sessions") and services/owner.py:67-68 (private copy: as S1-MD-088).
 @case("S1-MD-089", area="marketdata", angle="market", writes=True,
       title="add-action takes the special Sunday session of 2026-02-01 as a session",
       expected="add-action <stock> 2026-02-01 split 10 is refused only because the prices don't show it, never as 'not a trading session'")
 def add_action_special(ctx: Context) -> None:
-    env = sandbox_store(ctx)
+    env = private_home(ctx)
     sym, last, _, _ = stock_and_days(ctx, env)
     if last < "2026-02-01":
         raise Skip("the store does not reach 2026-02-01")
@@ -1654,11 +1539,11 @@ def add_action_special(ctx: Context) -> None:
     check(r.code == 1 and "don't show" in r.err, f"exit {r.code}: {r.err[:200]}")
 
 
-# services/recheck.py:155-185, read/report.py:210-212 and guide.md §8a: a right owner entry is stored, source owner, and check names no wrong entry.
+# services/recheck.py:155-185, read/report.py:65-67 and guide.md §8a: a right owner entry is stored, source owner, and check names no wrong entry.
 @case("S1-MD-090", area="marketdata", angle="market", writes=True,
       title="a right owner entry is stored as the owner's and passes check",
-      expected="add-action <stock> <a session> dividend 0.5 exits 0 'stored ...'; actions() lists it with source owner; check names no 'Wrong entry'; "
-               "status' last run is still the last update or backfill")
+      expected="add-action <stock> <a session> dividend 0.5 exits 0 'stored ...'; actions() lists it with source owner; check names no 'Wrong entry' "
+               "for it; status' last run is still the last update or backfill")
 def add_action_stored(ctx: Context) -> None:
     env = private_home(ctx)
     sym, _, earlier, _ = stock_and_days(ctx, env)
@@ -1669,7 +1554,8 @@ def add_action_stored(ctx: Context) -> None:
                   env=env)
     check(["dividend", "owner"] in got, f"stored actions that day: {got}")
     c = md(ctx, "check", env=env)
-    check("Wrong entry" not in c.out, f"check names a wrong entry: {c.out[:200]}")
+    wrong = [x for x in c.out.splitlines() if x.startswith("Wrong entry:") and f"{sym} {earlier} dividend" in x]  # others: S1-DATA-008's
+    check(not wrong, f"check calls the new entry wrong: {wrong[:1]}")
     check(status_json(ctx, env).get("last_run", {}).get("run_id") == last_before, "a maintenance write became 'the last run' (migration 2's rule)")
 
 
@@ -1707,13 +1593,14 @@ def import_tri(ctx: Context) -> None:
     check(sql(ctx, env, "select count(*), sum(value) from tri") == count, "a refused file stored values")
 
 
-# services/tri_file.py:36-41: a file of the price index's values (every value within 0.2% of the price index) is refused.
+# services/tri_file.py:36-41: a file of the price index's values (every value within 0.2% of the price index) is refused (private copy: as
+# S1-MD-088, a file wrongly stored must not reach the shared sandbox).
 @case("S1-MD-092", area="marketdata", angle="economist", severity="high", writes=True,
       title="import-tri refuses the price index's values passed off as the TRI",
       expected="a Date/Total Returns Index file holding the stored NIFTY 50 closes of the last 20 sessions exits 1 saying they are the price index; "
                "the TRI is unchanged")
 def import_price_as_tri(ctx: Context) -> None:
-    env = sandbox_store(ctx)
+    env = private_home(ctx)
     rows = ctx.api("marketdata", PRE + "p = md.index('NIFTY 50').tail(20)\nprint(json.dumps([[d, float(c)] for d, c in zip(p.date, p.close)]))", env=env)
     if len(rows) < 5:
         raise Skip("fewer than five NIFTY 50 bars")
@@ -1787,14 +1674,13 @@ def duckdb_versions(ctx: Context) -> None:
     check(not odd, f"other duckdb versions than {want}: {odd}")
 
 
-# health.py:1-9 and 138-140, read/report.py:188-215: the health command's 'store fresh' is check's verdict; the exit is the worst check's.
+# health.py:1-9, 45-66 and 138-140, read/report.py:43-70: the health command's 'store fresh' is check's verdict; the exit is the worst check's.
 @case("S1-MD-097", area="marketdata", angle="architect", needs=("MARKETDATA_HOME",),
       title="health --json agrees with check",
       expected="schema health/1, layer marketdata; 'store fresh' ok when check exits 0, failed when 1, degraded or ok (before 23:30 today) when 3; "
                "exit = worst check")
 def health_agrees(ctx: Context) -> None:
     real_store(ctx)
-    need_read_only("marketdata", "health")
     c = md(ctx, "check")
     h = md(ctx, "health", "--json")
     doc = h.json()
@@ -1815,7 +1701,7 @@ def _task_xml() -> str:
     return raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00<" in raw[:8] else raw.decode("utf-8", errors="replace")
 
 
-# services/schedule.py:123-142 and 215-260, guide.md §6: the installed task runs the environment's python with update --scheduled, as documented.
+# services/schedule.py:39-60 and 93-138, guide.md §6: the installed task runs the environment's python with update --scheduled, as documented.
 @case("S1-MD-098", area="marketdata", angle="support", severity="high",
       title="the 'MarketData Update' task is installed as documented",
       expected="it runs <repo>\\marketdata\\.venv\\Scripts\\python.exe -m marketdata update --scheduled in a folder that holds the package; daily at "
@@ -1841,14 +1727,15 @@ def task_installed(ctx: Context) -> None:
     check("+05:30" in get("StartBoundary"), f"the daily start {get('StartBoundary')} carries no IST offset")
 
 
-# ADR 0001:36-38: the full load's guard is 10 s on Windows ("Beast's own time is not measured yet").
-@case("S1-MD-099", area="marketdata", angle="performance", needs=("MARKETDATA_HOME",),
+# ADR 0001:36-38: the full load's guard is 10 s on Windows ("Beast's own time is not measured yet"); tests/marketdata/test_api.py:356-372 times
+# the best of three, each from cold caches (md._shared.clear()). Here the best of two the same way, on the real store (larger than the test's).
+@case("S1-MD-099", area="marketdata", angle="performance", severity="low", needs=("MARKETDATA_HOME",),
       title="the whole market's closes load within the Windows guard",
-      expected="md.panel('close', None) over the whole stored history (every stock, split-adjusted) returns within 10 s after one warm-up read")
+      expected="md.panel('close', None) over the whole stored history (every stock, split-adjusted) returns within 10 s, the better of two reads")
 def full_load(ctx: Context) -> None:
     real_store(ctx)
-    got = api(ctx, "import time\nmd.status()\nt = time.monotonic()\np = md.panel('close', None)\n"
-                   "print(json.dumps({'s': time.monotonic() - t, 'shape': list(p.shape)}))")
+    got = api(ctx, "import time\nbest = None\nfor _ in range(2):\n    md._shared.clear()\n    t = time.monotonic()\n    p = md.panel('close', None)\n"
+                   "    best = min(best or 1e9, time.monotonic() - t)\nprint(json.dumps({'s': best, 'shape': list(p.shape)}))")
     check(got["shape"][0] > 0, "the panel is empty")
     check(got["s"] <= 10, f"the full load took {got['s']:.1f} s for {got['shape'][1]} stocks x {got['shape'][0]} sessions")
 
@@ -1913,7 +1800,7 @@ def ratio_fits(ctx: Context) -> None:
     check(fit["kind"] == "split" and fit["confirmed"], f"a 1:2 split for a halving: {fit}")
 
 
-# news/core/judge.py:106-116 ("a bonus a:b gives (a + b) / b").
+# news/core/judge.py:53-63 ("a bonus a:b gives (a + b) / b").
 @case("S1-NEWS-005", area="news", angle="market",
       title="a 1:1 bonus explains a halving",
       expected="two papers on a '1:1 bonus issue' for k 2 give kind bonus, confirmed")
@@ -1934,7 +1821,7 @@ def news_window(ctx: Context) -> None:
     check(inside["kind"] == "demerger" and inside["confirmed"], f"items at the window's edges: {inside}")
 
 
-# doc/news/architecture.md §5 ("An item counts when it names the company") and news/core/judge.py:81-103 (a common first word alone is no name).
+# doc/news/architecture.md §5 ("An item counts when it names the company") and news/core/judge.py:46-51 (a common first word alone is no name).
 @case("S1-NEWS-007", area="news", angle="market", severity="high",
       title="a headline must name the company",
       expected="'Tata shares crash' does not name Tata Steel (TATASTEEL); 'Tata Steel shares crash' does")
@@ -1946,7 +1833,7 @@ def names_company(ctx: Context) -> None:
     check(named["kind"] == "crash" and named["confirmed"], f"the company's name did not count: {named}")
 
 
-# news/api.py:26-35 ("Never raises for a source"), doc/news/guide.md §8 ("not asked: ...").
+# news/api.py:18-35 ("Never raises for a source"), doc/news/guide.md §8 ("not asked: ...").
 @case("S1-NEWS-008", area="news", angle="architect", severity="high",
       title="a source that fails is named, never raised",
       expected="with a source that raises, verify returns a verdict whose failed names it, kind None, confidence 0, line ending 'not asked: broken'")
@@ -1956,7 +1843,7 @@ def source_fails(ctx: Context) -> None:
     check(got["kind"] is None and got["confidence"] == 0.0, f"nothing found must give no kind: {got}")
 
 
-# news/core/judge.py:119-128: a consolidation (k < 1) is told the same way round; a rise is a rally.
+# news/core/judge.py:66-76: a consolidation (k < 1) is told the same way round; a rise is a rally.
 @case("S1-NEWS-009", area="news", angle="market",
       title="a consolidation and a rally are read the right way round",
       expected="for k 0.1 two papers on a '1:10 reverse split' confirm a split; for k 0.6 'shares surge' confirms a rally")
@@ -1967,7 +1854,7 @@ def consolidation(ctx: Context) -> None:
     check(up["kind"] == "rally" and up["confirmed"], f"rally: {up}")
 
 
-# news/core/judge.py:57-60 ("so does an unconfirmed one that ties with it").
+# news/core/judge.py:5-7 and 88-89 ("so does an unconfirmed one that ties with it").
 @case("S1-NEWS-010", area="news", angle="market",
       title="a demerger and a crash of one voice each tie to the demerger",
       expected="one paper on a demerger and one on a crash give kind demerger at 0.5, not confirmed")
@@ -1976,8 +1863,8 @@ def tie(ctx: Context) -> None:
     check(got["kind"] == "demerger" and got["confidence"] == 0.5 and not got["confirmed"], f"got {got}")
 
 
-# news/cli.py:37-43 and doc/news/guide.md §3: check (or --check) names the sources, with no network. writes=True only because `--check` is not
-# on bench.READ_ONLY: the news layer has no home, so the sandbox changes nothing.
+# news/cli.py:41-43 and doc/news/guide.md §3: check (or --check) names the sources, with no network. writes=True only because a first argument
+# `--check` is not on bench.READ_ONLY for news: the news layer has no home, so the sandbox changes nothing.
 @case("S1-NEWS-011", area="news", angle="support", severity="low", writes=True,
       title="news check works with the network down",
       expected="news check and news --check exit 0 printing 'check ok: sources nse, google', with every proxy at a dead port")
@@ -1988,7 +1875,7 @@ def news_check(ctx: Context) -> None:
         check(r.code == 0 and "check ok: sources nse, google" in r.out, f"{args[0]}: exit {r.code}: {r.text.strip()[:200]}")
 
 
-# news/cli.py:89-93 and news/core/models.py:19-21: a claim that is no move is refused in one line, exit 1, before any network.
+# news/cli.py:53-57 and news/core/models.py:19-21: a claim that is no move is refused in one line, exit 1, before any network.
 @case("S1-NEWS-012", area="news", angle="support",
       title="news verify refuses a bad claim in one line",
       expected="a day 2026-13-01 or 20260105, a K of 0, -2, nan or inf, and a missing K each exit 1 with no traceback")
@@ -2002,7 +1889,7 @@ def news_bad_claims(ctx: Context) -> None:
     check(not bad, f"not refused cleanly: {bad}")
 
 
-# news/errors.py:116-126 and news/cli.py:72-76: usage errors exit 1, --help 0.
+# news/errors.py:19-22 and news/cli.py:37-40: usage errors exit 1, --help 0.
 @case("S1-NEWS-013", area="news", angle="architect", severity="low",
       title="news usage errors exit 1 and --help exits 0",
       expected="news verify --bogus exits 1 and news verify --help exits 0")
@@ -2013,7 +1900,7 @@ def news_usage(ctx: Context) -> None:
     check(h.code == 0, f"--help exited {h.code}")
 
 
-# news/api.py:26-35 and doc/news/guide.md §8: with no network every source is 'not asked'; the verdict is 'not confirmed' (3), never a failure.
+# news/api.py:18-35 and doc/news/guide.md §8: with no network every source is 'not asked'; the verdict is 'not confirmed' (3), never a failure.
 @case("S1-NEWS-014", area="news", angle="chaos", severity="high",
       title="news verify with the network down says 'not asked' and exits 3",
       expected="with every proxy at a dead port, news verify VEDL 2026-04-30 2.67 exits 3 within 2 minutes, first line 'news: nothing found; not "
@@ -2027,7 +1914,7 @@ def news_offline(ctx: Context) -> None:
     check(r.seconds < 120, f"took {r.seconds} s")
 
 
-# doc/news/architecture.md §10 and news ADR 0001: ZEEL's fall of 23 Jan 2024 was a crash; the news never confirms a split for it.
+# doc/news/architecture.md:107 and news ADR 0001:12-13: ZEEL's fall of 23 Jan 2024 was a crash; the news never confirms a split for it.
 @case("S1-NEWS-015", area="news", angle="market", severity="high",
       title="the news calls ZEEL's fall of 2024-01-23 a crash, never a split",
       expected="news verify ZEEL 2024-01-23 1.43 --name 'Zee Entertainment' exits 0 or 3; when 0 the kind is crash")
@@ -2038,7 +1925,7 @@ def news_zeel(ctx: Context) -> None:
         check(first_line(r.out).startswith("news: crash"), f"confirmed as {first_line(r.out)[:80]!r}")
 
 
-# doc/news/guide.md §3 example and architecture.md §10: VEDL's ex-demerger fall is a demerger when two publishers name it.
+# doc/news/guide.md:24 and doc/news/architecture.md:106: VEDL's ex-demerger fall is a demerger when two publishers name it.
 @case("S1-NEWS-016", area="news", angle="market",
       title="the news reads VEDL's move of 2026-04-30 as a demerger, never a crash",
       expected="news verify VEDL 2026-04-30 2.67 --name 'Vedanta Limited' exits 0 or 3; when 0 the kind is demerger")
@@ -2110,7 +1997,7 @@ def news_headers(ctx: Context) -> None:
         check(not re.search(r"(?i)(api_?key|token|secret|password)", (REPO / "news" / "adapters" / f).read_text(encoding="utf-8")), f"{f} names a credential")
 
 
-# doc/news/adr/0002 and news/errors.py:99-109: the news layer's exit codes are app.cli's.
+# doc/news/adr/0002 and news/errors.py:1-11: the news layer's exit codes are app.cli's.
 @case("S1-NEWS-021", area="news", angle="architect", severity="low",
       title="the news layer's exit codes equal the repo's table",
       expected="news/errors.py OK, FAILED and GATE equal app/cli.py's (0, 1, 3)")
@@ -2136,12 +2023,11 @@ def news_requests(ctx: Context) -> None:
     check(a and a == b, f"news requests {a}, marketdata requests {b}")
 
 
-# news/health.py:129-130 and 143-162: health --dry-run judges the fixed sample with no network.
+# news/health.py:1-5 and 17-37: health --dry-run judges the fixed sample with no network.
 @case("S1-NEWS-023", area="news", angle="support", severity="low",
       title="news health --json --dry-run passes its sample judgement offline",
       expected="exit 0; layer news; checks 'sources' ok and 'sample judgement' ok (ZEEL's crash)")
 def news_health(ctx: Context) -> None:
-    need_read_only("news", "health")
     r = news(ctx, "health", "--json", "--dry-run", env=offline(ctx.env()))
     doc = r.json()
     st = {c["name"]: c["status"] for c in doc.get("checks", [])}
@@ -2154,7 +2040,7 @@ def news_health(ctx: Context) -> None:
       expected="the repository's untracked files are the same before and after news verify ZEEL 2024-01-23 1.43")
 def news_no_files(ctx: Context) -> None:
     def untracked() -> set[str]:
-        out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=REPO, capture_output=True, text=True, check=False).stdout
+        out = git("status", "--porcelain", "--untracked-files=all").stdout
         return {x[3:] for x in out.splitlines() if x.startswith("??") and "__pycache__" not in x}
 
     before = untracked()
