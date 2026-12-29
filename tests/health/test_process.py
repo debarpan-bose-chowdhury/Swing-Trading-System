@@ -2,6 +2,8 @@
 
 import subprocess
 import sys
+import time
+from dataclasses import replace
 from pathlib import Path
 
 from health.adapters.process import CURRENT, OWN, ProcessProbe, venv_python
@@ -53,6 +55,17 @@ def test_a_real_layer_answers_through_its_own_command(tmp_path):
     (pkg / "__main__.py").write_text("import sys, json\nprint(json.dumps({'argv': sys.argv[1:]}))\nsys.exit(3)\n")
     got = ProcessProbe(tmp_path, CURRENT).ask(spec("standin"), "ci", True)
     assert got.returncode == 3 and '"argv": ["health", "--json", "--ci", "--dry-run"]' in got.stdout
+
+
+def test_a_child_that_shares_the_output_does_not_stretch_the_limit(tmp_path):
+    """S1-HL-018: the layer starts a 60-second child on its own output, then hangs."""
+    pkg = tmp_path / "standin"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "__main__.py").write_text("import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\ntime.sleep(60)\n")
+    begun = time.monotonic()
+    got = ProcessProbe(tmp_path, CURRENT).ask(replace(spec("standin"), timeout_s=3.0), "beast", False)
+    assert got.error == "no answer within 3 s" and time.monotonic() - begun < 30
 
 
 def test_an_unknown_interpreter_is_refused():

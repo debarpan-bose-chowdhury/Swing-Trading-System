@@ -44,6 +44,42 @@ The ids R-EN, R-PF and so on in progress.md come from the first pass; their desc
 | R2-036 | `tests/marketdata/test_health.py` | low | run | FIXED 2026-12-29 on review/fixes. `test_beast_without_a_store_fails_and_names_the_home` fails on a machine with the "MarketData Update" task installed, on main too: the report then holds a scheduled task check the test does not expect. |
 | R2-037 | `marketdata/providers/yahoo.py`, `marketdata/services/backfill.py` | medium | run | FIXED 2026-12-29 on review/fixes. When Yahoo fails for part of a batch, the missing stocks are taken as having no corporate actions, no issue is logged and the span is marked as checked, so no later backfill asks again. In the 2026-12-29 rebuild 100 stocks that still trade got "possibly delisted" and all 100 answered an hour later; the store lacks 47 dividends in 23 of them, and 2 small 1.05 adjustments (JISLJALEQS 2011-11-08, JUBLPHARMA 2010-11-25). |
 
+## Suite 1 (run on Beast 2026-12-29)
+
+### Fixed on review/fixes
+
+| Cases | What was wrong |
+|---|---|
+| S1-BT-106, S1-BT-105 | A dividend on the day of a split or bonus was adjusted twice. A stored dividend is now always per share held before that day. Moves results. |
+| S1-EV-023, S1-EV-045, S1-EV-024 | A benchmark missing some days was annualised over fewer days, or lost a day's move. Moves results only when it misses days. |
+| S1-EV-019 | Sales before April 2008 were taxed at the later 15%; the 10% row from 2007-04-01 is added. Moves results. |
+| S1-EV-034, S1-EV-063, S1-EV-065, S1-EV-066 | Drawdown of a NAV below zero; the architecture's function list; unknown tax keys and a settings file that is no object. |
+| S1-DATA-018, S1-DATA-024, S1-DATA-035 | 2009-05-18, a halted session with 578 stocks, was refused as too short. Stored by the next backfill. |
+| S1-DATA-038, S1-DATA-040, S1-DATA-041, S1-BT-019, S1-EN-043 | Missing holidays of 2009 and 2010, Muhurat days not marked special, next year's holidays not asked for in December. |
+| S1-MD-069, S1-MD-072, S1-MD-075, S1-MD-082, S1-MD-085, S1-MD-095 | A damaged store in health, a refused backfill leaving a home, a newer schema, wrong value types, commands missing in CLAUDE.md, imports past the API. |
+| S1-PF-065, S1-PF-077, S1-PF-084 | A late missed sale held back as an overdue credit, an emptied record replaced by a new one, check silent on a missing OPENING row. |
+| S1-RK-041, S1-RK-044, S1-RK-045, S1-RK-057, S1-RK-082, S1-RK-083 | Imports past the API, guide gaps, `accept` running strategy code with the secrets in reach, no backup hint, status failing on a broken record. |
+| S1-HL-018, S1-HL-021, S1-HL-024, S1-EN-005 | A layer's child process stretching the time limit, an infinite limit accepted, a Python warning hiding the failed check. |
+| S1-HPO-038, S1-HPO-044 | Keys lost from the tries ledger went unnoticed; a lock without a process id did not say to delete it. |
+| S1-SDK-045, S1-SDK-054, S1-SDK-062 | A doubled key without its file name, a docstring that promised too much, a wrong schema type accepted. |
+| S1-BT-026, S1-BT-028, S1-BT-062, S1-BT-076, S1-BT-094, S1-BT-095, S1-BT-102 | Imports past the API, a config hash that depended on the folder, an overlay's output path, checks without a store or a market cap list. |
+
+Asked for by Deba in the same round: after an update that ended without an error, the scheduled repeats do nothing.
+
+### The case was wrong, not the system
+
+S1-RK-015, S1-RK-027, S1-RK-040, S1-DATA-046, S1-DATA-063, S1-DATA-064, S1-DATA-065, S1-DATA-066, S1-EN-083, S1-SDK-021.
+
+### Open
+
+| Cases | State |
+|---|---|
+| S1-BT-024, S1-BT-084, S1-PF-053, S1-EX-012 | For Deba to decide: membership look-ahead, a backtest's strategy seeing the other homes, currency-option stamp duty, the tax hold-back's gain in a locked run. |
+| S1-DATA-043, S1-DATA-049, S1-DATA-070 | Data: one doubtful dividend, 34 stored splits the prices don't show, 3 actions learnt late. |
+| S1-RK-055 | The strategy's file on Beast had been changed after `accept`; it is restored, and the case runs again. |
+| S1-EN-046, S1-EN-090, S1-HL-027 | The Engine's tasks are not installed yet. |
+| S1-HPO-010, S1-BT-085, S1-DATA-048 | Ran past a time limit on a busy PC: run again alone. |
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

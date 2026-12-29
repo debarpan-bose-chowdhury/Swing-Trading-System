@@ -229,6 +229,8 @@ def read_settings(path: str | Path, cls: type[Strategy]) -> dict[str, object]:
         raise SettingsInvalid(f"{where}: not valid JSON (line {e.lineno}, column {e.colno}: {e.msg})") from None
     except RecursionError:
         raise SettingsInvalid(f"{where}: not valid JSON (nested too deeply)") from None
+    except SettingsInvalid as e:  # _unique's, which does not know the file
+        raise SettingsInvalid(f"{where}: {e}") from None
     return check_settings(doc, cls, where)
 
 

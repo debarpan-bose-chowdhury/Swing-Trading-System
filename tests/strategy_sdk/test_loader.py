@@ -152,7 +152,7 @@ def test_settings_file(home, tmp_path):
     (None, None, "not found"),
     ({}, "{not json", "not valid JSON \\(line 1"),
     ({}, "[" * 100_000 + "]" * 100_000, "regime_weekly.json: not valid JSON \\(nested too deeply\\)"),
-    ({}, '{"strategy": "rotation", "strategy": "x", "params": {}}', "a key is given twice: strategy"),
+    ({}, '{"strategy": "rotation", "strategy": "x", "params": {}}', "regime_weekly.json: a key is given twice: strategy"),
     ([1], None, "exactly strategy and params \\(got list\\)"),
     ({"strategy": "rotation"}, None, "exactly strategy and params \\(got \\['strategy'\\]\\)"),
     ({"strategy": "other", "params": {}}, None, "is for 'other', not rotation"),

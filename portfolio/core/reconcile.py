@@ -17,7 +17,8 @@ Quantities decide, over both parts together. A gap is one of:
   - AWAITING_CREDIT: the record has applied a split or bonus of the last `grace_days` (its ex-date) that explains the gap and
     Angel One has not credited it yet. Nothing is booked: the record is right and the broker is late.
   - CREDIT_OVERDUE: the same gap, older than `grace_days`. Still nothing booked (the shares are owed, not sold); the ticker is
-    held back and the sync is partial, for Deba to ask Angel One.
+    held back and the sync is partial, for Deba to ask Angel One. Only while the credit was never seen: the last sync waited
+    for it, or no sync has run since the ex-date. After a sync that found the shares credited, the gap is a trade.
   - AWAITING_STORE: the broker shows a new quantity at the same holding value (within `tol`), and the store has no action
     for it. Nothing is booked for `grace_days` from the first sync that saw it (the store usually catches up and its action
     settles the gap).
@@ -85,13 +86,14 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
               last_ltp: Callable[[str], float | None], day_bar: Callable[[str], Bar | None],
               actions: Mapping[str, tuple[float, str]], first_sync: bool, ignore: frozenset[str] = frozenset(),
               tol: float = TOLERANCE, grace_days: int = GRACE_DAYS,
-              waiting_since: Mapping[str, str] | None = None, next_day: NextDay | None = None
+              waiting_since: Mapping[str, str] | None = None, next_day: NextDay | None = None, synced: str | None = None
               ) -> tuple[list[Event], list[str], set[str], dict[str, str]]:
-    """(events that make book match observed, digest lines, tickers held back, tickers awaiting the store -> the day the wait
-    started) for day. observed: ticker -> (qty, average price) at the broker. actions: ticker -> (ratio, ex-date) of the record's
-    newest split or bonus from the store (its age decides AWAITING_CREDIT or CREDIT_OVERDUE). waiting_since: the last sync's
-    awaiting map, so a store wait is counted from the first sync that saw the gap. next_day: the trading day after a day (routes a
-    missed buy as a fill is routed; None: a missed buy goes to the own part)."""
+    """(events that make book match observed, digest lines, tickers held back, tickers awaiting the store or a credit -> the day
+    the wait started (a credit's: the ex-date)) for day. observed: ticker -> (qty, average price) at the broker. actions:
+    ticker -> (ratio, ex-date) of the record's newest split or bonus from the store (its age decides AWAITING_CREDIT or
+    CREDIT_OVERDUE). waiting_since: the last sync's awaiting map, so a store wait is counted from the first sync that saw the
+    gap. next_day: the trading day after a day (routes a missed buy as a fill is routed; None: a missed buy goes to the own
+    part). synced: the last sync's day, None before the first."""
     if book.pending:
         raise RuntimeError("reconcile after the session is closed: the book has pending fills")
     events, lines, held_back, waiting = [], [], set(), {}
@@ -103,8 +105,10 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
         if oq == bq:
             continue
         ratio, ex = actions.get(t, (None, None))
-        if explained(bq, oq, ratio):
-            if _days(ex, day) <= grace_days:
+        recent = ex is not None and _days(ex, day) <= grace_days
+        if explained(bq, oq, ratio) and (recent or t in since_of or (synced is not None and synced < ex)):
+            waiting[t] = ex
+            if recent:
                 lines.append(f"AWAITING_CREDIT {t}: book {bq}, broker {oq}: the split or bonus of {ex} is in the record and Angel One "
                              "has not credited it yet; nothing booked")
             else:

@@ -528,6 +528,9 @@ def test_a_busy_started_study_is_busy_first(fake):
         code, out, err = fake.call(command)
         assert (code, err.splitlines()) == (2, [busy]), command
     assert files(fake.folder) == before
+    (fake.folder / ".lock").write_text("abc")  # no process id: no run holds it, so the message says what to remove (S1-HPO-044)
+    code, out, err = fake.call("resume")
+    assert code == 2 and "holds no process id; remove it if no run is going" in err
 
 
 def _edit(**fields):

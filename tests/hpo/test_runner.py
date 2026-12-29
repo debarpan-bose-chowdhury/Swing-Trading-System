@@ -5,6 +5,7 @@ qualified (Focus 3); the spawn pool gives the same values as in-process evaluati
 strategy's limits are never crossed."""
 
 import itertools
+import json
 import os
 import signal
 import threading
@@ -278,6 +279,17 @@ def test_review_focus_1_stop_after_a_batch_of_three(tmp_path, threads):
     assert [r["status"] for r in TrialStore(tmp_path / "study").records()] == ["ok"] * 6
     _run(tmp_path, spec=spec)
     assert _state(tmp_path / "study") == straight
+
+
+def test_a_ledger_that_lost_this_studys_keys_stops_the_gate(tmp_path):
+    """S1-HPO-038: fewer lifetime tries make the deflated Sharpe check easier."""
+    _run(tmp_path)
+    path = tmp_path / "study-tries.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["strategies"]["fake"].pop()
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="tries ledger shrank.* lost 1 of the keys of 'fake'"):
+        _run(tmp_path)
 
 
 def test_review_focus_2_failed_try(tmp_path):

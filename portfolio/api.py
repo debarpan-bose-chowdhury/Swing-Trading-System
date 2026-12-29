@@ -34,7 +34,7 @@ from portfolio.store import replay
 __all__ = ["Book", "Busy", "Charges", "Event", "Gate", "Pending", "Portfolio", "PortfolioView", "Refused", "Rounding", "RunRecord",
            "anniversary", "charges", "check_cash_flows", "check_costs", "check_inputs", "cost_model", "exists", "fifo_pieces", "flow_between",
            "holding_is_long", "nav_row", "open_portfolio", "open_with_cash", "opening", "run_sync", "seed", "simulate",
-           "start_day_of", "store_actions"]
+           "start_day_of", "store_actions", "view_of"]
 
 
 class Portfolio:
@@ -172,7 +172,9 @@ def check_inputs(today: str, env: Mapping[str, str] | None = None) -> list[str]:
     cfg = config.load_config(env=env)
     check_home(Path(cfg["home"]))
     inputs.read_seed(Path(cfg["seedFile"]), today=today)
-    inputs.read_cash_flows(Path(cfg["cashFlowsFile"]), None, today)
+    flows = Path(cfg["cashFlowsFile"])
+    if not inputs.read_cash_flows(flows, None, today) and not exists(Path(cfg["home"])):
+        raise ValueError(f"{flows}: the OPENING row (the cash at the start of the record) is needed before the first sync")
     charges(cfg).total("BUY", 1.0)
     try:
         broker_secrets(env)

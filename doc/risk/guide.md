@@ -213,8 +213,9 @@ uv run --project risk python -m risk show-limits --portfolio momentum_rotation.v
 |---|---|---|---|
 | `check` (or `--check`) | Reads RISK_HOME, account.json and its values files as a run reads them; no network, no writes. Says whether the files are the accepted version and, when they are, whether each strategy's code in `STRATEGY_HOME` is still the one fingerprinted at accept; warns about `doNotTrade` symbols the market data store has never listed | the files read (accepted or not: it says which) | a file does not read, RISK_HOME refused, the record does not verify |
 | `accept` | Checks the files and loads each entry as the daily run will, prints the change against the last accepted version (a diff per changed file), asks `Type yes to accept:` and records them as the next version. There is no flag that skips the question | accepted, or nothing to accept | anything but `yes`, a file refused (nothing recorded), the record does not verify, or another accept was recorded since the diff was shown |
-| `status` | The accepted version in force, when it was accepted, whether the files still match it, whether the record verifies, whether each strategy's code is still the one fingerprinted at accept (`strategy code:`), the live and paper strategies and the trading state. `--json`: one object with `home`, `acceptedVersion`, `acceptedAt`, `verified`, `filesMatch`, `codeMatch`, `code`, `live`, `paper`, `tradingState` | always, even when the files changed | RISK_HOME refused |
+| `status` | The accepted version in force, when it was accepted, whether the files still match it, whether the record verifies, whether each strategy's code is still the one fingerprinted at accept (`strategy code:`), the live and paper strategies and the trading state. `--json`: one object with `home`, `acceptedVersion`, `acceptedAt`, `verified`, `filesMatch`, `codeMatch`, `code`, `live`, `paper`, `tradingState` | always, even when the files changed or `risk.sqlite` does not open | RISK_HOME refused |
 | `verify` | Walks the record's hash chains, checks its triggers, and that the files are the last accepted version | the record verifies and the files match | a problem, one line each |
+| `health [--json] [--ci] [--dry-run]` | This layer's own health, which `python -m health` asks: RISK_HOME, the accepted files and the code lock (`--ci`: the sample account only; `--dry-run`: also reviews a fixed sample in memory). No network, no writes | ok or degraded | failed (3: could not tell) |
 | `show-limits [--portfolio NAME]` | The accepted limits for `live` (default) or a paper strategy, one per line. The rupee figures of the day are in the signal file's `limits` | shown | nothing accepted, or no such portfolio |
 
 An accept, in short (the diff's context lines left out):
@@ -251,14 +252,14 @@ hand, `.venv\Scripts\python.exe -m app.services.run`, or let the next scheduled 
 | 20:15, retried to 22:15 | The surveillance counts, once the lists are stored | `python -m app.services.surveillance` |
 | 21:45 Mon-Thu, retried to 08:00 (Friday's to Monday 08:00) | The live run: each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written | `python -m app.services.run` |
 | 22:30 Mon-Fri, retried to 08:00 | NAV checks, weekly statistics and the tax estimate | `python -m app evaluate` |
-| Next morning | **You place the orders by hand** from `app\data\risk\signals\signals_<date>.json`, the `RISK_*` sells included | |
+| Next morning | **You place the orders by hand** from `ENGINE_HOME\signals\signals_<date>.json`, the `RISK_*` sells included | |
 
 The live run, for the live portfolio, then the shadow, then each paper entry: loads the strategy named in the accepted
 account.json with its accepted settings (refusing code changed since accept); runs one Strategy SDK session (the strategy sizes its
 buys inside the room `ctx.limits` shows it); reviews its orders; and writes the signal file (schema 3, with the session's trail). Each action in the file is an order to place:
 the approved and trimmed strategy orders and the risk manager's own sells (`detail.riskManager: true`). The file also lists every
 `verdicts` entry, the `riskSells`, the day's `limits` in rupees and the accepted `account` version. Paper signal files are in
-`app\data\risk\paper\<label>\signals\` and are never traded.
+`ENGINE_HOME\paper\<label>\signals\` and are never traded.
 
 ## 10. What the review does to orders
 

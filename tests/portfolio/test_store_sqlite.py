@@ -255,6 +255,19 @@ def test_readonly_open_of_a_missing_record_says_so(tmp_path):
         SqliteStore.open(tmp_path / "none", readonly=True)
 
 
+def test_an_emptied_record_beside_backups_is_not_replaced_by_a_new_one(store, tmp_path):
+    """S1-PF-077: a record a crash emptied was opened for writing as a new, empty one that verifies."""
+    home = store.path.parent
+    store.backup(home / "backups" / "portfolio_2026-01-05.sqlite")
+    store.close()
+    for name in ("portfolio.sqlite", "portfolio.sqlite-wal", "portfolio.sqlite-shm"):
+        (home / name).unlink(missing_ok=True)
+    (home / "portfolio.sqlite").write_bytes(b"")
+    for readonly in (True, False):
+        with pytest.raises(ValueError, match="put back the newest good file.*portfolio_2026-01-05"):
+            SqliteStore.open(home, readonly=readonly)
+
+
 def test_other_schema_version_refused(store):
     raw(store).execute("UPDATE meta SET value='99' WHERE name='schema'")
     with pytest.raises(ValueError, match="schema version 99"):

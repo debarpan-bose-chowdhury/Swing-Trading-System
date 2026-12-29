@@ -188,8 +188,9 @@ or before the day, which resets the peak. Empty and one-day series give 100%.
 2. The code lock (`risk/adapters/strategies.py`): the fingerprint of every strategy the account names, from `STRATEGY_HOME`,
    joins the files as a `code:<strategy>` entry; then each entry (live, then each paper entry) is loaded with its settings through
    the Strategy SDK, and an entry the daily run would refuse (a strategy that does not load or whose own setup fails, settings
-   that do not fit, a pin its version does not match) is refused before the question. That load runs in the accept process
-   itself: it imports the strategy and runs its `__init__`, with `RISK_HOME` set, unlike the daily run's own process for it.
+   that do not fit, a pin its version does not match) is refused before the question. That load imports the
+   strategy and runs its `__init__`, so it runs in a process of its own with no secret and no home in its environment, as the
+   daily run's does.
 3. The record must verify. If the files and fingerprints hash to the last accepted version: "nothing to accept", exit 0 (a
    change to a strategy's code alone is a new version).
 4. A unified diff per changed file or fingerprint against the last accepted texts; `Type yes to accept:` on stdin; anything but

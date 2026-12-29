@@ -141,6 +141,13 @@ def test_check_runs_every_stages_check_and_exits_with_the_worst():
     assert calls == [("app.services.run", ["--check"]), ("app.services.surveillance", ["--check"]), ("app.services.evaluate", ["--check"])]
 
 
+def test_a_stage_already_imported_by_another_warns_of_nothing(recwarn):
+    import app.services.surveillance  # noqa: F401 - as the run stage does
+
+    assert engine.main(["surveillance", "--help"]) == cli.OK
+    assert not [w for w in recwarn if "sys.modules" in str(w.message)]
+
+
 def test_check_on_the_shipped_config(tmp_path, monkeypatch):
     engine_home, risk_home = tmp_path / "engine", tmp_path / "risk"
     engine_home.mkdir()

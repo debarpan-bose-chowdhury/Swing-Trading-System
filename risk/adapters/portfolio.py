@@ -11,9 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from portfolio.api import Book, charges, open_portfolio
-from portfolio.core.valuation import flow_between, nav_row
-from portfolio.core.view import view_of
+from portfolio.api import Book, charges, flow_between, nav_row, open_portfolio, view_of
 
 
 @dataclass(frozen=True)

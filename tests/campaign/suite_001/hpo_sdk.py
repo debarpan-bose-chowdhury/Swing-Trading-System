@@ -743,7 +743,7 @@ print(json.dumps({"special": len(special), "bad": bad}))
 # strategy_sdk/core/schedules.py:36-45, 57-65: a week's rebalance day is its last Monday-Friday trading day; weekly rebalances on it alone.
 @case("S1-SDK-021", area="sdk", angle="market", severity="high", needs=("MARKETDATA_HOME",),
       title="each trading week has exactly one weekly rebalance day, its last weekday session",
-      expected="from 2008 to the store's last day, every ISO week with a weekday session has one weekly rebalance day, the latest weekday session "
+      expected="from 2008 to the store's last complete week, every ISO week with a weekday session has one weekly rebalance day, the latest weekday session "
                "of that week (a Friday holiday moves it to Thursday)")
 def sdk_weekly_days(ctx: Context) -> None:
     got = _calendar(ctx, """
@@ -752,6 +752,7 @@ for d in days:
     if d.weekday() < 5 and cal.is_trading_day(d):
         weeks.setdefault(d.isocalendar()[:2], []).append(d)
 bad = []
+weeks.pop(last.isocalendar()[:2], None)  # the newest stored week may still be under way
 for wk, ds in weeks.items():
     picked = [d for d in ds if schedules.rebalances(cal, d, "weekly")]
     if picked != [max(ds)]:

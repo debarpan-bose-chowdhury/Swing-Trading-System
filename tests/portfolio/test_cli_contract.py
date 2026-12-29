@@ -46,6 +46,12 @@ def test_check_reads_only_without_network(tmp_path, env, capsys, monkeypatch):
     assert files(tmp_path) == before
 
 
+def test_check_before_the_first_sync_needs_the_opening_row(tmp_path, env, capsys):
+    (tmp_path / "flows.csv").write_text("date,type,amount_inr,note\n", encoding="utf-8")
+    assert cli.main(["check"], env=env) == 1
+    assert "flows.csv: the OPENING row" in capsys.readouterr().err
+
+
 def test_check_fails_naming_a_bad_input(tmp_path, env, capsys):
     (tmp_path / "flows.csv").write_text("date,type,amount_inr,note\n2026-09-01,OPENING,abc,start\n", encoding="utf-8")
     assert cli.main(["check"], env=env) == 1

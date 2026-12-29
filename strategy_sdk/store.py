@@ -101,7 +101,7 @@ class StateStore:
             raise StateInvalid(f"{path}: cannot be read ({type(e).__name__}: {e})") from None
         except RecursionError:
             raise StateInvalid(f"{path}: cannot be read (nested too deeply)") from None
-        if not isinstance(doc, dict) or set(doc) != KEYS or doc["schema"] != SCHEMA:
+        if not isinstance(doc, dict) or set(doc) != KEYS or type(doc["schema"]) is not int or doc["schema"] != SCHEMA:
             got = sorted(doc) if isinstance(doc, dict) else type(doc).__name__
             raise StateInvalid(f"{path}: not a saved strategy memory (schema {SCHEMA} with {', '.join(sorted(KEYS))}; got {got})")
         if not (isinstance(doc["day"], str) and DAY.fullmatch(doc["day"])) or not all(isinstance(doc[k], str) for k in ("strategy", "label", "version")):

@@ -5,7 +5,7 @@ The run's side holds the money's part (the account, the book, the review, the re
 the strategy's reads from the day's one market port, and takes the decision as JSON, checked here field by field (decision_of) before the
 review sees it: a strategy can only propose. A session that runs past its limit, ends its process or answers what is no decision is a
 failed check (SESSION_ERROR), so the risk manager's sells still go out. The process sees only the environment Python and the system need
-(ALLOWED: no secret, no record's folder), commits at most processes.MEMORY_LIMIT and, on Windows, runs at the low integrity level, so it
+(sdk.PROCESS_ENV: no secret, no record's folder), commits at most processes.MEMORY_LIMIT and, on Windows, runs at the low integrity level, so it
 can read but not write the user's files (processes.no_writes; doc/app/architecture.md, the strategy's process)."""
 
 import contextlib
@@ -36,10 +36,6 @@ from strategy_sdk.api import Check, Decision, LookaheadRefused, Order, RunPlan, 
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND = (sys.executable, "-c", "from app.adapters import strategy_process; strategy_process.main()")
-# all a strategy's process sees of the run's environment: what Python and the system need to start (no secret, no home of a record)
-ALLOWED = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
-                     "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
-                     "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH", "VIRTUAL_ENV"})
 LOAD_LIMIT_S = 300  # to start Python and load the strategy: 2 s, but 20 s and more on a throttled machine; only a hang gets here
 TICK_S = 0.25  # the run waits in short steps, so it sees the operator's Ctrl-C at once (Windows included)
 
@@ -71,7 +67,7 @@ class StrategyProcess:
         self._again = (strategy, home, settings, where, fingerprint)
         self._version: str | None = None
         self._closed = False
-        env = {k: v for k, v in os.environ.items() if k.upper() in ALLOWED}
+        env = {k: v for k, v in os.environ.items() if k.upper() in sdk.PROCESS_ENV}
         env["PYTHONPATH"] = os.pathsep.join(p for p in (str(ROOT), env.get("PYTHONPATH")) if p)
         # its own process group: the operator's Ctrl-C reaches the run, which ends this one
         own = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}

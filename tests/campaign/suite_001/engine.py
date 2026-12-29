@@ -1671,13 +1671,16 @@ def far_zone(ctx: Context) -> None:
     check({f"live_run_{before}.log", f"live_run_{after}.log"} & names, f"logs {sorted(names)}: none is named by the IST date")
 
 
+LAUNCHER_ENV = {"__PYVENV_LAUNCHER__", "PYTHONHOME", "UV_INTERNAL__PYTHONHOME"}  # the venv's own python.exe (Windows', uv's) sets them itself
+
+
 # The strategy's walls (ADR 0004, session.py:7-9, doc/app/architecture.md §10): its process sees only the allowlisted environment.
 @case("S1-EN-083", area="engine", angle="security", writes=True, severity="high", title="A strategy sees no secret and no home",
       expected="inside the strategy's process os.environ holds only allowlisted names: no ANGEL_*, SMTP_* or *_HOME")
 def strategy_env(ctx: Context) -> None:
     out = _probe_strategy(ctx, "ctx.warn('PROBE-ENV:' + ','.join(sorted(__import__('os').environ)))")
     check("PROBE-ENV" in out["probe"], f"the probe did not report ({out.get('result')}: {out.get('detail', '')[:150]})")
-    names = set(filter(None, out["probe"]["PROBE-ENV"].split(","))) - {"__PYVENV_LAUNCHER__"}  # Windows' venv launcher sets it for Python
+    names = set(filter(None, out["probe"]["PROBE-ENV"].split(","))) - LAUNCHER_ENV
     leaked = sorted(n for n in names if n.upper() not in ALLOWED_ENV)
     check(not leaked, f"the strategy sees {leaked[:8]}", "only session.ALLOWED reaches it", "high")
     check(not [n for n in names if n.upper() in SECRET_VARS or n.upper().endswith("_HOME")], "a secret or a home reached the strategy", severity="high")

@@ -6,7 +6,7 @@ import pytest
 
 from strategy_sdk import api
 from strategy_sdk.core.errors import StateInvalid
-from strategy_sdk.store import STATE_DIR, Saved, StateStore
+from strategy_sdk.store import KEYS, STATE_DIR, Saved, StateStore
 
 
 @pytest.fixture
@@ -77,6 +77,7 @@ def test_a_portfolio_name_that_is_not_a_plain_file_name_is_refused(store, name):
     ("[" * 100_000 + "]" * 100_000, r"live\.json: cannot be read \(nested too deeply\)"),
     ("[]", "not a saved strategy memory"),
     (json.dumps({"schema": 2}), "not a saved strategy memory"),
+    (json.dumps({**dict.fromkeys(KEYS), "schema": True}), "not a saved strategy memory"),
 ])
 def test_a_file_that_is_not_a_saved_memory_is_refused(store, tmp_path, raw, message):
     (tmp_path / STATE_DIR).mkdir()

@@ -3,6 +3,7 @@ its own environment, its time limits) and the machine check's disk limits. Read 
 bad value is refused as `<file>: <key.path>: <problem>` (CONVENTIONS §5)."""
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,7 +67,7 @@ def _layer(item: object, where: str, key: str) -> LayerSpec:
 
 
 def _number(value: object, where: str, key: str) -> float:
-    if type(value) not in (int, float) or value < 0:
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         raise Refused(f"{where}: {key}: {value!r} is not a number of at least 0")
     return float(value)
 
