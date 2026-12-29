@@ -1,7 +1,10 @@
 """tests.regression, the whole-system regression command: its suites match CI's, its coverage settings, and the per-package
 figures it holds to the floor. The suites themselves are not run here (that is the command's own job)."""
 
+import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -44,3 +47,17 @@ def test_files_count_for_their_package_and_the_sample_copy_for_examples(tmp_path
     assert (got["app"]["covered"], got["app"]["total"], got["app"]["files"], got["app"]["percent"]) == (108, 120, 2, 90.0)
     assert (got["examples"]["files"], got["examples"]["percent"]) == (2, pytest.approx(95.2))
     assert got["hpo"]["percent"] is None  # nothing measured: never counted as passing
+
+
+def test_a_suite_over_the_limit_fails_and_no_coverage_still_gives_a_summary(tmp_path, monkeypatch):
+    monkeypatch.setattr(regression, "SUITE_LIMIT", 0.5)
+    monkeypatch.setattr(regression, "command", lambda suite, rc: [sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(regression, "SUITES", regression.SUITES[:1])
+
+    def none(rc, work, env):
+        raise subprocess.CalledProcessError(1, "coverage")
+
+    monkeypatch.setattr(regression, "coverage", none)
+    assert regression.main(["--out", str(tmp_path)]) == 1
+    got = json.loads(next(tmp_path.glob("regression_*.json")).read_text(encoding="utf-8"))
+    assert got["failedSuites"] == ["app"] and "still running" in got["suites"][0]["result"] and len(got["belowFloor"]) == len(regression.PACKAGES)

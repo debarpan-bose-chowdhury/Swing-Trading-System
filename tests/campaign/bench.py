@@ -50,6 +50,9 @@ READ_ONLY = {
 NEVER_ON_REAL = {"--install", "--remove", "--force", "serve", "--apply", "--confirm", "--open-holdout", "--reopen-holdout", "accept",
                  "update", "backfill", "sync", "run", "resume", "seed-ledger", "import-tri", "add-action", "recheck-actions",
                  "clear-refusal", "new", "export"}
+# The homes a module's commands can write: one real home among them is enough to hold the command to the read-only list.
+WRITES_TO = {"marketdata": ("MARKETDATA_HOME",), "portfolio": ("PORTFOLIO_HOME",), "risk": ("RISK_HOME",), "strategy_sdk": ("STRATEGY_HOME",),
+             "app": ("ENGINE_HOME", "STRATEGY_HOME", "PORTFOLIO_HOME", "RISK_HOME")}
 
 
 def now_ist() -> datetime:
@@ -181,11 +184,15 @@ class Context:
         exe = REPO / project / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
         return [str(exe)] if exe.exists() else ["uv", "run", "--frozen", "--no-sync", "--project", project, "python"]
 
+    def is_real(self, env: Mapping[str, str], var: str) -> bool:
+        """Whether env leads to the PC's real home: without MARKETDATA_HOME the store's default folder is read, so that counts too."""
+        return env.get(var) == self.env_real.get(var) or (var == "MARKETDATA_HOME" and not env.get(var))
+
     def run(self, module: str, *args: str, project: str | None = None, env: Mapping[str, str] | None = None,
             timeout: float = 900, cwd: Path | None = None, stdin: str | None = None) -> Result:
         """`python -m module args` in its layer's environment, from the repo folder. On the real homes only READ_ONLY commands run."""
         env = dict(self.env() if env is None else env)
-        on_real = all(env.get(v) == self.env_real.get(v) for v in HOMES)
+        on_real = all(self.is_real(env, v) for v in HOMES) or any(self.is_real(env, v) for v in WRITES_TO.get(module, ()))
         allowed = READ_ONLY.get(module, set())
         first_ok = "*" in allowed or bool(args and args[0] in allowed)
         if on_real and (not first_ok or set(args) & NEVER_ON_REAL or (module == "app" and args[:1] == ("schedule",) and "--show" not in args)):
@@ -244,7 +251,8 @@ def make_sandbox(sandbox: Path, env_real: Mapping[str, str], log: Callable[[str]
 
 
 def fingerprint_homes(env_real: Mapping[str, str]) -> dict[str, str]:
-    """Size and modification time of every data file in the real homes (logs and backups left out)."""
+    """Size and modification time of every data file in the real homes (logs and backups left out). A database's write-ahead log
+    counts once it holds something: a reader may leave an empty one."""
     out: dict[str, str] = {}
     for var in HOMES:
         root = env_real.get(var)
@@ -252,16 +260,26 @@ def fingerprint_homes(env_real: Mapping[str, str]) -> dict[str, str]:
             continue
         for path in Path(root).rglob("*"):
             parts = {p.lower() for p in path.parts}
-            if path.is_file() and path.suffix.lower() in DATA_SUFFIXES and not parts & {"logs", "backup", "reports"}:
+            log = path.name.lower().endswith(("-wal", ".wal"))
+            if (log or path.suffix.lower() in DATA_SUFFIXES) and not parts & {"logs", "backup", "reports"} and path.is_file():
                 st = path.stat()
+                if log and not st.st_size:
+                    continue
                 out[str(path)] = f"{st.st_size}:{st.st_mtime_ns}"
     return out
 
 
 # --- results and summary ---------------------------------------------------------------------------------------------------
+# A number a word like cash or bought introduces (cash 9500.25, "qty": 120, bought 1200 RELIANCE), or that shares follows; not a date.
+_NUMBER = r"-?\d[\d,]*(?:\.\d+)?(?![\d-])"
+_AMOUNT = re.compile(rf"(?i)((?:cash|nav|equity|capital|amount|value|price|cost|charges|p&l|pnl|tax|qty|quantity|quantities|shares|units|bought|sold|buy|sell)"
+                     rf"\w*[\"']?\s*(?:[:=]|of|is|was)?\s*){_NUMBER}")
+_SHARES = re.compile(rf"(?i)(?<![\w-]){_NUMBER}(?=\s+(?:shares?|units?)\b)")
+
+
 class Scrubber:
-    """Keeps secrets and account figures out of everything the campaign writes: the secret values the PC holds, rupee amounts and
-    long digit runs (quantities, order ids, account numbers) become <hidden>."""
+    """Keeps secrets and account figures out of everything the campaign writes: the secret values the PC holds, rupee amounts, numbers
+    written with commas, numbers next to a money or quantity word, and long digit runs (order ids, account numbers) become <hidden>."""
 
     def __init__(self, env: Mapping[str, str]):
         self.secrets = [v for k in SECRET_VARS if len(v := env.get(k, "")) >= 4]
@@ -275,6 +293,8 @@ class Scrubber:
                 text = re.sub(rf"(?i)(mpin|pin|password|totp|client.?code)([^A-Za-z0-9]{{0,4}}){re.escape(s)}(?![A-Za-z0-9])",
                               r"\1\2<secret>", text)
         text = re.sub(r"(?:₹|Rs\.?|INR)\s*-?[\d,]+(?:\.\d+)?", "<hidden>", text)
+        text = re.sub(r"(?<![\d,.-])-?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?(?![\d,])", "<hidden>", text)
+        text = _SHARES.sub("<hidden>", _AMOUNT.sub(r"\1<hidden>", text))
         return re.sub(r"(?<![\d-])\d{5,}(?:\.\d+)?(?![\d-])", "<hidden>", text)
 
 
@@ -348,15 +368,15 @@ def summary(suite: int, rows: list[dict], started: str, finished: str, total: in
     lines = [f"# Review campaign: suite {suite} summary", "",
              f"Run on {os.environ.get('COMPUTERNAME', 'this PC')} from {started} to {finished} IST. {len(rows)} of {total} cases ran: "
              f"{count(rows, 'pass')} passed, {len(defects)} defect(s), {count(rows, 'skip')} skipped, {count(rows, 'case-error')} case error(s).", "",
-             "Amounts, quantities and secrets are hidden: this file can be shared.", "",
-             "## By angle", "", "| Angle | Cases | Passed | Defects | Skipped |", "|---|---|---|---|---|"]
+             "Secrets, amounts and quantities are hidden by pattern: read it once before you share it.", "",
+             "## By angle", "", "| Angle | Cases | Passed | Defects | Skipped | Case errors |", "|---|---|---|---|---|---|"]
     for a in by("angle"):
         rs = [r for r in rows if r["angle"] == a]
-        lines.append(f"| {a} | {len(rs)} | {count(rs, 'pass')} | {count(rs, 'defect')} | {count(rs, 'skip')} |")
-    lines += ["", "## By area", "", "| Area | Cases | Passed | Defects | Skipped |", "|---|---|---|---|---|"]
+        lines.append(f"| {a} | {len(rs)} | {count(rs, 'pass')} | {count(rs, 'defect')} | {count(rs, 'skip')} | {count(rs, 'case-error')} |")
+    lines += ["", "## By area", "", "| Area | Cases | Passed | Defects | Skipped | Case errors |", "|---|---|---|---|---|---|"]
     for a in by("area"):
         rs = [r for r in rows if r["area"] == a]
-        lines.append(f"| {a} | {len(rs)} | {count(rs, 'pass')} | {count(rs, 'defect')} | {count(rs, 'skip')} |")
+        lines.append(f"| {a} | {len(rs)} | {count(rs, 'pass')} | {count(rs, 'defect')} | {count(rs, 'skip')} | {count(rs, 'case-error')} |")
     lines += ["", "## Defects", ""]
     if not defects:
         lines += ["None.", ""]

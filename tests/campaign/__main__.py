@@ -12,8 +12,9 @@ Run it from the repository folder with the root environment, outside the schedul
 
 Results: <home>/suite_NNN/results.jsonl (one line per case run; --continue runs again the skipped ones and case errors),
 summary.md (counts by angle and area,
-every defect with what was expected and seen; amounts, quantities and secrets hidden, so it can be shared) and summary.json.
-Default home C:\\ReviewCampaign. Exit 0 when every case passed or was skipped, 1 when a defect was found, 2 when it could not start.
+every defect with what was expected and seen; amounts, quantities and secrets hidden by pattern) and summary.json. Default home
+C:\\ReviewCampaign. Exit 0 when every case passed or was skipped, 1 when a defect was found, 2 when it could not start or stopped at
+20:00, before the scheduled tasks, with cases left (--continue runs them).
 """
 
 from __future__ import annotations
@@ -48,6 +49,10 @@ def _secrets_env() -> dict[str, str]:
     return env
 
 
+def _evening(anytime: bool) -> bool:
+    return now_ist().hour >= 20 and not anytime
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m tests.campaign", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--suite", type=int, required=True)
@@ -68,6 +73,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.only:
         want = set(args.only)
         areas = {c.area for c in cases}  # a word that names an area picks that area only ("data" is an area and an angle)
+        unknown = sorted(w for w in want if not any(w in (c.id, c.area, c.angle) for c in cases))
+        if unknown:
+            return _refuse(f"--only {' '.join(unknown)}: no case, area or angle of suite {args.suite} has that name (--list shows them)")
         cases = [c for c in cases if c.id in want or c.area in want or (c.angle in want and c.angle not in areas)]
     if args.list:
         for c in cases:
@@ -94,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         return _refuse(f"{REPO / 'backtest' / 'holdout.json'} has no pinned start; copy the holdout.json that holds your pinned start "
                        "into this checkout's backtest folder first, or leave those areas out with --only")
     now = now_ist()
-    if now.hour >= 20 and not args.anytime:
+    if _evening(args.anytime):
         return _refuse("it is between 20:00 and midnight IST, when the scheduled tasks write the store and the records; run it "
                        "earlier, or add --anytime if they are not installed on this PC")
     if root.exists() and any(root.iterdir()) and not (root / MARKER).exists():
@@ -102,8 +110,12 @@ def main(argv: list[str] | None = None) -> int:
     root.mkdir(parents=True, exist_ok=True)
     (root / MARKER).write_text("made by python -m tests.campaign\n", encoding="utf-8")
     folder = root / f"suite_{args.suite:03d}"
-    if args.fresh:
-        shutil.rmtree(folder, ignore_errors=True)
+    if args.fresh and folder.exists():
+        try:
+            (folder / "results.jsonl").unlink(missing_ok=True)  # first: old results must never count as this run's
+            shutil.rmtree(folder)
+        except OSError as e:
+            return _refuse(f"--fresh could not delete {e.filename or folder} ({e.strerror}); close the program that has it open and run --fresh again")
     results = Results(folder)
     done = results.done()
     if done and not args.resume and not args.fresh:
@@ -116,7 +128,11 @@ def main(argv: list[str] | None = None) -> int:
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {"started": now.isoformat(timespec="seconds")}
     todo = [c for c in cases if done.get(c.id, {}).get("status") not in FINISHED]
     print(f"campaign: suite {args.suite}, {len(cases)} cases, {len(cases) - len(todo)} already finished, {len(todo)} to run; results in {folder}", flush=True)
+    stopped = False
     for n, c in enumerate(todo, 1):
+        if stopped := _evening(args.anytime):
+            print(f"campaign: stopped at 20:00, before the scheduled tasks, with {len(todo) - n + 1} cases left; add --continue after midnight", flush=True)
+            break
         print(f"[{n}/{len(todo)}] {c.id} {c.angle} {c.title}", flush=True)
         row = run_case(c, root, sandbox, env, scrub)
         results.add(row)
@@ -130,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
     (folder / "summary.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     found = sum(1 for r in rows if r["status"] in ("defect", "case-error"))
     print(f"\ncampaign: {len(rows)} of {total} cases finished, {found} defect(s) or case error(s). Summary: {folder / 'summary.md'}")
-    return 1 if found else 0
+    return 2 if stopped else 1 if found else 0
 
 
 if __name__ == "__main__":

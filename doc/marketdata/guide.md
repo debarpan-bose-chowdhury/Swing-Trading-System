@@ -96,7 +96,8 @@ md backfill
 
 - The holiday list NSE serves starts in 2011. For the years before, the backfill treats a weekday with no bar in any day file
   or index file (while the next session has bars) as a holiday and stores it (step `inferredHolidays`, a "holidays: ...
-  inferred" note). A year from 2011 on is never filled this way, nor one that has a calendar day from a source: a failed
+  inferred" note). A year from 2011 on is never filled this way, nor one that has a calendar day from a source (the special
+  sessions the backfill adds itself don't count): a failed
   download of its list is retried instead.
 - An ETF keeps its symbol when the fund house changes its ISIN (a scheme merger), so a new ISIN of the same fund house under
   that symbol continues the same series. Another fund house's units under the symbol start a new series, with an issue

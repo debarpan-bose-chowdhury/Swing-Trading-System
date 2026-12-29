@@ -52,14 +52,16 @@ def special_sessions_step(run: Run, start: str, end: str) -> None:
 HOLIDAY_LISTS_FROM = 2011  # the first year NSE's holiday master lists; before it a weekday holiday is told from the files
 
 
-def inferred_holidays_step(run: Run) -> None:
+def inferred_holidays_step(run: Run, through: str | None = None) -> None:
     """Holidays of the years before HOLIDAY_LISTS_FROM, which no source lists, told from the files: a weekday no day file had any
     stock bar for while the next session had (issue day_missing) and no index file had a bar for either. Stored as holidays, so later
-    runs don't ask for it or count it as a hole. A year with any stored calendar day is left alone, and a year from
-    HOLIDAY_LISTS_FROM on never gets one this way: its holiday list may only have failed to download this run."""
+    runs don't ask for it or count it as a hole. A year with a calendar day from a source is left alone (a special session is no list:
+    special_sessions_step stores those itself), and a year from HOLIDAY_LISTS_FROM on never gets one this way: its holiday list may only
+    have failed to download this run. through: only the days up to it (the index pass calls this after each year it has stored)."""
     missing = run.store.issues(None, kinds=["day_missing"])
-    listed = {d[:4] for d in set(run.store.calendar()) - set(missing.date)}  # a year this step filled in part goes on being filled
-    candidates = {d for d in missing.date if int(d[:4]) < HOLIDAY_LISTS_FROM and d[:4] not in listed}
+    sourced = {d for d, status in run.store.calendar().items() if status != "special"}
+    listed = {d[:4] for d in sourced - set(missing.date)}  # a year this step filled in part goes on being filled
+    candidates = {d for d in missing.date if int(d[:4]) < HOLIDAY_LISTS_FROM and d[:4] not in listed and d <= (through or d)}
     if not candidates:
         return
     indices = [int(i) for i in run.store.instruments("index").instrument_id]

@@ -278,6 +278,7 @@ def index_pass(run: Run, names: list[str], start: str) -> None:
         progress.tick(s[:4])
         try:
             steps.index_step(run, names, start=s, end=e)
+            reference.inferred_holidays_step(run, e)  # now, so a resumed run does not ask this year's holidays again
         except StepFailed as exc:
             failed.append(f"{s[:4]}: {exc}")
     if failed and len(failed) == len(spans):

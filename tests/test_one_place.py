@@ -1,7 +1,8 @@
 """Every setting has one place (risk plan Task 10; Deba: "Duplicate config should be removed").
 
-The sources: each app/config/*.json, the portfolio's cost model (portfolio/config/costs.json), backtest/config/backtest.json,
-market data's live cap buckets (marketdata/config.json liveBuckets), the Evaluator's settings (evaluator/config.json: the figures'
+The sources: each app/config/*.json, the portfolio's settings and cost model (portfolio/config.json, portfolio/config/costs.json),
+backtest/config/backtest.json, market data's settings (marketdata/config.json), health/config.json, the Evaluator's
+settings (evaluator/config.json: the figures'
 conventions, the tax schedule, the pass rule and the overfitting limits) and the account.json schema (risk.core.account). A setting's key
 path (dotted, a list is one setting) may appear in one source only: a path in two sources, or one inside the other (stops and
 stops.atrPeriod), fails. A strategy's settings are its own params, in its settings files in STRATEGY_HOME (strategy_sdk), never in
@@ -18,8 +19,12 @@ from risk.core import account as account_schema
 
 REPO = Path(__file__).resolve().parents[1]
 
-# Key paths that may sit in two sources, each with the reason both files must hold it. Empty: every setting has one place.
-ALLOWED: dict[str, str] = {}
+# Key paths that may sit in two sources, each with the reason both files must hold it.
+_OWN_MAIL = "the Engine, market data and the portfolio each mail from their own task and environment, which reads no other layer's config"
+ALLOWED: dict[str, str] = {
+    **{f"mail.{k}": _OWN_MAIL for k in ("smtpHost", "smtpPort", "sender", "recipients")},
+    "lock.staleAfterHours": "two different locks: the Engine's run and the market data writer",
+}
 
 
 def leaves(node, prefix: str = "") -> set[str]:
@@ -47,8 +52,8 @@ def sources() -> dict[str, set[str]]:
              for path in sorted((REPO / "app/config").glob("*.json"))}
     found["portfolio/config/costs.json"] = leaves(json.loads((REPO / "portfolio/config/costs.json").read_text(encoding="utf-8")))
     found["backtest/config/backtest.json"] = leaves(json.loads((REPO / "backtest/config/backtest.json").read_text(encoding="utf-8")))
-    market = json.loads((REPO / "marketdata/config.json").read_text(encoding="utf-8"))
-    found["marketdata/config.json liveBuckets"] = leaves({"liveBuckets": market["liveBuckets"]})  # the live cap buckets, moved from app/config
+    for name in ("portfolio/config.json", "marketdata/config.json", "health/config.json"):  # news has no settings file
+        found[name] = leaves(json.loads((REPO / name).read_text(encoding="utf-8")))
     found["evaluator/config.json"] = leaves(json.loads((REPO / "evaluator/config.json").read_text(encoding="utf-8")))
     found["account.json (risk.core.account)"] = account_paths()
     return found
@@ -60,7 +65,7 @@ def overlap(a: str, b: str) -> bool:
 
 def test_the_sources_are_read() -> None:
     found = sources()
-    assert {"portfolio/config/costs.json", "app/config/engine.json", "marketdata/config.json liveBuckets", "evaluator/config.json"} <= set(found)
+    assert {"portfolio/config/costs.json", "app/config/engine.json", "marketdata/config.json", "evaluator/config.json"} <= set(found)
     assert not (REPO / "app/config/live.json").exists()  # folded into engine.json, its evaluator and tax into evaluator/config.json
     assert all(found.values()), "a source without one setting is not being read"
 
@@ -79,7 +84,8 @@ def test_every_allowance_is_still_needed() -> None:
 
 def test_risk_json_is_gone() -> None:
     assert not (REPO / "app/config/risk.json").exists()
-    named = [f.relative_to(REPO).as_posix() for folder in ("app", "backtest", "hpo", "risk", "portfolio", "marketdata")
+    layers = ("app", "backtest", "hpo", "risk", "portfolio", "marketdata", "evaluator", "health", "news", "strategy_sdk")
+    named = [f.relative_to(REPO).as_posix() for folder in layers
              for f in (REPO / folder).rglob("*.py") if ".venv" not in f.parts and re.search(r"config/risk\.json", f.read_text(encoding="utf-8"))]
     assert named == []
 

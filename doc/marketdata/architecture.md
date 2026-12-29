@@ -301,7 +301,8 @@ knows its rename. When the download fails it reads the cached copy, else `nseFil
 After the calendar, step `specialSessions` adds the sessions of the range in `SPECIAL_SESSIONS` (`core/calendar.py`), the
 hand-kept list of weekend and holiday sessions NSE's holiday list lacks (Budget days, Muhurat); only a backfill adds them, as it
 then fetches their prices. After the index bars, step `inferredHolidays` stores as holidays the weekdays before 2011, which no
-source lists, that no day file and no index file had a bar for while the next session had.
+source lists, that no day file and no index file had a bar for while the next session had. The index pass does the same after each
+year it stores, so a run stopped there does not ask that year's holidays again.
 
 ## 9. Adding derivatives
 

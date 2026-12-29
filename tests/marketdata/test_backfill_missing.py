@@ -142,6 +142,27 @@ def test_a_year_no_source_lists_gets_its_holidays_from_the_day_files(tmp_path, c
     assert any(n.strip().startswith("holidays: ") and "inferred from the day files for 2026" in n for n in r.summary.splitlines())
 
 
+def test_a_special_session_is_no_list_and_each_years_holidays_are_stored_with_its_index_bars(tmp_path, cfg, monkeypatch):
+    """2009 and 2010 hold a special session the backfill adds itself, so their 30 holidays were never stored (S1-BT-019); and a run
+    stopped after the index bars asked them all again (R2-031)."""
+    from marketdata.services import reference
+
+    monkeypatch.setattr(reference, "HOLIDAY_LISTS_FROM", 2027)
+    monkeypatch.setattr(reference, "SPECIAL_SESSIONS", ("2026-11-07",))  # a Saturday
+    cfg["historyStart"] = "2026-09-01"
+    store, src = setup(tmp_path, ["2026-11-10"])
+    market = src["nse_files"].market
+    index = market.index
+    market.index = lambda name, start, end: index(name, start, end).query("date != '2026-11-10'")
+    for s in src.values():
+        if hasattr(s, "holidays"):
+            s.holidays = lambda year: {}
+    whole = reference.inferred_holidays_step
+    monkeypatch.setattr(reference, "inferred_holidays_step", lambda run, through=None: whole(run, through) if through else None)
+    run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})  # as if stopped before the last holiday step
+    assert store.calendar().get("2026-11-07") == "special" and store.calendar().get("2026-11-10") == "holiday"
+
+
 def test_a_year_with_a_stored_calendar_day_or_from_2011_gets_no_inferred_holiday(tmp_path, cfg, monkeypatch):
     from marketdata.services import reference
 
