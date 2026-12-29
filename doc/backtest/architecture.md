@@ -230,8 +230,8 @@ one after another in the parent), and the parent writes every report and prints 
 
 Files: inputs from the market data store, `STRATEGY_HOME` and `app/config/` (read-only); outputs under `backtest/data/`
 (git-ignored): `runs/`, `data_report.json`, `anomalies.csv`.
-`backtest/holdout.json` is the one output that is committed. The committed file holds no start (`"start": null`), only the
-strategies' recorded openings: each checkout pins its own start (its data end minus 730 days) on its first run that needs it.
+`backtest/holdout.json` is the one output that is committed. The committed file holds the start
+(2024-12-11) and the strategies' recorded openings, so every checkout locks the same days.
 
 ## 8. Cross-cutting concepts
 

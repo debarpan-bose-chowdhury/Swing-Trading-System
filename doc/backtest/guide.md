@@ -253,8 +253,8 @@ holdout is: an `--overlay` that changes `evaluation.holdoutFile` or `evaluation.
   or recorded.
 - **Reopen with a reason.** A second opening for the same label is refused unless you give
   `--reopen-holdout "<reason>"`. The opening number and the reason appear on the report's first line.
-- **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. The committed file holds no
-  start (`"start": null`): each checkout pins its own on its first run that needs it. `momentum_rotation.regime_weekly`,
+- **Recorded in the repo.** `backtest/holdout.json` is committed: commit it after every opening. The committed file holds the
+  start, 2024-12-11 (pinned on the trading PC on Dec 12, 2026, committed Dec 29), so every checkout locks the same days. `momentum_rotation.regime_weekly`,
   `momentum_rotation.vol_adjusted_monthly` and its two variants are recorded as already opened (their earlier runs, under the old
   names live_rules, simple, simple_keep30 and simple_no_small, went through 2026), so their next opening needs a reason.
 

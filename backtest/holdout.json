@@ -1,5 +1,5 @@
 {
-  "start": null,
+  "start": "2024-12-11",
   "strategies": {
     "momentum_rotation.regime_weekly": [
       {
