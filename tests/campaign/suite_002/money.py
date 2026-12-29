@@ -41,6 +41,18 @@ def tomorrow(day):
     return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 def meet(b, seen, day="2026-01-08", actions={}, first=False, bar=None, ltp=None, waiting=None, synced=None, next_day=None):
     return rc.reconcile(b, seen, day, "run", lambda t: ltp, lambda t: bar, actions, first, waiting_since=waiting, synced=synced, next_day=next_day)
+def flows(*rows, imported=None, head="date,type,amount_inr,note", raw=None):
+    """What the reader makes of a cash_flows.csv holding these rows."""
+    import tempfile
+    from pathlib import Path
+    from portfolio.services.inputs import read_cash_flows
+    with tempfile.TemporaryDirectory() as folder:
+        f = Path(folder) / "cash_flows.csv"
+        f.write_bytes(raw if raw is not None else "\\n".join([head, *rows, ""]).encode("utf-8"))
+        return read_cash_flows(f, imported, "2026-01-31")
+def told(events):
+    return [[e.day, e.get("type"), e.get("amount")] for e in events]
+OPEN = "2026-01-01,OPENING,100000,"
 def booked(got):
     return [[e.kind, e.part, e.get("qty"), e.get("price"), e.source] for e in got[0]]
 '''
@@ -94,7 +106,7 @@ ROWS = [
     Row("architect", "Reversing a buy whose shares were sold is refused and changes nothing", "b = book(buy('AAA', 10, 100, '2026-01-01', key='b'), sell('AAA', 4, 100, '2026-01-02'))\ntry:\n    b.apply(ev('Reverse', '2026-01-05', 'r', keys=['b'])); said = 'taken'\nexcept ValueError:\n    said = 'refused'\nr = [said, pos(b), b.cash]", ["refused", [6, 100.0], 99400.0], "high"),
     Row("architect", "Reversing a split puts the shares and the average back", "b = book(buy('AAA', 10, 100, '2026-01-01'), ev('Split', '2026-01-02', 'x', ticker='AAA', ratio=5.0)); one = pos(b); b.apply(ev('Reverse', '2026-01-05', 'r', keys=['x'])); r = [one, pos(b), b.cash]", [[50, 20.0], [10, 100.0], 99000.0]),
     Row("market", "A bonus on odd holdings in both parts pays the strategy's half share in cash", "b = book(buy('AAA', 3, 100, '2026-01-01'), buy('AAA', 3, 100, '2026-01-01', 'own'), ev('Bonus', '2026-01-05', 'x', ticker='AAA', ratio=1.5, close=100.0)); r = [pos(b), pos(b, part='own'), b.cash]", [[4, 75.0], [4, 75.0], 99750.0]),
-    Row("security", "A withdrawal written with a minus sign never adds cash", "r = book(ev('CashFlow', '2026-01-05', 'c', type='WITHDRAWAL', amount=-500.0)).cash", Raises("amount"), "high"),
+    Row("security", "A withdrawal typed with a minus sign is refused, it never adds cash", "r = flows('2026-01-01,OPENING,100000,', '2026-01-05,WITHDRAWAL,-500,')", Raises("above 0"), "high"),
     Row("architect", "A book restored from its snapshot answers the same", "a = book(buy('AAA', 10, 100, '2026-01-01'), sell('AAA', 4, 120, '2026-01-02')); s = json.loads(json.dumps(a.snapshot())); b = Book.restore(s); r = b.snapshot() == a.snapshot()", True, "high"),
     Row("security", "An event's text for its hash does not depend on the order of its fields", "a = Event('t', 'strategy', '2026-01-01', 'Split', 'k', {'ticker': 'A', 'ratio': 2}); b = Event('t', 'strategy', '2026-01-01', 'Split', 'k', {'ratio': 2.0, 'ticker': 'A'}); r = canonical(a) == canonical(b)", True, "high"),
     Row("chaos", "A fill with a price that is not a number is refused", "r = validate(buy('AAA', 10, float('nan'), '2026-01-01'))", Raises("price"), "high"),
@@ -120,6 +132,19 @@ ROWS = [
     Row("market", "An expired option with no price closes at zero, a future at its cost", "b = book(buy('NFO:X30DEC26100CE', 50, 10, '2026-12-01', 'own'), buy('NFO:X30DEC26FUT', 50, 90, '2026-12-01', 'own')); e, _ = rc.close_expired(b, {'NFO:X30DEC26100CE': '2026-12-30', 'NFO:X30DEC26FUT': '2026-12-30'}, '2026-12-30', 'run', lambda t: None); r = {x.get('ticker'): [x.kind, x.get('price')] for x in e}", {"NFO:X30DEC26100CE": ["Sell", 0.0], "NFO:X30DEC26FUT": ["Sell", 90.0]}),
     Row("market", "A commodity contract still trades on its expiry evening, an NSE one does not", "r = [ins.expired('2026-12-30', '2026-12-30', t) for t in ('NFO:X30DEC26FUT', 'MCX:GOLD30DEC26FUT')] + [ins.expired('2026-12-30', '2026-12-31', 'MCX:GOLD30DEC26FUT')]", [True, False, True]),
     Row("support", "A contract's expiry is read from a symbol that starts with digits", "r = [ins.expiry('', '360ONE26DEC26FUT'), ins.expiry('30DEC2026', 'X'), ins.expiry('', 'NIFTYFUT')]", ["2026-12-26", "2026-12-30", ""]),
+    # the cash-flow file the owner types
+    Row("support", "Blank lines, Excel's file mark and small letters are read", "r = told(flows(raw=('\\ufeffdate,type,amount_inr,note\\r\\n\\r\\n2026-01-01,opening,100000,\\r\\n,,,\\r\\n').encode('utf-8')))", [["2026-01-01", "OPENING", 100000.0]]),
+    Row("support", "A deposit before any OPENING row is refused", "r = flows('2026-01-05,DEPOSIT,500,')", Raises("OPENING"), "high"),
+    Row("support", "Two OPENING rows are refused", "r = flows(OPEN, '2026-01-02,OPENING,5,')", Raises("OPENING"), "high"),
+    Row("support", "A date typed day first is refused, not read the wrong way round", "r = flows(OPEN, '05-01-2026,DEPOSIT,500,')", Raises("row 3"), "high"),
+    Row("support", "A deposit dated in the future is refused", "r = flows(OPEN, '2026-02-01,DEPOSIT,500,')", Raises("future")),
+    Row("support", "An amount with a comma in quotes is refused by its row", "r = flows(OPEN, '2026-01-05,DEPOSIT,\"1,00,000\",')", Raises("row 3")),
+    Row("market", "A dividend typed as a cash flow is refused: the store books it", "r = flows(OPEN, '2026-01-05,DIVIDEND,500,')", Raises("DIVIDEND"), "high"),
+    Row("chaos", "A file saved in Windows' own code page says how to save it", "r = flows(raw='date,type,amount_inr,note\\n2026-01-01,OPENING,5,caf\\xe9\\n'.encode('cp1252'))", Raises("UTF-8")),
+    Row("chaos", "A column the file should not have is refused by name", "r = flows(OPEN, head='date,type,amount_inr,note,bank')", Raises("bank")),
+    Row("support", "The same deposit twice is refused, with a note it is two deposits", "two = told(flows(OPEN, '2026-01-05,DEPOSIT,500,', '2026-01-05,DEPOSIT,500,second'))\ntry:\n    flows(OPEN, '2026-01-05,DEPOSIT,500,', '2026-01-05,DEPOSIT,500,'); said = 'taken'\nexcept ValueError:\n    said = 'refused'\nr = [len(two), said]", [3, "refused"], "high"),
+    Row("security", "Changing a row the record already took is refused", "old = {e.key: e for e in flows(OPEN, '2026-01-05,DEPOSIT,500,')}; r = flows(OPEN, '2026-01-05,DEPOSIT,900,', imported=old)", Raises("append-only"), "high"),
+    Row("market", "A deposit dated before the opening cash is refused once there is a record", "old = {e.key: e for e in flows(OPEN)}; r = flows(OPEN, '2025-12-31,DEPOSIT,900,', imported=old)", Raises("OPENING"), "high"),
 ]
 
 table("S2-PF", 1, "portfolio", "portfolio", PRELUDE, ROWS)
