@@ -75,6 +75,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     root = args.home.expanduser().resolve()
     env = _secrets_env()
+    for var in HOMES:  # a home whose folder does not exist is not set up on this PC: its cases skip rather than fail
+        if env.get(var) and not Path(env[var]).is_dir():
+            print(f"campaign: {var}={env.pop(var)} does not exist; its cases are skipped", flush=True)
     for var in HOMES:
         h = env.get(var)
         if h and (root == Path(h).resolve() or Path(h).resolve() in root.parents or root in Path(h).resolve().parents):

@@ -224,7 +224,10 @@ def make_sandbox(sandbox: Path, env_real: Mapping[str, str], log: Callable[[str]
     that needs the broker reads the secrets as the runner does). .complete lists the homes copied: a home set on the PC since then
     is copied on the next start, the others are kept."""
     done = sandbox / ".complete"
-    copied = set(json.loads(done.read_text(encoding="utf-8"))) if done.exists() else set()
+    try:
+        copied = set(json.loads(done.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):  # none yet, cut short, or the first format (a timestamp): a home copied before is not empty
+        copied = {v for v in HOMES if (d := sandbox / v.removesuffix("_HOME").lower()).is_dir() and any(d.iterdir())}
     for var in HOMES:
         dest = sandbox / var.removesuffix("_HOME").lower()
         src = env_real.get(var)
@@ -235,7 +238,9 @@ def make_sandbox(sandbox: Path, env_real: Mapping[str, str], log: Callable[[str]
         shutil.rmtree(dest, ignore_errors=True)
         shutil.copytree(src, dest, ignore=shutil.ignore_patterns("logs", "backup", "*.lock", "*.tmp", "*_before-switch.duckdb", "*.env"))
         copied.add(var)
-        done.write_text(json.dumps(sorted(copied)), encoding="utf-8")
+        tmp = done.with_suffix(".tmp")
+        tmp.write_text(json.dumps(sorted(copied)), encoding="utf-8")
+        tmp.replace(done)  # whole or not at all, even if the run is stopped here
 
 
 def fingerprint_homes(env_real: Mapping[str, str]) -> dict[str, str]:
