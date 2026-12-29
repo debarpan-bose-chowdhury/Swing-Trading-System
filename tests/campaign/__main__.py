@@ -84,6 +84,13 @@ def main(argv: list[str] | None = None) -> int:
             return _refuse(f"{root} overlaps {var}; give the campaign a folder of its own with --home")
     if "onedrive" in str(root).lower() or REPO in root.parents or root == REPO:
         return _refuse(f"{root} is inside OneDrive or the repository; the default is {default_home()}")
+    try:
+        pinned = json.loads((REPO / "backtest" / "holdout.json").read_text(encoding="utf-8")).get("start")
+    except (OSError, ValueError, AttributeError):
+        pinned = None
+    if not pinned:  # every backtest and HPO case copies this file: unpinned, their runs would pin a later start and read the holdout
+        return _refuse(f"{REPO / 'backtest' / 'holdout.json'} has no pinned start; copy the holdout.json that holds your pinned start "
+                       "into this checkout's backtest folder first")
     now = now_ist()
     if now.hour >= 20 and not args.anytime:
         return _refuse("it is between 20:00 and midnight IST, when the scheduled tasks write the store and the records; run it "
